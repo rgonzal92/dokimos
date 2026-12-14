@@ -1,6 +1,7 @@
 """TEST-009. Talk to the installed command over real pipes, with a temporary home."""
 
 import asyncio
+import re
 import signal
 import time
 from pathlib import Path
@@ -27,12 +28,19 @@ async def test_conversation(tmp_path: Path) -> None:
     async with launch(tmp_path) as client:
         init = await client.request("initialize", protocolVersion="2024-11-05", capabilities={})
         assert init["result"]["protocolVersion"] == "2024-11-05"
-        assert init["result"]["serverInfo"] == {"name": "dokimos", "version": "0.1.1"}
+        assert init["result"]["serverInfo"] == {"name": "dokimos", "version": "0.1.2"}
         assert init["result"]["capabilities"] == {"tools": {}}
         client.send(method="notifications/initialized")
         assert (await client.request("ping", "alive"))["result"] == {}
         tools = (await client.request("tools/list", 1))["result"]["tools"]
         assert [t["name"] for t in tools] == ["browser_act", "browser_snapshot", "browser_reset"]
+        for tool in tools:
+            assert all(
+                term in tool["description"]
+                for term in ("user", "/dokimos:test", "/dokimos:explore", "prerequisites")
+            )
+        assert tools[0]["inputSchema"]["required"] == ["steps"]
+        assert "required" not in tools[2]["inputSchema"]
         schema = tools[1]["inputSchema"]
         assert schema == {
             "type": "object",
@@ -91,17 +99,32 @@ async def test_bad_messages_and_recovery(tmp_path: Path) -> None:
             reply = msgspec.json.decode(await asyncio.wait_for(client.reader.readline(), 2))
             assert reply["error"]["code"] == code and reply["id"] is None
         assert (await client.request("missing"))["error"]["code"] == -32601
+        click = {"op": "click", "target": "text:Open"}
         for name, args in (
             ("missing", {}),
             ("browser_act", {"steps": []}),
             ("browser_act", {"steps": [{"op": "click"}] * 21}),
             ("browser_act", {"steps": [{"op": "unknown"}]}),
             ("browser_act", {"steps": [{"op": "click", "extra": True}]}),
+            ("browser_act", {"steps": [click, {"op": "wait", "target": 100}]}),
+            ("browser_act", {"steps": [click, {"op": "eval", "expression": "private"}]}),
             ("browser_snapshot", {"max_lines": True}),
             ("browser_reset", {"reload_auth": "false"}),
         ):
             response = await client.request("tools/call", name=name, arguments=args)
-            assert response["error"]["code"] == -32602
+            assert response["error"]["code"] == -32602 and "private" not in str(response)
+        for invalid in (
+            {"op": "wait"},
+            {"op": "wait", "target": " \t"},
+            {"op": "press", "scope": "s0:f999", "value": "Tab"},
+            {"op": "press", "scope": "", "target": " ", "value": "Tab"},
+            {"op": "goto", "target": "/private", "scope": ""},
+        ):
+            text = await client.tool("browser_act", steps=[click, invalid], error=True)
+            result = msgspec.json.decode(text)
+            assert result["ok"] is False and result["steps_completed"] == 0
+            assert invalid["op"] in result["error"] and "private" not in text
+            assert not result["screenshot_path"]
         assert not descendants(client.proc.pid)
         assert await client.tool(
             "browser_act", steps=[{"op": "goto", "target": "/"}], run_id="..", error=True
@@ -134,10 +157,77 @@ async def test_more(tmp_path: Path) -> None:
         await client.tool("browser_reset", reload_auth=False)
         await client.tool("browser_act", steps=[{"op": "goto", "target": "/long"}])
         tree = await client.tool("browser_snapshot", max_lines=1)
+        assert "main Choices" in tree and "pass scope=" not in tree
         cursor = tree.split("next=")[1].split()[0]
         assert "Choice 1" in await client.tool("browser_snapshot", cursor=cursor)
         await client.tool("browser_reset", reload_auth=False)
         await client.tool("browser_snapshot", cursor=cursor, error=True)
+
+
+async def test_scope_and_partial_grid_evidence(tmp_path: Path) -> None:
+    async with launch(tmp_path) as client:
+        await client.tool("browser_reset", reload_auth=False)
+        await client.tool(
+            "browser_act",
+            steps=[
+                {"op": "goto", "target": "/items/grid"},
+                *(
+                    {"op": "wait", "target": s}
+                    for s in ("testid:check", "text:Check", "role:button:Check", "css:#events")
+                ),
+            ],
+        )
+        tree = await client.tool("browser_snapshot")
+        (owner, shell), (_, inner) = re.findall(r"(s\d+:(?:f\d+)?e\d+) (s\d+:f\d+) iframe", tree)
+        rows = "() => Array.from(document.querySelectorAll('[data-row]'), el => el.textContent)"
+        query = {"op": "eval", "value": rows}
+        ready = {"op": "wait", "target": "text:Details", "scope": inner}
+        results = msgspec.json.decode(
+            await client.tool(
+                "browser_act",
+                steps=[
+                    {**query, "scope": owner},
+                    {**query, "scope": shell},
+                    ready,
+                    {**query, "scope": inner},
+                    *(
+                        {"op": "eval", "scope": inner, "value": "() => " + expr}
+                        for expr in ("null", "false", "0")
+                    ),
+                ],
+            )
+        )
+        assert results["ok"]
+        observed = [msgspec.json.decode(item.splitlines()[1]) for item in results["eval_results"]]
+        assert observed[:3] == [[], [], ["Item 1", "Item 2"]]
+        assert observed[3] is None and observed[4] is False and type(observed[5]) is int and observed[5] == 0
+        filtered = msgspec.json.decode(
+            await client.tool(
+                "browser_act",
+                steps=[
+                    ready,
+                    {"op": "click", "target": "text:Filter", "scope": inner},
+                    ready,
+                    {**query, "scope": inner},
+                ],
+            )
+        )
+        assert '["Item 50"]' in filtered["eval_results"][0]
+        empty = msgspec.json.decode(
+            await client.tool(
+                "browser_act",
+                steps=[
+                    ready,
+                    {"op": "click", "target": "text:Find missing", "scope": inner},
+                    {**ready, "target": "text:No results"},
+                    {**query, "scope": inner},
+                ],
+            )
+        )
+        assert empty["ok"] and empty["eval_results"][0].splitlines()[1] == "[]"
+        await client.tool("browser_snapshot")
+        failure = await client.tool("browser_act", steps=[{**query, "scope": inner}], error=True)
+        assert "Stale" in failure and not msgspec.json.decode(failure)["eval_results"]
 
 
 async def test_profile_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

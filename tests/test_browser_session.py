@@ -1,6 +1,7 @@
 """TEST-006 through TEST-008 against a disposable local application."""
 
 import asyncio
+import base64
 import re
 import stat
 import time
@@ -154,6 +155,38 @@ async def test_blocked_before_navigation(app: BrowserSession, monkeypatch: pytes
             await app.act(steps, run_id)
 
 
+async def test_batch_validation_before_input(app: BrowserSession) -> None:
+    assert (await app.act([HOME])).ok
+    scope = ref(await app.snapshot(), "button Submit").split("e")[0]
+    await app.page.evaluate("""() => {
+        window.eventsSeen = [];
+        for (const event of ['click', 'keydown'])
+            document.addEventListener(event, () => eventsSeen.push(event));
+    }""")
+    for invalid in (
+        Step("wait"),
+        Step("wait", ""),
+        Step("wait", " \t"),
+        Step("goto", "/spaces", scope=scope),
+        Step("goto", "/spaces", scope=""),
+        Step("press", value="Tab", scope=scope),
+        Step("press", " ", "Tab", scope="s0:f999"),
+        Step("press", "", "Tab", scope=""),
+    ):
+        result = await app.act([Step("click", "text:Open"), invalid])
+        assert not result.ok and result.steps_completed == 0 and invalid.op in str(result.error)
+    assert await app.page.evaluate("eventsSeen") == []
+    assert (await app.act([Step("press", "css:#amount", "a", scope=scope)])).ok
+    assert (await app.act([Step("press", value="b")])).ok
+    assert await app.page.frame_locator("#form").locator("#amount").input_value() == "ab"
+
+    learned = Step("fill", "css:#note", "demo", save_as="100")
+    assert (await app.act([learned])).ok
+    assert (await app.act([Step("goto", "/spaces"), HOME, Step("wait", "100")])).ok
+    unknown = await app.act([HOME, Step("wait", "101")])
+    assert not unknown.ok and unknown.steps_completed == 1 and "Unknown intent" in str(unknown.error)
+
+
 async def test_snapshots_actions_and_storage(app: BrowserSession) -> None:
     result = await app.act(
         [
@@ -188,8 +221,128 @@ async def test_snapshots_actions_and_storage(app: BrowserSession) -> None:
     with pytest.raises(ValueError):
         await app.snapshot(ref(snapshot, "button Open"))
     output = await app.snapshot()
-    assert len(output.splitlines()[1:-1]) == 55 and "pass scope=" in output
+    assert len(output.splitlines()[1:-1]) == 55 and "pass scope=" not in output
+    assert "main Choices" in output.splitlines()[1] and "next=" in output
     assert len((await app.snapshot(max_lines=3)).splitlines()[1:-1]) == 3
+
+
+async def test_readiness_before_dependent_action(app: BrowserSession) -> None:
+    missing = await app.act([Step("goto", "/missing")])
+    assert missing.ok and missing.evidence and missing.evidence["http"] == 1
+    assert (await app.act([Step("goto", "/shell")])).ok
+    page = app.page
+    status = page.get_by_role("status")
+    assert await status.inner_text() == "No access"
+    marker = Step("wait", "text:Workspace ready")
+    page.set_default_timeout(150)
+    for label in ("No access", "Page unavailable"):
+        await status.evaluate("(el,label)=>el.textContent=label", label)
+        blocked = await app.act([marker, Step("click", "text:Open")])
+        assert not blocked.ok and blocked.steps_completed == 0
+        assert await page.evaluate("hits") == 0
+    page.set_default_timeout(4000)
+    await page.evaluate("""() => setTimeout(() => {
+        document.querySelector('p').textContent='Workspace ready';
+        const frame = document.createElement('iframe');
+        frame.src='/frame/1';
+        document.body.append(frame);
+    }, 50)""")
+    assert (await app.act([marker])).ok
+    await page.frame_locator("iframe").frame_locator("iframe").get_by_text("Details").wait_for()
+    current = await app.snapshot()
+    outer = ref(current, "button Submit").split("e")[0]
+    inner = ref(current, "button Details").split("e")[0]
+    page.set_default_timeout(150)
+    denied = await app.act(
+        [
+            Step("wait", "text:Details", scope=outer),
+            Step("click", "text:Submit", scope=outer),
+            Step("eval", value="() => 42", scope=outer),
+        ]
+    )
+    assert not denied.ok and denied.steps_completed == 0 and not denied.eval_results
+    assert await page.frame_locator("iframe").locator("#save").get_attribute("title") is None
+    page.set_default_timeout(4000)
+    stale = await app.snapshot(scope=outer)
+    assert "Details" in stale
+    assert not (await app.act([Step("eval", value="() => []", scope=inner)])).ok
+    inner = ref(stale, "button Details").split("e")[0]
+    for selector in ("css:button[data-testid]", "role:button:Details", "testid:deep", "text:Details"):
+        assert (await app.act([Step("wait", selector, scope=inner)])).ok
+    assert (await app.act([marker, Step("click", "text:Open")])).ok
+    assert await page.evaluate("hits") == 1
+
+
+async def test_masked_choices_and_visible_selection(app: BrowserSession) -> None:
+    assert (await app.act([HOME])).ok
+    page = app.page
+    await page.set_content("""
+        <style>body {margin:0} input,div,iframe,select{display:block;width:180px;height:36px}</style>
+        <input type="date" value="2026-01-01">
+        <input type="password" value="masked-sentinel">
+        <div role="combobox" autocomplete="on" aria-expanded="false"></div>
+        <div contenteditable></div>
+        <iframe srcdoc="<input value='nested-sentinel'>"></iframe>
+        <select aria-label="Region"><option>North</option><option selected>West</option></select>
+    """)
+    await page.frame_locator("iframe").locator("input").wait_for()
+    tree = await app.snapshot()
+    assert "masked-sentinel" not in tree and "nested-sentinel" not in tree
+    assert "West" in tree and "[selected=True]" in tree
+    result = await app.act([Step("wait", "css:select")], screenshot=True)
+    assert result.ok and result.screenshot_path and "sentinel" not in str(result)
+    # Decode the actual PNG with the browser, without adding an image library.
+    image = base64.b64encode(Path(result.screenshot_path).read_bytes()).decode()
+    masked = await page.evaluate(
+        """async png => {
+        const img = new Image();
+        img.src = 'data:image/png;base64,' + png;
+        await img.decode();
+        const canvas = document.createElement('canvas');
+        canvas.width = img.width; canvas.height = img.height;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0);
+        return Array.from(document.body.children, el => {
+            const {x,y} = el.getBoundingClientRect();
+            const [r,g,b] = ctx.getImageData(x+24,y+18,1,1).data;
+            return r===255 && g===0 && b===255;
+        });
+    }""",
+        image,
+    )
+    assert masked == [True, True, True, True, True, False]
+    assert not (await app.act([Step("wait", "css:input")])).ok
+
+
+async def test_document_trigger_is_not_content_evidence(app: BrowserSession) -> None:
+    assert (await app.act([HOME])).ok
+    page = app.page
+    pdf = base64.b64encode(await page.pdf()).decode()
+    await page.set_content("""
+        <button onclick="previews++;window.open(asset)">Preview</button>
+        <a download="sample.pdf" onclick="exports++">Export</a>
+        <script>let previews=0,exports=0</script>
+    """)
+    await page.evaluate(
+        """data => {
+        const bytes = Uint8Array.from(atob(data), c=>c.charCodeAt(0));
+        window.asset = URL.createObjectURL(new Blob([bytes], {type:'application/pdf'}));
+        document.querySelector('a').href = asset;
+    }""",
+        pdf,
+    )
+    async with page.expect_popup() as popup:
+        preview = await app.act([Step("click", "text:Preview")])
+    child = await popup.value
+    assert child.url.startswith("blob:")
+    await child.close()
+    async with page.expect_download() as download:
+        export = await app.act([Step("click", "text:Export")])
+    assert await (await download.value).failure() is None
+    assert await page.evaluate("[previews, exports]") == [1, 1]
+    for result in (preview, export):
+        assert result.ok and result.steps_completed == 1 and not result.eval_results
+        assert "blob:" not in str(result) and "sample.pdf" not in str(result)
 
 
 async def test_expiration_and_reset(app: BrowserSession) -> None:
@@ -370,7 +523,26 @@ async def test_observation_batches() -> None:
 
 
 async def test_grid_continuation(app: BrowserSession) -> None:
+    from dokimos.core.models import Locator as Saved
+
     await app.act([Step("goto", "/long")])
+    page = nav.ensure_page(app.conn, "/long")
+    for cached in (False, True):
+        if cached:
+            for i in range(25):
+                nav.upsert_locator(app.conn, Saved(page, f"saved_{i}", test_id=f"item{i}"))
+        for limit in (0, 201, 400):
+            with pytest.raises(ValueError, match="1 to 200"):
+                await app.snapshot(max_lines=limit)
+        for limit in (1, 2, 55, 200):
+            tree = await app.snapshot(max_lines=limit)
+            rows = tree.splitlines()[1:-1]
+            assert len(rows) <= limit and "main Choices" in rows[0] and "next=" in rows[-1]
+            assert "pass scope=" not in tree
+            if cached and limit >= 55:
+                assert rows[1].startswith("Cached: saved_0, ") and "saved_24" in rows[1]
+            else:
+                assert "Cached:" not in tree
     first = await app.snapshot(max_lines=1)
     cursor = first.split("next=")[1].split()[0]
     assert len(first.splitlines()) == 3
@@ -379,23 +551,32 @@ async def test_grid_continuation(app: BrowserSession) -> None:
     with pytest.raises(ValueError):
         await app.snapshot(cursor=cursor + "0")
     items: list[int] = []
+    cache_rows = 0
     part = first
     while True:
         body = "\n".join(part.splitlines()[1:-1])
         assert len(body) <= 6000 and len(body.splitlines()) <= 200 and "hidden" not in body
         items.extend(map(int, re.findall(r"Choice (\d+)", body)))
+        cache_rows += body.count("Cached:")
         if "next=" not in body:
             break
         part = await app.snapshot(max_lines=200, cursor=body.split("next=")[-1].split()[0])
-    assert items == list(range(270))
+    assert items == list(range(270)) and cache_rows == 1
+    assert ref(part, "button Finish") != ref(part, "button More options")
     assert (await app.act([Step("click", ref(part, "button Finish"))])).ok
     assert await app.page.title() == "Done"
+    assert await app.page.evaluate("[primary,menus]") == [1, 0]
     current = await app.snapshot()
     cursor = current.split("next=")[1].split()[0]
     await app.act([Step("wait", ref(current, "button Choice 0"))])
     with pytest.raises(ValueError):
         await app.snapshot(cursor=cursor)
+    cursor = (await app.snapshot()).split("next=")[1].split()[0]
     await app.snapshot()
+    with pytest.raises(ValueError):
+        await app.snapshot(cursor=cursor)
+    cursor = (await app.snapshot()).split("next=")[1].split()[0]
+    await app.page.reload()
     with pytest.raises(ValueError):
         await app.snapshot(cursor=cursor)
 

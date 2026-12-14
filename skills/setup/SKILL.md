@@ -20,7 +20,8 @@ If a prerequisite is missing, explain what is needed and stop. Never install sys
 - On `APPROVAL_REQUIRED <hash>`, explain that uv will install the locked runtime packages in private
   plugin storage. Ask for explicit approval for this install and wait. Stop if declined or unanswered.
   Only after approval run `--install <hash>` using the exact hash from this check.
-  If the lock changes, repeat the check and request fresh approval.
+  If the lock changes, repeat the check and request fresh approval. After install, verify `--check` returns `READY`.
+  Once ready after installation, stop. Resume `/dokimos:setup` in a new conversation.
 - On any error, stop and explain the fix. Never bypass certificate checks or install globally.
 
 ## 2. Prepare the application
@@ -35,9 +36,9 @@ Only if the user requests Jira, run `doctor --jira` to check access.
 
 ## 3. Verify sign-in and browser tools
 
-Confirm `browser_act`, `browser_snapshot` and `browser_reset` are available. Confirm it is safe to close this session, then call `browser_reset` with `reload_auth=false`.
-Check the reset build and snapshot inputs against doctor before sign-in. On mismatch or missing tools reconnect in `/mcp`.
-Stop on continued mismatch. Ask before refreshing or reinstalling. Keep plugin data and local evidence.
+Confirm the plugin's `browser_act`, `browser_snapshot` and `browser_reset`. Stop on ambiguity. With permission to close this session, reset with `reload_auth=false`.
+Compare the reset build with doctor. In `/mcp` → View tools, verify browser_snapshot has scope and cursor (strings) and max_lines (integer), all optional. Check for `(required)` like browser_act steps. The dot is a bullet.
+For stale or missing tools, ask permission to reconnect once and recheck. Stop on continued mismatch or uncertainty. Ask before refreshing or reinstalling. Keep plugin data and local evidence.
 Use `auth status --live`. Offline UNCHECKED proves nothing. On BUSY ask the owner to close or release via a temporary reset.
 Never remove a lock. Symlinks, including a linked home, and unsafe directory permissions block setup.
 For MISSING, EXPIRED or restored tabs, explain the dedicated profile under ~/.local/share/dokimos/profiles.

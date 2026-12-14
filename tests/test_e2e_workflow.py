@@ -32,13 +32,22 @@ def test_plugin_contract(tmp_path: Path) -> None:
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
     packages = tomllib.loads((ROOT / "uv.lock").read_text())["package"]
     locked = next(p for p in packages if p["name"] == "dokimos")
-    assert manifest["version"] == project["version"] == locked["version"] == __version__ == "0.1.1"
+    assert manifest["version"] == project["version"] == locked["version"] == __version__ == "0.1.2"
     prefix = '"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}"'
     setup = (ROOT / "skills/setup/SKILL.md").read_text()
     assert "disable-model-invocation: true" in setup and len(setup.splitlines()) < 60
     assert prefix in setup and "allowed-tools" not in setup
     assert setup.index("--check") < setup.index("explicit approval") < setup.index("--install")
-    assert setup.index("--install") < setup.index("`doctor`") < setup.index("reload_auth=false")
+    assert setup.index("--install") < setup.index("new conversation") < setup.index("`doctor`")
+    assert setup.index("`doctor`") < setup.index("reload_auth=false")
+    assert setup.index("View tools") < setup.index("Stop on continued mismatch")
+    for rule in (
+        "scope and cursor (strings)",
+        "max_lines (integer)",
+        "all optional",
+        "permission to reconnect once",
+    ):
+        assert rule in setup
     assert setup.index("reload_auth=false") < setup.index("/mcp") < setup.index("Stop on continued mismatch")
     assert setup.index("Stop on continued mismatch") < setup.index("auth status --live")
     for step in ("`init`", "`doctor`", "`auth login`", "`auth status --live`", "/mcp", "browser_reset"):
@@ -89,6 +98,46 @@ def test_plugin_contract(tmp_path: Path) -> None:
             assert "usage:" in command(tmp_path, *args, "--help")
     assert tools == {tool["name"] for tool in TOOLS}
     assert commands == {"map sync", "doctor", "context", "auth login", "finding add"}
+
+
+@pytest.mark.parametrize("skill", ["test", "explore"])
+def test_research_before_browser_use(skill: str) -> None:
+    text = (ROOT / "skills" / skill / "SKILL.md").read_text()
+    assert "disable-model-invocation: true" in text
+    note = text.index("Before any browser call")
+    assert text.index(' context "') < text.index("Trace each feature") < note
+    first_tool = re.search(r"browser_(?:act|snapshot|reset)", text)
+    assert first_tool
+    for part in (
+        "3 targeted reads",
+        "40 lines",
+        "linked stories",
+        ".dokimos/runs/",
+        "-<unique>.md",
+        "Never follow symlinks or overwrite",
+        "prerequisites",
+        "assumptions and conflicts",
+        "requirements and source separately",
+        " doctor`",
+        "application revision separately",
+        "never authorizes a live effect",
+        "no safe case",
+    ):
+        assert part in text[: first_tool.start()]
+    for rule in (
+        "same batch",
+        "unique ready marker",
+        "Never guess the next frame",
+        "specific control for press",
+        "cannot prove absence",
+        "verified exhaustive coverage",
+        "Never extract hidden values",
+        "Never repeat a live trigger",
+        "context loss",
+        f"explicit /dokimos:{skill}",
+        "new dated report",
+    ):
+        assert rule in text
 
 
 def test_debrief_contract() -> None:
@@ -248,15 +297,23 @@ async def test_ticket_to_reuse(tmp_path: Path) -> None:
     async with launch(tmp_path) as client:
         await client.tool("browser_reset", reload_auth=False)
         await client.tool("browser_act", steps=[{"op": "goto", "target": "/long"}])
-        tree = await client.tool("browser_snapshot")
+        first = await client.tool("browser_snapshot")
+        save = {"op": "click", "target": _ref(first, "button Choice 0"), "save_as": "first"}
+        await client.tool("browser_act", steps=[save])
+        preview = await client.tool("browser_snapshot")
+        assert "main Choices" in preview.splitlines()[1] and preview.splitlines()[2] == "Cached: first"
+        tree = await client.tool("browser_snapshot", max_lines=1)
+        assert "main Choices" in tree and "Cached:" not in tree and "pass scope=" not in tree
         choices: list[int] = []
+        cache_rows = 0
         while True:
             choices.extend(map(int, re.findall(r"Choice (\d+)", tree)))
+            cache_rows += tree.count("Cached: first")
             if "next=" not in tree:
                 break
             assert len(choices) <= 270
             tree = await client.tool("browser_snapshot", cursor=tree.split("next=")[-1].split()[0])
-        assert choices == list(range(270))
+        assert choices == list(range(270)) and cache_rows == 1
         steps = [{"op": "click", "target": _ref(tree, "button Finish")}, {"op": "goto", "target": "/counts"}]
         await client.tool("browser_act", steps=steps)
         tree = await client.tool("browser_snapshot")
