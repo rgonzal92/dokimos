@@ -1,0 +1,113 @@
+"""Exercise the pre-merge check using only local Git objects."""
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from sample_code import fixture_git
+
+CHECK = Path(__file__).with_name("check_release.py")
+SERVER = "lib/dokimos/surface/mcp_server.py"
+MANIFEST = ".claude-plugin/plugin.json"
+
+
+def put(root: Path, name: str, content: str) -> None:
+    path = root / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content)
+
+
+def version(root: Path, value: str) -> None:
+    put(root, MANIFEST, json.dumps({"version": value}))
+    put(root, "pyproject.toml", f'[project]\nversion = "{value}"\n')
+    put(root, "uv.lock", f'[[package]]\nname = "dokimos"\nversion = "{value}"\n')
+    put(root, "lib/dokimos/__init__.py", f'__version__ = "{value}"\n')
+
+
+def commit(root: Path) -> str:
+    fixture_git(root, "add", "-A")
+    fixture_git(root, "commit", "--allow-empty", "-m", "fixture")
+    return fixture_git(root, "rev-parse", "HEAD")
+
+
+def check(root: Path, *refs: str, error: str = "") -> None:
+    result = subprocess.run(  # noqa: S603 - local script and isolated fixture
+        [sys.executable, CHECK, *refs], cwd=root, capture_output=True, text=True, timeout=5
+    )
+    assert (result.returncode != 0) == bool(error), result.stderr
+    if error:
+        assert error in result.stderr, result.stderr
+
+
+@pytest.fixture
+def base(tmp_path: Path) -> str:
+    version(tmp_path, "0.1.9")
+    put(tmp_path, SERVER, 'tool("browser_snapshot", cursor=STRING)')
+    put(tmp_path, "scripts/dokimos", "launcher")
+    return commit(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("path", "change"),
+    [
+        (SERVER, 'tool("browser_snapshot")'),
+        (SERVER, 'tool("browser_snapshot", cursor=INTEGER)'),
+        (SERVER, 'tool("snapshot", cursor=STRING)'),
+        ("scripts/dokimos", "new launcher"),
+        (".mcp.json", "{}"),
+        ("skills/setup/SKILL.md", "setup"),
+        ("hooks/guard.py", "# guard"),
+        (".claude-plugin/marketplace.json", "{}"),
+        ("pyproject.toml", '[project]\nversion = "0.1.9"\n# change'),
+        ("uv.lock", '[[package]]\nname = "dokimos"\nversion = "0.1.9"\n# change'),
+    ],
+)
+def test_requires_bump(tmp_path: Path, base: str, path: str, change: str) -> None:
+    put(tmp_path, path, change)
+    unchanged_version = commit(tmp_path)
+    version(tmp_path, "0.1.10")
+    bumped = commit(tmp_path)
+    check(tmp_path, base, unchanged_version, error="increase")
+    check(tmp_path, base, bumped)
+
+
+def test_tracked_changes(tmp_path: Path, base: str) -> None:
+    check(tmp_path, base, commit(tmp_path))
+    for path in ("tests/test_example.py", "README.md", "scripts/setup.sh"):
+        put(tmp_path, path, "example")
+    docs = commit(tmp_path)
+    put(tmp_path, "lib/untracked.py", "# ignored")
+    check(tmp_path, base, docs)
+    (tmp_path / "lib/untracked.py").rename(tmp_path / "tests/ignored.py")
+    (tmp_path / "scripts/dokimos").chmod(0o755)
+    mode = commit(tmp_path)
+    check(tmp_path, docs, mode, error="increase")
+    (tmp_path / SERVER).rename(tmp_path / "moved.py")
+    renamed = commit(tmp_path)
+    check(tmp_path, mode, renamed, error="increase")
+    check(tmp_path / "tests", mode, renamed, error="increase")
+
+
+def test_requires_distinct_related_commits(tmp_path: Path, base: str) -> None:
+    check(tmp_path, error="usage")
+    check(tmp_path, "missing", "HEAD", error="commit")
+    check(tmp_path, base, "HEAD", error="distinct")
+    other = fixture_git(tmp_path, "commit-tree", "HEAD^{tree}", "-m", "unrelated")
+    check(tmp_path, base, other, error="ancestor")
+
+
+@pytest.mark.parametrize("bad", ["0.1", "0.1.10-beta", "0.1.010", "0.1.8"])
+def test_invalid_or_lower_version(tmp_path: Path, base: str, bad: str) -> None:
+    version(tmp_path, bad)
+    check(tmp_path, base, commit(tmp_path), error="version")
+
+
+@pytest.mark.parametrize("path", ["pyproject.toml", "uv.lock", "lib/dokimos/__init__.py"])
+def test_version_drift(tmp_path: Path, base: str, path: str) -> None:
+    version(tmp_path, "0.1.10")
+    file = tmp_path / path
+    file.write_text(file.read_text().replace("0.1.10", "0.1.9"))
+    check(tmp_path, base, commit(tmp_path), error="version")

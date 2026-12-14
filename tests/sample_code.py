@@ -85,27 +85,32 @@ def workspace(root: Path) -> WorkspaceConfig:
     return load_config(config)
 
 
-def history(root: Path) -> None:
+def fixture_git(root: Path, *args: str) -> str:
     # Isolate the fixture from user hooks, signing and configuration.
     git = shutil.which("git")
     assert git
-    for folder in ("objects", "refs"):
-        (root / ".git" / folder).mkdir(parents=True)
-    (root / ".git/HEAD").write_text("ref: refs/heads/main\n")
+    if not (root / ".git").exists():
+        for folder in ("objects", "refs"):
+            (root / ".git" / folder).mkdir(parents=True)
+        (root / ".git/HEAD").write_text("ref: refs/heads/main\n")
     env = {
         "HOME": str(root),
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_DIR": str(root / ".git"),
         "GIT_WORK_TREE": str(root),
     }
-    for args in (("add", "Orders.tsx"), ("commit", "-m", "PROJ-123 change")):
-        subprocess.run(  # noqa: S603 - fixed fixture arguments
-            [git, "-c", "user.name=Tester", "-c", "user.email=qa@example.test", *args],
-            cwd=root,
-            env=env,
-            capture_output=True,
-            check=True,
-        )
+    return subprocess.check_output(  # noqa: S603 - fixed fixture arguments
+        [git, "-c", "user.name=Tester", "-c", "user.email=qa@example.test", *args],
+        cwd=root,
+        env=env,
+        text=True,
+        timeout=5,
+    ).strip()
+
+
+def history(root: Path) -> None:
+    fixture_git(root, "add", "Orders.tsx")
+    fixture_git(root, "commit", "-m", "PROJ-123 change")
 
 
 def command(root: Path, *args: str) -> str:
