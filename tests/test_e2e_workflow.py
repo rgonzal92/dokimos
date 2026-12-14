@@ -1,13 +1,16 @@
-"""TEST-014. Keep the marketplace, instructions, CLI and browser tools in sync."""
+"""TEST-014 and TEST-015. Verify the plugin contract and replay real browser actions."""
 
 import re
 import shlex
+import time
 from pathlib import Path
 
 import msgspec
+import pytest
 
 from dokimos.surface.mcp_server import TOOLS
-from sample_code import command
+from mcp_client import launch
+from sample_code import command, workspace
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -40,3 +43,82 @@ def test_plugin_contract(tmp_path: Path) -> None:
             assert "usage:" in command(tmp_path, *args, "--help")
     assert tools == {tool["name"] for tool in TOOLS}
     assert commands == {"map sync", "doctor", "context", "auth login", "finding add"}
+
+
+def _ref(snapshot: str, label: str) -> str:
+    match = re.search(r"((?:f\d+)?e\d+) " + label, snapshot)
+    assert match, snapshot
+    return match[1]
+
+
+@pytest.mark.asyncio
+async def test_cold_and_warm(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    ticket = tmp_path / "ticket.txt"
+    ticket.write_text("Invoices\n## Acceptance Criteria\nReject negative amounts before submitting.")
+    context = ("context", "TEST-101", "--paste", "@ticket.txt")
+    async with launch(tmp_path) as client:
+        assert "pages=3" in command(tmp_path, "map", "sync")
+        packet = command(tmp_path, *context)
+        assert "Reject negative" in packet and "/invoices" in packet and "StatusValidator" in packet
+        await client.request("initialize", protocolVersion="2024-11-05", capabilities={})
+        client.send(method="notifications/initialized")
+        steps = [
+            {"op": "goto", "target": "/invoices"},
+            {"op": "fill", "target": "reference", "value": "sample"},
+            {"op": "select", "target": "region", "value": "West"},
+            {"op": "fill", "target": "amount", "value": "-1"},
+            {"op": "click", "target": "submit"},
+        ]
+        labels = ["textbox Reference", "combobox Region", "textbox Amount", "button Submit"]
+        measurements = []
+        for warm in (False, True):
+            # Start both runs in a clean tab. Measure every response byte, including JSON-RPC framing.
+            await client.tool("browser_reset")
+            client.calls.clear()
+            start_bytes = client.received
+            start = time.perf_counter()
+            batch = steps
+            if not warm:
+                first = await client.tool("browser_act", steps=steps[:1])
+                assert msgspec.json.decode(first)["steps_completed"] == 1
+                for offset in (1, 3):
+                    tree = await client.tool("browser_snapshot")
+                    batch = [
+                        {**step, "target": _ref(tree, labels[i - 1]), "save_as": step["target"]}
+                        for i, step in enumerate(steps[offset : offset + 2], offset)
+                    ]
+                    if offset == 1:
+                        inputs = await client.tool("browser_act", steps=batch)
+                        assert msgspec.json.decode(inputs)["steps_completed"] == 2
+            text = await client.tool("browser_act", steps=batch, screenshot=True, run_id="TEST-101")
+            measurements.append((client.received - start_bytes, time.perf_counter() - start))
+            assert client.calls.count("browser_snapshot") == (0 if warm else 2)
+            result = msgspec.json.decode(text)
+            assert result["ok"] and result["steps_completed"] == len(batch)
+            assert "HTTP 500" in str(result["errors_observed"])
+            shot = result["screenshot_path"]
+            assert (tmp_path / shot).read_bytes().startswith(b"\x89PNG")
+            finding = command(
+                tmp_path,
+                "finding",
+                "add",
+                "--route",
+                "/invoices",
+                "--ticket",
+                "TEST-101",
+                "--title",
+                "Negative amount",
+                "--symptom",
+                "Server error",
+                "--http-status",
+                "500",
+                "--screenshot",
+                shot,
+            ).strip()
+            assert finding in command(tmp_path, *context)
+        assert command(tmp_path, "finding", "list").count("Negative amount") == 1
+    (cold_bytes, cold_seconds), (warm_bytes, warm_seconds) = measurements
+    print(f"Cold {cold_bytes} bytes in {cold_seconds:.3f}s. Warm {warm_bytes} bytes in {warm_seconds:.3f}s.")
+    assert warm_bytes <= 0.30 * cold_bytes
+    assert warm_seconds < cold_seconds

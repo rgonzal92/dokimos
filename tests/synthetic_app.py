@@ -31,6 +31,39 @@ def reply(path: str, port: int, frame_port: int) -> tuple[int, str, str]:
         return 200, "Content-Type: text/event-stream", "data: hello\n\n"
     if path == "/session":
         return 200, html, "<script>fetch('/401')</script>"
+    if path == "/invoices":
+        return (
+            200,
+            html,
+            """
+          <main>
+            <h1>New invoice</h1>
+            <label>Reference<input id="reference"></label>
+            <label>Region<select id="region" onchange="details.src='/amount'">
+              <option>Choose a region</option><option>West</option><option>East</option>
+            </select></label>
+            <iframe id="details" title="Invoice details"></iframe>
+          </main>""",
+        )
+    if path == "/amount":
+        return (
+            200,
+            html,
+            """
+          <h2>West invoice details</h2>
+          <label>Amount<input id="amount"></label>
+          <button id="submit" onclick="submitInvoice()">Submit</button>
+          <p role="alert"></p>
+          <script>
+          async function submitInvoice() {
+            if (parent.reference.value === 'sample' && parent.region.value === 'West'
+                && amount.value === '-1') {
+              const result = await fetch('/500');
+              if (!result.ok) document.querySelector('p').textContent = 'Request failed';
+            }
+          }
+          </script>""",
+        )
     if path.startswith("/frame/"):
         version = path.split("/")[-1]
         return (

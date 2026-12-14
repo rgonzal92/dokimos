@@ -1,19 +1,14 @@
 """TEST-009. Talk to the installed command over real pipes, with a temporary home."""
 
 import asyncio
-import os
 import signal
-import sys
 import time
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
 
 import msgspec
 import pytest
 
-from synthetic_app import serve, system_browser
+from mcp_client import launch
 
 pytestmark = pytest.mark.asyncio
 
@@ -26,66 +21,6 @@ def descendants(pid: int) -> set[int]:
         except FileNotFoundError:
             pass
     return children.union(*(descendants(child) for child in children))
-
-
-class Client:
-    def __init__(self, proc: asyncio.subprocess.Process):
-        self.proc = proc
-        assert proc.stdin and proc.stdout
-        self.writer = proc.stdin
-        self.reader = proc.stdout
-
-    def send(self, **frame: Any) -> None:
-        self.writer.write(msgspec.json.encode({"jsonrpc": "2.0", **frame}) + b"\n")
-
-    async def request(self, method: str, ident: int | str = 0, **params: Any) -> dict[str, Any]:
-        self.send(id=ident, method=method, params=params)
-        line = await asyncio.wait_for(self.reader.readline(), 6)
-        reply: dict[str, Any] = msgspec.json.decode(line)
-        assert reply["jsonrpc"] == "2.0" and reply["id"] == ident
-        return reply
-
-    async def tool(self, name: str, *, error: bool = False, **args: Any) -> str:
-        response = await self.request("tools/call", "task", name=name, arguments=args)
-        result = response["result"]
-        assert result["isError"] == error, result
-        text: str = result["content"][0]["text"]
-        return text
-
-
-@asynccontextmanager
-async def launch(workspace: Path) -> AsyncIterator[Client]:
-    async with serve() as base:
-        work = workspace / ".dokimos"
-        work.mkdir(mode=0o700)
-        config = f'[app]\nbase_url="{base}"\n[browser]\nexecutable_path="{system_browser()}"\n'
-        (work / "config.toml").write_text(config)
-        manifest = Path(__file__).resolve().parents[1] / ".mcp.json"
-        spec = msgspec.json.decode(manifest.read_bytes())["mcpServers"]["dokimos"]
-        assert spec == {
-            "command": "dokimos",
-            "args": ["mcp"],
-            "env": {"PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD": "1"},
-        }
-        proc = await asyncio.create_subprocess_exec(
-            Path(sys.executable).with_name("dokimos"),
-            "mcp",
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            cwd=workspace,
-            env={**os.environ, **spec["env"], "HOME": str(workspace)},
-        )
-        client = Client(proc)
-        try:
-            yield client
-        finally:
-            client.writer.close()
-            await asyncio.wait_for(proc.wait(), 3)
-            assert proc.stderr
-            assert not await proc.stderr.read()
-            assert not await client.reader.read()
-            assert proc.returncode == 0
 
 
 async def test_conversation(tmp_path: Path) -> None:
