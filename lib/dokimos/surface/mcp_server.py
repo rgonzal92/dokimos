@@ -90,7 +90,10 @@ class Server:
         try:
             if isinstance(args, Reset):
                 await self.session.reset(args.reload_auth)
-                return content(f"{self.build}\nBrowser reset. Verify the active selection before continuing.")
+                mode = "Saved profile" if args.reload_auth else "Temporary browser without saved sign-in"
+                reset = f"Closed any prior session on this connection. {mode} opened."
+                check = "Verify sign-in and workspace selection before protected actions."
+                return content(f"{self.build}\n{reset} {check}")
             if isinstance(args, Snapshot):
                 return content(await self.session.snapshot(args.scope, args.max_lines, args.cursor))
             result = await self.session.act(**msgspec.structs.asdict(args))

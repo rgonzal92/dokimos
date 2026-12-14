@@ -31,6 +31,8 @@ def reply(path: str, port: int, frame_port: int) -> tuple[int, str, str]:
         return 200, "Content-Type: text/event-stream", "data: hello\n\n"
     if path == "/session":
         return 200, html, "<script>fetch('/401')</script>"
+    if path == "/protected":
+        return 200, html, "<script>if(!localStorage.ready) fetch('/401')</script><h1>Protected</h1>"
     if path == "/missing":
         return 404, html, "<h1>Page unavailable</h1>"
     if path == "/shell":
@@ -129,6 +131,28 @@ def reply(path: str, port: int, frame_port: int) -> tuple[int, str, str]:
         <button data-testid="tab" onclick="wrong++">Other</button>
         <button id="record" onclick="wrong++">Record 1</button>
         <script>let count=1,wrong=0</script>""",
+        )
+    if path == "/panel":
+        return (
+            200,
+            html,
+            """
+        <main><button data-testid="filter" onclick="reveal()">Search</button>
+        <button data-testid="send" onclick="writes++">Preview</button>
+        <iframe src="/inner" title="Filters"></iframe>
+        <section></section><aside hidden><h2>Side result</h2><canvas></canvas></aside></main>
+        <script>
+        let searches = 0, writes = 0;
+        for (let i = 0; i < 130; i++)
+          document.querySelector('section').insertAdjacentHTML('beforeend', '<button>Row '+i+'</button>');
+        function reveal() {
+          searches++;
+          setTimeout(() => {
+            document.querySelector('aside').hidden = false;
+            document.querySelector('canvas').getContext('2d').fillText('Painted only', 10, 20);
+          }, 150);
+        }
+        </script>""",
         )
     if path == "/long":
         grid = "".join(f"<button>Choice {i} {'x' * 150 if i > 65 else ''}</button>" for i in range(270))

@@ -23,7 +23,6 @@ if TYPE_CHECKING:
 
 LOGIN_TIMEOUT = 600
 LOGIN = "Run /dokimos:setup for personal auth login, then call browser_reset(reload_auth=true)."
-BUSY = "BUSY. Release the owning Dokimos session with browser_reset(reload_auth=false) or close it."
 
 
 def _check(path: Path, mode: int) -> None:
@@ -93,9 +92,9 @@ def profile(cfg: WorkspaceConfig, create: bool = False) -> Iterator[Path]:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
-            raise ValueError(BUSY) from exc
+            raise ValueError("BUSY. Dokimos profile is in use. Ask its owner to release it.") from exc
         if os.path.lexists(path / "SingletonLock"):
-            raise ValueError(BUSY)
+            raise ValueError("LOCK_PRESENT. Owner unknown. Stop and use /dokimos:setup.")
         yield path
     finally:
         os.close(fd)
@@ -135,7 +134,7 @@ async def browser_page(
                 yield await initial_page(context, interactive)
     except Error as exc:
         if "SingletonLock" in str(exc) or "Opening in existing browser session" in str(exc):
-            raise ValueError(BUSY) from exc
+            raise ValueError("BUSY. Browser reported a launch conflict. Check /dokimos:setup.") from exc
         raise ValueError("Browser unavailable or timed out.") from exc
 
 
@@ -182,11 +181,9 @@ def auth_command(cfg: WorkspaceConfig, action: str, live: bool) -> int:
             if login:
                 print("Sign in personally and close the browser when ready. You have 10 minutes.", flush=True)
             status = asyncio.run(_online(cfg, path, login)) if login or live else "UNCHECKED"
-    except ValueError as exc:
+    except (ValueError, PermissionError) as exc:
         status = str(exc)
     except TimeoutError:
         status = "Login timed out."
-    except PermissionError as exc:
-        status = str(exc)
     print(status)
     return int(status != "VALID")

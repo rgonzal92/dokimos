@@ -28,11 +28,14 @@ def test_plugin_contract(tmp_path: Path) -> None:
     assert (ROOT / entry["source"]).resolve() == ROOT
     skills = {path.parent.name for path in (ROOT / "skills").glob("*/SKILL.md")}
     assert skills == {"setup", "map", "test", "explore", "debrief"}
+    for name in skills:
+        metadata = (ROOT / "skills" / name / "SKILL.md").read_text().split("---")[1]
+        assert "disable-model-invocation: true" in metadata and "\nallowed-tools:" not in metadata
     assert "/dokimos:debrief" in (ROOT / "README.md").read_text()
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
     packages = tomllib.loads((ROOT / "uv.lock").read_text())["package"]
     locked = next(p for p in packages if p["name"] == "dokimos")
-    assert manifest["version"] == project["version"] == locked["version"] == __version__ == "0.1.2"
+    assert manifest["version"] == project["version"] == locked["version"] == __version__ == "0.1.3"
     prefix = '"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}"'
     setup = (ROOT / "skills/setup/SKILL.md").read_text()
     assert "disable-model-invocation: true" in setup and len(setup.splitlines()) < 60
@@ -46,6 +49,16 @@ def test_plugin_contract(tmp_path: Path) -> None:
         "max_lines (integer)",
         "all optional",
         "permission to reconnect once",
+        "/mcp` → Dokimos → View tools → `browser_snapshot",
+        "match, mismatch or unknown",
+        "Never infer required fields from bullets",
+        "one approval",
+        "Never ask twice",
+        "Never remove a lock or stop a process tree",
+        "respect client prompts",
+        "Do not repeat",
+        "Skip a redundant reset",
+        "this connection",
     ):
         assert rule in setup
     assert setup.index("reload_auth=false") < setup.index("/mcp") < setup.index("Stop on continued mismatch")
@@ -55,12 +68,23 @@ def test_plugin_contract(tmp_path: Path) -> None:
     assert "doctor --jira" in setup and "usage:" in command(tmp_path, "doctor", "--jira", "--help")
     assert setup.index("keyring") < setup.index("explicit permission") < setup.index("`auth login`")
     assert "Never remove a lock" in setup and "symlinks" in setup.lower()
+    login = setup.index("`auth login`")
+    assert setup.index("auth status --live") < login < setup.rindex("auth status --live")
+    assert setup.rindex("auth status --live") < setup.index("reload_auth=true")
     for skill in ("setup", "test", "explore"):
         rules = (ROOT / "skills" / skill / "SKILL.md").read_text()
-        assert rules.index("reload_auth=false") < rules.index("auth login") < rules.index("reload_auth=true")
-        assert "BUSY" in rules and "VALID" in rules
+        assert (
+            rules.index("reload_auth=false")
+            < rules.index("auth status --live")
+            < rules.index("reload_auth=true")
+        )
+        assert "BUSY" in rules and "LOCK_PRESENT" in rules and "VALID" in rules
         assert "Never edit counted.allow" in rules
         if skill != "setup":
+            assert f"`{prefix} auth status --live`" in rules and "auth login" not in rules
+            assert rules.index("auth status --live") < rules.index("VALID") < rules.index("reload_auth=true")
+            assert "only if needed" in rules and "already released" in rules
+            assert "restored tabs" in rules and "Never retry" in rules
             assert "Never bypass" in rules
         for phrase in (
             "active selection",
@@ -97,7 +121,7 @@ def test_plugin_contract(tmp_path: Path) -> None:
             commands.add(" ".join(words))
             assert "usage:" in command(tmp_path, *args, "--help")
     assert tools == {tool["name"] for tool in TOOLS}
-    assert commands == {"map sync", "doctor", "context", "auth login", "finding add"}
+    assert commands == {"map sync", "doctor", "context", "auth status", "finding add"}
 
 
 @pytest.mark.parametrize("skill", ["test", "explore"])
@@ -126,6 +150,18 @@ def test_research_before_browser_use(skill: str) -> None:
         assert part in text[: first_tool.start()]
     for rule in (
         "same batch",
+        '{"op":"goto","target":"/sample"}',
+        "unscoped",
+        "verify the effect",
+        "macros",
+        "No bypass",
+        "cursor alone",
+        "until found",
+        "wait for readiness before a fresh snapshot",
+        "current ref",
+        "partial search",
+        "whole page",
+        "unseen content",
         "unique ready marker",
         "Never guess the next frame",
         "specific control for press",
@@ -138,6 +174,16 @@ def test_research_before_browser_use(skill: str) -> None:
         "new dated report",
     ):
         assert rule in text
+
+
+def test_ticketless_expectations() -> None:
+    rules = (ROOT / "skills/explore/SKILL.md").read_text()
+    before, after = rules.split("3. Use staging only.")
+    for phrase in ("Never invent", "one grouped question", "prediction and source", "observation", "unknown"):
+        assert phrase in before
+    for phrase in ("user-directed", "no retroactive", "BLOCKED", "never give overall PASS", "safe cases"):
+        assert phrase in after
+    assert "missing criteria before browser use" in (ROOT / "skills/test/SKILL.md").read_text()
 
 
 def test_debrief_contract() -> None:
@@ -301,14 +347,17 @@ async def test_ticket_to_reuse(tmp_path: Path) -> None:
         save = {"op": "click", "target": _ref(first, "button Choice 0"), "save_as": "first"}
         await client.tool("browser_act", steps=[save])
         preview = await client.tool("browser_snapshot")
-        assert "main Choices" in preview.splitlines()[1] and preview.splitlines()[2] == "Cached: first"
+        assert (
+            "main Choices" in preview.splitlines()[1]
+            and preview.splitlines()[2] == "Cached (effects unknown): first"
+        )
         tree = await client.tool("browser_snapshot", max_lines=1)
-        assert "main Choices" in tree and "Cached:" not in tree and "pass scope=" not in tree
+        assert "main Choices" in tree and "Cached" not in tree and "pass scope=" not in tree
         choices: list[int] = []
         cache_rows = 0
         while True:
             choices.extend(map(int, re.findall(r"Choice (\d+)", tree)))
-            cache_rows += tree.count("Cached: first")
+            cache_rows += tree.count("Cached (effects unknown): first")
             if "next=" not in tree:
                 break
             assert len(choices) <= 270

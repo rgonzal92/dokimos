@@ -22,7 +22,7 @@ from dokimos.store import db
 from dokimos.store import navigation as nav
 from dokimos.store.findings import normalize_route
 
-LOGIN = auth.LOGIN
+SAVED_EXPIRY = "Saved sign-in unverified. Check auth status --live with permission."
 
 
 class BrowserSession:
@@ -49,6 +49,7 @@ class BrowserSession:
             self.page.set_default_navigation_timeout(30000)
             self.view = Snapshot(self.page)
             self.monitor = Monitor(self.page, self.cfg.app)
+            self.expiry_hint = SAVED_EXPIRY if reload_auth else "Temporary browser. Check saved sign-in."
             self.location: tuple[str, str | None, int] = ("", None, 0)
             self.expired = False
             self.resources = stack.pop_all()
@@ -57,7 +58,7 @@ class BrowserSession:
         self.expired = self.monitor.expired or self.cfg.app.signing_in(self.page.url)
         if self.expired or self.page.is_closed():
             await self.close()
-            raise ValueError(LOGIN if self.expired else "Window closed. Call browser_reset.")
+            raise ValueError(self.expiry_hint if self.expired else "Window closed. Call browser_reset.")
         if self.page.url != "about:blank" and not self.cfg.app.allowed(self.page.url):
             raise ValueError("Outside configured application. Call browser_reset.")
 
@@ -76,7 +77,7 @@ class BrowserSession:
 
     async def snapshot(self, scope: str | None = None, max_lines: int = 55, cursor: str | None = None) -> str:
         if self.expired:
-            raise ValueError(LOGIN)
+            raise ValueError(self.expiry_hint)
         if not self.resources:
             await self.reset(self.reload_auth)
         await self._check_page()
@@ -150,9 +151,10 @@ class BrowserSession:
         if not 1 <= len(steps) <= 20 or not re.fullmatch(r"[a-zA-Z0-9][\w.-]{0,79}", run_id):
             raise ValueError("Use 1 to 20 steps and a simple run ID.")
         for step in steps:
-            if step.op == "goto" and step.scope is not None:
-                return StepResult(False, 0, "", error="Use goto without a scope.")
-            if not (step.target or "").strip():
+            blank = not (step.target or "").strip()
+            if step.op == "goto" and (blank or step.scope is not None or step.value is not None):
+                return StepResult(False, 0, "", error="Put goto URL in target. Omit scope and value.")
+            if blank:
                 if step.op == "wait":
                     return StepResult(False, 0, "", error="Give wait a visible target like text:Details.")
                 if step.op == "press" and step.scope is not None:
@@ -165,7 +167,7 @@ class BrowserSession:
             if not save_macro.strip() or mask(data) != data or unsafe:
                 raise ValueError("Use a macro name and omit scripts and sensitive values.")
         if self.expired:
-            return StepResult(False, 0, "", auth_expired=True, error=LOGIN)
+            return StepResult(False, 0, "", auth_expired=True, error=self.expiry_hint)
         if not self.resources:
             await self.reset(self.reload_auth)
 
@@ -215,7 +217,7 @@ class BrowserSession:
             )
         expired = self.monitor.expired or self.cfg.app.signing_in(self.page.url)
         if expired:
-            error = LOGIN
+            error = self.expiry_hint
         url, route, _ = self._location()
         if (screenshot or error) and url and not expired:
             with suppress(Error, OSError, ValueError):

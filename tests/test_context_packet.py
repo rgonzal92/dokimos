@@ -10,11 +10,33 @@ import msgspec
 import pytest
 
 from dokimos.core.config import Jira
-from dokimos.core.models import Finding, MacroStep
+from dokimos.core.models import Finding, Locator, MacroStep
 from dokimos.jira.client import flatten_adf, read_ticket, ticket_key
 from dokimos.store import db, findings, navigation
 from dokimos.surface.context_packet import SECTIONS
 from sample_code import command, history, workspace
+
+
+def test_route_only_cached_effects(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    command(tmp_path, "map", "sync")
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        page = navigation.ensure_page(conn, "/orders")
+        for name in ("add", "search", "enviar", "5 pending"):
+            navigation.upsert_locator(conn, Locator(page, name, "#drawer", test_id=name))
+        navigation.save_macro(conn, "preview", page, [MacroStep("click", "send")])
+        packet = command(tmp_path, "context", "/orders")
+        heading = "## Cached Locators & Macros (effects unknown)"
+        assert packet.index(heading) < packet.index("5 pending") < packet.index("macros [preview]")
+        assert all(name in packet for name in ("search", "enviar", "add"))
+        for i in range(25):
+            navigation.upsert_locator(conn, Locator(page, f"item_{i}_" + "x" * 40, test_id=str(i)))
+    clipped = command(tmp_path, "context", "/orders")
+    assert heading in clipped and "item_0_" in clipped and "macros [preview]" not in clipped
+    assert len(clipped) <= 6000
+    brief = clipped.split("## Touched Files")[0]
+    assert "/orders" in brief and "\nCriteria\n" not in brief and "BLOCKED" not in brief
+    assert "Code max 8" in clipped
 
 
 def test_ticket_and_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

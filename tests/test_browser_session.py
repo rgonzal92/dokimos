@@ -15,7 +15,7 @@ import pytest_asyncio
 from playwright.async_api import BrowserContext, Locator, Page
 
 from dokimos.browser import auth
-from dokimos.browser.session import LOGIN, BrowserSession
+from dokimos.browser.session import BrowserSession
 from dokimos.core.config import App, Browser, WorkspaceConfig
 from dokimos.core.models import MacroStep as Step
 from dokimos.store import db
@@ -169,12 +169,20 @@ async def test_batch_validation_before_input(app: BrowserSession) -> None:
         Step("wait", " \t"),
         Step("goto", "/spaces", scope=scope),
         Step("goto", "/spaces", scope=""),
+        Step("goto"),
+        Step("goto", "  "),
+        Step("goto", value="/private"),
+        Step("goto", value=app.cfg.app.base_url + "/private"),
+        Step("goto", "/spaces", value=""),
+        Step("goto", "/spaces", value="/private"),
         Step("press", value="Tab", scope=scope),
         Step("press", " ", "Tab", scope="s0:f999"),
         Step("press", "", "Tab", scope=""),
     ):
         result = await app.act([Step("click", "text:Open"), invalid])
         assert not result.ok and result.steps_completed == 0 and invalid.op in str(result.error)
+        if invalid.op == "goto":
+            assert "target" in str(result.error) and "private" not in str(result.error)
     assert await app.page.evaluate("eventsSeen") == []
     assert (await app.act([Step("press", "css:#amount", "a", scope=scope)])).ok
     assert (await app.act([Step("press", value="b")])).ok
@@ -347,8 +355,11 @@ async def test_document_trigger_is_not_content_evidence(app: BrowserSession) -> 
 
 async def test_expiration_and_reset(app: BrowserSession) -> None:
     result = await app.act([HOME, Step("eval", value="fetch('/401').then(r => r.status)"), HOME])
-    assert result.auth_expired and result.error == LOGIN and result.steps_completed == 1
-    with pytest.raises(ValueError, match="auth login"):
+    assert result.auth_expired and result.steps_completed == 1 and not result.screenshot_path
+    assert result.error and "Temporary" in result.error and "saved" in result.error
+    assert "auth login" not in result.error
+    assert (await app.act([HOME])).error == result.error
+    with pytest.raises(ValueError, match="Temporary"):
         await app.snapshot()
     await app.reset(False)
     result = await app.act([Step("goto", "/redirect")])
@@ -375,7 +386,12 @@ async def test_expiration_and_reset(app: BrowserSession) -> None:
     await app.reset()
     await app.act([HOME])
     assert await app.page.evaluate("localStorage.sample") == "yes"
-    assert (await app.act([Step("goto", "/redirect")])).auth_expired
+    expired = await app.act([Step("goto", "/redirect")])
+    assert expired.auth_expired and expired.error and "Saved" in expired.error
+    assert "auth status --live" in expired.error and not expired.screenshot_path
+    assert (await app.act([HOME])).error == expired.error
+    with pytest.raises(ValueError, match="Saved"):
+        await app.snapshot()
     with auth.profile(app.cfg):
         pass
 
@@ -455,6 +471,34 @@ async def test_live_session(app: BrowserSession, monkeypatch: pytest.MonkeyPatch
     await app.close()
 
 
+@pytest.mark.parametrize(
+    ("path", "status", "expired", "errors"),
+    [
+        ("/ignored", 401, True, 0),
+        ("/tracked", 401, True, 1),
+        ("/ignored", 200, False, 0),
+        ("/tracked", 403, False, 1),
+        ("https://other.test/resource", 401, False, 0),
+    ],
+)
+async def test_expiry_and_http_counts(path: str, status: int, expired: bool, errors: int) -> None:
+    from unittest.mock import MagicMock
+
+    from dokimos.browser.monitors import Monitor
+
+    page = MagicMock()
+    base = "https://app.example.test"
+    monitor = Monitor(page, App(base, ignore_noise=("/ignored",)))
+    listeners = {event: callback for (event, callback), _ in page.on.call_args_list}
+    url = base + path if path.startswith("/") else path
+    request = MagicMock(url=url, resource_type="fetch", method="GET")
+    listeners["request"](request)
+    await listeners["response"](MagicMock(request=request, url=url, status=status, headers={}))
+    listeners["requestfinished"](request)
+    assert monitor.expired is expired
+    assert monitor.drain()[1]["http"] == errors
+
+
 async def test_observation_batches() -> None:
     from unittest.mock import MagicMock
 
@@ -522,6 +566,31 @@ async def test_observation_batches() -> None:
     assert not any(monitor.drain()[1].values()) and counts["graphql_errors"] == 3
 
 
+async def test_panel_outside_frame(app: BrowserSession) -> None:
+    assert (await app.act([Step("goto", "/panel")])).ok
+    assert "Side result" not in await app.snapshot(max_lines=200)
+    result = await app.act([Step("click", "text:Search"), Step("wait", "text:Side result")])
+    assert result.ok
+    page = await app.snapshot()
+    scope = ref(page, "button Details").split("e")[0]
+    child = await app.snapshot(scope=scope)
+    assert "Details" in child and "Side result" not in child
+    whole = await app.snapshot(max_lines=200)
+    assert "Side result" in whole and "Painted only" not in whole
+    assert await app.page.evaluate(
+        "document.querySelector('canvas').getContext('2d').getImageData(0,0,120,40).data.some(x=>x)"
+    )
+    assert await app.page.evaluate("[searches, writes]") == [1, 0]
+
+    from dokimos.core.models import Locator as Saved
+
+    page_id = nav.ensure_page(app.conn, "/panel")
+    for i in range(25):
+        nav.upsert_locator(app.conn, Saved(page_id, f"alias_{i:02}_" + "x" * 32, test_id=str(i)))
+    clipped = (await app.snapshot()).splitlines()[2]
+    assert clipped.startswith("Cached (effects unknown): alias_00_") and "alias_24" not in clipped
+
+
 async def test_grid_continuation(app: BrowserSession) -> None:
     from dokimos.core.models import Locator as Saved
 
@@ -540,9 +609,9 @@ async def test_grid_continuation(app: BrowserSession) -> None:
             assert len(rows) <= limit and "main Choices" in rows[0] and "next=" in rows[-1]
             assert "pass scope=" not in tree
             if cached and limit >= 55:
-                assert rows[1].startswith("Cached: saved_0, ") and "saved_24" in rows[1]
+                assert rows[1].startswith("Cached (effects unknown): saved_0, ") and "saved_24" in rows[1]
             else:
-                assert "Cached:" not in tree
+                assert "Cached" not in tree
     first = await app.snapshot(max_lines=1)
     cursor = first.split("next=")[1].split()[0]
     assert len(first.splitlines()) == 3
@@ -557,7 +626,7 @@ async def test_grid_continuation(app: BrowserSession) -> None:
         body = "\n".join(part.splitlines()[1:-1])
         assert len(body) <= 6000 and len(body.splitlines()) <= 200 and "hidden" not in body
         items.extend(map(int, re.findall(r"Choice (\d+)", body)))
-        cache_rows += body.count("Cached:")
+        cache_rows += body.count("Cached (effects unknown):")
         if "next=" not in body:
             break
         part = await app.snapshot(max_lines=200, cursor=body.split("next=")[-1].split()[0])

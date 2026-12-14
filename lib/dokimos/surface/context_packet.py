@@ -18,7 +18,7 @@ SECTIONS = (
     ("Impacted Pages & Iframes (with sample URLs)", 600),
     ("Component-to-Backend Chain (repo:path:line)", 1100),
     ("Validation Constraints, Guards & Feature Flags (Edge-Case Seeds)", 850),
-    ("Cached Locators & Macros", 500),
+    ("Cached Locators & Macros (effects unknown)", 500),
     ("Known Open Findings", 350),
 )
 

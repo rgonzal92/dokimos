@@ -198,6 +198,20 @@ def run(*args: str, code: int = 0) -> str:
     return result.stdout + result.stderr
 
 
+def test_developer_usage(workspace: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for supplied in (False, True):
+        for name in ("CLAUDE_PLUGIN_ROOT", "CLAUDE_PLUGIN_DATA", "CLAUDE_PROJECT_DIR"):
+            if supplied:
+                monkeypatch.setenv(name, str(workspace))
+            else:
+                monkeypatch.delenv(name, raising=False)
+        for message in (run("--help"), run(code=2)):
+            assert "usage: dokimos " in message and str(workspace) not in message
+        assert "LOCK_PRESENT" in run("auth", "--help")
+        hint = run("finding", "list", code=2)
+        assert "/dokimos:setup" in hint and "init" in hint and "dokimos init" not in hint
+
+
 def test_init_and_doctor(workspace: Path) -> None:
     assert "init" in run("finding", "list", code=2)
     run("init")
@@ -222,7 +236,8 @@ def test_init_and_doctor(workspace: Path) -> None:
     cli.CONFIG.write_text(local.replace('root="."', 'root="missing"'))
     assert "FAIL" in run("doctor", code=1)
     cli.CONFIG.write_text("broken settings")
-    assert "config.toml" in run("doctor", code=1)
+    hint = run("doctor", code=1)
+    assert "config.toml" in hint and "/dokimos:setup" in hint and "dokimos init" not in hint
 
 
 def test_finding_commands(workspace: Path) -> None:

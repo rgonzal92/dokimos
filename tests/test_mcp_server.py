@@ -28,7 +28,7 @@ async def test_conversation(tmp_path: Path) -> None:
     async with launch(tmp_path) as client:
         init = await client.request("initialize", protocolVersion="2024-11-05", capabilities={})
         assert init["result"]["protocolVersion"] == "2024-11-05"
-        assert init["result"]["serverInfo"] == {"name": "dokimos", "version": "0.1.2"}
+        assert init["result"]["serverInfo"] == {"name": "dokimos", "version": "0.1.3"}
         assert init["result"]["capabilities"] == {"tools": {}}
         client.send(method="notifications/initialized")
         assert (await client.request("ping", "alive"))["result"] == {}
@@ -107,6 +107,8 @@ async def test_bad_messages_and_recovery(tmp_path: Path) -> None:
             ("browser_act", {"steps": [{"op": "unknown"}]}),
             ("browser_act", {"steps": [{"op": "click", "extra": True}]}),
             ("browser_act", {"steps": [click, {"op": "wait", "target": 100}]}),
+            ("browser_act", {"steps": [click, {"op": "goto", "value": 100}]}),
+            ("browser_act", {"steps": [click, {"op": "goto", "target": False}]}),
             ("browser_act", {"steps": [click, {"op": "eval", "expression": "private"}]}),
             ("browser_snapshot", {"max_lines": True}),
             ("browser_reset", {"reload_auth": "false"}),
@@ -119,6 +121,10 @@ async def test_bad_messages_and_recovery(tmp_path: Path) -> None:
             {"op": "press", "scope": "s0:f999", "value": "Tab"},
             {"op": "press", "scope": "", "target": " ", "value": "Tab"},
             {"op": "goto", "target": "/private", "scope": ""},
+            {"op": "goto", "value": "/private"},
+            {"op": "goto", "target": "/private", "value": "/other"},
+            {"op": "goto", "target": None},
+            {"op": "goto", "target": "   "},
         ):
             text = await client.tool("browser_act", steps=[click, invalid], error=True)
             result = msgspec.json.decode(text)
@@ -130,6 +136,12 @@ async def test_bad_messages_and_recovery(tmp_path: Path) -> None:
             "browser_act", steps=[{"op": "goto", "target": "/"}], run_id="..", error=True
         )
         await client.tool("browser_reset", reload_auth=False)
+        first = await client.tool(
+            "browser_act", steps=[{"op": "goto", "target": "/", "value": None, "scope": None}]
+        )
+        absolute = msgspec.json.decode(first)["current_url"]
+        assert absolute.startswith("http://127.0.0.1:")
+        await client.tool("browser_act", steps=[{"op": "goto", "target": absolute}])
         blocked = [{"op": "goto", "target": "https://example.test/?token=hidden"}]
         failure = await client.tool("browser_act", steps=blocked, error=True)
         assert "hidden" not in failure and not msgspec.json.decode(failure)["ok"]
@@ -162,6 +174,41 @@ async def test_more(tmp_path: Path) -> None:
         assert "Choice 1" in await client.tool("browser_snapshot", cursor=cursor)
         await client.tool("browser_reset", reload_auth=False)
         await client.tool("browser_snapshot", cursor=cursor, error=True)
+
+
+async def test_panel_after_two_pages(tmp_path: Path) -> None:
+    async with launch(tmp_path) as client:
+        await client.tool("browser_reset", reload_auth=False)
+        await client.tool(
+            "browser_act",
+            steps=[
+                {"op": "goto", "target": "/panel"},
+                {"op": "wait", "target": "testid:send", "save_as": "preview"},
+                {"op": "wait", "target": "testid:filter", "save_as": "search"},
+            ],
+        )
+        tree = await client.tool("browser_snapshot")
+        assert "Cached (effects unknown): preview, search" in tree and "Side result" not in tree
+        await client.tool(
+            "browser_act",
+            steps=[
+                {"op": "wait", "target": "text:Search"},
+                {"op": "click", "target": "search"},
+                {"op": "wait", "target": "text:Side result"},
+            ],
+        )
+        first = await client.tool("browser_snapshot")
+        cursor = first.split("next=")[1].split()[0]
+        second = await client.tool("browser_snapshot", cursor=cursor)
+        assert "Side result" not in first + second and "next=" in second
+        assert "Invalid cursor" in await client.tool("browser_snapshot", cursor=cursor, error=True)
+        third = await client.tool("browser_snapshot", cursor=second.split("next=")[1].split()[0])
+        assert "Side result" in third and "next=" not in third and "Painted only" not in third
+        rows = re.findall(r"button Row (\d+)", first + second + third)
+        assert list(map(int, rows)) == list(range(130))
+        assert set(re.findall(r"(s\d+):", first + second + third)) == {cursor.split(":")[0]}
+        counts = await client.tool("browser_act", steps=[{"op": "eval", "value": "[searches,writes]"}])
+        assert "[1,0]" in msgspec.json.decode(counts)["eval_results"][0]
 
 
 async def test_scope_and_partial_grid_evidence(tmp_path: Path) -> None:
@@ -242,8 +289,8 @@ async def test_profile_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         old = Path(".dokimos/auth/state.enc")
         old.parent.mkdir()
         old.write_text("preserved")
-        with auth.profile(settings, True):
-            pass
+        with auth.profile(settings, True) as path:
+            marker = path / "SingletonLock"
 
         async def status(expected: str) -> None:
             proc = await asyncio.create_subprocess_exec(
@@ -258,10 +305,42 @@ async def test_profile_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
             assert not err and out.decode().startswith(expected)
             assert proc.returncode == int(expected != "VALID")
 
-        assert "selection" in await client.tool("browser_reset")
-        await status("BUSY")
         await client.tool("browser_reset", reload_auth=False)
-        await status("VALID")
+        marker.symlink_to("synthetic-99999999")
+        try:
+            await status("LOCK_PRESENT. Owner unknown.")
+            error = await client.tool("browser_reset", error=True)
+            assert error.startswith("LOCK_PRESENT. Owner unknown.")
+            assert "synthetic" not in error and "BUSY" not in error
+            assert str(marker.readlink()) == "synthetic-99999999"
+        finally:
+            marker.unlink()
+        saved = await client.tool("browser_reset")
+        assert "Saved profile" in saved and "workspace selection" in saved
+        await status("BUSY. Dokimos")
+        await client.tool(
+            "browser_act",
+            steps=[
+                {"op": "goto", "target": "/"},
+                {"op": "eval", "value": "localStorage.ready='yes'"},
+            ],
+        )
+        protected = [{"op": "goto", "target": "/protected"}]
+        for _ in range(2):
+            temporary = await client.tool("browser_reset", reload_auth=False)
+            assert "Temporary" in temporary and "without saved sign-in" in temporary
+            assert "before protected" in temporary
+            assert saved.splitlines()[0] == temporary.splitlines()[0]
+            await status("VALID")
+            failed = msgspec.json.decode(await client.tool("browser_act", steps=protected, error=True))
+            assert failed["auth_expired"] and "Temporary" in failed["error"]
+            assert not failed["screenshot_path"]
+        await client.tool("browser_reset")
+        await client.tool("browser_act", steps=protected)
+        assert "Protected" in await client.tool("browser_snapshot")
+        failure = await client.tool("browser_act", steps=[{"op": "goto", "target": "/session"}], error=True)
+        expired = msgspec.json.decode(failure)
+        assert expired["auth_expired"] and "auth status --live" in expired["error"]
         await status("VALID")
         await client.tool("browser_reset")
         await client.tool("browser_act", steps=[{"op": "goto", "target": "/"}])

@@ -98,5 +98,5 @@ class Snapshot:
 
         walk(tree)
         if intents:
-            lines.insert(1, "Cached: " + ", ".join(intents[:25]))
+            lines.insert(1, "Cached (effects unknown): " + ", ".join(intents[:25]))
         self.rows = [evidence_text(" ".join(line.splitlines()))[:500] for line in lines]
