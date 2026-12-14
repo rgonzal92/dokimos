@@ -73,9 +73,15 @@ def packet(conn: sqlite3.Connection, config: WorkspaceConfig, target: str, paste
     if not key:
         targets = [target]
     impact = compute_impact(conn, targets)
-    brief = [f"{key} {cap_lines(ticket.summary, 3, 240)}".strip()]
-    if (key or paste is not None) and not ticket.criteria:
-        brief.append("BLOCKED. Missing criteria. Supply a local copy with --paste @file.")
+    brief = []
+    if (key or paste is not None) and not ticket.failed:
+        state = (
+            "Criteria found."
+            if ticket.criteria
+            else "No formal criteria. Example: Acceptance Criteria: Show the summary"
+        )
+        brief.append(f"Ticket read. {state}")
+    brief.append(cap_lines(f"{key} {ticket.summary}".strip(), 3, 240))
     for label, body, limit in (
         ("Criteria", ticket.criteria, 670),
         ("Details", ticket.description, 300),
@@ -115,7 +121,9 @@ def packet(conn: sqlite3.Connection, config: WorkspaceConfig, target: str, paste
                 (page_id,),
             )
         )
-    files = touched or (["Keyword matches only", *dict.fromkeys(targets)] if key and targets else [])
+    files = touched
+    if key and targets and not touched:
+        files = ["Keyword matches only. Impact is tentative.", *dict.fromkeys(targets)]
     bodies = (brief, files, pages, impact.chain, [warning, *impact.rules], controls, bugs)
     body = "\n\n".join(
         f"## {title}\n" + fence("\n".join(filter(None, lines)) or "None", max_chars=size)

@@ -512,7 +512,8 @@ async def test_ticket_to_reuse(tmp_path: Path) -> None:
         assert "verify count" in brief and "/orders" in brief and "/invoices" in brief
         assert "/extra" not in brief and "StatusValidator" in brief
         cli.run.return_value.stdout = '{"summary":"No criteria"}'
-        assert "BLOCKED" in packet(conn, cfg, "DEMO-102")
+        assert "No formal criteria" in packet(conn, cfg, "DEMO-102")
+        assert "Unsourced cases stay BLOCKED" in (ROOT / "skills/test/SKILL.md").read_text()
     async with launch(tmp_path) as client:
         await client.tool("browser_reset", reload_auth=False)
         await client.tool("browser_act", steps=[{"op": "goto", "target": "/long"}])

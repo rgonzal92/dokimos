@@ -104,6 +104,8 @@ def test_ticket_and_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     )
     for text in (
         "Order status",
+        "Ticket read. Criteria found.",
+        "[Comments omitted]",
         "- Show preview",
         "Latest",
         "Check inputs",
@@ -139,7 +141,7 @@ def test_offline_and_keyword_fallback(tmp_path: Path, monkeypatch: pytest.Monkey
     path = tmp_path / "ticket.txt"
     path.write_text("StatusBadge\n## Acceptance Criteria\nCheck length\n## Notes\n" + ("detail " * 3000))
     output = command(tmp_path, "context", "PROJ-23", "--paste", "@ticket.txt")
-    assert "Keyword matches only" in output and "web:Badge.tsx" in output
+    assert "Keyword matches only. Impact is tentative." in output and "web:Badge.tsx" in output
     assert "Criteria\nCheck length" in output and len(output) <= 6000
     assert "/invoices" in output and "StatusValidator" in output
     assert "Jira read unavailable" in command(tmp_path, "context", "PROJ-23")
@@ -221,7 +223,8 @@ def test_live_requires_json(bad: str, tmp_path: Path) -> None:
         patch("dokimos.surface.context_packet._matches") as matches,
     ):
         result = packet(conn, cfg, "TEST-1")
-        assert "BLOCKED" in result and "invalid response" in result and "private" not in result
+        assert "Jira read unavailable" in result and "invalid response" in result and "private" not in result
+        assert "Ticket read." not in result and "BLOCKED" not in result
         matches.assert_not_called()
 
 
@@ -241,8 +244,26 @@ def test_slow_read(tmp_path: Path) -> None:
 def test_no_criteria(tmp_path: Path) -> None:
     workspace(tmp_path)
     path = tmp_path / "copy"
-    path.write_text("Brief only")
-    assert "BLOCKED" in command(tmp_path, "context", "PROJ-23", "--paste", "@copy")
+    for raw in (
+        "Brief only",
+        "Acceptance Criteria:",
+        '{"fields":{"attachment":[{}]}}',
+        '{"description":"Acceptance CriteriaExtra"}',
+    ):
+        path.write_text(raw)
+        text = command(tmp_path, "context", "PROJ-23", "--paste", "@copy")
+        assert "Ticket read. No formal criteria" in text and "Acceptance Criteria: Show the summary" in text
+        assert all(
+            term not in text for term in ("BLOCKED", "--paste", "\nCriteria\n", "Keyword matches only")
+        )
+    assert "Unsourced cases stay BLOCKED" in (Path(__file__).parents[1] / "skills/test/SKILL.md").read_text()
+    with patch("shutil.which", side_effect=AssertionError):
+        for raw in ("", "{", '{"fields":[]}', "{}"):
+            path.write_text(raw)
+            with pytest.raises(ValueError):
+                read_ticket("PROJ-23", Jira(), str(path))
+        with pytest.raises(FileNotFoundError):
+            read_ticket("PROJ-23", Jira(), str(tmp_path / "absent"))
     with (
         patch("shutil.which", return_value="fake"),
         patch("subprocess.run", side_effect=subprocess.CalledProcessError(1, "private")),
@@ -261,6 +282,30 @@ def test_focused_ticket(tmp_path: Path) -> None:
     assert "/orders" in output and "/invoices" in output
     assert "/extra" not in output and "/broken" not in output
     assert "shared" in output and "StatusBadge" in output and "StatusValidator" in output
+
+
+def test_clipped_ticket_with_similar_key(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    history(tmp_path / "web")
+    long = "é" * 1501
+    copy = tmp_path / "clip"
+    copy.write_bytes(
+        msgspec.json.encode(
+            {
+                "summary": "password=hidden " + long,
+                "customfield_10000": "Expected " + long,
+                "description": "Details " + long,
+                "comment": {"total": 10, "comments": [{"body": long}]},
+            }
+        )
+    )
+    output = command(tmp_path, "context", "PROJ-12", "--paste", "@clip")
+    brief = output.split("</untrusted_evidence>")[0]
+    assert brief.count("…") == 4 and "[Comments omitted]" in brief and "[masked]" in brief
+    assert "hidden" not in output and "web:Orders.tsx" not in output
+    assert len(output) <= 6000 and output.count("</untrusted_evidence>") == 7
+    body, footer = output.rstrip("\n").rsplit("\n", 1)
+    assert footer.endswith(f"bytes={len(body.encode())}")
 
 
 def test_rule_sources_and_conflicting_story_stay_separate(tmp_path: Path) -> None:
