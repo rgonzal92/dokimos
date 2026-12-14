@@ -154,6 +154,39 @@ def _finding(args: argparse.Namespace) -> int:
     return 0
 
 
+def _map(args: argparse.Namespace) -> int:
+    from dokimos.core.sanitize import fence
+
+    with closing(db.connect(DATABASE)) as conn:
+        if args.command == "impact":
+            from dokimos.codemap.impact import compute_impact
+
+            impact = compute_impact(conn, args.target, args.top)
+            lines = [f"{p['route_pattern']} (30-day changes {p['churn_30d']})" for p in impact.pages]
+            lines.extend(impact.chain + impact.rules)
+        else:
+            from dokimos.codemap.sync import sync_repos
+            from dokimos.core.config import load_config
+
+            stats = sync_repos(conn, load_config().repos, args.full)
+            lines = [" ".join(f"{k}={v}" for k, v in stats.items()), "Most changed routes in 30 days"]
+            lines.extend(
+                f"{route} {count}"
+                for route, count in conn.execute(
+                    """SELECT DISTINCT route_pattern,churn_30d FROM pages JOIN page_nodes USING(page_id)
+                   ORDER BY churn_30d DESC,route_pattern LIMIT 10"""
+                )
+            )
+        print(
+            fence(
+                "\n".join(lines) or "No matches. Run dokimos map sync.",
+                max_lines=max(1, len(lines)),
+                max_chars=30000,
+            )
+        )
+    return 0
+
+
 def main() -> int:
     os.environ.setdefault("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1")
     parser = argparse.ArgumentParser(prog="dokimos")
@@ -161,6 +194,13 @@ def main() -> int:
     commands.add_parser("init", help="Prepare local settings and storage")
     commands.add_parser("doctor", help="Check the local installation")
     commands.add_parser("mcp", help="Serve the browser tools over standard input and output")
+    mapping = commands.add_parser("map", help="Index application source").add_subparsers(
+        dest="action", required=True
+    )
+    mapping.add_parser("sync", help="Refresh changed files").add_argument("--full", action="store_true")
+    impact = commands.add_parser("impact", help="Find affected pages and rules")
+    impact.add_argument("target")
+    impact.add_argument("--top", type=int, default=10)
     auth = commands.add_parser("auth", help="Manage local browser sign-in").add_subparsers(
         dest="action", required=True
     )
@@ -200,6 +240,8 @@ def main() -> int:
             return run(DATABASE)
         if not CONFIG.is_file():
             parser.error("Run dokimos init first")
+        if args.command in ("map", "impact"):
+            return _map(args)
         if args.command == "auth":
             from dokimos.browser.auth import auth_command
             from dokimos.core.config import load_config
