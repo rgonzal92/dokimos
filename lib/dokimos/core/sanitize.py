@@ -1,0 +1,42 @@
+"""Prepare external text for display without trusting embedded instructions."""
+
+import re
+
+_CONTROL = re.compile(
+    r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u00ad\u034f\u061c\u180e\u200b-\u200f"
+    r"\u202a-\u202e\u2060-\u206f\ufeff\U000e0000-\U000e007f]"
+)
+_SECRET = re.compile(
+    r"""(?ix)
+    \b(?:authorization|(?:set-)?cookie|x-api-key)["']?\s*[:=][^\n]*
+    | \bbearer\s+[\w.~+/=-]+
+    | \beyJ[\w-]+\.[\w-]+\.[\w-]*
+    | \b(?:\w*token|api[_-]?key|password|secret|session_?id)["']?\s*[:=]\s*
+      (?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s&,;]+)
+    | (?<=://)[^/\s:@]+:[^/\s@]+@
+    """
+)
+_TAG = re.compile(r"<(?=/?untrusted_evidence\b)", re.I)
+
+
+def clean(text: str) -> str:
+    return _CONTROL.sub("", text.replace("\r\n", "\n").replace("\r", "\n"))
+
+
+def mask(text: str) -> str:
+    return _SECRET.sub("[masked]", clean(text))
+
+
+def cap_lines(text: str, max_lines: int = 55, max_chars: int = 6000) -> str:
+    if max_lines < 1 or max_chars < 1:
+        raise ValueError("Output limits must be positive")
+    lines = text.splitlines()
+    if len(lines) > max_lines:
+        lines = [*lines[: max_lines - 1], f"... (+{len(lines) - max_lines + 1} lines)"]
+    body = "\n".join(lines)
+    return body if len(body) <= max_chars else body[: max_chars - 1] + "…"
+
+
+def fence(text: str, max_lines: int = 55, max_chars: int = 6000) -> str:
+    body = cap_lines(_TAG.sub("&lt;", mask(text)), max_lines, max_chars)
+    return f"<untrusted_evidence>\n{body}\n</untrusted_evidence>"
