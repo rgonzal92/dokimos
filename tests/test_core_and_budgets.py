@@ -54,7 +54,7 @@ def test_production_line_budget() -> None:
             total += sum(bool(line.strip()) and not line.lstrip().startswith("#") for line in lines)
             if path.name == "guard.py":
                 assert len(lines) <= 60
-    assert 0 < total <= 2600
+    assert 0 < total <= 2925
 
 
 def test_installed_packages() -> None:

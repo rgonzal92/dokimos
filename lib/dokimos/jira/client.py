@@ -49,6 +49,8 @@ def flatten_adf(node: Any) -> str:
 
 
 def _parse(raw: str, jira: Jira, *, live: bool = False) -> Ticket:
+    if not raw.strip():
+        raise ValueError("Empty ticket copy")
     if live or raw.lstrip().startswith("{"):
         doc = msgspec.json.decode(raw, type=dict[str, Any])
         fields = doc.get("fields", doc)
@@ -57,21 +59,25 @@ def _parse(raw: str, jira: Jira, *, live: bool = False) -> Ticket:
         summary = flatten_adf(fields.get("summary"))
         description = flatten_adf(fields.get("description"))
         criteria = flatten_adf(fields.get(jira.acceptance_criteria_field))
-        if not (summary + description + criteria).strip():
+        if not (summary + description + criteria).strip() and not fields.get("attachment"):
             raise ValueError("Invalid response")
         comments = fields.get("comment") or fields.get("comments") or []
+        total = 0
         if isinstance(comments, dict):
+            total = comments.get("total", 0)
             comments = comments.get("comments", [])
         if not isinstance(comments, list):
             comments = []
         recent = "\n".join(flatten_adf(c.get("body", c) if isinstance(c, dict) else c) for c in comments[-3:])
+        if isinstance(total, int) and total > len(comments) or len(comments) > 3:
+            recent = "[Comments omitted]\n" + recent
     else:
         summary, _, description = raw.strip().partition("\n")
         if re.match(r"(?i)^[ #*]*acceptance criteria\b", summary):
             summary, description = "", raw.strip()
         criteria = recent = ""
     if not criteria.strip() and (
-        heading := re.search(r"(?im)^[ \t#*]*acceptance criteria[ \t:*]*(?:\n|$|(?=\S))", description)
+        heading := re.search(r"(?im)^[ \t#*]*acceptance criteria\b[ \t:*]*(?:\n|$|(?=\S))", description)
     ):
         tail = description[heading.end() :]
         criteria = re.split(r"(?m)^#{1,6}\s+", tail, maxsplit=1)[0]
