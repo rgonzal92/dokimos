@@ -1,0 +1,59 @@
+"""TEST-011. Traverse in both directions and exercise both command entry points."""
+
+import time
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+
+from dokimos.codemap.impact import compute_impact
+from dokimos.codemap.sync import sync_repos
+from dokimos.store import db
+from sample_code import command, history, workspace
+
+
+def test_shared_impact(tmp_path: Path) -> None:
+    config = workspace(tmp_path)
+    history(tmp_path / "web")
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        sync_repos(conn, config.repos)
+        for target in (
+            "StatusBadge",
+            "StatusValidator",
+            "web:Badge.tsx",
+            "useOrderStore",
+            "/api/status",
+            "/orders",
+        ):
+            start = time.monotonic()
+            impact = compute_impact(conn, target)
+            assert time.monotonic() - start < 0.05
+            assert [p["route_pattern"] for p in impact.pages] == ["/orders", "/invoices"]
+            chain = "\n".join(impact.chain)
+            assert "StatusBadge (web:Badge.tsx:2)" in chain
+            assert "StatusValidator (api:Status.cs:9)" in chain
+            assert "StatusHandler" in chain and "operation Status" in chain
+            for expected in (
+                "Code max 8",
+                "guard_branch",
+                "flag preview",
+                "query_param tab",
+                "storage_key last",
+            ):
+                assert expected in "\n".join(impact.rules)
+        assert [p["route_pattern"] for p in compute_impact(conn, "/other").pages] == ["/other"]
+        assert not compute_impact(conn, "absent").pages
+        with pytest.raises(ValueError):
+            compute_impact(conn, "/orders", 0)
+
+
+def test_commands(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    assert "parsed=8" in command(tmp_path, "map", "sync", "--full")
+    start = time.monotonic()
+    assert "parsed=0" in command(tmp_path, "map", "sync")
+    assert time.monotonic() - start < 0.2
+    output = command(tmp_path, "impact", "StatusBadge", "--top", "1")
+    assert output.startswith("<untrusted_evidence>") and "/orders" not in output
+    assert "/invoices" in output and "Code max 8" in output
+    assert "No matches" in command(tmp_path, "impact", "unknown")

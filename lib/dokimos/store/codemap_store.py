@@ -92,6 +92,7 @@ def link(conn: sqlite3.Connection, churn: dict[tuple[str, str], int]) -> None:
                 lookup["import", name.lower()].add(idx)
                 lookup[repo + ":" + posixpath.splitext(path)[0].removesuffix("/index"), name.lower()].add(idx)
     conn.execute("DELETE FROM code_edges")
+    conn.execute("CREATE INDEX IF NOT EXISTS reverse_edges ON code_edges(dst,src)")
     outgoing: dict[int, set[int]] = defaultdict(set)
     for idx, item in nodes.items():
         repo, path = files[idx]
