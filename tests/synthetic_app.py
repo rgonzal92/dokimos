@@ -27,6 +27,19 @@ def reply(path: str, port: int, frame_port: int) -> tuple[int, str, str]:
         return 404 if path == "/ignored" else int(path[1:]), html, "error"
     if path == "/graphql":
         return 200, "Content-Type: application/json", '{"errors":[{"message":"boom"}]}'
+    if path == "/burst":
+        return (
+            200,
+            html,
+            """
+            <h1>Loaded</h1>
+            <script>for (const suffix of ['', '/html', '/bad', '/empty']) fetch('/graphql'+suffix)</script>
+        """,
+        )
+    if path in {"/graphql/bad", "/graphql/empty"}:
+        return 200, "Content-Type: application/json", "{" if path.endswith("bad") else "[]"
+    if path == "/graphql/html":
+        return 200, html, "unparsed"
     if path == "/stream":
         return 200, "Content-Type: text/event-stream", "data: hello\n\n"
     if path == "/session":

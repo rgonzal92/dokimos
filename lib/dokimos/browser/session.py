@@ -25,6 +25,7 @@ from dokimos.store import navigation as nav
 from dokimos.store.findings import normalize_route
 
 SAVED_EXPIRY = "Saved sign-in unverified. Check auth status --live with permission."
+TAB_STOP = "Popup or extra page detected. Stop. An approved reset closes all managed tabs. Never replay."
 
 
 def _save_png(run_id: str, prefix: str, png: bytes) -> str:
@@ -55,9 +56,10 @@ class BrowserSession:
             stack, self.resources = self.resources, None
             await stack.aclose()
 
-    async def reset(self, reload_auth: bool = True) -> None:
+    async def reset(self, reload_auth: bool = True) -> str:
         self.reload_auth = reload_auth
         await self.close()
+        previous = getattr(self, "monitor", None)
         async with AsyncExitStack() as stack:
             path = stack.enter_context(auth.profile(self.cfg)) if reload_auth else ""
             manager = auth.browser_page(self.cfg, path, self.cfg.browser.headless)
@@ -65,11 +67,18 @@ class BrowserSession:
             self.page.set_default_timeout(4000)
             self.page.set_default_navigation_timeout(30000)
             self.view = Snapshot(self.page, self.generations)
-            self.monitor = Monitor(self.page, self.cfg.app)
+            self.monitor = Monitor(self.page, self.cfg.app, testing=True)
             self.expiry_hint = SAVED_EXPIRY if reload_auth else "Temporary browser. Check saved sign-in."
             self.location: tuple[str, str | None, int] = ("", None, 0)
             self.expired = False
             self.resources = stack.pop_all()
+        if previous and previous.unassigned:
+            return "\n" + " ".join(f"{k}={v}" for k, v in sorted(previous.unassigned.items()))
+        return ""
+
+    def _single_page(self) -> None:
+        if self.monitor.stopped:
+            raise ValueError(TAB_STOP)
 
     async def _check_page(self) -> None:
         self.expired = self.monitor.expired or self.cfg.app.signing_in(self.page.url)
@@ -103,11 +112,14 @@ class BrowserSession:
             raise ValueError(self.expiry_hint)
         if not self.resources:
             await self.reset(self.reload_auth)
+        self._single_page()
         await self._check_page()
         intents = []
         if cursor is None and find is None:
             intents = [item.intent for item in nav.list_locators(self.conn, self._location()[2])]
-        return await self.view.capture(intents, scope, max_lines, cursor, find)
+        text = await self.view.capture(intents, scope, max_lines, cursor, find)
+        self._single_page()
+        return text
 
     async def _control(self, step: MacroStep, page_id: int, saving: bool) -> tuple[MacroStep, str | None]:
         target = step.target or ""
@@ -165,17 +177,23 @@ class BrowserSession:
         screenshot: bool = False,
         save_macro: str | None = None,
     ) -> StepResult:
+        def blocked(reason: str) -> StepResult:
+            events = self.monitor.take_documents() if self.resources else None
+            return StepResult(False, 0, "", error=reason, evidence=events or None)
+
         if not 1 <= len(steps) <= 20 or not re.fullmatch(r"[a-zA-Z0-9][\w.-]{0,79}", run_id):
             raise ValueError("Use 1 to 20 steps and a simple run ID.")
+        if self.resources and self.monitor.stopped:
+            return blocked(TAB_STOP)
         for step in steps:
             blank = not (step.target or "").strip()
             if step.op == "goto" and (blank or step.scope is not None or step.value is not None):
-                return StepResult(False, 0, "", error="Put goto URL in target. Omit scope and value.")
+                return blocked("Put goto URL in target. Omit scope and value.")
             if blank:
                 if step.op == "wait":
-                    return StepResult(False, 0, "", error="Give wait a visible target like text:Details.")
+                    return blocked("Give wait a visible target like text:Details.")
                 if step.op == "press" and step.scope is not None:
-                    return StepResult(False, 0, "", error="Scoped press needs a target and a key in value.")
+                    return blocked("Scoped press needs a target and a key in value.")
         if save_macro is not None:
             data = msgspec.json.encode((save_macro, steps)).decode()
             unsafe = any(
@@ -187,7 +205,16 @@ class BrowserSession:
             return StepResult(False, 0, "", auth_expired=True, error=self.expiry_hint)
         if not self.resources:
             await self.reset(self.reload_auth)
+        self.monitor.executing = True
+        try:
+            return await self._execute(steps, run_id, screenshot, save_macro)
+        finally:
+            if self.monitor.executing:
+                self.monitor.drain()
 
+    async def _execute(
+        self, steps: list[MacroStep], run_id: str, screenshot: bool, save_macro: str | None
+    ) -> StepResult:
         self.view.cancelled, self.view.cursor = self.view.cursor, None
         done: list[MacroStep] = []
         healed: list[str] = []
@@ -198,6 +225,7 @@ class BrowserSession:
         try:
             for position, step in enumerate(steps, 1):
                 await self._check_page()
+                self._single_page()
                 if step.op == "goto":
                     dest = urljoin(url or self.cfg.app.base_url, step.target or "")
                     if not step.target or not self.cfg.app.allowed(dest):
@@ -224,6 +252,7 @@ class BrowserSession:
                 await self._check_page()
                 url, route, page_id = self._location()
                 done.append(step)
+                self._single_page()
             if save_macro and page_id:
                 with db.write(self.conn):
                     nav.save_macro(self.conn, save_macro, page_id, done)
@@ -258,6 +287,8 @@ class BrowserSession:
             self.expired = expired
             await self.close()
         errors, counts = self.monitor.drain()
+        if self.monitor.stopped and not expired:
+            error = TAB_STOP
         return StepResult(
             ok=not error,
             steps_completed=len(done),

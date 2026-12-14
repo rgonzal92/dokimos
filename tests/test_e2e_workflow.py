@@ -198,6 +198,11 @@ def test_research_before_browser_use(skill: str) -> None:
         "Reuse automatic failure captures",
         "same-run proof",
         "A toast cannot prove retention",
+        "Stop on popup or extra tab",
+        "Ask before reset closes all managed tabs",
+        "popup and download as events only",
+        "incomplete_ reasons explain that total",
+        "Keep unassigned_ counts separate",
         "never give overall PASS",
     ):
         assert rule in text
@@ -345,6 +350,9 @@ def test_audit_contract() -> None:
         "one outstanding call",
         "affected views",
         "direct same-run",
+        "popup stops",
+        "unassigned_ counts",
+        "incomplete_ reasons",
     ):
         assert rule in rules.lower()
     for part in (

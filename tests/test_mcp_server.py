@@ -122,6 +122,25 @@ async def test_conversation(tmp_path: Path) -> None:
         assert evidence == dict(
             console=1, page=1, http=3, graphql_checked=1, graphql_errors=1, graphql_incomplete=0
         )
+        burst = msgspec.json.decode(
+            await client.tool("browser_act", steps=[{"op": "goto", "target": "/burst"}])
+        )
+        assert burst["evidence"] == dict(
+            console=0,
+            page=0,
+            http=0,
+            graphql_checked=1,
+            graphql_errors=1,
+            graphql_incomplete=3,
+            incomplete_unexpected_shape=1,
+            incomplete_unsupported_content=1,
+            incomplete_unreadable_json=1,
+        )
+        size, _ = burst.pop("usage")
+        assert len(msgspec.json.encode(burst)) == size
+        quiet = await client.tool("browser_act", steps=[{"op": "wait", "target": "text:Loaded"}])
+        counts = msgspec.json.decode(quiet)["evidence"]
+        assert len(counts) == 6 and not any(counts.values())
         children = descendants(client.proc.pid)
         if Path("/proc/self/task").exists():
             assert len(children) >= 2

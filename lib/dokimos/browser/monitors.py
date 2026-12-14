@@ -2,7 +2,7 @@
 
 import asyncio
 import time
-from collections import deque
+from collections import Counter, deque
 from fnmatch import fnmatchcase
 from urllib.parse import urlsplit
 
@@ -12,16 +12,33 @@ from dokimos.core.config import App
 from dokimos.core.sanitize import fence
 
 
+def _graphql_errors(body: object) -> int | None:
+    items = body if isinstance(body, list) else [body]
+    errors = 0
+    for item in items:
+        if not isinstance(item, dict) or not ("data" in item or "errors" in item):
+            return None
+        if item.get("data") is not None and not isinstance(item["data"], dict):
+            return None
+        if not isinstance(item.get("errors", []), list):
+            return None
+        errors += len(item.get("errors", []))
+    return errors if items else None
+
+
 class Monitor:
-    def __init__(self, page: Page, app: App):
+    def __init__(self, page: Page, app: App, *, testing: bool = False):
         self.app = app
         self.expired = False
         self.errors: deque[str] = deque(maxlen=30)
         self.pending: set[Request] = set()
         self.reading: set[Request] = set()
         self.active: dict[Request, bool] = {}
-        self.counts: dict[str, int] = {}
-        self.drain()
+        self.counts = self._empty()
+        self.reasons: Counter[str] = Counter()
+        self.unassigned: Counter[str] = Counter()
+        self.executing = not testing
+        self.stopped = False
         self.last = time.monotonic()
         page.on("console", self._console)
         page.on("pageerror", lambda error: self._report("page", f"pageerror {error.message}"))
@@ -29,6 +46,30 @@ class Monitor:
         page.on("requestfinished", self._end)
         page.on("requestfailed", self._end)
         page.on("response", self._response)
+        if testing:
+            page.on("popup", lambda _: self._document("popup"))
+            page.on("download", lambda _: self._document("download"))
+            page.context.on("page", self._extra_page)
+            self.stopped = len(page.context.pages) > 1
+
+    @staticmethod
+    def _empty() -> dict[str, int]:
+        return dict(console=0, page=0, http=0, graphql_checked=0, graphql_errors=0, graphql_incomplete=0)
+
+    def _extra_page(self, _: Page) -> None:
+        self.stopped = True
+
+    def _document(self, event: str) -> None:
+        if event == "popup":
+            self.stopped = True
+        if self.executing:
+            self.counts[event] = self.counts.get(event, 0) + 1
+        else:
+            self.unassigned["unassigned_" + event] += 1
+
+    def take_documents(self) -> dict[str, int]:
+        keys = ("unassigned_popup", "unassigned_download")
+        return {k: self.unassigned.pop(k) for k in keys if k in self.unassigned}
 
     def _report(self, kind: str, text: str, n: int = 1) -> None:
         self.counts[kind] += n
@@ -50,6 +91,9 @@ class Monitor:
             and self.app.allowed(request.url)
             and ("graphql" in path.lower() or path in self.app.graphql_paths)
         )
+        if graph and not self.executing:
+            self.unassigned["unassigned_graphql"] += 1
+            graph = False
         self.active[request] = graph
         self.counts["graphql_incomplete"] += int(graph)
         if fetch:
@@ -57,7 +101,8 @@ class Monitor:
             self.last = time.monotonic()
 
     def _end(self, request: Request) -> None:
-        self.active.pop(request, None)
+        if self.active.pop(request, None):
+            self.reasons["failed"] += 1
         if request in self.pending:
             self.pending.remove(request)
             self.last = time.monotonic()
@@ -76,31 +121,31 @@ class Monitor:
         path = urlsplit(response.url).path
         if response.status >= 500 or (first_party and response.status >= 400):
             self._report("http", f"HTTP {response.status} {request.method} {path}")
-        if graph and mime.partition(";")[0].strip().endswith(("/json", "+json")):
-            counts = self.counts
-            self.reading.add(request)
-            try:
-                body = await response.json()
-                items = body if isinstance(body, list) else [body]
-                if counts is not self.counts or not items:
-                    return
-                errors = 0
-                for item in items:
-                    if not isinstance(item, dict) or not ("data" in item or "errors" in item):
-                        return
-                    if item.get("data") is not None and not isinstance(item["data"], dict):
-                        return
-                    if not isinstance(item.get("errors", []), list):
-                        return
-                    errors += len(item.get("errors", []))
-                counts["graphql_incomplete"] -= 1
-                counts["graphql_checked"] += 1
-                if errors:
-                    self._report("graphql_errors", f"GraphQL {path} ({errors} errors)", errors)
-            except (Error, ValueError):
-                pass
-            finally:
-                self.reading.discard(request)
+        if not graph:
+            return
+        if not mime.partition(";")[0].strip().endswith(("/json", "+json")):
+            self.reasons["unsupported_content"] += 1
+            return
+        counts = self.counts
+        self.reading.add(request)
+        try:
+            body = await response.json()
+        except (Error, ValueError):
+            if counts is self.counts:
+                self.reasons["unreadable_json"] += 1
+            return
+        finally:
+            self.reading.discard(request)
+        if counts is not self.counts:
+            return
+        errors = _graphql_errors(body)
+        if errors is None:
+            self.reasons["unexpected_shape"] += 1
+            return
+        counts["graphql_incomplete"] -= 1
+        counts["graphql_checked"] += 1
+        if errors:
+            self._report("graphql_errors", f"GraphQL {path} ({errors} errors)", errors)
 
     async def settle(self) -> None:
         start = time.monotonic()
@@ -111,10 +156,16 @@ class Monitor:
             await asyncio.sleep(0.01)
 
     def drain(self) -> tuple[tuple[str, ...], dict[str, int]]:
+        self.executing = False
+        self.reasons["pending"] = sum(self.active.values())
+        self.reasons["reading"] = len(self.reading)
+        self.reasons["unknown"] = self.counts["graphql_incomplete"] - self.reasons.total()
+        self.counts.update({f"incomplete_{key}": n for key, n in self.reasons.items() if n > 0})
+        self.counts.update(self.unassigned)
         result = tuple(self.errors), self.counts
-        self.counts = dict(
-            console=0, page=0, http=0, graphql_checked=0, graphql_errors=0, graphql_incomplete=0
-        )
+        self.counts = self._empty()
+        self.unassigned.clear()
+        self.reasons.clear()
         self.active.clear()
         self.pending.clear()
         self.reading.clear()
