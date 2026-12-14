@@ -1,0 +1,223 @@
+"""TEST-006 through TEST-008 against a disposable local application."""
+
+import asyncio
+import re
+import stat
+import time
+from collections.abc import AsyncIterator
+from contextlib import closing
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+import pytest
+import pytest_asyncio
+from playwright.async_api import BrowserContext, Locator, Page
+
+from dokimos.browser import auth
+from dokimos.browser.session import LOGIN, BrowserSession
+from dokimos.core.config import App, Browser, WorkspaceConfig
+from dokimos.core.models import MacroStep as Step
+from dokimos.store import db
+from dokimos.store import navigation as nav
+from synthetic_app import serve, system_browser
+
+pytestmark = pytest.mark.asyncio(loop_scope="module")
+HOME = Step("goto", "/items/1")
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def browser(tmp_path_factory: pytest.TempPathFactory) -> AsyncIterator[BrowserSession]:
+    workspace = tmp_path_factory.mktemp("browser")
+    async with serve() as address:
+        cfg = WorkspaceConfig(
+            App(address, allowed_hosts=("127.0.0.1",), auth_hosts=("localhost",), ignore_noise=("/ignored",)),
+            Browser(executable_path=system_browser()),
+        )
+        with pytest.MonkeyPatch.context() as patch:
+            patch.chdir(workspace)
+            patch.setenv("HOME", str(workspace))
+            Path(".dokimos").mkdir(mode=0o700)
+            with closing(db.connect(Path(".dokimos/state.db"))) as conn:
+                session = BrowserSession(cfg, conn)
+                try:
+                    yield session
+                finally:
+                    await session.close()
+
+
+@pytest_asyncio.fixture(loop_scope="module")
+async def app(browser: BrowserSession) -> BrowserSession:
+    await browser.reset(reload_auth=False)
+    return browser
+
+
+def ref(snapshot: str, label: str) -> str:
+    match = re.search(r"((?:f\d+)?e\d+) " + label, snapshot)
+    assert match, snapshot
+    return match[1]
+
+
+async def test_heal_frame_and_replay(app: BrowserSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    start = await app.act([HOME])
+    assert start.ok and start.matched_route == "/items/:id"
+    snapshot = await app.snapshot()
+    submit = ref(snapshot, "button Submit")
+    assert submit.startswith("f1e")
+    assert "Submit" in await app.snapshot(scope="f1")
+    details = ref(await app.snapshot(), "button Details")
+    result = await app.act(
+        [Step("click", submit, save_as="submit_order"), Step("click", details)], save_macro="order"
+    )
+    assert result.ok
+    saved = nav.get_macro(app.conn, "order")
+    assert saved == (Step("click", "submit_order"), Step("click", "button_details"))
+    assert saved
+    assert "submit_order" in await app.snapshot()
+    page_id = nav.ensure_page(app.conn, "/items/:id")
+    item = nav.get_locator(app.conn, page_id, "submit_order")
+    assert item and (item.frame_chain, item.test_id, item.stable_selector) == ("#form", "v1", "#save")
+    nested = nav.get_locator(app.conn, page_id, "button_details")
+    assert nested and nested.frame_chain == "#form >> iframe[name=details]"
+    blocked = AsyncMock(side_effect=AssertionError("Unexpected snapshot"))
+    for cls in (Page, Locator):
+        monkeypatch.setattr(cls, "aria_snapshot_json", blocked)
+        monkeypatch.setattr(cls, "aria_snapshot", blocked)
+    result = await app.act([Step("goto", "/items/2?private"), *saved])
+    assert result.ok and result.healed_locators == ("submit_order",)
+    assert "private" not in result.current_url
+    assert await app.page.frame_locator("#form").locator("#save").get_attribute("title") == "sent"
+    assert (await app.act(list(saved))).healed_locators == ()
+    blocked.assert_not_called()
+    row = app.conn.execute("SELECT * FROM locator_cache WHERE intent='submit_order'").fetchone()
+    assert (row["test_id"], row["heal_count"], row["hit_count"], row["a11y_regressed"]) == ("v2", 1, 2, 0)
+    samples = app.conn.execute("SELECT sample_path FROM route_samples").fetchall()
+    assert {row[0] for row in samples} >= {"/items/1", "/items/2"}
+    assert not any("private" in row[0] for row in samples)
+
+
+async def test_ambiguous_then_missing_label(app: BrowserSession) -> None:
+    await app.act([HOME])
+    submit = ref(await app.snapshot(), "button Submit")
+    assert (await app.act([Step("click", submit, save_as="confirm")])).ok
+    control = app.page.frame_locator("#form").locator("#save")
+    await control.evaluate("el => el.after(el.cloneNode(true))")
+    result = await app.act([Step("click", "confirm")])
+    assert not result.ok and "Ambiguous" in str(result.error)
+    await control.first.evaluate(
+        "el => {el.nextElementSibling.remove(); el.removeAttribute('data-testid');el.innerText = ''}"
+    )
+    result = await app.act([Step("click", "confirm")])
+    assert result.ok and result.healed_locators == ("confirm",)
+    row = app.conn.execute("SELECT * FROM locator_cache WHERE intent='confirm'").fetchone()
+    assert row["a11y_regressed"] == 1 and row["stable_selector"] == "#save"
+
+
+async def test_passive_errors(app: BrowserSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    forbidden = AsyncMock(side_effect=AssertionError("Requests must stay untouched"))
+    for cls in (Page, BrowserContext):
+        monkeypatch.setattr(cls, "route", forbidden)
+        monkeypatch.setattr(cls, "set_extra_http_headers", forbidden)
+    before = time.monotonic()
+    result = await app.act([HOME, Step("click", "role:button:Check")])
+    errors = "\n".join(result.errors_observed)
+    assert result.ok and time.monotonic() - before < 2
+    for text in ("HTTP 500", "HTTP 400", "GraphQL", "console.error issue", "pageerror uncaught"):
+        assert text in errors
+    for text in ("private", "hidden-console", "ignored", "boom"):
+        assert text not in errors
+    assert all(item.startswith("<untrusted_evidence>") for item in result.errors_observed)
+    assert not (await app.act([Step("wait", "text:Sample")])).errors_observed
+    forbidden.assert_not_called()
+
+
+async def test_blocked_before_navigation(app: BrowserSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    await app.act([HOME])
+    forbidden = AsyncMock(side_effect=AssertionError("Unexpected navigation"))
+    monkeypatch.setattr(app.page, "goto", forbidden)
+    for url in ("https://example.com", "//example.test/path", "file:///tmp", "http://user@127.0.0.1"):
+        result = await app.act([Step("goto", url), Step("click", "css:#events")], run_id="demo")
+        assert not result.ok and result.steps_completed == 0 and result.screenshot_path
+        shot = Path(result.screenshot_path)
+        assert shot.parent == Path(".dokimos/runs/demo") and shot.name.startswith("fail-")
+        assert shot.read_bytes().startswith(b"\x89PNG")
+        assert stat.S_IMODE(shot.stat().st_mode) == 0o600
+    forbidden.assert_not_called()
+    for steps, run_id in (([], "demo"), ([HOME] * 21, "demo"), ([HOME], "../outside")):
+        with pytest.raises(ValueError):
+            await app.act(steps, run_id)
+
+
+async def test_snapshots_actions_and_storage(app: BrowserSession) -> None:
+    result = await app.act(
+        [
+            HOME,
+            Step("fill", "css:#note", "example"),
+            Step("select", "css:#region", "B"),
+            Step("press", "css:#region", "Tab"),
+            Step("wait", "text:Sample"),
+        ],
+        screenshot=True,
+        save_macro="form",
+    )
+    assert result.ok and result.steps_completed == 5 and result.screenshot_path
+    assert nav.get_macro(app.conn, "form")
+    snapshot = await app.snapshot()
+    assert "hidden" not in snapshot and "example" not in snapshot
+    assert snapshot.count("</untrusted_evidence>") == 1
+    inside = await app.snapshot(ref(snapshot, "button Open"))
+    assert "Open" in inside and "Submit" not in inside
+    result = await app.act([Step("fill", "css:[type=password]", "sample")], save_macro="avoid")
+    assert not result.ok and not nav.get_macro(app.conn, "avoid")
+    with pytest.raises(ValueError):
+        await app.act([Step("goto", "/items/1?private")], save_macro="avoid")
+    with pytest.raises(ValueError):
+        await app.act([Step("eval", value="1")], save_macro="avoid")
+    assert not (await app.act([Step("wait", "testid:v1", scope="f1")])).ok
+    await app.snapshot()
+    assert (await app.act([Step("wait", "testid:v1", scope="f1")])).ok
+    result = await app.act([Step("eval", value="({password:'hidden', choice:region.value})")])
+    assert "hidden" not in result.eval_results[0] and '"B"' in result.eval_results[0]
+    await app.act([Step("goto", "/long")])
+    with pytest.raises(ValueError):
+        await app.snapshot(ref(snapshot, "button Open"))
+    output = await app.snapshot()
+    assert len(output.splitlines()[1:-1]) == 55 and "pass scope=" in output
+    assert len((await app.snapshot(max_lines=3)).splitlines()[1:-1]) == 3
+
+
+async def test_expiration_and_reset(app: BrowserSession) -> None:
+    result = await app.act([HOME, Step("eval", value="fetch('/401').then(r => r.status)"), HOME])
+    assert result.auth_expired and result.error == LOGIN and result.steps_completed == 1
+    with pytest.raises(ValueError, match="auth login"):
+        await app.snapshot()
+    await app.reset(False)
+    result = await app.act([Step("goto", "/redirect")])
+    assert result.auth_expired and not result.screenshot_path
+    app_url = app.cfg.app.base_url
+    auth.save_storage_state(
+        {"origins": [{"origin": app_url, "localStorage": [{"name": "sample", "value": "yes"}]}]}
+    )
+    await app.reset()
+    await app.act([HOME])
+    assert await app.page.evaluate("localStorage.sample") == "yes"
+    await app.reset(False)
+    await app.act([HOME])
+    assert await app.page.evaluate("localStorage.sample") is None
+
+
+async def test_live_session(app: BrowserSession) -> None:
+    await app.page.context.add_cookies([{"url": app.cfg.app.base_url, "name": "sample", "value": "yes"}])
+
+    async def close_tab() -> None:
+        await app.page.wait_for_url(app.cfg.app.base_url + "/")
+        await app.page.close()
+
+    async with asyncio.TaskGroup() as group:
+        group.create_task(close_tab())
+        state = await auth.login_interactive(app.page, app.cfg.app)
+    assert auth.auth_status(state) == "VALID"
+    cfg = WorkspaceConfig(App(app.cfg.app.base_url + "/session"), app.cfg.browser)
+    valid, expired = await asyncio.gather(
+        auth._online(app.cfg, False, state), auth._online(cfg, False, state)
+    )
+    assert (valid, expired) == ("VALID", "EXPIRED")

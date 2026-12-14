@@ -9,7 +9,6 @@ import tempfile
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
-from urllib.parse import urlsplit
 
 import msgspec
 from cryptography.fernet import Fernet, InvalidToken
@@ -77,28 +76,6 @@ def save_storage_state(state: StorageState) -> None:
         os.replace(stream.name, STATE)
 
 
-def _matches(url: str, hosts: tuple[str, ...]) -> bool:
-    parsed = urlsplit(url)
-    return any(host.lower() in (parsed.hostname, parsed.netloc.lower()) for host in hosts)
-
-
-def signing_in(app: App, url: str) -> bool:
-    return _matches(url, app.auth_hosts)
-
-
-def allowed(app: App, url: str) -> bool:
-    if "\\" in url or any(ord(ch) <= 32 for ch in url):
-        return False
-    try:
-        target, base = urlsplit(url), urlsplit(app.base_url)
-        if target.scheme not in ("http", "https") or not target.hostname or "@" in target.netloc:
-            return False
-        same = (target.scheme, target.hostname, target.port) == (base.scheme, base.hostname, base.port)
-        return not signing_in(app, url) and (same or _matches(url, app.allowed_hosts))
-    except ValueError:
-        return False
-
-
 async def launch(pw: Playwright, cfg: WorkspaceConfig, *, headless: bool) -> Browser:
     os.environ["PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD"] = "1"
     exe = cfg.browser.executable_path
@@ -128,7 +105,7 @@ async def login_interactive(page: Page, app: App) -> StorageState:
             raise ValueError("Could not open the application")
         # Closing the last window can discard session cookies before the final export.
         while not page.is_closed():
-            if allowed(app, page.url):
+            if app.allowed(page.url):
                 try:
                     latest = await page.context.storage_state(indexed_db=True)
                 except Error:
@@ -137,7 +114,7 @@ async def login_interactive(page: Page, app: App) -> StorageState:
             else:
                 latest = None
             await asyncio.sleep(0.5)
-    if not allowed(app, page.url):
+    if not app.allowed(page.url):
         raise ValueError("Finish sign-in before closing the browser")
     try:
         final = await page.context.storage_state(indexed_db=True)
@@ -152,6 +129,8 @@ async def login_interactive(page: Page, app: App) -> StorageState:
 async def _online(cfg: WorkspaceConfig, login: bool, state: StorageState | None) -> str:
     from playwright.async_api import Error, async_playwright
 
+    from dokimos.browser.monitors import Monitor
+
     try:
         async with async_playwright() as pw:
             browser = await launch(pw, cfg, headless=not login)
@@ -165,10 +144,12 @@ async def _online(cfg: WorkspaceConfig, login: bool, state: StorageState | None)
                         expiry = min(c["expires"] for c in state["cookies"] if c["domain"] == host)
                         print(host, "session" if expiry < 0 else time.ctime(expiry))
                     return auth_status(state)
+                monitor = Monitor(page, cfg.app)
                 response = await page.goto(cfg.app.base_url, wait_until="domcontentloaded")
-                if signing_in(cfg.app, page.url) or (response and response.status == 401):
+                await monitor.settle()
+                if cfg.app.signing_in(page.url) or monitor.expired:
                     return "EXPIRED"
-                if not response or not response.ok or not allowed(cfg.app, page.url):
+                if not response or not response.ok or not cfg.app.allowed(page.url):
                     raise ValueError("Unable to verify login")
                 return "VALID"
             finally:

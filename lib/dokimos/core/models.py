@@ -60,3 +60,5 @@ class StepResult(msgspec.Struct, frozen=True):
     errors_observed: tuple[str, ...] = ()
     screenshot_path: str | None = None
     auth_expired: bool = False
+    error: str | None = None
+    eval_results: tuple[str, ...] = ()
