@@ -107,7 +107,7 @@ exit "$SYNC_STATUS"
     env["PYTHON_STATUS"] = "0"
     state, lock = invoke("--check").split()
     assert state == "APPROVAL_REQUIRED"
-    for action in ("init", "mcp", "doctor"):
+    for action in ("init", "mcp", "doctor", "audit"):
         assert "/dokimos:setup" in invoke(action, code=1)
     assert "approval" in invoke("--install", "wrong", code=1)
     assert not syncs.exists() and not any(app.iterdir()) and not any(data.iterdir())
@@ -135,7 +135,12 @@ exit "$SYNC_STATUS"
     # No global command, app Python files or active application environment may take precedence.
     (app / "dokimos.py").write_text("raise AssertionError")
     env["PYTHONPATH"] = str(app)
+    assert "unrecognized arguments" in invoke("audit", "init", code=2)
+    assert not (app / ".dokimos").exists()
     assert "Workspace ready" in invoke("init")
+    inventory = invoke("audit")
+    assert inventory == "version=0.1.4 status=readable files=0 pages=0 controls=0 hits=0 repairs=0"
+    assert invoke("audit") == inventory
     work = app / ".dokimos"
     config = work / "config.toml"
     assert "--jira" in invoke("doctor", "--help")

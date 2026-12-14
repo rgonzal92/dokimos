@@ -6,8 +6,9 @@ disable-model-invocation: true
 
 1. Run `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" map sync`.
    If setup is missing, stop and direct the user to `/dokimos:setup`.
-2. Report the number of files parsed, indexed pages and cached locators, plus `test_files`, `seeded_controls`
-   and `skipped_unbound` (selectors with no clear page).
+2. Report files parsed and `reused` (hashed but not parsed again), indexed pages, cached locators,
+   `test_files` and `skipped_unbound` (selectors with no clear page). Explain that `seeded_controls`
+   is the count from the last extraction and can repeat on unchanged runs.
 3. List the top routes by changes in the last 30 days. Mention unresolved references as gaps in the map.
 4. If the map is empty, check `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" doctor`
    and the configured source folders. Keep private settings local.

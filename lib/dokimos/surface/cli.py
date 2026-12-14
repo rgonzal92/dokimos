@@ -13,6 +13,7 @@ from importlib import import_module
 from importlib.util import find_spec
 from pathlib import Path
 
+from dokimos import __version__
 from dokimos.store import db
 from dokimos.surface import build_info
 
@@ -79,6 +80,28 @@ def _jira_status(live: bool, timeout: int) -> None:
             print(f"WARN  Jira status timed out after {timeout} seconds")
         except OSError:
             print("WARN  Cannot run acli")
+
+
+def _audit() -> int:
+    try:
+        files, pages, controls, hits, repairs = db.inventory(DATABASE)
+    except FileNotFoundError:
+        status = "missing"
+    except PermissionError:
+        status = "denied"
+    except sqlite3.Error as exc:
+        code = getattr(exc, "sqlite_errorcode", 0) & 255
+        status = "busy" if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) else "unreadable"
+    except (OSError, ValueError):
+        status = "unsupported"
+    else:
+        print(
+            f"version={__version__} status=readable files={files} pages={pages} "
+            f"controls={controls} hits={hits} repairs={repairs}"
+        )
+        return 0
+    print(f"version={__version__} status={status}")
+    return 1
 
 
 def _doctor(live: bool = False) -> int:
@@ -193,6 +216,7 @@ def main(prog: str = "dokimos") -> int:
         return commands.add_parser(name, help=help_text).add_subparsers(dest="action", required=True)
 
     commands.add_parser("init", help="Prepare local settings and storage")
+    commands.add_parser("audit", help="Inspect local map and control totals without changing project data")
     commands.add_parser("doctor", help="Check the local installation").add_argument(
         "--jira", action="store_true", help="Also check Jira authentication"
     )
@@ -240,6 +264,8 @@ def main(prog: str = "dokimos") -> int:
             return run(DATABASE)
         if not CONFIG.is_file():
             parser.error("Run /dokimos:setup or use the launcher with 'init' first.")
+        if args.command == "audit":
+            return _audit()
         if args.command in ("map", "impact"):
             return _map(args)
         if args.command == "context":

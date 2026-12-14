@@ -76,6 +76,7 @@ def sync_repos(conn: sqlite3.Connection, repos: tuple[Repo, ...], full: bool = F
     files: dict[str, dict[str, int]] = {}
     updated = {}
     changes = []
+    reused = 0
     for repo in repos:
         root = Path(repo.root).expanduser().resolve(strict=True)
         if not root.is_dir():
@@ -101,6 +102,7 @@ def sync_repos(conn: sqlite3.Connection, repos: tuple[Repo, ...], full: bool = F
                 if test:
                     counts[path] = prior[repo.id][path]
                 del old[repo.id, path]
+                reused += 1
                 continue
             symbols, seeds, skipped = parse_file(path, repo.role, data.decode("utf-8-sig", errors="replace"))
             if test:
@@ -137,6 +139,7 @@ def sync_repos(conn: sqlite3.Connection, repos: tuple[Repo, ...], full: bool = F
             )
     return {
         "parsed": len(changes),
+        "reused": reused,
         "test_files": sum(map(len, files.values())),
         "skipped_unbound": sum(sum(d.values()) for d in files.values()),
         "seeded_controls": meta.get("seeded_controls", 0),

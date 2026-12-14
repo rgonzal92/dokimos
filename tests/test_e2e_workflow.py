@@ -270,6 +270,15 @@ def test_audit_contract() -> None:
         "prior audits",
         "no run available",
         "lower bounds",
+        "one-based",
+        "stored",
+        "healed",
+        "same units",
+        "bytes, ms",
+        "zero is valid",
+        "inventory",
+        "status=readable",
+        "nonnegative",
         "unknown",
         "not applicable",
         "needs attention",
@@ -375,6 +384,52 @@ async def test_cold_and_warm(tmp_path: Path) -> None:
     print(f"Cold {cold_bytes} bytes in {cold_seconds:.3f}s. Warm {warm_bytes} bytes in {warm_seconds:.3f}s.")
     assert warm_bytes <= 0.30 * cold_bytes
     assert warm_seconds < cold_seconds
+
+
+@pytest.mark.asyncio
+async def test_mapped_and_learned_across_connections(tmp_path: Path) -> None:
+    from contextlib import closing
+
+    from dokimos.store import db
+
+    workspace(tmp_path)
+    (tmp_path / "specs/main.spec.ts").write_text("""
+    test("example", async () => {
+      await page.goto('/orders')
+      await page.getByRole('textbox', {name: 'Note'}).fill('sample')
+    })
+    """)
+    settings = tmp_path / ".dokimos/config.toml"
+    template = settings.read_text()
+    assert "seeded_controls=1" in command(tmp_path, "map", "sync")
+    packet = command(tmp_path, "context", "/orders")
+    assert "textbox_note" in packet and "map parsed=0 reused=8" in packet
+    assert "files=8 pages=3 controls=1 hits=0 repairs=0" in command(tmp_path, "audit")
+    goto = {"op": "goto", "target": "/orders"}
+    wait = {"op": "wait", "target": "textbox_note"}
+    first = {"op": "select", "target": "css:#region", "value": "B", "save_as": "region_pick"}
+    async with launch(tmp_path) as client:
+        await client.tool("browser_reset", reload_auth=False)
+        result = msgspec.json.decode(await client.tool("browser_act", steps=[goto, wait, first]))
+        assert result["cache"] == [[2, "reused"], [3, "stored"]]
+        bad = {"op": "click", "target": "text:Open", "save_as": "unanchored"}
+        failure = msgspec.json.decode(await client.tool("browser_act", steps=[bad], error=True))
+        assert failure["cache"] == [] and "No stable anchor" in failure["error"]
+
+    # launch() supplies a fresh loopback address. Keep the same project's database.
+    settings.write_text(template)
+    async with launch(tmp_path) as client:
+        await client.tool("browser_reset", reload_auth=False)
+        select = {"op": "select", "target": "region_pick", "value": "B"}
+        result = msgspec.json.decode(await client.tool("browser_act", steps=[goto, wait, select]))
+        assert result["cache"] == [[2, "reused"], [3, "reused"]]
+        assert client.calls == ["browser_reset", "browser_act"]
+    assert "files=8 pages=3 controls=2 hits=3 repairs=0" in command(tmp_path, "audit")
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        assert dict(conn.execute("SELECT intent,hit_count FROM locator_cache")) == {
+            "textbox_note": 2,
+            "region_pick": 1,
+        }
 
 
 @pytest.mark.asyncio

@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import re
+import sqlite3
 import stat
 import time
 from collections.abc import AsyncIterator
@@ -17,6 +18,7 @@ from playwright.async_api import BrowserContext, Locator, Page
 from dokimos.browser import auth
 from dokimos.browser.session import BrowserSession
 from dokimos.core.config import App, Browser, WorkspaceConfig
+from dokimos.core.models import Locator as SavedLocator
 from dokimos.core.models import MacroStep as Step
 from dokimos.store import db
 from dokimos.store import navigation as nav
@@ -74,6 +76,7 @@ async def test_heal_frame_and_replay(app: BrowserSession, monkeypatch: pytest.Mo
         [Step("click", submit, save_as="submit_order"), Step("click", details)], save_macro="order"
     )
     assert result.ok
+    assert result.cache == ((1, "stored"), (2, "stored"))
     saved = nav.get_macro(app.conn, "order")
     assert saved == (Step("click", "submit_order"), Step("click", "button_details"))
     assert saved
@@ -89,6 +92,7 @@ async def test_heal_frame_and_replay(app: BrowserSession, monkeypatch: pytest.Mo
         monkeypatch.setattr(cls, "aria_snapshot", blocked)
     result = await app.act([Step("goto", "/items/2?private"), *saved])
     assert result.ok and result.healed_locators == ("submit_order",)
+    assert result.cache == ((2, "healed"), (3, "reused"))
     assert "private" not in result.current_url
     assert await app.page.frame_locator("#form").locator("#save").get_attribute("title") == "sent"
     assert (await app.act(list(saved))).healed_locators == ()
@@ -100,6 +104,87 @@ async def test_heal_frame_and_replay(app: BrowserSession, monkeypatch: pytest.Mo
     assert not any("private" in row[0] for row in samples)
 
 
+@pytest.mark.parametrize("replacement", [False, True])
+@pytest.mark.parametrize("repair", [False, True])
+async def test_changed_during_action(
+    app: BrowserSession, monkeypatch: pytest.MonkeyPatch, replacement: bool, repair: bool
+) -> None:
+    await app.act([HOME])
+    page = nav.ensure_page(app.conn, "/items/:id")
+    saved = SavedLocator(page, "race", "#form", "old" if repair else "v1", "button", "Submit", "#save")
+    nav.upsert_locator(app.conn, saved)
+    current = SavedLocator(page, "race", test_id="new") if replacement else None
+    original = Locator.click
+    calls = 0
+
+    async def concurrent_change(button: Locator) -> None:
+        nonlocal calls
+        await original(button)
+        calls += 1
+        with closing(db.connect(Path(".dokimos/state.db"))) as other:
+            other.execute("DELETE FROM locator_cache WHERE intent='race'")
+            if current:
+                nav.upsert_locator(other, current)
+
+    monkeypatch.setattr(Locator, "click", concurrent_change)
+    result = await app.act([Step("click", "race")])
+    assert result.ok and result.steps_completed == calls == 1
+    assert result.cache == ((1, "unknown"),) and not result.healed_locators
+    assert nav.get_locator(app.conn, page, "race") == current
+    assert not app.conn.execute(
+        "SELECT 1 FROM locator_cache WHERE intent='race' AND (hit_count OR heal_count)"
+    ).fetchall()
+
+
+async def test_cache_partial_and_late_failure(app: BrowserSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    save = Step("wait", "css:#note", save_as="visible")
+    result = await app.act(
+        [HOME, save, Step("goto", "/items/2"), Step("wait", "visible"), Step("click", "absent")]
+    )
+    assert not result.ok and result.steps_completed == 4
+    assert result.cache == ((2, "stored"), (4, "reused"))
+    monkeypatch.setattr(app.monitor, "settle", AsyncMock(side_effect=ValueError("late failure")))
+    result = await app.act([Step("fill", "visible", "private")])
+    assert not result.ok and result.steps_completed == 0 and result.error == "late failure"
+    assert result.cache == ((1, "reused"),)
+    assert app.conn.execute("SELECT hit_count FROM locator_cache WHERE intent='visible'").fetchone()[0] == 2
+
+
+async def test_failed_cache_commit(app: BrowserSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    await app.act([HOME])
+    page = nav.ensure_page(app.conn, "/items/:id")
+    old = SavedLocator(page, "rollback", "#form", "old", "button", "Submit", "#save")
+    nav.upsert_locator(app.conn, old)
+    step = Step("click", "rollback")
+    with monkeypatch.context() as patch:
+
+        def fail(*args: object, **kwargs: object) -> None:
+            raise ValueError("rollback")
+
+        patch.setattr(nav, "record_heal", fail)
+        result = await app.act([step])
+        assert (
+            not result.ok and result.error == "rollback" and not result.cache and not result.healed_locators
+        )
+
+    # Deny COMMIT after the repair has run and allow the real rollback.
+    app.conn.set_authorizer(
+        lambda op, arg, *_: (
+            sqlite3.SQLITE_DENY if op == sqlite3.SQLITE_TRANSACTION and arg == "COMMIT" else sqlite3.SQLITE_OK
+        )
+    )
+    try:
+        with pytest.raises(sqlite3.DatabaseError):
+            await app.act([step])
+    finally:
+        app.conn.set_authorizer(None)
+    assert not app.conn.in_transaction and nav.get_locator(app.conn, page, "rollback") == old
+    row = app.conn.execute(
+        "SELECT hit_count,heal_count FROM locator_cache WHERE intent='rollback'"
+    ).fetchone()
+    assert tuple(row) == (0, 0)
+
+
 async def test_ambiguous_then_missing_label(app: BrowserSession) -> None:
     await app.act([HOME])
     submit = ref(await app.snapshot(), "button Submit")
@@ -108,6 +193,7 @@ async def test_ambiguous_then_missing_label(app: BrowserSession) -> None:
     await control.evaluate("el => el.after(el.cloneNode(true))")
     result = await app.act([Step("click", "confirm")])
     assert not result.ok and "Ambiguous" in str(result.error)
+    assert not result.cache
     await control.first.evaluate(
         "el => {el.nextElementSibling.remove(); el.removeAttribute('data-testid');el.innerText = ''}"
     )
@@ -722,6 +808,7 @@ async def test_counted_button(app: BrowserSession, monkeypatch: pytest.MonkeyPat
     allow("/counts")
     denied = await app.act([click], save_macro="denied")
     assert not denied.ok and not nav.get_macro(app.conn, "denied")
+    assert not denied.cache
     assert row() == ("1 New (all)", 0, 0, 0)
     assert await app.page.evaluate("count") == 1
     key = re.search("[a-f0-9]{64}", denied.error or "")

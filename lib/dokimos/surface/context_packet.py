@@ -61,8 +61,10 @@ def _matches(conn: sqlite3.Connection, ticket: Ticket) -> list[str]:
 def packet(conn: sqlite3.Connection, config: WorkspaceConfig, target: str, paste: str | None = None) -> str:
     try:
         stats = sync_repos(conn, config.repos)
+        mapping = f"parsed={stats['parsed']} reused={stats['reused']}"
         warning = f"{stats['unresolved']} unresolved source references" if stats["unresolved"] else ""
     except OSError:
+        mapping = "fallback"
         warning = "[WARN] Source folder unavailable. Using the last saved map."
     key = ticket_key(target, config.jira)
     ticket = read_ticket(key, config.jira, paste) if key or paste is not None else Ticket(target, "", "", "")
@@ -115,7 +117,10 @@ def packet(conn: sqlite3.Connection, config: WorkspaceConfig, target: str, paste
         )
     files = touched or (["Keyword matches only", *dict.fromkeys(targets)] if key and targets else [])
     bodies = (brief, files, pages, impact.chain, [warning, *impact.rules], controls, bugs)
-    return "\n\n".join(
+    body = "\n\n".join(
         f"## {title}\n" + fence("\n".join(filter(None, lines)) or "None", max_chars=size)
         for (title, size), lines in zip(SECTIONS, bodies, strict=True)
     )
+    size = len(body.encode())
+    footer = f"\nmap {mapping} bytes={size}"
+    return body + (footer if len(footer) <= 56 else f"\nmap unknown bytes={size}")

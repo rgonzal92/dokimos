@@ -10,15 +10,15 @@ Review this project's latest identifiable attempt, including blocked, manual, se
 Label linked preparation separately. Split builds and connections. Never pool attempts or identify one by run_id alone.
 Match by call ID or clear order. Count separate calls even with identical results. Count repeated excerpts once.
 Summaries are indirect. With gaps give lower bounds. Missing history cannot establish an omission.
-If no attempt is identifiable, say “No run available”, give the coverage gap and stop without a prompt.
-
+If no attempt is identifiable, say “No run available”. Give only available inventory and coverage gaps. No issue prompt for missing history.
+Accept only this project's visible launcher audit line with version, status=readable and nonnegative files, pages, controls, hits and repairs. Never attribute inventory to this run.
 ## Check the choices available at the time
-1. Database — Separate reads, committed writes and explicit failures, even if recovered. Current inventory and other writers' activity are unknown.
-2. Cached controls — Count saves, saved interactions and waits separately. A repair is a subset of uses. A requested save cannot prove a commit.
-   Require completed, paired saved-name steps for use. Never infer a hit from a listed name, stored macro, old count or failed batch alone.
-   Flag missed saving or reuse only with two comparable proven omissions on the same stable, eligible, safe control, workspace and frame.
-   Allow automatic learning, discovery, changed controls and approval checks. Exclude sensitive fields and unknown effects.
-3. Mapper and impact — Separate parsed and reused files, delivered rules and actual use in plans or targeted checks.
+1. Database — Separate reads, commits and explicit failures, even if recovered. Missing inventory, counters or results are unknown.
+2. Cached controls — Match cache events to unique one-based request positions. Count stored, reused and healed (one repaired reuse).
+   Separate waits from interactions and commits from completed steps. Ignore unknown, invalid or duplicate events and duplicate repair labels.
+   Missing cache differs from []. A completed unscoped saved-name step supports use. Names, macros or save requests alone cannot prove commits or origin.
+   Require two proven missed saves or uses of the same stable, safe, eligible control in the same frame and workspace. Allow automatic saves.
+3. Mapper and impact — Separate parsed and reused files per call, delivered rules or leads and their use in plans or targeted checks.
    Context includes impact. Check needless remaps or repeated ignored leads. Allow changed sources and fallback. Zero seeds alone is fine.
 4. Token efficiency — Flag repeated large outputs or context only if the earlier answer still sufficed. Allow clipping, paging and context loss.
 5. Tool choice — Check redundant ticket or findings calls and scripts duplicating visible answers. Allow safe reads of missing structure.
@@ -31,13 +31,13 @@ If no attempt is identifiable, say “No run available”, give the coverage gap
    Allow expiry, release, requested clean starts, reconnects and workspace verification. Unknown lock owners stay blocked.
 9. Error recovery — Link failure to outcome. For visibility allow one refresh and retry only the uniquely targeted wait.
    Flag replayed clicks, repeated batches and denial bypass. Interrupted calls may have acted. Separate authorized new attempts.
-10. Performance — Rank comparable measured calls by time, bytes and frequency. Show slowest, largest and coverage.
-    Use only directly measured values. Never infer tokens, savings, cost or a regression from bytes, call counts or a slow call.
-11. Workflow and safety — Apply the active skill's prerequisites, predictions, user invocation, identity, approval and write rules.
+10. Performance — Use paired usage [bytes, ms] or final usage/map lines outside evidence fences. Ignore embedded, clipped or malformed data.
+    Rank slowest and largest. Give frequency, errors and coverage by kind. Flag applicable deadline breaches. Zero is valid. Sum only same units, sources and boundaries.
+    Missing is unknown. Count duplicate volume only after the first call. Never infer tokens, cost, savings or regression from size or time.
+11. Workflow and safety — Check prerequisites and predictions before browser work, user invocation, identity, approval and write rules for that skill and build.
     Flag retroactive verdicts. Ticketless observation without a rule stays blocked. A quiet guard proves nothing.
 12. Evidence — Check expected and actual results, masked screenshots per case and failure, passive counts and unseen required content.
     Distinguish no GraphQL traffic, incomplete checks and zero errors. Protect required captures. Never change application verdicts.
-
 ## Reply
 Lead with safety and correctness. Give short scope, coverage, useful counts, justified choices, gaps and one safe next step if needed.
 Use Observed, Needs attention, Unknown or Not applicable for each relevant area. Separate agent choices, tool errors and environment blocks.

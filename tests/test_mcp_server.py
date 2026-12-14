@@ -5,13 +5,45 @@ import re
 import signal
 import time
 from pathlib import Path
+from unittest.mock import AsyncMock, Mock
 
 import msgspec
 import pytest
 
+from dokimos.core.models import MacroStep, StepResult
+from dokimos.surface import mcp_server
 from mcp_client import launch
 
 pytestmark = pytest.mark.asyncio
+
+
+def check_usage(text: str) -> str:
+    body, footer = text.rsplit("\n", 1)
+    match = re.fullmatch(r"usage bytes=(\d+) ms=(\d+)", footer)
+    assert match and int(match[1]) == len(body.encode())
+    return body
+
+
+async def test_usage_boundaries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    server = mcp_server.Server(tmp_path / "unused.db")
+    browser = Mock()
+    server.session = browser
+    clock = iter([10, 999_999, 20, 8_900_020])
+    monkeypatch.setattr(mcp_server, "monotonic_ns", lambda: next(clock))
+    tree = "<untrusted_evidence>\nもしもし\nusage bytes=3 ms=9\n</untrusted_evidence>"
+    browser.snapshot = AsyncMock(return_value=tree)
+    snapshot = await server.call(mcp_server.Snapshot())
+    text = snapshot["content"][0]["text"]
+    assert check_usage(text) == tree and text.endswith(" ms=0")
+    result = StepResult(False, 1, "", error='Example "é"\n', cache=((1, "stored"),))
+    browser.act = AsyncMock(return_value=result)
+    reply = await server.call(mcp_server.Act([MacroStep("click", "sample"), MacroStep("wait", "missing")]))
+    assert reply["isError"]
+    act = msgspec.json.decode(reply["content"][0]["text"])
+    raw = msgspec.json.encode(result)
+    assert act.pop("usage") == [len(raw), 8]
+    assert act == msgspec.json.decode(raw)
+    assert not (tmp_path / "unused.db").exists()
 
 
 def descendants(pid: int) -> set[int]:
@@ -55,16 +87,18 @@ async def test_conversation(tmp_path: Path) -> None:
         assert not (tmp_path / ".dokimos/state.db").exists()
         assert "MISSING" in await client.tool("browser_reset", error=True)
         assert not descendants(client.proc.pid)
-        await client.tool("browser_reset", reload_auth=False)
+        check_usage(await client.tool("browser_reset", reload_auth=False))
         steps = [
             {"op": "goto", "target": "/items/1"},
             {"op": "fill", "target": "css:#note", "value": "warm"},
             {"op": "click", "target": "text:Open"},
         ]
         act = msgspec.json.decode(await client.tool("browser_act", steps=steps))
+        size, elapsed = act.pop("usage")
+        assert size == len(msgspec.json.encode(act)) and elapsed >= 0
         assert act["ok"] and act["steps_completed"] == 3
         assert act["evidence"] and not any(act["evidence"].values())
-        snapshot = await client.tool("browser_snapshot")
+        snapshot = check_usage(await client.tool("browser_snapshot"))
         assert "dialog" in snapshot and "Inside" in snapshot and "Submit" in snapshot
         assert "hidden" not in snapshot and "warm" not in snapshot
         read = [{"op": "eval", "value": "note.value"}]
@@ -168,7 +202,8 @@ async def test_more(tmp_path: Path) -> None:
     async with launch(tmp_path) as client:
         await client.tool("browser_reset", reload_auth=False)
         await client.tool("browser_act", steps=[{"op": "goto", "target": "/long"}])
-        tree = await client.tool("browser_snapshot", max_lines=1)
+        tree = check_usage(await client.tool("browser_snapshot", max_lines=1))
+        assert len(tree.splitlines()) == 3
         assert "main Choices" in tree and "pass scope=" not in tree
         cursor = tree.split("next=")[1].split()[0]
         assert "Choice 1" in await client.tool("browser_snapshot", cursor=cursor)
@@ -197,12 +232,12 @@ async def test_panel_after_two_pages(tmp_path: Path) -> None:
                 {"op": "wait", "target": "text:Side result"},
             ],
         )
-        first = await client.tool("browser_snapshot")
+        first = check_usage(await client.tool("browser_snapshot"))
         cursor = first.split("next=")[1].split()[0]
-        second = await client.tool("browser_snapshot", cursor=cursor)
+        second = check_usage(await client.tool("browser_snapshot", cursor=cursor))
         assert "Side result" not in first + second and "next=" in second
         assert "Invalid cursor" in await client.tool("browser_snapshot", cursor=cursor, error=True)
-        third = await client.tool("browser_snapshot", cursor=second.split("next=")[1].split()[0])
+        third = check_usage(await client.tool("browser_snapshot", cursor=second.split("next=")[1].split()[0]))
         assert "Side result" in third and "next=" not in third and "Painted only" not in third
         rows = re.findall(r"button Row (\d+)", first + second + third)
         assert list(map(int, rows)) == list(range(130))
