@@ -146,6 +146,8 @@ def check_cleanup(run: Path) -> None:
 
 def main(*, hosted: bool = False) -> int:
     start = time.monotonic()
+    # Instrument only pytest. Child commands have their own startup benchmarks.
+    command = [sys.executable, "-m", "coverage", "run", "-m", "pytest"] if hosted else [PYTEST]
     interrupted = False
     pending: dict[str, None] = {}
     run = None
@@ -174,7 +176,7 @@ def main(*, hosted: bool = False) -> int:
                 tmp.mkdir(mode=0o700)
                 began[name] = time.monotonic()
                 workers[name] = subprocess.Popen(  # noqa: S603 - prepared environment's pytest
-                    [PYTEST, "-q", "-p", "no:cacheprovider", f"--basetemp={tmp / 'p'}", *args],
+                    [*command, "-q", "-p", "no:cacheprovider", f"--basetemp={tmp / 'p'}", *args],
                     env={**os.environ, "TMPDIR": str(tmp), "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD": "1"},
                     cwd=ROOT,
                     umask=0o077,
@@ -246,5 +248,5 @@ def main(*, hosted: bool = False) -> int:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--hosted", action="store_true", help="Limit concurrency on GitHub runners")
+    parser.add_argument("--hosted", action="store_true", help="Limit concurrency and collect CI coverage")
     sys.exit(main(hosted=parser.parse_args().hosted))

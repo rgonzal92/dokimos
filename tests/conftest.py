@@ -1,15 +1,9 @@
 """Partition the browser module only for explicit parallel worker invocations."""
 
-import os
 import signal
-from importlib import import_module
 from types import FrameType
 
 import pytest
-
-# Only instrument pytest workers. The CLI and hook tests measure process startup.
-if os.environ.get("COVERAGE_PROCESS_START"):
-    import_module("coverage").process_startup()
 
 OPTION = "--dokimos-browser-group"
 
