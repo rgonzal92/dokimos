@@ -1,0 +1,120 @@
+"""Small offline application with two shared pages and an unrelated page."""
+
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from dokimos.core.config import WorkspaceConfig, load_config
+
+SOURCES = {
+    "web/routes.tsx": """
+import { Orders } from "./Orders"
+import { Invoices } from "./Invoices"
+const routes = <Route path="/orders" element={<Orders/>}/>
+const other = useRoutes([{path:"/invoices",element:<Invoices/>},{path:"/other",Component:Other}])
+export function Other() { return <div/> }
+const lazy = import(prefix + file)
+""",
+    "web/Orders.tsx": """import { StatusBadge as Badge } from "./Badge"
+export const Orders = () => <Badge/>""",
+    "web/Invoices.tsx": """import { StatusBadge } from "./Badge"
+export function Invoices() {return <StatusBadge/>}""",
+    "web/Badge.tsx": """import {useOrderStore} from "./store"
+export function StatusBadge(){
+ const store = useOrderStore()
+ const state = useQuery(StatusDocument)
+ const active = useFeatureFlag("preview")
+ const query = searchParams.get("tab")
+ const recent = localStorage.getItem("last")
+ const form = z.object({note: z.string().min(2).max(20).regex(/abc/)})
+ if (active) fetch("/api/status")
+ return <span>{store.count}</span>
+}""",
+    "web/store.ts": "export const useOrderStore = () => ({count: 1})",
+    "web/status.graphql": """
+query Status($filter: StatusInput!) { status(filter: $filter) }
+mutation Save { save }
+subscription Watch { changed }
+input StatusInput { code: State! note: String }
+enum State { OPEN CLOSED }
+""",
+    "api/Status.cs": """[Authorize]
+class Queries {
+  public Task GetStatusAsync(StatusInput filter) {
+    if (filter == null) throw new Exception();
+    return mediator.Send(new StatusRequest());
+  }
+}
+class StatusHandler : IRequestHandler<StatusRequest, string> {}
+class StatusValidator : AbstractValidator<StatusRequest> {
+    public StatusValidator() {RuleFor(x => x.Code).NotEmpty().MaximumLength(8);}
+}
+[Route("api")]
+class StatusController {
+ [HttpGet("status")] public string Current() => "ok";
+}""",
+    "specs/main.spec.ts": """
+test("form", async () => {
+ await page.goto('/orders?private')
+ await page.getByTestId('add-line').click()
+ await page.frameLocator('#form').getByRole('button', { name: 'Save' }).click()
+ await page.locator('[data-testid="note"]').fill('sample')
+})
+test("other", async () => {await page.getByTestId("unbound").click()})
+""",
+}
+
+
+def workspace(root: Path) -> WorkspaceConfig:
+    for name, data in SOURCES.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(data)
+    folder = root / ".dokimos"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    config = folder / "config.toml"
+    config.write_text(
+        '[app]\nbase_url="https://app.example.test"\n[jira]\nproject_key="PROJ"\n'
+        'acceptance_criteria_field="customfield_10000"\n'
+        + "".join(
+            f'[[repos]]\nid="{name}"\nroot="{root / name}"\nrole="{role}"\n'
+            for name, role in (("web", "frontend"), ("api", "backend"), ("specs", "tests"))
+        )
+    )
+    return load_config(config)
+
+
+def history(root: Path) -> None:
+    # Isolate the fixture from user hooks, signing and configuration.
+    git = shutil.which("git")
+    assert git
+    for folder in ("objects", "refs"):
+        (root / ".git" / folder).mkdir(parents=True)
+    (root / ".git/HEAD").write_text("ref: refs/heads/main\n")
+    env = {
+        "HOME": str(root),
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_DIR": str(root / ".git"),
+        "GIT_WORK_TREE": str(root),
+    }
+    for args in (("add", "Orders.tsx"), ("commit", "-m", "PROJ-123 change")):
+        subprocess.run(  # noqa: S603 - fixed fixture arguments
+            [git, "-c", "user.name=Tester", "-c", "user.email=qa@example.test", *args],
+            cwd=root,
+            env=env,
+            capture_output=True,
+            check=True,
+        )
+
+
+def command(root: Path, *args: str) -> str:
+    result = subprocess.run(  # noqa: S603 - run the local test entry point
+        [Path(sys.executable).with_name("dokimos"), *args],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stdout
