@@ -28,6 +28,10 @@ def test_selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     }
     files = (runner.BROWSER, runner.MCP, *runner.B)
     assert serial == {"C": tuple(f"--ignore={p}" for p in files)}
+    hosted = runner.selections(tmp_path, hosted=True)
+    assert hosted[0] == {"M": (runner.MCP,)} and hosted[-1] == serial
+    assert all(1 <= len(batch) <= 2 for batch in hosted)
+    assert sorted(item for batch in hosted for item in batch.items()) == sorted((parallel | serial).items())
     (tmp_path / "outside.py").touch()
     (tests / "link.py").symlink_to(tmp_path / "outside.py")
     for bad in (

@@ -3,6 +3,7 @@
 PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 uv run --no-sync python tests/run_parallel.py
 """
 
+import argparse
 import ctypes
 import fcntl
 import os
@@ -14,6 +15,7 @@ import sys
 import tempfile
 import time
 from contextlib import suppress
+from itertools import batched
 from pathlib import Path
 from types import FrameType
 
@@ -53,7 +55,7 @@ CHILDREN = Path("/proc/thread-self/children")
 TEMP = Path("/tmp")  # noqa: S108 - checked before creating a private directory
 
 
-def selections(root: Path, b: Args = B) -> tuple[dict[str, Args], dict[str, Args]]:
+def selections(root: Path, b: Args = B, *, hosted: bool = False) -> tuple[dict[str, Args], ...]:
     if not BROWSER_GROUPS or any(
         not name.startswith("A") or not name[1:].isdecimal() for name in BROWSER_GROUPS
     ):
@@ -77,7 +79,12 @@ def selections(root: Path, b: Args = B) -> tuple[dict[str, Args], dict[str, Args
     ):
         raise ValueError("No files left for C")
     browsers = {name: (BROWSER, f"--dokimos-browser-group={name}") for name in BROWSER_GROUPS}
-    return {**browsers, "M": (MCP,), "B": b}, {"C": tuple(f"--ignore={name}" for name in files)}
+    last = {"C": tuple(f"--ignore={name}" for name in files)}
+    if hosted:
+        # Keep the MCP startup deadline independent of competing Chrome launches.
+        pairs = batched({**browsers, "B": b}.items(), 2)
+        return {"M": (MCP,)}, *(dict(pair) for pair in pairs), last
+    return {**browsers, "M": (MCP,), "B": b}, last
 
 
 def status(pid: int) -> os.waitid_result | None:
@@ -137,7 +144,7 @@ def check_cleanup(run: Path) -> None:
     print(f"Descendants {drained - started:.3f}s, lock scan {time.monotonic() - drained:.3f}s", flush=True)
 
 
-def main() -> int:
+def main(*, hosted: bool = False) -> int:
     start = time.monotonic()
     interrupted = False
     pending: dict[str, None] = {}
@@ -201,7 +208,7 @@ def main() -> int:
                 print(f"{name} exit {code} in {duration:.2f}s", flush=True)
 
     try:
-        batches = selections(ROOT)
+        batches = selections(ROOT, hosted=hosted)
         pending = dict.fromkeys(name for batch_args in batches for name in batch_args)
         # Linux PR_SET_CHILD_SUBREAPER makes orphaned descendants our children.
         if sys.platform != "linux" or ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) != 0:
@@ -238,4 +245,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--hosted", action="store_true", help="Limit concurrency on GitHub runners")
+    sys.exit(main(hosted=parser.parse_args().hosted))
