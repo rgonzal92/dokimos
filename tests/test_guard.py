@@ -1,7 +1,10 @@
 """TEST-013. Commands are input strings only. Never send them to a shell."""
 
+import io
+import runpy
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -25,6 +28,36 @@ def test_scope() -> None:
         }
     ]
     assert len((HOOKS / "guard.py").read_text().splitlines()) <= 60
+
+
+@pytest.mark.parametrize(
+    ("setting", "ask"),
+    [
+        ('allowed_hosts = ["STAGE.example.test"]', False),
+        ('allowed_hosts = "stage.example.test"', True),
+        ('allowed_hosts = ["stage.example.test"', True),
+        ('allowed_hosts = ["other.example.test"] # "stage.example.test"', True),
+    ],
+)
+def test_host_settings(
+    setting: str,
+    ask: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    Path(".dokimos").mkdir()
+    Path(".dokimos/config.toml").write_text("[app]\n" + setting)
+    event = {"tool_name": "Bash", "tool_input": {"command": "curl -d a https://stage.example.test"}}
+    monkeypatch.setattr(sys, "stdin", io.StringIO(msgspec.json.encode(event).decode()))
+    runpy.run_path(str(HOOKS / "guard.py"))
+    result = capsys.readouterr()
+    assert not result.err
+    if ask:
+        assert msgspec.json.decode(result.out)["hookSpecificOutput"]["permissionDecision"] == "ask"
+    else:
+        assert not result.out
 
 
 @pytest.mark.parametrize(

@@ -28,6 +28,20 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.15"
+          python-version: "3.12"
+      - name: Run the parallel suite and collect coverage
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+        run: |
+          command -v google-chrome || command -v google-chrome-stable
+          uv sync --frozen --no-build --system-certs
+          uv pip install --python .venv/bin/python --no-build --no-deps coverage==7.18.0
+          COVERAGE_PROCESS_START="$PWD/.coveragerc" .venv/bin/python tests/run_parallel.py
+          .venv/bin/coverage combine
+          .venv/bin/coverage xml
       - uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
