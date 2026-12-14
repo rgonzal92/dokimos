@@ -57,10 +57,13 @@ def descendants(pid: int) -> set[int]:
 
 
 async def test_conversation(tmp_path: Path) -> None:
+    fields = [mcp_server.STEP[key] for key in ("target", "value", "scope", "save_as")]
+    assert all(field == {"type": "string"} for field in fields)
+    assert len({id(field) for field in fields}) == len(fields)
     async with launch(tmp_path) as client:
         init = await client.request("initialize", protocolVersion="2024-11-05", capabilities={})
         assert init["result"]["protocolVersion"] == "2024-11-05"
-        assert init["result"]["serverInfo"] == {"name": "dokimos", "version": "0.1.4"}
+        assert init["result"]["serverInfo"] == {"name": "dokimos", "version": "0.1.5"}
         assert init["result"]["capabilities"] == {"tools": {}}
         client.send(method="notifications/initialized")
         assert (await client.request("ping", "alive"))["result"] == {}

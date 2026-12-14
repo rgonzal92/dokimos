@@ -2,6 +2,7 @@ import json
 import os
 import re
 import sys
+import tomllib
 
 try:
     event = json.load(sys.stdin)
@@ -14,7 +15,7 @@ if re.match(r"mcp__.*(jira|atlassian)", tool, re.I):
         decision = "deny"
 if tool == "Bash":
     command = event.get("tool_input", {}).get("command", "")
-    command = re.sub(r"""<<-?\s*['"]?(\w+)['"]?[^\n]*\n.*?^\s*\1$""", "", command, flags=re.M | re.S)
+    command = re.sub(r"""(?ms)<<-?[ \t]*(['"]?)(\w+)\1[ \t]*\n.*?^\t*\2$""", "", command)
     parts = re.findall(r"""(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^;&|\s'"])+|[;&|\n]+""", command)
     args: list[str] = []
     for token in [*parts, ";"]:
@@ -36,21 +37,18 @@ if tool == "Bash":
                 decision = "deny"
         git = r"(push .*?(-f\b|--force)|clean .*?-\w*f|reset .*?--hard)"
         sql = re.search(r"\b(drop\s+(database|table)|truncate)\b", rest, re.I)
-        if (cmd == "git" and re.match(git, rest)) or (
-            sql and cmd in {"psql", "sqlite3", "mysql", "sqlcmd", "echo"}
-        ):
+        sql_tool = cmd in {"psql", "sqlite3", "mysql", "sqlcmd", "echo"}
+        if (cmd == "git" and re.match(git, rest)) or (sql_tool and sql):
             decision = decision or "ask"
-        write = (
-            r"(^| )((-X|--request[ =]|--method[ =])?\s*(?i:POST|PATCH|PUT|DELETE)\b|-d|--(data|json|post-))"
-        )
+        write = r"(^| )((-X|--(request|method)[ =])?\s*(?i:POST|PATCH|PUT|DELETE)\b|-d|--(data|json|post-))"
         if cmd in {"curl", "wget", "xh"} and re.search(write, rest):
             hosts = {"localhost", "127.0.0.1"}
             try:
-                with open(".dokimos/config.toml", encoding="utf-8") as config:
-                    app = re.search(r"(?ms)^\s*\[app].*?(?=^\s*\[|\Z)", re.sub("#.*", "", config.read()))
-                if app and (allowed := re.search(r"(?m)^\s*allowed_hosts\s*=\s*\[([^]]*)]", app[0])):
-                    hosts.update(re.findall(r"""['"]([\w.:-]+)['"]""", allowed[1].lower()))
-            except (OSError, ValueError):
+                with open(".dokimos/config.toml", "rb") as config:
+                    allowed = tomllib.load(config)["app"]["allowed_hosts"]
+                if isinstance(allowed, list):
+                    hosts.update(h.lower() for h in allowed if isinstance(h, str))
+            except (OSError, ValueError, KeyError, TypeError):
                 pass
             urls = re.findall(r"https?://([^/?#\s]+)", rest.lower())
             if not urls or any("@" in h or h not in hosts and h.split(":")[0] not in hosts for h in urls):

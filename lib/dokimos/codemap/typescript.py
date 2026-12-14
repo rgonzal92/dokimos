@@ -26,15 +26,16 @@ def extract(root: SgNode) -> list[Symbol]:
             continue
         module = source.text()[1:-1]
         for spec in imp.find_all(kind="import_specifier"):
-            names = re.split(r"\s+as\s+", spec.text())
-            imports[names[-1]] = module + "#" + names[0]
+            if imported := spec.field("name"):
+                local = spec.field("alias") or imported
+                imports[local.text()] = module + "#" + imported.text()
         if default := re.match(r"import\s+(\w+)\s*(?:from|,)", imp.text()):
             imports[default[1]] = module + "#" + default[1]
     for decl in root.find_all(
         any=[{"kind": k} for k in ("function_declaration", "class_declaration", "variable_declarator")]
     ):
-        if not (ident := decl.field("name")) or not re.match(
-            r"(?:[A-Z]|use[A-Z]|\w+(?:Schema|Store)$)", ident.text()
+        if not (ident := decl.field("name")) or not re.fullmatch(
+            r"(?:[A-Z]|use[A-Z]).*|\w+(?:Schema|Store)", ident.text()
         ):
             continue
         name = ident.text()
@@ -83,8 +84,8 @@ def extract(root: SgNode) -> list[Symbol]:
                     for c in node.children()
                     if c.kind() == "pair" and not c.text().startswith("children")
                 )
-            path = re.search(r"""\bpath\s*[:=]\s*\{?\s*['"]([^'"]+)""", text)
-            component = re.search(r"(?:element|[Cc]omponent)\s*[:=]\s*\{?\s*<?([A-Z]\w*)", text)
+            path = re.search(r"""\bpath\s*[:=]\s*(?:\{\s*)?['"]([^'"]+)""", text)
+            component = re.search(r"(?:element|[Cc]omponent)\s*[:=]\s*(?:\{\s*)?<?([A-Z]\w*)", text)
             if path and component and (kind == "object" or text.startswith("<Route")):
                 routes.add(node.range().start.index)
                 route = Symbol("route", "/" + path[1].lstrip("/"), line)

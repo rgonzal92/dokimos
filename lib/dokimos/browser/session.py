@@ -25,6 +25,20 @@ from dokimos.store.findings import normalize_route
 SAVED_EXPIRY = "Saved sign-in unverified. Check auth status --live with permission."
 
 
+def _save_png(run_id: str, prefix: str, png: bytes) -> str:
+    runs = Path(".dokimos/runs")
+    folder = runs / run_id
+    for directory in (runs, folder):
+        directory.mkdir(mode=0o700, exist_ok=True)
+        if directory.is_symlink():
+            raise ValueError("Unsafe screenshot folder.")
+    with tempfile.NamedTemporaryFile(
+        dir=folder, prefix=f"{prefix}-{db.now_ms()}-", suffix=".png", delete=False
+    ) as stream:
+        stream.write(png)
+        return str(folder / Path(stream.name).name)
+
+
 class BrowserSession:
     def __init__(self, cfg: WorkspaceConfig, conn: sqlite3.Connection):
         self.cfg = cfg
@@ -133,22 +147,6 @@ class BrowserSession:
             step = msgspec.structs.replace(step, target=anchor.intent, save_as=None)
         return step, outcome
 
-    async def _screenshot(self, run_id: str, failed: bool) -> str:
-        runs = Path(".dokimos/runs")
-        folder = runs / run_id
-        for directory in (runs, folder):
-            directory.mkdir(mode=0o700, exist_ok=True)
-            if directory.is_symlink():
-                raise ValueError("Unsafe screenshot folder.")
-        fields = "input, textarea, [contenteditable], [autocomplete]"
-        png = await self.page.screenshot(mask=[frame.locator(fields) for frame in self.page.frames])
-        prefix = "fail" if failed else "step"
-        with tempfile.NamedTemporaryFile(
-            dir=folder, prefix=f"{prefix}-{db.now_ms()}-", suffix=".png", delete=False
-        ) as stream:
-            stream.write(png)
-            return str(folder / Path(stream.name).name)
-
     async def act(
         self,
         steps: list[MacroStep],
@@ -234,7 +232,9 @@ class BrowserSession:
         url, route, _ = self._location()
         if (screenshot or error) and url and not expired:
             with suppress(Error, OSError, ValueError):
-                path = await self._screenshot(run_id, bool(error))
+                fields = "input, textarea, [contenteditable], [autocomplete]"
+                png = await self.page.screenshot(mask=[frame.locator(fields) for frame in self.page.frames])
+                path = await asyncio.to_thread(_save_png, run_id, "fail" if error else "step", png)
             if not path and not error:
                 error = "Cannot save the screenshot. Check the local run folder."
         if expired or self.page.is_closed():
