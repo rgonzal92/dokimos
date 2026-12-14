@@ -12,6 +12,39 @@ from dokimos.store import db
 from sample_code import command, history, noisy_workspace, workspace
 
 
+def test_shared_rule_needs_source_inventory(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    web = tmp_path / "web"
+    (web / "labels.ts").write_text("export function formatLabel() {return 'Sample'}")
+    (web / "cell.ts").write_text('import {formatLabel as fmt} from "./labels"\nexport const cellText=fmt')
+    (web / "columns.ts").write_text('import {cellText} from "./cell"\nexport const columns=[cellText]')
+    (web / "Catalog.tsx").write_text(
+        'import {columns} from "./columns"\nexport function Catalog(){return columns}'
+    )
+    (web / "other.ts").write_text("export const formatLabel=()=>0")
+    (web / "unused.ts").write_text('import {formatLabel} from "./other"\nformatLabel()')
+    paths = {f"/list{i}" for i in range(12)}
+    views = [
+        'import {formatLabel} from "./labels"',
+        'import {Catalog} from "./Catalog"',
+        "import(prefix+key)",
+    ]
+    for i in range(12):
+        views += [
+            f"export function List{i}(){{return formatLabel()}}",
+            f'const r{i}=<Route path="/list{i}" element={{<List{i}/>}}/>',
+        ]
+    views.append('const grid=<Route path="/catalog" element={<Catalog/>}/>')
+    (web / "views.tsx").write_text("\n".join(views))
+    with closing(db.connect(tmp_path / "index.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        assert not compute_impact(conn, "formatLabel", 50).pages
+        assert len(compute_impact(conn, "web:views.tsx").pages) == 10
+        found = {p["route_pattern"] for p in compute_impact(conn, "web:views.tsx", 50).pages}
+        assert found == paths | {"/catalog"}
+        assert [p["route_pattern"] for p in compute_impact(conn, "Catalog").pages] == ["/catalog"]
+
+
 def test_shared_impact(tmp_path: Path) -> None:
     config = workspace(tmp_path)
     history(tmp_path / "web")

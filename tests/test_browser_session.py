@@ -422,7 +422,71 @@ async def test_masked_choices_and_visible_selection(app: BrowserSession) -> None
         image,
     )
     assert masked == [True, True, True, True, True, False]
-    assert not (await app.act([Step("wait", "css:input")])).ok
+    failure = await app.act([Step("wait", "css:input")])
+    assert not failure.ok and failure.screenshot_path and "sentinel" not in str(failure)
+    assert Path(failure.screenshot_path).read_bytes() == Path(result.screenshot_path).read_bytes()
+
+
+async def test_validation_cannot_prove_retention(app: BrowserSession) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""
+        <input aria-label="Duration" type=number onblur="check(this)">
+        <input aria-label="Date" type=date onblur="this.value='2027-02-03'">
+        <div role="textbox" aria-label="Units" contenteditable></div>
+        <input type=checkbox checked aria-label="Calendar">
+        <p>Checked</p><output></output>
+        <script>
+        function check(el) {
+          if (window.replaceInput) el.value=7;
+          window.retained=el.value==='0';
+          document.querySelector('p').textContent='Checked';
+        }
+        </script>
+    """)
+    evidence = []
+    for replace in (False, True):
+        await app.page.evaluate("flag=>window.replaceInput=flag", replace)
+        result = await app.act(
+            [
+                Step("fill", "css:[type=number]", "0"),
+                Step("press", "css:[type=number]", "Tab"),
+                Step("fill", "css:[type=date]", "2026-01-01"),
+                Step("press", "css:[type=date]", "Tab"),
+            ],
+            screenshot=True,
+        )
+        assert result.ok and result.screenshot_path and not result.eval_results
+        assert await app.page.evaluate("retained") is not replace  # Fixture oracle only.
+        tree = re.sub(r"s\d+:(?:f\d+)?e\d+", "ref", await app.snapshot())
+        assert "Checked" in tree and "Calendar [checked=True]" in tree
+        assert not re.search(r"202[67]|\b[07]\b", tree)
+        evidence.append((tree, result.evidence))
+    assert evidence[0] == evidence[1]
+    await app.page.evaluate("document.querySelector('output').textContent='Duration preview: 7'")
+    assert "Duration preview: 7" in await app.snapshot()
+
+
+async def test_capture_once_at_batch_end(app: BrowserSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert (await app.act([HOME])).ok
+    capture = AsyncMock(wraps=app.page.screenshot)
+    monkeypatch.setattr(app.page, "screenshot", capture)
+    folder = Path(".dokimos/runs/captures")
+    ready = Step("wait", "text:Sample")
+    for requested in (False, True):
+        for fail in (False, True):
+            steps = [ready, Step("wait", "role:") if fail else ready]
+            result = await app.act(steps, run_id="captures", screenshot=requested)
+            assert result.ok is not fail and not result.cache and not result.healed_locators
+            assert bool(result.screenshot_path) == (fail or requested)
+            if result.screenshot_path:
+                assert Path(result.screenshot_path).is_file()
+    assert capture.await_count == len(list(folder.glob("*.png"))) == 3
+    rejected = await app.act([Step("wait")], screenshot=True)
+    assert not rejected.screenshot_path and capture.await_count == 3
+    capture.side_effect = OSError("private")
+    missing = await app.act([ready], screenshot=True)
+    assert not missing.ok and not missing.screenshot_path and capture.await_count == 4
+    assert "private" not in str(missing)
 
 
 async def test_document_trigger_is_not_content_evidence(app: BrowserSession) -> None:
