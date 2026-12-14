@@ -5,7 +5,6 @@ import signal
 import sqlite3
 import sys
 from contextlib import redirect_stdout
-from importlib.metadata import version
 from pathlib import Path
 from typing import Annotated, Any, get_args
 
@@ -13,6 +12,7 @@ import msgspec
 from cryptography.fernet import InvalidToken
 from playwright.async_api import Error
 
+from dokimos import __version__
 from dokimos.browser.session import LOGIN, BrowserSession
 from dokimos.core.config import load_config
 from dokimos.core.models import MacroStep
@@ -89,7 +89,7 @@ class Server:
             try:
                 self.session = BrowserSession(load_config(), db.connect(self.database))
             except (OSError, sqlite3.Error, ValueError):
-                return content("Run dokimos init and check .dokimos/config.toml.", True)
+                return content("Run /dokimos:setup and check .dokimos/config.toml.", True)
         try:
             if isinstance(args, Reset):
                 await self.session.reset(args.reload_auth)
@@ -103,7 +103,7 @@ class Server:
         except ValueError as exc:
             return content(str(exc), True)
         except (Error, OSError, sqlite3.Error):
-            return content("Check dokimos doctor and call browser_reset.", True)
+            return content("Run /dokimos:setup to check the browser connection.", True)
 
     async def reply(self, line: bytes) -> dict[str, Any] | None:
         response: dict[str, Any] = {"jsonrpc": "2.0", "id": None}
@@ -132,7 +132,7 @@ class Server:
             response["result"] = {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "dokimos", "version": version("dokimos")},
+                "serverInfo": {"name": "dokimos", "version": __version__},
             }
         elif method == "ping":
             response["result"] = {}

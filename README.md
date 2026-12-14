@@ -4,18 +4,18 @@ Test a staging site from Claude Code. Dokimos connects tickets to affected pages
 
 ## Install
 
-Use Arch Linux or Ubuntu on WSL2 with Python 3.12+, uv, Git, Claude Code and Chrome or Edge. On WSL2, use a Linux browser with WSLg and keep the checkout under `~/Projects`.
+Use Arch Linux or Ubuntu on WSL2 with Python 3.12+, uv, Git, Claude Code and Linux Chrome or Edge. WSL2 needs WSLg for sign-in.
 
-1. Clone this repository. Run `./scripts/setup.sh` inside it. Keep the checkout and put `~/.local/bin` on your PATH.
-2. In your application folder, run `dokimos init`.
-3. Edit `.dokimos/config.toml`. Set the staging URL, source folders and sign-in hosts. For Jira, configure the project key and sign in to `acli`.
-4. Run `dokimos doctor`, then `dokimos auth login`. Close the browser once the application loads.
-5. In Claude Code, replace `OWNER` with the GitHub repository owner and run both commands.
+Run these commands in your application folder to enable Dokimos just for you in this project.
 
-```text
-/plugin marketplace add OWNER/dokimos
-/plugin install dokimos@dokimos
+```sh
+claude plugin marketplace add --scope local rgonzal92/dokimos
+claude plugin install --scope local dokimos@dokimos
 ```
+
+Start Claude Code there and run `/dokimos:setup`. Approve the Python packages, confirm your staging settings and sign in through the browser. If the browser tools are disconnected, select Reconnect for Dokimos in `/mcp`.
+
+Run setup again if an update requests new packages. For Jira, sign in to `acli`.
 
 ## Use
 

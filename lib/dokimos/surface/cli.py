@@ -49,7 +49,7 @@ def _init() -> None:
         with CONFIG.open("xb") as stream:
             stream.write(data)
     with closing(db.connect(DATABASE)):
-        print("Workspace ready. Review .dokimos/config.toml and run dokimos doctor.")
+        print("Workspace ready. Review .dokimos/config.toml before the doctor check.")
 
 
 def _browser_available(channel: str, executable: str | None) -> bool:
@@ -104,7 +104,7 @@ def _doctor() -> int:
         for index, repo in enumerate(config.repos, 1):
             checks[f"Source folder {index}"] = Path(repo.root).expanduser().is_dir()
     except (OSError, ValueError, ImportError):
-        checks[f"Check {CONFIG} or run dokimos init"] = False
+        checks[f"Check {CONFIG} or run /dokimos:setup (CLI equivalent 'dokimos init')"] = False
     try:
         with closing(db.connect(DATABASE)) as conn, db.write(conn):
             conn.execute("SELECT 1 FROM findings_fts LIMIT 1")
@@ -179,7 +179,7 @@ def _map(args: argparse.Namespace) -> int:
             )
         print(
             fence(
-                "\n".join(lines) or "No matches. Run dokimos map sync.",
+                "\n".join(lines) or "No matches. Run /dokimos:map or 'dokimos map sync' from the CLI.",
                 max_lines=max(1, len(lines)),
                 max_chars=30000,
             )
@@ -242,7 +242,7 @@ def main() -> int:
 
             return run(DATABASE)
         if not CONFIG.is_file():
-            parser.error("Run dokimos init first")
+            parser.error("Run /dokimos:setup or 'dokimos init' from the CLI first")
         if args.command in ("map", "impact"):
             return _map(args)
         if args.command == "context":

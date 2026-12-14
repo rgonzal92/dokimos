@@ -1,16 +1,41 @@
 """Exercise the installed MCP command with an isolated offline browser."""
 
 import asyncio
+import hashlib
 import os
+import shlex
 import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from string import Template
 from typing import Any
 
 import msgspec
 
 from synthetic_app import serve, system_browser
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def plugin_command(workspace: Path) -> list[str]:
+    """Expand Claude's paths and reuse the test interpreter without installing anything."""
+    data = workspace / "plugin data"
+    lock = hashlib.sha256((ROOT / "uv.lock").read_bytes()).hexdigest()
+    runtime = data / f"runtime-{lock}"
+    (runtime / "bin").mkdir(parents=True, exist_ok=True)
+    python = runtime / "bin/python"
+    python.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n')
+    python.chmod(0o700)
+    (runtime / ".ready").touch()
+    paths = {"CLAUDE_PLUGIN_ROOT": ROOT, "CLAUDE_PLUGIN_DATA": data, "CLAUDE_PROJECT_DIR": workspace}
+    spec = msgspec.json.decode((ROOT / ".mcp.json").read_bytes())["mcpServers"]["dokimos"]
+    assert spec == {
+        "command": "${CLAUDE_PLUGIN_ROOT}/scripts/dokimos",
+        "args": ["${CLAUDE_PLUGIN_DATA}", "${CLAUDE_PROJECT_DIR}", "mcp"],
+        "env": {"PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD": "1"},
+    }
+    return [Template(word).substitute(paths) for word in [spec["command"], *spec["args"]]]
 
 
 class Client:
@@ -51,21 +76,13 @@ async def launch(workspace: Path) -> AsyncIterator[Client]:
         config = settings.read_text() if settings.exists() else f'[app]\nbase_url="{base}"\n'
         config = config.replace("https://app.example.test", base)
         settings.write_text(config + f'[browser]\nexecutable_path="{system_browser()}"\n')
-        manifest = Path(__file__).resolve().parents[1] / ".mcp.json"
-        spec = msgspec.json.decode(manifest.read_bytes())["mcpServers"]["dokimos"]
-        assert spec == {
-            "command": "dokimos",
-            "args": ["mcp"],
-            "env": {"PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD": "1"},
-        }
         proc = await asyncio.create_subprocess_exec(
-            Path(sys.executable).with_name("dokimos"),
-            "mcp",
+            *plugin_command(workspace),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            cwd=workspace,
-            env={**os.environ, **spec["env"], "HOME": str(workspace)},
+            cwd=workspace.parent,
+            env={**os.environ, "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD": "1", "HOME": str(workspace)},
         )
         client = Client(proc)
         try:

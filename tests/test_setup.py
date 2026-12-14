@@ -3,6 +3,7 @@
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 
@@ -36,3 +37,105 @@ chmod +x .venv/bin/dokimos
     existing.write_text("preserve")
     result = subprocess.run([setup], env={**env, "HOME": str(other)}, cwd=tmp_path, capture_output=True)  # noqa: S603
     assert result.returncode == 1 and existing.read_text() == "preserve"
+
+
+def test_marketplace_setup(tmp_path: Path) -> None:
+    """A disposable plugin cache and a fake uv exercise the approval boundary offline."""
+    root = Path(__file__).resolve().parents[1]
+    plugin = tmp_path / "plugin v1"
+    data = tmp_path / "private data"
+    app = tmp_path / "application"
+    tools = tmp_path / "tools"
+    for folder in (plugin / "scripts", data, app, tools):
+        folder.mkdir(parents=True)
+    shutil.copy(root / "scripts/dokimos", plugin / "scripts")
+    shutil.copytree(root / "lib", plugin / "lib", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copy(root / "uv.lock", plugin)
+    (tools / "uv").write_text("""#!/bin/sh
+set -eu
+test -f uv.lock
+test "$PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD" = 1
+if [ "$1" = python ]; then
+    test "$*" = "python find --offline --no-python-downloads --system >=3.12"
+    exit "$PYTHON_STATUS"
+fi
+test "$*" = "sync --frozen --no-dev --no-install-project --no-build --no-python-downloads --system-certs"
+echo "$UV_PROJECT_ENVIRONMENT" >> "$HOME/syncs"
+mkdir -p "$UV_PROJECT_ENVIRONMENT/bin"
+printf '#!/bin/sh\\nexec "$TEST_PYTHON" "$@"\\n' > "$UV_PROJECT_ENVIRONMENT/bin/python"
+chmod +x "$UV_PROJECT_ENVIRONMENT/bin/python"
+exit "$SYNC_STATUS"
+""")
+    (tools / "uv").chmod(0o700)
+    for name in ("git", "python3"):
+        (tools / name).symlink_to(sys.executable)
+    env = {
+        "HOME": str(tmp_path),
+        "PATH": str(tools) + os.pathsep + os.defpath,
+        "TEST_PYTHON": sys.executable,
+        "PYTHON_STATUS": "0",
+        "SYNC_STATUS": "0",
+        "UV_PROJECT_ENVIRONMENT": str(app / ".venv"),
+    }
+
+    def invoke(*args: str, code: int = 0) -> str:
+        result = subprocess.run(  # noqa: S603 - isolated launcher fixture
+            [plugin / "scripts/dokimos", data, app, *args],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == code, result.stderr
+        if code:
+            assert not result.stdout
+        return (result.stderr if code else result.stdout).strip()
+
+    syncs = tmp_path / "syncs"
+    env["PYTHON_STATUS"] = "1"
+    assert "Python 3.12" in invoke("--check", code=1)
+    env["PYTHON_STATUS"] = "0"
+    state, lock = invoke("--check").split()
+    assert state == "APPROVAL_REQUIRED"
+    for action in ("init", "mcp", "doctor"):
+        assert "/dokimos:setup" in invoke(action, code=1)
+    assert "approval" in invoke("--install", "wrong", code=1)
+    assert not syncs.exists() and not any(app.iterdir()) and not any(data.iterdir())
+
+    env["SYNC_STATUS"] = "3"
+    invoke("--install", lock, code=3)
+    assert "/dokimos:setup" in invoke("mcp", code=1)
+    env["SYNC_STATUS"] = "0"
+    assert invoke("--install", lock) == "READY"
+    assert invoke("--check") == invoke("--install", lock) == "READY"
+    assert syncs.read_text().splitlines() == [str(data / f"runtime-{lock}")] * 2
+
+    # No global command, app Python files or active application environment may take precedence.
+    (app / "dokimos.py").write_text("raise AssertionError")
+    env["PYTHONPATH"] = str(app)
+    assert "Workspace ready" in invoke("init")
+    work = app / ".dokimos"
+    config = work / "config.toml"
+    custom = config.read_text() + "\n# Keep this setting\n"
+    config.write_text(custom)
+    for name in ("auth/state.enc", "runs/report.md"):
+        (work / name).parent.mkdir(exist_ok=True)
+        (work / name).write_text("preserve")
+    invoke("finding", "add", "--route", "/item", "--title", "Keep me", "--symptom", "Example")
+
+    plugin = plugin.rename(tmp_path / "plugin v2")
+    assert invoke("--check") == "READY"
+    with (plugin / "uv.lock").open("a") as stream:
+        stream.write("\n# updated\n")
+    state, changed = invoke("--check").split()
+    assert state == "APPROVAL_REQUIRED" and changed != lock
+    assert "approval" in invoke("--install", lock, code=1)
+    assert "/dokimos:setup" in invoke("mcp", code=1)
+    assert invoke("--install", changed) == "READY"
+    assert len(syncs.read_text().splitlines()) == 3
+    invoke("init")
+    assert "Keep me" in invoke("finding", "list")
+    assert config.read_text() == custom
+    assert (work / "auth/state.enc").read_text() == (work / "runs/report.md").read_text() == "preserve"
+    assert not any((folder / ".venv").exists() for folder in (app, plugin))
+    assert not (plugin / ".dokimos").exists() and not (tmp_path / ".dokimos").exists()

@@ -22,7 +22,7 @@ from dokimos.store import db
 from dokimos.store import navigation as nav
 from dokimos.store.findings import normalize_route
 
-LOGIN = "Run 'dokimos auth login' and call browser_reset(reload_auth=true)."
+LOGIN = "Run /dokimos:setup or 'dokimos auth login' and call browser_reset(reload_auth=true)."
 
 
 class BrowserSession:
