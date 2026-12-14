@@ -19,9 +19,27 @@ from types import FrameType
 
 ROOT = Path(__file__).resolve().parents[1]
 PYTEST = Path(sys.executable).with_name("pytest")
-A = ("tests/test_browser_session.py",)
+Args = tuple[str, ...]
+BROWSER = "tests/test_browser_session.py"
+BROWSER_GROUPS: dict[str, Args | None] = {
+    "A1": (
+        "test_expiration_and_reset",
+        "test_live_session",
+        "test_release_after_window_closed",
+    ),
+    "A2": (
+        "test_heal_frame_and_replay",
+        "test_ambiguous_then_missing_label",
+        "test_snapshots_actions_and_storage",
+        "test_grid_continuation",
+        "test_counted_button",
+        "test_counted_first_use_and_seeds",
+        "test_approval_in_nested_frame",
+    ),
+    "A3": None,  # All remaining cases, including new ones.
+}
+MCP = "tests/test_mcp_server.py"
 B = (
-    "tests/test_mcp_server.py",
     "tests/test_release.py",
     "tests/test_setup.py",
     "tests/test_context_packet.py",
@@ -33,13 +51,16 @@ GRACE = (10.0, 5.0)
 CLEANUP_TIMEOUT = 1.0
 CHILDREN = Path("/proc/thread-self/children")
 TEMP = Path("/tmp")  # noqa: S108 - checked before creating a private directory
-Args = tuple[str, ...]
 
 
-def selections(root: Path, a: Args = A, b: Args = B) -> tuple[Args, Args, Args]:
-    files = a + b
-    if not a or not b or len(set(files)) != len(files):
-        raise ValueError("Expected two disjoint, nonempty file lists")
+def selections(root: Path, b: Args = B) -> tuple[dict[str, Args], dict[str, Args]]:
+    if not BROWSER_GROUPS or any(
+        not name.startswith("A") or not name[1:].isdecimal() for name in BROWSER_GROUPS
+    ):
+        raise ValueError("Expected browser worker names like A1")
+    files = (BROWSER, MCP, *b)
+    if not b or len(set(files)) != len(files):
+        raise ValueError("Expected disjoint, nonempty file lists")
     tests = root / "tests"
     for name in files:
         path = root / name
@@ -55,7 +76,8 @@ def selections(root: Path, a: Args = A, b: Args = B) -> tuple[Args, Args, Args]:
         for p in tests.rglob(pattern)
     ):
         raise ValueError("No files left for C")
-    return a, b, tuple(f"--ignore={name}" for name in files)
+    browsers = {name: (BROWSER, f"--dokimos-browser-group={name}") for name in BROWSER_GROUPS}
+    return {**browsers, "M": (MCP,), "B": b}, {"C": tuple(f"--ignore={name}" for name in files)}
 
 
 def status(pid: int) -> os.waitid_result | None:
@@ -99,7 +121,8 @@ def check_locks(run: Path) -> None:
 
 def check_cleanup(run: Path) -> None:
     # Reap adopted orphans, including detached browser helpers. Never signal them.
-    deadline = time.monotonic() + CLEANUP_TIMEOUT
+    started = time.monotonic()
+    deadline = started + CLEANUP_TIMEOUT
     while True:
         try:
             pid, _ = os.waitpid(-1, os.WNOHANG)
@@ -109,13 +132,15 @@ def check_cleanup(run: Path) -> None:
             raise OSError("Worker descendants still running")
         if not pid:
             time.sleep(0.03)
+    drained = time.monotonic()
     check_locks(run)
+    print(f"Descendants {drained - started:.3f}s, lock scan {time.monotonic() - drained:.3f}s", flush=True)
 
 
 def main() -> int:
     start = time.monotonic()
     interrupted = False
-    launched: set[str] = set()
+    pending: dict[str, None] = {}
     run = None
 
     def cancel(sig: int, frame: FrameType | None) -> None:
@@ -148,7 +173,7 @@ def main() -> int:
                     umask=0o077,
                     start_new_session=True,
                 )
-                launched.add(name)
+                del pending[name]
             signal.signal(signal.SIGCHLD, reap_helpers)
             while not interrupted:
                 for name in workers.keys() - elapsed.keys():
@@ -176,7 +201,8 @@ def main() -> int:
                 print(f"{name} exit {code} in {duration:.2f}s", flush=True)
 
     try:
-        a, b, c = selections(ROOT)
+        batches = selections(ROOT)
+        pending = dict.fromkeys(name for batch_args in batches for name in batch_args)
         # Linux PR_SET_CHILD_SUBREAPER makes orphaned descendants our children.
         if sys.platform != "linux" or ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) != 0:
             raise OSError("Cannot supervise Linux worker descendants")
@@ -186,7 +212,7 @@ def main() -> int:
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or not info.st_mode & stat.S_ISVTX:
             raise OSError(f"Unsafe temporary root {TEMP}")
         run = Path(tempfile.mkdtemp(prefix="dokimos-", dir=TEMP))
-        for groups in ({"A": a, "B": b}, {"C": c}):
+        for groups in batches:
             try:
                 passed = batch(run, groups)
             except OSError as exc:
@@ -206,9 +232,8 @@ def main() -> int:
             print("Run interrupted")
         if run is not None:
             print(f"Cleanup uncertain, preserved {run}", file=sys.stderr)
-        for name in "ABC":
-            if name not in launched:
-                print(f"{name} not run")
+        for name in pending:
+            print(f"{name} not run")
         print(f"Total {time.monotonic() - start:.2f}s")
 
 
