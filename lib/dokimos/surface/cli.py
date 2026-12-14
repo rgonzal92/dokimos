@@ -160,6 +160,13 @@ def main() -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("init", help="Prepare local settings and storage")
     commands.add_parser("doctor", help="Check the local installation")
+    auth = commands.add_parser("auth", help="Manage local browser sign-in").add_subparsers(
+        dest="action", required=True
+    )
+    auth.add_parser("login", help="Sign in and close the browser when the application loads")
+    auth.add_parser("status", help="Check saved sign-in").add_argument(
+        "--live", action="store_true", help="Check the application in a headless browser"
+    )
     actions = commands.add_parser("finding", help="Manage local findings").add_subparsers(
         dest="action", required=True
     )
@@ -188,6 +195,11 @@ def main() -> int:
             return _doctor()
         if not CONFIG.is_file():
             parser.error("Run dokimos init first")
+        if args.command == "auth":
+            from dokimos.browser.auth import auth_command
+            from dokimos.core.config import load_config
+
+            return auth_command(load_config(), args.action, getattr(args, "live", False))
         return _finding(args)
     except (OSError, sqlite3.Error, ValueError, subprocess.TimeoutExpired) as exc:
         print(

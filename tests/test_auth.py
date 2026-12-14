@@ -1,0 +1,106 @@
+"""TEST-005. Only synthetic storage in a temporary home directory."""
+
+import os
+import stat
+import subprocess
+import sys
+import time
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from cryptography.fernet import InvalidToken
+from playwright.async_api import Page, StorageState
+
+from dokimos.browser import auth
+from dokimos.core.config import App
+
+APP = App("https://app.example.test", auth_hosts=("login.example.test",))
+SESSION: StorageState = {"cookies": [{"name": "demo", "value": "private-sample", "expires": -1}]}
+
+
+@pytest.fixture(autouse=True)
+def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    Path(".dokimos").mkdir(mode=0o700)
+    Path(".dokimos/config.toml").write_text('[app]\nbase_url = "https://app.example.test"')
+
+
+def test_private_round_trip_and_damage() -> None:
+    assert auth.load_storage_state() is None
+    auth.save_storage_state(SESSION)
+    key = Path.home() / ".local/share/dokimos/master.key"
+    for path in (auth.STATE, key):
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+        assert b"private-sample" not in path.read_bytes()
+        path.chmod(0o644)
+        with pytest.raises(PermissionError):
+            auth.load_storage_state()
+        path.chmod(0o600)
+    assert auth.load_storage_state() == SESSION
+    auth.STATE.write_bytes(b"invalid")
+    with pytest.raises(InvalidToken):
+        auth.load_storage_state()
+
+
+def test_unsafe_auth_directory(tmp_path: Path) -> None:
+    auth.STATE.parent.symlink_to(tmp_path)
+    with pytest.raises(PermissionError):
+        auth.save_storage_state(SESSION)
+    assert not (tmp_path / "state.enc").exists()
+
+
+def test_failed_login_preserves_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    auth.save_storage_state(SESSION)
+    with pytest.raises(ValueError):
+        auth.save_storage_state({})
+    monkeypatch.setattr(os, "replace", MagicMock(side_effect=OSError))
+    with pytest.raises(OSError):
+        auth.save_storage_state({"cookies": [{"expires": time.time() + 99}]})
+    assert list(auth.STATE.parent.iterdir()) == [auth.STATE]
+    assert auth.load_storage_state() == SESSION
+
+
+def test_expiry() -> None:
+    assert auth.auth_status(None) == "MISSING"
+    assert auth.auth_status({"cookies": [{"expires": 1}]}) == "EXPIRED"
+    assert auth.auth_status(SESSION) == "VALID"
+    assert auth.auth_status({"cookies": [{"expires": time.time() + 30}]}) == "VALID"
+    stored: StorageState = {
+        "origins": [{"origin": APP.base_url, "localStorage": [{"name": "a", "value": "b"}]}]
+    }
+    assert auth.auth_status(stored) == "VALID"
+
+
+def test_offline_cli() -> None:
+    for expected in ("MISSING", "VALID", "EXPIRED"):
+        if expected == "VALID":
+            auth.save_storage_state(SESSION)
+        if expected == "EXPIRED":
+            auth.STATE.write_bytes(auth._cipher(create=False).encrypt(b'{"cookies":[{"expires":1}]}'))
+        start = time.perf_counter()
+        cmd = Path(sys.executable).with_name("dokimos")
+        result = subprocess.run([cmd, "auth", "status"], capture_output=True, text=True, timeout=2)  # noqa: S603
+        assert time.perf_counter() - start < 0.1
+        assert result.returncode == (expected != "VALID")
+        assert result.stdout.strip() == expected
+        assert not result.stderr
+
+
+@pytest.mark.asyncio
+async def test_window_close_and_cancel(monkeypatch: pytest.MonkeyPatch) -> None:
+    page = MagicMock(spec=Page)
+    page.url = APP.base_url
+    page.is_closed.side_effect = [False, True]
+    page.context.storage_state = AsyncMock(side_effect=[SESSION, {}])
+    assert await auth.login_interactive(page, APP) == SESSION
+    page.url = "https://login.example.test"
+    page.is_closed.side_effect = [True]
+    with pytest.raises(ValueError):
+        await auth.login_interactive(page, APP)
+    monkeypatch.setattr(auth, "LOGIN_TIMEOUT", 0)
+    page.is_closed.side_effect = [False]
+    with pytest.raises(TimeoutError):
+        await auth.login_interactive(page, APP)
