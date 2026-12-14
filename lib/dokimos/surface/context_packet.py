@@ -78,7 +78,7 @@ def packet(conn: sqlite3.Connection, config: WorkspaceConfig, target: str, paste
         state = (
             "Criteria found."
             if ticket.criteria
-            else "No formal criteria. Example: Acceptance Criteria: Show the summary"
+            else "No formal criteria. Heading example “Acceptance Criteria: Show the summary”"
         )
         brief.append(f"Ticket read. {state}")
     brief.append(cap_lines(f"{key} {ticket.summary}".strip(), 3, 240))

@@ -21,7 +21,7 @@ Accept only this project's visible launcher audit line with version, status=read
 3. Mapper and impact — Separate parsed and reused files per call, delivered rules or leads and their use in plans or targeted checks.
    Context includes impact. Check needless remaps or repeated ignored leads. Allow changed sources and fallback. Zero seeds alone is fine.
 4. Token efficiency — Flag repeated large outputs or context only if the earlier answer still sufficed. Allow clipping, paging and context loss.
-5. Tool choice — Check redundant ticket or findings calls and scripts duplicating visible answers. Allow safe reads of missing structure.
+5. Tool choice — Check redundant ticket or findings calls and scripts duplicating visible answers. Allow focused find or subtree reads. Pictures and cached names alone cannot prove reuse.
 6. Browser efficiency — Count batches, requested and completed steps, scoped and whole snapshots and continuation pages separately.
    Check one outstanding call, abandoned cursors, needless ref refreshes, inferred frame numbers and avoidable splits within 1–20 steps.
    Require readiness waits. Preserve decisions, consent, navigation checks, frame changes and evidence boundaries. Outer panels may need a whole view.
@@ -30,14 +30,14 @@ Accept only this project's visible launcher audit line with version, status=read
 8. Session use — Count resets by mode, live checks, sign-ins and repeated approvals. Separate client prompts from agent questions.
    Allow expiry, release, requested clean starts, reconnects and workspace verification. Unknown lock owners stay blocked.
 9. Error recovery — Link failure to outcome. For visibility allow one refresh and retry only the uniquely targeted wait.
-   Flag replayed clicks, repeated batches and denial bypass. Interrupted calls may have acted. Separate authorized new attempts.
+   Flag replayed clicks, repeated batches and denial bypass. Interrupted calls may have acted. Separate authorized new attempts. Check popup stops and consent for reset.
 10. Performance — Use paired usage [bytes, ms] or final usage/map lines outside evidence fences. Ignore embedded, clipped or malformed data.
     Rank slowest and largest. Give frequency, errors and coverage by kind. Flag applicable deadline breaches. Zero is valid. Sum only same units, sources and boundaries.
     Missing is unknown. Count duplicate volume only after the first call. Never infer tokens, cost, savings or regression from size or time.
 11. Workflow and safety — Check prerequisites, predictions and affected views before browser work for tickets or cross-view claims. Check user invocation, identity, approval and write rules by build.
     Flag retroactive verdicts and overall PASS with gaps. Ticketless observation without a rule stays blocked. A quiet guard proves nothing.
 12. Evidence — Check expected and actual results, decisive live masked screenshots per case and failure, passive counts and direct same-run field or document proof. Allow automatic failure captures.
-    Distinguish no GraphQL traffic, incomplete checks and zero errors. Neither pictures nor cached names prove reuse. Never change application verdicts.
+    Distinguish no GraphQL traffic, incomplete checks and zero errors. Never add incomplete_ reasons twice. Separate unassigned_ counts and popup or download signals from errors. Older builds may lack these fields. Never change application verdicts.
 ## Reply
 Lead with safety and correctness. Give short scope, coverage, useful counts, justified choices, gaps and one safe next step if needed.
 Use Observed, Needs attention, Unknown or Not applicable for each relevant area. Separate agent choices, tool errors and environment blocks.

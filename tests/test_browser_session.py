@@ -65,13 +65,17 @@ def ref(snapshot: str, label: str) -> str:
     return match[1]
 
 
+def frame_scopes(tree: str) -> list[str]:
+    return re.findall(r"(s\d+:f\d+) iframe", tree)
+
+
 async def test_heal_frame_and_replay(app: BrowserSession, monkeypatch: pytest.MonkeyPatch) -> None:
     start = await app.act([HOME])
     assert start.ok and start.matched_route == "/items/:id"
     snapshot = await app.snapshot()
     submit = ref(snapshot, "button Submit")
-    assert ":f1e" in submit
-    assert "Submit" in await app.snapshot(scope=submit.split("e")[0])
+    assert re.search(r":f\d+e", submit)
+    assert "Submit" in await app.snapshot(scope=frame_scopes(snapshot)[0])
     current = await app.snapshot()
     details = ref(current, "button Details")
     assert "Stale" in str((await app.act([Step("click", submit)])).error)
@@ -261,7 +265,7 @@ async def test_screenshot_write_off_loop(app: BrowserSession, monkeypatch: pytes
 
 async def test_batch_validation_before_input(app: BrowserSession) -> None:
     assert (await app.act([HOME])).ok
-    scope = ref(await app.snapshot(), "button Submit").split("e")[0]
+    scope = frame_scopes(await app.snapshot())[0]
     await app.page.evaluate("""() => {
         window.eventsSeen = [];
         for (const event of ['click', 'keydown'])
@@ -325,7 +329,7 @@ async def test_snapshots_actions_and_storage(app: BrowserSession) -> None:
     with pytest.raises(ValueError):
         await app.act([Step("eval", value="1")], save_macro="avoid")
     assert not (await app.act([Step("wait", "testid:v1", scope="f1")])).ok
-    frame = ref(await app.snapshot(), "button Submit").split("e")[0]
+    frame = frame_scopes(await app.snapshot())[0]
     assert (await app.act([Step("wait", "testid:v1", scope=frame)])).ok
     result = await app.act([Step("eval", value="({password:'hidden', choice:region.value})")])
     assert "hidden" not in result.eval_results[0] and '"B"' in result.eval_results[0]
@@ -362,8 +366,7 @@ async def test_readiness_before_dependent_action(app: BrowserSession) -> None:
     assert (await app.act([marker])).ok
     await page.frame_locator("iframe").frame_locator("iframe").get_by_text("Details").wait_for()
     current = await app.snapshot()
-    outer = ref(current, "button Submit").split("e")[0]
-    inner = ref(current, "button Details").split("e")[0]
+    outer, inner = frame_scopes(current)
     page.set_default_timeout(150)
     denied = await app.act(
         [
@@ -378,7 +381,7 @@ async def test_readiness_before_dependent_action(app: BrowserSession) -> None:
     stale = await app.snapshot(scope=outer)
     assert "Details" in stale
     assert not (await app.act([Step("eval", value="() => []", scope=inner)])).ok
-    inner = ref(stale, "button Details").split("e")[0]
+    (inner,) = frame_scopes(stale)
     for selector in ("css:button[data-testid]", "role:button:Details", "testid:deep", "text:Details"):
         assert (await app.act([Step("wait", selector, scope=inner)])).ok
     assert (await app.act([marker, Step("click", "text:Open")])).ok
@@ -507,18 +510,116 @@ async def test_document_trigger_is_not_content_evidence(app: BrowserSession) -> 
     }""",
         pdf,
     )
-    async with page.expect_popup() as popup:
-        preview = await app.act([Step("click", "text:Preview")])
-    child = await popup.value
-    assert child.url.startswith("blob:")
-    await child.close()
+    assert (await app.act([Step("wait", "text:Preview")])).ok
+    blocked = await app.act([Step("wait", "role:"), Step("click", "text:Preview")])
+    assert blocked.evidence and "popup" not in blocked.evidence and not blocked.steps_completed
     async with page.expect_download() as download:
         export = await app.act([Step("click", "text:Export")])
     assert await (await download.value).failure() is None
+    assert export.ok and export.evidence and export.evidence["download"] == 1
+    assert "popup" not in export.evidence and not list(Path(".").rglob("*.pdf"))
+    async with page.expect_popup() as popup:
+        preview = await app.act([Step("click", "text:Preview"), Step("click", "text:Export")])
+    child = await popup.value
+    assert child.url.startswith("blob:") and not child.is_closed()
+    assert not preview.ok and preview.evidence and preview.evidence["popup"] == 1
+    assert "download" not in preview.evidence and not preview.errors_observed
+    assert "approved reset" in str(preview.error)
     assert await page.evaluate("[previews, exports]") == [1, 1]
     for result in (preview, export):
-        assert result.ok and result.steps_completed == 1 and not result.eval_results
+        assert result.steps_completed == 1 and not result.eval_results
         assert "blob:" not in str(result) and "sample.pdf" not in str(result)
+    with pytest.raises(ValueError, match="Popup"):
+        await app.snapshot()
+    refused = await app.act([HOME])
+    assert refused.steps_completed == 0 and not refused.evidence and not child.is_closed()
+    await app.reset(False)
+    assert child.is_closed() and (await app.act([HOME])).ok
+
+
+async def test_popup_reset_saved_profile(app: BrowserSession) -> None:
+    with auth.profile(app.cfg, True):
+        pass
+    await app.reset(True)
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""
+      <button onclick="document.querySelector('a').click();window.open('about:blank')">Both</button>
+      <a download="private.pdf" href="data:text/plain,fixture">Other</a>
+    """)
+    async with app.page.expect_popup(), app.page.expect_download():
+        result = await app.act([Step("click", "text:Both")])
+    assert result.evidence and result.evidence["popup"] == result.evidence["download"] == 1
+    assert "private.pdf" not in str(result) and len(app.page.context.pages) == 2
+    assert await app.reset(True) == ""
+    assert app.page.context.pages == [app.page] and app.page.url == "about:blank"
+    assert not app.monitor.stopped and not app.monitor.unassigned
+    assert (await app.act([HOME, Step("wait", "text:Sample")])).ok
+
+
+async def test_between_batch_events(app: BrowserSession) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""
+      <a download="private.pdf" href="data:text/plain,fixture">Download</a>
+      <button onclick="window.open('about:blank').close()">Flash</button>""")
+    async with app.page.expect_download():
+        await app.page.locator("a").click()
+    assert "Download" in await app.snapshot()
+    delivered = await app.act([Step("wait", "text:Download")])
+    assert delivered.evidence and delivered.evidence["unassigned_download"] == 1
+    assert "download" not in delivered.evidence
+    async with app.page.expect_popup() as opened:
+        await app.page.locator("button").click()
+    child = await opened.value
+    if not child.is_closed():
+        await child.wait_for_event("close", timeout=2000)
+    with pytest.raises(ValueError, match="Popup"):
+        await app.snapshot()
+    result = await app.act([HOME])
+    assert result.evidence == {"unassigned_popup": 1} and result.steps_completed == 0
+    assert (await app.act([HOME])).evidence is None
+    assert await app.reset(False) == ""
+    await app.page.context.new_page()
+    assert not (await app.act([HOME])).ok
+
+
+async def test_pending_reset_summary(app: BrowserSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    from dokimos.surface import mcp_server
+
+    server = mcp_server.Server(Path("unused"))
+    server.session = app
+    monkeypatch.setattr(mcp_server, "load_config", lambda: app.cfg)
+    assert (await app.act([HOME])).ok
+    await app.page.evaluate("fetch('/graphql').then(r=>r.json())")
+    await app.page.set_content('<a download="hidden" href="data:text/plain,private">File</a>')
+    async with app.page.expect_download():
+        await app.page.locator("a").click()
+    async with app.page.expect_popup():
+        await app.page.evaluate("() => {window.open('about:blank')}")
+    reply = await server.call(mcp_server.Reset(False))
+    assert not reply["isError"]
+    body, usage = reply["content"][0]["text"].rsplit("\n", 1)
+    assert body.startswith(server.build) and usage.startswith(f"usage bytes={len(body.encode())} ms=")
+    assert body.endswith("\nunassigned_download=1 unassigned_graphql=1 unassigned_popup=1")
+    assert "unassigned_" not in str(await server.call(mcp_server.Reset(False)))
+
+
+async def test_document_window_boundaries(app: BrowserSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert (await app.act([HOME])).ok
+    app.monitor._document("download")
+    rejected = await app.act([Step("wait")])
+    assert rejected.evidence == {"unassigned_download": 1}
+    real_settle = app.monitor.settle
+
+    async def late_event() -> None:
+        await real_settle()
+        app.monitor._document("download")
+
+    monkeypatch.setattr(app.monitor, "settle", late_event)
+    unrelated = await app.act([Step("fill", "css:#note", "test")])
+    assert unrelated.evidence and unrelated.evidence["download"] == 1
+    assert "unassigned_download" not in unrelated.evidence
+    quiet = await app.act([Step("wait", "css:#note")])
+    assert quiet.evidence and len(quiet.evidence) == 6 and not any(quiet.evidence.values())
 
 
 async def test_expiration_and_reset(app: BrowserSession) -> None:
@@ -727,11 +828,37 @@ async def test_observation_batches() -> None:
     details, counts = monitor.drain()
     assert len(details) == 30 and "private" not in str(details) and "hidden" not in str(details)
     assert counts == dict(
-        console=35, page=0, http=0, graphql_checked=2, graphql_errors=3, graphql_incomplete=8
+        console=35,
+        page=0,
+        http=0,
+        graphql_checked=2,
+        graphql_errors=3,
+        graphql_incomplete=8,
+        incomplete_reading=1,
+        incomplete_unexpected_shape=4,
+        incomplete_failed=1,
+        incomplete_unreadable_json=1,
+        incomplete_unsupported_content=1,
     )
+    between = response("/graphql", mixed)
+    monitor.executing = True
+    pending = response("/graphql", mixed)
+    await monitor._response(between)
+    between.json.assert_not_awaited()
     finish.set()
     await task
+    following = monitor.drain()[1]
+    assert (
+        following["unassigned_graphql"]
+        == following["incomplete_pending"]
+        == following["graphql_incomplete"]
+        == 1
+    )
+    assert not following["graphql_checked"] and not following["graphql_errors"]
+    monitor.executing = True
+    await monitor._response(pending)
     assert not any(monitor.drain()[1].values()) and counts["graphql_errors"] == 3
+    assert counts["graphql_incomplete"] == sum(v for k, v in counts.items() if k.startswith("incomplete_"))
 
 
 async def test_panel_outside_frame(app: BrowserSession) -> None:
@@ -740,7 +867,7 @@ async def test_panel_outside_frame(app: BrowserSession) -> None:
     result = await app.act([Step("click", "text:Search"), Step("wait", "text:Side result")])
     assert result.ok
     page = await app.snapshot()
-    scope = ref(page, "button Details").split("e")[0]
+    (scope,) = frame_scopes(page)
     child = await app.snapshot(scope=scope)
     assert "Details" in child and "Side result" not in child
     whole = await app.snapshot(max_lines=200)

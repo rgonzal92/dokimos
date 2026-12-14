@@ -33,7 +33,7 @@ Only if the user requests Jira, run `doctor --jira` to check access.
 ## 3. Verify sign-in and browser tools
 Await one browser call at a time. Check browser_act, browser_snapshot and browser_reset separately from doctor. If absent or failure cached, ask the user for permission to reconnect once via `/mcp`. Recheck all three.
 Stop if declined, missing, duplicate or uncertain. Never poll, clear caches or sign in to reconnect. Skip a redundant reset and live check only for verified tools, build, schema and identity on this connection.
-Before changes explain effects, reason, next check and where declining stops. Get permission to close, check and reopen only on VALID. Use one approval where allowed. Never ask twice for unchanged approved steps.
+Explain effects (reset closes all managed tabs), reason, next check and refusal. Get permission to close, check and reopen only on VALID. Use one approval where allowed. Never ask twice for unchanged approved steps.
 Use `browser_reset` with `reload_auth=false` for a temporary browser without saved sign-in. Compare the build with doctor. Never visit protected pages in this mode.
 Ask the user once per connection to report match, mismatch or unknown in `/mcp` → Dokimos → View tools → `browser_snapshot`.
 Expect scope and cursor (strings) then max_lines (integer) and find (string), all optional. Compare with browser_act steps marked (required). Never infer required fields from bullets.
@@ -44,7 +44,7 @@ LOCK_PRESENT means owner unknown. Ask for normal closure only if recognized. Rec
 Never remove a lock or stop a process tree. Never suggest either. For MISSING, EXPIRED or restored tabs explain the private profile under ~/.local/share/dokimos/profiles.
 It can retain history and site data. Cookies may lack OS keyring protection. Existing encrypted sign-ins remain untouched.
 Get separate explicit permission before `auth login`. Have the user sign in personally and close the window within ten minutes.
-For restored tabs, ask them to leave one about:blank tab first. Never read credentials, profile files or old login data.
+For restored tabs stop automatic resets. Ask the user to leave one about:blank tab during login. Never read credentials, profile files or old login data.
 After login require VALID after closing and on `auth status --live`. Otherwise stop and report BLOCKED.
 Only on VALID and with permission use `browser_reset` with `reload_auth=true` once. Verify visible sign-in on the approved page. Stop on disagreement. Keep details local.
 
