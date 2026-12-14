@@ -535,6 +535,46 @@ async def test_validation_cannot_prove_retention(app: BrowserSession) -> None:
     assert "Duration preview: 7" in await app.snapshot()
 
 
+async def test_matching_labels_do_not_identify_the_edited_field(app: BrowserSession) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content(
+        """<iframe name="shell" srcdoc="<iframe name='left'></iframe><iframe name='right'></iframe>">
+        </iframe>"""
+    )
+    left, right = app.page.frame(name="left"), app.page.frame(name="right")
+    assert left and right
+    for frame in (left, right):
+        await frame.set_content("""
+            <input type=number aria-label="Duration" oninput="writes++" onblur="finish(this)">
+            <output>Idle</output>
+            <script>
+              let writes=0, blurs=0;
+              function finish(field) {
+                blurs++;
+                const marker=document.querySelector('output');
+                marker.textContent='Busy';
+                requestAnimationFrame(() => {
+                  if (window.name==='right') field.value='8071029';
+                  marker.textContent='Ready';
+                });
+              }
+            </script>""")
+    tree = await app.snapshot()
+    targets = re.findall(r"(s\d+:f\d+e\d+) spinbutton Duration", tree)
+    assert len(targets) == 2 and targets[0] != targets[1]
+    result = await app.act([Step("fill", targets[1], "8050321")])
+    assert result.ok and result.steps_completed == 1 and not result.eval_results
+    # Only the disposable fixture observes the value after the focus change.
+    await right.locator("input").blur()
+    await right.get_by_text("Ready").wait_for()
+    state = "[writes, blurs, document.querySelector('input').value]"
+    assert await left.evaluate(state) == [0, 0, ""]
+    assert await right.evaluate(state) == [1, 1, "8071029"]
+    evidence = await app.snapshot()
+    assert "Ready" in evidence
+    assert all(value not in evidence + str(result) for value in ("8050321", "8071029"))
+
+
 async def test_capture_once_at_batch_end(app: BrowserSession, monkeypatch: pytest.MonkeyPatch) -> None:
     assert (await app.act([HOME])).ok
     capture = AsyncMock(wraps=app.page.screenshot)
@@ -602,6 +642,71 @@ async def test_document_trigger_is_not_content_evidence(app: BrowserSession) -> 
     assert refused.steps_completed == 0 and not refused.evidence and not child.is_closed()
     await app.reset(False)
     assert child.is_closed() and (await app.act([HOME])).ok
+
+
+async def test_same_frame_download_can_be_unrelated_to_click(
+    app: BrowserSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert (await app.act([HOME])).ok
+    page = app.page
+    await page.set_content("<p>Sample report</p>")
+    pdf = base64.b64encode(await page.pdf()).decode()
+    await page.set_content("""
+        <button onclick="if (enabled) generate('button')">Export</button>
+        <script>
+          function generate(source) {
+            window.originator=source;
+            const link=document.createElement('a');
+            link.href=URL.createObjectURL(new Blob([bytes], {type:'application/pdf'}));
+            link.download='report.pdf';
+            link.click();
+          }
+        </script>""")
+    await page.evaluate("data=>{window.bytes=Uint8Array.from(atob(data), c=>c.charCodeAt(0))}", pdf)
+    settle = app.monitor.settle
+
+    async def observe(source: str) -> dict[str, int]:
+        await page.evaluate("flag=>window.enabled=flag", source == "button")
+        # Deliver the unrelated event inside the batch, independently of browser timing.
+        async with page.expect_download() as event:
+
+            async def during_batch() -> None:
+                if source == "background":
+                    await page.evaluate("generate('background')")
+                await event.value
+                await settle()
+
+            monkeypatch.setattr(app.monitor, "settle", during_batch)
+            result = await app.act([Step("click", "text:Export")])
+        download = await event.value
+        assert download.page is page and await download.failure() is None
+        assert await page.evaluate("originator") == source
+        assert result.ok and result.steps_completed == 1 and result.evidence
+        assert result.evidence["download"] == 1 and "report.pdf" not in str(result)
+        assert "blob:" not in str(result) and not result.eval_results
+        return result.evidence
+
+    triggered = await observe("button")
+    unrelated = await observe("background")
+    assert triggered == unrelated
+
+
+async def test_delayed_preview_stops_the_next_action(app: BrowserSession) -> None:
+    assert (await app.act([HOME])).ok
+    page = app.page
+    await page.set_content("""
+        <button onclick="ready.then(() => window.open('/viewer'))">Preview</button>
+        <button onclick="edits++">Edit</button>
+        <script>let edits=0; const ready=new Promise(resolve => window.finish=resolve)</script>""")
+    requested = await app.act([Step("click", "text:Preview")])
+    assert requested.ok and requested.evidence and "popup" not in requested.evidence
+    async with page.expect_popup():
+        await page.evaluate("finish()")
+    blocked = await app.act([Step("click", "text:Edit")])
+    assert not blocked.ok and blocked.steps_completed == 0 and await page.evaluate("edits") == 0
+    assert blocked.evidence == {"unassigned_popup": 1} and "/viewer" not in str(blocked)
+    assert "popup" not in requested.evidence
+    assert await app.reset(False) == ""
 
 
 async def test_popup_reset_saved_profile(app: BrowserSession) -> None:
