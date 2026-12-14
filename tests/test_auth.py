@@ -100,6 +100,8 @@ def test_offline_cli() -> None:
     lock.symlink_to("external")
     check("BUSY")
     assert lock.is_symlink()
+    assert lock.readlink() == Path("external")
+    lock.unlink()
 
 
 @pytest.mark.asyncio
