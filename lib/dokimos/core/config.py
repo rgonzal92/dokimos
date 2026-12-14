@@ -9,6 +9,11 @@ from urllib.parse import urlsplit
 import msgspec
 
 
+def _matches(url: str, hosts: tuple[str, ...]) -> bool:
+    parsed = urlsplit(url)
+    return any(host.lower() in (parsed.hostname, parsed.netloc.lower()) for host in hosts)
+
+
 class App(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     base_url: str
     allowed_hosts: tuple[str, ...] = ()
@@ -26,6 +31,26 @@ class App(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
             parts = urlsplit("//" + host)
             if not parts.hostname or parts.path or parts.port == 0:
                 raise ValueError("Expected a hostname with an optional port")
+
+    def signing_in(self, url: str) -> bool:
+        return _matches(url, self.auth_hosts)
+
+    def allowed(self, url: str) -> bool:
+        if "\\" in url or any(ord(ch) <= 32 for ch in url):
+            return False
+        try:
+            target, base = urlsplit(url), urlsplit(self.base_url)
+            if target.scheme not in ("http", "https") or not target.hostname or "@" in target.netloc:
+                return False
+            default = 443 if target.scheme == "https" else 80
+            same = (
+                target.scheme == base.scheme
+                and target.hostname == base.hostname
+                and (target.port if target.port is not None else default) == (base.port or default)
+            )
+            return not self.signing_in(url) and (same or _matches(url, self.allowed_hosts))
+        except ValueError:
+            return False
 
 
 class Viewport(msgspec.Struct, frozen=True, forbid_unknown_fields=True):

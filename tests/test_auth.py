@@ -74,6 +74,16 @@ def test_expiry() -> None:
     assert auth.auth_status(stored) == "VALID"
 
 
+def test_application_origins() -> None:
+    assert APP.allowed("https://app.example.test:443/page")
+    assert not APP.allowed("https://app.example.test:9000/")
+    assert not APP.allowed("https://app.example.test.evil.test/")
+    assert not APP.allowed("https://app.example.test\\@other.example.test/")
+    assert not APP.allowed("https://app.example.test:invalid/")
+    assert not APP.allowed("http://app.example.test/")
+    assert not APP.allowed("https://login.example.test/")
+
+
 def test_offline_cli() -> None:
     for expected in ("MISSING", "VALID", "EXPIRED"):
         if expected == "VALID":
