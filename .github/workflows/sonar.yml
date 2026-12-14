@@ -39,7 +39,7 @@ jobs:
           command -v google-chrome || command -v google-chrome-stable
           uv sync --frozen --no-build --system-certs --compile-bytecode
           uv pip install --python .venv/bin/python --no-build --no-deps coverage==7.18.0
-          .venv/bin/python tests/run_parallel.py --hosted
+          uv run --no-sync python tests/run_parallel.py --hosted
           .venv/bin/coverage combine
           .venv/bin/coverage xml
       - uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
