@@ -1,0 +1,51 @@
+#!/bin/sh
+# Claude supplies the plugin data directory and application root as separate arguments.
+set -eu
+fail() { echo "$1" >&2; exit 1; }
+root=$(CDPATH='' cd -P "$(dirname "$0")/.." && pwd)
+for path in "${1-}" "${2-}"; do
+    case "$path" in
+        /*) ;;
+        *) fail "Open the application in Claude Code and run /dokimos:setup." ;;
+    esac
+done
+data=$1
+project=$2
+shift 2
+lock=$(sha256sum < "$root/uv.lock")
+lock=${lock%% *}
+venv="$data/runtime-$lock"
+python="$venv/bin/python"
+[ ! -L "$data" ] && [ ! -L "$venv" ] || fail "Use a plugin data directory without symbolic links."
+export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
+
+case ${1-} in
+    --check|--install)
+        for tool in git python3 uv; do
+            command -v "$tool" >/dev/null || fail "Install $tool and retry /dokimos:setup."
+        done
+        cd "$root"
+        unset VIRTUAL_ENV
+        uv python find --offline --no-python-downloads --system '>=3.12' >/dev/null ||
+            fail "Install Python 3.12 or newer and retry /dokimos:setup."
+        if [ -f "$venv/.ready" ] && [ -x "$python" ]; then
+            echo READY
+            exit 0
+        fi
+        if [ "$1" = --check ]; then
+            echo "APPROVAL_REQUIRED $lock"
+            exit 0
+        fi
+        [ "${2-}" = "$lock" ] || fail "Packages changed. Repeat /dokimos:setup for approval."
+        umask 077
+        UV_PROJECT_ENVIRONMENT="$venv" uv sync --frozen --no-dev --no-install-project \
+            --no-build --no-python-downloads --system-certs
+        test -x "$python"
+        touch "$venv/.ready"
+        echo READY
+        exit 0 ;;
+esac
+
+[ -f "$venv/.ready" ] && [ -x "$python" ] || fail "Run /dokimos:setup to prepare the plugin."
+cd "$project"
+exec "$python" -IB "$root/lib" "$@"

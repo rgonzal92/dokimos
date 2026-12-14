@@ -174,7 +174,7 @@ def auth_command(cfg: WorkspaceConfig, action: str, live: bool) -> int:
     except (InvalidToken, OSError, ValueError):
         print(
             "Could not verify sign-in. Check the browser and private file permissions, then retry "
-            "dokimos auth login.",
+            "/dokimos:setup or 'dokimos auth login'.",
             file=sys.stderr,
         )
         return 1

@@ -18,7 +18,7 @@ from dokimos.core.sanitize import cap_lines, clean, fence, mask
 ROOT = Path(__file__).resolve().parents[1]
 LIB = ROOT / "lib" / "dokimos"
 HOOKS = ROOT / "hooks"
-LEVEL = {"core": 0, "store": 1, "browser": 2, "codemap": 2, "jira": 2, "surface": 3}
+LEVEL = {"__version__": 0, "core": 0, "store": 1, "browser": 2, "codemap": 2, "jira": 2, "surface": 3}
 
 
 def imports(source: str, package: str) -> Iterator[str]:
@@ -48,7 +48,7 @@ def test_layer_boundaries() -> None:
 
 def test_production_line_budget() -> None:
     total = 0
-    for root in (LIB, HOOKS):
+    for root in (LIB.parent, HOOKS):
         for path in root.rglob("*.py"):
             lines = path.read_text().splitlines()
             total += sum(bool(line.strip()) and not line.lstrip().startswith("#") for line in lines)

@@ -3,11 +3,13 @@
 import re
 import shlex
 import time
+import tomllib
 from pathlib import Path
 
 import msgspec
 import pytest
 
+from dokimos import __version__
 from dokimos.surface.mcp_server import TOOLS
 from mcp_client import launch
 from sample_code import command, workspace
@@ -23,7 +25,17 @@ def test_plugin_contract(tmp_path: Path) -> None:
     assert entry["name"] == market["name"] == manifest["name"] == "dokimos"
     assert entry["source"] == "./"
     assert (ROOT / entry["source"]).resolve() == ROOT
-    assert msgspec.json.decode((ROOT / ".mcp.json").read_bytes())["mcpServers"]["dokimos"]["args"] == ["mcp"]
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
+    packages = tomllib.loads((ROOT / "uv.lock").read_text())["package"]
+    locked = next(p for p in packages if p["name"] == "dokimos")
+    assert manifest["version"] == project["version"] == locked["version"] == __version__ == "0.1.0"
+    prefix = '"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}"'
+    setup = (ROOT / "skills/setup/SKILL.md").read_text()
+    assert "disable-model-invocation: true" in setup and len(setup.splitlines()) < 60
+    assert prefix in setup and "allowed-tools" not in setup
+    assert setup.index("--check") < setup.index("explicit approval") < setup.index("--install")
+    for step in ("`init`", "`doctor`", "`auth login`", "`auth status --live`", "/mcp", "browser_reset"):
+        assert step in setup
     tools: set[str] = set()
     commands = set()
     for name in ("map", "explore", "test"):
@@ -36,7 +48,8 @@ def test_plugin_contract(tmp_path: Path) -> None:
             for required in ("errors_observed", "screenshot=true", "BLOCKED", "save_as", ".dokimos/runs/"):
                 assert required in text
         tools.update(re.findall(r"\bbrowser_\w+", text))
-        for invocation in re.findall(r"\x60dokimos ([^\x60]+)\x60", text):
+        assert "/dokimos:setup" in text and "`dokimos " not in text
+        for invocation in re.findall(r"\x60" + re.escape(prefix) + r" ([^\x60]+)\x60", text):
             args = shlex.split(invocation)
             words = [arg for arg in args if arg.isalpha()]
             commands.add(" ".join(words))
