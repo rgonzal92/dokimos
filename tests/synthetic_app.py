@@ -76,6 +76,34 @@ def reply(path: str, port: int, frame_port: int) -> tuple[int, str, str]:
         )
     if path == "/inner":
         return 200, html, '<button data-testid="deep" onclick="this.title = 1">Details</button>'
+    if path == "/spaces":
+        return (
+            200,
+            html,
+            """
+        <p role="status"></p>
+        <button onclick="selectSpace('Blue')">Blue</button>
+        <button onclick="selectSpace('Green')">Green</button>
+        <button onclick="totals[localStorage.space]++">Check</button>
+        <script>
+        let totals={Blue:0,Green:0}
+        function selectSpace(choice) {
+            localStorage.space=choice
+            document.querySelector('p').innerText=choice
+        }
+        selectSpace(localStorage.space||'Blue')
+        </script>""",
+        )
+    if path == "/counts":
+        return (
+            200,
+            html,
+            """
+        <button data-testid="tab" onclick="this.innerText=(++count)+' New (all)'">1 New (all)</button>
+        <button data-testid="tab" onclick="wrong++">Other</button>
+        <button id="record" onclick="wrong++">Record 1</button>
+        <script>let count=1,wrong=0</script>""",
+        )
     if path == "/long":
         grid = "".join(f"<button>Choice {i} {'x' * 150 if i > 65 else ''}</button>" for i in range(270))
         return (

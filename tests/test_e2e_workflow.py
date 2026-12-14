@@ -37,6 +37,18 @@ def test_plugin_contract(tmp_path: Path) -> None:
     for step in ("`init`", "`doctor`", "`auth login`", "`auth status --live`", "/mcp", "browser_reset"):
         assert step in setup
     assert "doctor --jira" in setup and "usage:" in command(tmp_path, "doctor", "--jira", "--help")
+    for skill in ("setup", "test", "explore"):
+        rules = (ROOT / "skills" / skill / "SKILL.md").read_text()
+        for phrase in (
+            "active selection",
+            "re-read",
+            "unique",
+            "BLOCKED",
+            "after reset",
+            "authorize",
+            "never replay",
+        ):
+            assert phrase in rules.lower() if phrase != "BLOCKED" else phrase in rules
     tools: set[str] = set()
     commands = set()
     for name in ("map", "explore", "test"):

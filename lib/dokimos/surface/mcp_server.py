@@ -97,7 +97,7 @@ class Server:
         try:
             if isinstance(args, Reset):
                 await self.session.reset(args.reload_auth)
-                return content("Browser reset.")
+                return content("Browser reset. Verify the active selection before continuing.")
             if isinstance(args, Snapshot):
                 return content(await self.session.snapshot(args.scope, args.max_lines, args.cursor))
             result = await self.session.act(**msgspec.structs.asdict(args))

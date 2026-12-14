@@ -26,6 +26,11 @@ each within 40 lines around a cited `repo:path:line`.
   for the user to sign in personally, then call `browser_reset` with `reload_auth=true`.
 
 ## 3. Verify in one continuous tab
+For workspace-dependent actions, confirm the intended organization or workspace with the user locally.
+After reset, login, expiry or a switch, open the approved page and read the visible active selection first.
+If different, stop for personal reselection or ask the user to authorize one exact, unique visible choice.
+Re-read independently. Missing, duplicate or inconsistent means BLOCKED. Keep identifiers local.
+Keep the correct tab. Never replay a selection or count-match it. A saved control proves no identity.
 
 Use the same agent and tab for all cases on each page. Use staging only. Stop before destructive changes.
 Call `browser_act` with the ticket as `run_id` and batches of 1–20 steps. Use `goto` with the sample path.
@@ -47,7 +52,6 @@ Record confirmed defects with
 Write `.dokimos/runs/<ticket>.md` with prerequisites, an overall verdict and a verdict per case.
 Every PASS and FAIL needs expected and actual results, a screenshot path and passive console, HTTP and GraphQL
 error counts. Use BLOCKED when evidence is missing. Keep sensitive details on this machine.
-
 Sum each batch's `evidence` per case for console, page, HTTP and GraphQL. Null means missing evidence.
 If graphql_incomplete is positive report “incomplete” with known errors. Otherwise use graphql_errors
 only when graphql_checked is positive, or “none observed” for no traffic. Required missing or incomplete

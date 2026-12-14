@@ -3,6 +3,7 @@
 import re
 from typing import Any
 
+import msgspec
 from playwright.async_api import FrameLocator, Page
 from playwright.async_api import Locator as Element
 
@@ -11,7 +12,7 @@ from dokimos.core.models import Locator, MacroStep
 from dokimos.core.sanitize import mask
 
 
-def _role(root: Page | FrameLocator | Element, role: Any, name: str) -> Element:
+def _role(root: Page | FrameLocator | Element, role: Any, name: str | None = None) -> Element:
     return root.get_by_role(role, name=name, exact=True)
 
 
@@ -23,7 +24,9 @@ def _frame(page: Page, chain: str) -> Page | FrameLocator:
     return root
 
 
-async def resolve(view: Snapshot, step: MacroStep, cached: Locator | None) -> tuple[Element, bool]:
+async def resolve(
+    view: Snapshot, step: MacroStep, cached: Locator | None, counted: bool
+) -> tuple[Element, Locator | None]:
     target = step.target or ""
     root = view.root(step.scope)
     if target in view.refs:
@@ -32,21 +35,21 @@ async def resolve(view: Snapshot, step: MacroStep, cached: Locator | None) -> tu
         element = view.page.get_by_ref(target.split(":")[1])
         if await element.count() != 1:
             raise ValueError("Stale reference. Take a new snapshot.")
-        return element, False
+        return element, None
     if re.fullmatch(r"(?:s\d+:)?(?:f\d+(?:e\d+)?|e\d+)", target):
         raise ValueError("Stale reference. Take a new snapshot.")
     prefix, _, value = target.partition(":")
     if value:
         if prefix == "testid":
-            return root.get_by_test_id(value), False
+            return root.get_by_test_id(value), None
         if prefix == "text":
-            return root.get_by_text(value, exact=True), False
+            return root.get_by_text(value, exact=True), None
         if prefix == "css":
-            return root.locator(value), False
+            return root.locator(value), None
         if prefix == "role":
             role, _, name = value.partition(":")
             if role and name:
-                return _role(root, role, name), False
+                return _role(root, role, name), None
     if prefix in ("role", "text", "css", "testid"):
         raise ValueError("Invalid selector.")
     if not cached or step.scope:
@@ -54,10 +57,12 @@ async def resolve(view: Snapshot, step: MacroStep, cached: Locator | None) -> tu
 
     frame = _frame(view.page, cached.frame_chain)
     candidates = []
+    named = None
     if cached.test_id:
         candidates.append(frame.get_by_test_id(cached.test_id))
     if cached.aria_role and cached.aria_name:
-        candidates.append(_role(frame, cached.aria_role, cached.aria_name))
+        named = _role(frame, cached.aria_role, cached.aria_name)
+        candidates.append(named)
     if cached.stable_selector:
         candidates.append(frame.locator(cached.stable_selector))
     if candidates:
@@ -65,14 +70,39 @@ async def resolve(view: Snapshot, step: MacroStep, cached: Locator | None) -> tu
         attached = candidates[0]
         for fallback in candidates[1:]:
             attached = attached.or_(fallback)
+        if step.op == "wait":
+            attached = attached.filter(visible=True)
         await attached.first.wait_for(state="attached", timeout=4000 if step.op == "wait" else 1000)
-    for index, locator in enumerate(candidates):
-        matches = await locator.count()
-        if matches == 1:
-            return locator, bool(index)
-        if matches > 1:
-            raise ValueError("Ambiguous control. Take a new snapshot.")
-    raise ValueError("Saved control unavailable. Take a new snapshot.")
+    surviving = [item for item in candidates if await item.count()]
+    if not surviving:
+        raise ValueError("Saved control unavailable. Take a new snapshot.")
+    changed = len(surviving) != len(candidates)
+    missing_name = named is not None and named not in surviving
+    flexible = False
+    if missing_name and cached.aria_role:
+        match = re.fullmatch(r"[0-9]+\s+(\S.*)", cached.aria_name or "")
+        if counted and step.op == "click" and cached.aria_role == "button" and match:
+            flexible = True
+            pattern = re.compile(r"^[0-9]+\s+" + re.escape(match[1]) + "$")
+            surviving.append(frame.get_by_role("button", name=pattern))
+        else:
+            surviving.append(_role(frame, cached.aria_role))
+    element = surviving[0]
+    for other in surviving[1:]:
+        element = element.and_(other)
+    if await element.count() != 1:
+        raise ValueError("Ambiguous control. Take a new snapshot.")
+    if missing_name:
+        label = await element.evaluate("""el=>el.getAttribute('aria-label') ||
+            el.getAttribute('aria-labelledby')?.split(/ +/).map(id=>el.ownerDocument.getElementById(id)
+                ?.textContent).join(' ') || el.innerText || ''""")
+        name = " ".join(label.split())
+        if name or flexible:
+            element = element.and_(_role(frame, "button", name))
+            if not flexible or not name or not await element.count() or mask(name) != name:
+                raise ValueError("Cannot verify button name.")
+            cached = msgspec.structs.replace(cached, aria_name=name)
+    return element, cached if changed else None
 
 
 async def anchors(

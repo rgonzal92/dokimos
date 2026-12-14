@@ -23,3 +23,9 @@ auth_timeout_seconds = 5
 # id = "web"
 # root = "."
 # role = "frontend"  # frontend, backend or tests
+
+# Only for a button with a changing count like "3 Pending".
+# Never use this for a record identifier or workspace selection.
+# [[counted_controls]]
+# route = "/items/:id"
+# intent = "pending"

@@ -67,6 +67,7 @@ def test_settings(tmp_path: Path) -> None:
     assert template.read_bytes() == (LIB / "config.example.toml").read_bytes()
     config = load_config(template)
     assert (config.jira.ticket_timeout_seconds, config.jira.auth_timeout_seconds) == (90, 5)
+    assert not config.counted_controls
     assert config.app.base_url == "https://app.example.test"
     assert config.browser.channel == "chrome"
     assert config.browser.headless and config.browser.viewport.width == 1280
@@ -172,3 +173,18 @@ def test_invalid_deadline(tmp_path: Path, setting: str) -> None:
     path.write_text('[app]\nbase_url="https://app.example.test"\n[jira]\n' + setting)
     with pytest.raises(ValueError):
         load_config(path)
+
+
+@pytest.mark.parametrize(
+    "route,intent", [("", "save"), ("/items", " "), ("https://app.example.test", "save"), ("/items", "save")]
+)
+def test_invalid_counted_control(tmp_path: Path, route: str, intent: str) -> None:
+    config = tmp_path / "config.toml"
+    entry = f'\n[[counted_controls]]\nroute="{route}"\nintent="{intent}"\n'
+    config.write_text(
+        '[app]\nbase_url="https://app.example.test"'
+        + entry
+        + (entry if route == "/items" and intent == "save" else "")
+    )
+    with pytest.raises(ValueError):
+        load_config(config)

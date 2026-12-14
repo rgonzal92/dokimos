@@ -383,3 +383,100 @@ async def test_stale_wait_and_mount(app: BrowserSession) -> None:
     assert "Stale" in str((await app.act([Step("click", old)])).error)
     app.page.set_default_timeout(50)
     assert "timed out" in str((await app.act([Step("wait", "text:Missing")])).error)
+
+
+async def test_counted_button(app: BrowserSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    from dokimos.core.config import CountedControl
+    from dokimos.core.models import Locator as Saved
+
+    await app.act([Step("goto", "/counts")])
+    page = nav.ensure_page(app.conn, "/counts")
+    nav.upsert_locator(
+        app.conn, Saved(page, "new", test_id="tab", aria_role="button", aria_name="1 New (all)")
+    )
+    click = Step("click", "new")
+    assert (await app.act([click])).ok
+
+    def allow(route: str) -> None:
+        monkeypatch.setattr(
+            app,
+            "cfg",
+            WorkspaceConfig(
+                app.cfg.app,
+                app.cfg.browser,
+                counted_controls=(CountedControl(route, "new"), CountedControl(route, "record")),
+            ),
+        )
+
+    def row() -> tuple[object, ...]:
+        return tuple(
+            app.conn.execute(
+                "SELECT aria_name,heal_count,hit_count,a11y_regressed FROM locator_cache WHERE intent='new'"
+            ).fetchone()
+        )
+
+    assert row() == ("1 New (all)", 0, 1, 0)
+    allow("/else")
+    assert not (await app.act([click])).ok
+    allow("/counts")
+    assert not (await app.act([Step("wait", "new")])).ok
+    blocked = AsyncMock(side_effect=AssertionError("Unexpected snapshot"))
+    monkeypatch.setattr(Page, "aria_snapshot_json", blocked)
+    monkeypatch.setattr(Locator, "aria_snapshot", blocked)
+    await app.page.evaluate("()=>{document.querySelector('button').onclick=()=>count++}")
+    assert (await app.act([click])).healed_locators == ("new",)
+    assert row() == ("2 New (all)", 1, 2, 0)
+    assert (await app.act([click])).ok
+    assert row() == ("2 New (all)", 1, 3, 0)
+    await app.page.evaluate("document.querySelectorAll('button')[1].innerText='2 New (all)'")
+    assert not (await app.act([click])).ok
+    assert row() == ("2 New (all)", 1, 3, 0)
+    assert await app.page.evaluate("count") == 4
+    blocked.assert_not_called()
+    nav.upsert_locator(
+        app.conn, Saved(page, "record", aria_role="button", aria_name="Record 2", stable_selector="#record")
+    )
+    assert not (await app.act([Step("click", "record")])).ok
+    nav.upsert_locator(
+        app.conn, Saved(page, "conflict", test_id="tab", aria_role="button", aria_name="Record 1")
+    )
+    assert not (await app.act([Step("click", "conflict")])).ok
+    assert await app.page.evaluate("wrong") == 0
+    await app.page.evaluate("document.querySelectorAll('[data-testid]').forEach(el=>el.remove())")
+    assert not (await app.act([click])).ok
+    assert row() == ("2 New (all)", 1, 3, 0)
+
+
+async def test_active_workspace(app: BrowserSession) -> None:
+    auth.save_storage_state(
+        {
+            "origins": [
+                {"origin": app.cfg.app.base_url, "localStorage": [{"name": "session", "value": "example"}]}
+            ]
+        }
+    )
+    old = auth.STATE.read_bytes()
+    page = Step("goto", "/spaces")
+    choose = Step("click", "role:button:Green")
+    assert (await app.act([page, choose])).ok
+    status = app.page.get_by_role("status")
+    assert await status.inner_text() == "Green"
+    await app.reset()
+    assert (await app.act([page])).ok
+    status = app.page.get_by_role("status")
+    assert await status.inner_text() == "Blue"
+
+    async def check() -> bool:
+        if await status.count() != 1 or not await status.is_visible() or await status.inner_text() != "Green":
+            return False
+        return (await app.act([Step("click", "role:button:Check")])).ok
+
+    assert not await check()
+    assert (await app.act([choose])).ok
+    assert await check()
+    await status.evaluate("el=>el.after(el.cloneNode(true))")
+    assert not await check()
+    await status.evaluate_all("items=>items.forEach(el=>el.remove())")
+    assert not await check()
+    assert await app.page.evaluate("totals") == {"Blue": 0, "Green": 1}
+    assert old == auth.STATE.read_bytes()
