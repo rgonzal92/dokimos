@@ -33,6 +33,15 @@ async def test_conversation(tmp_path: Path) -> None:
         assert (await client.request("ping", "alive"))["result"] == {}
         tools = (await client.request("tools/list", 1))["result"]["tools"]
         assert [t["name"] for t in tools] == ["browser_act", "browser_snapshot", "browser_reset"]
+        schema = tools[1]["inputSchema"]
+        assert schema == {
+            "type": "object",
+            "properties": {
+                "scope": {"type": "string"},
+                "cursor": {"type": "string"},
+                "max_lines": {"type": "integer"},
+            },
+        }
         assert len(msgspec.json.encode(tools)) < 1200
         assert not descendants(client.proc.pid)
         assert not (tmp_path / ".dokimos/state.db").exists()
@@ -57,6 +66,8 @@ async def test_conversation(tmp_path: Path) -> None:
 
         reset = await client.tool("browser_reset", reload_auth=False)
         assert "selection" in reset and build_info() in reset
+        advertised = reset.splitlines()[0].split("snapshot=")[1].split(",")
+        assert set(advertised) == set(schema["properties"])
         assert "Inside" not in await client.tool("browser_snapshot")
         await client.tool("browser_act", steps=steps[:1])
         assert "warm" not in await client.tool("browser_act", steps=read)

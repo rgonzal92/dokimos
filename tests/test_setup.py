@@ -71,7 +71,7 @@ chmod +x "$UV_PROJECT_ENVIRONMENT/bin/python"
 exit "$SYNC_STATUS"
 """)
     (tools / "uv").chmod(0o700)
-    for name in ("git", "python3"):
+    for name in ("git", "python3", "google-chrome"):
         (tools / name).symlink_to(sys.executable)
     env = {
         "HOME": str(tmp_path),
@@ -139,6 +139,7 @@ exit "$SYNC_STATUS"
 
     baseline = build_info()
     assert build_info(plugin) == baseline
+    assert invoke("doctor").splitlines()[0] == baseline
     with patch("dokimos.surface.mcp_server.build_info", side_effect=lambda: build_info(plugin)):
         running = Server(work / "state.db")
         (plugin / "lib/generated.pyc").write_text("ignored")

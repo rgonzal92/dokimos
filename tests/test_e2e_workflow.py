@@ -23,6 +23,7 @@ def test_plugin_contract(tmp_path: Path) -> None:
     market = msgspec.json.decode((plugin / "marketplace.json").read_bytes())
     (entry,) = market["plugins"]
     assert entry["name"] == market["name"] == manifest["name"] == "dokimos"
+    assert "version" not in entry
     assert entry["source"] == "./"
     assert (ROOT / entry["source"]).resolve() == ROOT
     skills = {path.parent.name for path in (ROOT / "skills").glob("*/SKILL.md")}
@@ -37,6 +38,9 @@ def test_plugin_contract(tmp_path: Path) -> None:
     assert "disable-model-invocation: true" in setup and len(setup.splitlines()) < 60
     assert prefix in setup and "allowed-tools" not in setup
     assert setup.index("--check") < setup.index("explicit approval") < setup.index("--install")
+    assert setup.index("--install") < setup.index("`doctor`") < setup.index("reload_auth=false")
+    assert setup.index("reload_auth=false") < setup.index("/mcp") < setup.index("Stop on continued mismatch")
+    assert setup.index("Stop on continued mismatch") < setup.index("auth status --live")
     for step in ("`init`", "`doctor`", "`auth login`", "`auth status --live`", "/mcp", "browser_reset"):
         assert step in setup
     assert "doctor --jira" in setup and "usage:" in command(tmp_path, "doctor", "--jira", "--help")
@@ -245,8 +249,14 @@ async def test_ticket_to_reuse(tmp_path: Path) -> None:
         await client.tool("browser_reset", reload_auth=False)
         await client.tool("browser_act", steps=[{"op": "goto", "target": "/long"}])
         tree = await client.tool("browser_snapshot")
-        while "next=" in tree:
+        choices: list[int] = []
+        while True:
+            choices.extend(map(int, re.findall(r"Choice (\d+)", tree)))
+            if "next=" not in tree:
+                break
+            assert len(choices) <= 270
             tree = await client.tool("browser_snapshot", cursor=tree.split("next=")[-1].split()[0])
+        assert choices == list(range(270))
         steps = [{"op": "click", "target": _ref(tree, "button Finish")}, {"op": "goto", "target": "/counts"}]
         await client.tool("browser_act", steps=steps)
         tree = await client.tool("browser_snapshot")
