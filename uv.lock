@@ -393,7 +393,7 @@ requires-dist = [
     { name = "cryptography", specifier = ">=44" },
     { name = "graphql-core", specifier = ">=3.3.2,<3.4" },
     { name = "msgspec", specifier = ">=0.19" },
-    { name = "playwright", specifier = ">=1.50" },
+    { name = "playwright", specifier = ">=1.64" },
     { name = "truststore", specifier = ">=0.10" },
 ]
 
