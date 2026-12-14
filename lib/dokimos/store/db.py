@@ -5,7 +5,11 @@ import stat
 import time
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
+from hashlib import sha256
+from importlib.resources import files
 from pathlib import Path
+
+SCHEMA_SHA256 = "8e6aa9c01ee6f6fba1d715696cadff6463979e3fd3e46f5fef1c479b9c5c7804"
 
 
 def now_ms() -> int:
@@ -31,11 +35,8 @@ def inventory(path: Path) -> tuple[int, int, int, int, int]:
         conn.execute("PRAGMA query_only = ON")
         conn.execute("BEGIN")
         tables = {r[1] for r in conn.execute("PRAGMA main.table_list") if r[2] == "table" and r[5]}
-        if conn.execute("PRAGMA user_version").fetchone()[0] != 1 or not {
-            "indexed_files",
-            "page_nodes",
-            "locator_cache",
-        }.issubset(tables):
+        required = {"indexed_files", "page_nodes", "locator_cache"}
+        if conn.execute("PRAGMA user_version").fetchone()[0] != 1 or not required <= tables:
             raise ValueError
         counts: tuple[int, int, int, int, int] | None = conn.execute(
             """SELECT (SELECT count(*) FROM indexed_files), (SELECT count(DISTINCT page_id) FROM page_nodes),
@@ -87,7 +88,10 @@ def connect(db_path: Path) -> sqlite3.Connection:
             with write(conn):
                 # Another process may have initialized the database while we waited.
                 if conn.execute("PRAGMA user_version").fetchone()[0] == 0:
-                    conn.executescript(Path(__file__).with_name("schema.sql").read_text())
+                    schema = files("dokimos.store").joinpath("schema.sql").read_text(encoding="utf-8")
+                    if sha256(schema.encode()).hexdigest() != SCHEMA_SHA256:
+                        raise sqlite3.DatabaseError("Unexpected schema. Check the Dokimos installation.")
+                    conn.executescript(schema)
         elif version != 1:
             raise sqlite3.DatabaseError("Unsupported database version")
         return conn

@@ -85,7 +85,7 @@ def packet(conn: sqlite3.Connection, config: WorkspaceConfig, target: str, paste
             brief.append(f"{label}\n{cap_lines(body, 24, limit)}")
     pages, controls = [], []
     bugs: list[str] = []
-    for page in impact.pages:
+    for page in map(dict, impact.pages):
         route, page_id = page["route_pattern"], page["page_id"]
         locators = list_locators(conn, page_id)
         frames = sorted({f for f in [page["frame_chain"], *(x.frame_chain for x in locators)] if f})

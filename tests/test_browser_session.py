@@ -5,10 +5,13 @@ import base64
 import re
 import sqlite3
 import stat
+import tempfile
+import threading
 import time
 from collections.abc import AsyncIterator
 from contextlib import closing
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -239,6 +242,20 @@ async def test_blocked_before_navigation(app: BrowserSession, monkeypatch: pytes
     for steps, run_id in (([], "demo"), ([HOME] * 21, "demo"), ([HOME], "../outside")):
         with pytest.raises(ValueError):
             await app.act(steps, run_id)
+
+
+async def test_screenshot_write_off_loop(app: BrowserSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    owner = threading.get_ident()
+    create = tempfile.NamedTemporaryFile
+
+    def check_thread(*args: Any, **kwargs: Any) -> object:
+        assert threading.get_ident() != owner
+        return create(*args, **kwargs)
+
+    monkeypatch.setattr(tempfile, "NamedTemporaryFile", check_thread)
+    result = await app.act([HOME], screenshot=True, run_id="worker")
+    assert result.ok and result.screenshot_path
+    assert Path(result.screenshot_path).read_bytes().startswith(b"\x89PNG")
 
 
 async def test_batch_validation_before_input(app: BrowserSession) -> None:

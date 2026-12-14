@@ -10,7 +10,7 @@ if [ -e "$launcher" ] || [ -L "$launcher" ]; then
         exit 1
     fi
 fi
-UV_NATIVE_TLS=true PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 uv sync --frozen --native-tls
+PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 uv sync --frozen --no-build --system-certs
 test -x "$target"
 mkdir -p "$HOME/.local/bin"
 if [ ! -L "$launcher" ]; then

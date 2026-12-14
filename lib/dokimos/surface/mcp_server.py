@@ -42,7 +42,7 @@ STRING = {"type": "string"}
 BOOL = {"type": "boolean"}
 STEP = {
     "op": {"enum": get_args(msgspec.structs.fields(MacroStep)[0].type)},
-    **dict.fromkeys(("target", "value", "scope", "save_as"), STRING),
+    **{name: STRING.copy() for name in ("target", "value", "scope", "save_as")},
 }
 STEPS = {
     "type": "array",

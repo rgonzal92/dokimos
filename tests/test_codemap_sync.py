@@ -12,6 +12,19 @@ from dokimos.store import db, navigation
 from sample_code import history, workspace
 
 
+def test_route_aliases_and_spacing() -> None:
+    source = """
+    import { Details /* route */   as   View } from './detail'
+    const formSchema = z.object({ code: z.string() })
+    const routes = [{ path :   '/items', Component :    View }]
+    const Page = () => <Route path = {  "/other" } element = {   <View /> } />
+    """
+    symbols, _, _ = sync.parse_file("routes.tsx", "frontend", source)
+    routes = {item.name: item.refs for item in symbols if item.kind == "route"}
+    assert routes == {path: [("render", "./detail#Details")] for path in ("/items", "/other")}
+    assert "formSchema" in {item.name for item in symbols}
+
+
 def test_multilanguage_sync(tmp_path: Path) -> None:
     cfg = workspace(tmp_path)
     history(tmp_path / "web")

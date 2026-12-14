@@ -2,8 +2,10 @@
 
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
 
 
@@ -18,9 +20,8 @@ def test_setup(tmp_path: Path) -> None:
     uv = tools / "uv"
     uv.write_text("""#!/bin/sh
 set -eu
-test "$UV_NATIVE_TLS" = true
 test "$PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD" = 1
-test "$*" = "sync --frozen --native-tls"
+test "$*" = "sync --frozen --no-build --system-certs"
 mkdir -p .venv/bin
 echo '#!/bin/sh' > .venv/bin/dokimos
 chmod +x .venv/bin/dokimos
@@ -137,9 +138,17 @@ exit "$SYNC_STATUS"
     env["PYTHONPATH"] = str(app)
     assert "unrecognized arguments" in invoke("audit", "init", code=2)
     assert not (app / ".dokimos").exists()
+    schema = plugin / "lib/dokimos/store/schema.sql"
+    bundled = schema.read_bytes()
+    schema.write_text("CREATE TABLE unexpected (id INTEGER);")
+    assert "DatabaseError" in invoke("init", code=1)
+    with closing(sqlite3.connect(app / ".dokimos/state.db")) as conn:
+        assert conn.execute("SELECT name FROM sqlite_schema").fetchall() == []
+        assert conn.execute("PRAGMA user_version").fetchone() == (0,)
+    schema.write_bytes(bundled)
     assert "Workspace ready" in invoke("init")
     inventory = invoke("audit")
-    assert inventory == "version=0.1.4 status=readable files=0 pages=0 controls=0 hits=0 repairs=0"
+    assert inventory == "version=0.1.5 status=readable files=0 pages=0 controls=0 hits=0 repairs=0"
     assert invoke("audit") == inventory
     work = app / ".dokimos"
     config = work / "config.toml"
@@ -168,7 +177,7 @@ exit "$SYNC_STATUS"
     audit.write_bytes(original + b"\n")
     assert build_info(plugin) != baseline
     audit.write_bytes(original)
-    assert baseline.startswith("Dokimos 0.1.4 build=")
+    assert baseline.startswith("Dokimos 0.1.5 build=")
     assert invoke("doctor").splitlines()[0] == baseline
     with patch("dokimos.surface.mcp_server.build_info", side_effect=lambda: build_info(plugin)):
         running = Server(work / "state.db")

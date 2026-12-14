@@ -10,7 +10,7 @@ _SECRET = re.compile(
     r"""(?ix)
     \b(?:authorization|(?:set-)?cookie|x-api-key)["']?\s*[:=][^\n]*
     | \bbearer\s+[\w.~+/=-]+
-    | \beyJ[\w-]+\.[\w-]+\.[\w-]*
+    | (?<![\w-])(?=[\w-]*\beyJ[\w-])[\w-]++\.[\w-]++\.[\w-]*+
     | \b(?:\w*token|api[_-]?key|password|secret|session_?id)["']?\s*[:=]\s*
       (?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s&,;]+)
     | (?<=://)[^/\s:@]+:[^/\s@]+@
