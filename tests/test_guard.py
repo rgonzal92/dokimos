@@ -23,7 +23,7 @@ def test_scope() -> None:
     assert rule["hooks"] == [
         {
             "type": "command",
-            "command": 'python3 "${CLAUDE_PLUGIN_ROOT}/hooks/guard.py"',
+            "command": 'python3 -IS "${CLAUDE_PLUGIN_ROOT}/hooks/guard.py"',
             "timeout": 5,
         }
     ]
@@ -132,7 +132,7 @@ def test_guard(command: str, expected: str, tmp_path: Path) -> None:
     assert interpreter
     start = time.perf_counter()
     result = subprocess.run(  # noqa: S603 - only the actual hook runs
-        [interpreter, HOOKS / "guard.py"],
+        [interpreter, "-IS", HOOKS / "guard.py"],
         cwd=tmp_path,
         input=frame,
         capture_output=True,
