@@ -22,5 +22,6 @@ Run setup again if an update requests new packages. For Jira, sign in to `acli`.
 - `/dokimos:map` refreshes the source map.
 - `/dokimos:explore /orders` checks a route.
 - `/dokimos:test PROJ-123` verifies a ticket. Jira access is read-only.
+- `/dokimos:debrief` prepares a redacted summary of Dokimos issues for you to review and copy.
 
 Browser actions can change staging data. Keep `.dokimos/` private, including reports and screenshots in `.dokimos/runs/`.
