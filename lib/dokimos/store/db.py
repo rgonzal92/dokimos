@@ -1,14 +1,50 @@
 """SQLite connections shared by the local commands and browser."""
 
 import sqlite3
+import stat
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 
 def now_ms() -> int:
     return time.time_ns() // 1_000_000
+
+
+def inventory(path: Path) -> tuple[int, int, int, int, int]:
+    """Read existing data only. SQLite may manage auxiliary files for a live WAL."""
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        try:
+            info = path.with_name(path.name + suffix).lstat()
+        except FileNotFoundError:
+            if suffix:
+                continue
+            raise
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise PermissionError
+    uri = path.absolute().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True, timeout=0.05)) as conn:
+        deadline = time.monotonic() + 0.25
+        conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
+        conn.execute("PRAGMA trusted_schema = OFF")
+        conn.execute("PRAGMA query_only = ON")
+        conn.execute("BEGIN")
+        tables = {r[1] for r in conn.execute("PRAGMA main.table_list") if r[2] == "table" and r[5]}
+        if conn.execute("PRAGMA user_version").fetchone()[0] != 1 or not {
+            "indexed_files",
+            "page_nodes",
+            "locator_cache",
+        }.issubset(tables):
+            raise ValueError
+        counts: tuple[int, int, int, int, int] | None = conn.execute(
+            """SELECT (SELECT count(*) FROM indexed_files), (SELECT count(DISTINCT page_id) FROM page_nodes),
+                      count(*), coalesce(sum(hit_count),0), coalesce(sum(heal_count),0) FROM locator_cache
+               HAVING count(*) FILTER (WHERE hit_count >= 0 AND heal_count >= 0) = count(*)"""
+        ).fetchone()
+        if counts is None or any(type(count) is not int or count < 0 for count in counts):
+            raise ValueError
+        return counts
 
 
 @contextmanager

@@ -6,6 +6,7 @@ import sqlite3
 import sys
 from contextlib import redirect_stdout
 from pathlib import Path
+from time import monotonic_ns
 from typing import Annotated, Any, get_args
 
 import msgspec
@@ -76,6 +77,15 @@ class Server:
         self.session: BrowserSession | None = None
 
     async def call(self, args: Act | Snapshot | Reset) -> dict[str, Any]:
+        start = monotonic_ns()
+
+        def usage(body: bytes) -> tuple[int, int]:
+            return len(body), (monotonic_ns() - start) // 1_000_000
+
+        def measured(text: str) -> dict[str, Any]:
+            size, ms = usage(text.encode())
+            return content(f"{text}\nusage bytes={size} ms={ms}")
+
         try:
             if self.session is None:
                 self.session = BrowserSession(load_config(), db.connect(self.database))
@@ -93,11 +103,13 @@ class Server:
                 mode = "Saved profile" if args.reload_auth else "Temporary browser without saved sign-in"
                 reset = f"Closed any prior session on this connection. {mode} opened."
                 check = "Verify sign-in and workspace selection before protected actions."
-                return content(f"{self.build}\n{reset} {check}")
+                return measured(f"{self.build}\n{reset} {check}")
             if isinstance(args, Snapshot):
-                return content(await self.session.snapshot(args.scope, args.max_lines, args.cursor))
+                return measured(await self.session.snapshot(args.scope, args.max_lines, args.cursor))
             result = await self.session.act(**msgspec.structs.asdict(args))
-            return content(msgspec.json.encode(result).decode(), not result.ok)
+            body = msgspec.structs.asdict(result)
+            body["usage"] = usage(msgspec.json.encode(body))
+            return content(msgspec.json.encode(body).decode(), not result.ok)
         except ValueError as exc:
             return content(str(exc), True)
         except (Error, OSError, sqlite3.Error):

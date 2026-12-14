@@ -19,6 +19,7 @@ def test_multilanguage_sync(tmp_path: Path) -> None:
         counts = sync.sync_repos(conn, cfg.repos)
         assert counts == dict(
             parsed=8,
+            reused=0,
             files=8,
             pages=3,
             locators=3,
@@ -83,15 +84,18 @@ def test_multilanguage_sync(tmp_path: Path) -> None:
         assert conn.execute("SELECT churn_30d FROM pages WHERE page_id=?", (page,)).fetchone()[0] == 1
         navigation.upsert_locator(conn, Locator(page, "note", test_id="newer"))
         with patch.object(sync, "parse_file", wraps=sync.parse_file) as spy:
-            assert sync.sync_repos(conn, cfg.repos)["parsed"] == 0
+            warm = sync.sync_repos(conn, cfg.repos)
+            assert (warm["parsed"], warm["reused"]) == (0, 8)
             spy.assert_not_called()
             (tmp_path / "web/Badge.tsx").write_text("export function StatusBadge(){return null}")
-            assert sync.sync_repos(conn, cfg.repos)["parsed"] == 1
+            mixed = sync.sync_repos(conn, cfg.repos)
+            assert (mixed["parsed"], mixed["reused"]) == (1, 7)
             assert spy.call_count == 1 and spy.call_args.args[0] == "Badge.tsx"
         assert not conn.execute("SELECT * FROM schema_constraints WHERE rule='regex'").fetchall()
         assert navigation.get_locator(conn, page, "note") == Locator(page, "note", test_id="newer")
         assert not conn.execute("SELECT * FROM code_fts WHERE code_fts MATCH 'preview'").fetchall()
-        assert sync.sync_repos(conn, cfg.repos, full=True)["parsed"] == 8
+        forced = sync.sync_repos(conn, cfg.repos, full=True)
+        assert (forced["parsed"], forced["reused"]) == (8, 0)
         assert not conn.execute("PRAGMA foreign_key_check").fetchall()
 
 
@@ -105,7 +109,8 @@ def test_removal_exclusions_and_missing_repo(tmp_path: Path) -> None:
     with closing(db.connect(tmp_path / "index.db")) as conn:
         assert sync.sync_repos(conn, cfg.repos)["files"] == 8
         (tmp_path / "web/routes.tsx").rename(tmp_path / "web/old.txt")
-        assert sync.sync_repos(conn, cfg.repos)["pages"] == 0
+        removed = sync.sync_repos(conn, cfg.repos)
+        assert (removed["pages"], removed["reused"]) == (0, 7)
         assert sync.sync_repos(conn, cfg.repos[:1])["files"] == 5
         assert conn.execute("SELECT count(*) FROM locator_cache").fetchone()[0] == 0
         assert conn.execute("SELECT count(*) FROM route_samples").fetchone()[0] == 0
@@ -190,13 +195,14 @@ def test_safe_bindings_and_upgrade(tmp_path: Path) -> None:
         }
         assert stats["test_files"] == 2 and stats["seeded_controls"] == 4 and stats["skipped_unbound"] == 5
         assert not conn.execute("SELECT 1 FROM route_samples WHERE sample_path LIKE '%private%'").fetchone()
-        expected = {**stats, "parsed": 0}
+        expected = {**stats, "parsed": 0, "reused": stats["files"]}
+        upgrade = {**stats, "parsed": 2, "reused": stats["files"] - 2}
         assert sync.sync_repos(conn, cfg.repos) == expected
         conn.execute("DELETE FROM meta WHERE key='test_extraction'")
-        assert sync.sync_repos(conn, cfg.repos) == {**stats, "parsed": 2}
+        assert sync.sync_repos(conn, cfg.repos) == upgrade
         assert sync.sync_repos(conn, cfg.repos) == expected
         conn.execute("""UPDATE meta SET value='{"revision":0}' WHERE key='test_extraction'""")
-        assert sync.sync_repos(conn, cfg.repos) == {**stats, "parsed": 2}
+        assert sync.sync_repos(conn, cfg.repos) == upgrade
         assert sync.sync_repos(conn, cfg.repos) == expected
         page = navigation.ensure_page(conn, "/orders")
         navigation.record_hit(conn, page, "active")
@@ -239,4 +245,4 @@ def test_ambiguous_bindings(tmp_path: Path) -> None:
         stats = sync.sync_repos(conn, cfg.repos)
         assert stats["seeded_controls"] == stats["locators"] == 0
         assert stats["skipped_unbound"] == 1
-        assert sync.sync_repos(conn, cfg.repos) == {**stats, "parsed": 0}
+        assert sync.sync_repos(conn, cfg.repos) == {**stats, "parsed": 0, "reused": stats["files"]}

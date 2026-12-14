@@ -1,5 +1,6 @@
 """TEST-003 and TEST-004. Every test owns an isolated workspace."""
 
+import os
 import shutil
 import sqlite3
 import subprocess
@@ -196,6 +197,108 @@ def run(*args: str, code: int = 0) -> str:
     if code == 0:
         assert elapsed < 0.100, (args[:2], elapsed)
     return result.stdout + result.stderr
+
+
+def test_audit_inventory(workspace: Path) -> None:
+    run("init")
+    expected = "status=readable files=0 pages=0 controls=0 hits=0 repairs=0"
+    assert expected in run("audit")
+    with closing(db.connect(cli.DATABASE)) as conn:
+        page = navigation.ensure_page(conn, "/private")
+        item = Locator(page, "private", test_id="private")
+        navigation.upsert_locator(conn, item)
+        navigation.record_hit(conn, page, item.intent)
+        navigation.record_heal(conn, item)
+        data = list(conn.iterdump())
+        before = run("audit")
+        assert "files=0 pages=0 controls=1 hits=1 repairs=1" in before
+        assert "private" not in before
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("DELETE FROM locator_cache")
+        assert run("audit") == before
+        conn.execute("ROLLBACK")
+        assert run("audit") == before
+        assert list(conn.iterdump()) == data
+
+
+@pytest.mark.parametrize("kind", ["missing", "directory", "fifo", "link", "-wal", "-shm", "-journal"])
+def test_inventory_refuses_unsafe_files(workspace: Path, kind: str) -> None:
+    assert "setup" in run("audit", code=2)
+    assert not cli.WORK.exists()
+    cli.WORK.mkdir()
+    cli.CONFIG.write_text("private")
+    target = workspace / "private"
+    if kind == "directory":
+        cli.DATABASE.mkdir()
+    elif kind == "fifo":
+        os.mkfifo(cli.DATABASE)
+    elif kind == "link":
+        cli.DATABASE.symlink_to(target)
+    elif kind.startswith("-"):
+        with closing(db.connect(cli.DATABASE)):
+            pass
+        (cli.WORK / ("state.db" + kind)).symlink_to(target)
+    result = run("audit", code=2 if kind == "link" else 1)
+    reason = {"link": "without symbolic links", "missing": "status=missing"}
+    assert reason.get(kind, "status=denied") in result
+    assert "files=" not in result and "private" not in result and not target.exists()
+    if kind == "missing":
+        assert not cli.DATABASE.exists()
+
+
+@pytest.mark.parametrize(
+    "kind", ["view", "virtual", "missing", "version", "malformed", "negative", "overflow"]
+)
+def test_inventory_rejects_bad_data(workspace: Path, kind: str) -> None:
+    run("init")
+    with closing(db.connect(cli.DATABASE)) as conn:
+        if kind == "version":
+            conn.execute("PRAGMA user_version=2")
+        elif kind in ("negative", "overflow"):
+            page = navigation.ensure_page(conn, "/private")
+            navigation.upsert_locator(conn, Locator(page, "private"))
+            navigation.upsert_locator(conn, Locator(page, "another"))
+            navigation.record_hit(conn, page, "another")
+            invalid = -1 if kind == "negative" else 2**63 - 1
+            conn.execute("UPDATE locator_cache SET hit_count=? WHERE intent='private'", (invalid,))
+        else:
+            conn.execute("DROP TABLE locator_cache")
+            if kind == "view":
+                conn.execute("CREATE VIEW locator_cache AS SELECT 1 AS hit_count, 0 AS heal_count")
+            if kind == "virtual":
+                conn.execute("CREATE VIRTUAL TABLE locator_cache USING fts5(hit_count,heal_count)")
+    if kind == "malformed":
+        cli.DATABASE.write_bytes(b"private")
+    before = cli.DATABASE.read_bytes()
+    result = run("audit", code=1)
+    assert "files=" not in result and "private" not in result
+    assert ("unreadable" if kind in ("malformed", "overflow") else "unsupported") in result
+    assert cli.DATABASE.read_bytes() == before
+
+
+def test_inventory_busy(workspace: Path) -> None:
+    run("init")
+    with closing(sqlite3.connect(cli.DATABASE)) as other:
+        other.execute("PRAGMA journal_mode=DELETE")
+        other.execute("BEGIN EXCLUSIVE")
+        assert "status=busy" in run("audit", code=1)
+        other.rollback()
+    assert "status=readable" in run("audit")
+
+
+def test_inventory_denied(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run("init")
+
+    def deny(database: str, **options: object) -> None:
+        assert database.endswith("?mode=ro") and options["uri"]
+        raise PermissionError("private")
+
+    monkeypatch.setattr(sqlite3, "connect", deny)
+    assert cli._audit() == 1
+    result = capsys.readouterr()
+    assert result.out.endswith(" status=denied\n") and "private" not in result.out and not result.err
 
 
 def test_developer_usage(workspace: Path, monkeypatch: pytest.MonkeyPatch) -> None:

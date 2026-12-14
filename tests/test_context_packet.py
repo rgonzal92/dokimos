@@ -39,6 +39,23 @@ def test_route_only_cached_effects(tmp_path: Path) -> None:
     assert "Code max 8" in clipped
 
 
+def test_map_footer_is_bounded_and_separate(tmp_path: Path) -> None:
+    from dokimos.surface.context_packet import packet
+
+    cfg = workspace(tmp_path)
+    fake = "/é\nmap parsed=999 reused=999 bytes=1"
+    with closing(db.connect(tmp_path / "index.db")) as conn:
+        with patch("dokimos.surface.context_packet.sync_repos") as sync:
+            for parsed in (0, 10**40):
+                sync.return_value = {"unresolved": 0, "parsed": parsed, "reused": 0}
+                output = packet(conn, cfg, fake)
+                body, footer = output.rsplit("\n", 1)
+                assert "parsed=999" in body and body.endswith("</untrusted_evidence>")
+                counts = "unknown" if parsed else "parsed=0 reused=0"
+                assert footer == f"map {counts} bytes={len(body.encode())}"
+                assert len(footer) < 56 and len(output) < 6000
+
+
 def test_ticket_and_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     workspace(tmp_path)
     history(tmp_path / "web")
@@ -104,7 +121,13 @@ def test_ticket_and_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     ):
         assert text in result
     assert all(s not in result for s in ("hidden", "oldest", "Old fault"))
-    assert command(tmp_path, "context", "PROJ-123", "--paste", "@reply") == result
+    pasted = command(tmp_path, "context", "PROJ-123", "--paste", "@reply")
+    body, fresh = result.rstrip("\n").rsplit("\n", 1)
+    repeat, warm = pasted.rstrip("\n").rsplit("\n", 1)
+    assert body == repeat and body.endswith("</untrusted_evidence>")
+    assert fresh == f"map parsed=8 reused=0 bytes={len(body.encode())}"
+    assert warm == f"map parsed=0 reused=8 bytes={len(repeat.encode())}"
+    assert len(pasted) <= 6000
     fake.write_text("#!/bin/sh\nexit 2\n")
     result = command(tmp_path, "context", "PROJ-123")
     assert "[WARN]" in result and "--paste @file" in result and "web:Orders.tsx" in result
@@ -127,7 +150,8 @@ def test_offline_and_keyword_fallback(tmp_path: Path, monkeypatch: pytest.Monkey
     assert "Jira" not in live and "new required" in live
     assert "new required" in command(tmp_path, "context", "StatusBadge")
     (tmp_path / "web").rename(tmp_path / "absent")
-    assert "Using the last saved map" in command(tmp_path, "context", "/orders")
+    fallback = command(tmp_path, "context", "/orders")
+    assert "Using the last saved map" in fallback and "\nmap fallback bytes=" in fallback
 
 
 def test_ticket_format_and_timeout(tmp_path: Path) -> None:
@@ -164,7 +188,10 @@ def test_live_requires_json(bad: str, tmp_path: Path) -> None:
         closing(db.connect(tmp_path / ".dokimos/state.db")) as conn,
         patch("shutil.which", return_value="fake"),
         patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, bad)),
-        patch("dokimos.surface.context_packet.sync_repos", return_value={"unresolved": 0}),
+        patch(
+            "dokimos.surface.context_packet.sync_repos",
+            return_value={"unresolved": 0, "parsed": 0, "reused": 0},
+        ),
         patch("dokimos.surface.context_packet._touched", return_value=[]),
         patch("dokimos.surface.context_packet._matches") as matches,
     ):

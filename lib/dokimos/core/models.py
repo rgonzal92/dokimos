@@ -55,3 +55,4 @@ class StepResult(msgspec.Struct, frozen=True):
     error: str | None = None
     eval_results: tuple[str, ...] = ()
     evidence: dict[str, int] | None = None
+    cache: tuple[tuple[int, str], ...] = ()

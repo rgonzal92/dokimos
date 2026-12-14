@@ -84,7 +84,7 @@ class BrowserSession:
         intents = [item.intent for item in nav.list_locators(self.conn, self._location()[2])]
         return await self.view.capture(intents, scope, max_lines, cursor)
 
-    async def _control(self, step: MacroStep, page_id: int, saving: bool, healed: list[str]) -> MacroStep:
+    async def _control(self, step: MacroStep, page_id: int, saving: bool) -> tuple[MacroStep, str | None]:
         target = step.target or ""
         ref = target in self.view.refs
         cached = None if ref or ":" in target else nav.get_locator(self.conn, page_id, target)
@@ -112,18 +112,26 @@ class BrowserSession:
         else:
             raise ValueError("Unknown operation.")
         if not (anchor or cached):
-            return step
+            return step, None
         with db.write(self.conn):
+            if cached:
+                # A different connection may have changed the identity during the browser action.
+                if nav.get_locator(self.conn, page_id, target) != cached:
+                    return step, "unknown"
+                if not nav.record_hit(self.conn, page_id, target):
+                    return step, "unknown"
+                outcome = "reused"
             if anchor and cached and anchor != cached:
                 nav.record_heal(
                     self.conn, anchor, a11y_regressed=bool(cached.aria_name and not anchor.aria_name)
                 )
-                healed.append(cached.intent)
+                outcome = "healed"
             elif anchor and not cached:
                 nav.upsert_locator(self.conn, anchor)
-            if cached:
-                nav.record_hit(self.conn, page_id, target)
-        return msgspec.structs.replace(step, target=anchor.intent, save_as=None) if anchor else step
+                outcome = "stored"
+        if anchor:
+            step = msgspec.structs.replace(step, target=anchor.intent, save_as=None)
+        return step, outcome
 
     async def _screenshot(self, run_id: str, failed: bool) -> str:
         runs = Path(".dokimos/runs")
@@ -174,11 +182,12 @@ class BrowserSession:
         self.view.cursor = None
         done: list[MacroStep] = []
         healed: list[str] = []
+        cache: list[tuple[int, str]] = []
         values: list[str] = []
         error = path = None
         url, route, page_id = self._location()
         try:
-            for step in steps:
+            for position, step in enumerate(steps, 1):
                 await self._check_page()
                 if step.op == "goto":
                     dest = urljoin(url or self.cfg.app.base_url, step.target or "")
@@ -196,7 +205,11 @@ class BrowserSession:
                     await self.page.keyboard.press(step.value)
                 else:
                     async with asyncio.timeout(4 if step.op == "wait" else None):
-                        step = await self._control(step, page_id, bool(save_macro), healed)
+                        step, outcome = await self._control(step, page_id, bool(save_macro))
+                    if outcome:
+                        cache.append((position, outcome))
+                        if outcome == "healed" and step.target:
+                            healed.append(step.target)
                 if step.op != "wait":
                     await self.monitor.settle()
                 await self._check_page()
@@ -228,7 +241,17 @@ class BrowserSession:
             self.expired = expired
             await self.close()
         errors, counts = self.monitor.drain()
-        output = tuple(values)
         return StepResult(
-            not error, len(done), url, route, tuple(healed), errors, path, expired, error, output, counts
+            ok=not error,
+            steps_completed=len(done),
+            current_url=url,
+            matched_route=route,
+            healed_locators=tuple(healed),
+            errors_observed=errors,
+            screenshot_path=path,
+            auth_expired=expired,
+            error=error,
+            eval_results=tuple(values),
+            evidence=counts,
+            cache=tuple(cache),
         )

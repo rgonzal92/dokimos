@@ -52,11 +52,12 @@ def list_locators(conn: sqlite3.Connection, page_id: int) -> list[Locator]:
     return [Locator(**dict(row)) for row in rows]
 
 
-def record_hit(conn: sqlite3.Connection, page_id: int, intent: str) -> None:
-    conn.execute(
+def record_hit(conn: sqlite3.Connection, page_id: int, intent: str) -> bool:
+    hit = conn.execute(
         "UPDATE locator_cache SET hit_count = hit_count + 1 WHERE page_id = ? AND intent = ?",
         (page_id, intent),
     )
+    return hit.rowcount == 1
 
 
 def record_heal(conn: sqlite3.Connection, locator: Locator, *, a11y_regressed: bool = False) -> None:
