@@ -81,9 +81,9 @@ def selections(root: Path, b: Args = B, *, hosted: bool = False) -> tuple[dict[s
     browsers = {name: (BROWSER, f"--dokimos-browser-group={name}") for name in BROWSER_GROUPS}
     last = {"C": tuple(f"--ignore={name}" for name in files)}
     if hosted:
-        # Keep the MCP startup deadline independent of competing Chrome launches.
-        pairs = batched({**browsers, "B": b}.items(), 2)
-        return {"M": (MCP,)}, *(dict(pair) for pair in pairs), last
+        # Start Chrome in one browser group before the isolated, timed MCP calls.
+        pairs = batched({"B": b, **browsers}.items(), 2)
+        return *(dict(pair) for pair in pairs), {"M": (MCP,)}, last
     return {**browsers, "M": (MCP,), "B": b}, last
 
 
