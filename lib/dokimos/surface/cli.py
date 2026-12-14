@@ -1,0 +1,197 @@
+"""Workspace commands. All state belongs to the current application directory."""
+
+import argparse
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+from contextlib import closing
+from importlib import import_module
+from importlib.util import find_spec
+from pathlib import Path
+
+from dokimos.store import db
+
+WORK = Path(".dokimos")
+CONFIG = WORK / "config.toml"
+DATABASE = WORK / "state.db"
+
+
+def _exclude_workspace() -> None:
+    git = shutil.which("git")
+    if not git:
+        print("Warning: Git unavailable. Keep .dokimos/ out of version control.", file=sys.stderr)
+        return
+    result = subprocess.run(  # noqa: S603 - fixed read-only Git arguments
+        [git, "rev-parse", "--git-path", "info/exclude"], capture_output=True, text=True, timeout=2
+    )
+    if result.returncode:
+        print("Warning: No Git repository found. Keep .dokimos/ private.", file=sys.stderr)
+        return
+    exclude = Path(result.stdout.rstrip("\n"))
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    if exclude.is_symlink() or exclude.parent.is_symlink():
+        raise ValueError("Cannot safely update Git exclusions")
+    with exclude.open("a+b") as stream:
+        stream.seek(0)
+        content = stream.read()
+        if b".dokimos/" not in content.splitlines():
+            stream.write(b"\n.dokimos/\n")
+
+
+def _init() -> None:
+    _exclude_workspace()
+    WORK.mkdir(mode=0o700, exist_ok=True)
+    template = Path(__file__).parents[1] / "config.example.toml"
+    if not CONFIG.is_file():
+        data = template.read_bytes()
+        with CONFIG.open("xb") as stream:
+            stream.write(data)
+    with closing(db.connect(DATABASE)):
+        print("Workspace ready. Review .dokimos/config.toml and run dokimos doctor.")
+
+
+def _browser_available(channel: str, executable: str | None) -> bool:
+    if executable:
+        return shutil.which(os.path.expanduser(executable)) is not None
+    candidates = {
+        "chrome": ("google-chrome", "google-chrome-stable", "/opt/google/chrome/chrome"),
+        "msedge": ("microsoft-edge", "microsoft-edge-stable", "/opt/microsoft/msedge/msedge"),
+    }
+    return any(shutil.which(name) for name in candidates[channel])
+
+
+def _jira_status() -> None:
+    acli = shutil.which("acli")
+    if acli:
+        try:
+            result = subprocess.run(  # noqa: S603 - fixed status query
+                [acli, "auth", "status"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=0.04,
+            )
+            if result.returncode == 0:
+                print("OK  acli authentication")
+                return
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    print("WARN  Jira unavailable or slow. Check acli auth status. Local findings still work.")
+
+
+def _doctor() -> int:
+    checks = {
+        "Python 3.12+": sys.version_info >= (3, 12),
+        "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1": os.environ.get("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD") == "1",
+    }
+    # Loading the pure Python GraphQL parser dominates startup. The install test also imports it.
+    checks["graphql package"] = find_spec("graphql") is not None
+    for name in ("msgspec", "blake3", "ast_grep_py", "playwright", "cryptography", "truststore"):
+        try:
+            import_module(name)
+            checks[name] = True
+        except (ImportError, OSError):
+            checks[name] = False
+
+    try:
+        from dokimos.core.config import load_config
+
+        config = load_config(CONFIG)
+        checks[str(CONFIG)] = True
+        checks["System browser"] = _browser_available(config.browser.channel, config.browser.executable_path)
+        for index, repo in enumerate(config.repos, 1):
+            checks[f"Source folder {index}"] = Path(repo.root).expanduser().is_dir()
+    except (OSError, ValueError, ImportError):
+        checks[f"Check {CONFIG} or run dokimos init"] = False
+    try:
+        with closing(db.connect(DATABASE)) as conn, db.write(conn):
+            conn.execute("SELECT 1 FROM findings_fts LIMIT 1")
+        checks["SQLite WAL and search"] = True
+    except (sqlite3.Error, OSError):
+        checks["SQLite WAL and search"] = False
+    for label, ok in checks.items():
+        print("OK " if ok else "FAIL ", label)
+    _jira_status()
+    return int(not all(checks.values()))
+
+
+def _finding(args: argparse.Namespace) -> int:
+    from dokimos.core.models import Finding
+    from dokimos.core.sanitize import fence
+    from dokimos.store import findings
+
+    with closing(db.connect(DATABASE)) as conn:
+        if args.action == "add":
+            finding = Finding(
+                args.route,
+                args.title,
+                args.symptom,
+                args.severity,
+                args.ticket,
+                args.endpoint,
+                args.http_status,
+                args.screenshot,
+            )
+            with db.write(conn):
+                finding_id = findings.add_finding(conn, finding)
+            print(finding_id)
+        elif args.action == "show":
+            row = findings.get_finding(conn, args.id)
+            if row is None:
+                print("Finding not found.", file=sys.stderr)
+                return 1
+            print(fence("\n".join(f"{k}: {row[k]}" for k in row.keys() if row[k] is not None)))
+        else:
+            rows = (
+                findings.search_findings(conn, args.search) if args.search else findings.list_findings(conn)
+            )
+            lines = [
+                f"{r['finding_id']} {r['status']} {r['severity']} {r['route']} {r['title']}" for r in rows
+            ]
+            print(fence("\n".join(lines)) if lines else "No findings.")
+    return 0
+
+
+def main() -> int:
+    os.environ.setdefault("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1")
+    parser = argparse.ArgumentParser(prog="dokimos")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("init", help="Prepare local settings and storage")
+    commands.add_parser("doctor", help="Check the local installation")
+    actions = commands.add_parser("finding", help="Manage local findings").add_subparsers(
+        dest="action", required=True
+    )
+    add = actions.add_parser("add", help="Record a finding or update its last sighting")
+    for field in ("route", "title", "symptom"):
+        add.add_argument("--" + field, required=True)
+    add.add_argument("--severity", default="medium")
+    add.add_argument("--ticket")
+    add.add_argument("--endpoint")
+    add.add_argument("--http-status", type=int)
+    add.add_argument("--screenshot")
+    actions.add_parser("list").add_argument("--search")
+    actions.add_parser("show").add_argument("id")
+    args = parser.parse_args()
+    if args.command == "finding" and args.action == "add":
+        if args.http_status is not None and not 100 <= args.http_status <= 599:
+            parser.error("--http-status must be between 100 and 599")
+
+    try:
+        if WORK.is_symlink() or DATABASE.is_symlink() or CONFIG.is_symlink():
+            parser.error("Use a local workspace without symbolic links")
+        if args.command == "init":
+            _init()
+            return 0
+        if args.command == "doctor":
+            return _doctor()
+        if not CONFIG.is_file():
+            parser.error("Run dokimos init first")
+        return _finding(args)
+    except (OSError, sqlite3.Error, ValueError, subprocess.TimeoutExpired) as exc:
+        print(
+            f"Cannot complete {args.command} ({type(exc).__name__}). Check workspace data and permissions.",
+            file=sys.stderr,
+        )
+        return 1
