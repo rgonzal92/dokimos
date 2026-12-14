@@ -23,6 +23,15 @@ class MacroStep(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     save_as: str | None = None
 
 
+class Symbol(msgspec.Struct, omit_defaults=True):
+    kind: str
+    name: str
+    line: int
+    refs: list[tuple[str, str]] = []
+    rules: list[tuple[str, str, str]] = []
+    aliases: list[str] = []
+
+
 class CodeNode(msgspec.Struct, frozen=True):
     repo_id: str
     rel_path: str
