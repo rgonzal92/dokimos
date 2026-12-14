@@ -32,16 +32,20 @@ def _frame(page: Page, chain: str) -> Page | FrameLocator:
 
 async def resolve(view: Snapshot, step: MacroStep, cached: Locator | None) -> tuple[Element, bool | None]:
     target = step.target or ""
-    root = view.root(step.scope)
     if target in view.refs:
-        if step.scope:
+        if step.scope is not None:
             raise ValueError("Use the reference alone. It already includes its scope.")
         element = view.page.get_by_ref(target.split(":")[1])
         if await element.count() != 1:
-            raise ValueError("Stale reference. Take a new snapshot.")
+            raise ValueError("Stale reference (element unavailable). Take a new snapshot.")
         return element, False
     if re.fullmatch(r"(?:s\d+:)?(?:f\d+(?:e\d+)?|e\d+)", target):
-        raise ValueError("Stale reference. Take a new snapshot.")
+        if target in view.frames:
+            raise ValueError("Put the frame in steps[i].scope and use an explicit selector.")
+        raise view.invalid(target)
+    if step.scope in view.refs and view.refs[step.scope][0] == "iframe":
+        raise ValueError("Iframe owner. Use the separate frame scope beside iframe.")
+    root = view.root(step.scope)
     prefix, _, value = target.partition(":")
     if value:
         if prefix == "testid":
@@ -52,10 +56,12 @@ async def resolve(view: Snapshot, step: MacroStep, cached: Locator | None) -> tu
             return root.locator(value), False
         if prefix == "role":
             role, _, name = value.partition(":")
-            if role and name:
+            if role.isalpha() and name.strip():
                 return _role(root, role, name), False
     if prefix in ("role", "text", "css", "testid"):
-        raise ValueError("Invalid selector.")
+        raise ValueError(
+            "Invalid selector. Use role:button:Details, text:Details, testid:search or css:#search."
+        )
     if not cached or step.scope:
         raise ValueError("Unknown intent. Take a snapshot or use an explicit selector.")
 

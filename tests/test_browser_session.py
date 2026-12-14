@@ -10,6 +10,7 @@ import threading
 import time
 from collections.abc import AsyncIterator
 from contextlib import closing
+from itertools import count
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
@@ -755,6 +756,7 @@ async def test_panel_outside_frame(app: BrowserSession) -> None:
     for i in range(25):
         nav.upsert_locator(app.conn, Saved(page_id, f"alias_{i:02}_" + "x" * 32, test_id=str(i)))
     clipped = (await app.snapshot()).splitlines()[2]
+    assert "No match" in await app.snapshot(find="alias_00")
     assert clipped.startswith("Cached (effects unknown): alias_00_") and "alias_24" not in clipped
 
 
@@ -805,16 +807,139 @@ async def test_grid_continuation(app: BrowserSession) -> None:
     current = await app.snapshot()
     cursor = current.split("next=")[1].split()[0]
     await app.act([Step("wait", ref(current, "button Choice 0"))])
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="cancelled by action"):
         await app.snapshot(cursor=cursor)
     cursor = (await app.snapshot()).split("next=")[1].split()[0]
     await app.snapshot()
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="tree replaced"):
         await app.snapshot(cursor=cursor)
     cursor = (await app.snapshot()).split("next=")[1].split()[0]
     await app.page.reload()
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="frame navigated"):
         await app.snapshot(cursor=cursor)
+
+
+async def test_filtered_view_registry(app: BrowserSession) -> None:
+    assert (await app.act([HOME])).ok
+    page = app.page
+    await page.set_content("""
+      <main><dialog open aria-label="Edit">
+      <input aria-label="Quantity" value="private-value">
+      <button onclick="hits++">Unrelated</button><button hidden>Invisible</button>
+      <button>token=masked-sentinel</button>
+      <iframe srcdoc="<button>Details</button>"></iframe>
+      <iframe srcdoc="<button>Details</button>"></iframe>
+      </dialog></main><script>let hits=0</script>""")
+    await page.frame_locator("iframe").last.get_by_text("Details").wait_for()
+    whole = await app.snapshot()
+    old = ref(whole, "button Unrelated")
+    dialog = ref(whole, "dialog Edit")
+    subtree = await app.snapshot(scope=dialog, find="quantity")
+    assert "textbox Quantity" in subtree and "Unrelated" not in subtree
+    expected = await app.snapshot(find="not-here")
+    assert "No match in this accessible view" in expected
+    for query in ("private-value", "masked-sentinel", "Invisible", ".*", "token=", old, "X" * 80):
+        assert await app.snapshot(find=query) == expected
+        assert not app.view.refs and not app.view.frames and app.view.cursor is None
+    tree = await app.snapshot(find="dEtAiLs", max_lines=1)
+    assert "next=" in tree and "Unrelated" not in tree and "Details" not in tree
+    cursor = tree.split("next=")[1].split()[0]
+    for bad in (
+        {"find": " "},
+        {"find": "x" * 81},
+        {"cursor": cursor, "find": "valid"},
+        {"scope": old, "find": "x"},
+    ):
+        with pytest.raises(ValueError):
+            await app.snapshot(scope=bad.get("scope"), cursor=bad.get("cursor"), find=bad.get("find"))
+    assert app.view.cursor == cursor
+    excluded = app.view.generation + ":" + old.partition(":")[2]
+    later = [token for token in app.view.tokens.values() if token.frame]
+    assert len(later) == 2
+    for unavailable in (excluded, later[0].ref, later[0].frame):
+        with pytest.raises(ValueError, match="Unlisted"):
+            app.view.root(unavailable)
+    first_refs = set(app.view.refs)
+    tail = await app.snapshot(cursor=cursor)
+    assert first_refs and first_refs <= app.view.refs.keys()
+    assert tail.count("button Details") == 2 and len(app.view.frames) == 2
+    for token in later:
+        assert token.frame in app.view.frames and token.ref in app.view.refs
+    assert not (await app.act([Step("click", excluded)])).ok
+    assert await page.evaluate("hits") == 0
+    assert (await app.act([Step("wait", "text:Details", scope=later[1].frame)])).ok
+    assert await app.snapshot(find="xyz") == expected
+    assert "tree replaced" in str((await app.act([Step("wait", later[0].ref)])).error)
+
+
+async def test_frame_diagnostics(app: BrowserSession) -> None:
+    page = app.page
+    assert (await app.act([HOME])).ok
+    for _ in range(2):
+        assert (await app.act([HOME])).ok
+        tree = await app.snapshot()
+        (owner, outer), (_, inner) = re.findall(r"(s\d+:(?:f\d+)?e\d+) (s\d+:f\d+) iframe", tree)
+        inferred = owner.partition("e")[0]
+        assert inferred not in app.view.frames
+        page.set_default_timeout(120)
+        for scope, message in (
+            (inferred, "Unlisted"),
+            (owner, "Iframe owner"),
+            (None, "main page"),
+            (outer, "frame"),
+            ("", "Omit scope"),
+        ):
+            result = await app.act([Step("click", "text:Details", scope=scope)])
+            assert not result.ok and result.steps_completed == 0 and message in str(result.error)
+            if scope in (None, outer):
+                assert "filters" in str(result.error) and "Stale" not in str(result.error)
+        page.set_default_timeout(4000)
+        assert (await app.act([Step("wait", "role:button:Details", scope=inner)])).ok
+        button = ref(tree, "button Details")
+        for target in ("role:searchbox", "role:button[name=Details]", "role:button:"):
+            result = await app.act([Step("click", target, scope=inner)])
+            assert "role:button:Details" in str(result.error) and result.steps_completed == 0
+        assert "already includes" in str((await app.act([Step("wait", button, scope=inner)])).error)
+        assert "steps[i].scope" in str((await app.act([Step("click", inner)])).error)
+        assert (await app.act([Step("click", button), Step("wait", button)])).ok
+    await page.set_content("<button>Item: One</button><button>Same</button><button>Same</button>")
+    assert (await app.act([Step("wait", "role:button:Item: One")])).ok
+    assert not (await app.act([Step("click", "role:button:Same")])).ok
+
+
+async def test_timeout_diagnostics(app: BrowserSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert (await app.act([HOME])).ok
+    for method, step in (("goto", HOME), ("evaluate", Step("eval", value="0"))):
+        monkeypatch.setattr(app.page, method, AsyncMock(side_effect=TimeoutError("private")))
+        timed = await app.act([step])
+        assert timed.error == f"{step.op} timed out. Check readiness."
+    tree = await app.snapshot(find="Details")
+    assert len(app.view.frames) == 2
+    assert "button Details" in tree and "button Submit" not in tree
+
+
+async def test_generation_limit_and_filter_clipping() -> None:
+    from unittest.mock import MagicMock
+
+    from dokimos.browser.snapshot import Snapshot
+
+    page = MagicMock()
+    page.aria_snapshot_json = AsyncMock(
+        return_value=[
+            {"ref": "e1", "role": "button", "name": "a" * 160 + "clipped"},
+            {"ref": "e2", "role": "textbox", "text": "hidden", "children": ["hidden"]},
+            "unstructured text",
+        ]
+    )
+    view = Snapshot(page, count(9_999_999_999_997))
+    for query in ("hidden", "clipped"):
+        assert "No match" in await view.capture(["hidden"], None, 1, None, query)
+    final = await view.capture([], None, 1, None)
+    assert "s9999999999999:e1" in final and "next=s9999999999999:1" in final
+    assert "hidden" not in await view.capture([], None, 55, view.cursor)
+    with pytest.raises(ValueError, match="exhausted"):
+        await view.capture([], None, 1, None)
+    assert not view.refs and not view.cursor
 
 
 async def test_stale_wait_and_mount(app: BrowserSession) -> None:

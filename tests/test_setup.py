@@ -180,6 +180,7 @@ exit "$SYNC_STATUS"
     assert build_info(plugin) != baseline
     audit.write_bytes(original)
     assert baseline.startswith("Dokimos 0.1.6 build=")
+    assert baseline.endswith("snapshot=scope,cursor,max_lines,find")
     assert invoke("doctor").splitlines()[0] == baseline
     with patch("dokimos.surface.mcp_server.build_info", side_effect=lambda: build_info(plugin)):
         running = Server(work / "state.db")

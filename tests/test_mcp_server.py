@@ -83,6 +83,7 @@ async def test_conversation(tmp_path: Path) -> None:
                 "scope": {"type": "string"},
                 "cursor": {"type": "string"},
                 "max_lines": {"type": "integer"},
+                "find": {"type": "string"},
             },
         }
         assert len(msgspec.json.encode(tools)) < 1200
@@ -112,7 +113,7 @@ async def test_conversation(tmp_path: Path) -> None:
         reset = await client.tool("browser_reset", reload_auth=False)
         assert "selection" in reset and build_info() in reset
         advertised = reset.splitlines()[0].split("snapshot=")[1].split(",")
-        assert set(advertised) == set(schema["properties"])
+        assert advertised == list(schema["properties"]) == ["scope", "cursor", "max_lines", "find"]
         assert "Inside" not in await client.tool("browser_snapshot")
         await client.tool("browser_act", steps=steps[:1])
         assert "warm" not in await client.tool("browser_act", steps=read)
@@ -183,6 +184,33 @@ async def test_bad_messages_and_recovery(tmp_path: Path) -> None:
         failure = await client.tool("browser_act", steps=blocked, error=True)
         assert "hidden" not in failure and not msgspec.json.decode(failure)["ok"]
         assert (await client.request("ping"))["result"] == {}
+
+
+async def test_argument_hints_do_not_echo_input(tmp_path: Path) -> None:
+    server = mcp_server.Server(tmp_path / "unused")
+    for name, args, hint in (
+        ("act", {"scope": "private", "steps": [{}]}, "steps[i].scope"),
+        ("act", {"steps": [{"target": "private"}]}, "steps[i].op"),
+        ("act", {"steps": [{"op": "private"}]}, "steps[i].op"),
+        ("act", {"steps": [{"op": "wait", "scope": ["private"]}]}, "steps[i].scope (string)"),
+        ("act", {"steps": [{"op": "eval", "private": "private"}]}, "value"),
+        ("act", {"steps": []}, "1–20"),
+        ("snapshot", {"private": "private"}, "listed tool fields"),
+        ("snapshot", {"find": ["private"]}, "find (string)"),
+        ("snapshot", {"max_lines": "private"}, "max_lines (integer)"),
+        ("reset", {"reload_auth": "private"}, "reload_auth (boolean)"),
+    ):
+        params: dict[str, object] = {"name": "browser_" + name, "arguments": args}
+        result = await server.reply(
+            msgspec.json.encode(dict(jsonrpc="2.0", id=1, method="tools/call", params=params))
+        )
+        assert result and result["error"]["code"] == -32602 and hint in result["error"]["message"]
+        assert "private" not in str(result) and server.session is None
+    assert await server.reply(b'{"jsonrpc":"2.0","id":2,"method":"ping"}') == {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "result": {},
+    }
 
 
 @pytest.mark.parametrize("sig", [None, signal.SIGTERM, signal.SIGINT])
@@ -259,18 +287,62 @@ async def test_panel_after_two_pages(tmp_path: Path) -> None:
                 {"op": "wait", "target": "text:Side result"},
             ],
         )
+        before = client.received
         first = check_usage(await client.tool("browser_snapshot"))
         cursor = first.split("next=")[1].split()[0]
         second = check_usage(await client.tool("browser_snapshot", cursor=cursor))
         assert "Side result" not in first + second and "next=" in second
-        assert "Invalid cursor" in await client.tool("browser_snapshot", cursor=cursor, error=True)
+        saved = client.received
+        assert "consumed" in await client.tool("browser_snapshot", cursor=cursor, error=True)
+        before += client.received - saved
         third = check_usage(await client.tool("browser_snapshot", cursor=second.split("next=")[1].split()[0]))
         assert "Side result" in third and "next=" not in third and "Painted only" not in third
         rows = re.findall(r"button Row (\d+)", first + second + third)
         assert list(map(int, rows)) == list(range(130))
         assert set(re.findall(r"(s\d+):", first + second + third)) == {cursor.split(":")[0]}
+        full = client.received - before
+        (search,) = re.findall(r"(s\d+:(?:f\d+)?e\d+) button Search", first)
+        await client.tool("browser_act", steps=[{"op": "wait", "target": search}])
+        before = client.received
+        focused = check_usage(await client.tool("browser_snapshot", find="  sIdE rEsUlT "))
+        assert "Side result" in focused and "next=" not in focused and "Cached" not in focused
+        assert client.received - before < full
         counts = await client.tool("browser_act", steps=[{"op": "eval", "value": "[searches,writes]"}])
         assert "[1,0]" in msgspec.json.decode(counts)["eval_results"][0]
+
+
+async def test_tokens_stay_on_their_connection(tmp_path: Path) -> None:
+    for name in ("first", "second"):
+        (tmp_path / name).mkdir()
+    async with launch(tmp_path / "first") as a, launch(tmp_path / "second") as b:
+        for client in (a, b):
+            await client.tool("browser_reset", reload_auth=False)
+            await client.tool("browser_act", steps=[{"op": "goto", "target": "/panel"}])
+        for kind in ("element", "frame", "cursor"):
+            pairs = []
+            for client in (a, b):
+                tree = await client.tool("browser_snapshot")
+                (element,) = re.findall(r"(s\d+:(?:f\d+)?e\d+) button Preview", tree)
+                (frame,) = re.findall(r"(s\d+:f\d+) iframe", tree)
+                pairs.append((element, frame, tree.split("next=")[1].split()[0]))
+            foreign, own = pairs
+            assert foreign[0].partition(":")[0] != own[0].partition(":")[0]
+            if kind == "cursor":
+                assert "Invalid cursor" in await b.tool("browser_snapshot", cursor=foreign[2], error=True)
+                assert "Row 80" in await b.tool("browser_snapshot", cursor=own[2])
+                continue
+            for tokens in pairs:
+                step = (
+                    {"op": "click", "target": tokens[0]}
+                    if kind == "element"
+                    else {"op": "wait", "target": "text:Details", "scope": tokens[1]}
+                )
+                result = msgspec.json.decode(
+                    await b.tool("browser_act", steps=[step], error=tokens == foreign)
+                )
+                assert result["steps_completed"] == int(tokens == own)
+        count = await b.tool("browser_act", steps=[{"op": "eval", "value": "writes"}])
+        assert msgspec.json.decode(count)["eval_results"][0].splitlines()[1] == "1"
 
 
 async def test_scope_and_partial_grid_evidence(tmp_path: Path) -> None:

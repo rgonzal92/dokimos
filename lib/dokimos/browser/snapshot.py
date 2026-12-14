@@ -1,30 +1,61 @@
 """Render Playwright's accessible tree. Keep its live references for one snapshot."""
 
 import re
-from itertools import count
-from typing import Any
+from collections.abc import Iterator
+from typing import Any, NamedTuple
 
 from playwright.async_api import Locator, Page
 
 from dokimos.core.sanitize import evidence_text, fence, mask
 
-_GENERATION = count(1)
+
+class _Token(NamedTuple):
+    ref: str
+    role: str
+    name: str
+    frame: str
+
+
+def _matches(query: str, label: str) -> bool:
+    return any(query in part for part in label.casefold().split("[masked]"))
 
 
 class Snapshot:
-    def __init__(self, page: Page):
+    def __init__(self, page: Page, generations: Iterator[int]):
+        self.generations = generations
+        self.tokens: dict[int, _Token] = {}
         self.page = page
         self.refs: dict[str, tuple[str, str]] = {}
         self.frames: dict[str, str] = {}
         self.rows: list[str] = []
         self.cursor: str | None = None
+        self.generation = ""
+        self.previous = ""
+        self.reason = "unknown"
+        self.cancelled: str | None = None
         page.on("framenavigated", lambda _: self.clear())
 
-    def clear(self) -> None:
+    def clear(self, reason: str = "frame navigated") -> None:
+        if self.generation:
+            self.previous, self.reason = self.generation, reason
+            self.generation = ""
+        self.tokens.clear()
         self.rows.clear()
         self.cursor = None
         self.refs.clear()
         self.frames.clear()
+
+    def invalid(self, token: str, *, cursor: bool = False) -> ValueError:
+        generation = token.partition(":")[0]
+        current = generation == self.generation and bool(generation)
+        reason = self.reason if generation and generation == self.previous else "unknown"
+        if cursor:
+            if current:
+                reason = "cancelled by action" if token == self.cancelled else "consumed or unlisted"
+            return ValueError(f"Invalid cursor ({reason}). Use newest cursor alone or take a new snapshot.")
+        if current:
+            return ValueError("Unlisted token. Use an emitted ref or the separate scope beside iframe.")
+        return ValueError(f"Stale reference ({reason}). Take a new snapshot.")
 
     def root(self, scope: str | None) -> Page | Locator:
         if scope is None:
@@ -32,16 +63,29 @@ class Snapshot:
         if scope in self.frames:
             return self.page.get_by_ref(self.frames[scope]).content_frame.locator("body")
         if scope not in self.refs:
-            raise ValueError("Stale reference. Take a new snapshot.")
+            if not scope.strip():
+                raise ValueError("Omit scope for the main page or use a current frame or subtree.")
+            raise self.invalid(scope)
         return self.page.get_by_ref(scope.split(":")[1])
 
-    async def capture(self, intents: list[str], scope: str | None, max_lines: int, cursor: str | None) -> str:
+    async def capture(
+        self,
+        intents: list[str],
+        scope: str | None,
+        max_lines: int,
+        cursor: str | None,
+        find: str | None = None,
+    ) -> str:
         if not 1 <= max_lines <= 200:
             raise ValueError("Use 1 to 200 snapshot lines.")
+        if find is not None and not 1 <= len(find.strip()) <= 80:
+            raise ValueError("Use 1 to 80 nonblank characters for find.")
         if cursor is None:
-            await self._render(intents, scope)
-        elif scope is not None or cursor != self.cursor:
-            raise ValueError("Invalid cursor. Take a new snapshot.")
+            await self._render(intents, scope, (find or "").strip().casefold())
+        elif scope is not None or find is not None:
+            raise ValueError("Invalid cursor combination. Use cursor alone.")
+        elif cursor != self.cursor:
+            raise self.invalid(cursor, cursor=True)
         start = int(cursor.split(":")[1]) if cursor else 0
         end = start
         size = 0
@@ -62,41 +106,64 @@ class Snapshot:
                 body[0] += " … " + footer
             else:
                 body.append(footer)
+        for index in range(start, end):
+            if token := self.tokens.pop(index, None):
+                self._register(token)
         return fence("\n".join(body), max_lines)
 
-    async def _render(self, intents: list[str], scope: str | None) -> None:
+    def _register(self, token: _Token) -> None:
+        self.refs[token.ref] = token.role, token.name
+        if token.frame:
+            self.frames[token.frame] = token.ref.partition(":")[2]
+
+    async def _render(self, intents: list[str], scope: str | None, query: str) -> None:
         tree = await self.root(scope).aria_snapshot_json(mode="ai")
-        self.generation = f"s{next(_GENERATION)}"
-        self.clear()
-        lines: list[str] = []
+        generation = next(self.generations)
+        if generation > 9_999_999_999_999:
+            self.clear("exhausted")
+            raise ValueError("Snapshot generations exhausted. Reconnect.")
+        self.clear("tree replaced")
+        self.generation = f"s{generation}"
+        for node in tree:
+            self._walk(node, 0, query)
+        if query and not self.rows:
+            self.rows.append("No match in this accessible view. Check scope or try an unfiltered snapshot.")
+        elif intents and not query:
+            line = "Cached (effects unknown): " + ", ".join(intents[:25])
+            self.rows.insert(1, evidence_text(" ".join(line.splitlines()))[:500])
 
-        def walk(nodes: list[Any], depth: int = 0) -> None:
-            for node in nodes:
-                indent = "  " * min(depth, 6)
-                if isinstance(node, str):
-                    lines.append(indent + " ".join(node.split())[:160])
-                    continue
-                ref, role, name = node.get("ref", ""), node["role"], node.get("name", "")
-                children = node.get("children", [])
-                if ref:
-                    raw = ref
-                    ref = f"{self.generation}:{raw}"
-                    self.refs[ref] = role, name if mask(name) == name else ""
-                if ref and role == "iframe" and children and isinstance(children[0], dict):
-                    if match := re.match(r"f\d+", children[0].get("ref", "")):
-                        token = f"{self.generation}:{match[0]}"
-                        self.frames[token] = raw
-                        ref += " " + token
-                # Text on input nodes can include the current password.
-                if role not in {"textbox", "searchbox", "combobox", "spinbutton"}:
-                    name = name or node.get("text", "")
-                label = " ".join(name.split())[:160]
-                flags = ("checked", "selected", "disabled", "expanded", "pressed", "required")
-                states = "".join(f" [{key}={node[key]}]" for key in flags if key in node)
-                lines.append(f"{indent}{ref} {role} {label}{states}".rstrip())
-                walk(children, depth + 1)
-
-        walk(tree)
-        if intents:
-            lines.insert(1, "Cached (effects unknown): " + ", ".join(intents[:25]))
-        self.rows = [evidence_text(" ".join(line.splitlines()))[:500] for line in lines]
+    def _walk(self, node: Any, depth: int, query: str) -> None:
+        indent = "  " * min(depth, 6)
+        if isinstance(node, str):
+            label = evidence_text(" ".join(node.split()))[:160]
+            if _matches(query, label):
+                self.rows.append(indent + label)
+            return
+        role, name = node["role"], node.get("name", "")
+        children = node.get("children", [])
+        field = role in {"textbox", "searchbox", "combobox", "spinbutton"}
+        label = name if field else name or node.get("text", "")
+        label = evidence_text(" ".join(label.split()))[:160]
+        raw = node.get("ref", "")
+        ref = f"{self.generation}:{raw}" if raw else ""
+        frame = ""
+        if ref and role == "iframe" and children and isinstance(children[0], dict):
+            if match := re.match(r"f\d+", children[0].get("ref", "")):
+                frame = f"{self.generation}:{match[0]}"
+        flags = ("checked", "selected", "disabled", "expanded", "pressed", "required")
+        states = "".join(f" [{key}={node[key]}]" for key in flags if key in node)
+        prefix = f"{ref} {frame}" if frame else ref
+        index = len(self.rows)
+        self.rows.append(f"{indent}{prefix} {role} {label}{states}".rstrip()[:500])
+        for child in children:
+            if not (field and isinstance(child, str)):
+                self._walk(child, depth + 1, query)
+        if len(self.rows) == index + 1 and query not in role.casefold() and not _matches(query, label):
+            self.rows.pop()
+        elif ref:
+            token = _Token(ref, role, name if mask(name) == name else "", frame)
+            if query:
+                # Only make a filtered token usable when its row is delivered.
+                self.tokens[index] = token
+            else:
+                self._register(token)

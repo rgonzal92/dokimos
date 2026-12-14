@@ -36,7 +36,7 @@ Stop if declined, missing, duplicate or uncertain. Never poll, clear caches or s
 Before changes explain effects, reason, next check and where declining stops. Get permission to close, check and reopen only on VALID. Use one approval where allowed. Never ask twice for unchanged approved steps.
 Use `browser_reset` with `reload_auth=false` for a temporary browser without saved sign-in. Compare the build with doctor. Never visit protected pages in this mode.
 Ask the user once per connection to report match, mismatch or unknown in `/mcp` → Dokimos → View tools → `browser_snapshot`.
-Expect scope and cursor (strings) and max_lines (integer), all optional. Compare with browser_act steps marked (required). Never infer required fields from bullets.
+Expect scope and cursor (strings) then max_lines (integer) and find (string), all optional. Compare with browser_act steps marked (required). Never infer required fields from bullets.
 For stale or mismatched tools allow the same single reconnect and repeat connection, build and schema checks. Stop on continued mismatch or uncertainty. Ask before refresh or reinstall. Keep data and evidence.
 With permission run `auth status --live` once while the saved profile is free. Do not repeat without a state change. Stop if declined and respect client prompts. Offline UNCHECKED proves nothing.
 Stop on unexpected errors, unsafe permissions or symlinks including a linked home. On BUSY release only a known owner with consent.
