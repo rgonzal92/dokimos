@@ -81,13 +81,25 @@ class Repo(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     role: Literal["frontend", "backend", "tests"]
 
 
+class CountedControl(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    route: str
+    intent: str
+
+    def __post_init__(self) -> None:
+        if not re.fullmatch(r"/[^?#\s]*", self.route) or not self.intent.strip():
+            raise ValueError("Expected a route and intent")
+
+
 class WorkspaceConfig(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     app: App
     browser: Browser = Browser()
     jira: Jira = Jira()
     repos: tuple[Repo, ...] = ()
+    counted_controls: tuple[CountedControl, ...] = ()
 
     def __post_init__(self) -> None:
+        if len(set(self.counted_controls)) != len(self.counted_controls):
+            raise ValueError("Duplicate counted control")
         if len({repo.id for repo in self.repos}) != len(self.repos):
             raise ValueError("Duplicate repository ID")
         if any(not repo.id.strip() or not repo.root.strip() for repo in self.repos):

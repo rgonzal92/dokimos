@@ -42,3 +42,9 @@ If the browser tools failed to start, ask the user to select Reconnect for Dokim
 Confirm `browser_act`, `browser_snapshot` and `browser_reset` are available. Call `browser_reset`
 with `reload_auth=true` to verify the connection. Report any blocked step and the next action.
 Keep application details, screenshots, reports and raw logs on this machine.
+
+For workspace-dependent actions, confirm the intended organization or workspace with the user locally.
+After reset, login, expiry or a switch, open the approved page and read the visible active selection first.
+If different, stop for personal reselection or ask the user to authorize one exact, unique visible choice.
+Re-read independently. Missing, duplicate or inconsistent means BLOCKED. Keep identifiers local.
+Keep the correct tab. Never replay a selection or count-match it. A saved control proves no identity.

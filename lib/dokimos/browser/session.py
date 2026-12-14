@@ -96,12 +96,13 @@ class BrowserSession:
         cached = None
         if target not in self.view.refs and ":" not in target:
             cached = nav.get_locator(self.conn, page_id, target)
-        element, healing = await locators.resolve(self.view, step, cached)
+        counted = any(c.route == self.location[1] and c.intent == target for c in self.cfg.counted_controls)
+        element, healing = await locators.resolve(self.view, step, cached, counted)
         ref = target in self.view.refs
         remember = (ref or step.save_as) and step.op in {"click", "fill", "select"}
         anchor = None
         if healing or (remember and page_id):
-            anchor = await locators.anchors(self.view, element, page_id, step, cached if healing else None)
+            anchor = await locators.anchors(self.view, element, page_id, step, healing)
         if step.save_as and not anchor:
             raise ValueError("No stable anchor for this control.")
         if saving and (step.scope or (ref and not anchor)):
@@ -127,12 +128,12 @@ class BrowserSession:
         if not (anchor or cached):
             return step
         with db.write(self.conn):
-            if healing and anchor and cached:
+            if healing and anchor and cached and anchor != cached:
                 nav.record_heal(
                     self.conn, anchor, a11y_regressed=bool(cached.aria_name and not anchor.aria_name)
                 )
                 healed.append(cached.intent)
-            elif anchor:
+            elif anchor and not healing:
                 nav.upsert_locator(self.conn, anchor)
             if cached:
                 nav.record_hit(self.conn, page_id, target)

@@ -14,6 +14,11 @@ disable-model-invocation: true
    Mark missing prerequisites BLOCKED. For expired sign-in, run
    `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" auth login`
    for the user to sign in personally, then call `browser_reset` with `reload_auth=true`.
+   For workspace-dependent actions, confirm the intended organization or workspace with the user locally.
+   After reset, login, expiry or a switch, open the approved page and read the visible active selection first.
+   If different, stop for personal reselection or ask the user to authorize one exact, unique visible choice.
+   Re-read independently. Missing, duplicate or inconsistent means BLOCKED. Keep identifiers local.
+   Keep the correct tab. Never replay a selection or count-match it. A saved control proves no identity.
 3. Work in one tab. Use `browser_act` with 1–20 steps. Start with `{"op":"goto","target":"/sample"}`
    using the actual sample path. Prefer cached intents such as `{"op":"click","target":"save"}`.
    Only for an uncached control, use `browser_snapshot` (55 lines). Use `scope` for an iframe or element.
