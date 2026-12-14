@@ -3,31 +3,137 @@
 import fcntl
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
 import run_parallel as runner
 
 
-def test_selection(tmp_path: Path) -> None:
+def test_selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     tests = tmp_path / "tests"
     tests.mkdir()
-    for name in ("a", "b", "new"):
-        (tests / f"test_{name}.py").touch()
-    a, b = ("tests/test_a.py",), ("tests/test_b.py",)
-    assert runner.selections(tmp_path, a, b) == (a, b, tuple(f"--ignore={p}" for p in a + b))
+    for name in (runner.BROWSER, runner.MCP, *runner.B, "tests/test_new.py"):
+        (tmp_path / name).touch()
+    parallel, serial = runner.selections(tmp_path)
+    assert parallel == {
+        **{name: (runner.BROWSER, f"--dokimos-browser-group={name}") for name in runner.BROWSER_GROUPS},
+        "M": (runner.MCP,),
+        "B": runner.B,
+    }
+    files = (runner.BROWSER, runner.MCP, *runner.B)
+    assert serial == {"C": tuple(f"--ignore={p}" for p in files)}
     (tmp_path / "outside.py").touch()
     (tests / "link.py").symlink_to(tmp_path / "outside.py")
-    for bad in ((), a, b + b, ("tests/missing.py",), ("outside.py",), ("tests/link.py",)):
+    for bad in (
+        (),
+        (runner.BROWSER,),
+        (runner.MCP,),
+        runner.B * 2,
+        ("tests/missing.py",),
+        ("outside.py",),
+        ("tests/link.py",),
+    ):
         with pytest.raises(ValueError):
-            runner.selections(tmp_path, a, bad)
+            runner.selections(tmp_path, bad)
     with pytest.raises(ValueError):
-        runner.selections(tmp_path, a, b + ("tests/test_new.py",))
+        runner.selections(tmp_path, (*runner.B, "tests/test_new.py"))
+    for invalid in ({}, {"B": None}, {"../outside": None}):
+        monkeypatch.setattr(runner, "BROWSER_GROUPS", invalid)
+        with pytest.raises(ValueError):
+            runner.selections(tmp_path)
 
+
+def test_ordinary_collection(monkeypatch: pytest.MonkeyPatch) -> None:
+    import conftest
+
+    config = Mock(spec=pytest.Config, invocation_params=Mock())
+    config.getoption.return_value = None
+    monkeypatch.setitem(sys.modules, "run_parallel", None)
+    original = Mock(spec=pytest.Item)
+    items: list[pytest.Item] = [original]
+    conftest.pytest_collection_modifyitems(config, items)
+    assert items == [original]
+    config.getoption.return_value = ["A1"]
+    config.invocation_params.args = ("-q",)
+    with pytest.raises(pytest.UsageError):
+        conftest.pytest_collection_modifyitems(config, items)
+    assert items == [original]
+
+
+def test_exact_browser_groups(monkeypatch: pytest.MonkeyPatch) -> None:
+    import conftest
+
+    config = Mock(spec=pytest.Config, invocation_params=Mock(), hook=Mock())
+
+    def case(name: str) -> Mock:
+        item = Mock(spec=pytest.Function, path=runner.ROOT / runner.BROWSER, originalname=name)
+        item.keywords = {"test_login": True}
+        return item
+
+    first, second = case("test_login"), case("test_login")
+    first.name, second.name = "test_login[0]", "test_login[1]"
+    prefix, new = case("test_login_again"), case("test_new")
+    new.name = "test_new[test_login]"
+    original: list[pytest.Item] = [prefix, first, new, second]
+
+    def select(group: str) -> list[pytest.Item]:
+        config.getoption.return_value = [group]
+        config.invocation_params.args = (f"--dokimos-browser-group={group}",)
+        items = original.copy()
+        conftest.pytest_collection_modifyitems(config, items)
+        return items
+
+    monkeypatch.setattr(runner, "BROWSER_GROUPS", {"A1": ("test_login",), "A2": None})
+    assert select("A1") == [first, second]
+    config.hook.pytest_deselected.assert_called_once_with(items=[prefix, new])
+    assert select("A2") == [prefix, new]
+    with pytest.raises(pytest.UsageError):
+        select("unknown")
+    for bad in (
+        (),
+        ("test_renamed",),
+        ("test_login", "test_login"),
+        ("test_login", "test_login_again", "test_new"),
+    ):
+        monkeypatch.setitem(runner.BROWSER_GROUPS, "A1", bad)
+        with pytest.raises(pytest.UsageError):
+            select("A1")
+    monkeypatch.setitem(runner.BROWSER_GROUPS, "A1", ("test_login",))
+    monkeypatch.setitem(runner.BROWSER_GROUPS, "A3", ("test_login",))
+    with pytest.raises(pytest.UsageError):
+        select("A1")
+    monkeypatch.delitem(runner.BROWSER_GROUPS, "A3")
+    first.path = runner.ROOT / runner.MCP
+    with pytest.raises(pytest.UsageError):
+        select("A1")
+
+
+def test_browser_interrupt(monkeypatch: pytest.MonkeyPatch) -> None:
+    import conftest
+
+    session = Mock(spec=pytest.Session, config=Mock(), shouldstop=False)
+    install = Mock(return_value=signal.default_int_handler)
+    monkeypatch.setattr(signal, "signal", install)
+    session.config.getoption.return_value = None
+    conftest.pytest_runtestloop(session)
+    install.assert_not_called()
+    session.config.getoption.return_value = ["A1"]
+    conftest.pytest_runtestloop(session)
+    sig, handler = install.call_args.args
+    assert sig == signal.SIGINT and not session.shouldstop
+    handler(sig, None)
+    assert session.shouldstop
+    session.config.add_cleanup.call_args.args[0]()
+    install.assert_called_with(signal.SIGINT, signal.default_int_handler)
+
+
+PARALLEL = (*runner.BROWSER_GROUPS, "M", "B")
 
 WORKER = r"""
 import os, signal, subprocess, sys, time
@@ -37,6 +143,9 @@ folder = Path(os.environ["TMPDIR"])
 name = folder.name
 root = Path.cwd()
 mode = os.environ["CASE"]
+workers = os.environ["WORKERS"].split()
+args = [s for s in sys.argv if s.startswith("--dokimos-browser-group=")]
+assert args == ([f"--dokimos-browser-group={name}"] if name.startswith("A") else [])
 assert os.getpid() == os.getpgrp()
 assert folder.stat().st_mode & 0o777 == 0o700
 assert folder.parent.stat().st_mode & 0o777 == 0o700
@@ -48,25 +157,28 @@ assert "no:cacheprovider" in sys.argv
 assert root == Path(sys.argv[0]).parent
 (root / name).write_text(str(folder))
 def ready(file):
+    deadline = time.monotonic() + 4
     while not Path(file).exists():
+        assert time.monotonic() < deadline
         time.sleep(.01)
 
 if name == "C":
-    for other in "AB":
+    for other in workers:
         assert not (Path("/proc") / Path("done-" + other).read_text()).exists()
     assert "--ignore=tests/test_browser_session.py" in sys.argv
     sys.exit(4 if mode == "usage" else 0)
-ready("B" if name == "A" else "A")
+for other in workers:
+    ready(other)
 if mode == "signal" and name == "B":
     os.kill(os.getpid(), signal.SIGTERM)
 if mode == "exit":
-    if name == "A":
+    if name != "B":
         signal.pause()
     print("trace from failed worker")
     sys.exit(5)
 if mode == "stall":
     signal.pause()
-if name == "A" and mode in ("tree", "detached"):
+if name == workers[0] and mode in ("tree", "detached"):
     child = subprocess.Popen(
         [sys.executable, "-c", Path("helper.py").read_text()],
         start_new_session=mode == "detached", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -77,7 +189,7 @@ if name == "A" and mode in ("tree", "detached"):
         assert os.getppid() == parent
         os.kill(parent, signal.SIGINT)
         signal.pause()
-if name == "A" and mode == "lock":
+if name == workers[0] and mode == "lock":
     (folder / "SingletonLock").touch()
 Path("done-" + name).write_text(str(os.getpid()))
 """
@@ -102,7 +214,7 @@ Path("released").touch()
 
 # Override only the executable, checkout and test deadlines in a fresh runner process.
 DRIVER = """
-import os, subprocess, sys
+import os, subprocess, sys, time
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 import run_parallel as r
@@ -113,19 +225,26 @@ r.GRACE = (.15, .15)
 r.CLEANUP_TIMEOUT = .15
 if os.environ["CASE"] == "stall":
     r.TIMEOUT = .4
-if os.environ["CASE"] == "startup":
+if os.environ["CASE"] in ("startup", "later"):
+    workers = os.environ["WORKERS"].split()
+    index = 1 if os.environ["CASE"] == "startup" else -1
     launch = subprocess.Popen
-    def fail_second(*args, **kwargs):
-        if Path(kwargs["env"]["TMPDIR"]).name == "B":
-            raise OSError("second launch failed")
+    def fail_launch(*args, **kwargs):
+        if Path(kwargs["env"]["TMPDIR"]).name == workers[index]:
+            deadline = time.monotonic() + 4
+            for other in workers[:index]:
+                while not (r.ROOT / other).exists():
+                    assert time.monotonic() < deadline
+                    time.sleep(.01)
+            raise OSError("second launch failed" if index == 1 else "later launch failed")
         return launch(*args, **kwargs)
-    subprocess.Popen = fail_second
+    subprocess.Popen = fail_launch
 sys.exit(r.main())
 """
 
 
 def exercise(root: Path, mode: str) -> str:
-    for name in (*runner.A, *runner.B, "tests/test_new.py"):
+    for name in (runner.BROWSER, runner.MCP, *runner.B, "tests/test_new.py"):
         file = root / name
         file.parent.mkdir(exist_ok=True)
         file.touch()
@@ -136,7 +255,7 @@ def exercise(root: Path, mode: str) -> str:
     result = subprocess.run(  # noqa: S603 - local stand-ins in a private directory
         [sys.executable, "-c", DRIVER, Path(runner.__file__).parent, root],
         cwd=root.parent,
-        env={**os.environ, "CASE": mode},
+        env={**os.environ, "CASE": mode, "WORKERS": " ".join(PARALLEL)},
         umask=0o002,
         capture_output=True,
         timeout=12,
@@ -152,10 +271,12 @@ def exercise(root: Path, mode: str) -> str:
 
 def test_parallel_then_serial(tmp_path: Path) -> None:
     output = exercise(tmp_path, "ok")
-    folders = {Path((tmp_path / name).read_text()) for name in "ABC"}
-    assert len(folders) == 3
+    names = (*PARALLEL, "C")
+    folders = {Path((tmp_path / name).read_text()) for name in names}
+    assert len(folders) == len(names)
     assert all(not folder.parent.exists() for folder in folders)
-    assert all(f"{name} exit 0" in output for name in "ABC")
+    assert all(f"{name} exit 0 in " in output for name in names)
+    assert output.count("Descendants") == output.count("lock scan") == 2
 
 
 @pytest.mark.parametrize(
@@ -165,6 +286,7 @@ def test_parallel_then_serial(tmp_path: Path) -> None:
         ("signal", "B exit -15"),
         ("usage", "C exit 4"),
         ("startup", "second launch failed"),
+        ("later", "later launch failed"),
         ("stall", "timeout"),
     ],
 )
@@ -172,8 +294,12 @@ def test_failure(tmp_path: Path, case: str, reason: str) -> None:
     output = exercise(tmp_path, case)
     assert reason in output
     assert "preserved" not in output
-    if case == "exit":
-        assert "A exit -2" in output and "B exit 5" in output
+    if case == "startup":
+        assert f"{PARALLEL[0]} exit -2" in output
+        assert all(f"{name} not run" in output for name in PARALLEL[1:])
+    if case in ("exit", "later"):
+        assert all(f"{name} exit -2" in output for name in PARALLEL[:-1])
+        assert ("B exit 5" if case == "exit" else "B not run") in output
 
 
 def test_interrupted_group(tmp_path: Path) -> None:
@@ -199,7 +325,7 @@ def test_cleanup_blocked(tmp_path: Path, case: str) -> None:
         while not (tmp_path / "released").exists() and time.monotonic() < deadline:
             time.sleep(0.01)
         assert (tmp_path / "released").exists()
-    folder = Path((tmp_path / "A").read_text()).parent
+    folder = Path((tmp_path / PARALLEL[0]).read_text()).parent
     assert folder.parent == Path("/tmp")  # noqa: S108 - confirm the runner's private directory
     assert folder.is_dir() and folder.name.startswith("dokimos-")
     assert not folder.is_symlink() and folder.stat().st_uid == os.getuid()
