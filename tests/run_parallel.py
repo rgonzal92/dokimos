@@ -1,4 +1,4 @@
-"""Opt-in Linux suite.
+"""Default pre-merge test suite on Linux.
 
 PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 uv run --no-sync python tests/run_parallel.py
 """

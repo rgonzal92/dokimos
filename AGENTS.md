@@ -14,6 +14,17 @@ Default labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-huma
 
 Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
 
+## Testing
+
+Use this policy for new roadmaps. It supersedes older instructions to run the full suite serially.
+
+- During development, run only the affected tests.
+- Before merging, run the full suite once on the final revision with
+  `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 uv run --no-sync python tests/run_parallel.py`.
+  This includes the workflow benchmark.
+- Run the full suite serially only to investigate a failure or verify changes to how
+  the runner selects or runs tests. A serial pass cannot clear a parallel failure.
+
 ## Before merging
 
 Fetch `origin/main` and verify its commit and the tested PR head. Run
