@@ -160,6 +160,7 @@ def main() -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("init", help="Prepare local settings and storage")
     commands.add_parser("doctor", help="Check the local installation")
+    commands.add_parser("mcp", help="Serve the browser tools over standard input and output")
     auth = commands.add_parser("auth", help="Manage local browser sign-in").add_subparsers(
         dest="action", required=True
     )
@@ -193,6 +194,10 @@ def main() -> int:
             return 0
         if args.command == "doctor":
             return _doctor()
+        if args.command == "mcp":
+            from dokimos.surface.mcp_server import run
+
+            return run(DATABASE)
         if not CONFIG.is_file():
             parser.error("Run dokimos init first")
         if args.command == "auth":
