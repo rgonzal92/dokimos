@@ -48,6 +48,7 @@ def test_plugin_contract(tmp_path: Path) -> None:
     for rule in (
         "scope and cursor (strings)",
         "max_lines (integer)",
+        "find (string)",
         "all optional",
         "permission to reconnect once",
         "/mcp` → Dokimos → View tools → `browser_snapshot",
@@ -190,6 +191,7 @@ def test_research_before_browser_use(skill: str) -> None:
         "never its owner or a ref prefix",
         "Actions cancel cursors",
         "known subtree",
+        "use find for a literal role or label",
         "role:button:Details, role:searchbox:Search, testid:search, text:Details or css:#search",
         "eval for readback, comparison or bypass",
         "decisive case state",
@@ -435,7 +437,7 @@ async def test_cold_and_warm(tmp_path: Path) -> None:
         assert command(tmp_path, "finding", "list").count("Negative amount") == 1
     (cold_bytes, cold_seconds), (warm_bytes, warm_seconds) = measurements
     print(f"Cold {cold_bytes} bytes in {cold_seconds:.3f}s. Warm {warm_bytes} bytes in {warm_seconds:.3f}s.")
-    assert warm_bytes <= 0.30 * cold_bytes
+    assert warm_bytes <= 0.30 * min(2738, cold_bytes)  # Same fixture on 0.1.5.
     assert warm_seconds < cold_seconds
 
 

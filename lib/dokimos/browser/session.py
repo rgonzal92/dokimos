@@ -5,7 +5,9 @@ import re
 import sqlite3
 import tempfile
 from contextlib import AsyncExitStack, suppress
+from itertools import count
 from pathlib import Path
+from secrets import randbits
 from urllib.parse import urljoin, urlsplit
 
 import msgspec
@@ -42,6 +44,7 @@ def _save_png(run_id: str, prefix: str, png: bytes) -> str:
 class BrowserSession:
     def __init__(self, cfg: WorkspaceConfig, conn: sqlite3.Connection):
         self.cfg = cfg
+        self.generations = count(randbits(40) + 1)
         self.conn = conn
         self.resources: AsyncExitStack | None = None
         self.reload_auth = True
@@ -61,7 +64,7 @@ class BrowserSession:
             self.page = await stack.enter_async_context(manager)
             self.page.set_default_timeout(4000)
             self.page.set_default_navigation_timeout(30000)
-            self.view = Snapshot(self.page)
+            self.view = Snapshot(self.page, self.generations)
             self.monitor = Monitor(self.page, self.cfg.app)
             self.expiry_hint = SAVED_EXPIRY if reload_auth else "Temporary browser. Check saved sign-in."
             self.location: tuple[str, str | None, int] = ("", None, 0)
@@ -89,14 +92,22 @@ class BrowserSession:
         self.location = url, route, page_id
         return self.location
 
-    async def snapshot(self, scope: str | None = None, max_lines: int = 55, cursor: str | None = None) -> str:
+    async def snapshot(
+        self,
+        scope: str | None = None,
+        max_lines: int = 55,
+        cursor: str | None = None,
+        find: str | None = None,
+    ) -> str:
         if self.expired:
             raise ValueError(self.expiry_hint)
         if not self.resources:
             await self.reset(self.reload_auth)
         await self._check_page()
-        intents = [item.intent for item in nav.list_locators(self.conn, self._location()[2])]
-        return await self.view.capture(intents, scope, max_lines, cursor)
+        intents = []
+        if cursor is None and find is None:
+            intents = [item.intent for item in nav.list_locators(self.conn, self._location()[2])]
+        return await self.view.capture(intents, scope, max_lines, cursor, find)
 
     async def _control(self, step: MacroStep, page_id: int, saving: bool) -> tuple[MacroStep, str | None]:
         target = step.target or ""
@@ -177,7 +188,7 @@ class BrowserSession:
         if not self.resources:
             await self.reset(self.reload_auth)
 
-        self.view.cursor = None
+        self.view.cancelled, self.view.cursor = self.view.cursor, None
         done: list[MacroStep] = []
         healed: list[str] = []
         cache: list[tuple[int, str]] = []
@@ -219,7 +230,13 @@ class BrowserSession:
         except ValueError as exc:
             error = str(exc)
         except (BrowserTimeout, TimeoutError):
-            error = "Browser step timed out. Check visibility."
+            if step.op in ("goto", "eval"):
+                error = f"{step.op} timed out. Check readiness."
+            else:
+                root = "frame" if step.scope in self.view.frames else "subtree" if step.scope else "main page"
+                if step.target in self.view.refs or ":" not in (step.target or ""):
+                    root = "referenced or saved root"
+                error = f"Locator timed out in {root}. Check frame, readiness, visibility and active filters."
         except (Error, TypeError) as exc:
             error = (
                 "Invalid selector."

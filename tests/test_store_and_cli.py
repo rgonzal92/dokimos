@@ -326,7 +326,7 @@ def test_init_and_doctor(workspace: Path) -> None:
     assert cli.CONFIG.read_text() == local
     assert (workspace / ".git/info/exclude").read_text().splitlines() == ["keep-this", ".dokimos/"]
     status = run("doctor")
-    assert "build=" in status and "scope,cursor,max_lines" in status
+    assert "build=" in status and "scope,cursor,max_lines,find" in status
     assert "WARN" in status and "Jira" in status
     assert "SQLite WAL" in status and "System browser" in status and "Source folder" in status
     fake = workspace / "bin/acli"

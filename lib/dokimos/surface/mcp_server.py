@@ -1,6 +1,7 @@
 """Newline-delimited MCP over the parent process's pipes."""
 
 import asyncio
+import re
 import signal
 import sqlite3
 import sys
@@ -31,6 +32,7 @@ class Snapshot(msgspec.Struct, forbid_unknown_fields=True):
     scope: str | None = None
     max_lines: int = 55
     cursor: str | None = None
+    find: str | None = None
 
 
 class Reset(msgspec.Struct, forbid_unknown_fields=True):
@@ -56,14 +58,33 @@ def tool(name: str, **properties: Any) -> dict[str, Any]:
     required = {"required": ["steps"]} if "steps" in properties else {}
     schema = {"type": "object", **required, "properties": properties}
     hint = "For checks, have the user run /dokimos:test or /dokimos:explore. Record prerequisites first."
+    if name == "browser_snapshot":
+        hint += " Optional find matches a literal role or label. Continue with cursor alone."
     return {"name": name, "description": hint, "inputSchema": schema}
 
 
 TOOLS = [
     tool("browser_act", steps=STEPS, run_id=STRING, screenshot=BOOL, save_macro=STRING),
-    tool("browser_snapshot", scope=STRING, cursor=STRING, max_lines={"type": "integer"}),
+    tool("browser_snapshot", scope=STRING, cursor=STRING, max_lines={"type": "integer"}, find=STRING),
     tool("browser_reset", reload_auth=BOOL),
 ]
+
+
+def _argument_error(name: str, args: object, exc: msgspec.ValidationError) -> str:
+    if name == "browser_act" and isinstance(args, dict) and "scope" in args:
+        return "Move scope to steps[i].scope (string)."
+    # Only return field names from our schema. Exception messages can contain scripts and arbitrary keys.
+    match = re.search(r" - at `\$\.(steps\[\d+\]\.?)?(\w*)`$", str(exc))
+    if match and match[1]:
+        if match[2] in STEP and match[2] != "op":
+            return f"Expected steps[i].{match[2]} (string)."
+        return "Expected steps[i].op from the listed operations. Use target, value, scope or save_as."
+    properties = next(t["inputSchema"]["properties"] for t in TOOLS if t["name"] == name)
+    if match and match[2] in properties and match[2] != "steps":
+        return f"Expected {match[2]} ({properties[match[2]]['type']})."
+    if name == "browser_act":
+        return "Expected steps (1–20 objects with op). Use steps[i].scope."
+    return "Expected only the listed tool fields in an object."
 
 
 def content(text: str, failed: bool = False) -> dict[str, Any]:
@@ -105,7 +126,7 @@ class Server:
                 check = "Verify sign-in and workspace selection before protected actions."
                 return measured(f"{self.build}\n{reset} {check}")
             if isinstance(args, Snapshot):
-                return measured(await self.session.snapshot(args.scope, args.max_lines, args.cursor))
+                return measured(await self.session.snapshot(**msgspec.structs.asdict(args)))
             result = await self.session.act(**msgspec.structs.asdict(args))
             body = msgspec.structs.asdict(result)
             body["usage"] = usage(msgspec.json.encode(body))
@@ -153,9 +174,10 @@ class Server:
             if not isinstance(name, str) or name not in ARGUMENTS:
                 return error(-32602, "Unknown tool")
             try:
-                args = msgspec.convert(params.get("arguments", {}), type=ARGUMENTS[name])
-            except msgspec.ValidationError:
-                return error(-32602, "Invalid tool arguments")
+                arguments = params.get("arguments", {})
+                args = msgspec.convert(arguments, type=ARGUMENTS[name])
+            except msgspec.ValidationError as exc:
+                return error(-32602, _argument_error(name, arguments, exc))
             response["result"] = await self.call(args)
         else:
             return error(-32601, "Method not found")
