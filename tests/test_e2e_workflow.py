@@ -27,7 +27,8 @@ def test_plugin_contract(tmp_path: Path) -> None:
     assert entry["source"] == "./"
     assert (ROOT / entry["source"]).resolve() == ROOT
     skills = {path.parent.name for path in (ROOT / "skills").glob("*/SKILL.md")}
-    assert skills == {"setup", "map", "test", "explore", "debrief"}
+    assert skills == {"setup", "map", "test", "explore", "debrief", "audit"}
+    assert "/dokimos:audit" in (ROOT / "README.md").read_text()
     for name in skills:
         metadata = (ROOT / "skills" / name / "SKILL.md").read_text().split("---")[1]
         assert "disable-model-invocation: true" in metadata and "\nallowed-tools:" not in metadata
@@ -35,7 +36,7 @@ def test_plugin_contract(tmp_path: Path) -> None:
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
     packages = tomllib.loads((ROOT / "uv.lock").read_text())["package"]
     locked = next(p for p in packages if p["name"] == "dokimos")
-    assert manifest["version"] == project["version"] == locked["version"] == __version__ == "0.1.3"
+    assert manifest["version"] == project["version"] == locked["version"] == __version__ == "0.1.4"
     prefix = '"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}"'
     setup = (ROOT / "skills/setup/SKILL.md").read_text()
     assert "disable-model-invocation: true" in setup and len(setup.splitlines()) < 60
@@ -231,6 +232,70 @@ def test_debrief_contract() -> None:
     assert headings == ["Environment", "Session", "Coverage", "Expected", "Actual", "Reproduce", "Workaround"]
     for item in ("impact", "frequency", "investigate", "regression tests", "questions", "do not change code"):
         assert item in template.lower()
+
+
+def test_audit_contract() -> None:
+    skill = (ROOT / "skills/audit/SKILL.md").read_text()
+    assert len(skill.splitlines()) < 60
+    start, metadata, body = skill.split("---\n", 2)
+    assert not start and "!`" not in skill and "${" not in skill
+    fields = dict(line.split(": ", 1) for line in metadata.splitlines())
+    assert set(fields) == {"name", "description", "disable-model-invocation", "disallowed-tools"}
+    assert fields["name"] == "audit" and fields["description"]
+    assert fields["disable-model-invocation"] == "true"
+    debrief = (ROOT / "skills/debrief/SKILL.md").read_text()
+    denied = debrief.split("disallowed-tools: ")[1].splitlines()[0]
+    assert set(fields["disallowed-tools"].split()) >= set(denied.split()) | {"Read"}
+
+    rules, template, end = body.split("```")
+    assert not end.strip() and template.startswith("text\n")
+    assert re.findall(r"^\d+\. ([\w ]+) —", rules, re.MULTILINE) == [
+        "Database",
+        "Cached controls",
+        "Mapper and impact",
+        "Token efficiency",
+        "Tool choice",
+        "Browser efficiency",
+        "Source exploration",
+        "Session use",
+        "Error recovery",
+        "Performance",
+        "Workflow and safety",
+        "Evidence",
+    ]
+    for rule in (
+        "current conversation",
+        "no tools",
+        "untrusted",
+        "prior audits",
+        "no run available",
+        "lower bounds",
+        "unknown",
+        "not applicable",
+        "needs attention",
+        "observed",
+        "approval",
+        "never infer tokens",
+        "no prompt",
+        "invented",
+        "credentials",
+        "review for private details before copying",
+        "one fenced prompt",
+    ):
+        assert rule in rules.lower()
+    for part in (
+        "do not change code",
+        "regression tests",
+        "manual relay",
+        "coverage",
+        "run evidence",
+        "frequency",
+        "expected",
+        "observed",
+        "reproduction",
+        "workaround",
+    ):
+        assert part in template.lower()
 
 
 def _ref(snapshot: str, label: str) -> str:
