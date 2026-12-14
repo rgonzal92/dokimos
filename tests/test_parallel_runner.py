@@ -29,7 +29,8 @@ def test_selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     files = (runner.BROWSER, runner.MCP, *runner.B)
     assert serial == {"C": tuple(f"--ignore={p}" for p in files)}
     hosted = runner.selections(tmp_path, hosted=True)
-    assert hosted[0] == {"M": (runner.MCP,)} and hosted[-1] == serial
+    assert "B" in hosted[0] and len(hosted[0]) == 2
+    assert hosted[-2:] == ({"M": (runner.MCP,)}, serial)
     assert all(1 <= len(batch) <= 2 for batch in hosted)
     assert sorted(item for batch in hosted for item in batch.items()) == sorted((parallel | serial).items())
     (tmp_path / "outside.py").touch()
