@@ -4,13 +4,12 @@ import asyncio
 import re
 import sqlite3
 import tempfile
-from contextlib import suppress
+from contextlib import AsyncExitStack, suppress
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
 import msgspec
-from cryptography.fernet import InvalidToken
-from playwright.async_api import Browser, BrowserContext, Error, Playwright, async_playwright
+from playwright.async_api import Error
 from playwright.async_api import TimeoutError as BrowserTimeout
 
 from dokimos.browser import auth, locators
@@ -23,51 +22,42 @@ from dokimos.store import db
 from dokimos.store import navigation as nav
 from dokimos.store.findings import normalize_route
 
-LOGIN = "Run /dokimos:setup or 'dokimos auth login' and call browser_reset(reload_auth=true)."
+LOGIN = auth.LOGIN
 
 
 class BrowserSession:
     def __init__(self, cfg: WorkspaceConfig, conn: sqlite3.Connection):
         self.cfg = cfg
         self.conn = conn
-        self.pw: Playwright | None = None
-        self.browser: Browser | None = None
-        self.context: BrowserContext | None = None
+        self.resources: AsyncExitStack | None = None
+        self.reload_auth = True
+        self.expired = False
 
     async def close(self) -> None:
-        try:
-            if self.context:
-                await self.context.close()
-            if self.browser:
-                await self.browser.close()
-        finally:
-            if self.pw:
-                await self.pw.stop()
-            self.context = self.browser = self.pw = None
+        if self.resources:
+            stack, self.resources = self.resources, None
+            await stack.aclose()
 
     async def reset(self, reload_auth: bool = True) -> None:
-        if self.context:
-            await self.context.close()
-            self.context = None
-        state = auth.load_storage_state() if reload_auth else None
-        if auth.auth_status(state) == "EXPIRED":
-            raise ValueError(LOGIN)
-        if not self.pw:
-            self.pw = await async_playwright().start()
-        if not self.browser or not self.browser.is_connected():
-            self.browser = await auth.launch(self.pw, self.cfg, headless=self.cfg.browser.headless)
-        context = await auth.new_context(self.browser, self.cfg, state)
-        context.set_default_timeout(4000)
-        context.set_default_navigation_timeout(30000)
-        self.page = await context.new_page()
-        self.view = Snapshot(self.page)
-        self.monitor = Monitor(self.page, self.cfg.app)
-        self.location: tuple[str, str | None, int] = ("", None, 0)
-        self.context = context
+        self.reload_auth = reload_auth
+        await self.close()
+        async with AsyncExitStack() as stack:
+            path = stack.enter_context(auth.profile(self.cfg)) if reload_auth else ""
+            manager = auth.browser_page(self.cfg, path, self.cfg.browser.headless)
+            self.page = await stack.enter_async_context(manager)
+            self.page.set_default_timeout(4000)
+            self.page.set_default_navigation_timeout(30000)
+            self.view = Snapshot(self.page)
+            self.monitor = Monitor(self.page, self.cfg.app)
+            self.location: tuple[str, str | None, int] = ("", None, 0)
+            self.expired = False
+            self.resources = stack.pop_all()
 
-    def _check_page(self) -> None:
-        if self.monitor.expired or self.cfg.app.signing_in(self.page.url):
-            raise ValueError(LOGIN)
+    async def _check_page(self) -> None:
+        self.expired = self.monitor.expired or self.cfg.app.signing_in(self.page.url)
+        if self.expired or self.page.is_closed():
+            await self.close()
+            raise ValueError(LOGIN if self.expired else "Window closed. Call browser_reset.")
         if self.page.url != "about:blank" and not self.cfg.app.allowed(self.page.url):
             raise ValueError("Outside configured application. Call browser_reset.")
 
@@ -85,9 +75,11 @@ class BrowserSession:
         return self.location
 
     async def snapshot(self, scope: str | None = None, max_lines: int = 55, cursor: str | None = None) -> str:
-        if not self.context:
-            await self.reset()
-        self._check_page()
+        if self.expired:
+            raise ValueError(LOGIN)
+        if not self.resources:
+            await self.reset(self.reload_auth)
+        await self._check_page()
         intents = [item.intent for item in nav.list_locators(self.conn, self._location()[2])]
         return await self.view.capture(intents, scope, max_lines, cursor)
 
@@ -164,11 +156,10 @@ class BrowserSession:
             )
             if not save_macro.strip() or mask(data) != data or unsafe:
                 raise ValueError("Use a macro name and omit scripts and sensitive values.")
-        if not self.context:
-            try:
-                await self.reset()
-            except (InvalidToken, ValueError, OSError):
-                return StepResult(False, 0, "", auth_expired=True, error=LOGIN)
+        if self.expired:
+            return StepResult(False, 0, "", auth_expired=True, error=LOGIN)
+        if not self.resources:
+            await self.reset(self.reload_auth)
 
         self.view.cursor = None
         done: list[MacroStep] = []
@@ -178,7 +169,7 @@ class BrowserSession:
         url, route, page_id = self._location()
         try:
             for step in steps:
-                self._check_page()
+                await self._check_page()
                 if step.op == "goto":
                     dest = urljoin(url or self.cfg.app.base_url, step.target or "")
                     if not step.target or not self.cfg.app.allowed(dest):
@@ -198,7 +189,7 @@ class BrowserSession:
                         step = await self._control(step, page_id, bool(save_macro), healed)
                 if step.op != "wait":
                     await self.monitor.settle()
-                self._check_page()
+                await self._check_page()
                 url, route, page_id = self._location()
                 done.append(step)
             if save_macro and page_id:
@@ -223,6 +214,9 @@ class BrowserSession:
                 path = await self._screenshot(run_id, bool(error))
             if not path and not error:
                 error = "Cannot save the screenshot. Check the local run folder."
+        if expired or self.page.is_closed():
+            self.expired = expired
+            await self.close()
         errors, counts = self.monitor.drain()
         output = tuple(values)
         return StepResult(

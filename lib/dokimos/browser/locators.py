@@ -30,7 +30,7 @@ def _frame(page: Page, chain: str) -> Page | FrameLocator:
     return root
 
 
-async def resolve(view: Snapshot, step: MacroStep, cached: Locator | None) -> tuple[Element, bool]:
+async def resolve(view: Snapshot, step: MacroStep, cached: Locator | None) -> tuple[Element, bool | None]:
     target = step.target or ""
     root = view.root(step.scope)
     if target in view.refs:
@@ -71,6 +71,9 @@ async def resolve(view: Snapshot, step: MacroStep, cached: Locator | None) -> tu
         candidates.append(frame.locator(cached.stable_selector))
     if not candidates:
         raise ValueError("Missing saved identity.")
+    exact = reduce(Element.and_, candidates)
+    if await exact.count() == 1:
+        return exact, None
     attached = reduce(Element.or_, candidates)
     if step.op == "wait":
         attached = attached.filter(visible=True)
@@ -103,6 +106,17 @@ async def control(
     learning = ref and step.op in {"click", "fill", "select"}
     if not page_id or not (cached or saving or step.save_as or learning):
         return element, None
+    try:
+        candidates = load_config().counted_controls
+    except (OSError, ValueError) as exc:
+        raise ValueError("Check counted controls in local settings.") from exc
+    configured = any(
+        c.route == route and c.intent == (cached.intent if cached else step.save_as) for c in candidates
+    )
+    # A unique exact role-and-name match already proves an ordinary non-numbered label.
+    if cached and missing is None and not configured and cached.aria_role and cached.aria_name:
+        if not NUMBER.match(cached.aria_name.strip()):
+            return element, cached
     test_id, dom_id = await element.evaluate("el => [el.getAttribute('data-testid'), el.id]")
     selector = "#" + dom_id if re.fullmatch(r"[a-zA-Z_][\w-]*", dom_id) else None
     if cached:
@@ -129,10 +143,6 @@ async def control(
             frame = frame.parent_frame
         chain = " >> ".join(reversed(selectors))
     frame_root = _frame(view.page, chain) if cached else view.page
-    try:
-        configured = any(c.route == route and c.intent == intent for c in load_config().counted_controls)
-    except (OSError, ValueError) as exc:
-        raise ValueError("Check counted controls in local settings.") from exc
     numbered = await element.and_(frame_root.get_by_role("button", name=NUMBER)).count()
     counted = configured or numbered or (role == "button" and NUMBER.match(name or ""))
     if counted and not (cached or step.save_as or saving):

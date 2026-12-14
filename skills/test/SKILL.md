@@ -22,8 +22,8 @@ each within 40 lines around a cited `repo:path:line`.
 - List **Test Cases** for each acceptance criterion with expected results and positive and negative inputs.
 - Add **Edge Cases** for validation boundaries, guard branches, hidden options and related pages.
 - Report BLOCKED immediately with the missing prerequisite if access, criteria or safe data are missing.
-  For expired sign-in, run `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" auth login`
-  for the user to sign in personally, then call `browser_reset` with `reload_auth=true`.
+  For expired sign-in, release with `browser_reset` using `reload_auth=false`. With user approval run `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" auth login`
+  for personal sign-in. Require VALID after close before `browser_reset` with `reload_auth=true`. On missing profile, BUSY or failure stop and use /dokimos:setup.
 
 ## 3. Verify in one continuous tab
 Confirm the intended workspace locally. After reset, login, expiry or a switch, check the visible active selection in the correct tab first.

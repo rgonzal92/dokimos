@@ -9,11 +9,10 @@ from pathlib import Path
 from typing import Annotated, Any, get_args
 
 import msgspec
-from cryptography.fernet import InvalidToken
 from playwright.async_api import Error
 
 from dokimos import __version__
-from dokimos.browser.session import LOGIN, BrowserSession
+from dokimos.browser.session import BrowserSession
 from dokimos.core.config import load_config
 from dokimos.core.models import MacroStep
 from dokimos.store import db
@@ -75,11 +74,17 @@ class Server:
         self.session: BrowserSession | None = None
 
     async def call(self, args: Act | Snapshot | Reset) -> dict[str, Any]:
-        if self.session is None:
-            try:
+        try:
+            if self.session is None:
                 self.session = BrowserSession(load_config(), db.connect(self.database))
-            except (OSError, sqlite3.Error, ValueError):
-                return content("Run /dokimos:setup and check .dokimos/config.toml.", True)
+            elif isinstance(args, Reset):
+                await self.session.close()
+                self.session.cfg = load_config()
+        except (OSError, sqlite3.Error, ValueError):
+            if self.session:
+                self.session.conn.close()
+                self.session = None
+            return content("Run /dokimos:setup and check .dokimos/config.toml.", True)
         try:
             if isinstance(args, Reset):
                 await self.session.reset(args.reload_auth)
@@ -88,8 +93,6 @@ class Server:
                 return content(await self.session.snapshot(args.scope, args.max_lines, args.cursor))
             result = await self.session.act(**msgspec.structs.asdict(args))
             return content(msgspec.json.encode(result).decode(), not result.ok)
-        except (InvalidToken, PermissionError):
-            return content(LOGIN, True)
         except ValueError as exc:
             return content(str(exc), True)
         except (Error, OSError, sqlite3.Error):

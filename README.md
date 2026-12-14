@@ -15,6 +15,8 @@ claude plugin install --scope local dokimos@dokimos
 
 Start Claude Code there and run `/dokimos:setup`. Approve the Python packages, confirm your staging settings and sign in through the browser. If the browser tools are disconnected, select Reconnect for Dokimos in `/mcp`.
 
+The sign-in profile in `~/.local/share/dokimos/profiles/` can retain cookies and browsing history. Keep it private.
+
 Run setup again if an update requests new packages. For Jira, sign in to `acli`.
 
 ## Use
