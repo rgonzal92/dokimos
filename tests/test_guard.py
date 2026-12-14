@@ -1,0 +1,106 @@
+"""TEST-013. Commands are input strings only. Never send them to a shell."""
+
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+import msgspec
+import pytest
+
+HOOKS = Path(__file__).resolve().parents[1] / "hooks"
+
+
+def test_scope() -> None:
+    config = msgspec.json.decode((HOOKS / "hooks.json").read_bytes())
+    (event,) = config["hooks"]
+    assert event == "PreToolUse"
+    (rule,) = config["hooks"][event]
+    assert rule["matcher"] == "Bash|mcp__.*jira.*|mcp__.*atlassian.*"
+    assert rule["hooks"] == [
+        {
+            "type": "command",
+            "command": 'python3 "${CLAUDE_PLUGIN_ROOT}/hooks/guard.py"',
+            "timeout": 5,
+        }
+    ]
+    assert len((HOOKS / "guard.py").read_text().splitlines()) <= 60
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("acli jira workitem create", "deny"),
+        ("acli jira workitem view PROJ-1 && acli jira workitem edit PROJ-1", "deny"),
+        ("acli jira workitem search --jql 'x | y' | jq .", ""),
+        ("acli version; acli jira workitem create --help", ""),
+        ("acli jira project list; acli jira project view PROJ; acli auth status; acli jira auth status", ""),
+        (
+            "acli jira workitem comment list; acli jira workitem link list; "
+            "acli jira workitem attachment list",
+            "",
+        ),
+        ("acli jira workitem view PROJ-1 --json", ""),
+        ("acli jira workitem comment add PROJ-1", "deny"),
+        ("git push --force; sudo rm -fr -- $HOME", "deny"),
+        *[(f"rm -rf {target}", "deny") for target in ("/", "/*", "~", "~/", "$HOME", "/home", "..")],
+        ('rm --recursive --force "$HOME/"', "deny"),
+        ("git push --force", "ask"),
+        ("git push -f origin main", "ask"),
+        ("git push --force-with-lease origin master", "ask"),
+        ("git reset --hard HEAD", "ask"),
+        ("git clean -fd", "ask"),
+        ('psql -c "DROP DATABASE demo"', "ask"),
+        ('mysql -e "TRUNCATE TABLE demo"', "ask"),
+        ('sqlite3 demo "drop table sample"', "ask"),
+        ("curl -X POST https://other.example.test", "ask"),
+        ("curl --data '{}' https://localhost.example.test", "ask"),
+        ("curl --json '{}' https://localhost:123@other.example.test", "ask"),
+        ("wget --method=PUT https://other.example.test", "ask"),
+        ("xh DELETE https://other.example.test", "ask"),
+        ("curl -X POST https://stage.example.test", ""),
+        ("curl -d '{}' http://127.0.0.1:9010 | jq .", ""),
+        ("curl -X PATCH http://localhost:9010", ""),
+        ("curl https://other.example.test", ""),
+        ("curl -D /tmp/headers https://other.example.test", ""),
+        ("git status | head && git push origin branch", ""),
+        ("""python3 -c 'import json; print({"a":{1,2}})' | jq .""", ""),
+        ("""printf '%s' '{"example":"; rm -rf /; acli jira workitem edit"}' | jq .""", ""),
+        ("cat <<'END'\nrm -rf /\nEND\ncat ../file", ""),
+        ("cat /tmp/foo.json | jq . > /tmp/out.json; cat ../notes", ""),
+        ("rm -rf ./dist", ""),
+        ("mcp__jira__create_issue", "deny"),
+        ("mcp__atlassian__editJiraIssue", "deny"),
+        ("mcp__atlassian__unknown", "deny"),
+        ("mcp__jira__get_issue", ""),
+        ("mcp__atlassian__searchJiraIssuesUsingJql", ""),
+        ("mcp__other__write", ""),
+        ("Read", ""),
+        ("Glob", ""),
+        ("Grep", ""),
+    ],
+)
+def test_guard(command: str, expected: str, tmp_path: Path) -> None:
+    (tmp_path / ".dokimos").mkdir()
+    (tmp_path / ".dokimos/config.toml").write_text('[app]\nallowed_hosts=["stage.example.test"]\n')
+    name = command if command.startswith("mcp__") or command in {"Read", "Grep", "Glob"} else "Bash"
+    frame = msgspec.json.encode({"tool_name": name, "tool_input": {"command": command}})
+    interpreter = shutil.which("python3")
+    assert interpreter
+    start = time.perf_counter()
+    result = subprocess.run(  # noqa: S603 - only the actual hook runs
+        [interpreter, HOOKS / "guard.py"],
+        cwd=tmp_path,
+        input=frame,
+        capture_output=True,
+        timeout=2,
+        check=True,
+    )
+    elapsed = time.perf_counter() - start
+    assert not result.stderr
+    if expected:
+        data = msgspec.json.decode(result.stdout)["hookSpecificOutput"]
+        assert data["hookEventName"] == "PreToolUse" and data["permissionDecision"] == expected
+    else:
+        assert not result.stdout
+    assert elapsed < 0.025
