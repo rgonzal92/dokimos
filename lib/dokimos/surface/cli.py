@@ -112,7 +112,7 @@ def _doctor(live: bool = False) -> int:
         for index, repo in enumerate(config.repos, 1):
             checks[f"Source folder {index}"] = Path(repo.root).expanduser().is_dir()
     except (OSError, ValueError, ImportError):
-        checks[f"Check {CONFIG} or run /dokimos:setup (CLI equivalent 'dokimos init')"] = False
+        checks[f"Check {CONFIG}. Run /dokimos:setup or use the launcher with 'init'."] = False
     try:
         with closing(db.connect(DATABASE)) as conn, db.write(conn):
             conn.execute("SELECT 1 FROM findings_fts LIMIT 1")
@@ -179,14 +179,14 @@ def _map(args: argparse.Namespace) -> int:
                    ORDER BY churn_30d DESC,route_pattern LIMIT 10"""
                 )
             )
-        body = "\n".join(lines) or "No matches. Run /dokimos:map or 'dokimos map sync' from the CLI."
+        body = "\n".join(lines) or "No matches. Run /dokimos:map or use the launcher with 'map sync'."
         print(fence(body, max_lines=max(1, len(lines)), max_chars=30000))
     return 0
 
 
-def main() -> int:
+def main(prog: str = "dokimos") -> int:
     os.environ.setdefault("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1")
-    parser = argparse.ArgumentParser(prog="dokimos")
+    parser = argparse.ArgumentParser(prog=prog)
     commands = parser.add_subparsers(dest="command", required=True)
 
     def group(name: str, help_text: str) -> argparse._SubParsersAction[argparse.ArgumentParser]:
@@ -207,7 +207,7 @@ def main() -> int:
     context.add_argument("--paste", metavar="@FILE", help="Use a local ticket instead of Jira")
     auth = group("auth", "Manage local browser sign-in")
     auth.add_parser("login", help="Sign in and close the browser when the application loads")
-    auth.add_parser("status", help="Check saved sign-in").add_argument(
+    auth.add_parser("status", help="Check sign-in. LOCK_PRESENT means owner unknown.").add_argument(
         "--live", action="store_true", help="Check the application in a headless browser"
     )
     actions = group("finding", "Manage local findings")
@@ -239,7 +239,7 @@ def main() -> int:
 
             return run(DATABASE)
         if not CONFIG.is_file():
-            parser.error("Run /dokimos:setup or 'dokimos init' from the CLI first")
+            parser.error("Run /dokimos:setup or use the launcher with 'init' first.")
         if args.command in ("map", "impact"):
             return _map(args)
         if args.command == "context":

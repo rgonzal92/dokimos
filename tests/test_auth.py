@@ -90,7 +90,7 @@ def test_offline_cli() -> None:
     check("MISSING")
     assert not (auth.private_dir() / "profiles").exists()
     with auth.profile(CFG, True) as path:
-        check("BUSY")
+        check("BUSY. Dokimos profile is in use")
         with patch.object(BrowserType, "launch_persistent_context") as launch:
             assert auth.auth_command(CFG, "login", False) == 1
             assert auth.auth_command(CFG, "status", True) == 1
@@ -98,10 +98,44 @@ def test_offline_cli() -> None:
     check("UNCHECKED")
     lock = path / "SingletonLock"
     lock.symlink_to("external")
-    check("BUSY")
-    assert lock.is_symlink()
-    assert lock.readlink() == Path("external")
-    lock.unlink()
+    try:
+        check("LOCK_PRESENT")
+        assert lock.is_symlink()
+        assert lock.readlink() == Path("external")
+    finally:
+        lock.unlink()
+
+
+@pytest.mark.parametrize("target", ["foreign-12345", "malformed", None])
+def test_unverified_lock(target: str | None, capsys: pytest.CaptureFixture[str]) -> None:
+    with auth.profile(CFG, True) as path:
+        lock = path / "SingletonLock"
+    if target is None:
+        lock.write_text("private")
+    else:
+        lock.symlink_to(target)
+    try:
+        with patch.object(BrowserType, "launch_persistent_context") as launch:
+            for action in ("status", "login"):
+                assert auth.auth_command(CFG, action, True) == 1
+                message = capsys.readouterr().out
+                assert message.startswith("LOCK_PRESENT. Owner unknown.")
+                assert "/dokimos:setup" in message
+                assert str(path) not in message and (target or "private") not in message
+            launch.assert_not_called()
+        if target is None:
+            assert lock.read_text() == "private"
+        else:
+            assert str(lock.readlink()) == target
+    finally:
+        lock.unlink()
+
+
+def test_status_rejects_unsafe_profile(capsys: pytest.CaptureFixture[str]) -> None:
+    with auth.profile(CFG, True) as path:
+        path.chmod(0o755)
+    assert auth.auth_command(CFG, "status", True) == 1
+    assert capsys.readouterr().out.startswith("Unsafe ownership")
 
 
 @pytest.mark.asyncio
@@ -131,7 +165,7 @@ async def test_cancel_and_launch_failure(monkeypatch: pytest.MonkeyPatch) -> Non
             await auth._online(CFG, path, True)
         for reason in ("SingletonLock", "Opening in existing browser session", "browser unavailable"):
             with patch.object(BrowserType, "launch_persistent_context", AsyncMock(side_effect=Error(reason))):
-                expected = "BUSY" if reason != "browser unavailable" else "unavailable"
+                expected = "BUSY. Browser" if reason != "browser unavailable" else "unavailable"
                 with pytest.raises(ValueError, match=expected):
                     await auth._online(CFG, path, False)
     with auth.profile(CFG) as again:

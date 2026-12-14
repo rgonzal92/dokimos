@@ -44,7 +44,7 @@ def test_marketplace_setup(tmp_path: Path) -> None:
     root = Path(__file__).resolve().parents[1]
     plugin = tmp_path / "plugin v1"
     data = tmp_path / "private data"
-    app = tmp_path / "application"
+    app = tmp_path / "application project"
     tools = tmp_path / "tools"
     for folder in (plugin / "scripts", data, app, tools):
         folder.mkdir(parents=True)
@@ -82,9 +82,9 @@ exit "$SYNC_STATUS"
         "UV_PROJECT_ENVIRONMENT": str(app / ".venv"),
     }
 
-    def invoke(*args: str, code: int = 0) -> str:
+    def invoke(*args: str, code: int = 0, project: Path = app) -> str:
         result = subprocess.run(  # noqa: S603 - isolated launcher fixture
-            [plugin / "scripts/dokimos", data, app, *args],
+            [plugin / "scripts/dokimos", data, project, *args],
             cwd=tmp_path,
             env=env,
             capture_output=True,
@@ -96,6 +96,12 @@ exit "$SYNC_STATUS"
         return (result.stderr if code else result.stdout).strip()
 
     syncs = tmp_path / "syncs"
+    for prefix in ([], [data], [data, Path("relative")], [Path("relative"), app]):
+        bad = subprocess.run(  # noqa: S603 - disposable launcher
+            [plugin / "scripts/dokimos", *prefix], env=env, capture_output=True, text=True
+        )
+        assert bad.returncode == 1 and "absolute" in bad.stderr and "/dokimos:setup" in bad.stderr
+        assert not bad.stdout and str(tmp_path) not in bad.stderr
     env["PYTHON_STATUS"] = "1"
     assert "Python 3.12" in invoke("--check", code=1)
     env["PYTHON_STATUS"] = "0"
@@ -113,6 +119,18 @@ exit "$SYNC_STATUS"
     assert invoke("--install", lock) == "READY"
     assert invoke("--check") == invoke("--install", lock) == "READY"
     assert syncs.read_text().splitlines() == [str(data / f"runtime-{lock}")] * 2
+    for project in (tmp_path / "missing project", tools / "uv"):
+        error = invoke("init", code=1, project=project)
+        assert "project directory" in error and str(tmp_path) not in error
+    for supplied in (False, True):
+        if supplied:
+            env.update(
+                CLAUDE_PLUGIN_ROOT=str(plugin), CLAUDE_PLUGIN_DATA=str(data), CLAUDE_PROJECT_DIR=str(app)
+            )
+        for message in (invoke("--help"), invoke(code=2), invoke("auth", code=2)):
+            assert "scripts/dokimos <data-dir> <project-dir>" in message
+            assert str(tmp_path) not in message
+    assert not (app / ".dokimos").exists()
 
     # No global command, app Python files or active application environment may take precedence.
     (app / "dokimos.py").write_text("raise AssertionError")
@@ -139,6 +157,7 @@ exit "$SYNC_STATUS"
 
     baseline = build_info()
     assert build_info(plugin) == baseline
+    assert baseline.startswith("Dokimos 0.1.3 build=")
     assert invoke("doctor").splitlines()[0] == baseline
     with patch("dokimos.surface.mcp_server.build_info", side_effect=lambda: build_info(plugin)):
         running = Server(work / "state.db")

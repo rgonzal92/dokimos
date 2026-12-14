@@ -6,7 +6,7 @@ root=$(CDPATH='' cd -P "$(dirname "$0")/.." && pwd)
 for path in "${1-}" "${2-}"; do
     case "$path" in
         /*) ;;
-        *) fail "Open the application in Claude Code and run /dokimos:setup." ;;
+        *) fail "Expected absolute plugin data and project directories. Open the project and run /dokimos:setup." ;;
     esac
 done
 data=$1
@@ -47,5 +47,5 @@ case ${1-} in
 esac
 
 [ -f "$venv/.ready" ] && [ -x "$python" ] || fail "Run /dokimos:setup to prepare the plugin."
-cd "$project"
+cd "$project" 2>/dev/null || fail "Cannot enter the project directory. Reopen the project and run /dokimos:setup."
 exec "$python" -IB "$root/lib" "$@"

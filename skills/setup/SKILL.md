@@ -4,14 +4,12 @@ description: Prepare Dokimos for this application, check local settings and guid
 disable-model-invocation: true
 ---
 
-Use only the installed plugin. Append each Dokimos command below to this exact prefix.
-
+Use only the installed plugin. Append each command to this prefix. If variables are missing, reopen the project and type /dokimos:setup.
 ```sh
 "${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}"
 ```
 
 ## 1. Check before installing
-
 Run `--check` alone. It checks Git, Python and uv without installing anything.
 Check for Linux Chrome or Edge, or an existing configured browser executable. On WSL check for WSLg.
 If a prerequisite is missing, explain what is needed and stop. Never install system tools or browsers.
@@ -25,7 +23,6 @@ If a prerequisite is missing, explain what is needed and stop. Never install sys
 - On any error, stop and explain the fix. Never bypass certificate checks or install globally.
 
 ## 2. Prepare the application
-
 Run `init`. Verify Git ignores `.dokimos/` before saving private details.
 Guide the user through missing settings in `.dokimos/config.toml`. Confirm the staging URL, sign-in
 hosts, browser and source folders with their roles. Ask about the Jira key only if needed.
@@ -35,18 +32,21 @@ Run `doctor` and resolve failures before continuing. Jira is optional and read-o
 Only if the user requests Jira, run `doctor --jira` to check access.
 
 ## 3. Verify sign-in and browser tools
-
-Confirm the plugin's `browser_act`, `browser_snapshot` and `browser_reset`. Stop on ambiguity. With permission to close this session, reset with `reload_auth=false`.
-Compare the reset build with doctor. In `/mcp` → View tools, verify browser_snapshot has scope and cursor (strings) and max_lines (integer), all optional. Check for `(required)` like browser_act steps. The dot is a bullet.
-For stale or missing tools, ask permission to reconnect once and recheck. Stop on continued mismatch or uncertainty. Ask before refreshing or reinstalling. Keep plugin data and local evidence.
-Use `auth status --live`. Offline UNCHECKED proves nothing. On BUSY ask the owner to close or release via a temporary reset.
-Never remove a lock. Symlinks, including a linked home, and unsafe directory permissions block setup.
-For MISSING, EXPIRED or restored tabs, explain the dedicated profile under ~/.local/share/dokimos/profiles.
+Confirm Dokimos browser_act, browser_snapshot and browser_reset. Stop on ambiguity. Skip a redundant reset and live check only if this connection, build, schema and identity are verified.
+Before changes explain effects, reason, next check and where declining stops. Get permission to close, check and reopen only on VALID. Use one approval where allowed. Never ask twice for unchanged approved steps.
+Use `browser_reset` with `reload_auth=false` for a temporary browser without saved sign-in. Compare the build with doctor. Never visit protected pages in this mode.
+Ask the user once per connection to report match, mismatch or unknown in `/mcp` → Dokimos → View tools → `browser_snapshot`.
+Expect scope and cursor (strings) and max_lines (integer), all optional. Compare with browser_act steps marked (required). Never infer required fields from bullets.
+For stale, missing or mismatched tools ask permission to reconnect once and recheck. Stop on continued mismatch or uncertainty. Ask before refresh or reinstall. Keep data and evidence.
+With permission run `auth status --live` once while the saved profile is free. Do not repeat without a state change. Stop if declined and respect client prompts. Offline UNCHECKED proves nothing.
+Stop on unexpected errors, unsafe permissions or symlinks, including a linked home.
+On BUSY only release a known owner with consent. LOCK_PRESENT means owner unknown. Ask for normal closure only if recognized. Recheck once after a change or stay BLOCKED.
+Never remove a lock or stop a process tree. Never suggest either. For MISSING, EXPIRED or restored tabs explain the private profile under ~/.local/share/dokimos/profiles.
 It can retain history and site data. Cookies may lack OS keyring protection. Existing encrypted sign-ins remain untouched.
-Get explicit permission before `auth login`. Have the user sign in personally and close the window within ten minutes.
+Get separate explicit permission before `auth login`. Have the user sign in personally and close the window within ten minutes.
 For restored tabs, ask them to leave one about:blank tab first. Never read credentials, profile files or old login data.
-Require VALID after closing and on `auth status --live`. If sign-in is lost after close, stop and report BLOCKED.
-Call `browser_reset` with `reload_auth=true` and independently check visible sign-in on the approved page. Keep all details local.
+After login require VALID after closing and on `auth status --live`. Otherwise stop and report BLOCKED.
+Only on VALID and with permission use `browser_reset` with `reload_auth=true` once. Verify visible sign-in on the approved page. Stop on disagreement. Keep details local.
 
 Confirm the intended workspace locally. After reset, login, expiry or a switch, check the visible active selection in the correct tab first.
 On mismatch stop for personal correction or ask the user to authorize one exact, unique visible choice. Re-read independently.
