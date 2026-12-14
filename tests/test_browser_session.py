@@ -119,6 +119,9 @@ async def test_passive_errors(app: BrowserSession, monkeypatch: pytest.MonkeyPat
         monkeypatch.setattr(cls, "set_extra_http_headers", forbidden)
     before = time.monotonic()
     result = await app.act([HOME, Step("click", "role:button:Check")])
+    assert result.evidence == dict(
+        console=1, page=1, http=2, graphql_checked=1, graphql_errors=1, graphql_incomplete=0
+    )
     errors = "\n".join(result.errors_observed)
     assert result.ok and time.monotonic() - before < 2
     for text in ("HTTP 500", "HTTP 400", "GraphQL", "console.error issue", "pageerror uncaught"):
@@ -221,3 +224,70 @@ async def test_live_session(app: BrowserSession) -> None:
         auth._online(app.cfg, False, state), auth._online(cfg, False, state)
     )
     assert (valid, expired) == ("VALID", "EXPIRED")
+
+
+async def test_observation_batches() -> None:
+    from unittest.mock import MagicMock
+
+    from dokimos.browser.monitors import Monitor
+    from dokimos.core.models import StepResult
+
+    assert StepResult(False, 0, "").evidence is None
+    base = "https://app.example.test"
+    monitor = Monitor(MagicMock(), App(base, ignore_noise=("/graphql/noise",), graphql_paths=("/query",)))
+
+    def response(path: str, body: object = None, kind: str = "xhr", method: str = "POST") -> MagicMock:
+        url = base + path if path.startswith("/") else path
+        req = MagicMock(url=url, resource_type=kind, method=method)
+        monitor._start(req)
+        return MagicMock(
+            request=req,
+            url=url,
+            status=200,
+            headers={"content-type": "application/json"},
+            json=AsyncMock(return_value=body),
+        )
+
+    for ignored in (
+        response("/graphql/noise"),
+        response("https://other.test/graphql"),
+        response("/other"),
+        response("/graphql", kind="document"),
+        response("/graphql", method="OPTIONS"),
+    ):
+        await monitor._response(ignored)
+        ignored.json.assert_not_called()
+    for _ in range(35):
+        monitor._console(MagicMock(type="error", text="token=hidden"))
+    mixed = [{"data": {}}, {"errors": ["private", "private"]}, {"errors": ["private"]}]
+    for payload in (mixed, {"data": None}, [], {}, 1, {"errors": 1}):
+        item = response("/query", payload)
+        await monitor._response(item)
+        monitor._end(item.request)
+    bad = response("/GraphQL")
+    bad.json.side_effect = ValueError("private")
+    await monitor._response(bad)
+    wrong = response("/GraphQL")
+    wrong.headers = {}
+    await monitor._response(wrong)
+    monitor._end(response("/graphql").request)
+    delayed = response("/graphql")
+    started = asyncio.Event()
+    finish = asyncio.Event()
+
+    async def read() -> object:
+        started.set()
+        await finish.wait()
+        return mixed
+
+    delayed.json.side_effect = read
+    task = asyncio.create_task(monitor._response(delayed))
+    await started.wait()
+    details, counts = monitor.drain()
+    assert len(details) == 30 and "private" not in str(details) and "hidden" not in str(details)
+    assert counts == dict(
+        console=35, page=0, http=0, graphql_checked=2, graphql_errors=3, graphql_incomplete=8
+    )
+    finish.set()
+    await task
+    assert not any(monitor.drain()[1].values()) and counts["graphql_errors"] == 3

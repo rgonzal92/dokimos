@@ -127,7 +127,51 @@ def test_ticket_format_and_timeout(tmp_path: Path) -> None:
         patch("shutil.which", return_value="fake"),
         patch("subprocess.run", side_effect=subprocess.TimeoutExpired("fake", 15)) as call,
     ):
-        assert "WARN" in read_ticket("PROJ-1", Jira()).summary
-        assert call.call_args.kwargs["timeout"] == 15 and not call.call_args.kwargs.get("shell")
+        assert "timed out after 90" in read_ticket("PROJ-1", Jira()).summary
+        assert call.call_args.kwargs["timeout"] == 90 and not call.call_args.kwargs.get("shell")
         assert "WARN" in read_ticket("--help", Jira()).summary
         call.assert_called_once()
+
+
+@pytest.mark.parametrize("bad", ["<html>private</html>", "private", "{", "[]", "{}", '{"fields":{}}'])
+def test_live_requires_json(bad: str, tmp_path: Path) -> None:
+    from dokimos.surface.context_packet import packet
+
+    cfg = workspace(tmp_path)
+    with (
+        closing(db.connect(tmp_path / ".dokimos/state.db")) as conn,
+        patch("shutil.which", return_value="fake"),
+        patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, bad)),
+        patch("dokimos.surface.context_packet.sync_repos", return_value={"unresolved": 0}),
+        patch("dokimos.surface.context_packet._touched", return_value=[]),
+        patch("dokimos.surface.context_packet._matches") as matches,
+    ):
+        result = packet(conn, cfg, "TEST-1")
+        assert "BLOCKED" in result and "invalid response" in result and "private" not in result
+        matches.assert_not_called()
+
+
+def test_slow_read(tmp_path: Path) -> None:
+    with patch("shutil.which", return_value="fake"), patch("subprocess.run") as call:
+        call.return_value.stdout = '{"summary":"Sample","description":"Acceptance Criteria: success"}'
+        assert read_ticket("TEST-1", Jira()).criteria == "success"
+        assert call.call_args.kwargs["timeout"] > 50
+        call.side_effect = subprocess.TimeoutExpired("private", 12)
+        assert "12" in read_ticket("TEST-1", Jira(ticket_timeout_seconds=12)).summary
+        local = tmp_path / "copy"
+        local.write_text("Sample\nAcceptance Criteria: success")
+        assert read_ticket("TEST-1", Jira(), "@" + str(local)).criteria == "success"
+        assert call.call_count == 2
+
+
+def test_no_criteria(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    path = tmp_path / "copy"
+    path.write_text("Brief only")
+    assert "BLOCKED" in command(tmp_path, "context", "PROJ-23", "--paste", "@copy")
+    with (
+        patch("shutil.which", return_value="fake"),
+        patch("subprocess.run", side_effect=subprocess.CalledProcessError(1, "private")),
+    ):
+        result = read_ticket("TEST-1", Jira())
+        assert result.failed and "command failed" in result.summary and "private" not in result.summary

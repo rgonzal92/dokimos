@@ -25,3 +25,8 @@ disable-model-invocation: true
    `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" finding add --route <path> --title <title> --symptom <observed> --screenshot <path>`.
    Write `.dokimos/runs/explore-<slug>.md` with a safe filename, prerequisites, overall and per-case verdicts,
    expected and observed results, screenshot paths, and console, HTTP and GraphQL error counts. Keep all evidence local.
+
+Sum each batch's `evidence` per case for console, page, HTTP and GraphQL. Null means missing evidence.
+If graphql_incomplete is positive report “incomplete” with known errors. Otherwise use graphql_errors
+only when graphql_checked is positive, or “none observed” for no traffic. Required missing or incomplete
+GraphQL evidence means BLOCKED. Report zero only for completed checks.

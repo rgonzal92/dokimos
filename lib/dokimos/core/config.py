@@ -19,8 +19,11 @@ class App(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     allowed_hosts: tuple[str, ...] = ()
     auth_hosts: tuple[str, ...] = ()
     ignore_noise: tuple[str, ...] = ()
+    graphql_paths: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        if any(not re.fullmatch(r"/[^?#\s]*", path) for path in self.graphql_paths):
+            raise ValueError("Expected a GraphQL path")
         for address in (self.base_url, *self.allowed_hosts, *self.auth_hosts):
             if re.search(r"[\s\\@?#]", address):
                 raise ValueError("Invalid application address")
@@ -68,6 +71,8 @@ class Browser(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
 class Jira(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     project_key: str = ""
     acceptance_criteria_field: str = ""
+    ticket_timeout_seconds: Annotated[int, msgspec.Meta(ge=1, le=300)] = 90
+    auth_timeout_seconds: Annotated[int, msgspec.Meta(ge=1, le=30)] = 5
 
 
 class Repo(msgspec.Struct, frozen=True, forbid_unknown_fields=True):

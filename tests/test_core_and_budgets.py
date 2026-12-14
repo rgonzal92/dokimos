@@ -64,7 +64,9 @@ def test_installed_packages() -> None:
 
 def test_settings(tmp_path: Path) -> None:
     template = ROOT / "config.example.toml"
+    assert template.read_bytes() == (LIB / "config.example.toml").read_bytes()
     config = load_config(template)
+    assert (config.jira.ticket_timeout_seconds, config.jira.auth_timeout_seconds) == (90, 5)
     assert config.app.base_url == "https://app.example.test"
     assert config.browser.channel == "chrome"
     assert config.browser.headless and config.browser.viewport.width == 1280
@@ -153,3 +155,20 @@ def test_public_files() -> None:
         for host in HOST.findall(content.lower()) + DOMAIN.findall(content.lower()):
             if host not in allowed and not host.endswith((".test", ".example", ".invalid")):
                 pytest.fail(f"Review hostname in {name}", pytrace=False)
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [
+        "auth_timeout_seconds=31",
+        "auth_timeout_seconds=true",
+        "ticket_timeout_seconds=0",
+        "ticket_timeout_seconds=301",
+        'ticket_timeout_seconds="60"',
+    ],
+)
+def test_invalid_deadline(tmp_path: Path, setting: str) -> None:
+    path = tmp_path / "settings"
+    path.write_text('[app]\nbase_url="https://app.example.test"\n[jira]\n' + setting)
+    with pytest.raises(ValueError):
+        load_config(path)

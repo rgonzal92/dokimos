@@ -62,26 +62,25 @@ def _browser_available(channel: str, executable: str | None) -> bool:
     return any(shutil.which(name) for name in candidates[channel])
 
 
-def _jira_status() -> None:
-    acli = shutil.which("acli")
-    if acli:
+def _jira_status(live: bool, timeout: int) -> None:
+    if not (acli := shutil.which("acli")):
+        print("WARN  Jira unavailable. Missing acli.")
+    elif not live:
+        print("OK  acli present, authentication unchecked")
+    else:
         try:
             result = subprocess.run(  # noqa: S603 - fixed status query
-                [acli, "auth", "status"],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=0.04,
+                [acli, "auth", "status"], stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout
             )
-            if result.returncode == 0:
-                print("OK  acli authentication")
-                return
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-    print("WARN  Jira unavailable or slow. Check acli auth status. Local findings still work.")
+            print("WARN  Jira status command failed" if result.returncode else "OK  acli authentication")
+        except subprocess.TimeoutExpired:
+            print(f"WARN  Jira status timed out after {timeout} seconds")
+        except OSError:
+            print("WARN  Cannot run acli")
 
 
-def _doctor() -> int:
+def _doctor(live: bool = False) -> int:
+    timeout = 5
     checks = {
         "Python 3.12+": sys.version_info >= (3, 12),
         "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1": os.environ.get("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD") == "1",
@@ -99,6 +98,7 @@ def _doctor() -> int:
         from dokimos.core.config import load_config
 
         config = load_config(CONFIG)
+        timeout = config.jira.auth_timeout_seconds
         checks[str(CONFIG)] = True
         checks["System browser"] = _browser_available(config.browser.channel, config.browser.executable_path)
         for index, repo in enumerate(config.repos, 1):
@@ -113,7 +113,7 @@ def _doctor() -> int:
         checks["SQLite WAL and search"] = False
     for label, ok in checks.items():
         print("OK " if ok else "FAIL ", label)
-    _jira_status()
+    _jira_status(live, timeout)
     return int(not all(checks.values()))
 
 
@@ -192,7 +192,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(prog="dokimos")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("init", help="Prepare local settings and storage")
-    commands.add_parser("doctor", help="Check the local installation")
+    commands.add_parser("doctor", help="Check the local installation").add_argument(
+        "--jira", action="store_true", help="Also check Jira authentication"
+    )
     commands.add_parser("mcp", help="Serve the browser tools over standard input and output")
     mapping = commands.add_parser("map", help="Index application source").add_subparsers(
         dest="action", required=True
@@ -236,7 +238,7 @@ def main() -> int:
             _init()
             return 0
         if args.command == "doctor":
-            return _doctor()
+            return _doctor(args.jira)
         if args.command == "mcp":
             from dokimos.surface.mcp_server import run
 

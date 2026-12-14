@@ -66,9 +66,13 @@ def packet(conn: sqlite3.Connection, config: WorkspaceConfig, target: str, paste
     key = ticket_key(target, config.jira)
     ticket = read_ticket(key, config.jira, paste) if key or paste is not None else Ticket(target, "", "", "")
     touched = _touched(config, key) if key else []
-    targets = touched or (_matches(conn, ticket) if key else [target])
+    targets = touched or (_matches(conn, ticket) if key and not ticket.failed else [])
+    if not key:
+        targets = [target]
     impact = compute_impact(conn, targets)
     brief = [f"{key} {cap_lines(ticket.summary, 3, 240)}".strip()]
+    if (key or paste is not None) and not ticket.criteria:
+        brief.append("BLOCKED. Missing criteria. Supply a local copy with --paste @file.")
     for label, body, limit in (
         ("Criteria", ticket.criteria, 670),
         ("Details", ticket.description, 300),
