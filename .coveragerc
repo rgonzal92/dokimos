@@ -1,0 +1,4 @@
+[run]
+source = lib, hooks
+parallel = True
+relative_files = True
