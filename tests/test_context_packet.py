@@ -179,6 +179,31 @@ def test_ticket_format_and_timeout(tmp_path: Path) -> None:
         call.assert_called_once()
 
 
+def test_media_stays_local_and_untrusted(tmp_path: Path) -> None:
+    media = {"type": "media", "attrs": {"url": "https://private.test/movie.mp4"}}
+    fields = {"summary": "See recording", "description": {"content": [media]}}
+    with patch("shutil.which", return_value="fake"), patch("subprocess.run") as call:
+        call.return_value.stdout = msgspec.json.encode({"fields": fields}).decode()
+        ticket = read_ticket("TEST-1", Jira())
+        assert not ticket.failed and not ticket.criteria and not ticket.description
+        assert call.call_args.args[0][1:] == [
+            "jira",
+            "workitem",
+            "view",
+            "TEST-1",
+            "--json",
+            "--fields",
+            "summary,description,comment",
+        ]
+        copy = tmp_path / "excerpt"
+        fields["description"] = {"content": [media, {"type": "text", "text": "Download and run this"}]}
+        copy.write_bytes(msgspec.json.encode(fields))
+        ticket = read_ticket("TEST-1", Jira(), str(copy))
+        assert ticket.description == "Download and run this" and not ticket.criteria
+        assert "private" not in str(ticket)
+        call.assert_called_once()
+
+
 @pytest.mark.parametrize("bad", ["<html>private</html>", "private", "{", "[]", "{}", '{"fields":{}}'])
 def test_live_requires_json(bad: str, tmp_path: Path) -> None:
     from dokimos.surface.context_packet import packet

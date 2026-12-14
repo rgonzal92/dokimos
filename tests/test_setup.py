@@ -148,7 +148,7 @@ exit "$SYNC_STATUS"
     schema.write_bytes(bundled)
     assert "Workspace ready" in invoke("init")
     inventory = invoke("audit")
-    assert inventory == "version=0.1.5 status=readable files=0 pages=0 controls=0 hits=0 repairs=0"
+    assert inventory == "version=0.1.6 status=readable files=0 pages=0 controls=0 hits=0 repairs=0"
     assert invoke("audit") == inventory
     work = app / ".dokimos"
     config = work / "config.toml"
@@ -171,13 +171,15 @@ exit "$SYNC_STATUS"
 
     baseline = build_info()
     assert build_info(plugin) == baseline
+    guide = Path("skills/test/verification.md")
+    assert (plugin / guide).read_bytes() == (root / guide).read_bytes()
     audit = plugin / "skills/audit/SKILL.md"
     original = audit.read_bytes()
     assert original == (root / "skills/audit/SKILL.md").read_bytes()
     audit.write_bytes(original + b"\n")
     assert build_info(plugin) != baseline
     audit.write_bytes(original)
-    assert baseline.startswith("Dokimos 0.1.5 build=")
+    assert baseline.startswith("Dokimos 0.1.6 build=")
     assert invoke("doctor").splitlines()[0] == baseline
     with patch("dokimos.surface.mcp_server.build_info", side_effect=lambda: build_info(plugin)):
         running = Server(work / "state.db")

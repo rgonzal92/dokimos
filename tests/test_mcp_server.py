@@ -63,7 +63,7 @@ async def test_conversation(tmp_path: Path) -> None:
     async with launch(tmp_path) as client:
         init = await client.request("initialize", protocolVersion="2024-11-05", capabilities={})
         assert init["result"]["protocolVersion"] == "2024-11-05"
-        assert init["result"]["serverInfo"] == {"name": "dokimos", "version": "0.1.5"}
+        assert init["result"]["serverInfo"] == {"name": "dokimos", "version": "0.1.6"}
         assert init["result"]["capabilities"] == {"tools": {}}
         client.send(method="notifications/initialized")
         assert (await client.request("ping", "alive"))["result"] == {}
@@ -192,6 +192,7 @@ async def test_interrupted_call(tmp_path: Path, sig: signal.Signals | None) -> N
         await client.tool("browser_act", steps=[{"op": "goto", "target": "/items/1"}])
         wait = {"op": "wait", "target": "text:Absent"}
         client.send(id=7, method="tools/call", params={"name": "browser_act", "arguments": {"steps": [wait]}})
+        client.send(id=8, method="ping")
         await asyncio.sleep(0.05)
         children = descendants(client.proc.pid)
         start = time.monotonic()
@@ -199,6 +200,29 @@ async def test_interrupted_call(tmp_path: Path, sig: signal.Signals | None) -> N
             client.proc.send_signal(sig)
     assert time.monotonic() - start < 2
     assert not any(Path(f"/proc/{pid}").exists() for pid in children)
+
+
+async def test_pipe_arrival_order(tmp_path: Path) -> None:
+    async with launch(tmp_path) as client:
+        await client.tool("browser_reset", reload_auth=False)
+        await client.tool("browser_act", steps=[{"op": "goto", "target": "/panel"}])
+        actions = {
+            1: {"op": "eval", "value": "new Promise(r=>setTimeout(()=>r(++searches),100))"},
+            2: {"op": "eval", "value": "searches"},
+            3: {"op": "goto", "value": "/panel"},
+        }
+        for sequence, expected in (((1, 2), (1, 1)), ((2, 1), (1, 2)), ((3, 2), (None, 2))):
+            for ident in sequence:
+                params = {"name": "browser_act", "arguments": {"steps": [actions[ident]]}}
+                client.send(id=ident, method="tools/call", params=params)
+            for ident, value in zip(sequence, expected, strict=True):
+                reply = msgspec.json.decode(await asyncio.wait_for(client.reader.readline(), 5))
+                assert reply["id"] == ident
+                body = msgspec.json.decode(reply["result"]["content"][0]["text"])
+                if value is None:
+                    assert not body["ok"] and body["steps_completed"] == 0
+                else:
+                    assert body["ok"] and body["eval_results"][0].splitlines()[1] == str(value)
 
 
 async def test_more(tmp_path: Path) -> None:
