@@ -43,8 +43,13 @@ Confirm `browser_act`, `browser_snapshot` and `browser_reset` are available. Cal
 with `reload_auth=true` to verify the connection. Report any blocked step and the next action.
 Keep application details, screenshots, reports and raw logs on this machine.
 
-For workspace-dependent actions, confirm the intended organization or workspace with the user locally.
-After reset, login, expiry or a switch, open the approved page and read the visible active selection first.
-If different, stop for personal reselection or ask the user to authorize one exact, unique visible choice.
-Re-read independently. Missing, duplicate or inconsistent means BLOCKED. Keep identifiers local.
-Keep the correct tab. Never replay a selection or count-match it. A saved control proves no identity.
+Confirm the intended workspace locally. After reset, login, expiry or a switch, check the visible active selection in the correct tab first.
+On mismatch stop for personal correction or ask the user to authorize one exact, unique visible choice. Re-read independently.
+Missing, duplicate or inconsistent means BLOCKED. Never replay or count-match selection. A cached control proves no identity. Keep IDs local.
+
+Compare doctor and safe reset build IDs and snapshot inputs. Reconnect on mismatch.
+Never edit counted.allow. For changing counts only, confirm the route and stable intent in counted_controls.
+For an approval request explain the exact button and page locally. Exclude records, inputs and workspace choices.
+Only the user creates a missing file after doctor passes, using
+`sh -c 'umask 077 && set -C && : > "$HOME/.local/share/dokimos/counted.allow"'`
+The user adds the displayed SHA-256 on its own line to approve or removes it to revoke. Keep mode 0600.

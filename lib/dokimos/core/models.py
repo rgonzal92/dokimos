@@ -32,23 +32,6 @@ class Symbol(msgspec.Struct, omit_defaults=True):
     aliases: list[str] = []
 
 
-class CodeNode(msgspec.Struct, frozen=True):
-    repo_id: str
-    rel_path: str
-    kind: str
-    name: str
-    terms: str
-    line: int | None = None
-    attrs: str | None = None
-
-
-class Constraint(msgspec.Struct, frozen=True):
-    node_id: int
-    field: str
-    rule: str
-    value: str = ""
-
-
 class Finding(msgspec.Struct, frozen=True):
     route: str
     title: str

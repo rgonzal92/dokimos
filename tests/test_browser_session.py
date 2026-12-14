@@ -37,6 +37,7 @@ async def browser(tmp_path_factory: pytest.TempPathFactory) -> AsyncIterator[Bro
             patch.chdir(workspace)
             patch.setenv("HOME", str(workspace))
             Path(".dokimos").mkdir(mode=0o700)
+            Path(".dokimos/config.toml").write_text(f'[app]\nbase_url="{address}"\n')
             with closing(db.connect(Path(".dokimos/state.db"))) as conn:
                 session = BrowserSession(cfg, conn)
                 try:
@@ -386,7 +387,6 @@ async def test_stale_wait_and_mount(app: BrowserSession) -> None:
 
 
 async def test_counted_button(app: BrowserSession, monkeypatch: pytest.MonkeyPatch) -> None:
-    from dokimos.core.config import CountedControl
     from dokimos.core.models import Locator as Saved
 
     await app.act([Step("goto", "/counts")])
@@ -395,18 +395,11 @@ async def test_counted_button(app: BrowserSession, monkeypatch: pytest.MonkeyPat
         app.conn, Saved(page, "new", test_id="tab", aria_role="button", aria_name="1 New (all)")
     )
     click = Step("click", "new")
-    assert (await app.act([click])).ok
+    config = Path(".dokimos/config.toml")
+    base = config.read_text()
 
     def allow(route: str) -> None:
-        monkeypatch.setattr(
-            app,
-            "cfg",
-            WorkspaceConfig(
-                app.cfg.app,
-                app.cfg.browser,
-                counted_controls=(CountedControl(route, "new"), CountedControl(route, "record")),
-            ),
-        )
+        config.write_text(base + f'[[counted_controls]]\nroute="{route}"\nintent="new"\n')
 
     def row() -> tuple[object, ...]:
         return tuple(
@@ -415,6 +408,26 @@ async def test_counted_button(app: BrowserSession, monkeypatch: pytest.MonkeyPat
             ).fetchone()
         )
 
+    assert not (await app.act([click])).ok
+    allow("/counts")
+    denied = await app.act([click], save_macro="denied")
+    assert not denied.ok and not nav.get_macro(app.conn, "denied")
+    assert row() == ("1 New (all)", 0, 0, 0)
+    assert await app.page.evaluate("count") == 1
+    key = re.search("[a-f0-9]{64}", denied.error or "")
+    assert key, denied
+    grants = Path.home() / ".local/share/dokimos/counted.allow"
+    assert not grants.exists()
+    grants.write_text(key[0] + "\n")
+    grants.chmod(0o644)
+    assert "0600" in str((await app.act([click])).error)
+    grants.chmod(0o600)
+    assert (await app.act([click])).ok
+    grants.write_text("")
+    assert not (await app.act([click])).ok
+    grants.write_text(key[0] + "\nbad")
+    assert not (await app.act([click])).ok
+    grants.write_text(key[0])
     assert row() == ("1 New (all)", 0, 1, 0)
     allow("/else")
     assert not (await app.act([click])).ok
@@ -445,6 +458,30 @@ async def test_counted_button(app: BrowserSession, monkeypatch: pytest.MonkeyPat
     await app.page.evaluate("document.querySelectorAll('[data-testid]').forEach(el=>el.remove())")
     assert not (await app.act([click])).ok
     assert row() == ("2 New (all)", 1, 3, 0)
+
+    config.write_text(base)
+
+
+async def test_counted_first_use_and_seeds(app: BrowserSession) -> None:
+    from dokimos.core.models import Locator as Saved
+
+    await app.act([Step("goto", "/counts")])
+    page = nav.ensure_page(app.conn, "/counts")
+    button = ref(await app.snapshot(), "button 1 New")
+    assert not (await app.act([Step("click", button)], save_macro="cold")).ok
+    assert not nav.get_macro(app.conn, "cold")
+    assert (await app.act([Step("click", button)])).ok
+    assert not nav.get_locator(app.conn, page, "button_1_new_all")
+    await app.page.evaluate("""()=>{document.body.innerHTML = `
+        <button title="Help" data-testid="icon"></button>
+        <button title="3 Pending" data-testid="number"></button>
+        <button>30 Days</button><button id="view">3D View</button>`}""")
+    for intent in ("icon", "number"):
+        nav.upsert_locator(app.conn, Saved(page, intent, test_id=intent))
+    assert (await app.act([Step("click", "icon")])).ok
+    assert not (await app.act([Step("click", "number")])).ok
+    assert not (await app.act([Step("click", "text:30 Days", save_as="period")])).ok
+    assert (await app.act([Step("click", "role:button:3D View", save_as="view")])).ok
 
 
 async def test_active_workspace(app: BrowserSession) -> None:
@@ -480,3 +517,39 @@ async def test_active_workspace(app: BrowserSession) -> None:
     assert not await check()
     assert await app.page.evaluate("totals") == {"Blue": 0, "Green": 1}
     assert old == auth.STATE.read_bytes()
+
+
+async def test_approval_in_nested_frame(app: BrowserSession) -> None:
+    config = Path(".dokimos/config.toml")
+    base = config.read_text()
+    config.write_text(base + '[[counted_controls]]\nroute="/items/:id"\nintent="details"\n')
+    grants = Path.home() / ".local/share/dokimos/counted.allow"
+
+    async def open_page() -> None:
+        await app.act([HOME])
+        item = app.page.frame_locator("#form").frame_locator("iframe[name=details]").get_by_role("button")
+        await item.evaluate(
+            "el=>{el.id='stable';el.innerText='4 Entries';el.onclick=()=>el.innerText='6 Entries'}"
+        )
+
+    try:
+        await open_page()
+        fresh = ref(await app.snapshot(), "button 4 Entries")
+        step = Step("click", fresh, save_as="details")
+        denial = await app.act([step])
+        key = re.search("[a-f0-9]{64}", denial.error or "")
+        assert key, denial.error
+        grants.write_text(key[0])
+        grants.chmod(0o600)
+        result = await app.act([step])
+        assert result.ok, result.error
+        saved = Step("click", "details")
+        assert (await app.act([saved])).ok
+        await app.reset(False)
+        await open_page()
+        assert (await app.act([saved])).ok
+        item = app.page.frame_locator("#form").frame_locator("iframe[name=details]").get_by_role("button")
+        await item.evaluate("el=>el.id='different'")
+        assert not (await app.act([saved])).ok
+    finally:
+        config.write_text(base)

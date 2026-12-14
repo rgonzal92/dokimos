@@ -168,3 +168,24 @@ async def test_verified_save(
         assert [c.kwargs["headless"] for c in launch.call_args_list] == [False, True]
     assert (auth.STATE.read_bytes() != old) == valid
     assert not capsys.readouterr().out
+
+
+def test_private_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = auth.private_dir()
+    assert stat.S_IMODE(root.stat().st_mode) == 0o700
+    link = tmp_path / "linked-home"
+    link.symlink_to(tmp_path)
+    monkeypatch.setenv("HOME", str(link))
+    with pytest.raises(ValueError, match="linked-home"):
+        auth.private_dir()
+    shared = tmp_path / "shared"
+    home = shared / "home"
+    home.mkdir(parents=True)
+    shared.chmod(0o777)
+    monkeypatch.setenv("HOME", str(home))
+    with pytest.raises(ValueError, match="shared"):
+        auth.private_dir()
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (root / "counted.allow").symlink_to(tmp_path / "unrelated")
+    with pytest.raises(ValueError, match="0600"):
+        auth.require_approval(("button",), "sample")
