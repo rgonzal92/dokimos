@@ -1,0 +1,14 @@
+{
+  "name": "dokimos",
+  "metadata": {"description": "Test a staging application with the Dokimos plugin."},
+  "owner": {
+    "name": "Dokimos"
+  },
+  "plugins": [
+    {
+      "name": "dokimos",
+      "source": "./",
+      "description": "Local application mapping, exploratory testing and ticket verification."
+    }
+  ]
+}
