@@ -8,6 +8,7 @@ import stat
 import sys
 import tempfile
 import time
+from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -29,11 +30,40 @@ def _check(path: Path, mode: int) -> None:
         raise PermissionError(f"Unsafe ownership, type or permissions on {path.name}")
 
 
+def private_dir() -> Path:
+    home = Path.home()
+    root = home / ".local/share/dokimos"
+    for part in reversed(root.parents):
+        if part.is_relative_to(home) and part != home:
+            part.mkdir(mode=0o700, exist_ok=True)
+        info = part.lstat()
+        sticky = info.st_uid == 0 and info.st_mode & stat.S_ISVTX and part in home.parents
+        unsafe = info.st_mode & 0o022 and not sticky
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, os.getuid()) or unsafe:
+            raise ValueError(f"Unsafe private directory component: {part.name}")
+    root.mkdir(mode=0o700, exist_ok=True)
+    _check(root, stat.S_IFDIR | 0o700)
+    return root
+
+
+def require_approval(identity: tuple[object, ...], description: str) -> None:
+    key = sha256(msgspec.json.encode((str(Path.cwd()), identity))).hexdigest()
+    path = private_dir() / "counted.allow"
+    try:
+        _check(path, stat.S_IFREG | 0o600)
+        grants = path.read_text().splitlines()
+    except FileNotFoundError:
+        grants = []
+    except PermissionError as exc:
+        raise ValueError("Use an owner-only regular counted.allow file (chmod 0600).") from exc
+    if any(not re.fullmatch("[a-f0-9]{64}", k) for k in grants):
+        raise ValueError("Invalid counted.allow. Use one SHA-256 per line.")
+    if key not in grants:
+        raise ValueError(f"Personal approval required for {description}: {key}")
+
+
 def _cipher(*, create: bool) -> Fernet:
-    key = Path.home() / ".local/share/dokimos/master.key"
-    if create:
-        key.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
-    _check(key.parent, stat.S_IFDIR | 0o700)
+    key = private_dir() / "master.key"
     if create and not key.exists():
         with os.fdopen(os.open(key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as stream:
             stream.write(Fernet.generate_key())

@@ -50,7 +50,10 @@ async def test_conversation(tmp_path: Path) -> None:
         read = [{"op": "eval", "value": "note.value"}]
         result = msgspec.json.decode(await client.tool("browser_act", steps=read))
         assert "warm" in result["eval_results"][0]
-        assert "selection" in await client.tool("browser_reset", reload_auth=False)
+        from dokimos.surface import build_info
+
+        reset = await client.tool("browser_reset", reload_auth=False)
+        assert "selection" in reset and build_info() in reset
         assert "Inside" not in await client.tool("browser_snapshot")
         await client.tool("browser_act", steps=steps[:1])
         assert "warm" not in await client.tool("browser_act", steps=read)

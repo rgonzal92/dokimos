@@ -42,6 +42,9 @@ def test_plugin_contract(tmp_path: Path) -> None:
     assert "doctor --jira" in setup and "usage:" in command(tmp_path, "doctor", "--jira", "--help")
     for skill in ("setup", "test", "explore"):
         rules = (ROOT / "skills" / skill / "SKILL.md").read_text()
+        assert "Never edit counted.allow" in rules
+        if skill != "setup":
+            assert "Never bypass" in rules
         for phrase in (
             "active selection",
             "re-read",
@@ -242,6 +245,14 @@ async def test_ticket_to_reuse(tmp_path: Path) -> None:
         await client.tool("browser_act", steps=steps)
         tree = await client.tool("browser_snapshot")
         learn = [{"op": "click", "target": _ref(tree, "button 1 New"), "save_as": "pending"}]
+        denied = msgspec.json.decode(await client.tool("browser_act", steps=learn, error=True))
+        assert denied["steps_completed"] == 0
+        grant = re.search("[a-f0-9]{64}", denied["error"])
+        assert grant, denied
+        allow = tmp_path / ".local/share/dokimos/counted.allow"
+        assert not allow.exists()
+        allow.write_text(grant[0] + "\n")
+        allow.chmod(0o600)
         await client.tool("browser_act", steps=learn)
         replay = [{"op": "click", "target": "pending"}]
         batch = msgspec.json.decode(await client.tool("browser_act", steps=replay, screenshot=True))

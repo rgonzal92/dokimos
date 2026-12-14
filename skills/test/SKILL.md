@@ -26,11 +26,11 @@ each within 40 lines around a cited `repo:path:line`.
   for the user to sign in personally, then call `browser_reset` with `reload_auth=true`.
 
 ## 3. Verify in one continuous tab
-For workspace-dependent actions, confirm the intended organization or workspace with the user locally.
-After reset, login, expiry or a switch, open the approved page and read the visible active selection first.
-If different, stop for personal reselection or ask the user to authorize one exact, unique visible choice.
-Re-read independently. Missing, duplicate or inconsistent means BLOCKED. Keep identifiers local.
-Keep the correct tab. Never replay a selection or count-match it. A saved control proves no identity.
+Confirm the intended workspace locally. After reset, login, expiry or a switch, check the visible active selection in the correct tab first.
+On mismatch stop for personal correction or ask the user to authorize one exact, unique visible choice. Re-read independently.
+Missing, duplicate or inconsistent means BLOCKED. Never replay or count-match selection. A cached control proves no identity. Keep IDs local.
+Never edit counted.allow. For numbered buttons use a stable save_as and require personal approval via /dokimos:setup.
+On denial stop. Never bypass it with a fresh target. Never enroll records, inputs or workspace choices.
 
 Use the same agent and tab for all cases on each page. Use staging only. Stop before destructive changes.
 Call `browser_act` with the ticket as `run_id` and batches of 1–20 steps. Use `goto` with the sample path.

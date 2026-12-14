@@ -93,16 +93,9 @@ class BrowserSession:
 
     async def _control(self, step: MacroStep, page_id: int, saving: bool, healed: list[str]) -> MacroStep:
         target = step.target or ""
-        cached = None
-        if target not in self.view.refs and ":" not in target:
-            cached = nav.get_locator(self.conn, page_id, target)
-        counted = any(c.route == self.location[1] and c.intent == target for c in self.cfg.counted_controls)
-        element, healing = await locators.resolve(self.view, step, cached, counted)
         ref = target in self.view.refs
-        remember = (ref or step.save_as) and step.op in {"click", "fill", "select"}
-        anchor = None
-        if healing or (remember and page_id):
-            anchor = await locators.anchors(self.view, element, page_id, step, healing)
+        cached = None if ref or ":" in target else nav.get_locator(self.conn, page_id, target)
+        element, anchor = await locators.control(self.view, step, self.location, cached, saving)
         if step.save_as and not anchor:
             raise ValueError("No stable anchor for this control.")
         if saving and (step.scope or (ref and not anchor)):
@@ -128,12 +121,12 @@ class BrowserSession:
         if not (anchor or cached):
             return step
         with db.write(self.conn):
-            if healing and anchor and cached and anchor != cached:
+            if anchor and cached and anchor != cached:
                 nav.record_heal(
                     self.conn, anchor, a11y_regressed=bool(cached.aria_name and not anchor.aria_name)
                 )
                 healed.append(cached.intent)
-            elif anchor and not healing:
+            elif anchor and not cached:
                 nav.upsert_locator(self.conn, anchor)
             if cached:
                 nav.record_hit(self.conn, page_id, target)
@@ -180,7 +173,7 @@ class BrowserSession:
         self.view.cursor = None
         done: list[MacroStep] = []
         healed: list[str] = []
-        results: list[str] = []
+        values: list[str] = []
         error = path = None
         url, route, page_id = self._location()
         try:
@@ -197,7 +190,7 @@ class BrowserSession:
                         raise ValueError("Provide a script.")
                     async with asyncio.timeout(5):
                         result = await self.view.root(step.scope).evaluate(script)
-                    results.append(fence(msgspec.json.encode(result).decode(), 10, 1000))
+                    values.append(fence(msgspec.json.encode(result).decode(), 10, 1000))
                 elif step.op == "press" and not step.target and step.value:
                     await self.page.keyboard.press(step.value)
                 else:
@@ -230,17 +223,8 @@ class BrowserSession:
                 path = await self._screenshot(run_id, bool(error))
             if not path and not error:
                 error = "Cannot save the screenshot. Check the local run folder."
-        details, evidence = self.monitor.drain()
+        errors, counts = self.monitor.drain()
+        output = tuple(values)
         return StepResult(
-            not error,
-            len(done),
-            url,
-            route,
-            tuple(healed),
-            details,
-            path,
-            expired,
-            error,
-            tuple(results),
-            evidence,
+            not error, len(done), url, route, tuple(healed), errors, path, expired, error, output, counts
         )

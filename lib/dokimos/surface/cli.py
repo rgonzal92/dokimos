@@ -1,5 +1,7 @@
 """Workspace commands. All state belongs to the current application directory."""
 
+from __future__ import annotations
+
 import argparse
 import os
 import shutil
@@ -12,6 +14,7 @@ from importlib.util import find_spec
 from pathlib import Path
 
 from dokimos.store import db
+from dokimos.surface import build_info
 
 WORK = Path(".dokimos")
 CONFIG = WORK / "config.toml"
@@ -45,9 +48,8 @@ def _init() -> None:
     WORK.mkdir(mode=0o700, exist_ok=True)
     template = Path(__file__).parents[1] / "config.example.toml"
     if not CONFIG.is_file():
-        data = template.read_bytes()
         with CONFIG.open("xb") as stream:
-            stream.write(data)
+            stream.write(template.read_bytes())
     with closing(db.connect(DATABASE)):
         print("Workspace ready. Review .dokimos/config.toml before the doctor check.")
 
@@ -80,6 +82,7 @@ def _jira_status(live: bool, timeout: int) -> None:
 
 
 def _doctor(live: bool = False) -> int:
+    print(build_info())
     timeout = 5
     checks = {
         "Python 3.12+": sys.version_info >= (3, 12),
@@ -95,8 +98,13 @@ def _doctor(live: bool = False) -> int:
             checks[name] = False
 
     try:
+        from dokimos.browser.auth import private_dir
         from dokimos.core.config import load_config
 
+        try:
+            private_dir()
+        except (ValueError, PermissionError) as exc:
+            checks[str(exc)] = False
         config = load_config(CONFIG)
         timeout = config.jira.auth_timeout_seconds
         checks[str(CONFIG)] = True
@@ -124,16 +132,7 @@ def _finding(args: argparse.Namespace) -> int:
 
     with closing(db.connect(DATABASE)) as conn:
         if args.action == "add":
-            finding = Finding(
-                args.route,
-                args.title,
-                args.symptom,
-                args.severity,
-                args.ticket,
-                args.endpoint,
-                args.http_status,
-                args.screenshot,
-            )
+            finding = Finding(**{name: getattr(args, name) for name in Finding.__struct_fields__})
             with db.write(conn):
                 finding_id = findings.add_finding(conn, finding)
             print(finding_id)
@@ -180,13 +179,8 @@ def _map(args: argparse.Namespace) -> int:
                    ORDER BY churn_30d DESC,route_pattern LIMIT 10"""
                 )
             )
-        print(
-            fence(
-                "\n".join(lines) or "No matches. Run /dokimos:map or 'dokimos map sync' from the CLI.",
-                max_lines=max(1, len(lines)),
-                max_chars=30000,
-            )
-        )
+        body = "\n".join(lines) or "No matches. Run /dokimos:map or 'dokimos map sync' from the CLI."
+        print(fence(body, max_lines=max(1, len(lines)), max_chars=30000))
     return 0
 
 
@@ -194,14 +188,16 @@ def main() -> int:
     os.environ.setdefault("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1")
     parser = argparse.ArgumentParser(prog="dokimos")
     commands = parser.add_subparsers(dest="command", required=True)
+
+    def group(name: str, help_text: str) -> argparse._SubParsersAction[argparse.ArgumentParser]:
+        return commands.add_parser(name, help=help_text).add_subparsers(dest="action", required=True)
+
     commands.add_parser("init", help="Prepare local settings and storage")
     commands.add_parser("doctor", help="Check the local installation").add_argument(
         "--jira", action="store_true", help="Also check Jira authentication"
     )
     commands.add_parser("mcp", help="Serve the browser tools over standard input and output")
-    mapping = commands.add_parser("map", help="Index application source").add_subparsers(
-        dest="action", required=True
-    )
+    mapping = group("map", "Index application source")
     mapping.add_parser("sync", help="Refresh changed files").add_argument("--full", action="store_true")
     impact = commands.add_parser("impact", help="Find affected pages and rules")
     impact.add_argument("target")
@@ -209,24 +205,20 @@ def main() -> int:
     context = commands.add_parser("context", help="Summarize a ticket, route or symbol")
     context.add_argument("target")
     context.add_argument("--paste", metavar="@FILE", help="Use a local ticket instead of Jira")
-    auth = commands.add_parser("auth", help="Manage local browser sign-in").add_subparsers(
-        dest="action", required=True
-    )
+    auth = group("auth", "Manage local browser sign-in")
     auth.add_parser("login", help="Sign in and close the browser when the application loads")
     auth.add_parser("status", help="Check saved sign-in").add_argument(
         "--live", action="store_true", help="Check the application in a headless browser"
     )
-    actions = commands.add_parser("finding", help="Manage local findings").add_subparsers(
-        dest="action", required=True
-    )
+    actions = group("finding", "Manage local findings")
     add = actions.add_parser("add", help="Record a finding or update its last sighting")
     for field in ("route", "title", "symptom"):
         add.add_argument("--" + field, required=True)
     add.add_argument("--severity", default="medium")
-    add.add_argument("--ticket")
+    add.add_argument("--ticket", dest="ticket_key")
     add.add_argument("--endpoint")
     add.add_argument("--http-status", type=int)
-    add.add_argument("--screenshot")
+    add.add_argument("--screenshot", dest="screenshot_path")
     actions.add_parser("list").add_argument("--search")
     actions.add_parser("show").add_argument("id")
     args = parser.parse_args()

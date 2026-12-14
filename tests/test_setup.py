@@ -50,7 +50,11 @@ def test_marketplace_setup(tmp_path: Path) -> None:
         folder.mkdir(parents=True)
     shutil.copy(root / "scripts/dokimos", plugin / "scripts")
     shutil.copytree(root / "lib", plugin / "lib", ignore=shutil.ignore_patterns("__pycache__"))
-    shutil.copy(root / "uv.lock", plugin)
+    for name in (".claude-plugin", "skills", "hooks"):
+        shutil.copytree(root / name, plugin / name)
+    for name in ("uv.lock", ".mcp.json", "pyproject.toml"):
+        shutil.copy(root / name, plugin)
+
     (tools / "uv").write_text("""#!/bin/sh
 set -eu
 test -f uv.lock
@@ -128,6 +132,20 @@ exit "$SYNC_STATUS"
         (work / name).write_text("preserve")
     invoke("finding", "add", "--route", "/item", "--title", "Keep me", "--symptom", "Example")
 
+    from unittest.mock import patch
+
+    from dokimos.surface import build_info
+    from dokimos.surface.mcp_server import Server
+
+    baseline = build_info()
+    assert build_info(plugin) == baseline
+    with patch("dokimos.surface.mcp_server.build_info", side_effect=lambda: build_info(plugin)):
+        running = Server(work / "state.db")
+        (plugin / "lib/generated.pyc").write_text("ignored")
+        assert build_info(plugin) == baseline
+        with (plugin / "skills/setup/SKILL.md").open("a") as stream:
+            stream.write("\n")
+        assert running.build == baseline != Server(work / "state.db").build == build_info(plugin)
     plugin = plugin.rename(tmp_path / "plugin v2")
     assert invoke("--check") == "READY"
     with (plugin / "uv.lock").open("a") as stream:

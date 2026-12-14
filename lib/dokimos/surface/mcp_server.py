@@ -17,6 +17,7 @@ from dokimos.browser.session import LOGIN, BrowserSession
 from dokimos.core.config import load_config
 from dokimos.core.models import MacroStep
 from dokimos.store import db
+from dokimos.surface import build_info
 
 
 class Act(msgspec.Struct, forbid_unknown_fields=True):
@@ -41,41 +42,25 @@ STRING = {"type": "string"}
 BOOL = {"type": "boolean"}
 STEP = {
     "op": {"enum": get_args(msgspec.structs.fields(MacroStep)[0].type)},
-    "target": STRING,
-    "value": STRING,
-    "scope": STRING,
-    "save_as": STRING,
+    **dict.fromkeys(("target", "value", "scope", "save_as"), STRING),
 }
+STEPS = {
+    "type": "array",
+    "minItems": 1,
+    "maxItems": 20,
+    "items": {"type": "object", "properties": STEP, "required": ["op"]},
+}
+
+
+def tool(name: str, **properties: Any) -> dict[str, Any]:
+    required = {"required": ["steps"]} if "steps" in properties else {}
+    return {"name": name, "inputSchema": {"type": "object", **required, "properties": properties}}
+
+
 TOOLS = [
-    {
-        "name": "browser_act",
-        "inputSchema": {
-            "type": "object",
-            "required": ["steps"],
-            "properties": {
-                "steps": {
-                    "type": "array",
-                    "minItems": 1,
-                    "maxItems": 20,
-                    "items": {"type": "object", "properties": STEP, "required": ["op"]},
-                },
-                "run_id": STRING,
-                "screenshot": BOOL,
-                "save_macro": STRING,
-            },
-        },
-    },
-    {
-        "name": "browser_snapshot",
-        "inputSchema": {
-            "type": "object",
-            "properties": {"scope": STRING, "cursor": STRING, "max_lines": {"type": "integer"}},
-        },
-    },
-    {
-        "name": "browser_reset",
-        "inputSchema": {"type": "object", "properties": {"reload_auth": BOOL}},
-    },
+    tool("browser_act", steps=STEPS, run_id=STRING, screenshot=BOOL, save_macro=STRING),
+    tool("browser_snapshot", scope=STRING, cursor=STRING, max_lines={"type": "integer"}),
+    tool("browser_reset", reload_auth=BOOL),
 ]
 
 
@@ -85,6 +70,7 @@ def content(text: str, failed: bool = False) -> dict[str, Any]:
 
 class Server:
     def __init__(self, database: Path):
+        self.build = build_info()
         self.database = database
         self.session: BrowserSession | None = None
 
@@ -97,7 +83,7 @@ class Server:
         try:
             if isinstance(args, Reset):
                 await self.session.reset(args.reload_auth)
-                return content("Browser reset. Verify the active selection before continuing.")
+                return content(f"{self.build}\nBrowser reset. Verify the active selection before continuing.")
             if isinstance(args, Snapshot):
                 return content(await self.session.snapshot(args.scope, args.max_lines, args.cursor))
             result = await self.session.act(**msgspec.structs.asdict(args))
