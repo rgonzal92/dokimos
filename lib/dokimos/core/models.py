@@ -71,3 +71,4 @@ class StepResult(msgspec.Struct, frozen=True):
     auth_expired: bool = False
     error: str | None = None
     eval_results: tuple[str, ...] = ()
+    evidence: dict[str, int] | None = None

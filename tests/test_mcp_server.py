@@ -43,6 +43,7 @@ async def test_conversation(tmp_path: Path) -> None:
         ]
         act = msgspec.json.decode(await client.tool("browser_act", steps=steps))
         assert act["ok"] and act["steps_completed"] == 3
+        assert act["evidence"] and not any(act["evidence"].values())
         snapshot = await client.tool("browser_snapshot")
         assert "dialog" in snapshot and "Inside" in snapshot and "Submit" in snapshot
         assert "hidden" not in snapshot and "warm" not in snapshot
@@ -53,6 +54,11 @@ async def test_conversation(tmp_path: Path) -> None:
         assert "Inside" not in await client.tool("browser_snapshot")
         await client.tool("browser_act", steps=steps[:1])
         assert "warm" not in await client.tool("browser_act", steps=read)
+        events = [{"op": "click", "target": "role:button:Check"}]
+        evidence = msgspec.json.decode(await client.tool("browser_act", steps=events))["evidence"]
+        assert evidence == dict(
+            console=1, page=1, http=3, graphql_checked=1, graphql_errors=1, graphql_incomplete=0
+        )
         children = descendants(client.proc.pid)
         if Path("/proc/self/task").exists():
             assert len(children) >= 2

@@ -36,6 +36,7 @@ def test_plugin_contract(tmp_path: Path) -> None:
     assert setup.index("--check") < setup.index("explicit approval") < setup.index("--install")
     for step in ("`init`", "`doctor`", "`auth login`", "`auth status --live`", "/mcp", "browser_reset"):
         assert step in setup
+    assert "doctor --jira" in setup and "usage:" in command(tmp_path, "doctor", "--jira", "--help")
     tools: set[str] = set()
     commands = set()
     for name in ("map", "explore", "test"):
@@ -44,7 +45,10 @@ def test_plugin_contract(tmp_path: Path) -> None:
         assert "Never write to Jira" in text and "repository-wide searches" in text
         assert "PASS" in text and "FAIL" in text and "screenshot" in text and "passive" in text
         assert "acli " not in text and "mcp__" not in text
+        if name == "test":
+            assert "missing criteria" in text and "BLOCKED" in text
         if name != "map":
+            assert "graphql_checked" in text and "none observed" in text and "incomplete" in text
             for required in ("errors_observed", "screenshot=true", "BLOCKED", "save_as", ".dokimos/runs/"):
                 assert required in text
         tools.update(re.findall(r"\bbrowser_\w+", text))

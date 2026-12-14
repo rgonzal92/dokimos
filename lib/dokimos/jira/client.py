@@ -17,6 +17,7 @@ class Ticket(NamedTuple):
     description: str
     criteria: str
     comments: str
+    failed: bool = False
 
 
 def ticket_key(target: str, jira: Jira) -> str:
@@ -47,8 +48,8 @@ def flatten_adf(node: Any) -> str:
     return body + "\n" if kind in {"paragraph", "codeBlock", "tableRow"} else body
 
 
-def _parse(raw: str, jira: Jira) -> Ticket:
-    if raw.lstrip().startswith("{"):
+def _parse(raw: str, jira: Jira, *, live: bool = False) -> Ticket:
+    if live or raw.lstrip().startswith("{"):
         doc = msgspec.json.decode(raw, type=dict[str, Any])
         fields = doc.get("fields", doc)
         if not isinstance(fields, dict):
@@ -56,6 +57,8 @@ def _parse(raw: str, jira: Jira) -> Ticket:
         summary = flatten_adf(fields.get("summary"))
         description = flatten_adf(fields.get("description"))
         criteria = flatten_adf(fields.get(jira.acceptance_criteria_field))
+        if not (summary + description + criteria).strip():
+            raise ValueError("Invalid response")
         comments = fields.get("comment") or fields.get("comments") or []
         if isinstance(comments, dict):
             comments = comments.get("comments", [])
@@ -73,7 +76,9 @@ def _parse(raw: str, jira: Jira) -> Ticket:
         tail = description[heading.end() :]
         criteria = re.split(r"(?m)^#{1,6}\s+", tail, maxsplit=1)[0]
         description = description[: heading.start()] + tail[len(criteria) :]
-    return Ticket(*(mask(s).strip() for s in (summary, description, criteria, recent)))
+    return Ticket(
+        mask(summary).strip(), mask(description).strip(), mask(criteria).strip(), mask(recent).strip()
+    )
 
 
 def read_ticket(key: str, jira: Jira, paste: str | None = None) -> Ticket:
@@ -81,6 +86,7 @@ def read_ticket(key: str, jira: Jira, paste: str | None = None) -> Ticket:
         raw = Path(paste.removeprefix("@")).read_text(encoding="utf-8")
         return _parse(raw, jira)
     exe = shutil.which("acli")
+    reason = "missing acli" if not exe else "invalid key"
     if exe and re.fullmatch(r"[A-Z][A-Z0-9_]*-\d+", key):
         fields = "summary,description,comment"
         if jira.acceptance_criteria_field:
@@ -90,11 +96,17 @@ def read_ticket(key: str, jira: Jira, paste: str | None = None) -> Ticket:
                 [exe, "jira", "workitem", "view", key, "--json", "--fields", fields],
                 capture_output=True,
                 stdin=subprocess.DEVNULL,
-                timeout=15,
+                timeout=jira.ticket_timeout_seconds,
                 check=True,
                 encoding="utf-8",
             )
-            return _parse(result.stdout, jira)
-        except (OSError, subprocess.SubprocessError, ValueError):
-            pass
-    return Ticket("[WARN] Jira read unavailable. Use --paste @file.", "", "", "")
+            return _parse(result.stdout, jira, live=True)
+        except subprocess.TimeoutExpired:
+            reason = f"timed out after {jira.ticket_timeout_seconds} seconds"
+        except subprocess.CalledProcessError:
+            reason = "command failed"
+        except OSError:
+            reason = "cannot run acli"
+        except (ValueError, TypeError):
+            reason = "invalid response"
+    return Ticket(f"[WARN] Jira read unavailable ({reason}). Use --paste @file.", "", "", "", True)

@@ -220,15 +220,17 @@ class BrowserSession:
                 path = await self._screenshot(run_id, bool(error))
             if not path and not error:
                 error = "Cannot save the screenshot. Check the local run folder."
+        details, evidence = self.monitor.drain()
         return StepResult(
             not error,
             len(done),
             url,
             route,
             tuple(healed),
-            self.monitor.drain(),
+            details,
             path,
             expired,
             error,
             tuple(results),
+            evidence,
         )

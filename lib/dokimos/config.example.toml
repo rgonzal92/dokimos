@@ -4,6 +4,7 @@ base_url = "https://app.example.test"
 allowed_hosts = []
 auth_hosts = []
 ignore_noise = []
+graphql_paths = []  # Additional exact paths, e.g. ["/query"]
 
 [browser]
 channel = "chrome"  # chrome or msedge
@@ -12,6 +13,8 @@ headless = true
 viewport = { width = 1280, height = 720 }
 
 [jira]
+ticket_timeout_seconds = 90
+auth_timeout_seconds = 5
 # project_key = "DEMO"
 # acceptance_criteria_field = "customfield_10000"
 

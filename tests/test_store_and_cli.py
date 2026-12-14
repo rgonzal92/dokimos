@@ -212,6 +212,8 @@ def test_init_and_doctor(workspace: Path) -> None:
     fake.write_text('#!/bin/sh\necho "private account"\n[ "$*" = "auth status" ]\n')
     fake.chmod(0o700)
     status = run("doctor")
+    assert "unchecked" in status
+    status = run("doctor", "--jira")
     assert "acli authentication" in status and "private account" not in status
     cli.CONFIG.write_text(local.replace('root="."', 'root="missing"'))
     assert "FAIL" in run("doctor", code=1)
@@ -289,3 +291,25 @@ def test_invalid_database_is_preserved(workspace: Path) -> None:
     assert "Cannot complete" in run("init", code=1)
     assert "SQLite" in run("doctor", code=1)
     assert cli.DATABASE.read_bytes() == b"unexpected data"
+
+
+def test_optional_jira(workspace: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from unittest.mock import patch
+
+    run("init")
+    (workspace / "bin/acli").symlink_to(sys.executable)
+    cli.CONFIG.write_text(
+        cli.CONFIG.read_text().replace("auth_timeout_seconds = 5", "auth_timeout_seconds=8")
+    )
+    with patch("subprocess.run") as call:
+        assert cli._doctor(False) == 0
+        call.assert_not_called()
+        call.return_value.returncode = 0
+        assert cli._doctor(True) == 0
+        assert call.call_args.kwargs["timeout"] == 8
+        cli.CONFIG.write_text("broken")
+        call.side_effect = subprocess.TimeoutExpired("private", 0.7)
+        assert cli._doctor(True) == 1
+        assert call.call_args.kwargs["timeout"] == 5
+        output = capsys.readouterr().out
+        assert "timed out" in output and "private" not in output
