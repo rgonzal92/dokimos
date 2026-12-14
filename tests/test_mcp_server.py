@@ -108,3 +108,13 @@ async def test_interrupted_call(tmp_path: Path, sig: signal.Signals | None) -> N
             client.proc.send_signal(sig)
     assert time.monotonic() - start < 2
     assert not any(Path(f"/proc/{pid}").exists() for pid in children)
+
+
+async def test_more(tmp_path: Path) -> None:
+    async with launch(tmp_path) as client:
+        await client.tool("browser_act", steps=[{"op": "goto", "target": "/long"}])
+        tree = await client.tool("browser_snapshot", max_lines=1)
+        cursor = tree.split("next=")[1].split()[0]
+        assert "Choice 1" in await client.tool("browser_snapshot", cursor=cursor)
+        await client.tool("browser_reset")
+        await client.tool("browser_snapshot", cursor=cursor, error=True)

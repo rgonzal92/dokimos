@@ -29,6 +29,7 @@ class Act(msgspec.Struct, forbid_unknown_fields=True):
 class Snapshot(msgspec.Struct, forbid_unknown_fields=True):
     scope: str | None = None
     max_lines: int = 55
+    cursor: str | None = None
 
 
 class Reset(msgspec.Struct, forbid_unknown_fields=True):
@@ -66,7 +67,10 @@ TOOLS = [
     },
     {
         "name": "browser_snapshot",
-        "inputSchema": {"type": "object", "properties": {"scope": STRING, "max_lines": {"type": "integer"}}},
+        "inputSchema": {
+            "type": "object",
+            "properties": {"scope": STRING, "cursor": STRING, "max_lines": {"type": "integer"}},
+        },
     },
     {
         "name": "browser_reset",
@@ -95,7 +99,7 @@ class Server:
                 await self.session.reset(args.reload_auth)
                 return content("Browser reset.")
             if isinstance(args, Snapshot):
-                return content(await self.session.snapshot(args.scope, args.max_lines))
+                return content(await self.session.snapshot(args.scope, args.max_lines, args.cursor))
             result = await self.session.act(**msgspec.structs.asdict(args))
             return content(msgspec.json.encode(result).decode(), not result.ok)
         except (InvalidToken, PermissionError):

@@ -52,7 +52,7 @@ async def app(browser: BrowserSession) -> BrowserSession:
 
 
 def ref(snapshot: str, label: str) -> str:
-    match = re.search(r"((?:f\d+)?e\d+) " + label, snapshot)
+    match = re.search(r"(s\d+:(?:f\d+)?e\d+) " + label, snapshot)
     assert match, snapshot
     return match[1]
 
@@ -62,9 +62,12 @@ async def test_heal_frame_and_replay(app: BrowserSession, monkeypatch: pytest.Mo
     assert start.ok and start.matched_route == "/items/:id"
     snapshot = await app.snapshot()
     submit = ref(snapshot, "button Submit")
-    assert submit.startswith("f1e")
-    assert "Submit" in await app.snapshot(scope="f1")
-    details = ref(await app.snapshot(), "button Details")
+    assert ":f1e" in submit
+    assert "Submit" in await app.snapshot(scope=submit.split("e")[0])
+    current = await app.snapshot()
+    details = ref(current, "button Details")
+    assert "Stale" in str((await app.act([Step("click", submit)])).error)
+    submit = ref(current, "button Submit")
     result = await app.act(
         [Step("click", submit, save_as="submit_order"), Step("click", details)], save_macro="order"
     )
@@ -176,8 +179,8 @@ async def test_snapshots_actions_and_storage(app: BrowserSession) -> None:
     with pytest.raises(ValueError):
         await app.act([Step("eval", value="1")], save_macro="avoid")
     assert not (await app.act([Step("wait", "testid:v1", scope="f1")])).ok
-    await app.snapshot()
-    assert (await app.act([Step("wait", "testid:v1", scope="f1")])).ok
+    frame = ref(await app.snapshot(), "button Submit").split("e")[0]
+    assert (await app.act([Step("wait", "testid:v1", scope=frame)])).ok
     result = await app.act([Step("eval", value="({password:'hidden', choice:region.value})")])
     assert "hidden" not in result.eval_results[0] and '"B"' in result.eval_results[0]
     await app.act([Step("goto", "/long")])
@@ -208,22 +211,34 @@ async def test_expiration_and_reset(app: BrowserSession) -> None:
     assert await app.page.evaluate("localStorage.sample") is None
 
 
-async def test_live_session(app: BrowserSession) -> None:
+async def test_live_session(app: BrowserSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    context = app.page.context
+    exports = AsyncMock(wraps=context.storage_state)
+    monkeypatch.setattr(context, "storage_state", exports)
+    opened: list[Page] = []
+    context.on("page", opened.append)
     await app.page.context.add_cookies([{"url": app.cfg.app.base_url, "name": "sample", "value": "yes"}])
 
     async def close_tab() -> None:
         await app.page.wait_for_url(app.cfg.app.base_url + "/")
+        await app.page.wait_for_selector("#form")
+        await asyncio.sleep(1.1)
+        assert not opened and not exports.await_count
         await app.page.close()
 
     async with asyncio.TaskGroup() as group:
         group.create_task(close_tab())
         state = await auth.login_interactive(app.page, app.cfg.app)
+    exports.assert_awaited_once_with(indexed_db=True)
     assert auth.auth_status(state) == "VALID"
     cfg = WorkspaceConfig(App(app.cfg.app.base_url + "/session"), app.cfg.browser)
     valid, expired = await asyncio.gather(
         auth._online(app.cfg, False, state), auth._online(cfg, False, state)
     )
     assert (valid, expired) == ("VALID", "EXPIRED")
+    app_url = app.cfg.app.base_url
+    redirected = WorkspaceConfig(App(app_url + "/redirect", auth_hosts=("localhost",)), app.cfg.browser)
+    assert await auth._online(redirected, False, state) == "EXPIRED"
 
 
 async def test_observation_batches() -> None:
@@ -291,3 +306,80 @@ async def test_observation_batches() -> None:
     finish.set()
     await task
     assert not any(monitor.drain()[1].values()) and counts["graphql_errors"] == 3
+
+
+async def test_grid_continuation(app: BrowserSession) -> None:
+    await app.act([Step("goto", "/long")])
+    first = await app.snapshot(max_lines=1)
+    cursor = first.split("next=")[1].split()[0]
+    assert len(first.splitlines()) == 3
+    with pytest.raises(ValueError):
+        await app.snapshot("bad", cursor=cursor)
+    with pytest.raises(ValueError):
+        await app.snapshot(cursor=cursor + "0")
+    items: list[int] = []
+    part = first
+    while True:
+        body = "\n".join(part.splitlines()[1:-1])
+        assert len(body) <= 6000 and len(body.splitlines()) <= 200 and "hidden" not in body
+        items.extend(map(int, re.findall(r"Choice (\d+)", body)))
+        if "next=" not in body:
+            break
+        part = await app.snapshot(max_lines=200, cursor=body.split("next=")[-1].split()[0])
+    assert items == list(range(270))
+    assert (await app.act([Step("click", ref(part, "button Finish"))])).ok
+    assert await app.page.title() == "Done"
+    current = await app.snapshot()
+    cursor = current.split("next=")[1].split()[0]
+    await app.act([Step("wait", ref(current, "button Choice 0"))])
+    with pytest.raises(ValueError):
+        await app.snapshot(cursor=cursor)
+    await app.snapshot()
+    with pytest.raises(ValueError):
+        await app.snapshot(cursor=cursor)
+
+
+async def test_stale_wait_and_mount(app: BrowserSession) -> None:
+    await app.act([HOME])
+    await app.page.evaluate("""() => {
+        window.clicks=0
+        const button=document.createElement("button")
+        button.id="later"
+        button.onclick=()=>{clicks++; history.pushState({}, "", "/items/42")}
+        button.innerText="Change"
+        document.body.append(button)
+    }""")
+    old = ref(await app.snapshot(), "button Change")
+    result = await app.act([Step("click", old, save_as="change"), Step("wait", old)])
+    assert result.steps_completed == 1 and "Stale" in str(result.error)
+    assert (await app.act([Step("wait", "role:button:Change")])).ok
+    assert await app.page.evaluate("clicks") == 1
+    current = ref(await app.snapshot(), "button Change")
+    assert (await app.act([Step("wait", current)])).ok
+    await app.page.evaluate("""()=>{
+        const control=later
+        control.remove()
+        control.hidden=true
+        setTimeout(()=>document.body.append(control),1250)
+        setTimeout(()=>control.hidden=false,1550)
+    }""")
+    assert "Stale" in str((await app.act([Step("wait", current)])).error)
+    assert (await app.act([Step("wait", "change")])).ok
+    assert await app.page.evaluate("clicks") == 1
+    current = ref(await app.snapshot(), "button Change")
+    await app.page.frame_locator("#form").locator("body").evaluate("()=>location.reload()")
+    await app.page.frame_locator("#form").locator("body").wait_for()
+    assert "Stale" in str((await app.act([Step("wait", current)])).error)
+    for target, reason in [
+        ("does_not_exist", "Unknown intent"),
+        ("css:[", "Invalid selector"),
+        ("e1", "Stale"),
+    ]:
+        assert reason in str((await app.act([Step("wait", target)])).error)
+    await app.reset(False)
+    await app.act([HOME])
+    fresh = ref(await app.snapshot(), "button Open")
+    assert fresh.split(":")[0] != old.split(":")[0]
+    assert "Stale" in str((await app.act([Step("click", old)])).error)
+    app.page.set_default_timeout(50)
+    assert "timed out" in str((await app.act([Step("wait", "text:Missing")])).error)

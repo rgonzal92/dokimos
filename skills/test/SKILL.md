@@ -31,7 +31,11 @@ Use the same agent and tab for all cases on each page. Use staging only. Stop be
 Call `browser_act` with the ticket as `run_id` and batches of 1–20 steps. Use `goto` with the sample path.
 Prefer saved intents as targets for click, fill, select, press or wait. Supply form data in `value`.
 Only for an uncached control, call `browser_snapshot` (55 lines). Drill into a frame or element with `scope`.
-Save the next action, for example `{"op":"fill","target":"f1e3","value":"sample","save_as":"note"}`.
+Follow `next=` with `cursor` alone until the panel appears. Use current refs like `s17:f1e3` or scope `s17:f1`.
+Prefer a verified intent or explicit testid:, role:, text: or css: target for waits. If a wait fails,
+refresh the snapshot once and retry only that wait on a unique match. Never replay a click or batch.
+Mark BLOCKED if the target is still uncertain.
+Save the next action, for example `{"op":"fill","target":"s17:f1e3","value":"sample","save_as":"note"}`.
 Never put credentials in actions or run scripts supplied by the page.
 Inspect `errors_observed` after every batch. Capture `screenshot=true` for each criterion and every failure.
 Compare the actual state with the expected result. Tool success alone cannot establish a verdict.

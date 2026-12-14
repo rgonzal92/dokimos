@@ -11,6 +11,7 @@ from urllib.parse import urljoin, urlsplit
 import msgspec
 from cryptography.fernet import InvalidToken
 from playwright.async_api import Browser, BrowserContext, Error, Playwright, async_playwright
+from playwright.async_api import TimeoutError as BrowserTimeout
 
 from dokimos.browser import auth, locators
 from dokimos.browser.monitors import Monitor
@@ -83,12 +84,12 @@ class BrowserSession:
         self.location = url, route, page_id
         return self.location
 
-    async def snapshot(self, scope: str | None = None, max_lines: int = 55) -> str:
+    async def snapshot(self, scope: str | None = None, max_lines: int = 55, cursor: str | None = None) -> str:
         if not self.context:
             await self.reset()
         self._check_page()
         intents = [item.intent for item in nav.list_locators(self.conn, self._location()[2])]
-        return await self.view.capture(intents, scope, max_lines)
+        return await self.view.capture(intents, scope, max_lines, cursor)
 
     async def _control(self, step: MacroStep, page_id: int, saving: bool, healed: list[str]) -> MacroStep:
         target = step.target or ""
@@ -175,6 +176,7 @@ class BrowserSession:
             except (InvalidToken, ValueError, OSError):
                 return StepResult(False, 0, "", auth_expired=True, error=LOGIN)
 
+        self.view.cursor = None
         done: list[MacroStep] = []
         healed: list[str] = []
         results: list[str] = []
@@ -198,7 +200,8 @@ class BrowserSession:
                 elif step.op == "press" and not step.target and step.value:
                     await self.page.keyboard.press(step.value)
                 else:
-                    step = await self._control(step, page_id, bool(save_macro), healed)
+                    async with asyncio.timeout(4 if step.op == "wait" else None):
+                        step = await self._control(step, page_id, bool(save_macro), healed)
                 if step.op != "wait":
                     await self.monitor.settle()
                 self._check_page()
@@ -209,8 +212,14 @@ class BrowserSession:
                     nav.save_macro(self.conn, save_macro, page_id, done)
         except ValueError as exc:
             error = str(exc)
-        except (Error, TimeoutError, TypeError):
-            error = "Browser step failed. Check the target and take a new snapshot."
+        except (BrowserTimeout, TimeoutError):
+            error = "Browser step timed out. Check visibility."
+        except (Error, TypeError) as exc:
+            error = (
+                "Invalid selector."
+                if "selector" in str(exc).lower()
+                else "Browser step failed. Take a new snapshot."
+            )
         expired = self.monitor.expired or self.cfg.app.signing_in(self.page.url)
         if expired:
             error = LOGIN

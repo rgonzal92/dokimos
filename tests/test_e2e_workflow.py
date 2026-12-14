@@ -48,6 +48,7 @@ def test_plugin_contract(tmp_path: Path) -> None:
         if name == "test":
             assert "missing criteria" in text and "BLOCKED" in text
         if name != "map":
+            assert "cursor" in text and "never replay" in text.lower()
             assert "graphql_checked" in text and "none observed" in text and "incomplete" in text
             for required in ("errors_observed", "screenshot=true", "BLOCKED", "save_as", ".dokimos/runs/"):
                 assert required in text
@@ -63,7 +64,7 @@ def test_plugin_contract(tmp_path: Path) -> None:
 
 
 def _ref(snapshot: str, label: str) -> str:
-    match = re.search(r"((?:f\d+)?e\d+) " + label, snapshot)
+    match = re.search(r"(s\d+:(?:f\d+)?e\d+) " + label, snapshot)
     assert match, snapshot
     return match[1]
 
