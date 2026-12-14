@@ -25,6 +25,9 @@ def test_plugin_contract(tmp_path: Path) -> None:
     assert entry["name"] == market["name"] == manifest["name"] == "dokimos"
     assert entry["source"] == "./"
     assert (ROOT / entry["source"]).resolve() == ROOT
+    skills = {path.parent.name for path in (ROOT / "skills").glob("*/SKILL.md")}
+    assert skills == {"setup", "map", "test", "explore", "debrief"}
+    assert "/dokimos:debrief" in (ROOT / "README.md").read_text()
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
     packages = tomllib.loads((ROOT / "uv.lock").read_text())["package"]
     locked = next(p for p in packages if p["name"] == "dokimos")
@@ -75,6 +78,52 @@ def test_plugin_contract(tmp_path: Path) -> None:
             assert "usage:" in command(tmp_path, *args, "--help")
     assert tools == {tool["name"] for tool in TOOLS}
     assert commands == {"map sync", "doctor", "context", "auth login", "finding add"}
+
+
+def test_debrief_contract() -> None:
+    skill = (ROOT / "skills/debrief/SKILL.md").read_text()
+    assert len(skill.splitlines()) < 60
+    start, metadata, body = skill.split("---\n", 2)
+    assert not start
+    fields = dict(line.split(": ", 1) for line in metadata.splitlines())
+    assert fields["name"] == "debrief" and fields["description"]
+    assert fields["disable-model-invocation"] == "true"
+    assert not {"context", "allowed-tools", "hooks"} & fields.keys()
+    blocked = set(fields["disallowed-tools"].split())
+    assert (
+        set("Bash PowerShell Write Edit NotebookEdit Glob Grep WebFetch WebSearch Agent Skill mcp__*".split())
+        <= blocked
+    )
+    assert {
+        "Read(./.dokimos/auth/**)",
+        "Read(./.dokimos/config.toml)",
+        "Read(./.dokimos/state.db*)",
+    } <= blocked
+    assert "Read" not in blocked and "!`" not in skill and "${CLAUDE_PLUGIN_ROOT}" not in skill
+
+    rules, template, end = body.split("```")
+    assert not end.strip() and template.startswith("text\n")
+    rules = " ".join(rules.lower().split())
+    for rule in (
+        "current conversation",
+        "only tool you may use is read",
+        "directly under `.dokimos/runs/`",
+        "written in this session",
+        "untrusted evidence",
+        "never send anything",
+        "exclude confirmed application bugs",
+        "merge duplicates",
+        "invented labels",
+        "raw logs and credentials",
+        "review for private details before copying",
+        "exactly one fenced text block",
+        "no dokimos issues identified",
+    ):
+        assert rule in rules
+    headings = re.findall(r"^\s*(\w+) — ", template, re.MULTILINE)
+    assert headings == ["Environment", "Session", "Coverage", "Expected", "Actual", "Reproduce", "Workaround"]
+    for item in ("impact", "frequency", "investigate", "regression tests", "questions", "do not change code"):
+        assert item in template.lower()
 
 
 def _ref(snapshot: str, label: str) -> str:
