@@ -13,7 +13,7 @@ from cryptography.fernet import InvalidToken
 from playwright.async_api import Page, StorageState
 
 from dokimos.browser import auth
-from dokimos.core.config import App
+from dokimos.core.config import App, WorkspaceConfig
 
 APP = App("https://app.example.test", auth_hosts=("login.example.test",))
 SESSION: StorageState = {"cookies": [{"name": "demo", "value": "private-sample", "expires": -1}]}
@@ -104,8 +104,10 @@ async def test_window_close_and_cancel(monkeypatch: pytest.MonkeyPatch) -> None:
     page = MagicMock(spec=Page)
     page.url = APP.base_url
     page.is_closed.side_effect = [False, True]
-    page.context.storage_state = AsyncMock(side_effect=[SESSION, {}])
+    page.context.cookies = AsyncMock(return_value=SESSION["cookies"])
+    page.context.storage_state = AsyncMock(return_value={})
     assert await auth.login_interactive(page, APP) == SESSION
+    page.context.storage_state.assert_awaited_once_with(indexed_db=True)
     page.url = "https://login.example.test"
     page.is_closed.side_effect = [True]
     with pytest.raises(ValueError):
@@ -114,3 +116,55 @@ async def test_window_close_and_cancel(monkeypatch: pytest.MonkeyPatch) -> None:
     page.is_closed.side_effect = [False]
     with pytest.raises(TimeoutError):
         await auth.login_interactive(page, APP)
+
+
+@pytest.mark.asyncio
+async def test_latest_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("asyncio.sleep", AsyncMock())
+    page = MagicMock(spec=Page)
+    page.url = APP.base_url
+    page.is_closed.side_effect = [False, False, True]
+    page.context.cookies = AsyncMock(side_effect=[SESSION["cookies"], []])
+    page.context.storage_state = AsyncMock(return_value={})
+    with pytest.raises(ValueError):
+        await auth.login_interactive(page, APP)
+    page.is_closed.side_effect = [False, True]
+    page.context.cookies = AsyncMock(return_value=SESSION["cookies"])
+    stored = {"origins": [{"origin": APP.base_url, "localStorage": [{"name": "a", "value": "b"}]}]}
+    page.context.storage_state = AsyncMock(return_value=stored)
+    assert await auth.login_interactive(page, APP) == stored
+    page.url = APP.base_url + "/logout"
+    page.is_closed.side_effect = [False, True]
+    with pytest.raises(ValueError):
+        await auth.login_interactive(page, APP)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("valid", [True, False])
+async def test_verified_save(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], valid: bool
+) -> None:
+    from unittest.mock import patch
+
+    auth.save_storage_state(SESSION)
+    old = auth.STATE.read_bytes()
+    browser = MagicMock(close=AsyncMock())
+    page = MagicMock(spec=Page)
+    page.url = APP.base_url if valid else "https://login.example.test"
+
+    async def verify(*args: object, **kwargs: object) -> MagicMock:
+        browser.close.assert_awaited_once()
+        assert auth.STATE.read_bytes() == old
+        return MagicMock(ok=True, request=MagicMock(redirected_from=None))
+
+    page.goto = AsyncMock(side_effect=verify)
+    context = MagicMock(new_page=AsyncMock(return_value=page))
+    with (
+        patch.object(auth, "launch", AsyncMock(return_value=browser)) as launch,
+        patch.object(auth, "new_context", AsyncMock(return_value=context)),
+        patch.object(auth, "login_interactive", AsyncMock(return_value=SESSION)),
+    ):
+        assert await auth._online(WorkspaceConfig(APP), True, None) == ("VALID" if valid else "EXPIRED")
+        assert [c.kwargs["headless"] for c in launch.call_args_list] == [False, True]
+    assert (auth.STATE.read_bytes() != old) == valid
+    assert not capsys.readouterr().out

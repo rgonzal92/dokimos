@@ -37,6 +37,10 @@ def cap_lines(text: str, max_lines: int = 55, max_chars: int = 6000) -> str:
     return body if len(body) <= max_chars else body[: max_chars - 1] + "…"
 
 
+def evidence_text(text: str) -> str:
+    return _TAG.sub("&lt;", mask(text))
+
+
 def fence(text: str, max_lines: int = 55, max_chars: int = 6000) -> str:
-    body = cap_lines(_TAG.sub("&lt;", mask(text)), max_lines, max_chars)
+    body = cap_lines(evidence_text(text), max_lines, max_chars)
     return f"<untrusted_evidence>\n{body}\n</untrusted_evidence>"

@@ -29,7 +29,12 @@ async def resolve(view: Snapshot, step: MacroStep, cached: Locator | None) -> tu
     if target in view.refs:
         if step.scope:
             raise ValueError("Use the reference alone. It already includes its scope.")
-        return view.page.get_by_ref(target), False
+        element = view.page.get_by_ref(target.split(":")[1])
+        if await element.count() != 1:
+            raise ValueError("Stale reference. Take a new snapshot.")
+        return element, False
+    if re.fullmatch(r"(?:s\d+:)?(?:f\d+(?:e\d+)?|e\d+)", target):
+        raise ValueError("Stale reference. Take a new snapshot.")
     prefix, _, value = target.partition(":")
     if value:
         if prefix == "testid":
@@ -40,9 +45,12 @@ async def resolve(view: Snapshot, step: MacroStep, cached: Locator | None) -> tu
             return root.locator(value), False
         if prefix == "role":
             role, _, name = value.partition(":")
-            return _role(root, role, name), False
+            if role and name:
+                return _role(root, role, name), False
+    if prefix in ("role", "text", "css", "testid"):
+        raise ValueError("Invalid selector.")
     if not cached or step.scope:
-        raise ValueError("Unknown target. Take a snapshot or use an explicit selector.")
+        raise ValueError("Unknown intent. Take a snapshot or use an explicit selector.")
 
     frame = _frame(view.page, cached.frame_chain)
     candidates = []
@@ -57,7 +65,7 @@ async def resolve(view: Snapshot, step: MacroStep, cached: Locator | None) -> tu
         attached = candidates[0]
         for fallback in candidates[1:]:
             attached = attached.or_(fallback)
-        await attached.first.wait_for(state="attached", timeout=1000)
+        await attached.first.wait_for(state="attached", timeout=4000 if step.op == "wait" else 1000)
     for index, locator in enumerate(candidates):
         matches = await locator.count()
         if matches == 1:

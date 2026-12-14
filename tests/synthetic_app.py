@@ -77,7 +77,14 @@ def reply(path: str, port: int, frame_port: int) -> tuple[int, str, str]:
     if path == "/inner":
         return 200, html, '<button data-testid="deep" onclick="this.title = 1">Details</button>'
     if path == "/long":
-        return 200, html, "".join(f"<button>Choice {i}</button>" for i in range(80))
+        grid = "".join(f"<button>Choice {i} {'x' * 150 if i > 65 else ''}</button>" for i in range(270))
+        return (
+            200,
+            html,
+            grid
+            + """<aside><input value="hidden">
+                <button onclick="document.title='Done'">Finish</button></aside>""",
+        )
     if path == "/favicon.ico":
         return 204, html, ""
     return (

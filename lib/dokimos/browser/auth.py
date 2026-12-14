@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import stat
 import sys
 import tempfile
@@ -16,7 +17,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from dokimos.core.config import App, WorkspaceConfig
 
 if TYPE_CHECKING:
-    from playwright.async_api import Browser, BrowserContext, Page, Playwright, StorageState
+    from playwright.async_api import Browser, BrowserContext, Frame, Page, Playwright, StorageState
 
 STATE = Path(".dokimos/auth/state.enc")
 LOGIN_TIMEOUT = 600
@@ -93,67 +94,78 @@ async def new_context(browser: Browser, cfg: WorkspaceConfig, state: StorageStat
     )
 
 
+def _eligible(url: str, app: App) -> bool:
+    return app.allowed(url) and not re.search(r"/(?:log[-_]?out|sign[-_]?out|login|sign[-_]?in)\b", url, re.I)
+
+
 async def login_interactive(page: Page, app: App) -> StorageState:
     import asyncio
 
-    from playwright.async_api import Error
+    latest: StorageState = {}
 
-    latest = None
+    def invalidate(frame: Frame) -> None:
+        nonlocal latest
+        if frame == page.main_frame:
+            latest = {}
+
+    page.on("framenavigated", invalidate)
+
     async with asyncio.timeout(LOGIN_TIMEOUT):
         response = await page.goto(app.base_url, wait_until="domcontentloaded")
         if not response or not response.ok:
             raise ValueError("Could not open the application")
         # Closing the last window can discard session cookies before the final export.
         while not page.is_closed():
-            if app.allowed(page.url):
-                try:
-                    latest = await page.context.storage_state(indexed_db=True)
-                except Error:
-                    if not page.is_closed():
-                        raise
-            else:
-                latest = None
+            latest = {"cookies": [*await page.context.cookies()]} if _eligible(page.url, app) else {}
             await asyncio.sleep(0.5)
-    if not app.allowed(page.url):
-        raise ValueError("Finish sign-in before closing the browser")
-    try:
+        if not _eligible(page.url, app):
+            raise ValueError("Finish sign-in before closing the browser")
         final = await page.context.storage_state(indexed_db=True)
-        if final.get("cookies") or not latest:
-            return final
-    except Error:
-        if not latest:
-            raise
-    return latest
+        candidate = final if final.get("cookies") or final.get("origins") else latest
+        if auth_status(candidate) != "VALID":
+            raise ValueError("No usable sign-in")
+        return candidate
+
+
+async def _verify(page: Page, app: App) -> str:
+    from dokimos.browser.monitors import Monitor
+
+    monitor = Monitor(page, app)
+    response = await page.goto(app.base_url, wait_until="domcontentloaded")
+    await monitor.settle()
+    if not _eligible(page.url, app) or monitor.expired:
+        return "EXPIRED"
+    if not response or not response.ok:
+        raise ValueError("Unable to verify login")
+    previous = response.request.redirected_from
+    while previous:
+        if not _eligible(previous.url, app):
+            return "EXPIRED"
+        previous = previous.redirected_from
+    return "VALID"
 
 
 async def _online(cfg: WorkspaceConfig, login: bool, state: StorageState | None) -> str:
     from playwright.async_api import Error, async_playwright
 
-    from dokimos.browser.monitors import Monitor
-
     try:
         async with async_playwright() as pw:
-            browser = await launch(pw, cfg, headless=not login)
+            if login:
+                browser = await launch(pw, cfg, headless=False)
+                try:
+                    context = await new_context(browser, cfg, None)
+                    state = await login_interactive(await context.new_page(), cfg.app)
+                finally:
+                    await browser.close()
+            browser = await launch(pw, cfg, headless=True)
             try:
-                context = await new_context(browser, cfg, None if login else state)
-                page = await context.new_page()
-                if login:
-                    state = await login_interactive(page, cfg.app)
-                    save_storage_state(state)
-                    for host in sorted({c["domain"] for c in state.get("cookies", [])}):
-                        expiry = min(c["expires"] for c in state["cookies"] if c["domain"] == host)
-                        print(host, "session" if expiry < 0 else time.ctime(expiry))
-                    return auth_status(state)
-                monitor = Monitor(page, cfg.app)
-                response = await page.goto(cfg.app.base_url, wait_until="domcontentloaded")
-                await monitor.settle()
-                if cfg.app.signing_in(page.url) or monitor.expired:
-                    return "EXPIRED"
-                if not response or not response.ok or not cfg.app.allowed(page.url):
-                    raise ValueError("Unable to verify login")
-                return "VALID"
+                context = await new_context(browser, cfg, state)
+                status = await _verify(await context.new_page(), cfg.app)
             finally:
                 await browser.close()
+            if login and state and status == "VALID":
+                save_storage_state(state)
+            return status
     except (Error, TimeoutError) as exc:
         raise ValueError("Browser unavailable or timed out") from exc
 
