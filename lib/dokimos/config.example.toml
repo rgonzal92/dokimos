@@ -1,0 +1,22 @@
+# Keep this file in the local workspace. Never enter passwords or tokens here.
+[app]
+base_url = "https://app.example.test"
+allowed_hosts = []
+auth_hosts = []
+ignore_noise = []
+
+[browser]
+channel = "chrome"  # chrome or msedge
+# executable_path = "/path/to/chromium"
+headless = true
+viewport = { width = 1280, height = 720 }
+
+[jira]
+# project_key = "DEMO"
+# acceptance_criteria_field = "customfield_10000"
+
+# Repeat for each source folder. Relative paths start at the workspace root.
+# [[repos]]
+# id = "web"
+# root = "."
+# role = "frontend"  # frontend, backend or tests

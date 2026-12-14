@@ -1,0 +1,62 @@
+"""Values shared across storage, browser and command-line tools."""
+
+from typing import Literal
+
+import msgspec
+
+
+class Locator(msgspec.Struct, frozen=True):
+    page_id: int
+    intent: str
+    frame_chain: str = ""
+    test_id: str | None = None
+    aria_role: str | None = None
+    aria_name: str | None = None
+    stable_selector: str | None = None
+
+
+class MacroStep(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    op: Literal["goto", "click", "fill", "select", "press", "wait", "eval"]
+    target: str | None = None
+    value: str | None = None
+    scope: str | None = None
+    save_as: str | None = None
+
+
+class CodeNode(msgspec.Struct, frozen=True):
+    repo_id: str
+    rel_path: str
+    kind: str
+    name: str
+    terms: str
+    line: int | None = None
+    attrs: str | None = None
+
+
+class Constraint(msgspec.Struct, frozen=True):
+    node_id: int
+    field: str
+    rule: str
+    value: str = ""
+
+
+class Finding(msgspec.Struct, frozen=True):
+    route: str
+    title: str
+    symptom: str
+    severity: str = "medium"
+    ticket_key: str | None = None
+    endpoint: str | None = None
+    http_status: int | None = None
+    screenshot_path: str | None = None
+
+
+class StepResult(msgspec.Struct, frozen=True):
+    ok: bool
+    steps_completed: int
+    current_url: str
+    matched_route: str | None = None
+    healed_locators: tuple[str, ...] = ()
+    errors_observed: tuple[str, ...] = ()
+    screenshot_path: str | None = None
+    auth_expired: bool = False

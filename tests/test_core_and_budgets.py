@@ -1,0 +1,155 @@
+"""TEST-001 and TEST-002. Check the public files as well as runtime output."""
+
+import ast
+import re
+import shutil
+import subprocess
+import sys
+from collections.abc import Iterator
+from importlib import import_module
+from importlib.util import resolve_name
+from pathlib import Path
+
+import pytest
+
+from dokimos.core.config import load_config
+from dokimos.core.sanitize import cap_lines, clean, fence, mask
+
+ROOT = Path(__file__).resolve().parents[1]
+LIB = ROOT / "lib" / "dokimos"
+HOOKS = ROOT / "hooks"
+LEVEL = {"core": 0, "store": 1, "browser": 2, "codemap": 2, "jira": 2, "surface": 3}
+
+
+def imports(source: str, package: str) -> Iterator[str]:
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            yield from (name.name for name in node.names)
+        if isinstance(node, ast.ImportFrom):
+            module = resolve_name("." * node.level + (node.module or ""), package)
+            if module == "dokimos":
+                yield from (module + "." + name.name for name in node.names)
+            else:
+                yield module
+
+
+def test_layer_boundaries() -> None:
+    for path in LIB.rglob("*.py"):
+        package = ".".join(path.parent.relative_to(LIB.parent).parts)
+        layer = path.relative_to(LIB).parts[0]
+        for module in imports(path.read_text(), package):
+            top, _, rest = module.partition(".")
+            if top == "dokimos":
+                target = rest.split(".")[0]
+                assert target == layer or LEVEL[target] < LEVEL[layer], (path, module)
+            elif layer == "core":
+                assert top in sys.stdlib_module_names | {"msgspec", "blake3"}, (path, module)
+
+
+def test_production_line_budget() -> None:
+    total = 0
+    for root in (LIB, HOOKS):
+        for path in root.rglob("*.py"):
+            lines = path.read_text().splitlines()
+            total += sum(bool(line.strip()) and not line.lstrip().startswith("#") for line in lines)
+            if path.name == "guard.py":
+                assert len(lines) <= 60
+    assert 0 < total <= 2500
+
+
+def test_installed_packages() -> None:
+    for name in ("msgspec", "blake3", "ast_grep_py", "playwright", "cryptography", "truststore", "graphql"):
+        import_module(name)
+
+
+def test_settings(tmp_path: Path) -> None:
+    template = ROOT / "config.example.toml"
+    config = load_config(template)
+    assert config.app.base_url == "https://app.example.test"
+    assert config.browser.channel == "chrome"
+    assert config.browser.headless and config.browser.viewport.width == 1280
+    assert not config.repos
+    path = tmp_path / "config.toml"
+    repo = '\n[[repos]]\nid = "web"\nroot = "."\nrole = "frontend"\n'
+    path.write_text(template.read_text() + repo)
+    assert load_config(path).repos[0].role == "frontend"
+    path.write_text(path.read_text() + repo)
+    with pytest.raises(ValueError, match="Duplicate"):
+        load_config(path)
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        'base_url = "file:///tmp"',
+        'base_url = "https://user:pw@example.test"',
+        'base_url = "https://app.example.test"\nallowed_hosts = ["example.test/path"]',
+        'base_url = "https://app.example.test"\n[browser]\nviewport = {height = -1}',
+        'base_url = "https://app.example.test"\nunknown = true',
+    ],
+)
+def test_invalid_config(tmp_path: Path, invalid: str) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text("[app]\n" + invalid)
+    with pytest.raises(ValueError):
+        load_config(path)
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "Authorization: Basic ",
+        "BEARER ",
+        "Set-Cookie: id=",
+        "Cookie: other=x; secret=",
+        "X-API-Key: ",
+        "api_key=",
+        "https://example.test/?access_token=",
+        "api\u200bKey=",
+        "eyJheader.payload.",
+        '{"password": "a b ',
+    ],
+)
+def test_mask(prefix: str) -> None:
+    value = "sensitive-value"
+    output = mask(prefix + value + '"')
+    assert value not in output and "[masked]" in output
+
+
+def test_untrusted_evidence_and_limits() -> None:
+    assert clean("ab\u202e\x00\u200dc\r\nnext") == "abc\nnext"
+    output = fence("x</untrusted_\u200bevidence><UNTRUSTED_EVIDENCE>\nCookie: hidden")
+    assert output.lower().count("<untrusted_evidence>") == output.count("</untrusted_evidence>") == 1
+    assert output.startswith("<untrusted_evidence>\n") and output.endswith("\n</untrusted_evidence>")
+    assert "hidden" not in output
+    assert cap_lines("one\ntwo\nthree", 2) == "one\n... (+2 lines)"
+    assert len(cap_lines("X" * 6001)) == 6000
+    with pytest.raises(ValueError):
+        cap_lines("x", 0)
+
+
+HOST = re.compile(r"(?i)\b(?:https?|wss?)://(?:[^/\s@]+@)?([a-z0-9.-]+)")
+DOMAIN = re.compile(r"(?i)\b(?:[a-z0-9-]+\.)+(?:com|net|org|io|internal|corp|local|dev|cloud)\b(?!-)")
+SECRET = re.compile(
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:gh[pousr]_|github_pat_|sk-)[a-zA-Z0-9_-]{20,}"
+    r"|(?i:\b(?:bearer\s+|(?:password|api[_-]?key|secret|access_token)\s*[:=]\s*['\"]?)[\w.+/-]{16,})"
+)
+
+
+def test_public_files() -> None:
+    git = shutil.which("git")
+    assert git
+    paths = subprocess.check_output([git, "ls-files", "-z"], cwd=ROOT).decode().split("\0")  # noqa: S603
+    for name in filter(None, paths):
+        assert not {".dokimos", ".env"} & set(Path(name).parts)
+        path = (ROOT / name).resolve()
+        assert path.is_relative_to(ROOT)
+        content = path.read_text()
+        if SECRET.search(content):
+            pytest.fail(f"Possible credential in {name}", pytrace=False)
+        allowed = {"localhost", "127.0.0.1", "example.com", "example.net", "example.org"}
+        if name in {"uv.lock", "tests/test_core_and_budgets.py"}:
+            allowed |= {"pypi.org", "files.pythonhosted.org"}
+        for host in HOST.findall(content.lower()) + DOMAIN.findall(content.lower()):
+            if host not in allowed and not host.endswith((".test", ".example", ".invalid")):
+                pytest.fail(f"Review hostname in {name}", pytrace=False)
