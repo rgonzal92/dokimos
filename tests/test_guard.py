@@ -59,6 +59,10 @@ def test_scope() -> None:
         ("wget --method=PUT https://other.example.test", "ask"),
         ("xh DELETE https://other.example.test", "ask"),
         ("curl -X POST https://stage.example.test", ""),
+        ("curl -d a https://allowed.example.test:8000", ""),
+        ("curl -d a https://allowed.example.test:9000", "ask"),
+        ("curl -d a https://disabled.example.test", "ask"),
+        ("curl -d a https://outside.example.test", "ask"),
         ("curl -d '{}' http://127.0.0.1:9010 | jq .", ""),
         ("curl -X PATCH http://localhost:9010", ""),
         ("curl https://other.example.test", ""),
@@ -82,7 +86,10 @@ def test_scope() -> None:
 )
 def test_guard(command: str, expected: str, tmp_path: Path) -> None:
     (tmp_path / ".dokimos").mkdir()
-    (tmp_path / ".dokimos/config.toml").write_text('[app]\nallowed_hosts=["stage.example.test"]\n')
+    (tmp_path / ".dokimos/config.toml").write_text(
+        '[app]\nallowed_hosts = [\n"stage.example.test", # "disabled.example.test"\n'
+        '"allowed.example.test:8000",\n]\n[other]\nallowed_hosts = ["outside.example.test"]\n'
+    )
     name = command if command.startswith("mcp__") or command in {"Read", "Grep", "Glob"} else "Bash"
     frame = msgspec.json.encode({"tool_name": name, "tool_input": {"command": command}})
     interpreter = shutil.which("python3")

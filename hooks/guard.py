@@ -44,15 +44,15 @@ if tool == "Bash":
             r"(^| )((-X|--request[ =]|--method[ =])?\s*(?i:POST|PATCH|PUT|DELETE)\b|-d|--(data|json|post-))"
         )
         if cmd in {"curl", "wget", "xh"} and re.search(write, rest):
-            import tomllib
-
             hosts = {"localhost", "127.0.0.1"}
             try:
-                with open(".dokimos/config.toml", "rb") as config:
-                    hosts.update(tomllib.load(config)["app"].get("allowed_hosts", []))
-            except (OSError, ValueError, KeyError, AttributeError, TypeError):
+                with open(".dokimos/config.toml", encoding="utf-8") as config:
+                    app = re.search(r"(?ms)^\s*\[app].*?(?=^\s*\[|\Z)", re.sub("#.*", "", config.read()))
+                if app and (allowed := re.search(r"(?m)^\s*allowed_hosts\s*=\s*\[([^]]*)]", app[0])):
+                    hosts.update(re.findall(r"""['"]([\w.:-]+)['"]""", allowed[1].lower()))
+            except (OSError, ValueError):
                 pass
-            urls = re.findall(r"https?://([^/?#\s]+)", rest)
+            urls = re.findall(r"https?://([^/?#\s]+)", rest.lower())
             if not urls or any("@" in h or h not in hosts and h.split(":")[0] not in hosts for h in urls):
                 decision = decision or "ask"
 if decision:
