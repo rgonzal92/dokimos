@@ -175,3 +175,15 @@ def test_no_criteria(tmp_path: Path) -> None:
     ):
         result = read_ticket("TEST-1", Jira())
         assert result.failed and "command failed" in result.summary and "private" not in result.summary
+
+
+def test_focused_ticket(tmp_path: Path) -> None:
+    from sample_code import noisy_workspace
+
+    noisy_workspace(tmp_path)
+    history(tmp_path / "web")
+    (tmp_path / "copy").write_text("Test\nAcceptance Criteria: show a badge")
+    output = command(tmp_path, "context", "PROJ-123", "--paste", "@copy")
+    assert "/orders" in output and "/invoices" in output
+    assert "/extra" not in output and "/broken" not in output
+    assert "shared" in output and "StatusBadge" in output and "StatusValidator" in output

@@ -57,6 +57,8 @@ def test_plugin_contract(tmp_path: Path) -> None:
         assert "Never write to Jira" in text and "repository-wide searches" in text
         assert "PASS" in text and "FAIL" in text and "screenshot" in text and "passive" in text
         assert "acli " not in text and "mcp__" not in text
+        if name == "map":
+            assert all(key in text for key in ("test_files", "skipped_unbound", "seeded_controls"))
         if name == "test":
             assert "missing criteria" in text and "BLOCKED" in text
         if name != "map":
@@ -152,3 +154,55 @@ async def test_cold_and_warm(tmp_path: Path) -> None:
     print(f"Cold {cold_bytes} bytes in {cold_seconds:.3f}s. Warm {warm_bytes} bytes in {warm_seconds:.3f}s.")
     assert warm_bytes <= 0.30 * cold_bytes
     assert warm_seconds < cold_seconds
+
+
+@pytest.mark.asyncio
+async def test_ticket_to_reuse(tmp_path: Path) -> None:
+    from contextlib import closing
+    from unittest.mock import patch
+
+    from dokimos.store import db
+    from dokimos.surface.context_packet import packet
+    from sample_code import noisy_workspace
+
+    cfg = noisy_workspace(tmp_path)
+    config = tmp_path / ".dokimos/config.toml"
+    with config.open("a") as stream:
+        stream.write('\n[[counted_controls]]\nroute="/counts"\nintent="pending"\n')
+    with (
+        closing(db.connect(tmp_path / ".dokimos/state.db")) as conn,
+        patch("dokimos.jira.client.shutil") as finder,
+        patch("dokimos.jira.client.subprocess") as cli,
+    ):
+        finder.which.return_value = "fake"
+        cli.run.return_value.stdout = (
+            '{"summary":"StatusBadge","description":"Acceptance Criteria: verify count"}'
+        )
+        brief = packet(conn, cfg, "DEMO-101")
+        assert cli.run.call_args.kwargs["timeout"] > 50
+        assert "verify count" in brief and "/orders" in brief and "/invoices" in brief
+        assert "/extra" not in brief and "StatusValidator" in brief
+        cli.run.return_value.stdout = '{"summary":"No criteria"}'
+        assert "BLOCKED" in packet(conn, cfg, "DEMO-102")
+    async with launch(tmp_path) as client:
+        await client.tool("browser_act", steps=[{"op": "goto", "target": "/long"}])
+        tree = await client.tool("browser_snapshot")
+        while "next=" in tree:
+            tree = await client.tool("browser_snapshot", cursor=tree.split("next=")[-1].split()[0])
+        steps = [{"op": "click", "target": _ref(tree, "button Finish")}, {"op": "goto", "target": "/counts"}]
+        await client.tool("browser_act", steps=steps)
+        tree = await client.tool("browser_snapshot")
+        learn = [{"op": "click", "target": _ref(tree, "button 1 New"), "save_as": "pending"}]
+        await client.tool("browser_act", steps=learn)
+        replay = [{"op": "click", "target": "pending"}]
+        batch = msgspec.json.decode(await client.tool("browser_act", steps=replay, screenshot=True))
+        assert batch["healed_locators"] == ["pending"] and batch["screenshot_path"]
+        # This synthetic criterion requires GraphQL evidence. No requests were observed.
+        evidence = batch["evidence"]
+        assert evidence["graphql_checked"] == 0 and evidence["graphql_incomplete"] == 0
+        rules = (ROOT / "skills/test/SKILL.md").read_text()
+        assert "Required missing or incomplete\nGraphQL evidence means BLOCKED" in rules
+        assert "selection" in await client.tool("browser_reset")
+        client.calls.clear()
+        again = msgspec.json.decode(await client.tool("browser_act", steps=[steps[-1], *replay]))
+        assert again["ok"] and client.calls == ["browser_act"]

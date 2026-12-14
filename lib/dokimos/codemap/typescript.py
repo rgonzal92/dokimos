@@ -112,7 +112,8 @@ def extract(root: SgNode) -> list[Symbol]:
                     result.append(Symbol("unresolved", f"dynamic import L{line}", line))
             for key, pattern in READS.items():
                 if match := re.match(pattern, text, re.I):
-                    owner.refs.append((key, match[1]))
+                    reference = imports.get("use" + match[1], match[1]) if key == "store" else match[1]
+                    owner.refs.append((key, reference))
                     if key not in ("store", "api"):
                         result.append(Symbol(key, match[1], line))
         elif kind == "member_expression" and (store := re.match(r"(\w*[Ss]tore)\.", text)):
