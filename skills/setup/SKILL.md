@@ -35,19 +35,22 @@ Only if the user requests Jira, run `doctor --jira` to check access.
 
 ## 3. Verify sign-in and browser tools
 
-Run `auth status --live`. If missing or expired, run `auth login` with a ten-minute timeout.
-Have the user sign in personally and close the browser once the application loads.
-Never request credentials or read session files. Verify `auth status --live` returns VALID.
-If the browser tools failed to start, ask the user to select Reconnect for Dokimos in `/mcp`.
-Confirm `browser_act`, `browser_snapshot` and `browser_reset` are available. Call `browser_reset`
-with `reload_auth=true` to verify the connection. Report any blocked step and the next action.
-Keep application details, screenshots, reports and raw logs on this machine.
+Confirm `browser_act`, `browser_snapshot` and `browser_reset` are available. Confirm it is safe to close this session, then call `browser_reset` with `reload_auth=false`.
+Check the reset build and snapshot inputs against doctor before sign-in. On mismatch or missing tools reconnect in `/mcp`.
+Stop on continued mismatch. Ask before refreshing or reinstalling. Keep plugin data and local evidence.
+Use `auth status --live`. Offline UNCHECKED proves nothing. On BUSY ask the owner to close or release via a temporary reset.
+Never remove a lock. Symlinks, including a linked home, and unsafe directory permissions block setup.
+For MISSING, EXPIRED or restored tabs, explain the dedicated profile under ~/.local/share/dokimos/profiles.
+It can retain history and site data. Cookies may lack OS keyring protection. Existing encrypted sign-ins remain untouched.
+Get explicit permission before `auth login`. Have the user sign in personally and close the window within ten minutes.
+For restored tabs, ask them to leave one about:blank tab first. Never read credentials, profile files or old login data.
+Require VALID after closing and on `auth status --live`. If sign-in is lost after close, stop and report BLOCKED.
+Call `browser_reset` with `reload_auth=true` and independently check visible sign-in on the approved page. Keep all details local.
 
 Confirm the intended workspace locally. After reset, login, expiry or a switch, check the visible active selection in the correct tab first.
 On mismatch stop for personal correction or ask the user to authorize one exact, unique visible choice. Re-read independently.
 Missing, duplicate or inconsistent means BLOCKED. Never replay or count-match selection. A cached control proves no identity. Keep IDs local.
 
-Compare doctor and safe reset build IDs and snapshot inputs. Reconnect on mismatch.
 Never edit counted.allow. For changing counts only, confirm the route and stable intent in counted_controls.
 For an approval request explain the exact button and page locally. Exclude records, inputs and workspace choices.
 Only the user creates a missing file after doctor passes, using

@@ -31,7 +31,7 @@ def test_plugin_contract(tmp_path: Path) -> None:
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
     packages = tomllib.loads((ROOT / "uv.lock").read_text())["package"]
     locked = next(p for p in packages if p["name"] == "dokimos")
-    assert manifest["version"] == project["version"] == locked["version"] == __version__ == "0.1.0"
+    assert manifest["version"] == project["version"] == locked["version"] == __version__ == "0.1.1"
     prefix = '"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}"'
     setup = (ROOT / "skills/setup/SKILL.md").read_text()
     assert "disable-model-invocation: true" in setup and len(setup.splitlines()) < 60
@@ -40,8 +40,12 @@ def test_plugin_contract(tmp_path: Path) -> None:
     for step in ("`init`", "`doctor`", "`auth login`", "`auth status --live`", "/mcp", "browser_reset"):
         assert step in setup
     assert "doctor --jira" in setup and "usage:" in command(tmp_path, "doctor", "--jira", "--help")
+    assert setup.index("keyring") < setup.index("explicit permission") < setup.index("`auth login`")
+    assert "Never remove a lock" in setup and "symlinks" in setup.lower()
     for skill in ("setup", "test", "explore"):
         rules = (ROOT / "skills" / skill / "SKILL.md").read_text()
+        assert rules.index("reload_auth=false") < rules.index("auth login") < rules.index("reload_auth=true")
+        assert "BUSY" in rules and "VALID" in rules
         assert "Never edit counted.allow" in rules
         if skill != "setup":
             assert "Never bypass" in rules
@@ -98,6 +102,7 @@ def test_debrief_contract() -> None:
         <= blocked
     )
     assert {
+        "Read(~/.local/share/dokimos/**)",
         "Read(./.dokimos/auth/**)",
         "Read(./.dokimos/config.toml)",
         "Read(./.dokimos/state.db*)",
@@ -158,7 +163,7 @@ async def test_cold_and_warm(tmp_path: Path) -> None:
         measurements = []
         for warm in (False, True):
             # Start both runs in a clean tab. Measure every response byte, including JSON-RPC framing.
-            await client.tool("browser_reset")
+            await client.tool("browser_reset", reload_auth=False)
             client.calls.clear()
             start_bytes = client.received
             start = time.perf_counter()
@@ -237,6 +242,7 @@ async def test_ticket_to_reuse(tmp_path: Path) -> None:
         cli.run.return_value.stdout = '{"summary":"No criteria"}'
         assert "BLOCKED" in packet(conn, cfg, "DEMO-102")
     async with launch(tmp_path) as client:
+        await client.tool("browser_reset", reload_auth=False)
         await client.tool("browser_act", steps=[{"op": "goto", "target": "/long"}])
         tree = await client.tool("browser_snapshot")
         while "next=" in tree:
@@ -249,7 +255,7 @@ async def test_ticket_to_reuse(tmp_path: Path) -> None:
         assert denied["steps_completed"] == 0
         grant = re.search("[a-f0-9]{64}", denied["error"])
         assert grant, denied
-        allow = tmp_path / ".local/share/dokimos/counted.allow"
+        allow = tmp_path.with_name(tmp_path.name + "-home") / ".local/share/dokimos/counted.allow"
         assert not allow.exists()
         allow.write_text(grant[0] + "\n")
         allow.chmod(0o600)
@@ -262,7 +268,7 @@ async def test_ticket_to_reuse(tmp_path: Path) -> None:
         assert evidence["graphql_checked"] == 0 and evidence["graphql_incomplete"] == 0
         rules = (ROOT / "skills/test/SKILL.md").read_text()
         assert "Required missing or incomplete\nGraphQL evidence means BLOCKED" in rules
-        assert "selection" in await client.tool("browser_reset")
+        assert "selection" in await client.tool("browser_reset", reload_auth=False)
         client.calls.clear()
         again = msgspec.json.decode(await client.tool("browser_act", steps=[steps[-1], *replay]))
         assert again["ok"] and client.calls == ["browser_act"]

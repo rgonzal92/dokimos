@@ -1,77 +1,30 @@
-"""TEST-005. Only synthetic storage in a temporary home directory."""
+"""Synthetic browser profiles are confined to a temporary home."""
 
-import os
 import stat
 import subprocess
 import sys
 import time
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from cryptography.fernet import InvalidToken
-from playwright.async_api import Page, StorageState
+from playwright.async_api import BrowserType, Error
 
 from dokimos.browser import auth
-from dokimos.core.config import App, WorkspaceConfig
+from dokimos.core.config import App, Browser, WorkspaceConfig
 
 APP = App("https://app.example.test", auth_hosts=("login.example.test",))
-SESSION: StorageState = {"cookies": [{"name": "demo", "value": "private-sample", "expires": -1}]}
+CFG = WorkspaceConfig(APP)
 
 
 @pytest.fixture(autouse=True)
 def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.chdir(tmp_path)
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(project)
     monkeypatch.setenv("HOME", str(tmp_path))
     Path(".dokimos").mkdir(mode=0o700)
     Path(".dokimos/config.toml").write_text('[app]\nbase_url = "https://app.example.test"')
-
-
-def test_private_round_trip_and_damage() -> None:
-    assert auth.load_storage_state() is None
-    auth.save_storage_state(SESSION)
-    key = Path.home() / ".local/share/dokimos/master.key"
-    for path in (auth.STATE, key):
-        assert stat.S_IMODE(path.stat().st_mode) == 0o600
-        assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
-        assert b"private-sample" not in path.read_bytes()
-        path.chmod(0o644)
-        with pytest.raises(PermissionError):
-            auth.load_storage_state()
-        path.chmod(0o600)
-    assert auth.load_storage_state() == SESSION
-    auth.STATE.write_bytes(b"invalid")
-    with pytest.raises(InvalidToken):
-        auth.load_storage_state()
-
-
-def test_unsafe_auth_directory(tmp_path: Path) -> None:
-    auth.STATE.parent.symlink_to(tmp_path)
-    with pytest.raises(PermissionError):
-        auth.save_storage_state(SESSION)
-    assert not (tmp_path / "state.enc").exists()
-
-
-def test_failed_login_preserves_state(monkeypatch: pytest.MonkeyPatch) -> None:
-    auth.save_storage_state(SESSION)
-    with pytest.raises(ValueError):
-        auth.save_storage_state({})
-    monkeypatch.setattr(os, "replace", MagicMock(side_effect=OSError))
-    with pytest.raises(OSError):
-        auth.save_storage_state({"cookies": [{"expires": time.time() + 99}]})
-    assert list(auth.STATE.parent.iterdir()) == [auth.STATE]
-    assert auth.load_storage_state() == SESSION
-
-
-def test_expiry() -> None:
-    assert auth.auth_status(None) == "MISSING"
-    assert auth.auth_status({"cookies": [{"expires": 1}]}) == "EXPIRED"
-    assert auth.auth_status(SESSION) == "VALID"
-    assert auth.auth_status({"cookies": [{"expires": time.time() + 30}]}) == "VALID"
-    stored: StorageState = {
-        "origins": [{"origin": APP.base_url, "localStorage": [{"name": "a", "value": "b"}]}]
-    }
-    assert auth.auth_status(stored) == "VALID"
 
 
 def test_application_origins() -> None:
@@ -84,90 +37,103 @@ def test_application_origins() -> None:
     assert not APP.allowed("https://login.example.test/")
 
 
+def test_profile_identity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    with auth.profile(CFG, True) as path:
+        assert path.parent == auth.private_dir() / "profiles" and len(path.name) == 64
+        assert stat.S_IMODE(path.stat().st_mode) == stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+        with pytest.raises(ValueError, match="BUSY"), auth.profile(CFG):
+            pytest.fail("a second owner entered")
+        for cfg in [
+            WorkspaceConfig(App("https://other.test")),
+            WorkspaceConfig(APP, Browser(channel="msedge")),
+            WorkspaceConfig(APP, Browser(executable_path="/bin/custom")),
+        ]:
+            with auth.profile(cfg, True) as other:
+                assert other != path
+        second = tmp_path / "other"
+        second.mkdir()
+        monkeypatch.chdir(second)
+        with auth.profile(CFG, True) as other:
+            assert other != path
+    monkeypatch.chdir(tmp_path / "project")
+    with auth.profile(CFG) as again:
+        assert again == path
+    path.chmod(0o755)
+    with pytest.raises(PermissionError), auth.profile(CFG):
+        pytest.fail("unsafe mode accepted")
+
+
+def test_profile_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (auth.private_dir() / "profiles").symlink_to(tmp_path)
+    with pytest.raises(PermissionError), auth.profile(CFG, True):
+        pytest.fail("symlink accepted")
+    monkeypatch.setenv("HOME", str(Path.cwd()))
+    with pytest.raises(ValueError, match="outside"), auth.profile(CFG, True):
+        pytest.fail("profile in application")
+
+
 def test_offline_cli() -> None:
-    for expected in ("MISSING", "VALID", "EXPIRED"):
-        if expected == "VALID":
-            auth.save_storage_state(SESSION)
-        if expected == "EXPIRED":
-            auth.STATE.write_bytes(auth._cipher(create=False).encrypt(b'{"cookies":[{"expires":1}]}'))
+    old = Path(".dokimos/auth/state.enc")
+    old.parent.mkdir()
+    key = auth.private_dir() / "master.key"
+    old.write_bytes(b"old file")
+    key.write_bytes(b"old key")
+
+    def check(expected: str) -> None:
         start = time.perf_counter()
         cmd = Path(sys.executable).with_name("dokimos")
         result = subprocess.run([cmd, "auth", "status"], capture_output=True, text=True, timeout=2)  # noqa: S603
         assert time.perf_counter() - start < 0.1
-        assert result.returncode == (expected != "VALID")
-        assert result.stdout.strip() == expected
-        assert not result.stderr
+        assert result.returncode == 1 and result.stdout.startswith(expected) and not result.stderr
+        assert old.read_bytes() == b"old file" and key.read_bytes() == b"old key"
+
+    check("MISSING")
+    assert not (auth.private_dir() / "profiles").exists()
+    with auth.profile(CFG, True) as path:
+        check("BUSY")
+        with patch.object(BrowserType, "launch_persistent_context") as launch:
+            assert auth.auth_command(CFG, "login", False) == 1
+            assert auth.auth_command(CFG, "status", True) == 1
+            launch.assert_not_called()
+    check("UNCHECKED")
+    lock = path / "SingletonLock"
+    lock.symlink_to("external")
+    check("BUSY")
+    assert lock.is_symlink()
 
 
 @pytest.mark.asyncio
-async def test_window_close_and_cancel(monkeypatch: pytest.MonkeyPatch) -> None:
-    page = MagicMock(spec=Page)
-    page.url = APP.base_url
-    page.is_closed.side_effect = [False, True]
-    page.context.cookies = AsyncMock(return_value=SESSION["cookies"])
-    page.context.storage_state = AsyncMock(return_value={})
-    assert await auth.login_interactive(page, APP) == SESSION
-    page.context.storage_state.assert_awaited_once_with(indexed_db=True)
-    page.url = "https://login.example.test"
-    page.is_closed.side_effect = [True]
-    with pytest.raises(ValueError):
-        await auth.login_interactive(page, APP)
-    monkeypatch.setattr(auth, "LOGIN_TIMEOUT", 0)
-    page.is_closed.side_effect = [False]
-    with pytest.raises(TimeoutError):
-        await auth.login_interactive(page, APP)
+async def test_restored_tabs_and_recovery() -> None:
+    first, second = MagicMock(url="https://restored.test"), MagicMock(url="about:blank")
+    ctx = MagicMock(pages=[first, second], new_page=AsyncMock())
+    with pytest.raises(ValueError, match="restored"):
+        await auth.initial_page(ctx, False)
+    ctx.pages = [first]
+    with pytest.raises(ValueError, match="restored"):
+        await auth.initial_page(ctx, False)
+    ctx.pages.append(second)
+    with patch("asyncio.sleep", AsyncMock(side_effect=lambda _: ctx.pages.pop(0))):
+        assert await auth.initial_page(ctx, True) is second
+    first.goto.assert_not_called()
+    ctx.new_page.assert_not_called()
+    ctx.pages = []
+    await auth.initial_page(ctx, False)
+    ctx.new_page.assert_awaited_once()
 
 
 @pytest.mark.asyncio
-async def test_latest_only(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("asyncio.sleep", AsyncMock())
-    page = MagicMock(spec=Page)
-    page.url = APP.base_url
-    page.is_closed.side_effect = [False, False, True]
-    page.context.cookies = AsyncMock(side_effect=[SESSION["cookies"], []])
-    page.context.storage_state = AsyncMock(return_value={})
-    with pytest.raises(ValueError):
-        await auth.login_interactive(page, APP)
-    page.is_closed.side_effect = [False, True]
-    page.context.cookies = AsyncMock(return_value=SESSION["cookies"])
-    stored = {"origins": [{"origin": APP.base_url, "localStorage": [{"name": "a", "value": "b"}]}]}
-    page.context.storage_state = AsyncMock(return_value=stored)
-    assert await auth.login_interactive(page, APP) == stored
-    page.url = APP.base_url + "/logout"
-    page.is_closed.side_effect = [False, True]
-    with pytest.raises(ValueError):
-        await auth.login_interactive(page, APP)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("valid", [True, False])
-async def test_verified_save(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], valid: bool
-) -> None:
-    from unittest.mock import patch
-
-    auth.save_storage_state(SESSION)
-    old = auth.STATE.read_bytes()
-    browser = MagicMock(close=AsyncMock())
-    page = MagicMock(spec=Page)
-    page.url = APP.base_url if valid else "https://login.example.test"
-
-    async def verify(*args: object, **kwargs: object) -> MagicMock:
-        browser.close.assert_awaited_once()
-        assert auth.STATE.read_bytes() == old
-        return MagicMock(ok=True, request=MagicMock(redirected_from=None))
-
-    page.goto = AsyncMock(side_effect=verify)
-    context = MagicMock(new_page=AsyncMock(return_value=page))
-    with (
-        patch.object(auth, "launch", AsyncMock(return_value=browser)) as launch,
-        patch.object(auth, "new_context", AsyncMock(return_value=context)),
-        patch.object(auth, "login_interactive", AsyncMock(return_value=SESSION)),
-    ):
-        assert await auth._online(WorkspaceConfig(APP), True, None) == ("VALID" if valid else "EXPIRED")
-        assert [c.kwargs["headless"] for c in launch.call_args_list] == [False, True]
-    assert (auth.STATE.read_bytes() != old) == valid
-    assert not capsys.readouterr().out
+async def test_cancel_and_launch_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    with auth.profile(CFG, True) as path:
+        monkeypatch.setattr(auth, "LOGIN_TIMEOUT", 0)
+        with pytest.raises(TimeoutError):
+            await auth._online(CFG, path, True)
+        for reason in ("SingletonLock", "Opening in existing browser session", "browser unavailable"):
+            with patch.object(BrowserType, "launch_persistent_context", AsyncMock(side_effect=Error(reason))):
+                expected = "BUSY" if reason != "browser unavailable" else "unavailable"
+                with pytest.raises(ValueError, match=expected):
+                    await auth._online(CFG, path, False)
+    with auth.profile(CFG) as again:
+        assert again == path
 
 
 def test_private_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

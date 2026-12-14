@@ -35,7 +35,7 @@ async def browser(tmp_path_factory: pytest.TempPathFactory) -> AsyncIterator[Bro
         )
         with pytest.MonkeyPatch.context() as patch:
             patch.chdir(workspace)
-            patch.setenv("HOME", str(workspace))
+            patch.setenv("HOME", str(tmp_path_factory.mktemp("browser-home")))
             Path(".dokimos").mkdir(mode=0o700)
             Path(".dokimos/config.toml").write_text(f'[app]\nbase_url="{address}"\n')
             with closing(db.connect(Path(".dokimos/state.db"))) as conn:
@@ -200,46 +200,106 @@ async def test_expiration_and_reset(app: BrowserSession) -> None:
     await app.reset(False)
     result = await app.act([Step("goto", "/redirect")])
     assert result.auth_expired and not result.screenshot_path
-    app_url = app.cfg.app.base_url
-    auth.save_storage_state(
-        {"origins": [{"origin": app_url, "localStorage": [{"name": "sample", "value": "yes"}]}]}
-    )
+    with auth.profile(app.cfg, True):
+        pass
+    await app.reset()
+    await app.act([HOME])
+    await app.page.evaluate("localStorage.sample='yes'")
+    with pytest.raises(ValueError, match="BUSY"), auth.profile(app.cfg):
+        pytest.fail("profile not locked")
+    assert not (await app.act([Step("click", "missing_intent")])).ok
+    with pytest.raises(ValueError, match="BUSY"), auth.profile(app.cfg):
+        pytest.fail("step error released lock")
     await app.reset()
     await app.act([HOME])
     assert await app.page.evaluate("localStorage.sample") == "yes"
     await app.reset(False)
+    with auth.profile(app.cfg) as path:
+        assert await auth._online(app.cfg, path, False) == "VALID"
     await app.act([HOME])
     assert await app.page.evaluate("localStorage.sample") is None
+    await app.page.evaluate("localStorage.sample='temporary'")
+    await app.reset()
+    await app.act([HOME])
+    assert await app.page.evaluate("localStorage.sample") == "yes"
+    assert (await app.act([Step("goto", "/redirect")])).auth_expired
+    with auth.profile(app.cfg):
+        pass
 
 
 async def test_live_session(app: BrowserSession, monkeypatch: pytest.MonkeyPatch) -> None:
-    context = app.page.context
-    exports = AsyncMock(wraps=context.storage_state)
-    monkeypatch.setattr(context, "storage_state", exports)
+    from typing import Any
+
+    from playwright.async_api import BrowserType
+
+    old = Path(".dokimos/auth/state.enc")
+    old.parent.mkdir(exist_ok=True)
+    key = auth.private_dir() / "master.key"
+    old.write_bytes(b"old state")
+    key.write_bytes(b"old key")
+    launches = []
+    exports = AsyncMock(side_effect=AssertionError("no state export"))
+    monkeypatch.setattr(BrowserContext, "storage_state", exports)
+    launch = BrowserType.launch_persistent_context
+    contexts: list[BrowserContext] = []
     opened: list[Page] = []
-    context.on("page", opened.append)
-    await app.page.context.add_cookies([{"url": app.cfg.app.base_url, "name": "sample", "value": "yes"}])
 
-    async def close_tab() -> None:
-        await app.page.wait_for_url(app.cfg.app.base_url + "/")
-        await app.page.wait_for_selector("#form")
-        await asyncio.sleep(1.1)
-        assert not opened and not exports.await_count
-        await app.page.close()
+    async def simulate(pw: BrowserType, *args: Any, **kwargs: Any) -> BrowserContext:
+        launches.append(kwargs["headless"])
+        if contexts:
+            assert not contexts[-1].pages
+        kwargs["headless"] = True
+        ctx = await launch(pw, *args, **kwargs)
+        assert len(ctx.pages) == 1
+        ctx.on("page", opened.append)
+        contexts.append(ctx)
+        return ctx
 
-    async with asyncio.TaskGroup() as group:
-        group.create_task(close_tab())
-        state = await auth.login_interactive(app.page, app.cfg.app)
-    exports.assert_awaited_once_with(indexed_db=True)
-    assert auth.auth_status(state) == "VALID"
-    cfg = WorkspaceConfig(App(app.cfg.app.base_url + "/session"), app.cfg.browser)
-    valid, expired = await asyncio.gather(
-        auth._online(app.cfg, False, state), auth._online(cfg, False, state)
+    monkeypatch.setattr(BrowserType, "launch_persistent_context", simulate)
+
+    async def sign_in() -> None:
+        while not contexts:
+            await asyncio.sleep(0.01)
+        page = contexts[0].pages[0]
+        await page.wait_for_selector("#form")
+        await page.evaluate("localStorage.sample='refreshed'")
+        await (
+            page.frame_locator("#form")
+            .frame_locator("iframe")
+            .locator("body")
+            .evaluate("el=>localStorage.other='second origin'")
+        )
+        extra = await page.context.new_page()
+        await extra.close()
+        await page.close()
+
+    with auth.profile(app.cfg, True) as path:
+        async with asyncio.timeout(10), asyncio.TaskGroup() as group:
+            group.create_task(sign_in())
+            assert await auth._online(app.cfg, path, True) == "VALID"
+        assert launches == [False, True] and len(opened) == 1 and opened[0].is_closed()
+        exports.assert_not_called()
+        assert old.read_bytes() == b"old state" and key.read_bytes() == b"old key"
+        for suffix in ("/session", "/redirect", "/login"):
+            cfg = WorkspaceConfig(
+                App(app.cfg.app.base_url + suffix, auth_hosts=("localhost",)), app.cfg.browser
+            )
+            assert await auth._online(cfg, path, False) == "EXPIRED"
+        with pytest.raises(ValueError, match="verify"):
+            await auth._online(
+                WorkspaceConfig(App(app.cfg.app.base_url + "/500"), app.cfg.browser), path, False
+            )
+    await app.reset()
+    await app.act([HOME])
+    assert await app.page.evaluate("localStorage.sample") == "refreshed"
+    assert (
+        await app.page.frame_locator("#form")
+        .frame_locator("iframe")
+        .locator("body")
+        .evaluate("el=>localStorage.other")
+        == "second origin"
     )
-    assert (valid, expired) == ("VALID", "EXPIRED")
-    app_url = app.cfg.app.base_url
-    redirected = WorkspaceConfig(App(app_url + "/redirect", auth_hosts=("localhost",)), app.cfg.browser)
-    assert await auth._online(redirected, False, state) == "EXPIRED"
+    await app.close()
 
 
 async def test_observation_batches() -> None:
@@ -485,20 +545,19 @@ async def test_counted_first_use_and_seeds(app: BrowserSession) -> None:
 
 
 async def test_active_workspace(app: BrowserSession) -> None:
-    auth.save_storage_state(
-        {
-            "origins": [
-                {"origin": app.cfg.app.base_url, "localStorage": [{"name": "session", "value": "example"}]}
-            ]
-        }
-    )
-    old = auth.STATE.read_bytes()
+    with auth.profile(app.cfg, True):
+        pass
+    await app.reset()
     page = Step("goto", "/spaces")
     choose = Step("click", "role:button:Green")
     assert (await app.act([page, choose])).ok
     status = app.page.get_by_role("status")
     assert await status.inner_text() == "Green"
     await app.reset()
+    assert (await app.act([page])).ok
+    status = app.page.get_by_role("status")
+    assert await status.inner_text() == "Green"
+    await app.reset(False)
     assert (await app.act([page])).ok
     status = app.page.get_by_role("status")
     assert await status.inner_text() == "Blue"
@@ -516,7 +575,6 @@ async def test_active_workspace(app: BrowserSession) -> None:
     await status.evaluate_all("items=>items.forEach(el=>el.remove())")
     assert not await check()
     assert await app.page.evaluate("totals") == {"Blue": 0, "Green": 1}
-    assert old == auth.STATE.read_bytes()
 
 
 async def test_approval_in_nested_frame(app: BrowserSession) -> None:
@@ -553,3 +611,22 @@ async def test_approval_in_nested_frame(app: BrowserSession) -> None:
         assert not (await app.act([saved])).ok
     finally:
         config.write_text(base)
+
+
+async def test_release_after_window_closed(app: BrowserSession) -> None:
+    with auth.profile(app.cfg, True):
+        pass
+    await app.reset()
+    await app.page.close()
+    with pytest.raises(ValueError, match="reset"):
+        await app.snapshot()
+    with auth.profile(app.cfg):
+        pass
+
+
+async def test_closed_temporary_tab_stays_isolated(app: BrowserSession) -> None:
+    with auth.profile(app.cfg, True):
+        await app.page.close()
+        with pytest.raises(ValueError, match="reset"):
+            await app.snapshot()
+        assert (await app.act([HOME])).ok

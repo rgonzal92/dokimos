@@ -76,13 +76,15 @@ async def launch(workspace: Path) -> AsyncIterator[Client]:
         config = settings.read_text() if settings.exists() else f'[app]\nbase_url="{base}"\n'
         config = config.replace("https://app.example.test", base)
         settings.write_text(config + f'[browser]\nexecutable_path="{system_browser()}"\n')
+        home = workspace.with_name(workspace.name + "-home")
+        home.mkdir(mode=0o700, exist_ok=True)
         proc = await asyncio.create_subprocess_exec(
             *plugin_command(workspace),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=workspace.parent,
-            env={**os.environ, "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD": "1", "HOME": str(workspace)},
+            env={**os.environ, "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD": "1", "HOME": str(home)},
         )
         client = Client(proc)
         try:

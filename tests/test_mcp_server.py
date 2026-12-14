@@ -27,7 +27,7 @@ async def test_conversation(tmp_path: Path) -> None:
     async with launch(tmp_path) as client:
         init = await client.request("initialize", protocolVersion="2024-11-05", capabilities={})
         assert init["result"]["protocolVersion"] == "2024-11-05"
-        assert init["result"]["serverInfo"] == {"name": "dokimos", "version": "0.1.0"}
+        assert init["result"]["serverInfo"] == {"name": "dokimos", "version": "0.1.1"}
         assert init["result"]["capabilities"] == {"tools": {}}
         client.send(method="notifications/initialized")
         assert (await client.request("ping", "alive"))["result"] == {}
@@ -36,6 +36,9 @@ async def test_conversation(tmp_path: Path) -> None:
         assert len(msgspec.json.encode(tools)) < 1200
         assert not descendants(client.proc.pid)
         assert not (tmp_path / ".dokimos/state.db").exists()
+        assert "MISSING" in await client.tool("browser_reset", error=True)
+        assert not descendants(client.proc.pid)
+        await client.tool("browser_reset", reload_auth=False)
         steps = [
             {"op": "goto", "target": "/items/1"},
             {"op": "fill", "target": "css:#note", "value": "warm"},
@@ -92,6 +95,7 @@ async def test_bad_messages_and_recovery(tmp_path: Path) -> None:
         assert await client.tool(
             "browser_act", steps=[{"op": "goto", "target": "/"}], run_id="..", error=True
         )
+        await client.tool("browser_reset", reload_auth=False)
         blocked = [{"op": "goto", "target": "https://example.test/?token=hidden"}]
         failure = await client.tool("browser_act", steps=blocked, error=True)
         assert "hidden" not in failure and not msgspec.json.decode(failure)["ok"]
@@ -101,6 +105,7 @@ async def test_bad_messages_and_recovery(tmp_path: Path) -> None:
 @pytest.mark.parametrize("sig", [None, signal.SIGTERM, signal.SIGINT])
 async def test_interrupted_call(tmp_path: Path, sig: signal.Signals | None) -> None:
     async with launch(tmp_path) as client:
+        await client.tool("browser_reset", reload_auth=False)
         await client.tool("browser_act", steps=[{"op": "goto", "target": "/items/1"}])
         wait = {"op": "wait", "target": "text:Absent"}
         client.send(id=7, method="tools/call", params={"name": "browser_act", "arguments": {"steps": [wait]}})
@@ -115,9 +120,60 @@ async def test_interrupted_call(tmp_path: Path, sig: signal.Signals | None) -> N
 
 async def test_more(tmp_path: Path) -> None:
     async with launch(tmp_path) as client:
+        await client.tool("browser_reset", reload_auth=False)
         await client.tool("browser_act", steps=[{"op": "goto", "target": "/long"}])
         tree = await client.tool("browser_snapshot", max_lines=1)
         cursor = tree.split("next=")[1].split()[0]
         assert "Choice 1" in await client.tool("browser_snapshot", cursor=cursor)
-        await client.tool("browser_reset")
+        await client.tool("browser_reset", reload_auth=False)
         await client.tool("browser_snapshot", cursor=cursor, error=True)
+
+
+async def test_profile_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from dokimos.browser import auth
+    from dokimos.core.config import load_config
+    from mcp_client import plugin_command
+
+    async with launch(tmp_path) as client:
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("HOME", str(tmp_path.with_name(tmp_path.name + "-home")))
+        settings = load_config()
+        old = Path(".dokimos/auth/state.enc")
+        old.parent.mkdir()
+        old.write_text("preserved")
+        with auth.profile(settings, True):
+            pass
+
+        async def status(expected: str) -> None:
+            proc = await asyncio.create_subprocess_exec(
+                *plugin_command(tmp_path)[:-1],
+                "auth",
+                "status",
+                "--live",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            out, err = await asyncio.wait_for(proc.communicate(), 8)
+            assert not err and out.decode().startswith(expected)
+            assert proc.returncode == int(expected != "VALID")
+
+        assert "selection" in await client.tool("browser_reset")
+        await status("BUSY")
+        await client.tool("browser_reset", reload_auth=False)
+        await status("VALID")
+        await status("VALID")
+        await client.tool("browser_reset")
+        await client.tool("browser_act", steps=[{"op": "goto", "target": "/"}])
+        assert "Sample" in await client.tool("browser_snapshot")
+        assert old.read_text() == "preserved"
+        local = Path(".dokimos/config.toml")
+        original = local.read_text()
+        local.write_text("invalid settings")
+        assert "config.toml" in await client.tool("browser_reset", error=True)
+        assert "config.toml" in await client.tool("browser_snapshot", error=True)
+        local.write_text(original.replace(settings.app.base_url, "https://other.test"))
+        assert "MISSING" in await client.tool("browser_reset", error=True)
+        local.write_text(original)
+        await client.tool("browser_reset")
+    with auth.profile(settings):
+        pass
