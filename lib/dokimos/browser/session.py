@@ -149,6 +149,14 @@ class BrowserSession:
     ) -> StepResult:
         if not 1 <= len(steps) <= 20 or not re.fullmatch(r"[a-zA-Z0-9][\w.-]{0,79}", run_id):
             raise ValueError("Use 1 to 20 steps and a simple run ID.")
+        for step in steps:
+            if step.op == "goto" and step.scope is not None:
+                return StepResult(False, 0, "", error="Use goto without a scope.")
+            if not (step.target or "").strip():
+                if step.op == "wait":
+                    return StepResult(False, 0, "", error="Give wait a visible target like text:Details.")
+                if step.op == "press" and step.scope is not None:
+                    return StepResult(False, 0, "", error="Scoped press needs a target and a key in value.")
         if save_macro is not None:
             data = msgspec.json.encode((save_macro, steps)).decode()
             unsafe = any(

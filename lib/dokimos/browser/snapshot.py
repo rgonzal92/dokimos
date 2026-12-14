@@ -38,13 +38,11 @@ class Snapshot:
     async def capture(self, intents: list[str], scope: str | None, max_lines: int, cursor: str | None) -> str:
         if not 1 <= max_lines <= 200:
             raise ValueError("Use 1 to 200 snapshot lines.")
-        start = 0
-        if cursor is not None:
-            if scope is not None or cursor != self.cursor:
-                raise ValueError("Invalid cursor. Take a new snapshot.")
-            start = int(cursor.split(":")[1])
-        else:
+        if cursor is None:
             await self._render(intents, scope)
+        elif scope is not None or cursor != self.cursor:
+            raise ValueError("Invalid cursor. Take a new snapshot.")
+        start = int(cursor.split(":")[1]) if cursor else 0
         end = start
         size = 0
         while end < len(self.rows) and end - start < max_lines:
@@ -59,8 +57,7 @@ class Snapshot:
                 body.pop()
                 end -= 1
             self.cursor = f"{self.generation}:{end}"
-            hint = re.search(r"s\d+:(?:f\d+)?e\d+\b", self.rows[end])
-            footer = (f"pass scope='{hint[0]}' or " if hint else "") + f"next={self.cursor}"
+            footer = f"next={self.cursor}"
             if max_lines == 1:
                 body[0] += " … " + footer
             else:
@@ -71,7 +68,7 @@ class Snapshot:
         tree = await self.root(scope).aria_snapshot_json(mode="ai")
         self.generation = f"s{next(_GENERATION)}"
         self.clear()
-        lines = ["Cached: " + ", ".join(intents[:25])] if intents else []
+        lines: list[str] = []
 
         def walk(nodes: list[Any], depth: int = 0) -> None:
             for node in nodes:
@@ -100,4 +97,6 @@ class Snapshot:
                 walk(children, depth + 1)
 
         walk(tree)
+        if intents:
+            lines.insert(1, "Cached: " + ", ".join(intents[:25]))
         self.rows = [evidence_text(" ".join(line.splitlines()))[:500] for line in lines]

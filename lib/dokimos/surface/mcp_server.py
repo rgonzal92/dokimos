@@ -53,7 +53,9 @@ STEPS = {
 
 def tool(name: str, **properties: Any) -> dict[str, Any]:
     required = {"required": ["steps"]} if "steps" in properties else {}
-    return {"name": name, "inputSchema": {"type": "object", **required, "properties": properties}}
+    schema = {"type": "object", **required, "properties": properties}
+    hint = "For checks, have the user run /dokimos:test or /dokimos:explore. Record prerequisites first."
+    return {"name": name, "description": hint, "inputSchema": schema}
 
 
 TOOLS = [
