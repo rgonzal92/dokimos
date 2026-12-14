@@ -162,7 +162,10 @@ def _map(args: argparse.Namespace) -> int:
             from dokimos.codemap.impact import compute_impact
 
             impact = compute_impact(conn, args.target, args.top)
-            lines = [f"{p['route_pattern']} (30-day changes {p['churn_30d']})" for p in impact.pages]
+            lines = [
+                f"{p['route_pattern']} (30-day changes {p['churn_30d']}) {impact.reasons[p['page_id']]}"
+                for p in impact.pages
+            ]
             lines.extend(impact.chain + impact.rules)
         else:
             from dokimos.codemap.sync import sync_repos

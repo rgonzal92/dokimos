@@ -51,7 +51,8 @@ def _matches(conn: sqlite3.Connection, ticket: Ticket) -> list[str]:
         r[0]
         for r in conn.execute(
             """SELECT repo_id||':'||rel_path FROM code_fts
-        JOIN code_nodes ON node_id=code_fts.rowid WHERE code_fts MATCH ? ORDER BY rank LIMIT 12""",
+        JOIN code_nodes ON node_id=code_fts.rowid
+        WHERE code_fts MATCH ? AND kind!='unresolved' ORDER BY rank LIMIT 12""",
             (query,),
         )
     ]
@@ -94,7 +95,7 @@ def packet(conn: sqlite3.Connection, config: WorkspaceConfig, target: str, paste
                 (route,),
             )
         ]
-        pages.append(" ".join([route, *samples, *frames]))
+        pages.append(" ".join([route, *samples, *frames, impact.reasons[page_id]]))
         macros = [
             r[0]
             for r in conn.execute(

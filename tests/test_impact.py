@@ -9,7 +9,7 @@ import pytest
 from dokimos.codemap.impact import compute_impact
 from dokimos.codemap.sync import sync_repos
 from dokimos.store import db
-from sample_code import command, history, workspace
+from sample_code import command, history, noisy_workspace, workspace
 
 
 def test_shared_impact(tmp_path: Path) -> None:
@@ -57,3 +57,40 @@ def test_commands(tmp_path: Path) -> None:
     assert output.startswith("<untrusted_evidence>") and "/orders" not in output
     assert "/invoices" in output and "Code max 8" in output
     assert "No matches" in command(tmp_path, "impact", "unknown")
+
+
+def test_relevant_paths(tmp_path: Path) -> None:
+    cfg = noisy_workspace(tmp_path)
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        for target in (
+            "/orders",
+            "Orders",
+            "web:Orders.tsx",
+            "web:Badge.tsx",
+            "StatusBadge",
+            "useOrderStore",
+            "StatusValidator",
+            "/api/status",
+        ):
+            result = compute_impact(conn, target)
+            assert {row["route_pattern"] for row in result.pages} == {"/orders", "/invoices"}, target
+            assert "Code max 8" in str(result.rules)
+            assert "own required" not in str(result.rules)
+            assert "OtherValidator" not in str(result.chain)
+        assert compute_impact(conn, "/orders", 1).pages[0]["route_pattern"] == "/orders"
+        assert compute_impact(conn, "StatusBadge", 1).pages[0]["route_pattern"] == "/invoices"
+        assert len(compute_impact(conn, "Layout").pages) == 7
+        assert not compute_impact(conn, "web:Twin.tsx").pages
+        conn.execute("INSERT INTO code_edges SELECT dst,src,'render' FROM code_edges LIMIT 1")
+        assert len(compute_impact(conn, "/orders").pages) == 2
+        assert sync_repos(conn, cfg.repos)["unresolved"] == 2
+        (tmp_path / "web/Missing.tsx").write_text("export const StatusBadge=()=>null")
+        stats = sync_repos(conn, cfg.repos)
+        assert stats["parsed"] == 1 and stats["unresolved"] == 1
+        assert compute_impact(conn, "web:Missing.tsx").pages[0]["route_pattern"] == "/broken"
+        (tmp_path / "web/Missing").mkdir()
+        (tmp_path / "web/Missing/index.tsx").write_text("export const StatusBadge=()=>null")
+        assert sync_repos(conn, cfg.repos)["unresolved"] == 2
+        assert not compute_impact(conn, "web:Missing.tsx").pages
+    assert "shared" in command(tmp_path, "impact", "/orders")

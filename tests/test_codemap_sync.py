@@ -17,7 +17,16 @@ def test_multilanguage_sync(tmp_path: Path) -> None:
     history(tmp_path / "web")
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
         counts = sync.sync_repos(conn, cfg.repos)
-        assert counts == dict(parsed=8, files=8, pages=3, locators=3, unresolved=1)
+        assert counts == dict(
+            parsed=8,
+            files=8,
+            pages=3,
+            locators=3,
+            unresolved=1,
+            test_files=1,
+            seeded_controls=3,
+            skipped_unbound=1,
+        )
         items = set(map(tuple, conn.execute("SELECT kind,name FROM code_nodes")))
         assert {
             ("route", "/orders"),
@@ -110,3 +119,124 @@ def test_removal_exclusions_and_missing_repo(tmp_path: Path) -> None:
             "store.ts",
             "status.graphql",
         }
+
+
+def test_safe_bindings_and_upgrade(tmp_path: Path) -> None:
+    import msgspec
+
+    cfg = workspace(tmp_path)
+    spec = tmp_path / "specs/main.spec.ts"
+    spec.write_text("""
+    const PATH='/orders?private';
+    const SAVE='Save';
+    const ITEM='item';
+    const FRAME='#panel';
+    test('local',async({page})=>{
+      const ID='active';
+      await page.goto(PATH);
+      await second.goto('/invoices');
+      const save=page.frameLocator(FRAME).frameLocator('#child').getByRole('button',{name:SAVE});
+      await save.click(); await save.click();
+      await second.getByTestId(ITEM).click();
+      await page.getByTestId(ID).click();
+      const stale=page.getByTestId('stale');
+      await page.goto('/other');
+      await stale.click(); await save.click();
+      await page.locator('[data-testid="tab"]').click();
+      await page.goto(dynamic);
+      await page.getByTestId('no-route').click();
+      await second.getByTestId(ITEM).click();
+      await second.goto(`/other/${id}`);
+      await second.getByTestId('dynamic').click();
+    })
+    test('another',async({page})=>{
+      const SAVE="shadowed"
+      await page.getByTestId("unbound").click()
+      await page.goto('/other')
+      await page.getByTestId(SAVE).click()
+      await page.getByTestId(LATER).click()
+      const LATER="late"
+      let control=page.getByTestId("reassigned")
+      control=page.getByTestId("another")
+      await control.click()
+      await helper(page).getByTestId("helper").click()
+      await page.goto("/other")
+      await page.frameLocator(unknown).getByTestId("unsafe").click()
+      await page.getByTestId('wrong'+'id').click()
+      await page.getByTestId("duplicate-id").click()
+      await page.goto('/wrong' + '/route')
+      await page.getByTestId("bad").click()
+      await page.goto('http://[')
+      await page.getByTestId("bad-url").click()
+    })
+    function helper(page){page.goto('/orders');page.getByTestId('ignore').click()}
+    """)
+    other = spec.with_name("conflict.spec.ts")
+    other.write_text("""test("conflict",async()=>{
+    await tab.goto('/other')
+    await tab.getByTestId("duplicate_id").click()
+    await tab.getByTestId("tab").click()
+    })""")
+    with closing(db.connect(tmp_path / "index.db")) as conn:
+        stats = sync.sync_repos(conn, cfg.repos)
+        rows = conn.execute(
+            "SELECT route_pattern,intent,l.frame_chain FROM locator_cache l JOIN pages USING(page_id)"
+        )
+        assert set(map(tuple, rows)) == {
+            ("/orders", "button_save", "#panel >> #child"),
+            ("/invoices", "item", ""),
+            ("/orders", "active", ""),
+            ("/other", "tab", ""),
+        }
+        assert stats["test_files"] == 2 and stats["seeded_controls"] == 4 and stats["skipped_unbound"] == 5
+        assert not conn.execute("SELECT 1 FROM route_samples WHERE sample_path LIKE '%private%'").fetchone()
+        expected = {**stats, "parsed": 0}
+        assert sync.sync_repos(conn, cfg.repos) == expected
+        conn.execute("DELETE FROM meta WHERE key='test_extraction'")
+        assert sync.sync_repos(conn, cfg.repos) == {**stats, "parsed": 2}
+        assert sync.sync_repos(conn, cfg.repos) == expected
+        conn.execute("""UPDATE meta SET value='{"revision":0}' WHERE key='test_extraction'""")
+        assert sync.sync_repos(conn, cfg.repos) == {**stats, "parsed": 2}
+        assert sync.sync_repos(conn, cfg.repos) == expected
+        page = navigation.ensure_page(conn, "/orders")
+        navigation.record_hit(conn, page, "active")
+        navigation.record_heal(conn, Locator(page, "button_save", test_id="changed"))
+        other.write_text("test('empty',async()=>{})")
+        assert sync.sync_repos(conn, cfg.repos)["parsed"] == 1
+        spec.unlink()
+        stats = sync.sync_repos(conn, cfg.repos)
+        assert stats["test_files"] == 1 and stats["skipped_unbound"] == stats["seeded_controls"] == 0
+        assert {row[0] for row in conn.execute("SELECT intent FROM locator_cache")} == {
+            "active",
+            "button_save",
+        }
+        meta = msgspec.json.decode(
+            conn.execute("SELECT value FROM meta WHERE key='test_extraction'").fetchone()[0]
+        )
+        assert "main.spec.ts" not in str(meta) and "conflict.spec.ts" in str(meta)
+
+
+def test_ambiguous_bindings(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    (tmp_path / "specs/main.spec.ts").write_text("""
+        const NAME="global"
+        test("shadow", async ({page,NAME})=>{
+            await page.goto('/orders')
+            await page.getByTestId(NAME).click()
+            await page.getByRole('button',{name:"Guess", exact:false}).click()
+            await page.getByRole('button',{nested:{name:"Wrong"}}).click()
+            await helper(page)
+            await page.getByTestId("after-helper").click()
+        })
+        test("frames",async ({page})=>{
+            await page.goto("/invoices")
+            const item=page.frameLocator('#left').getByTestId('sample')
+            await item.click()
+            await page.frameLocator('#right').getByTestId('sample').click()
+        })
+    """)
+    with closing(db.connect(tmp_path / "index.db")) as conn:
+        stats = sync.sync_repos(conn, cfg.repos)
+        assert stats["seeded_controls"] == stats["locators"] == 0
+        assert stats["skipped_unbound"] == 1
+        assert sync.sync_repos(conn, cfg.repos) == {**stats, "parsed": 0}

@@ -116,6 +116,11 @@ exit "$SYNC_STATUS"
     assert "Workspace ready" in invoke("init")
     work = app / ".dokimos"
     config = work / "config.toml"
+    assert "--jira" in invoke("doctor", "--help")
+    assert "test_files=0" in invoke("map", "sync")
+    copy = app / "ticket.txt"
+    copy.write_text("Example\nAcceptance Criteria: sample")
+    assert "sample" in invoke("context", "TEST-1", "--paste", "@ticket.txt")
     custom = config.read_text() + "\n# Keep this setting\n"
     config.write_text(custom)
     for name in ("auth/state.enc", "runs/report.md"):

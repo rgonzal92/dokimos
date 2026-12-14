@@ -118,3 +118,40 @@ def command(root: Path, *args: str) -> str:
     )
     assert result.returncode == 0, result.stderr
     return result.stdout
+
+
+def noisy_workspace(root: Path) -> WorkspaceConfig:
+    config = workspace(root)
+    web = root / "web"
+    (web / "Layout.tsx").write_text("export function Layout(){ return <div/> }")
+    (web / "Utility.ts").write_text("export function Utility(){}")
+    (web / "Twin.tsx").write_text("export function StatusBadge(){return <span/>}")
+    orders = web / "Orders.tsx"
+    orders.write_text(
+        'import { Layout } from "./Layout"; import {Utility} from "./Utility";\n'
+        + orders.read_text().replace("<Badge/>", "<><Layout/><Badge/>{Utility()}</>")
+    )
+    with (web / "routes.tsx").open("a") as routes:
+        for i in range(6):
+            name = f"View{i}"
+            routes.write(
+                f'import {{ {name} }} from "./{name}";\n<Route path="/extra{i}" element={{<{name}/>}}/>\n'
+            )
+            (web / f"{name}.tsx").write_text(
+                'import {Layout} from "./Layout";' + f"export const {name}=()=> <Layout/>"
+            )
+        routes.write('import {Side} from "./Side";\n<Route path="/side" element={<Side/>}/>\n')
+        routes.write('import {Broken} from "./Broken";\n<Route path="/broken" element={<Broken/>}/>\n')
+    (web / "Side.tsx").write_text(
+        'import {Utility} from "./Utility"; export function Side(){Utility();'
+        'return <input name="secretField" required/>}'
+    )
+    (web / "Broken.tsx").write_text(
+        'import {StatusBadge} from "./Missing"; export const Broken=()=> <StatusBadge/>'
+    )
+    invoices = web / "Invoices.tsx"
+    invoices.write_text(
+        invoices.read_text().replace("<StatusBadge/>", '<><StatusBadge/><input name="own" required/></>')
+    )
+    (root / "api/Unrelated.cs").write_text("class OtherValidator : AbstractValidator<OtherRequest> {}")
+    return config

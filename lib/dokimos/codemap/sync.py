@@ -7,6 +7,7 @@ from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
 
+import msgspec
 from blake3 import blake3
 
 from dokimos.core.config import Repo
@@ -14,6 +15,7 @@ from dokimos.core.models import Symbol
 from dokimos.store import codemap_store as store
 from dokimos.store import db
 
+EXTRACTION_REVISION = 1
 SKIP = {".git", ".dokimos", "node_modules", "dist", "build", "bin", "obj", ".venv"}
 SUFFIXES = {".ts", ".tsx", ".js", ".jsx", ".cs", ".graphql", ".gql"}
 
@@ -43,19 +45,23 @@ def _files(root: Path) -> Iterator[str]:
                 yield (folder / name).relative_to(root).as_posix()
 
 
-def parse_file(path: str, role: str, source: str) -> tuple[list[Symbol], store.Seeds]:
+def _test(path: str, role: str) -> bool:
+    return not path.endswith((".cs", ".graphql", ".gql")) and (role == "tests" or ".spec." in path)
+
+
+def parse_file(path: str, role: str, source: str) -> tuple[list[Symbol], store.Seeds, int]:
     from ast_grep_py import SgRoot
 
     from dokimos.codemap import csharp, graphql, pwtest, typescript
 
     if path.endswith(".cs"):
-        return csharp.extract(source), []
+        return csharp.extract(source), [], 0
     if path.endswith((".graphql", ".gql")):
-        return graphql.extract(source), []
+        return graphql.extract(source), [], 0
     root = SgRoot(source, "tsx").root()
-    if role == "tests" or ".spec." in path:
-        return [], pwtest.extract(root)
-    return typescript.extract(root), []
+    if _test(path, role):
+        return [], *pwtest.extract(root)
+    return typescript.extract(root), [], 0
 
 
 def sync_repos(conn: sqlite3.Connection, repos: tuple[Repo, ...], full: bool = False) -> dict[str, int]:
@@ -64,6 +70,10 @@ def sync_repos(conn: sqlite3.Connection, repos: tuple[Repo, ...], full: bool = F
         r: (root, role, head)
         for r, root, role, head in conn.execute("SELECT repo_id,root,role,head_sha FROM repos")
     }
+    row = conn.execute("SELECT value FROM meta WHERE key='test_extraction'").fetchone()
+    meta = msgspec.json.decode(row[0]) if row else {}
+    prior = meta.get("files", {}) if meta.get("revision") == EXTRACTION_REVISION else {}
+    files: dict[str, dict[str, int]] = {}
     updated = {}
     changes = []
     for repo in repos:
@@ -79,33 +89,29 @@ def sync_repos(conn: sqlite3.Connection, repos: tuple[Repo, ...], full: bool = F
                 continue
             data = file.read_bytes()
             digest = blake3(data).hexdigest()
+            test = _test(path, repo.role)
+            if test:
+                counts = files.setdefault(repo.id, {})
             if (
                 not full
+                and (not test or path in prior.get(repo.id, {}))
                 and previous.get(repo.id, ())[:2] == updated[repo.id][:2]
                 and old.get((repo.id, path)) == digest
             ):
+                if test:
+                    counts[path] = prior[repo.id][path]
                 del old[repo.id, path]
                 continue
-            symbols, seeds = parse_file(path, repo.role, data.decode("utf-8-sig", errors="replace"))
+            symbols, seeds, skipped = parse_file(path, repo.role, data.decode("utf-8-sig", errors="replace"))
+            if test:
+                counts[path] = skipped
             changes.append((repo.id, path, digest, file.suffix[1:], symbols, seeds))
-    if changes or old or updated != previous or full:
+    if changes or old or updated != previous or full or meta.get("revision") != EXTRACTION_REVISION:
+        log_args = ("log", "--since=30 days ago", "--format=", "--name-only", "-z", "--relative", "--", ".")
         churn = Counter(
-            (r.id, p)
-            for r in repos
-            for p in (
-                git(
-                    Path(updated[r.id][0]),
-                    "log",
-                    "--since=30 days ago",
-                    "--format=",
-                    "--name-only",
-                    "-z",
-                    "--relative",
-                    "--",
-                    ".",
-                )
-                or ""
-            ).split("\0")
+            (key, p)
+            for key, (folder, _, _) in updated.items()
+            for p in (git(Path(folder), *log_args) or "").split("\0")
             if p
         )
         with db.write(conn):
@@ -122,9 +128,18 @@ def sync_repos(conn: sqlite3.Connection, repos: tuple[Repo, ...], full: bool = F
             for change in changes:
                 store.index_file(conn, *change)
             store.link(conn, churn)
-            store.seed_navigation(conn)
+            meta = dict(
+                revision=EXTRACTION_REVISION, files=files, seeded_controls=store.seed_navigation(conn)
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO meta VALUES('test_extraction',?)",
+                (msgspec.json.encode(meta).decode(),),
+            )
     return {
         "parsed": len(changes),
+        "test_files": sum(map(len, files.values())),
+        "skipped_unbound": sum(sum(d.values()) for d in files.values()),
+        "seeded_controls": meta.get("seeded_controls", 0),
         "files": conn.execute("SELECT count(*) FROM indexed_files").fetchone()[0],
         "pages": conn.execute("SELECT count(DISTINCT page_id) FROM page_nodes").fetchone()[0],
         "locators": conn.execute("SELECT count(*) FROM locator_cache").fetchone()[0],

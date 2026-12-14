@@ -1,11 +1,12 @@
-"""Trace related declarations up to six edges in either direction."""
+"""Rank pages by directed paths and shared business dependencies."""
 
-import math
 import sqlite3
+from collections import Counter, defaultdict
 from typing import NamedTuple
 
 import msgspec
 
+from dokimos.store.codemap_store import paths_from
 from dokimos.store.findings import normalize_route
 
 
@@ -13,67 +14,70 @@ class Impact(NamedTuple):
     pages: list[sqlite3.Row]
     chain: list[str]
     rules: list[str]
-
-
-def _ids(values: list[str] | set[int]) -> str:
-    return msgspec.json.encode(list(values)).decode()
-
-
-def _walk(conn: sqlite3.Connection, start: set[int], *, both: bool) -> dict[int, int]:
-    distance = {idx: 0 for idx in start}
-    frontier = start
-    for depth in range(1, 7):
-        if not frontier:
-            break
-        batch = _ids(frontier)
-        next_ids = {
-            r[0]
-            for r in conn.execute(
-                "SELECT dst FROM code_edges WHERE src IN (SELECT value FROM json_each(?))", (batch,)
-            )
-        }
-        if both:
-            next_ids.update(
-                r[0]
-                for r in conn.execute(
-                    "SELECT src FROM code_edges WHERE dst IN (SELECT value FROM json_each(?))", (batch,)
-                )
-            )
-        frontier = next_ids - distance.keys()
-        distance.update(dict.fromkeys(frontier, depth))
-    return distance
+    reasons: dict[int, str]
 
 
 def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int = 10) -> Impact:
     if top < 1:
         raise ValueError("Expected a positive page limit")
     targets = [target] if isinstance(target, str) else target
-    names = [normalize_route(t) if t.startswith("/") else t for t in targets]
-    start = {
-        r[0]
-        for r in conn.execute(
-            """WITH targets AS (SELECT value FROM json_each(?))
-        SELECT node_id FROM code_nodes WHERE name COLLATE NOCASE IN targets
-          OR repo_id||':'||rel_path IN targets OR rel_path IN targets""",
-            (_ids(names),),
-        )
-    }
-    distance = _walk(conn, start, both=True)
+    names = {normalize_route(t) if t.startswith("/") else t for t in targets}
+    targets_lower = {s.lower() for s in names}
+    labels = {}
+    start = set()
+    components = set()
+    for node, kind, name, repo, path in conn.execute(
+        "SELECT node_id,kind,name,repo_id,rel_path FROM code_nodes WHERE kind!='unresolved'"
+    ):
+        labels[node] = name
+        if kind == "component":
+            components.add(node)
+        if name.lower() in targets_lower or path in names or f"{repo}:{path}" in names:
+            start.add(node)
+    graph: dict[int, list[int]] = defaultdict(list)
+    business: dict[int, list[int]] = defaultdict(list)
+    for src, dst, kind in conn.execute("SELECT src,dst,kind FROM code_edges ORDER BY src,dst"):
+        graph[src].append(dst)
+        if kind in {"render", "store", "operation", "api"}:
+            business[src].append(dst)
+    forward = paths_from(business, start)
     pages = conn.execute(
-        """SELECT p.*,pn.node_id FROM pages p LEFT JOIN page_nodes pn USING(page_id)
-        WHERE pn.node_id IN (SELECT value FROM json_each(?))
-           OR route_pattern IN (SELECT value FROM json_each(?))
-        ORDER BY route_pattern""",
-        (_ids(set(distance)), _ids(names)),
+        "SELECT p.*,pn.node_id FROM pages p LEFT JOIN page_nodes pn USING(page_id)"
     ).fetchall()
-    pages.sort(
-        key=lambda p: 0.75 ** distance.get(p["node_id"], 0) * (1 + math.log1p(p["churn_30d"]) / 10),
-        reverse=True,
+    shared = {p["node_id"]: paths_from(business, {p["node_id"]}) for p in pages if p["node_id"]}
+    consumers = Counter(
+        node for _, node in {(p["page_id"], n) for p in pages for n in shared.get(p["node_id"], {})}
     )
-    chosen = list({p["page_id"]: p for p in pages}.values())[:top]
-    related = _walk(conn, {p["node_id"] for p in chosen if p["node_id"]}, both=False)
-    omitted = {p["node_id"] for p in pages if p not in chosen}
-    included = _ids((set(distance) | set(related)) - omitted)
+    ranked = []
+    for i, p in enumerate(pages):
+        root = p["node_id"]
+        paths = paths_from(graph, {root}) if root else {}
+        choices = [(1, len(paths[t]) - 1, paths[t], t) for t in start & paths.keys()]
+        if p["route_pattern"] in names:
+            choices.append((0, 0, (root,) if root else (), root))
+        for t, path_to in shared.get(root, {}).items():
+            if t in forward and consumers[t] < 5 and len(path_to) + len(forward[t]) <= 8:
+                choices.append((2, len(path_to) + len(forward[t]) - 2, path_to, t))
+        if choices:
+            tier, length, steps, via = min(choices)
+            ranked.append((tier, length, -p["churn_30d"], p["route_pattern"], i, steps, via))
+    chosen = []
+    reasons = {}
+    related = set(start)
+    for tier, _, _, route, i, steps, via in sorted(ranked):
+        page = pages[i]
+        if page["page_id"] in reasons:
+            continue
+        chosen.append(page)
+        reason = "exact route" if not tier else " → ".join(labels[n] for n in steps[1:]) or route
+        if tier == 2:
+            reason = "shared " + reason + " ← " + " ← ".join(labels[n] for n in reversed(forward[via][:-1]))
+        reasons[page["page_id"]] = reason
+        if tier == 1:
+            related.add(next((n for n in reversed(steps) if n in components), via))
+        if len(chosen) == top:
+            break
+    included = msgspec.json.encode(list(paths_from(graph, related))).decode()
     chain, rules = [], []
     for row in conn.execute(
         """SELECT n.*,group_concat(DISTINCT d.name) AS targets FROM code_nodes n
@@ -94,4 +98,4 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
         (included,),
     ):
         rules.append(f"{field} {rule} {value} ({repo}:{path}:{line})")
-    return Impact(chosen, chain, rules)
+    return Impact(chosen, chain, rules, reasons)
