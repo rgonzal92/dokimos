@@ -2,7 +2,6 @@ import json
 import os
 import re
 import sys
-import tomllib
 
 try:
     event = json.load(sys.stdin)
@@ -42,6 +41,8 @@ if tool == "Bash":
             decision = decision or "ask"
         write = r"(^| )((-X|--(request|method)[ =])?\s*(?i:POST|PATCH|PUT|DELETE)\b|-d|--(data|json|post-))"
         if cmd in {"curl", "wget", "xh"} and re.search(write, rest):
+            import tomllib
+
             hosts = {"localhost", "127.0.0.1"}
             try:
                 with open(".dokimos/config.toml", "rb") as config:
