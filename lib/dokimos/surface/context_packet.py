@@ -1,0 +1,116 @@
+"""Assemble a bounded local briefing for one application."""
+
+import re
+import sqlite3
+from pathlib import Path
+from urllib.parse import urljoin
+
+from dokimos.codemap.impact import compute_impact
+from dokimos.codemap.sync import git, sync_repos
+from dokimos.core.config import WorkspaceConfig
+from dokimos.core.sanitize import cap_lines, fence
+from dokimos.jira.client import Ticket, read_ticket, ticket_key
+from dokimos.store.navigation import list_locators
+
+SECTIONS = (
+    ("Ticket & Acceptance Criteria", 1500),
+    ("Touched Files", 450),
+    ("Impacted Pages & Iframes (with sample URLs)", 600),
+    ("Component-to-Backend Chain (repo:path:line)", 1100),
+    ("Validation Constraints, Guards & Feature Flags (Edge-Case Seeds)", 850),
+    ("Cached Locators & Macros", 500),
+    ("Known Open Findings", 350),
+)
+
+
+def _touched(config: WorkspaceConfig, key: str) -> list[str]:
+    paths: set[str] = set()
+    for repo in config.repos:
+        log = git(
+            Path(repo.root).expanduser(),
+            "log",
+            "--extended-regexp",
+            f"--grep=(^|[^[:alnum:]]){key}([^[:alnum:]]|$)",
+            "--format=",
+            "--name-only",
+            "-z",
+            "--relative",
+            "--",
+            ".",
+        )
+        paths.update(f"{repo.id}:{p}" for p in (log or "").split("\0") if p)
+    return sorted(paths)
+
+
+def _matches(conn: sqlite3.Connection, ticket: Ticket) -> list[str]:
+    keywords = re.findall(r"[a-zA-Z]\w{2,}", ticket.summary + " " + ticket.criteria)
+    query = " OR ".join(f'"{word}"' for word in dict.fromkeys(keywords[:40]))
+    if not query:
+        return []
+    return [
+        r[0]
+        for r in conn.execute(
+            """SELECT repo_id||':'||rel_path FROM code_fts
+        JOIN code_nodes ON node_id=code_fts.rowid WHERE code_fts MATCH ? ORDER BY rank LIMIT 12""",
+            (query,),
+        )
+    ]
+
+
+def packet(conn: sqlite3.Connection, config: WorkspaceConfig, target: str, paste: str | None = None) -> str:
+    try:
+        stats = sync_repos(conn, config.repos)
+        warning = f"{stats['unresolved']} unresolved source references" if stats["unresolved"] else ""
+    except OSError:
+        warning = "[WARN] Source folder unavailable. Using the last saved map."
+    key = ticket_key(target, config.jira)
+    ticket = read_ticket(key, config.jira, paste) if key or paste is not None else Ticket(target, "", "", "")
+    touched = _touched(config, key) if key else []
+    targets = touched or (_matches(conn, ticket) if key else [target])
+    impact = compute_impact(conn, targets)
+    brief = [f"{key} {cap_lines(ticket.summary, 3, 240)}".strip()]
+    for label, body, limit in (
+        ("Criteria", ticket.criteria, 670),
+        ("Details", ticket.description, 300),
+        ("Recent comments", ticket.comments, 200),
+    ):
+        if body:
+            brief.append(f"{label}\n{cap_lines(body, 24, limit)}")
+    pages, controls = [], []
+    bugs: list[str] = []
+    for page in impact.pages:
+        route, page_id = page["route_pattern"], page["page_id"]
+        locators = list_locators(conn, page_id)
+        frames = sorted({f for f in [page["frame_chain"], *(x.frame_chain for x in locators)] if f})
+        samples = [
+            urljoin(config.app.base_url, "/" + r[0].lstrip("/"))
+            for r in conn.execute(
+                """SELECT sample_path FROM route_samples WHERE route_pattern=?
+                   ORDER BY updated_ms DESC,sample_path LIMIT 2""",
+                (route,),
+            )
+        ]
+        pages.append(" ".join([route, *samples, *frames]))
+        macros = [
+            r[0]
+            for r in conn.execute(
+                "SELECT name FROM nav_macros WHERE target_page_id=? ORDER BY name", (page_id,)
+            )
+        ]
+        if locators or macros:
+            names = ", ".join(x.intent for x in locators[:25])
+            controls.append(f"{route}  intents [{names}]  macros [{', '.join(macros)}]")
+        bugs.extend(
+            f"{route} {ident} {title}"
+            for ident, title in conn.execute(
+                """SELECT finding_id,title FROM findings WHERE page_id=? AND status='OPEN'
+                   ORDER BY last_seen_ms DESC LIMIT 5""",
+                (page_id,),
+            )
+        )
+    files = touched or (["Keyword matches only", *dict.fromkeys(targets)] if key and targets else [])
+    bodies = (brief, files, pages, impact.chain, [warning, *impact.rules], controls, bugs)
+    return "\n\n".join(
+        f"## {title}\n" + fence("\n".join(filter(None, lines)) or "None", max_chars=size)
+        for (title, size), lines in zip(SECTIONS, bodies, strict=True)
+    )

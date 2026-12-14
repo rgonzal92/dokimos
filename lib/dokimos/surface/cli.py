@@ -201,6 +201,9 @@ def main() -> int:
     impact = commands.add_parser("impact", help="Find affected pages and rules")
     impact.add_argument("target")
     impact.add_argument("--top", type=int, default=10)
+    context = commands.add_parser("context", help="Summarize a ticket, route or symbol")
+    context.add_argument("target")
+    context.add_argument("--paste", metavar="@FILE", help="Use a local ticket instead of Jira")
     auth = commands.add_parser("auth", help="Manage local browser sign-in").add_subparsers(
         dest="action", required=True
     )
@@ -242,6 +245,13 @@ def main() -> int:
             parser.error("Run dokimos init first")
         if args.command in ("map", "impact"):
             return _map(args)
+        if args.command == "context":
+            from dokimos.core.config import load_config
+            from dokimos.surface.context_packet import packet
+
+            with closing(db.connect(DATABASE)) as conn:
+                print(packet(conn, load_config(), args.target, args.paste))
+            return 0
         if args.command == "auth":
             from dokimos.browser.auth import auth_command
             from dokimos.core.config import load_config
