@@ -15,6 +15,22 @@ import pytest
 import run_parallel as runner
 
 
+def test_failed_measurement_omits_paths_and_parameters(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import conftest
+
+    path = tmp_path / "metrics"
+    monkeypatch.setenv("DOKIMOS_TEST_METRICS", str(path))
+    report = Mock(failed=False, nodeid="/private/test.py::test_example[private::test_other]", when="call")
+    report.duration = 0.137
+    conftest.pytest_runtest_logreport(report)
+    assert not path.exists()
+    report.failed = True
+    conftest.pytest_runtest_logreport(report)
+    assert path.read_text() == "failed test_example call seconds=0.137\n"
+
+
 def test_selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     tests = tmp_path / "tests"
     tests.mkdir()
@@ -48,7 +64,7 @@ def test_selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
             runner.selections(tmp_path, bad)
     with pytest.raises(ValueError):
         runner.selections(tmp_path, (*runner.B, "tests/test_new.py"))
-    for invalid in ({}, {"B": None}, {"../outside": None}):
+    for invalid in ((), ("B",), ("../outside",), ("A1", "A1")):
         monkeypatch.setattr(runner, "BROWSER_GROUPS", invalid)
         with pytest.raises(ValueError):
             runner.selections(tmp_path)
@@ -94,29 +110,34 @@ def test_exact_browser_groups(monkeypatch: pytest.MonkeyPatch) -> None:
         conftest.pytest_collection_modifyitems(config, items)
         return items
 
-    monkeypatch.setattr(runner, "BROWSER_GROUPS", {"A1": ("test_login",), "A2": None})
+    monkeypatch.setattr(runner, "BROWSER_GROUPS", ("A1", "A2"))
+    monkeypatch.setattr(conftest, "COST", {"test_login": 9})
     assert select("A1") == [first, second]
     config.hook.pytest_deselected.assert_called_once_with(items=[prefix, new])
     assert select("A2") == [prefix, new]
     with pytest.raises(pytest.UsageError):
         select("unknown")
-    for bad in (
-        (),
-        ("test_renamed",),
-        ("test_login", "test_login"),
-        ("test_login", "test_login_again", "test_new"),
-    ):
-        monkeypatch.setitem(runner.BROWSER_GROUPS, "A1", bad)
-        with pytest.raises(pytest.UsageError):
+    with pytest.raises(pytest.UsageError, match="empty worker"):
+        conftest._members(runner.BROWSER_GROUPS, "A1", ["test_login"])
+    with monkeypatch.context() as patch:
+        patch.setitem(conftest.COST, "test_renamed", 9)
+        with pytest.raises(pytest.UsageError, match="stale test timing"):
             select("A1")
-    monkeypatch.setitem(runner.BROWSER_GROUPS, "A1", ("test_login",))
-    monkeypatch.setitem(runner.BROWSER_GROUPS, "A3", ("test_login",))
-    with pytest.raises(pytest.UsageError):
-        select("A1")
-    monkeypatch.delitem(runner.BROWSER_GROUPS, "A3")
     first.path = runner.ROOT / runner.MCP
     with pytest.raises(pytest.UsageError):
         select("A1")
+
+
+def test_balance_new_cases(monkeypatch: pytest.MonkeyPatch) -> None:
+    import conftest
+
+    groups = ("A1", "A2", "A3")
+    monkeypatch.setattr(conftest, "COST", {"slow": 40})
+    names = ["slow", *(f"new_{i}" for i in range(16))]
+    assigned = [conftest._members(groups, group, names) for group in groups]
+    assert sorted(name for cases in assigned for name in cases) == sorted(names)
+    assert [sum(conftest.COST.get(name, 8) for name in cases) for cases in assigned] == [56] * 3
+    assert assigned == [conftest._members(groups, group, names[::-1]) for group in groups]
 
 
 def test_browser_interrupt(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1,9 +1,13 @@
 """Partition the browser module only for explicit parallel worker invocations."""
 
+import re
 import signal
+from collections import Counter
 from types import FrameType
 
 import pytest
+
+from diagnostics import record
 
 OPTION = "--dokimos-browser-group"
 
@@ -12,19 +16,44 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption(OPTION, action="append", help="Internal group for tests/run_parallel.py")
 
 
-def _members(groups: dict[str, tuple[str, ...] | None], group: str, names: set[str]) -> set[str]:
-    if group not in groups or list(groups.values()).count(None) != 1:
-        raise pytest.UsageError("Expected a known browser group and one remainder group")
-    remaining = names.copy()
-    for label, cases in groups.items():
-        if cases is None:
-            continue
-        if not cases or len(set(cases)) != len(cases) or not remaining.issuperset(cases):
-            raise pytest.UsageError(f"Empty group, missing or repeated browser test in {label}")
-        remaining.difference_update(cases)
-    if not remaining:
-        raise pytest.UsageError("No remaining browser tests")
-    return set(groups[group] or remaining)
+def pytest_runtest_logreport(report: pytest.TestReport) -> None:
+    if report.failed:
+        # Parameter IDs can contain arbitrary data. Keep only the Python function name.
+        name = report.nodeid.partition("[")[0].split("::")[-1]
+        test = name if re.fullmatch("test_[a-z0-9_]+", name) else "unknown"
+        record(f"failed {test} {report.when}", seconds=report.duration)
+
+
+# Approximate setup + call + teardown in tenths of a second from pytest --durations=0.
+# A typical new case takes 0.8s. Keep parametrizations together and charge for each one.
+COST = {
+    "test_field_fast_change_and_timeout": 56,
+    "test_field_group_states": 46,
+    "test_live_session": 38,
+    "test_expiration_and_reset": 35,
+    "test_stale_wait_and_mount": 32,
+    "test_field_observation": 25,
+    "test_counted_button": 21,
+    "test_frame_diagnostics": 20,
+    "test_active_workspace": 19,
+    "test_approval_in_nested_frame": 16,
+    "test_changed_during_action": 6,
+    "test_expiry_and_http_counts": 1,
+}
+
+
+def _members(groups: tuple[str, ...], group: str, names: list[str]) -> set[str]:
+    costs = {name: COST.get(name, 8) * n for name, n in Counter(names).items()}
+    if group not in groups or len(costs) < len(groups) or COST.keys() - costs.keys():
+        raise pytest.UsageError("Unknown browser group, empty worker or stale test timing")
+    totals = dict.fromkeys(groups, 0)
+    members = set()
+    for name in sorted(costs, key=lambda name: (-costs[name], name)):
+        worker = min(groups, key=totals.__getitem__)
+        totals[worker] += costs[name]
+        if worker == group:
+            members.add(name)
+    return members
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
@@ -41,7 +70,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         if not isinstance(item, pytest.Function) or item.path != ROOT / BROWSER:
             raise pytest.UsageError(f"{OPTION} requires only {BROWSER}")
         names.append(item.originalname)
-    members = _members(BROWSER_GROUPS, selected[0], set(names))
+    members = _members(BROWSER_GROUPS, selected[0], names)
     kept: list[pytest.Item] = []
     excluded: list[pytest.Item] = []
     for item, name in zip(items, names, strict=True):

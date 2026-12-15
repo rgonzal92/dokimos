@@ -11,6 +11,8 @@ from pathlib import Path
 import msgspec
 import pytest
 
+from diagnostics import record
+
 HOOKS = Path(__file__).resolve().parents[1] / "hooks"
 
 
@@ -146,4 +148,6 @@ def test_guard(command: str, expected: str, tmp_path: Path) -> None:
         assert data["hookEventName"] == "PreToolUse" and data["permissionDecision"] == expected
     else:
         assert not result.stdout
+    if elapsed >= 0.025:
+        record("guard", seconds=elapsed)
     assert elapsed < 0.025
