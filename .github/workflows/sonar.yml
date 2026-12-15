@@ -79,8 +79,8 @@ jobs:
           .venv/bin/python tests/run_parallel.py --hosted
           .venv/bin/coverage combine
           .venv/bin/coverage xml
-      - name: Keep numeric diagnostics for this failed attempt
-        if: failure() && steps.suite.outcome == 'failure'
+      - name: Keep numeric diagnostics for passing and failing attempts
+        if: ${{ !cancelled() && (steps.suite.outcome == 'success' || steps.suite.outcome == 'failure') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: test-metrics-${{ github.run_id }}-${{ github.run_attempt }}

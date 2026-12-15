@@ -9,7 +9,7 @@ import tempfile
 import threading
 import time
 from collections.abc import AsyncIterator
-from contextlib import closing
+from contextlib import closing, nullcontext
 from itertools import count
 from pathlib import Path
 from typing import Any
@@ -19,7 +19,7 @@ import pytest
 import pytest_asyncio
 from playwright.async_api import BrowserContext, BrowserType, Locator, Page
 
-from diagnostics import record
+from diagnostics import ProfileProbe, record
 from dokimos.browser import auth
 from dokimos.browser.session import BrowserSession
 from dokimos.core.config import App, Browser, WorkspaceConfig
@@ -73,37 +73,38 @@ def frame_scopes(tree: str) -> list[str]:
 @pytest_asyncio.fixture(loop_scope="module")
 async def profile_launches(
     app: BrowserSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verified: bool
-) -> list[bool]:
+) -> ProfileProbe:
     monkeypatch.setenv("HOME", str(tmp_path))
-    matches: list[bool] = []
     launch = BrowserType.launch_persistent_context
 
     async def observe(pw: BrowserType, path: Path | str, **kwargs: Any) -> BrowserContext:
-        matches.append(path == expected)
+        probe.matches.append(path == expected)
         return await launch(pw, path, **kwargs)
 
     with auth.profile(app.cfg, True) as expected:
+        assert expected.is_relative_to(tmp_path)
+        probe = ProfileProbe(expected)
         monkeypatch.setattr(BrowserType, "launch_persistent_context", observe)
         if verified:
             async with auth.browser_page(app.cfg, expected, True) as page:
                 assert await auth._verify(page, app.cfg.app) == "VALID"
                 await page.evaluate("localStorage.earlier = 'set'")
-    return matches
+    return probe
 
 
 @pytest.mark.parametrize("verified", [False, True])
-async def test_reset_fresh_first(app: BrowserSession, profile_launches: list[bool], verified: bool) -> None:
+async def test_reset_fresh_first(app: BrowserSession, profile_launches: ProfileProbe, verified: bool) -> None:
     await compare_reset(app, profile_launches, verified, "first_batch")
 
 
 @pytest.mark.parametrize("verified", [True, False])
 async def test_reset_verified_first(
-    app: BrowserSession, profile_launches: list[bool], verified: bool
+    app: BrowserSession, profile_launches: ProfileProbe, verified: bool
 ) -> None:
     await compare_reset(app, profile_launches, verified, "later_batch")
 
 
-async def compare_reset(app: BrowserSession, launches: list[bool], verified: bool, batch: str) -> None:
+async def compare_reset(app: BrowserSession, probe: ProfileProbe, verified: bool, batch: str) -> None:
     case = batch + ("_verified" if verified else "_fresh")
     await app.reset()
     spaces = Step("goto", "/spaces")
@@ -112,6 +113,7 @@ async def compare_reset(app: BrowserSession, launches: list[bool], verified: boo
     record(case + "_start", navigation_ok=result.ok, expected_origin=expected_origin)
     assert result.ok and expected_origin
     assert await app.page.get_by_role("status").inner_text() == "Green"
+    probe.before_write()
     before = await app.page.evaluate("""() => {
         localStorage.recent = 'set'
         return {earlier: localStorage.earlier === 'set', recent: localStorage.recent === 'set',
@@ -121,8 +123,8 @@ async def compare_reset(app: BrowserSession, launches: list[bool], verified: boo
     assert before == {"earlier": verified, "recent": True, "selected": True}
 
     # /spaces writes a default on load. Inspect storage on a passive page first.
-    await reopen(app, HOME, case)
-    same_profile = launches == [True] * (3 if verified else 2)
+    await reopen(app, HOME, case, probe)
+    same_profile = probe.matches == [True] * (3 if verified else 2)
     after = await app.page.evaluate("""() => ({
         earlier: localStorage.earlier === 'set', recent: localStorage.recent === 'set',
         selected: localStorage.space === 'Green', missing: localStorage.getItem('space') === null
@@ -768,15 +770,18 @@ async def verified_profile(app: BrowserSession, tmp_path: Path, monkeypatch: pyt
         assert await auth._online(app.cfg, path, False) == "VALID"
 
 
-async def reopen(app: BrowserSession, page: Step, checkpoint: str) -> None:
+async def reopen(app: BrowserSession, page: Step, checkpoint: str, probe: ProfileProbe | None = None) -> None:
     before = app.page
     close = app.close
-    closed = 0.0
+    closing_at = closed = launching_at = 0.0
 
     async def timed_close() -> None:
-        nonlocal closed
-        await close()
-        closed = time.perf_counter()
+        nonlocal closing_at, closed, launching_at
+        with probe.measure_close(checkpoint) if probe else nullcontext():
+            closing_at = time.perf_counter()
+            await close()
+            closed = time.perf_counter()
+        launching_at = time.perf_counter()
 
     with patch.object(app, "close", timed_close):
         start = time.perf_counter()
@@ -789,8 +794,8 @@ async def reopen(app: BrowserSession, page: Step, checkpoint: str) -> None:
     expected_origin = app.page.url.startswith(app.cfg.app.base_url + "/")
     record(
         checkpoint,
-        close_s=closed - start,
-        launch_s=opened - closed,
+        close_s=closed - closing_at,
+        launch_s=opened - launching_at,
         reset_s=opened - start,
         navigation_s=time.perf_counter() - opened,
         previous_closed=before.is_closed(),
