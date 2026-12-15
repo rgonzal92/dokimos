@@ -35,7 +35,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           test "$(git rev-parse HEAD)" = "$HEAD_SHA"
-          uv run --no-project python tests/check_release.py "$BASE" "$HEAD_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 -IS tests/check_release.py "$BASE" "$HEAD_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
       - name: Check dependency lock
         run: |
