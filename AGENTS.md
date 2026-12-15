@@ -14,6 +14,8 @@ Default labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-huma
 
 Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
 
+For roadmap creation or review, implementation approval and releases, read `docs/agents/roadmaps-and-releases.md`.
+
 ## Testing
 
 Use this policy for new roadmaps. It supersedes older instructions to run the full suite serially.
