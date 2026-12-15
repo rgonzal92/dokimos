@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, Mock
 import msgspec
 import pytest
 
+from dokimos import __version__
 from dokimos.core.models import MacroStep, StepResult
 from dokimos.surface import mcp_server
 from mcp_client import launch
@@ -63,7 +64,7 @@ async def test_conversation(tmp_path: Path) -> None:
     async with launch(tmp_path) as client:
         init = await client.request("initialize", protocolVersion="2024-11-05", capabilities={})
         assert init["result"]["protocolVersion"] == "2024-11-05"
-        assert init["result"]["serverInfo"] == {"name": "dokimos", "version": "0.1.9"}
+        assert init["result"]["serverInfo"] == {"name": "dokimos", "version": __version__}
         assert init["result"]["capabilities"] == {"tools": {}}
         client.send(method="notifications/initialized")
         assert (await client.request("ping", "alive"))["result"] == {}
