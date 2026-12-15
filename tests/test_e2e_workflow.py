@@ -9,6 +9,7 @@ from pathlib import Path
 import msgspec
 import pytest
 
+from diagnostics import record
 from dokimos import __version__
 from dokimos.surface.mcp_server import TOOLS
 from mcp_client import launch
@@ -446,7 +447,8 @@ async def test_cold_and_warm(tmp_path: Path) -> None:
             assert finding in command(tmp_path, *context)
         assert command(tmp_path, "finding", "list").count("Negative amount") == 1
     (cold_bytes, cold_seconds), (warm_bytes, warm_seconds) = measurements
-    print(f"Cold {cold_bytes} bytes in {cold_seconds:.3f}s. Warm {warm_bytes} bytes in {warm_seconds:.3f}s.")
+    record("cold", seconds=cold_seconds, size=cold_bytes)
+    record("warm", seconds=warm_seconds, size=warm_bytes)
     assert warm_bytes <= 0.30 * min(2738, cold_bytes)  # Same fixture on 0.1.5.
     assert warm_seconds < cold_seconds
 

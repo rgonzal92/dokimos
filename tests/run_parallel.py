@@ -23,23 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PYTEST = Path(sys.executable).with_name("pytest")
 Args = tuple[str, ...]
 BROWSER = "tests/test_browser_session.py"
-BROWSER_GROUPS: dict[str, Args | None] = {
-    "A1": (
-        "test_expiration_and_reset",
-        "test_live_session",
-        "test_release_after_window_closed",
-    ),
-    "A2": (
-        "test_heal_frame_and_replay",
-        "test_ambiguous_then_missing_label",
-        "test_snapshots_actions_and_storage",
-        "test_grid_continuation",
-        "test_counted_button",
-        "test_counted_first_use_and_seeds",
-        "test_approval_in_nested_frame",
-    ),
-    "A3": None,  # All remaining cases, including new ones.
-}
+BROWSER_GROUPS = ("A1", "A2", "A3", "A4", "A5")
 MCP = "tests/test_mcp_server.py"
 B = (
     "tests/test_release.py",
@@ -56,8 +40,10 @@ TEMP = Path("/tmp")  # noqa: S108 - checked before creating a private directory
 
 
 def selections(root: Path, b: Args = B, *, hosted: bool = False) -> tuple[dict[str, Args], ...]:
-    if not BROWSER_GROUPS or any(
-        not name.startswith("A") or not name[1:].isdecimal() for name in BROWSER_GROUPS
+    if (
+        not BROWSER_GROUPS
+        or len(set(BROWSER_GROUPS)) != len(BROWSER_GROUPS)
+        or any(not name.startswith("A") or not name[1:].isdecimal() for name in BROWSER_GROUPS)
     ):
         raise ValueError("Expected browser worker names like A1")
     files = (BROWSER, MCP, *b)
@@ -176,7 +162,7 @@ def main(*, hosted: bool = False) -> int:
                 tmp.mkdir(mode=0o700)
                 began[name] = time.monotonic()
                 workers[name] = subprocess.Popen(  # noqa: S603 - prepared environment's pytest
-                    [*command, "-q", "-p", "no:cacheprovider", f"--basetemp={tmp / 'p'}", *args],
+                    [*command, "-q", "-rfEs", "-p", "no:cacheprovider", f"--basetemp={tmp / 'p'}", *args],
                     env={**os.environ, "TMPDIR": str(tmp), "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD": "1"},
                     cwd=ROOT,
                     umask=0o077,

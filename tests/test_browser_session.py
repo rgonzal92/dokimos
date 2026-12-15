@@ -19,6 +19,7 @@ import pytest
 import pytest_asyncio
 from playwright.async_api import BrowserContext, Locator, Page
 
+from diagnostics import record
 from dokimos.browser import auth
 from dokimos.browser.session import BrowserSession
 from dokimos.core.config import App, Browser, WorkspaceConfig
@@ -696,6 +697,23 @@ async def test_document_window_boundaries(app: BrowserSession, monkeypatch: pyte
 
 
 async def test_expiration_and_reset(app: BrowserSession) -> None:
+    async def reopen(checkpoint: str) -> None:
+        before = app.page
+        start = time.perf_counter()
+        await app.reset()
+        opened = time.perf_counter()
+        home = await app.act([HOME])
+        record(
+            checkpoint,
+            reset_s=opened - start,
+            navigation_s=time.perf_counter() - opened,
+            previous_closed=before.is_closed(),
+            pages=len(app.page.context.pages),
+            navigation_ok=home.ok,
+            expired=app.expired,
+        )
+        assert home.ok
+
     result = await app.act([HOME, Step("eval", value="fetch('/401').then(r => r.status)"), HOME])
     assert result.auth_expired and result.steps_completed == 1 and not result.screenshot_path
     assert result.error and "Temporary" in result.error and "saved" in result.error
@@ -708,25 +726,23 @@ async def test_expiration_and_reset(app: BrowserSession) -> None:
     assert result.auth_expired and not result.screenshot_path
     with auth.profile(app.cfg, True):
         pass
-    await app.reset()
-    await app.act([HOME])
+    await reopen("start_saved")
     await app.page.evaluate("localStorage.sample='yes'")
     with pytest.raises(ValueError, match="BUSY"), auth.profile(app.cfg):
         pytest.fail("profile not locked")
     assert not (await app.act([Step("click", "missing_intent")])).ok
     with pytest.raises(ValueError, match="BUSY"), auth.profile(app.cfg):
         pytest.fail("step error released lock")
-    await app.reset()
-    await app.act([HOME])
+    record("before_saved_reset", present=await app.page.evaluate("'sample' in localStorage"))
+    await reopen("reopen_saved")
     assert await app.page.evaluate("localStorage.sample") == "yes"
     await app.reset(False)
     with auth.profile(app.cfg) as path:
         assert await auth._online(app.cfg, path, False) == "VALID"
-    await app.act([HOME])
+    assert (await app.act([HOME])).ok
     assert await app.page.evaluate("localStorage.sample") is None
     await app.page.evaluate("localStorage.sample='temporary'")
-    await app.reset()
-    await app.act([HOME])
+    await reopen("after_temporary")
     assert await app.page.evaluate("localStorage.sample") == "yes"
     expired = await app.act([Step("goto", "/redirect")])
     assert expired.auth_expired and expired.error and "Saved" in expired.error
