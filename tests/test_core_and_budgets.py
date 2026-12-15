@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from check_release import LINE_LIMIT, code_lines
 from dokimos.core.config import load_config
 from dokimos.core.sanitize import cap_lines, clean, fence, mask
 
@@ -50,11 +51,11 @@ def test_production_line_budget() -> None:
     total = 0
     for root in (LIB.parent, HOOKS):
         for path in root.rglob("*.py"):
-            lines = path.read_text().splitlines()
-            total += sum(bool(line.strip()) and not line.lstrip().startswith("#") for line in lines)
+            source = path.read_text()
+            total += code_lines(source)
             if path.name == "guard.py":
-                assert len(lines) <= 60
-    assert 0 < total <= 3500
+                assert len(source.splitlines()) <= 60
+    assert 0 < total <= LINE_LIMIT
 
 
 def test_installed_packages() -> None:

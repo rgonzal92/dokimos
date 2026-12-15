@@ -7,6 +7,8 @@ import shutil
 import subprocess
 import tomllib
 
+LINE_LIMIT = 10_000
+
 # Cover build_info() and the installed copy in test_marketplace_setup, including new file types.
 SHIPPED = (
     "scripts/dokimos",
@@ -36,6 +38,15 @@ def commit(ref: str) -> str:
         return git("rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}")
     except subprocess.CalledProcessError as exc:
         raise ValueError(f"cannot resolve commit {ref}") from exc
+
+
+def code_lines(text: str) -> int:
+    return sum(bool(line.strip()) and not line.lstrip().startswith("#") for line in text.splitlines())
+
+
+def production_lines(rev: str) -> int:
+    files = git("ls-tree", "-r", "-z", "--full-tree", "--name-only", rev, "lib", "hooks")
+    return sum(code_lines(git("show", f"{rev}:{name}")) for name in files.split("\0") if name.endswith(".py"))
 
 
 def version(rev: str) -> tuple[int, ...]:
@@ -75,6 +86,10 @@ def main() -> None:
         )
         if changed and new == old:
             raise ValueError(f"increase the plugin version for changes to {changed.splitlines()[0]}")
+        total = production_lines(candidate)
+        print(f"Production lines {total:,} / {LINE_LIMIT:,} ({total - production_lines(base):+,})")
+        if total > LINE_LIMIT:
+            raise ValueError("production line limit exceeded")
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:
         parser.error(str(exc))
     print(f"{base} -> {candidate}: " + ("version increased" if changed else "no shipped changes"))

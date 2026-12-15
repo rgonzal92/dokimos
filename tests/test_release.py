@@ -33,13 +33,14 @@ def commit(root: Path) -> str:
     return fixture_git(root, "rev-parse", "HEAD")
 
 
-def check(root: Path, *refs: str, error: str = "") -> None:
+def check(root: Path, *refs: str, error: str = "") -> str:
     result = subprocess.run(  # noqa: S603 - local script and isolated fixture
         [sys.executable, CHECK, *refs], cwd=root, capture_output=True, text=True, timeout=5
     )
     assert (result.returncode != 0) == bool(error), result.stderr
     if error:
         assert error in result.stderr, result.stderr
+    return result.stdout
 
 
 @pytest.fixture
@@ -97,6 +98,18 @@ def test_requires_distinct_related_commits(tmp_path: Path, base: str) -> None:
     check(tmp_path, base, "HEAD", error="distinct")
     other = fixture_git(tmp_path, "commit-tree", "HEAD^{tree}", "-m", "unrelated")
     check(tmp_path, base, other, error="ancestor")
+
+
+def test_production_growth(tmp_path: Path, base: str) -> None:
+    version(tmp_path, "0.1.10")
+    put(tmp_path, "hooks/extra.py", "   # comment\n\n" + "pass\n" * 9_998)
+    put(tmp_path, "tests/example.py", "pass\n")
+    at_limit = commit(tmp_path)
+    put(tmp_path, SERVER, "pass\npass\n")
+    over_limit = commit(tmp_path)
+    result = check(tmp_path / "tests", base, at_limit)
+    assert "Production lines 10,000 / 10,000 (+9,998)" in result
+    check(tmp_path, base, over_limit, error="line limit")
 
 
 @pytest.mark.parametrize("bad", ["0.1", "0.1.10-beta", "0.1.010", "0.1.8"])
