@@ -1,0 +1,319 @@
+"""Private terminal and parser boundaries, using only synthetic files."""
+
+import json
+import os
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import termios
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from pathlib import Path
+from time import monotonic
+from typing import Any
+
+import pytest
+from playwright.sync_api import sync_playwright
+
+from dokimos.surface import pdf_check as pdf
+from mcp_client import plugin_command
+from synthetic_app import system_browser
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        b"Code: PLAN-40",
+        b"Code: PLAN-4   Other: yes",
+        b"Code: PLAN-4 ",
+        b"Code: PLAN-4\n0",
+        b"Code: PLAN-4\nmore words",
+        b"Code: PLAN-4\n\nCode: PLAN-4",
+        b"Code: PLAN-\n4",
+        b"Code: plan-4",
+        b"Other Code: PLAN-4",
+        b"Code: PLAN-4\xef\xbf\xbd",
+        b"",
+    ],
+)
+def test_no_ambiguous_match(text: bytes) -> None:
+    assert not pdf._matches(text, "Code:", "PLAN-4")
+
+
+@pytest.mark.parametrize(
+    "info",
+    [
+        b"Pages: 2\nEncrypted: yes (no password)",
+        b"Pages: 1\nPages: 2\nEncrypted: no",
+        b"Pages: 1\nEncrypted: no\nEncrypted: yes",
+        b"Pages: 21\nEncrypted: no",
+        b"Pages: 0\nEncrypted: no",
+        b"Pages: 2",
+    ],
+)
+def test_unsupported_info(info: bytes) -> None:
+    with pytest.raises(ValueError):
+        pdf._pages(info)
+
+
+@pytest.fixture
+def sample(tmp_path: Path) -> Path:
+    path = tmp_path / "private input.pdf"
+    path.write_bytes(b"%PDF-1.7\nsynthetic\n%%EOF")
+    return path
+
+
+def test_untrusted_input(sample: Path) -> None:
+    folder = sample.parent
+    link = folder / "linked"
+    link.symlink_to(sample)
+    parent = folder / "parent"
+    parent.symlink_to(folder)
+    fifo = folder / "pipe"
+    os.mkfifo(fifo)
+    hardlink = folder / "hard"
+    hardlink.hardlink_to(sample)
+    for path in (link, parent / sample.name, folder, fifo, hardlink, Path("relative.pdf")):
+        with pytest.raises((ValueError, OSError)):
+            pdf._check(path, None)
+    for data in (b"%PDF-1.7", b"%PDF-" + b"x" * pdf.INPUT_LIMIT + b"%%EOF", b"wrong"):
+        path = folder / "bad"
+        path.write_bytes(data)
+        with pytest.raises(ValueError):
+            pdf._check(path, None)
+
+
+def test_one_copy_page_and_limits(sample: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    original = sample.read_bytes()
+    record = b"Title: private\nPages: 2\nEncrypted: no\n"
+    calls = []
+
+    def run(data: bytes, page: int | None, limit: int, deadline: float) -> bytes:
+        assert data == original and deadline > monotonic()
+        calls.append((page, limit))
+        if page is None:
+            sample.write_bytes(b"changed")
+            return record
+        return b"Header\r\nCode: PLAN-4\r\n\r\nFooter"
+
+    monkeypatch.setattr(pdf, "_run", run)
+    assert pdf._check(sample, (2, "Code:", "PLAN-4")) == "pages=2 MATCH"
+    assert calls == [(None, pdf.OUTPUT_LIMIT), (2, pdf.OUTPUT_LIMIT - len(record))]
+    sample.write_bytes(original)
+    assert pdf._check(sample, (3, "Code:", "PLAN-4")) == "pages=2 BLOCKED"
+
+
+@contextmanager
+def terminal() -> Iterator[tuple[int, int]]:
+    master, slave = os.openpty()
+    try:
+        with (
+            os.fdopen(os.dup(slave), "r") as reader,
+            os.fdopen(os.dup(slave), "w") as writer,
+            pytest.MonkeyPatch.context() as patch,
+        ):
+            patch.setattr(sys, "stdin", reader)
+            patch.setattr(sys, "stdout", writer)
+            yield master, slave
+    finally:
+        os.close(master)
+        os.close(slave)
+
+
+def _reply(master: int, *answers: str) -> bytes:
+    assert select.select([master], [], [], 4)[0]
+    prompt = os.read(master, 4096)
+    os.write(master, ("\n".join(answers) + "\n").encode())
+    return prompt
+
+
+def test_hidden_prompts(sample: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        pdf, "_run", lambda *args: b"Pages: 2\nEncrypted: no" if args[1] is None else b"Code: PRIVATE"
+    )
+    with terminal() as (master, slave), ThreadPoolExecutor(1) as pool:
+        before = termios.tcgetattr(slave)
+        future = pool.submit(_reply, master, str(sample), "2", "yes", "Code:", "PRIVATE")
+        assert pdf.pdf_check() == 0
+        sys.stdout.flush()
+        output = future.result() + os.read(master, 4096)
+        assert b"pages=2 MATCH" in output
+        assert not any(x in output for x in (b"PRIVATE", b"Code:", os.fsencode(sample)))
+        assert before == termios.tcgetattr(slave)
+
+
+def test_no_echo_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    with terminal() as (_, slave):
+        before = termios.tcgetattr(slave)
+        with monkeypatch.context() as patch:
+            patch.setattr(termios, "tcsetattr", lambda *args: None)
+            with pytest.raises(ValueError):
+                pdf._inputs()
+
+        def interrupt(prompt: str) -> str:
+            assert not termios.tcgetattr(slave)[3] & termios.ECHO
+            pdf._interrupted(signal.SIGTERM, None)
+            raise AssertionError
+
+        monkeypatch.setattr(pdf, "_ask", interrupt)
+        assert pdf.pdf_check() == 1
+        assert before == termios.tcgetattr(slave)
+
+
+def test_launcher_refuses_redirects_and_arguments(tmp_path: Path) -> None:
+    command = [*plugin_command(tmp_path)[:-1], "pdf-check"]
+    for args in ([], ["/private/hidden.pdf"]):
+        result = subprocess.run(  # noqa: S603 - fixture launcher with isolated workspace
+            [*command, *args], cwd=tmp_path, input=b"secret", capture_output=True, timeout=5
+        )
+        assert result.returncode == 1 and result.stdout.startswith(b"BLOCKED")
+        assert b"hidden" not in result.stdout and not result.stderr
+    assert not (tmp_path / ".dokimos").exists()
+
+
+@pytest.mark.parametrize("outcome", ["ok", "isolation", "silent", "stall", "warning", "flood", "fail"])
+def test_worker_boundaries(outcome: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Exercise the real pipe and reaper with a synthetic child, never a PDF parser."""
+    children: list[subprocess.Popen[bytes]] = []
+    popen = subprocess.Popen
+
+    def spawn(*args: Any, **kwargs: Any) -> subprocess.Popen[bytes]:
+        child: subprocess.Popen[bytes] = popen(*args, **kwargs)  # noqa: S603
+        children.append(child)
+        return child
+
+    def command(tool: str, info: int, policy: int, deadline: float) -> list[str]:
+        record = {
+            key + "-namespace": Path("/proc/self/ns", key).stat().st_ino + int(outcome != "isolation")
+            for key in ("pid", "mnt", "net")
+        }
+        code = f"""
+import os,sys,time
+kind={outcome!r}
+if kind=='silent': time.sleep(10)
+os.write({info},{json.dumps(record).encode()!r})
+sys.stdin.buffer.read()
+if kind=='stall': time.sleep(10)
+if kind=='warning': sys.stderr.write('private diagnostic')
+if kind=='fail': sys.exit(1)
+sys.stdout.write('x'*50000 if kind=='flood' else 'ok')
+"""
+        return [sys.executable, "-IS", "-c", code]
+
+    monkeypatch.setattr(pdf, "_command", command)
+    monkeypatch.setattr(pdf, "_filter", lambda _: None)
+    monkeypatch.setattr(subprocess, "Popen", spawn)
+    deadline = monotonic() + (0.4 if outcome in ("stall", "silent") else 4)
+    if outcome == "ok":
+        assert pdf._run(b"x" * 9000, 1, 3, deadline) == b"ok"
+    else:
+        with pytest.raises((TimeoutError, ValueError)):
+            pdf._run(b"fixture", None, 3, deadline)
+    assert len(children) == 1 and children[0].returncode is not None
+
+
+def test_sandbox_arguments(monkeypatch: pytest.MonkeyPatch) -> None:
+    def dependencies(*args: object, **kwargs: object) -> str:
+        return "/lib64/ld-system.so => /usr/lib/ld-system.so (0x00)"
+
+    assert pdf._trusted("/usr/bin/true")
+    monkeypatch.setattr(subprocess, "check_output", dependencies)
+    monkeypatch.setattr(pdf, "_trusted", lambda path: path)
+    args = pdf._command("pdfinfo", 4, 5, monotonic() + 4)
+    assert args[-1] == "/usr/bin/pdfinfo"
+    assert {
+        "--disable-userns",
+        "--unshare-all",
+        "--clearenv",
+        "--seccomp",
+        "--die-with-parent",
+        "--cpu=3",
+        "--as=268435456",
+        "/lib64/ld-system.so",
+        "/usr/lib/ld-system.so",
+    }.issubset(args)
+    assert "--bind" not in args and "--share-net" not in args
+
+
+def test_missing_tool_is_blocked(
+    sample: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def missing(_: int) -> None:
+        raise FileNotFoundError("private fixture")
+
+    monkeypatch.setattr(pdf, "_inputs", lambda: (sample, None))
+    monkeypatch.setattr(pdf, "_filter", missing)
+    assert pdf.pdf_check() == 1
+    assert capsys.readouterr() == ("BLOCKED\n", "")
+
+
+def test_real_sandboxed_pdf(tmp_path: Path) -> None:
+    if not all(shutil.which(name) for name in ("bwrap", "pdfinfo", "pdftotext")):
+        pytest.skip("Optional local PDF tools unavailable")
+    # Some CI hosts forbid the unprivileged namespaces needed by Bubblewrap.
+    probe = subprocess.run(  # noqa: S603 - fixed empty sandbox, no data
+        [
+            "/usr/bin/bwrap",
+            "--unshare-all",
+            "--unshare-user",
+            "--disable-userns",
+            "--info-fd",
+            "1",
+            "--",
+            "/absent",
+        ],
+        capture_output=True,
+        timeout=3,
+        cwd="/",
+        env={},
+    )
+    if not probe.stdout and b"namespace" in probe.stderr:
+        pytest.skip("Host does not allow user namespaces")
+    path = tmp_path / "private name.pdf"
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=system_browser())
+        page = browser.new_page()
+        page.set_content('<p>Private header</p><p style="break-before:page">Code: PLAN-4</p>')
+        page.pdf(path=path)
+        assert pdf._check(path, None) == "pages=2"
+        assert pdf._check(path, (2, "Code:", "PLAN-4")) == "pages=2 MATCH"
+        assert pdf._check(path, (1, "Code:", "PLAN-4")) == "pages=2 BLOCKED"
+        assert pdf._check(path, (2, "Code:", "PLAN-40")) == "pages=2 BLOCKED"
+        browser.close()
+    assert list(tmp_path.iterdir()) == [path]
+    with pytest.raises(ValueError):
+        pdf._run(b"%PDF-invalid\n%%EOF", None, pdf.OUTPUT_LIMIT, monotonic() + 4)
+
+
+@pytest.mark.parametrize("reply", [("",), ("2", "no")])
+def test_page_count_prompt(reply: tuple[str, ...], sample: Path) -> None:
+    with terminal() as (master, _), ThreadPoolExecutor(1) as pool:
+        future = pool.submit(_reply, master, str(sample), *reply)
+        assert pdf._inputs() == (sample, None)
+        future.result()
+
+
+def test_optional_process_filter() -> None:
+    with os.fdopen(os.memfd_create("policy"), "rb") as stream:
+        if any(
+            p.exists()
+            for p in (Path("/usr/lib/libseccomp.so.2"), Path("/usr/lib/x86_64-linux-gnu/libseccomp.so.2"))
+        ):
+            pdf._filter(stream.fileno())
+            assert stream.read(1)
+        else:
+            with pytest.raises(ValueError):
+                pdf._filter(stream.fileno())
+
+
+def test_text_timeout_preserves_only_count(sample: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def parser(data: bytes, page: int | None, limit: int, deadline: float) -> bytes:
+        if page is None:
+            return b"Pages: 1\nEncrypted: no"
+        raise TimeoutError("private text")
+
+    monkeypatch.setattr(pdf, "_run", parser)
+    assert pdf._check(sample, (1, "Label:", "test")) == "pages=1 BLOCKED"

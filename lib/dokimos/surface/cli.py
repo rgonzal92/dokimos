@@ -217,6 +217,11 @@ def main(prog: str = "dokimos") -> int:
 
     commands.add_parser("init", help="Prepare local settings and storage")
     commands.add_parser("audit", help="Inspect local map and control totals without changing project data")
+    commands.add_parser(
+        "pdf-check",
+        help="Check one exported PDF privately in your terminal",
+        description="Use a local terminal. Enter the file and optional label at hidden prompts.",
+    )
     commands.add_parser("doctor", help="Check the local installation").add_argument(
         "--jira", action="store_true", help="Also check Jira authentication"
     )
@@ -245,7 +250,14 @@ def main(prog: str = "dokimos") -> int:
     add.add_argument("--screenshot", dest="screenshot_path")
     actions.add_parser("list").add_argument("--search")
     actions.add_parser("show").add_argument("id")
+    if sys.argv[1:2] == ["pdf-check"] and sys.argv[2:] not in ([], ["-h"], ["--help"]):
+        print("BLOCKED. Use pdf-check alone. Enter private details only at the prompts.")
+        return 1
     args = parser.parse_args()
+    if args.command == "pdf-check":
+        from dokimos.surface.pdf_check import pdf_check
+
+        return pdf_check()
     if args.command == "finding" and args.action == "add":
         if args.http_status is not None and not 100 <= args.http_status <= 599:
             parser.error("--http-status must be between 100 and 599")

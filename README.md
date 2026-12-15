@@ -29,4 +29,6 @@ Type these commands yourself in Claude Code and check the Dokimos tools in `/mcp
 - `/dokimos:audit` reviews tool use, cache reuse and avoidable work in your latest run.
 - `/dokimos:debrief` prepares a redacted summary of Dokimos issues for you to review and copy.
 
+You can also [check an exported PDF privately](skills/setup/pdf-check.md) in a separate terminal.
+
 Browser actions can change staging data. Keep `.dokimos/` private, including reports and screenshots in `.dokimos/runs/`.

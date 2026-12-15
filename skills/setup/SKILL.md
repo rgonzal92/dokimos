@@ -4,7 +4,7 @@ description: Prepare Dokimos for this application, check local settings and guid
 disable-model-invocation: true
 ---
 
-Use only the installed plugin. Append each command to this prefix. If variables are missing, reopen the project and type /dokimos:setup.
+Use only the installed plugin. Append each command to this prefix. If variables are missing, reopen the project and type /dokimos:setup. For PDF checks follow the user-only instructions in `skills/setup/pdf-check.md`. Never run pdf-check for the user.
 ```sh
 "${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}"
 ```
