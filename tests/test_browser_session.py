@@ -1373,3 +1373,179 @@ async def test_closed_temporary_tab_stays_isolated(app: BrowserSession) -> None:
         with pytest.raises(ValueError, match="reset"):
             await app.snapshot()
         assert (await app.act([HOME])).ok
+
+
+@pytest_asyncio.fixture(loop_scope="module")
+async def numbers(app: BrowserSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> BrowserSession:
+    from dokimos.core.config import load_config
+
+    monkeypatch.chdir(tmp_path)
+    Path(".dokimos").mkdir()
+    config = Path(".dokimos/config.toml")
+    config.write_text(f"""[app]
+base_url = "{app.cfg.app.base_url}"
+[field_state]
+route = "/items/1"
+frame_origin = "{app.cfg.app.base_url}"
+group = "form"
+row = "item"
+position = 2
+field = "amount"
+error_slot = "error"
+""")
+    config.chmod(0o600)
+    monkeypatch.setattr(app.view, "rule", load_config().field_state)
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("<iframe></iframe>")
+    await app.page.frames[-1].set_content("<iframe></iframe>")
+    await app.page.frames[-1].set_content("""
+        <form data-testid="form">
+          <div data-testid="item"><input data-testid="amount" type=number aria-label="Amount"></div>
+          <div data-testid="item"><input data-testid="amount" type=number aria-label="Amount"
+            min="1734" max="9817" value="5273" required aria-invalid="false"></div>
+          <div id="error" style="height: 20px" data-testid="error">hidden-sentinel</div>
+        </form>
+        <script>
+          window.field=document.querySelectorAll('input')[1];
+          window.slot=document.querySelector('#error');
+          field.focus();
+          window.edits=0;
+          for (const e of ['blur','input','change','submit','click','keydown'])
+            document.addEventListener(e,()=>window.edits++,true);
+        </script>
+    """)
+    return app
+
+
+async def number_ref(app: BrowserSession) -> str:
+    tree = await app.snapshot(find="Amount")
+    assert "5273" not in tree
+    return str(re.findall(r"(s\d+:f\d+e\d+) spinbutton Amount", tree)[1])
+
+
+async def test_field_observation(numbers: BrowserSession) -> None:
+    from dokimos.core.models import FieldState
+
+    target = await number_ref(numbers)
+    before = numbers.conn.total_changes
+    frame = numbers.page.frames[-1]
+    await frame.evaluate("""() => {
+        console.error('hidden-sentinel');
+        setTimeout(()=>slot.replaceChildren(),600)
+    }""")
+    result = await numbers.act([Step("field_state", target)])
+    assert result.ok and result.steps_completed == 1
+    assert result.field_state == FieldState(
+        "number", True, True, True, True, True, "false", "visible", "inactive"
+    )
+    assert result.evidence and result.evidence["console"] >= 1
+    assert not result.errors_observed and not result.current_url and not result.screenshot_path
+    assert not any(s in str(result) for s in ["5273", "1734", "9817", "hidden-sentinel"])
+    assert await frame.evaluate("edits") == 0
+    assert numbers.conn.total_changes == before
+    assert not list(Path(".dokimos").glob("runs/*"))
+
+
+async def test_field_no_slot_and_controls(numbers: BrowserSession) -> None:
+    from dokimos.core.models import FieldState
+
+    frame = numbers.page.frames[-1]
+    await frame.evaluate("slot.remove()")
+    target = await number_ref(numbers)
+    read = Step("field_state", target)
+    for batch in ([HOME, read], [read, HOME], [Step("field_state", target, "private")]):
+        assert not (await numbers.act(batch)).ok
+    assert not (await numbers.act([read], screenshot=True)).ok
+    assert not (await numbers.act([read], save_macro="bad")).ok
+    result = await numbers.act([read])
+    assert result.ok and isinstance(result.field_state, FieldState)
+    assert result.field_state.group_start == result.field_state.group_end == "unknown"
+    assert not (await numbers.act([Step("field_state", "remembered")])).ok
+    assert not list(Path(".dokimos").glob("runs/*"))
+
+
+async def test_field_pin_drift_and_ambiguity(numbers: BrowserSession) -> None:
+    frame = numbers.page.frames[-1]
+    for mutation in (
+        "field.replaceWith(field.cloneNode())",
+        "field.parentNode.before(field.parentNode.cloneNode(true))",
+        "field.parentNode.after(document.querySelector('[data-testid=item]'))",
+        "field.name='credit-card'",
+        "field.type='text'",
+        "field.hidden=true",
+        "field.parentNode.append(field)",
+        "document.body.append(document.querySelector('form').cloneNode(true))",
+    ):
+        html = await frame.content()
+        target = await number_ref(numbers)
+        await frame.evaluate(mutation)
+        result = await numbers.act([Step("field_state", target)])
+        assert not result.ok and "unknown" in str(result.error) and not result.screenshot_path
+        await frame.set_content(
+            html.replace("const field=", "var field=").replace("const slot=", "var slot=")
+        )
+    await numbers.page.evaluate("""() => {
+        const other = document.createElement('section');
+        other.dataset.testid = 'form';
+        document.body.append(other);
+    }""")
+    assert not (await numbers.act([Step("field_state", await number_ref(numbers))])).ok
+
+
+async def test_field_delivery(numbers: BrowserSession) -> None:
+    await numbers.page.frames[-1].evaluate("slot.remove()")
+    nav.upsert_locator(numbers.conn, SavedLocator(numbers.location[2], "sample", test_id="sample"))
+    for query in (None, "Amount"):
+        await numbers.snapshot(max_lines=1, find=query)
+        key = numbers.view.numbers[max(numbers.view.numbers)]
+        assert not (await numbers.act([Step("field_state", key)])).ok
+        tree = await numbers.snapshot(max_lines=1, find=query)
+        while cursor := numbers.view.cursor:
+            tree += await numbers.snapshot(max_lines=1, cursor=cursor)
+        target = re.findall(r"(s\d+:f\d+e\d+) spinbutton Amount", tree)[1]
+        assert (await numbers.act([Step("field_state", target)])).ok
+        await numbers.snapshot()
+        assert not (await numbers.act([Step("field_state", target)])).ok
+    for _ in range(6):
+        await numbers.snapshot()
+    await numbers.view.close()
+    assert not numbers.view.cleanup and numbers.view.pin is None
+
+
+async def test_field_group_states(numbers: BrowserSession) -> None:
+    from dokimos.core.models import FieldState
+
+    frame = numbers.page.frames[-1]
+    target = await number_ref(numbers)
+    await frame.evaluate("slot.replaceChildren(); setTimeout(()=>slot.innerText='next', 4000)")
+    result = await numbers.act([Step("field_state", target)])
+    assert isinstance(result.field_state, FieldState)
+    assert result.field_state.group_start == result.field_state.group_end == "inactive"
+    await frame.evaluate("""() => {
+        slot.innerText='synthetic';
+        window.alternate = () => {
+            slot.hidden=!slot.hidden;
+            window.timer=requestAnimationFrame(alternate);
+        };
+        alternate();
+    }""")
+    result = await numbers.act([Step("field_state", target)])
+    assert isinstance(result.field_state, FieldState) and result.field_state.group_end == "unknown"
+    await frame.evaluate("cancelAnimationFrame(timer); slot.replaceWith(slot.cloneNode(true))")
+    result = await numbers.act([Step("field_state", target)])
+    assert isinstance(result.field_state, FieldState) and result.field_state.group_end == "unknown"
+    Path(".dokimos/config.toml").chmod(0o644)
+    assert not (await numbers.act([Step("field_state", target)])).ok
+
+
+async def test_field_fast_change_and_timeout(numbers: BrowserSession) -> None:
+    from dokimos.core.models import FieldState
+
+    frame = numbers.page.frames[-1]
+    read = Step("field_state", await number_ref(numbers))
+    await frame.evaluate("setTimeout(()=>slot.hidden=true,20)")
+    result = await numbers.act([read])
+    assert isinstance(result.field_state, FieldState) and result.field_state.group_end == "inactive"
+    await frame.evaluate("window.requestAnimationFrame = () => 1")
+    unknown = await numbers.act([read])
+    assert not unknown.ok and "unknown" in str(unknown.error) and not unknown.screenshot_path

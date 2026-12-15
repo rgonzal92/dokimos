@@ -30,3 +30,14 @@ auth_timeout_seconds = 5
 # [[counted_controls]]
 # route = "/items/:id"
 # intent = "pending"
+
+# Optional, one approved non-sensitive number input. See skills/test/verification.md.
+# Use exact data-testid values, one-based row position and a private 0600 settings file.
+# [field_state]
+# route = "/edit"
+# frame_origin = "https://app.example.test"
+# group = "dialog"
+# row = "line"
+# position = 2
+# field = "quantity"
+# error_slot = "persistent-error"  # Omit for absent, temporary or shared helper slots.

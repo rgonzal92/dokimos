@@ -63,7 +63,7 @@ async def test_conversation(tmp_path: Path) -> None:
     async with launch(tmp_path) as client:
         init = await client.request("initialize", protocolVersion="2024-11-05", capabilities={})
         assert init["result"]["protocolVersion"] == "2024-11-05"
-        assert init["result"]["serverInfo"] == {"name": "dokimos", "version": "0.1.7"}
+        assert init["result"]["serverInfo"] == {"name": "dokimos", "version": "0.1.8"}
         assert init["result"]["capabilities"] == {"tools": {}}
         client.send(method="notifications/initialized")
         assert (await client.request("ping", "alive"))["result"] == {}
@@ -510,3 +510,49 @@ async def test_profile_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         await client.tool("browser_reset")
     with auth.profile(settings):
         pass
+
+
+async def test_field_protocol(tmp_path: Path) -> None:
+    work = tmp_path / ".dokimos"
+    work.mkdir()
+    settings = work / "config.toml"
+    settings.write_text("""[app]
+base_url="https://app.example.test"
+[field_state]
+route="/"
+frame_origin="https://app.example.test"
+group="dialog"
+row="line"
+field="qty"
+position=1
+""")
+    settings.chmod(0o600)
+    async with launch(tmp_path) as client:
+        tools = (await client.request("tools/list"))["result"]["tools"]
+        ops = tools[0]["inputSchema"]["properties"]["steps"]["items"]["properties"]["op"]["enum"]
+        assert "field_state" in ops and len(msgspec.json.encode(tools)) < 1200
+        await client.tool("browser_reset", reload_auth=False)
+        populate = """() => {
+            document.body.innerHTML = `<section data-testid="dialog"><div data-testid="line">
+              <input type="number" aria-label="Quantity" data-testid="qty" value="74128">
+              <span>Helper</span></div></section>`;
+        }"""
+        ordinary = await client.tool(
+            "browser_act", steps=[{"op": "goto", "target": "/"}, {"op": "eval", "value": populate}]
+        )
+        assert "field_state" not in msgspec.json.decode(ordinary)
+        tree = await client.tool("browser_snapshot", find="Quantity")
+        assert "74128" not in tree
+        ref = re.search(r"(s\d+:e\d+) spinbutton", tree)
+        assert ref
+        step = {"op": "field_state", "target": ref[1]}
+        reply = await client.tool("browser_act", steps=[step])
+        body = msgspec.json.decode(reply)
+        assert body["ok"] and body["field_state"]["group_start"] == "unknown"
+        assert not body["current_url"] and not body["errors_observed"]
+        assert "74128" not in reply and "Quantity" not in reply
+        for extra in ({"value": None}, {"scope": "private"}, {"save_as": "private"}):
+            rejected = await client.tool("browser_act", steps=[step | extra], error=True)
+            assert "private" not in rejected and "field_state" in rejected
+        await client.tool("browser_reset", reload_auth=False)
+        assert "unknown" in await client.tool("browser_act", steps=[step], error=True)

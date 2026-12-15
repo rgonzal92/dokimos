@@ -17,7 +17,7 @@ from playwright.async_api import TimeoutError as BrowserTimeout
 from dokimos.browser import auth, locators
 from dokimos.browser.monitors import Monitor
 from dokimos.browser.snapshot import Snapshot
-from dokimos.core.config import WorkspaceConfig
+from dokimos.core.config import WorkspaceConfig, load_config
 from dokimos.core.models import MacroStep, StepResult
 from dokimos.core.sanitize import fence, mask
 from dokimos.store import db
@@ -71,7 +71,8 @@ class BrowserSession:
             self.page = await stack.enter_async_context(manager)
             self.page.set_default_timeout(4000)
             self.page.set_default_navigation_timeout(30000)
-            self.view = Snapshot(self.page, self.generations)
+            self.view = Snapshot(self.page, self.generations, self.cfg.field_state)
+            stack.push_async_callback(self.view.close)
             self.monitor = Monitor(self.page, self.cfg.app, testing=True)
             self.expiry_hint = SAVED_EXPIRY if reload_auth else "Temporary browser. Check saved sign-in."
             self.location: tuple[str, str | None, int] = ("", None, 0)
@@ -183,6 +184,33 @@ class BrowserSession:
             step = msgspec.structs.replace(step, target=anchor.intent, save_as=None)
         return step, outcome
 
+    async def _observe(self, step: MacroStep) -> StepResult:
+        self.view.cancelled, self.view.cursor = self.view.cursor, None
+        self.monitor.executing = True
+        pin = self.view.pin
+        state = None
+        try:
+            await self._check_page()
+            if pin and load_config().field_state == pin.rule:
+                async with asyncio.timeout(3):
+                    observed = await pin.observe(step.target or "")
+                await self._check_page()
+                if (
+                    pin is self.view.pin
+                    and not self.monitor.stopped
+                    and load_config().field_state == pin.rule
+                ):
+                    state = observed
+        except (Error, OSError, ValueError, TypeError, TimeoutError, KeyError):
+            state = None
+        finally:
+            _, counts = self.monitor.drain()
+        if state is None:
+            self.view.release()
+            reason = self._blocked_reason() or "Field state unknown. Check the private rule and fresh ref."
+            return StepResult(False, 0, "", auth_expired=self.expired, error=reason, evidence=counts)
+        return StepResult(True, 1, "", field_state=state, evidence=counts)
+
     async def act(
         self,
         steps: list[MacroStep],
@@ -198,6 +226,19 @@ class BrowserSession:
             raise ValueError("Use 1 to 20 steps and a simple run ID.")
         if reason := self._blocked_reason():
             return blocked(reason)
+        if any(step.op == "field_state" for step in steps):
+            step = steps[0]
+            if (
+                len(steps) != 1
+                or not step.target
+                or screenshot
+                or save_macro is not None
+                or step != MacroStep("field_state", step.target)
+            ):
+                return blocked("Use field_state alone with only a target ref and no screenshot or macro.")
+            if not self.resources:
+                return blocked("Field state needs a current snapshot.")
+            return await self._observe(step)
         for step in steps:
             blank = not (step.target or "").strip()
             if step.op == "goto" and (blank or step.scope is not None or step.value is not None):

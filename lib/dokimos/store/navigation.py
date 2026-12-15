@@ -70,6 +70,8 @@ def record_heal(conn: sqlite3.Connection, locator: Locator, *, a11y_regressed: b
 
 
 def save_macro(conn: sqlite3.Connection, name: str, page_id: int, steps: Sequence[MacroStep]) -> None:
+    if any(step.op == "field_state" for step in steps):
+        raise ValueError("Field observations cannot be saved.")
     conn.execute(
         """INSERT INTO nav_macros(name, target_page_id, steps, updated_ms) VALUES (?, ?, ?, ?)
            ON CONFLICT(name) DO UPDATE SET target_page_id = excluded.target_page_id,
@@ -80,4 +82,9 @@ def save_macro(conn: sqlite3.Connection, name: str, page_id: int, steps: Sequenc
 
 def get_macro(conn: sqlite3.Connection, name: str) -> tuple[MacroStep, ...] | None:
     row = conn.execute("SELECT steps FROM nav_macros WHERE name = ?", (name,)).fetchone()
-    return msgspec.json.decode(row[0], type=tuple[MacroStep, ...]) if row else None
+    if not row:
+        return None
+    steps = msgspec.json.decode(row[0], type=tuple[MacroStep, ...])
+    if any(step.op == "field_state" for step in steps):
+        raise ValueError("Field observations cannot be replayed.")
+    return steps
