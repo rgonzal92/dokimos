@@ -523,6 +523,8 @@ async def test_document_trigger_is_not_content_evidence(app: BrowserSession) -> 
     child = await popup.value
     assert child.url.startswith("blob:") and not child.is_closed()
     assert not preview.ok and preview.evidence and preview.evidence["popup"] == 1
+    assert preview.evidence["popup_blob_seen"] == 1
+    assert "Document unverified" in str(preview.error) and "Never replay" in str(preview.error)
     assert "download" not in preview.evidence and not preview.errors_observed
     assert "approved reset" in str(preview.error)
     assert await page.evaluate("[previews, exports]") == [1, 1]
@@ -549,6 +551,7 @@ async def test_popup_reset_saved_profile(app: BrowserSession) -> None:
     async with app.page.expect_popup(), app.page.expect_download():
         result = await app.act([Step("click", "text:Both")])
     assert result.evidence and result.evidence["popup"] == result.evidence["download"] == 1
+    assert "popup_blob_seen" not in result.evidence
     assert "private.pdf" not in str(result) and len(app.page.context.pages) == 2
     assert await app.reset(True) == ""
     assert app.page.context.pages == [app.page] and app.page.url == "about:blank"
@@ -579,7 +582,8 @@ async def test_between_batch_events(app: BrowserSession) -> None:
     assert (await app.act([HOME])).evidence is None
     assert await app.reset(False) == ""
     await app.page.context.new_page()
-    assert not (await app.act([HOME])).ok
+    extra = await app.act([HOME])
+    assert not extra.ok and not extra.evidence
 
 
 async def test_pending_reset_summary(app: BrowserSession, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -595,12 +599,81 @@ async def test_pending_reset_summary(app: BrowserSession, monkeypatch: pytest.Mo
         await app.page.locator("a").click()
     async with app.page.expect_popup():
         await app.page.evaluate("() => {window.open('about:blank')}")
+
+    def broken() -> None:
+        raise ValueError("private")
+
+    with monkeypatch.context() as bad_settings:
+        bad_settings.setattr(mcp_server, "load_config", broken)
+        assert "config.toml" in str(await server.call(mcp_server.Reset(False)))
+        assert "config.toml" in str(await server.call(mcp_server.Snapshot()))
+        assert not app.resources
+    assert "config.toml" in str(await server.call(mcp_server.Snapshot()))
     reply = await server.call(mcp_server.Reset(False))
     assert not reply["isError"]
     body, usage = reply["content"][0]["text"].rsplit("\n", 1)
     assert body.startswith(server.build) and usage.startswith(f"usage bytes={len(body.encode())} ms=")
     assert body.endswith("\nunassigned_download=1 unassigned_graphql=1 unassigned_popup=1")
     assert "unassigned_" not in str(await server.call(mcp_server.Reset(False)))
+
+
+async def test_late_popup_blobs_count_windows_once(app: BrowserSession) -> None:
+    assert (await app.act([HOME])).ok
+    page = app.page
+    asset = await page.evaluate("URL.createObjectURL(new Blob(['private'], {type:'text/html'}))")
+    await page.set_content('<button onclick="window.open()">Report</button>')
+    async with page.expect_popup() as first:
+        result = await app.act([Step("click", "text:Report"), HOME])
+    child = await first.value
+    assert result.steps_completed == 1 and not result.ok
+    assert result.evidence and result.evidence["popup"] == 1 and "popup_blob_seen" not in result.evidence
+    await child.set_content(f'<iframe src="{asset}"></iframe>')
+    assert child.frames[1].url == asset and not app.monitor.unassigned
+    await child.goto(asset)
+    await child.reload()
+    async with page.expect_popup() as second:
+        await page.evaluate("url => { window.open(url) }", asset)
+    await (await second.value).close()
+    with pytest.raises(ValueError, match="Popup"):
+        await app.snapshot()
+    refused = await app.act([HOME])
+    assert refused.evidence == {"unassigned_popup": 1, "unassigned_popup_blob_seen": 2}
+    assert asset not in str(refused) and not (await app.act([HOME])).evidence
+    assert await app.reset(False) == ""
+
+
+async def test_popup_stop_survives_opener_close(app: BrowserSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert (await app.act([HOME])).ok
+    page = app.page
+    await page.set_content('<button onclick="window.open()">Open</button>')
+
+    async def close_opener() -> None:
+        await page.close()
+
+    monkeypatch.setattr(app.monitor, "settle", close_opener)
+    result = await app.act([Step("click", "text:Open"), HOME])
+    assert not result.ok and result.error and "Popup" in result.error and not app.resources
+    assert result.evidence and result.evidence["popup"] == 1
+    with pytest.raises(ValueError, match="Popup"):
+        await app.snapshot()
+    assert not (await app.act([HOME])).ok and not app.resources
+    await app.reset(False)
+    assert (await app.act([HOME])).ok
+
+
+async def test_blob_pending_until_successful_reset(app: BrowserSession) -> None:
+    assert (await app.act([HOME])).ok
+    async with app.page.expect_popup() as opened:
+        await app.page.evaluate("() => {window.open()}")
+    child = await opened.value
+    await child.goto(await app.page.evaluate("URL.createObjectURL(new Blob(['text'], {type:'text/plain'}))"))
+    with auth.profile(app.cfg, True), pytest.raises(ValueError, match="BUSY"):
+        await app.reset()
+    with pytest.raises(ValueError, match="Reset failed"):
+        await app.snapshot()
+    assert not app.resources
+    assert await app.reset(False) == "\nunassigned_popup=1 unassigned_popup_blob_seen=1"
+    assert not app.monitor.unassigned
 
 
 async def test_document_window_boundaries(app: BrowserSession, monkeypatch: pytest.MonkeyPatch) -> None:

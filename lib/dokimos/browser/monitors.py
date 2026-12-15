@@ -6,7 +6,7 @@ from collections import Counter, deque
 from fnmatch import fnmatchcase
 from urllib.parse import urlsplit
 
-from playwright.async_api import ConsoleMessage, Error, Page, Request, Response
+from playwright.async_api import ConsoleMessage, Error, Frame, Page, Request, Response
 
 from dokimos.core.config import App
 from dokimos.core.sanitize import fence
@@ -47,7 +47,7 @@ class Monitor:
         page.on("requestfailed", self._end)
         page.on("response", self._response)
         if testing:
-            page.on("popup", lambda _: self._document("popup"))
+            page.on("popup", self._popup)
             page.on("download", lambda _: self._document("download"))
             page.context.on("page", self._extra_page)
             self.stopped = len(page.context.pages) > 1
@@ -59,16 +59,32 @@ class Monitor:
     def _extra_page(self, _: Page) -> None:
         self.stopped = True
 
+    def _popup(self, child: Page) -> None:
+        self.stopped = True
+        self._document("popup")
+
+        def detach(_: Page) -> None:
+            child.remove_listener("framenavigated", observe)
+            child.remove_listener("close", detach)
+
+        def observe(frame: Frame) -> None:
+            if frame is child.main_frame and frame.url.startswith("blob:"):
+                detach(child)
+                self._document("popup_blob_seen")
+
+        # An immediate blob can already be loaded. A blank popup can navigate after the reply.
+        child.on("framenavigated", observe)
+        child.on("close", detach)
+        observe(child.main_frame)
+
     def _document(self, event: str) -> None:
-        if event == "popup":
-            self.stopped = True
         if self.executing:
             self.counts[event] = self.counts.get(event, 0) + 1
         else:
             self.unassigned["unassigned_" + event] += 1
 
     def take_documents(self) -> dict[str, int]:
-        keys = ("unassigned_popup", "unassigned_download")
+        keys = ("unassigned_popup", "unassigned_download", "unassigned_popup_blob_seen")
         return {k: self.unassigned.pop(k) for k in keys if k in self.unassigned}
 
     def _report(self, kind: str, text: str, n: int = 1) -> None:

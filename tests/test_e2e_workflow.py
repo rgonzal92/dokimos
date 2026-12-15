@@ -36,7 +36,7 @@ def test_plugin_contract(tmp_path: Path) -> None:
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
     packages = tomllib.loads((ROOT / "uv.lock").read_text())["package"]
     locked = next(p for p in packages if p["name"] == "dokimos")
-    assert manifest["version"] == project["version"] == locked["version"] == __version__ == "0.1.6"
+    assert manifest["version"] == project["version"] == locked["version"] == __version__ == "0.1.7"
     prefix = '"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}"'
     setup = (ROOT / "skills/setup/SKILL.md").read_text()
     assert "disable-model-invocation: true" in setup and len(setup.splitlines()) < 60
@@ -226,6 +226,8 @@ def test_verification_reference() -> None:
         "manual report cannot establish",
         "preview explicitly mirrors",
         "healed_locators",
+        "unassigned_popup_blob_seen",
+        "never replay",
     ):
         assert phrase in guide
     assert "For cross-view claims" in (ROOT / "skills/explore/SKILL.md").read_text()
