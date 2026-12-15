@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from bump_version import bump
 from sample_code import fixture_git
 
 CHECK = Path(__file__).with_name("check_release.py")
@@ -124,3 +125,43 @@ def test_version_drift(tmp_path: Path, base: str, path: str) -> None:
     file = tmp_path / path
     file.write_text(file.read_text().replace("0.1.10", "0.1.9"))
     check(tmp_path, base, commit(tmp_path), error="version")
+
+
+def test_bump(tmp_path: Path, base: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    other = '[[package]]\nname = "other"\nversion = "0.1.9"\n'
+    lock = Path("uv.lock")
+    lock.write_text(other + lock.read_text())
+    bump("patch", dry_run=True)
+    assert lock.read_text().count("0.1.9") == 2
+    bump("patch", dry_run=False)
+    assert lock.read_text().startswith(other) and 'version = "0.1.10"' in lock.read_text()
+    check(tmp_path, base, commit(tmp_path))
+    bump("1.0.0", dry_run=False)
+    assert json.loads(Path(MANIFEST).read_text())["version"] == "1.0.0"
+    check(tmp_path, base, commit(tmp_path))
+
+
+def test_bump_rejects_drift_and_restores_on_error(
+    tmp_path: Path, base: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    for invalid in ("0.1.09", "0.1.9", "0.1.8", "1.2"):
+        with pytest.raises(ValueError):
+            bump(invalid, dry_run=False)
+    lock = Path("uv.lock")
+    lock.write_text(lock.read_text().replace("0.1.9", "0.1.8"))
+    with pytest.raises(ValueError, match="mismatch"):
+        bump("patch", dry_run=False)
+    lock.write_text(lock.read_text().replace("0.1.8", "0.1.9"))
+    replace = Path.replace
+
+    def interrupt(source: Path, target: str) -> Path:
+        if target == "uv.lock":
+            raise OSError("interrupted")
+        return replace(source, target)
+
+    monkeypatch.setattr(Path, "replace", interrupt)
+    with pytest.raises(OSError, match="interrupted"):
+        bump("patch", dry_run=False)
+    assert not fixture_git(tmp_path, "status", "--porcelain")

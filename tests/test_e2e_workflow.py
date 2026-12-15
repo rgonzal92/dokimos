@@ -37,7 +37,8 @@ def test_plugin_contract(tmp_path: Path) -> None:
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
     packages = tomllib.loads((ROOT / "uv.lock").read_text())["package"]
     locked = next(p for p in packages if p["name"] == "dokimos")
-    assert manifest["version"] == project["version"] == locked["version"] == __version__ == "0.1.9"
+    assert manifest["version"] == project["version"] == locked["version"] == __version__
+    assert re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", __version__)
     prefix = '"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}"'
     setup = (ROOT / "skills/setup/SKILL.md").read_text()
     assert "disable-model-invocation: true" in setup and len(setup.splitlines()) < 60

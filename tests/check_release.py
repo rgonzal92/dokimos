@@ -8,6 +8,11 @@ import subprocess
 import tomllib
 
 LINE_LIMIT = 10_000
+MANIFEST = ".claude-plugin/plugin.json"
+PROJECT = "pyproject.toml"
+LOCK = "uv.lock"
+RUNTIME = "lib/dokimos/__init__.py"
+VERSION_FILES = (MANIFEST, PROJECT, LOCK, RUNTIME)
 
 # Cover build_info() and the installed copy in test_marketplace_setup, including new file types.
 SHIPPED = (
@@ -50,14 +55,18 @@ def production_lines(rev: str) -> int:
 
 
 def version(rev: str) -> tuple[int, ...]:
-    manifest = json.loads(git("show", f"{rev}:.claude-plugin/plugin.json"))
+    return read_version({name: git("show", f"{rev}:{name}") for name in VERSION_FILES}, rev)
+
+
+def read_version(files: dict[str, str], rev: str) -> tuple[int, ...]:
+    manifest = json.loads(files[MANIFEST])
     value = manifest.get("version") if isinstance(manifest, dict) else None
     if not isinstance(value, str) or not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", value):
         raise ValueError(f"invalid plugin version at {rev}")
-    project = tomllib.loads(git("show", f"{rev}:pyproject.toml"))["project"]
-    packages = tomllib.loads(git("show", f"{rev}:uv.lock"))["package"]
+    project = tomllib.loads(files[PROJECT])["project"]
+    packages = tomllib.loads(files[LOCK])["package"]
     locked = [p["version"] for p in packages if p["name"] == "dokimos"]
-    source = git("show", f"{rev}:lib/dokimos/__init__.py")
+    source = files[RUNTIME]
     runtime = re.findall(r"""^__version__\s*=\s*["']([0-9.]+)["']\s*$""", source, re.MULTILINE)
     if project["version"] != value or locked != [value] or runtime != [value]:
         raise ValueError(f"Dokimos version mismatch at {rev}")
