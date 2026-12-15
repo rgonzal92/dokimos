@@ -25,7 +25,10 @@ from dokimos.store import navigation as nav
 from dokimos.store.findings import normalize_route
 
 SAVED_EXPIRY = "Saved sign-in unverified. Check auth status --live with permission."
-TAB_STOP = "Popup or extra page detected. Stop. An approved reset closes all managed tabs. Never replay."
+TAB_STOP = (
+    "Popup or extra page detected. Browser actions stopped. Document unverified. "
+    "An approved reset closes all managed tabs. Never replay."
+)
 
 
 def _save_png(run_id: str, prefix: str, png: bytes) -> str:
@@ -50,6 +53,7 @@ class BrowserSession:
         self.resources: AsyncExitStack | None = None
         self.reload_auth = True
         self.expired = False
+        self.reset_error: str | None = None
 
     async def close(self) -> None:
         if self.resources:
@@ -57,6 +61,7 @@ class BrowserSession:
             await stack.aclose()
 
     async def reset(self, reload_auth: bool = True) -> str:
+        self.reset_error = "Reset failed. Get approval before retrying browser_reset."
         self.reload_auth = reload_auth
         await self.close()
         previous = getattr(self, "monitor", None)
@@ -72,9 +77,17 @@ class BrowserSession:
             self.location: tuple[str, str | None, int] = ("", None, 0)
             self.expired = False
             self.resources = stack.pop_all()
+        self.reset_error = None
         if previous and previous.unassigned:
             return "\n" + " ".join(f"{k}={v}" for k, v in sorted(previous.unassigned.items()))
         return ""
+
+    def _blocked_reason(self) -> str | None:
+        if self.expired:
+            return self.expiry_hint
+        if self.reset_error:
+            return self.reset_error
+        return TAB_STOP if hasattr(self, "monitor") and self.monitor.stopped else None
 
     def _single_page(self) -> None:
         if self.monitor.stopped:
@@ -108,8 +121,8 @@ class BrowserSession:
         cursor: str | None = None,
         find: str | None = None,
     ) -> str:
-        if self.expired:
-            raise ValueError(self.expiry_hint)
+        if reason := self._blocked_reason():
+            raise ValueError(reason)
         if not self.resources:
             await self.reset(self.reload_auth)
         self._single_page()
@@ -178,13 +191,13 @@ class BrowserSession:
         save_macro: str | None = None,
     ) -> StepResult:
         def blocked(reason: str) -> StepResult:
-            events = self.monitor.take_documents() if self.resources else None
-            return StepResult(False, 0, "", error=reason, evidence=events or None)
+            events = self.monitor.take_documents() if hasattr(self, "monitor") else None
+            return StepResult(False, 0, "", auth_expired=self.expired, error=reason, evidence=events or None)
 
         if not 1 <= len(steps) <= 20 or not re.fullmatch(r"[a-zA-Z0-9][\w.-]{0,79}", run_id):
             raise ValueError("Use 1 to 20 steps and a simple run ID.")
-        if self.resources and self.monitor.stopped:
-            return blocked(TAB_STOP)
+        if reason := self._blocked_reason():
+            return blocked(reason)
         for step in steps:
             blank = not (step.target or "").strip()
             if step.op == "goto" and (blank or step.scope is not None or step.value is not None):
@@ -201,8 +214,6 @@ class BrowserSession:
             )
             if not save_macro.strip() or mask(data) != data or unsafe:
                 raise ValueError("Use a macro name and omit scripts and sensitive values.")
-        if self.expired:
-            return StepResult(False, 0, "", auth_expired=True, error=self.expiry_hint)
         if not self.resources:
             await self.reset(self.reload_auth)
         self.monitor.executing = True

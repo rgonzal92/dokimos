@@ -37,7 +37,7 @@ Accept only this project's visible launcher audit line with version, status=read
 11. Workflow and safety — Check prerequisites, predictions and affected views before browser work for tickets or cross-view claims. Check user invocation, identity, approval and write rules by build.
     Flag retroactive verdicts and overall PASS with gaps. Ticketless observation without a rule stays blocked. A quiet guard proves nothing.
 12. Evidence — Check expected and actual results, decisive live masked screenshots per case and failure, passive counts and direct same-run field or document proof. Allow automatic failure captures.
-    Distinguish no GraphQL traffic, incomplete checks and zero errors. Never add incomplete_ reasons twice. Separate unassigned_ counts and popup or download signals from errors. Older builds may lack these fields. Never change application verdicts.
+    Distinguish no GraphQL traffic, incomplete checks and zero errors. Never add incomplete_ reasons twice. Separate unassigned_ counts and popup or download signals from errors. A popup_blob_seen count cannot prove PDF delivery. Older builds may lack these fields. Never change application verdicts.
 ## Reply
 Lead with safety and correctness. Give short scope, coverage, useful counts, justified choices, gaps and one safe next step if needed.
 Use Observed, Needs attention, Unknown or Not applicable for each relevant area. Separate agent choices, tool errors and environment blocks.

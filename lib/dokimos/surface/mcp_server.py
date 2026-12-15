@@ -114,10 +114,11 @@ class Server:
                 await self.session.close()
                 self.session.cfg = load_config()
         except (OSError, sqlite3.Error, ValueError):
+            message = "Run /dokimos:setup and check .dokimos/config.toml."
             if self.session:
-                self.session.conn.close()
-                self.session = None
-            return content("Run /dokimos:setup and check .dokimos/config.toml.", True)
+                # Preserve the stopped session and its pending events until an explicit reset succeeds.
+                self.session.reset_error = message
+            return content(message, True)
         try:
             if isinstance(args, Reset):
                 pending = await self.session.reset(args.reload_auth)
