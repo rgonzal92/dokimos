@@ -440,3 +440,14 @@ def test_optional_jira(workspace: Path, capsys: pytest.CaptureFixture[str]) -> N
         assert call.call_args.kwargs["timeout"] == 5
         output = capsys.readouterr().out
         assert "timed out" in output and "private" not in output
+
+
+def test_field_state_never_saved_or_decoded(conn: sqlite3.Connection) -> None:
+    page = navigation.ensure_page(conn, "/edit")
+    steps = [MacroStep("field_state", "s1:e2")]
+    with pytest.raises(ValueError, match="saved"):
+        navigation.save_macro(conn, "probe", page, steps)
+    navigation.save_macro(conn, "probe", page, [MacroStep("click", "open")])
+    conn.execute("UPDATE nav_macros SET steps=?", (msgspec.json.encode(steps).decode(),))
+    with pytest.raises(ValueError, match="replayed"):
+        navigation.get_macro(conn, "probe")

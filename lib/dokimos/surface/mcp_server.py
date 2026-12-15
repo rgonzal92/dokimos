@@ -130,6 +130,8 @@ class Server:
                 return measured(await self.session.snapshot(**msgspec.structs.asdict(args)))
             result = await self.session.act(**msgspec.structs.asdict(args))
             body = msgspec.structs.asdict(result)
+            if result.field_state is msgspec.UNSET:
+                del body["field_state"]
             body["usage"] = usage(msgspec.json.encode(body))
             return content(msgspec.json.encode(body).decode(), not result.ok)
         except ValueError as exc:
@@ -177,6 +179,11 @@ class Server:
             try:
                 arguments = params.get("arguments", {})
                 args = msgspec.convert(arguments, type=ARGUMENTS[name])
+                if isinstance(args, Act) and any(step.op == "field_state" for step in args.steps):
+                    if len(args.steps) != 1 or set(arguments["steps"][0]) != {"op", "target"}:
+                        return response | {
+                            "result": content("Use field_state alone with one target ref.", True)
+                        }
             except msgspec.ValidationError as exc:
                 return error(-32602, _argument_error(name, arguments, exc))
             response["result"] = await self.call(args)

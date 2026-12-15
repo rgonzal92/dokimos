@@ -1,7 +1,11 @@
 """Workspace settings. Relative repository paths start beside .dokimos/."""
 
+import os
 import re
+import stat
 import tomllib
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
@@ -90,14 +94,42 @@ class CountedControl(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
             raise ValueError("Expected a route and intent")
 
 
+class FieldRule(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    route: str
+    frame_origin: str
+    group: str
+    row: str
+    position: int
+    field: str
+    error_slot: str | None = None
+
+    def __post_init__(self) -> None:
+        origin = urlsplit(self.frame_origin)
+        ids = [self.group, self.row, self.field]
+        if self.error_slot is not None:
+            ids.append(self.error_slot)
+        if (
+            not re.fullmatch(r"/[^?#\s]*", self.route)
+            or self.frame_origin != f"{origin.scheme}://{origin.netloc}"
+            or not origin.hostname
+            or self.position < 1
+            or len(set(ids)) != len(ids)
+            or any(not re.fullmatch(r"[\w.:-]{1,128}", name) for name in ids)
+        ):
+            raise ValueError("Check the field rule and one-based position.")
+
+
 class WorkspaceConfig(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     app: App
     browser: Browser = Browser()
     jira: Jira = Jira()
     repos: tuple[Repo, ...] = ()
     counted_controls: tuple[CountedControl, ...] = ()
+    field_state: FieldRule | None = None
 
     def __post_init__(self) -> None:
+        if self.field_state and not self.app.allowed(self.field_state.frame_origin):
+            raise ValueError("Field origin outside the configured application.")
         if len(set(self.counted_controls)) != len(self.counted_controls):
             raise ValueError("Duplicate counted control")
         if len({repo.id for repo in self.repos}) != len(self.repos):
@@ -106,6 +138,33 @@ class WorkspaceConfig(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
             raise ValueError("Missing repository ID or root")
 
 
+@contextmanager
+def regular_file(path: Path) -> Iterator[int]:
+    """Resolve each component from its open parent and never follow links."""
+    path = path.absolute()
+    if ".." in path.parts:
+        raise ValueError("Use a direct path.")
+    fd = os.open(path.anchor, os.O_DIRECTORY)
+    try:
+        for i, part in enumerate(path.parts[1:], start=1):
+            parent = fd
+            flags = os.O_NONBLOCK | os.O_NOFOLLOW | os.O_NOCTTY
+            if i < len(path.parts) - 1:
+                flags |= os.O_DIRECTORY
+            fd = os.open(part, flags, dir_fd=parent)
+            os.close(parent)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("Expected a regular file.")
+        yield fd
+    finally:
+        os.close(fd)
+
+
 def load_config(path: Path = Path(".dokimos/config.toml")) -> WorkspaceConfig:
-    with path.open("rb") as stream:
-        return msgspec.convert(tomllib.load(stream), type=WorkspaceConfig)
+    with regular_file(path) as fd, os.fdopen(fd, "rb", closefd=False) as stream:
+        cfg = msgspec.convert(tomllib.load(stream), type=WorkspaceConfig)
+        if cfg.field_state:
+            info = os.fstat(fd)
+            if info.st_uid != os.getuid() or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600:
+                raise ValueError("Field checks require private settings (owner only, mode 0600, no links).")
+        return cfg

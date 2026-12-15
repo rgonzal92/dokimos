@@ -16,7 +16,7 @@ class Locator(msgspec.Struct, frozen=True):
 
 
 class MacroStep(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    op: Literal["goto", "click", "fill", "select", "press", "wait", "eval"]
+    op: Literal["goto", "click", "fill", "select", "press", "wait", "eval", "field_state"]
     target: str | None = None
     value: str | None = None
     scope: str | None = None
@@ -43,6 +43,18 @@ class Finding(msgspec.Struct, frozen=True):
     screenshot_path: str | None = None
 
 
+class FieldState(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    type: Literal["number"]
+    editable: bool
+    required: bool
+    focused: bool
+    min_present: bool
+    max_present: bool
+    aria_invalid: Literal["true", "false", "absent", "other"]
+    group_start: Literal["visible", "inactive", "unknown"]
+    group_end: Literal["visible", "inactive", "unknown"]
+
+
 class StepResult(msgspec.Struct, frozen=True):
     ok: bool
     steps_completed: int
@@ -56,3 +68,4 @@ class StepResult(msgspec.Struct, frozen=True):
     eval_results: tuple[str, ...] = ()
     evidence: dict[str, int] | None = None
     cache: tuple[tuple[int, str], ...] = ()
+    field_state: FieldState | msgspec.UnsetType = msgspec.UNSET

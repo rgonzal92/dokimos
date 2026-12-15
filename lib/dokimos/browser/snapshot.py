@@ -1,11 +1,14 @@
 """Render Playwright's accessible tree. Keep its live references for one snapshot."""
 
+import asyncio
 import re
 from collections.abc import Iterator
 from typing import Any, NamedTuple
 
-from playwright.async_api import Locator, Page
+from playwright.async_api import Error, Locator, Page
 
+from dokimos.browser.fields import FieldPin
+from dokimos.core.config import FieldRule
 from dokimos.core.sanitize import evidence_text, fence, mask
 
 
@@ -21,8 +24,12 @@ def _matches(query: str, label: str) -> bool:
 
 
 class Snapshot:
-    def __init__(self, page: Page, generations: Iterator[int]):
+    def __init__(self, page: Page, generations: Iterator[int], rule: FieldRule | None = None):
         self.generations = generations
+        self.rule = rule
+        self.pin: FieldPin | None = None
+        self.numbers: dict[int, str] = {}
+        self.cleanup: set[asyncio.Task[None]] = set()
         self.tokens: dict[int, _Token] = {}
         self.page = page
         self.refs: dict[str, tuple[str, str]] = {}
@@ -36,6 +43,8 @@ class Snapshot:
         page.on("framenavigated", lambda _: self.clear())
 
     def clear(self, reason: str = "frame navigated") -> None:
+        self.release()
+        self.numbers.clear()
         if self.generation:
             self.previous, self.reason = self.generation, reason
             self.generation = ""
@@ -44,6 +53,18 @@ class Snapshot:
         self.cursor = None
         self.refs.clear()
         self.frames.clear()
+
+    def release(self) -> None:
+        if self.pin:
+            task = asyncio.create_task(self.pin.dispose())
+            self.cleanup.add(task)
+            task.add_done_callback(self.cleanup.discard)
+            self.pin = None
+
+    async def close(self) -> None:
+        self.clear()
+        if self.cleanup:
+            await asyncio.gather(*self.cleanup)
 
     def invalid(self, token: str, *, cursor: bool = False) -> ValueError:
         generation = token.partition(":")[0]
@@ -109,7 +130,17 @@ class Snapshot:
         for index in range(start, end):
             if token := self.tokens.pop(index, None):
                 self._register(token)
-        return fence("\n".join(body), max_lines)
+        result = fence("\n".join(body), max_lines)
+        if pin := self.pin:
+            try:
+                async with asyncio.timeout(1):
+                    if not await pin.valid() or pin is not self.pin:
+                        self.release()
+                    else:
+                        pin.delivered.update(self.numbers[i] for i in range(start, end) if i in self.numbers)
+            except (Error, TimeoutError):
+                self.release()
+        return result
 
     def _register(self, token: _Token) -> None:
         self.refs[token.ref] = token.role, token.name
@@ -117,13 +148,21 @@ class Snapshot:
             self.frames[token.frame] = token.ref.partition(":")[2]
 
     async def _render(self, intents: list[str], scope: str | None, query: str) -> None:
-        tree = await self.root(scope).aria_snapshot_json(mode="ai")
         generation = next(self.generations)
         if generation > 9_999_999_999_999:
             self.clear("exhausted")
             raise ValueError("Snapshot generations exhausted. Reconnect.")
+        root = self.root(scope)
+        pin = await FieldPin.capture(self.page, self.rule) if self.rule else None
+        try:
+            tree = await root.aria_snapshot_json(mode="ai")
+        except BaseException:
+            if pin:
+                await pin.dispose()
+            raise
         self.clear("tree replaced")
         self.generation = f"s{generation}"
+        self.pin = pin
         for node in tree:
             self._walk(node, 0, query)
         if query and not self.rows:
@@ -131,6 +170,7 @@ class Snapshot:
         elif intents and not query:
             line = "Cached (effects unknown): " + ", ".join(intents[:25])
             self.rows.insert(1, evidence_text(" ".join(line.splitlines()))[:500])
+            self.numbers = {i + int(i >= 1): ref for i, ref in self.numbers.items()}
 
     def _walk(self, node: Any, depth: int, query: str) -> None:
         indent = "  " * min(depth, 6)
@@ -161,6 +201,8 @@ class Snapshot:
         if len(self.rows) == index + 1 and query not in role.casefold() and not _matches(query, label):
             self.rows.pop()
         elif ref:
+            if self.pin and role == "spinbutton":
+                self.numbers[index] = ref
             token = _Token(ref, role, name if mask(name) == name else "", frame)
             if query:
                 # Only make a filtered token usable when its row is delivered.
