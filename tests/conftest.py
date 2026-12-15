@@ -36,6 +36,8 @@ COST = {
     "test_active_workspace": 23,
     "test_counted_button": 21,
     "test_frame_diagnostics": 20,
+    "test_reset_fresh_first": 18,
+    "test_reset_verified_first": 17,
     "test_approval_in_nested_frame": 16,
     "test_changed_during_action": 6,
     "test_expiry_and_http_counts": 1,
@@ -48,8 +50,12 @@ def _members(groups: tuple[str, ...], group: str, names: list[str]) -> set[str]:
         raise pytest.UsageError("Unknown browser group, empty worker or stale test timing")
     totals = dict.fromkeys(groups, 0)
     members = set()
-    for name in sorted(costs, key=lambda name: (-costs[name], name)):
-        worker = min(groups, key=totals.__getitem__)
+    # Reserve the first and a later hosted worker before balancing the other cases.
+    fixed = {"test_reset_fresh_first": "A1", "test_reset_verified_first": "A3"}
+    for name in sorted(costs, key=lambda name: (name not in fixed, -costs[name], name)):
+        worker = fixed.get(name) or min(groups, key=totals.__getitem__)
+        if worker not in totals:
+            raise pytest.UsageError(f"Missing browser group {worker} for {name}")
         totals[worker] += costs[name]
         if worker == group:
             members.add(name)

@@ -69,10 +69,12 @@ jobs:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
           DOKIMOS_TEST_METRICS: ${{ runner.temp }}/test-metrics.txt
         run: |
-          command -v google-chrome || command -v google-chrome-stable
+          chrome="$(command -v google-chrome || command -v google-chrome-stable)"
+          "$chrome" --version
           # Claude launches the guard with system Python outside the plugin environment.
           python3 -IS -c 'import sys, tomllib; print("Guard Python", sys.executable, sys.version)'
           uv sync --frozen --no-build --system-certs --compile-bytecode
+          .venv/bin/python -m playwright --version
           uv pip install --python .venv/bin/python --no-build --no-deps coverage==7.18.0
           .venv/bin/python tests/run_parallel.py --hosted
           .venv/bin/coverage combine
