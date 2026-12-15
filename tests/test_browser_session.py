@@ -696,24 +696,33 @@ async def test_document_window_boundaries(app: BrowserSession, monkeypatch: pyte
     assert quiet.evidence and len(quiet.evidence) == 6 and not any(quiet.evidence.values())
 
 
-async def test_expiration_and_reset(app: BrowserSession) -> None:
-    async def reopen(checkpoint: str) -> None:
-        before = app.page
-        start = time.perf_counter()
-        await app.reset()
-        opened = time.perf_counter()
-        home = await app.act([HOME])
-        record(
-            checkpoint,
-            reset_s=opened - start,
-            navigation_s=time.perf_counter() - opened,
-            previous_closed=before.is_closed(),
-            pages=len(app.page.context.pages),
-            navigation_ok=home.ok,
-            expired=app.expired,
-        )
-        assert home.ok
+@pytest_asyncio.fixture(loop_scope="module")
+async def verified_profile(app: BrowserSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Mirror setup's live check without relying on another test having opened the profile.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    with auth.profile(app.cfg, True) as path:
+        assert await auth._online(app.cfg, path, False) == "VALID"
 
+
+async def reopen(app: BrowserSession, page: Step, checkpoint: str) -> None:
+    before = app.page
+    start = time.perf_counter()
+    await app.reset()
+    opened = time.perf_counter()
+    result = await app.act([page])
+    record(
+        checkpoint,
+        reset_s=opened - start,
+        navigation_s=time.perf_counter() - opened,
+        previous_closed=before.is_closed(),
+        pages=len(app.page.context.pages),
+        navigation_ok=result.ok,
+        expired=app.expired,
+    )
+    assert result.ok
+
+
+async def test_expiration_and_reset(app: BrowserSession, verified_profile: None) -> None:
     result = await app.act([HOME, Step("eval", value="fetch('/401').then(r => r.status)"), HOME])
     assert result.auth_expired and result.steps_completed == 1 and not result.screenshot_path
     assert result.error and "Temporary" in result.error and "saved" in result.error
@@ -724,9 +733,7 @@ async def test_expiration_and_reset(app: BrowserSession) -> None:
     await app.reset(False)
     result = await app.act([Step("goto", "/redirect")])
     assert result.auth_expired and not result.screenshot_path
-    with auth.profile(app.cfg, True):
-        pass
-    await reopen("start_saved")
+    await reopen(app, HOME, "start_saved")
     await app.page.evaluate("localStorage.sample='yes'")
     with pytest.raises(ValueError, match="BUSY"), auth.profile(app.cfg):
         pytest.fail("profile not locked")
@@ -734,7 +741,7 @@ async def test_expiration_and_reset(app: BrowserSession) -> None:
     with pytest.raises(ValueError, match="BUSY"), auth.profile(app.cfg):
         pytest.fail("step error released lock")
     record("before_saved_reset", present=await app.page.evaluate("'sample' in localStorage"))
-    await reopen("reopen_saved")
+    await reopen(app, HOME, "reopen_saved")
     assert await app.page.evaluate("localStorage.sample") == "yes"
     await app.reset(False)
     with auth.profile(app.cfg) as path:
@@ -742,7 +749,7 @@ async def test_expiration_and_reset(app: BrowserSession) -> None:
     assert (await app.act([HOME])).ok
     assert await app.page.evaluate("localStorage.sample") is None
     await app.page.evaluate("localStorage.sample='temporary'")
-    await reopen("after_temporary")
+    await reopen(app, HOME, "after_temporary")
     assert await app.page.evaluate("localStorage.sample") == "yes"
     expired = await app.act([Step("goto", "/redirect")])
     assert expired.auth_expired and expired.error and "Saved" in expired.error
@@ -1303,17 +1310,17 @@ async def test_counted_first_use_and_seeds(app: BrowserSession) -> None:
     assert (await app.act([Step("click", "role:button:3D View", save_as="view")])).ok
 
 
-async def test_active_workspace(app: BrowserSession) -> None:
-    with auth.profile(app.cfg, True):
-        pass
+async def test_active_workspace(app: BrowserSession, verified_profile: None) -> None:
     await app.reset()
     page = Step("goto", "/spaces")
     choose = Step("click", "role:button:Green")
     assert (await app.act([page, choose])).ok
     status = app.page.get_by_role("status")
     assert await status.inner_text() == "Green"
-    await app.reset()
-    assert (await app.act([page])).ok
+    selected = await app.page.evaluate("localStorage.space === 'Green'")
+    record("before_workspace_reset", selected=selected)
+    assert selected
+    await reopen(app, page, "reopen_workspace")
     status = app.page.get_by_role("status")
     assert await status.inner_text() == "Green"
     await app.reset(False)
