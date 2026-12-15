@@ -140,6 +140,23 @@ def test_balance_new_cases(monkeypatch: pytest.MonkeyPatch) -> None:
     assert assigned == [conftest._members(groups, group, names[::-1]) for group in groups]
 
 
+def test_reset_comparisons_stay_in_distinct_hosted_batches(monkeypatch: pytest.MonkeyPatch) -> None:
+    import conftest
+
+    first, later = "test_reset_fresh_first", "test_reset_verified_first"
+    costs = {first: 15, later: 15, "long": 60, "medium": 30, "short": 15}
+    monkeypatch.setattr(conftest, "COST", costs)
+    groups = runner.BROWSER_GROUPS
+    cases = [first, first, later, later, "long", "medium", "short"]
+    assigned = {group: conftest._members(groups, group, cases) for group in groups}
+    hosted = runner.selections(runner.ROOT, hosted=True)
+    assert "A1" in hosted[0] and assigned["A1"] == {first}
+    assert any(assigned[group] == {later} for batch in hosted[1:-2] for group in batch)
+    assert sorted(case for names in assigned.values() for case in names) == sorted(costs)
+    with pytest.raises(pytest.UsageError, match="Missing browser group"):
+        conftest._members(("A1", "A2"), "A1", cases)
+
+
 def test_browser_interrupt(monkeypatch: pytest.MonkeyPatch) -> None:
     import conftest
 

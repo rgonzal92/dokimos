@@ -13,11 +13,11 @@ from contextlib import closing
 from itertools import count
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 import pytest_asyncio
-from playwright.async_api import BrowserContext, Locator, Page
+from playwright.async_api import BrowserContext, BrowserType, Locator, Page
 
 from diagnostics import record
 from dokimos.browser import auth
@@ -68,6 +68,70 @@ def ref(snapshot: str, label: str) -> str:
 
 def frame_scopes(tree: str) -> list[str]:
     return re.findall(r"(s\d+:f\d+) iframe", tree)
+
+
+@pytest_asyncio.fixture(loop_scope="module")
+async def profile_launches(
+    app: BrowserSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verified: bool
+) -> list[bool]:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    matches: list[bool] = []
+    launch = BrowserType.launch_persistent_context
+
+    async def observe(pw: BrowserType, path: Path | str, **kwargs: Any) -> BrowserContext:
+        matches.append(path == expected)
+        return await launch(pw, path, **kwargs)
+
+    with auth.profile(app.cfg, True) as expected:
+        monkeypatch.setattr(BrowserType, "launch_persistent_context", observe)
+        if verified:
+            async with auth.browser_page(app.cfg, expected, True) as page:
+                assert await auth._verify(page, app.cfg.app) == "VALID"
+                await page.evaluate("localStorage.earlier = 'set'")
+    return matches
+
+
+@pytest.mark.parametrize("verified", [False, True])
+async def test_reset_fresh_first(app: BrowserSession, profile_launches: list[bool], verified: bool) -> None:
+    await compare_reset(app, profile_launches, verified, "first_batch")
+
+
+@pytest.mark.parametrize("verified", [True, False])
+async def test_reset_verified_first(
+    app: BrowserSession, profile_launches: list[bool], verified: bool
+) -> None:
+    await compare_reset(app, profile_launches, verified, "later_batch")
+
+
+async def compare_reset(app: BrowserSession, launches: list[bool], verified: bool, batch: str) -> None:
+    case = batch + ("_verified" if verified else "_fresh")
+    await app.reset()
+    spaces = Step("goto", "/spaces")
+    result = await app.act([spaces, Step("click", "role:button:Green")])
+    expected_origin = app.page.url.startswith(app.cfg.app.base_url + "/")
+    record(case + "_start", navigation_ok=result.ok, expected_origin=expected_origin)
+    assert result.ok and expected_origin
+    assert await app.page.get_by_role("status").inner_text() == "Green"
+    before = await app.page.evaluate("""() => {
+        localStorage.recent = 'set'
+        return {earlier: localStorage.earlier === 'set', recent: localStorage.recent === 'set',
+                selected: localStorage.space === 'Green'}
+    }""")
+    record(case + "_before", **before)
+    assert before == {"earlier": verified, "recent": True, "selected": True}
+
+    # /spaces writes a default on load. Inspect storage on a passive page first.
+    await reopen(app, HOME, case)
+    same_profile = launches == [True] * (3 if verified else 2)
+    after = await app.page.evaluate("""() => ({
+        earlier: localStorage.earlier === 'set', recent: localStorage.recent === 'set',
+        selected: localStorage.space === 'Green', missing: localStorage.getItem('space') === null
+    })""")
+    record(case + "_after", same_profile=same_profile, **after)
+    assert same_profile
+    assert after == {**before, "missing": False}
+    assert (await app.act([spaces])).ok
+    assert await app.page.get_by_role("status").inner_text() == "Green"
 
 
 async def test_heal_frame_and_replay(app: BrowserSession, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -706,20 +770,34 @@ async def verified_profile(app: BrowserSession, tmp_path: Path, monkeypatch: pyt
 
 async def reopen(app: BrowserSession, page: Step, checkpoint: str) -> None:
     before = app.page
-    start = time.perf_counter()
-    await app.reset()
+    close = app.close
+    closed = 0.0
+
+    async def timed_close() -> None:
+        nonlocal closed
+        await close()
+        closed = time.perf_counter()
+
+    with patch.object(app, "close", timed_close):
+        start = time.perf_counter()
+        await app.reset()
     opened = time.perf_counter()
     result = await app.act([page])
+    expected_origin = app.page.url.startswith(app.cfg.app.base_url + "/")
     record(
         checkpoint,
+        close_s=closed - start,
+        launch_s=opened - closed,
         reset_s=opened - start,
         navigation_s=time.perf_counter() - opened,
         previous_closed=before.is_closed(),
         pages=len(app.page.context.pages),
         navigation_ok=result.ok,
+        expected_origin=expected_origin,
         expired=app.expired,
     )
     assert result.ok
+    assert expected_origin
 
 
 async def test_expiration_and_reset(app: BrowserSession, verified_profile: None) -> None:
@@ -762,10 +840,6 @@ async def test_expiration_and_reset(app: BrowserSession, verified_profile: None)
 
 
 async def test_live_session(app: BrowserSession, monkeypatch: pytest.MonkeyPatch) -> None:
-    from typing import Any
-
-    from playwright.async_api import BrowserType
-
     old = Path(".dokimos/auth/state.enc")
     old.parent.mkdir(exist_ok=True)
     key = auth.private_dir() / "master.key"
