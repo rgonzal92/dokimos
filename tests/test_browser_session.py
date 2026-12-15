@@ -782,6 +782,9 @@ async def reopen(app: BrowserSession, page: Step, checkpoint: str) -> None:
         start = time.perf_counter()
         await app.reset()
     opened = time.perf_counter()
+    assert before.is_closed()
+    assert app.page.context.pages == [app.page]
+    assert app.page.url == "about:blank"
     result = await app.act([page])
     expected_origin = app.page.url.startswith(app.cfg.app.base_url + "/")
     record(

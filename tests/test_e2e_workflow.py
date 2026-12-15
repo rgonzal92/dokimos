@@ -133,6 +133,56 @@ def test_plugin_contract(tmp_path: Path) -> None:
     assert commands == {"map sync", "doctor", "context", "auth status", "finding add"}
 
 
+def test_setup_sign_in_checks() -> None:
+    setup = (ROOT / "skills/setup/SKILL.md").read_text()
+    before, check, after = setup.split("auth status --live")
+    assert "Never start setup or check status just because of `/clear`" in before
+    assert "only with tools, build, schema and identity verified in this conversation" in before
+    assert "in this conversation on this connection" in before
+    assert "conversation switch invalidates prior verification" in before
+    assert before.index("permission to close") < before.index("reload_auth=false")
+    assert "while the saved profile is free" in check
+    assert "On BUSY stop" in check and "without a state change" in check
+    assert check.index("explicit permission") < check.index("auth login") < check.index("After login")
+    restore = after.index("Only on VALID and with permission")
+    assert after.index("permission while the profile is free") < restore < after.index("reload_auth=true")
+    assert after.index("reload_auth=true") < after.index("blank page") < after.index("Verify visible sign-in")
+
+
+@pytest.mark.parametrize("skill", ["test", "explore"])
+def test_browser_start_after_clear(skill: str) -> None:
+    rules = (ROOT / "skills" / skill / "SKILL.md").read_text()
+    before, paths = rules.split("**Recovery only.**")
+    recovery, ordinary = paths.split("**Fresh page.**")
+    fresh, remaining = ordinary.split("**Continuity.**")
+    assert "Never use live or offline status for routine starts or ownership probes" in before
+    assert "BUSY" in before and "LOCK_PRESENT" in before and "Never retry" in before
+    assert "uncertain scope, ownership" in before and "unfinished calls or pending work" in before
+    assert "never read or act on the prior page" in before and "refs, cursors, frames" in before
+    assert "verified expiry or known temporary mode" in recovery
+    assert recovery.index("consent") < recovery.index("reload_auth=false") < recovery.index("profile is free")
+    assert recovery.index("profile is free") < recovery.index("auth status --live") < recovery.index("VALID")
+    assert recovery.index("Only on VALID and with permission") < recovery.index("reload_auth=true")
+    assert rules.count("auth status") == recovery.count("auth status --live") == 1
+    assert rules.count("reload_auth=false") == 1
+    assert rules.count("reload_auth=true") == 2
+    assert "`/clear`, a conversation switch or uncertain continuity" in fresh
+    assert fresh.index("explicit permission") < fresh.index("browser_reset") < fresh.index("reload_auth=true")
+    assert "once as the first browser call" in fresh
+    assert fresh.index("unsaved work") < fresh.index("explicit permission") < fresh.index("Stop on refusal")
+    assert "all managed tabs" in fresh and "saved profile" in fresh
+    assert "zero status calls" in fresh and "blank page" in fresh and "prior mode alone is unknown" in fresh
+    assert "browser_snapshot" not in fresh and "browser_act" not in fresh
+    assert "compaction" in remaining and "unused connection" in remaining and "start blank" in remaining
+    assert "Neither needs reset or status" in remaining
+    assert remaining.index("unassigned_graphql") < remaining.index("visible identity and workspace")
+    assert "once outside cases" in remaining and "Never use them for verdicts or replay" in remaining
+    assert "only `unassigned_graphql`, proceed unless blocked" in remaining
+    assert "popups, downloads or other counts" in remaining
+    assert "pause and ask before page access" in remaining
+    assert remaining.index("visible identity and workspace") < remaining.index("browser_act")
+
+
 @pytest.mark.parametrize("skill", ["test", "explore"])
 def test_research_before_browser_use(skill: str) -> None:
     text = (ROOT / "skills" / skill / "SKILL.md").read_text()

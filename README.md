@@ -32,3 +32,15 @@ Type these commands yourself in Claude Code and check the Dokimos tools in `/mcp
 You can also [check an exported PDF privately](skills/setup/pdf-check.md) in a separate terminal.
 
 Browser actions can change staging data. Keep `.dokimos/` private, including reports and screenshots in `.dokimos/runs/`.
+
+### Starting fresh after `/clear`
+
+Run `/dokimos:test` or `/dokimos:explore` as usual. A new conversation alone is no reason to run setup or `auth status --live`. A separate check can return `BUSY` while the browser is using your saved profile.
+
+- After `/clear` or a conversation switch, the previous page may still be open. The instructions tell Claude to ask before closing all Dokimos tabs on this connection. **Save unfinished work first.** If you decline, Claude should stop without inspecting the old page.
+- With your permission, Claude should reset once to a blank page using your saved profile, then check the visible account and workspace on the approved site. A valid sign-in can carry over. A site may ask you to sign in again or restore a saved draft.
+- After a clean exit and restart, an unused connection starts blank. Within the same conversation, including after `/compact`, keep the current page. Neither case needs an extra reset.
+
+These are instructions for Claude. Dokimos does not detect conversation changes automatically. If in doubt, tell Claude you changed conversations before using the browser.
+
+Initial setup, personal sign-in and recovery from an expired login or temporary browser still require a live check with permission while the profile is free. If you see `BUSY` or `LOCK_PRESENT`, stop. Close only a browser you recognize and are ready to close. Never delete a lock or force a shutdown. Follow `/dokimos:setup` for recovery.
