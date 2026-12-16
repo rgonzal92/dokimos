@@ -296,8 +296,14 @@ def test_old_grants(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.parametrize("purpose", ["setting", "contract"])
 def test_cross_source(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], purpose: str
+    tmp_path: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    purpose: str,
 ) -> None:
+    # The source-read assertion must be independent of the developer's personal grants.
+    monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("owner")))
     signals(tmp_path)
     monkeypatch.chdir(tmp_path)
     source = Path("api/Policy.cs")
