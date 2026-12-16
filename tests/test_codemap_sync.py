@@ -276,6 +276,7 @@ def test_ambiguous_bindings(tmp_path: Path) -> None:
         ("Object.assign(exports,{cfg:2})", "unknown"),
         ('Object.defineProperty(exports,"cfg",{value:2})', "unknown"),
         ("export const other=1; export {cfg", "unknown"),
+        ("const x ? export const cfg =", "unknown"),
         ("export * from './second'", "export cycle"),
     ],
 )
