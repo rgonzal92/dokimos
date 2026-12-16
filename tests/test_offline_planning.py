@@ -14,6 +14,7 @@ from dokimos.codemap.graph import Graph, Partial
 from dokimos.codemap.sync import sync_repos
 from dokimos.codemap.trace import output, query
 from dokimos.core.config import KnowledgeInput, load_config
+from dokimos.core.models import Effect, Symbol
 from dokimos.store import db, evidence
 from dokimos.surface import cli
 from test_knowledge import QUESTION, declaration, signals
@@ -99,22 +100,39 @@ def test_connected_shelf(tmp_path: Path) -> None:
         c.execute("DELETE FROM indexed_files WHERE rel_path='Unrelated.tsx'")
         assert "selected.label" in query(c, cfg, time.monotonic(), QUESTION, phrase=True)
         # Put the same 9,000 candidates behind each dependency after the route is verified.
-        for name in ("select", "SidePanel", "usePanel"):
-            branch = c.execute("SELECT node_id FROM code_nodes WHERE name=?", (name,)).fetchone()[0]
-            c.execute("INSERT INTO code_edges VALUES(?, ?, 'call')", (branch, source))
-            for a in [
-                query(c, cfg, time.monotonic(), "/signals", PANEL),
-                query(c, cfg, time.monotonic(), QUESTION, phrase=True),
-            ]:
-                assert "partial:" in a and "8000" in a and "conflict checks incomplete" in a, (name, a)
-                assert "SignalCard.onClick" in a and "active && !archived" in a, (name, a)
-                assert "selected.label" in a and "web:Panel.tsx:" in a, (name, a)
-            c.execute("DELETE FROM code_edges WHERE src=? AND dst=?", (branch, source))
+        panel, attrs = c.execute("SELECT node_id,attrs FROM code_nodes WHERE name='SidePanel'").fetchone()
+        for fields in (2, 15, 45):
+            item = msgspec.json.decode(attrs, type=Symbol)
+            item.effects.extend(Effect(5, "displays", f"selected.value{i}") for i in range(fields - 2))
+            c.execute(
+                "UPDATE code_nodes SET attrs=? WHERE node_id=?", (msgspec.json.encode(item).decode(), panel)
+            )
+            if fields == 45:
+                clipped = query(c, cfg, time.monotonic(), "/signals", PANEL)
+                assert "lines omitted" in clipped and "SignalCard.onClick" in clipped
+                assert "renders SidePanel if" in clipped and "selected.label" in clipped
+            for name in ("select", "SidePanel", "usePanel"):
+                branch = c.execute("SELECT node_id FROM code_nodes WHERE name=?", (name,)).fetchone()[0]
+                c.execute("INSERT INTO code_edges VALUES(?, ?, 'call')", (branch, source))
+                for a in [
+                    query(c, cfg, time.monotonic(), "/signals", PANEL),
+                    query(c, cfg, time.monotonic(), QUESTION, phrase=True),
+                ]:
+                    assert "partial:" in a and "8000" in a and "conflict checks incomplete" in a, (name, a)
+                    assert (
+                        "SignalCard.onClick" in a
+                        and "renders SidePanel if" in a
+                        and "active && !archived" in a
+                    ), (name, a)
+                    assert "selected.label" in a and "web:Panel.tsx:" in a, (name, a)
+                    if fields > 12:
+                        assert "local facts omitted" in a
+                c.execute("DELETE FROM code_edges WHERE src=? AND dst=?", (branch, source))
+        c.execute("UPDATE code_nodes SET attrs=? WHERE node_id=?", (attrs, panel))
         miss = query(c, cfg, time.monotonic(), "/signals", "Wrong")
         assert "Choose one reachable" in miss and "Signals" in miss
         page = query(c, cfg, time.monotonic(), "/signals")
         assert "partial:" in page and "8000" in page and "/signals" in page
-        panel = c.execute("SELECT node_id FROM code_nodes WHERE name='SidePanel'").fetchone()[0]
         for limit in (7999, 8000, 8001):
             g = Graph(c, cfg, time.monotonic() + 10, set())
             if limit > 8000:
