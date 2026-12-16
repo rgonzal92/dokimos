@@ -33,6 +33,7 @@ COST = {
     "test_live_session": 36,
     "test_stale_wait_and_mount": 33,
     "test_field_observation": 25,
+    "test_pending_popup_stops_export": 25,
     "test_active_workspace": 24,
     "test_counted_button": 21,
     "test_frame_diagnostics": 21,

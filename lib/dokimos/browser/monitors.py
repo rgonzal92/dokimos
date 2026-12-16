@@ -6,7 +6,7 @@ from collections import Counter, deque
 from fnmatch import fnmatchcase
 from urllib.parse import urlsplit
 
-from playwright.async_api import ConsoleMessage, Error, Frame, Page, Request, Response
+from playwright.async_api import CDPSession, ConsoleMessage, Error, Frame, Page, Request, Response
 
 from dokimos.core.config import App
 from dokimos.core.sanitize import fence
@@ -39,6 +39,7 @@ class Monitor:
         self.unassigned: Counter[str] = Counter()
         self.executing = not testing
         self.stopped = False
+        self.windows: CDPSession | None = None
         self.last = time.monotonic()
         page.on("console", self._console)
         page.on("pageerror", lambda error: self._report("page", f"pageerror {error.message}"))
@@ -66,7 +67,15 @@ class Monitor:
     def _empty() -> dict[str, int]:
         return dict(console=0, page=0, http=0, graphql_checked=0, graphql_errors=0, graphql_incomplete=0)
 
-    def _extra_page(self, _: Page) -> None:
+    async def watch_windows(self, page: Page) -> None:
+        if self.windows is None:
+            # Chrome signals the request before Playwright can confirm the popup's first response.
+            windows = await page.context.new_cdp_session(page)
+            windows.on("Page.windowOpen", self._extra_page)
+            await windows.send("Page.enable")
+            self.windows = windows
+
+    def _extra_page(self, _: object) -> None:
         self.stopped = True
 
     def _popup(self, child: Page) -> None:
@@ -177,7 +186,8 @@ class Monitor:
         start = time.monotonic()
         while time.monotonic() - start < 2:
             quiet = time.monotonic() - max(start, self.last)
-            if not self.pending and not self.reading and quiet >= 0.05:
+            awaiting_popup = self.stopped and "popup" not in self.counts
+            if not awaiting_popup and not self.pending and not self.reading and quiet >= 0.05:
                 return
             await asyncio.sleep(0.01)
 
