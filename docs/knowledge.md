@@ -55,8 +55,8 @@ unverified. An expired citation needs a new lookup.
 
 A field like `value={row.enabled}` or a column called `enabled` alone gives no
 evidence of a setting. Try the exact dotted name for possible guards such as
-`row.enabled && <SidePanel/>`. The map shows up to five cited uses in supported
-conditions. Each owner may refer to a different object. Optional access, computed
+`row.enabled && <SidePanel/>`. The map shows one cited example per definition for up to five definitions,
+preferring a conditional render. Each owner may refer to a different object. Optional access, computed
 keys, aliases and destructuring can hide a condition. Check the component when
 a lookup misses. Only a recognized accessor establishes a setting read or write.
 

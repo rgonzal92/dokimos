@@ -40,6 +40,17 @@ def index_file(
             first.aliases.extend(item.aliases)
     for item in unique.values():
         item.refs = list(dict.fromkeys(item.refs))
+        # One representative effect per property and owner, preferring a conditional render.
+        representative: dict[str, int] = {}
+        for slot, effect in enumerate(item.effects):
+            for key in effect.guards:
+                if key not in representative or (
+                    effect.action == "renders" and item.effects[representative[key]].action != "renders"
+                ):
+                    representative[key] = slot
+            effect.guards = ()
+        for key, slot in representative.items():
+            item.effects[slot].guards += (key,)
         terms = re.sub(
             r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[A-Za-z])(?=\d)|[_/.-]",
             " ",
