@@ -148,6 +148,9 @@ def test_setup_verification_scope() -> None:
     assert "conversation switch invalidates prior verification" in before
     assert "Never start setup or check status solely for a new task, restart or `/clear`" in before
     assert "Do not reset a healthy shared page just to reconnect" in before
+    assert before.index("settings may have changed") < before.index("permission to reconnect once")
+    assert "Expect one blank tab in default mode. Stop on failure or mismatch" in setup
+    assert "beyond background `unassigned_graphql` pause and ask before page access" in setup
 
 
 @pytest.mark.parametrize("skill", ["test", "explore"])
@@ -156,7 +159,9 @@ def test_browser_start_after_clear(skill: str) -> None:
     checks, paths = rules.split("**Recovery only.**")
     recovery, ordinary = paths.split("**Ordinary start.**")
     continuity, fresh = ordinary.split("**Default on first use or broken continuity only.**")
-    default, after = fresh.split("After reset compare")
+    default, after = fresh.split("**All paths.**")
+    assert re.findall(r"\bbrowser_\w+", checks) == ["browser_snapshot"]
+    assert re.findall(r"\bbrowser_\w+", continuity + default) == ["browser_reset"]
     assert checks.index("info_only=true alone") < checks.index("settings may have changed")
     assert "mode is unclear" in checks and "stop before page access or reset" in checks
     assert checks.index("session-only sign-in") < checks.index("one approved /mcp reconnect")
@@ -165,7 +170,8 @@ def test_browser_start_after_clear(skill: str) -> None:
     assert "verified expiry or known temporary mode" in recovery
     assert recovery.index("consent") < recovery.index("reload_auth=false")
     assert "instead of an ordinary start" in recovery
-    assert rules.count("auth status --live") == 1 and rules.count("reload_auth=true") == 2
+    assert rules.count("auth status") == recovery.count("auth status --live") == 1
+    assert rules.count("reload_auth=true") == 2
     assert "Never run setup or check status solely for a new task, restart or `/clear`" in continuity
     assert "`/compact`, continue without reset" in continuity
     assert "Shared: take a fresh snapshot and verify sign-in and workspace" in continuity
@@ -176,6 +182,10 @@ def test_browser_start_after_clear(skill: str) -> None:
     assert default.index("lose drafts and session-only sign-in") < default.index("Ask once")
     assert default.index("Ask once") < default.index("Stop on refusal") < default.index("browser_reset")
     assert "reload_auth=true` once before any ordinary snapshot, action or navigation" in default
+    assert "After reset compare the build with doctor" in after
+    assert "Stop on start or reset failure, build mismatch, BUSY, LOCK_PRESENT or restored tabs" in after
+    assert "Never remove locks, force closure or retry without a state change" in after
+    assert "For BUSY, LOCK_PRESENT, MISSING, EXPIRED or restored tabs use /dokimos:setup" in after
     assert "once outside cases" in after and "Never use them for verdicts or replay" in after
     assert "only `unassigned_graphql` proceed unless blocked" in after
     assert "`unassigned_popup_blob_seen`, downloads, other counts or incomplete results" in after

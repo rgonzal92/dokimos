@@ -598,8 +598,10 @@ async def test_mode_change_requires_new_connection(tmp_path: Path, monkeypatch: 
         client.assert_not_called()
     finally:
         if server.session:
-            await server.session.close()
-            server.session.conn.close()
+            try:
+                await server.session.close()
+            finally:
+                server.session.conn.close()
 
     fresh = mcp_server.Server(server.database)
     await fresh.prepare(mcp_server.Snapshot())
