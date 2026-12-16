@@ -112,7 +112,8 @@ def sync_repos(
     updated = {}
     changes = []
     prior_modules = msgspec.json.decode(
-        evidence.meta(conn, "source:interfaces") or "{}", type=dict[str, dict[str, Module]]
+        (None if upgrade or full else evidence.meta(conn, "source:interfaces")) or "{}",
+        type=dict[str, dict[str, Module]],
     )
     interfaces: dict[str, dict[str, Module]] = {}
     aliases: dict[tuple[str, str], dict[str, list[tuple[str, str]]]] = {}

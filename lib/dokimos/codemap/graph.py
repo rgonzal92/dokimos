@@ -126,6 +126,7 @@ class Graph:
         self.contested: set[int] = set()
         self.tentative: set[tuple[int, str, int]] = set()
         self.alternatives: dict[int, set[int]] = defaultdict(set)
+        self.wrapped: dict[int, set[str]] = defaultdict(set)
         self.unmatched: dict[int, set[str]] = defaultdict(set)
 
     def check(self) -> None:
@@ -241,10 +242,7 @@ class Graph:
                 self.unmatched[src].update(facts.issues)
                 for dst, line in facts.wrapped.items():
                     if dst in raw[src].get("render", ()):
-                        self.unmatched[src].add(
-                            "wrapped component, permission unverified at "
-                            f"{self.nodes[dst].repo}:{self.nodes[dst].path}:{line}"
-                        )
+                        self.wrapped[src].add(f"{self.nodes[dst].repo}:{self.nodes[dst].path}:{line}")
                 if facts.resolvers:
                     accepted, leads, rejected = bindings.selected(facts, self.unavailable.keys())
                     chosen.update(("resolver", i) for i in accepted & raw[src]["resolver"])
