@@ -6,6 +6,7 @@ from typing import NamedTuple
 
 import msgspec
 
+from dokimos.store import bindings
 from dokimos.store.codemap_store import paths_from
 from dokimos.store.findings import normalize_route
 
@@ -27,9 +28,14 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
     start = set()
     components = set()
     helpers = set()
-    for node, kind, name, repo, path in conn.execute(
-        "SELECT node_id,kind,name,repo_id,rel_path FROM code_nodes WHERE kind!='unresolved'"
+    unavailable = set()
+    for node, kind, name, repo, path, missing in conn.execute(
+        """SELECT node_id,kind,name,repo_id,rel_path,
+        CASE WHEN kind='resolver' THEN coalesce(length(attrs),0) NOT BETWEEN 1 AND 65536 END
+        FROM code_nodes WHERE kind!='unresolved'"""
     ):
+        if missing:
+            unavailable.add(node)
         labels[node] = name
         if kind == "function":
             helpers.add(node)
@@ -40,8 +46,33 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
             start.add(node)
     graph: dict[int, list[int]] = defaultdict(list)
     business: dict[int, list[int]] = defaultdict(list)
+    links = bindings.load(conn)
+    selected: dict[int, set[int]] = {}
+    rejected: set[int] = set()
+    warnings: dict[int, set[str]] = defaultdict(set)
+    for key, fact in links.items():
+        if fact.resolvers:
+            selected[key], leads, removed = bindings.selected(fact, unavailable)
+            fact.tentative.update(leads)
+            rejected.update(removed & start)
+            if removed and any(not selected[key].intersection(group) for group in fact.resolvers.values()):
+                warnings[key].add(bindings.UNVERIFIED)
+        warnings[key].update(fact.issues)
+
+    def markers(path: tuple[int, ...]) -> str:
+        notes = set()
+        for i, n in enumerate(path):
+            info = links.get(n)
+            if info and info.wrapped:
+                notes.add(bindings.WRAPPED)
+            if info and i + 1 < len(path) and path[i + 1] in info.tentative:
+                notes.add(bindings.TENTATIVE)
+        return "".join(label + " " for label in sorted(notes))
+
     for src, dst, kind in conn.execute("SELECT src,dst,kind FROM code_edges ORDER BY src,dst"):
         if kind in {"call", "event"} or (dst in helpers and kind != "inner"):
+            continue
+        if kind == "resolver" and src in selected and dst not in selected[src]:
             continue
         graph[src].append(dst)
         if kind in {"render", "store", "operation", "api", "inner"}:
@@ -70,6 +101,8 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
     chosen = []
     reasons = {}
     related = set(start)
+    annotated: dict[int, str] = {}
+    relevant = set(start)
     for tier, _, _, route, i, steps, via in sorted(ranked):
         page = pages[i]
         if page["page_id"] in reasons:
@@ -87,19 +120,30 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
                 + " ← "
                 + " ← ".join(labels[n] for n in reversed(forward[via][:-1]) if n not in helpers)
             )
-        reasons[page["page_id"]] = reason
+        prefix = markers(steps)
+        relevant.update(steps)
+        if tier == 2:
+            prefix += markers(forward[via])
+            relevant.update(forward[via])
+        reasons[page["page_id"]] = prefix + reason
+        if prefix:
+            for entry in steps:
+                annotated[entry] = prefix
         if tier == 1:
             related.add(next((n for n in reversed(steps) if n in components), via))
         if len(chosen) == top:
             break
-    included = msgspec.json.encode(list(paths_from(graph, related))).decode()
-    chain, rules = [], []
+    reachable = paths_from(graph, related)
+    relevant.update(reachable)
+    included = msgspec.json.encode(list(reachable)).decode()
+    notes = {note for n in relevant for note in warnings.get(n, set())}
+    if rejected:
+        notes.add(bindings.UNVERIFIED)
+    chain, rules = sorted(notes), []
     for row in conn.execute(
-        """SELECT n.*,group_concat(DISTINCT d.name) AS targets FROM code_nodes n
-            LEFT JOIN code_edges e ON e.src=n.node_id
-            LEFT JOIN code_nodes d ON d.node_id=e.dst AND d.kind!='function'
+        """SELECT n.* FROM code_nodes n
             WHERE n.kind!='function' AND n.node_id IN (SELECT value FROM json_each(?))
-            GROUP BY n.node_id ORDER BY n.node_id""",
+            ORDER BY n.node_id""",
         (included,),
     ):
         anchor = f"{row['repo_id']}:{row['rel_path']}:{row['line']}"
@@ -107,7 +151,12 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
         if row["kind"] in {"flag", "query_param", "storage_key", "guard"}:
             rules.append(label)
         else:
-            chain.append(label + (" -> " + row["targets"] if row["targets"] else ""))
+            node = row["node_id"]
+            prefix = annotated.get(node, markers(reachable[node]))
+            destinations = ", ".join(
+                dict.fromkeys(markers((node, n)) + labels[n] for n in graph[node] if n not in helpers)
+            )
+            chain.append(prefix + label + (" -> " + destinations if destinations else ""))
     for repo, path, line, field, rule, value in conn.execute(
         """SELECT repo_id,rel_path,line,field,rule,value
         FROM schema_constraints JOIN code_nodes USING(node_id)

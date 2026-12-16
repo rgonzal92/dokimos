@@ -1,5 +1,7 @@
 """Hash local sources before opening the short SQLite write transaction."""
 
+import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -10,7 +12,9 @@ from pathlib import Path
 import msgspec
 from blake3 import blake3
 
-from dokimos.core.config import KnowledgeInput, Repo
+from dokimos.codemap.modules import Bindings, Module, Resolver, describe
+from dokimos.codemap.projects import Projects
+from dokimos.core.config import KnowledgeInput, Repo, regular_file
 from dokimos.core.models import Symbol
 from dokimos.store import codemap_store as store
 from dokimos.store import db, evidence
@@ -45,12 +49,14 @@ def _files(root: Path) -> Iterator[str]:
                 yield (folder / name).relative_to(root).as_posix()
 
 
-def _sources(root: Path) -> Iterator[str]:
+def _inputs(root: Path) -> Iterator[str]:
     for path in _files(root):
         file = root / path
-        if file.suffix not in SUFFIXES or SKIP.intersection(Path(path).parts):
+        if SKIP.intersection(Path(path).parts):
             continue
-        if not file.is_symlink() and file.is_file() and file.resolve().is_relative_to(root):
+        if file.suffix not in SUFFIXES and not re.fullmatch(r"(ts|js)config(?:\..+)?\.json", file.name):
+            continue
+        if file.is_file() and file.resolve() == file:
             yield path
 
 
@@ -58,7 +64,9 @@ def _test(path: str, role: str) -> bool:
     return not path.endswith((".cs", ".graphql", ".gql")) and (role == "tests" or ".spec." in path)
 
 
-def parse_file(path: str, role: str, source: str) -> tuple[list[Symbol], store.Seeds, int]:
+def parse_file(
+    path: str, role: str, source: str, bindings: Bindings | None = None
+) -> tuple[list[Symbol], store.Seeds, int]:
     from ast_grep_py import SgRoot
 
     from dokimos.codemap import csharp, graphql, pwtest, typescript
@@ -70,7 +78,7 @@ def parse_file(path: str, role: str, source: str) -> tuple[list[Symbol], store.S
     root = SgRoot(source, "tsx").root()
     if _test(path, role):
         return [], *pwtest.extract(root)
-    return typescript.extract(root), [], 0
+    return typescript.extract(root, bindings), [], 0
 
 
 class MapChanged(ValueError):
@@ -98,37 +106,82 @@ def sync_repos(
     files: dict[str, dict[str, int]] = {}
     updated = {}
     changes = []
+    prior_modules = msgspec.json.decode(
+        evidence.meta(conn, "source:interfaces") or "{}", type=dict[str, dict[str, Module]]
+    )
+    interfaces: dict[str, dict[str, Module]] = {}
+    aliases: dict[tuple[str, str], dict[str, list[str]]] = {}
+    errors: dict[tuple[str, str], dict[str, str]] = {}
+    configs = []
     reused = 0
     for repo in repos:
         root = Path(repo.root).expanduser().resolve(strict=True)
         if not root.is_dir():
             raise NotADirectoryError(root)
         updated[repo.id] = (str(root), repo.role, git(root, "rev-parse", "HEAD"))
-        for path in _sources(root):
+        modules = interfaces[repo.id] = {}
+        settings: dict[str, bytes] = {}
+        pending: dict[str, tuple[str, bytes | None]] = {}
+        for path in _inputs(root):
             file = root / path
             info = file.stat()
             versions[file] = (info.st_ino, info.st_size, info.st_ctime_ns)
+            if path.endswith(".json"):
+                with regular_file(file) as fd:
+                    data = os.read(fd, 262145)
+                configs.append((repo.id, path, blake3(data).hexdigest()))
+                settings[path] = data if len(data) <= 262144 else b""
+                continue
             data = file.read_bytes()
             digest = blake3(data).hexdigest()
             manifest.append((repo.id, path, digest))
             test = _test(path, repo.role)
-            if test:
-                counts = files.setdefault(repo.id, {})
-            if (
+            same = (
                 not full
                 and (test or not upgrade)
-                and (not test or path in prior.get(repo.id, {}))
                 and previous.get(repo.id, ())[:2] == updated[repo.id][:2]
                 and old.get((repo.id, path)) == digest
-            ):
-                if test:
+            )
+            if test:
+                counts = files.setdefault(repo.id, {})
+                same = same and path in prior.get(repo.id, {})
+                if same:
                     counts[path] = prior[repo.id][path]
+            elif file.suffix in {".ts", ".tsx", ".js", ".jsx"}:
+                cached = prior_modules.get(repo.id, {}).get(path)
+                if same and cached is not None:
+                    modules[path] = cached
+                else:
+                    same = False
+                    modules[path] = describe(data.decode("utf-8-sig", errors="replace"))
+            pending[path] = (digest, None if same else data)
+        resolver = Resolver(Projects(settings, modules), modules)
+        for path, (digest, raw) in pending.items():
+            file = root / path
+            binding = None
+            if path in modules:
+                binding = resolver.bind(path)
+                aliases[repo.id, path] = binding.aliases
+                errors[repo.id, path] = binding.errors
+                signature = evidence.fingerprint(
+                    binding.imports,
+                    binding.lazy,
+                    binding.operations,
+                    binding.project_error,
+                    sorted(binding.documents),
+                )
+                if raw is None and signature != modules[path].signature:
+                    raw = file.read_bytes()
+                modules[path].signature = signature
+            if raw is None:
                 del old[repo.id, path]
                 reused += 1
                 continue
-            symbols, seeds, skipped = parse_file(path, repo.role, data.decode("utf-8-sig", errors="replace"))
-            if test:
-                counts[path] = skipped
+            symbols, seeds, skipped = parse_file(
+                path, repo.role, raw.decode("utf-8-sig", errors="replace"), binding
+            )
+            if _test(path, repo.role):
+                files[repo.id][path] = skipped
             changes.append((repo.id, path, digest, file.suffix[1:], symbols, seeds))
     roots = {name: Path(data[0]) for name, data in updated.items()}
     configured = {repo.id: Path(repo.root).expanduser() for repo in repos}
@@ -161,7 +214,9 @@ def sync_repos(
                 continue
         gaps.append((spec.id, reason))
     published = evidence.publish(conn, entries)
-    fingerprint = evidence.fingerprint(evidence.REVISION, updated, manifest, knowledge, published, gaps)
+    fingerprint = evidence.fingerprint(
+        evidence.REVISION, updated, manifest, configs, knowledge, published, gaps
+    )
     if (
         changes
         or old
@@ -178,9 +233,7 @@ def sync_repos(
             if p
         )
         # Check inputs after the slow parse/history pass and serialize competing publications.
-        current = {
-            Path(folder) / path for folder, _, _ in updated.values() for path in _sources(Path(folder))
-        }
+        current = {Path(folder) / path for folder, _, _ in updated.values() for path in _inputs(Path(folder))}
         if current != versions.keys():
             raise MapChanged("Map inputs changed")
         for file, stamp in versions.items():
@@ -201,8 +254,6 @@ def sync_repos(
             evidence.put(conn, "knowledge:inputs", evidence.fingerprint(knowledge))
             evidence.put(conn, evidence.PUBLISHED, published)
             evidence.put(conn, "knowledge:gaps", msgspec.json.encode(gaps).decode())
-            touched = set(old) | {(item[0], item[1]) for item in changes}
-            dirty = store.names_in(conn, touched)
             conn.executemany(
                 "DELETE FROM repos WHERE repo_id=?", [(r,) for r in previous.keys() - updated.keys()]
             )
@@ -215,7 +266,14 @@ def sync_repos(
             conn.executemany("DELETE FROM indexed_files WHERE repo_id=? AND rel_path=?", old.keys())
             for change in changes:
                 store.index_file(conn, *change)
-            store.link(conn, churn, touched, dirty, full or upgrade, {e.fact.subject for e in entries})
+            evidence.put(conn, "source:interfaces", msgspec.json.encode(interfaces).decode())
+            store.link(
+                conn,
+                churn,
+                {e.fact.subject for e in entries},
+                aliases,
+                errors,
+            )
             meta = dict(
                 revision=EXTRACTION_REVISION, files=files, seeded_controls=store.seed_navigation(conn)
             )

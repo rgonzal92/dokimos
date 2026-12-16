@@ -18,7 +18,7 @@ from dokimos.store import db
 
 PRIVATE = re.compile("secret|password|passwd|credential|cookie|token|api.?key|session.?id|bearer", re.I)
 LABEL = re.compile(r"[a-zA-Z_][a-zA-Z0-9_.-]{0,63}")
-REVISION = 2
+REVISION = 3
 PUBLISHED = "knowledge:published"
 GENERATION = "knowledge:generation"
 

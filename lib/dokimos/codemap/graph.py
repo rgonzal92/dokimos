@@ -12,9 +12,9 @@ import msgspec
 
 from dokimos.core.config import WorkspaceConfig
 from dokimos.core.models import Effect, Symbol, package_import
-from dokimos.store import db, evidence
+from dokimos.store import bindings, db, evidence
 
-FOCUS = {"component", "store", "operation", "symbol", "function"}
+FOCUS = {"fragment", "component", "store", "operation", "symbol", "function"}
 EXCLUDED = {"guard", "query_param", "storage_key", "flag", "unresolved"}
 FORWARD = """
 WITH RECURSIVE walk(id) AS (
@@ -217,6 +217,7 @@ class Graph:
                 raise Partial("links 32001 > 32000")
             raw[src][kind].add(self.jumps.get(src, dst))
         self.get((d for group in raw.values() for dests in group.values() for d in dests), headers=True)
+        metadata = bindings.load(self.conn, sources)
         for src in sources:
             self.check()
             owner = self.nodes[src]
@@ -234,17 +235,43 @@ class Graph:
                         self.parents[dst].append((kind, src))
                         self.tentative.add((src, kind, dst))
                 continue
+            facts = metadata.get(src)
+            chosen: set[tuple[str, int]] = set()
+            if facts:
+                self.unmatched[src].update(facts.issues)
+                if facts.wrapped:
+                    self.unmatched[src].add("wrapped component, permission unverified")
+                if facts.resolvers:
+                    accepted, leads, rejected = bindings.selected(facts, self.unavailable.keys())
+                    chosen.update(("resolver", i) for i in accepted & raw[src]["resolver"])
+                    self.tentative.update((src, "resolver", i) for i in leads)
+                    if rejected and any(
+                        not accepted.intersection(group) for group in facts.resolvers.values()
+                    ):
+                        self.unmatched[src].add(bindings.UNVERIFIED)
+                        self.alternatives[src].update(rejected & raw[src]["resolver"])
+                    if any(not group for group in facts.resolvers.values()):
+                        self.unmatched[src].add("unresolved resolver")
+            chosen.update(("fragment", i) for i in raw[src].get("fragment", ()))
             unknown_aliases: dict[str, set[int]] = defaultdict(set)
             by_name: dict[tuple[str, str], set[int]] = defaultdict(set)
             for edge, targets in raw[src].items():
                 for dst in targets:
                     item = self.nodes[dst].item
-                    if dst in self.unavailable and item.kind in {"api", "resolver", "handler", "validator"}:
+                    if dst in self.unavailable and item.kind in {
+                        "api",
+                        "resolver",
+                        "handler",
+                        "validator",
+                        "operation",
+                        "fragment",
+                    }:
                         unknown_aliases[edge].add(dst)
                     for alias in (item.name, *item.aliases):
                         by_name[edge, alias.lower()].add(dst)
-            chosen: set[tuple[str, int]] = set()
             for kind, target in set(owner.item.refs):
+                if kind == "resolver" and facts and facts.resolvers:
+                    continue
                 if kind in EXCLUDED or kind in {"import", "inner"}:
                     continue
                 self.check()
@@ -324,8 +351,18 @@ class Graph:
 
     def scoped(self, owner: Node, ref: str, candidates: set[int]) -> set[int]:
         module = ref.rpartition("#")[0]
+        if module == "./":
+            return {
+                i for i in candidates if self.nodes[i].repo == owner.repo and self.nodes[i].path == owner.path
+            }
         if module.startswith("."):
             base = posixpath.normpath(posixpath.join(posixpath.dirname(owner.path), module))
+            if re.search(r"\.[jt]sx?$", base):
+                exact = {
+                    i for i in candidates if self.nodes[i].repo == owner.repo and self.nodes[i].path == base
+                }
+                if exact:
+                    return exact
             base = re.sub(r"\.[jt]sx?$", "", base)
             return {
                 i

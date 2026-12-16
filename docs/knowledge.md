@@ -17,6 +17,20 @@ dokimos trace --criterion 'R1'
 dokimos trace --cite '<reference from the answer>' --page 1
 ```
 
+When a reply omits gap groups, repeat the same search with the printed
+`--gaps` value before `--`. Keep the original phrase, route and focus.
+
+```sh
+dokimos find --gaps '<value>' -- 'side panel'
+dokimos trace --gaps '<value>' --focus SidePanel -- /signals
+dokimos map unresolved --source 1
+```
+
+Each continuation shows another group of warnings from the saved search.
+A changed map, query or set of results requires a fresh search. A time limit
+can leave some code unexamined even after the last group. Citation pages
+use `--cite` and `--page` separately.
+
 Read the result as of the last successful sync. A **generation** identifies those
 saved inputs. Each **claim** is one statement about a subject in a stated scope.
 Its **condition** says when it applies. Its **evidence** is the cited source or
@@ -146,7 +160,19 @@ relative to the source root. Markdown, parent paths and repo prefixes are
 unsupported here. Requirements, observations and technical leads stay local.
 
 Sync lists file and definition counts for the first 20 roots in configuration
-order. A model file with zero definitions can still support a citation. Check
+order. Count source numbers from 1. Sync shows up to 20 warning rows by source,
+extension and reason. Use `map unresolved --source N` to read all rows for
+one configured source without a refresh. The unresolved total counts stored
+relative link, dynamic import and GraphQL parsing warnings. Local alias
+failures are counted separately. Counts can fall when earlier versions
+mistook namespace imports for missing exports.
+
+The map scans TS, TSX, JS, JSX, C#, GraphQL and GQL. Java and Markdown
+are outside this scan. A zero file count means no eligible files were indexed.
+Git discovery includes tracked and visible untracked files. Both Git and the
+fallback walk skip build output folders such as dist, build, bin and obj.
+A generated folder is eligible under the same rules. Zero nodes can still
+mean a file supplied test controls or can support a citation. A model file with zero definitions can still support a citation. Check
 `knowledge_gaps` for rejected records. Sync lists up to five reasons. After an
 edit, check the cited line and update the digest before syncing again.
 
@@ -179,18 +205,33 @@ requests, plus supported C# actions, validators and GraphQL relationships.
 It recognizes literal keys in `readSetting`, `getSetting`, `settings.get`, `useFeatureFlag`,
 `useFlag` and `hasPermission`. It finds writes via `writeSetting`, `setSetting`
 and `settings.set`. It does not run source or interpret arbitrary prose, callbacks, reflection,
-SQL, deployment configuration or external services. Relative modules are resolved locally. Imports beginning with `@/`, `~/`, `#` or `/`
-and calls on imported objects provide tentative leads. Other bare imports, including
-`src/…` and `@acme/…`, retain their import and render links for impact and context.
-Trace treats matching renders as tentative. It skips unmatched package tags and
-calls into those packages. Imported aliases, dynamic
-dispatch and complex state changes may need manual checks. Only simple direct
+SQL, deployment configuration or external services. Sync resolves local imports within each configured
+root. Keep the app, its shared sources and its project configs together.
+Use the nearest applicable tsconfig.json or jsconfig.json. The reader supports
+local inheritance and project references among visible tsconfig and jsconfig
+JSON files, comments, trailing commas, baseUrl and exact or single-wildcard
+paths. Config files over 256 KiB, package configs, links, conflicting owners
+and cross-root paths can leave gaps. Dokimos never runs bundler configuration.
+Re-export lookup stops after eight hops or 64 module and name pairs.
+A failed explicit mapping prevents guesses by name. Ordinary package calls
+are skipped. Unconfigured bare renders and object member calls can give
+tentative matches.
+
+For literal lazy imports, check the actual default export. A permission
+wrapper is a tentative path. The map cannot establish access. Unsupported
+render syntax may hide a real dependency. GraphQL traces follow supported
+gql templates, direct documents and generated hooks. A spread can lead to
+a local or imported fragment. Query and mutation markers and unambiguous
+AddType registration help select C# candidates. They cannot prove that a
+field is exposed. Inspect competing definitions and missing inputs before
+relying on a result. Dynamic dispatch and complex state changes may need manual checks.
+Only simple direct
 bounds and opposing access rules are compared automatically. Treat unsupported
 expressions as gaps. Always compare reviewed intent against the actual code.
 
 An explicit sync hashes sources. It reuses unchanged parses and updates affected
 bindings. Shared indexes and page counts can still require a map-wide pass.
-Maps saved by 0.1.9 through 0.1.11 need one `/dokimos:map` refresh (`map sync`).
+Maps saved by 0.1.9 through 0.1.14 need one `/dokimos:map` refresh (`map sync`).
 Older maps lack a reliable generation or use earlier extraction rules. Until
 refreshed, `find`, `trace` and direct `impact` stop without scanning source files.
 Context preparation can refresh an authorized workspace. If that fails, it labels

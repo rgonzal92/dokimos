@@ -5,6 +5,7 @@ import re
 from ast_grep_py import SgNode
 
 from dokimos.codemap import behavior, graphql
+from dokimos.codemap.modules import Bindings, client_argument, describe
 from dokimos.core.models import Symbol
 
 READS = {
@@ -16,23 +17,17 @@ READS = {
 }
 
 
-def extract(root: SgNode) -> list[Symbol]:
+def extract(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]:
     result: list[Symbol] = []
     owners: dict[int, Symbol] = {}
-    imports: dict[str, str] = {}
-    for imp in root.find_all(kind="import_statement"):
-        source = imp.field("source")
-        if not source:
-            continue
-        module = source.text()[1:-1]
-        for spec in imp.find_all(kind="import_specifier"):
-            if imported := spec.field("name"):
-                local = spec.field("alias") or imported
-                imports[local.text()] = module + "#" + imported.text()
-        if namespace := re.match(r"import\s+\*\s+as\s+(\w+)", imp.text()):
-            imports[namespace[1]] = module + "#" + namespace[1]
-        if default := re.match(r"import\s+(\w+)\s*(?:from|,)", imp.text()):
-            imports[default[1]] = module + "#" + default[1]
+    if bindings is None:
+        info = describe(root.text())
+        bindings = Bindings(
+            imports={key: mod + "#" + name for key, (mod, name) in info.imports.items()},
+            documents=info.documents,
+            wrapped=info.wrapped,
+        )
+    imports = bindings.imports
     for decl in root.find_all(
         any=[{"kind": k} for k in ("function_declaration", "class_declaration", "variable_declarator")]
     ):
@@ -46,10 +41,16 @@ def extract(root: SgNode) -> list[Symbol]:
         } and not re.fullmatch(r"(?:[A-Z]|use[A-Z]).*|\w+(?:Schema|Store)", ident.text()):
             continue
         name = ident.text()
+        if name in bindings.documents:
+            continue
         kind = "store" if name.endswith("Store") else "component" if name[0].isupper() else "symbol"
         if kind == "symbol" and not name.startswith("use") and not name.endswith("Schema"):
             kind = "function"
         item = Symbol(kind, name, ident.range().start.line + 1)
+        if name == bindings.wrapped:
+            item.wrapped = True
+        if name in bindings.lazy:
+            item.refs.append(("render", bindings.lazy[name]))
         if params := fn.field("parameters"):
             item.parameters = tuple(
                 behavior.identifier((p.field("pattern") or p).text())
@@ -70,6 +71,7 @@ def extract(root: SgNode) -> list[Symbol]:
                     break
         owners[decl.range().start.index] = item
         result.append(item)
+    declared = {item.name for item in owners.values()}
     module_symbol = Symbol("module", "module", 1)
     routes: set[int] = set()
     for node in root.find_all(
@@ -124,18 +126,63 @@ def extract(root: SgNode) -> list[Symbol]:
                 owner.rules.append((field[1], "required", ""))
         elif kind == "identifier" and text in imports and not node.inside(kind="import_statement"):
             owner.refs.append(("import", imports[text]))
-        elif kind == "template_string" and (tag := node.parent()) and tag.text().startswith("gql"):
-            result.extend(graphql.extract(re.sub(r"\$\{[^}]*\}", "", text[1:-1]), line - 1))
+        elif (
+            kind == "template_string"
+            and (tag := node.parent())
+            and (gql := tag.field("function"))
+            and gql.text() == "gql"
+        ):
+            substitutions = []
+            parts = list(text[1:-1])
+            for sub in node.children():
+                if sub.kind() == "template_substitution":
+                    expr = [x for x in sub.children() if x.is_named()]
+                    substitutions.append(
+                        expr[0].text() if len(expr) == 1 and expr[0].kind() == "identifier" else "?"
+                    )
+                    start = sub.range().start.index - node.range().start.index - 1
+                    for i in range(start, start + len(sub.text())):
+                        if parts[i] != "\n":
+                            parts[i] = " "
+            doc = tag.parent()
+            var = doc.field("name") if doc and doc.kind() == "variable_declarator" else None
+            for document in graphql.extract("".join(parts), line - 1):
+                if document.kind in ("operation", "fragment"):
+                    document.owner = str(line)
+                    if var:
+                        document.aliases = [var.text()]
+                    document.fragments = [imports.get(x, x) for x in substitutions]
+                    if "?" in substitutions:
+                        document.issues.append("unsupported fragment interpolation")
+                result.append(document)
         elif kind == "call_expression":
-            if op := re.match(r"use(?:LazyQuery|Query|Mutation|Subscription)(?:<.*?>)?\(\s*(\w+)", text):
-                owner.refs.append(("operation", op[1]))
-            elif hook := re.match(r"use([A-Z]\w*?)(?:Query|Mutation|Subscription)\(", text):
-                owner.refs.append(("operation", hook[1]))
-            if text.startswith("import("):
-                if target := re.match(r"""import\(['"]([^'"]+)['"]\)""", text):
-                    owner.refs.append(("import", target[1] + "#" + target[1].split("/")[-1]))
+            fn_node = node.field("function")
+            called = fn_node.text() if fn_node else ""
+            doc_arg = client_argument(node)
+            if doc_arg:
+                ref = imports.get(doc_arg, doc_arg)
+                if doc_arg in bindings.documents:
+                    ref = "./#" + doc_arg
+                owner.refs.append(("operation", ref))
+            elif called in bindings.operations:
+                owner.refs.append(("operation", bindings.operations[called]))
+            elif hook := re.fullmatch(
+                r"use([A-Z]\w*?)(?:LazyQuery|SuspenseQuery|Query|Mutation|Subscription)", called
+            ):
+                if called not in imports and called not in declared:
+                    owner.refs.append(("operation", hook[1]))
+                elif called in imports and imports[called] in bindings.errors:
+                    owner.refs.append(("operation", imports[called]))
                 else:
-                    result.append(Symbol("unresolved", f"dynamic import L{line}", line))
+                    owner.issues.append("unresolved operation document")
+            if text.startswith("import("):
+                if target := re.fullmatch(r"""import\(\s*['"]([^'"]+)['"]\s*\)""", text):
+                    if owner.name not in bindings.lazy:
+                        owner.refs.append(("import", target[1] + "#" + target[1].split("/")[-1]))
+                else:
+                    result.append(
+                        Symbol("unresolved", f"dynamic import L{line}", line, reason="nonliteral import")
+                    )
             for key, pattern in READS.items():
                 if match := re.match(pattern, text, re.I):
                     reference = imports.get("use" + match[1], match[1]) if key == "store" else match[1]
@@ -161,4 +208,8 @@ def extract(root: SgNode) -> list[Symbol]:
     behavior.summarize(root, owners, imports)
     if module_symbol.refs or module_symbol.rules:
         result.append(module_symbol)
+    if bindings.project_error:
+        for symbol in result:
+            if symbol.kind in ("route", "component", "function", "symbol"):
+                symbol.issues.append(bindings.project_error)
     return result

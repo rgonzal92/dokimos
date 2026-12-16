@@ -9,6 +9,7 @@ from collections.abc import Iterable, Mapping
 import msgspec
 
 from dokimos.core.models import Locator, Symbol
+from dokimos.store import bindings, evidence
 from dokimos.store import navigation as nav
 from dokimos.store.db import now_ms
 from dokimos.store.findings import normalize_route
@@ -39,6 +40,10 @@ def index_file(
             first.rules.extend(item.rules)
             first.aliases.extend(item.aliases)
     for item in unique.values():
+        if item.kind in ("operation", "fragment") and item.ambiguous:
+            item.refs.clear()
+            item.spreads.clear()
+            item.issues.append("ambiguous document")
         item.refs = list(dict.fromkeys(item.refs))
         # One representative effect per property and owner, preferring a conditional render.
         representative: dict[str, int] = {}
@@ -115,15 +120,6 @@ def paths_from(graph: Mapping[int, Iterable[int]], start: set[int]) -> dict[int,
     return paths
 
 
-def names_in(conn: sqlite3.Connection, touched: set[tuple[str, str]]) -> set[str]:
-    names: set[str] = set()
-    for file in touched:
-        for (data,) in conn.execute("SELECT attrs FROM code_nodes WHERE repo_id=? AND rel_path=?", file):
-            item = msgspec.json.decode(data, type=Symbol)
-            names.update(n.lower() for n in (item.name, *item.aliases))
-    return names
-
-
 def forwarding(conn: sqlite3.Connection, nodes: dict[int, Symbol], outgoing: dict[int, set[int]]) -> None:
     """Shortcut only pure pass-through summaries. Proof reads use the original edges."""
     steps = {}
@@ -175,15 +171,21 @@ def forwarding(conn: sqlite3.Connection, nodes: dict[int, Symbol], outgoing: dic
 def link(
     conn: sqlite3.Connection,
     churn: dict[tuple[str, str], int],
-    touched: set[tuple[str, str]],
-    dirty: set[str],
-    full: bool,
     anchors: set[str],
+    aliases: dict[tuple[str, str], dict[str, list[str]]],
+    errors: dict[tuple[str, str], dict[str, str]],
 ) -> None:
     settings: dict[str, list[tuple[int, str]]] = defaultdict(list)
     guards: dict[str, list[tuple[int, int]]] = defaultdict(list)
     conn.execute("DELETE FROM code_nodes WHERE kind='unresolved' AND name GLOB 'link:*'")
-    nodes = {}
+    nodes: dict[int, Symbol] = {}
+    links: dict[int, bindings.Links] = defaultdict(bindings.Links)
+    failures: dict[tuple[str, str, str], str] = {}
+    for file, refs in errors.items():
+        for ref, reason in refs.items():
+            for origin in aliases[file].get(ref, []):
+                failures[*file, origin] = reason
+
     lookup: dict[tuple[str, str], set[int]] = defaultdict(set)
     files: dict[int, tuple[str, str]] = {}
     for row in conn.execute("""SELECT node_id,repo_id,rel_path,attrs FROM code_nodes
@@ -192,8 +194,6 @@ def link(
         item = msgspec.json.decode(data, type=Symbol)
         if item.kind == "unresolved":
             continue
-        if (repo, path) in touched:
-            dirty.update(n.lower() for n in (item.name, *item.aliases))
         # Never group a forwarding call that has evidence attached to its own definition.
         if item.forwards and f"{repo}:{path}#{item.name}" in anchors:
             item.forwards = False
@@ -206,13 +206,18 @@ def link(
                     hits.append((-1, -1))  # An overflow marker, never a candidate.
             if effect.action in {"reads", "writes"} and effect.subject != "?":
                 settings[effect.subject].append((idx, effect.action))
+        if item.wrapped:
+            links[idx].wrapped = True
+        if item.issues:
+            links[idx].issues.extend(item.issues)
         nodes[idx] = item
         files[idx] = repo, path
         for name in (item.name, *item.aliases):
             lookup[item.kind, name.lower()].add(idx)
-            if item.kind in ("component", "store", "symbol", "operation", "function"):
+            if item.kind in ("component", "store", "symbol", "operation", "fragment", "function"):
                 lookup["import", name.lower()].add(idx)
                 module = repo + ":" + posixpath.splitext(path)[0]
+                lookup[repo + ":" + path, name.lower()].add(idx)
                 lookup[module, name.lower()].add(idx)
                 lookup[module.removesuffix("/index"), name.lower()].add(idx)
     conn.execute("DELETE FROM meta WHERE key GLOB 'knowledge:setting:*'")
@@ -225,49 +230,171 @@ def link(
         "INSERT INTO meta VALUES(?,?)",
         (("knowledge:guard:" + k, msgspec.json.encode(v).decode()) for k, v in guards.items()),
     )
-    if full:
-        conn.execute("DELETE FROM code_edges")
     conn.execute("CREATE INDEX IF NOT EXISTS reverse_edges ON code_edges(dst,src)")
     outgoing: dict[int, set[int]] = defaultdict(set)
+    inventory = {(r, p) for r, p in conn.execute("SELECT repo_id,rel_path FROM indexed_files")}
+    definitions = set(files.values())
+
+    def candidates(idx: int, target: str, kind: str) -> set[int]:
+        repo, path = files[idx]
+        source, _, name = target.rpartition("#")
+        if target in errors.get((repo, path), {}):
+            return set()
+        if source == "./":
+            source_path = path
+        else:
+            source_path = posixpath.normpath(posixpath.join(posixpath.dirname(path), source))
+        if source.startswith("."):
+            pool = lookup.get((repo + ":" + source_path, name.lower()), set())
+        else:
+            pool = lookup.get(("import", name.lower()), set())
+        matches = set()
+        for n in pool:
+            dest = nodes[n]
+            if dest.kind in ("operation", "fragment"):
+                if kind in (dest.kind, "import") and name in dest.aliases:
+                    matches.add(n)
+            elif (
+                dest.name == name
+                and kind not in ("operation", "fragment")
+                and (kind != "render" or dest.kind == "component")
+            ):
+                matches.add(n)
+        if not source:
+            return {n for n in matches if files[n] == files[idx]} or matches
+        return matches
+
+    # Re-evaluate cross-file evidence but write only the edge delta.
+    edges: set[tuple[int, int, str]] = set()
+    fragments: dict[int, set[int]] = defaultdict(set)
     for idx, item in nodes.items():
         repo, path = files[idx]
-        changed = (
-            full
-            or files[idx] in touched
-            or any(ref.rpartition("#")[2].lower() in dirty for _, ref in item.refs)
-        )
-        if changed and not full:
-            conn.execute("DELETE FROM code_edges WHERE src=?", (idx,))
-        for kind, target in set(item.refs):
+        file = files[idx]
+        references = set(item.refs)
+        if item.spreads:
+            for spread in set(item.spreads):
+                docs: set[int] = set()
+                for ref in item.fragments:
+                    if "#" in ref and not ref.startswith("."):
+                        continue
+                    docs.update(
+                        n
+                        for n in candidates(idx, ref, "fragment")
+                        if nodes[n].name == spread
+                        and nodes[n].kind == "fragment"
+                        and ("#" in ref or files[n] == file)
+                    )
+                if not item.fragments:
+                    docs = {
+                        n
+                        for n in lookup["fragment", spread.lower()]
+                        if files[n] == file and nodes[n].name == spread and nodes[n].owner == item.owner
+                    }
+                if len(docs) == 1 and idx not in docs and not nodes[next(iter(docs))].ambiguous:
+                    dst = next(iter(docs))
+                    fragments[idx].add(dst)
+                else:
+                    links[idx].issues.append("missing, cyclic or ambiguous fragment")
+        for kind, target in sorted(references):
             source, _, name = target.rpartition("#")
+            error = errors.get(file, {}).get(target)
             if kind == "inner":
                 targets = {
-                    n
-                    for n in lookup.get(("function", name.lower()), set())
-                    if files[n] == files[idx] and nodes[n].name == name
+                    n for n in lookup["function", name.lower()] if files[n] == file and nodes[n].name == name
                 }
-            elif source.startswith("."):
-                base = posixpath.normpath(posixpath.join(posixpath.dirname(path), source))
-                targets = lookup.get((repo + ":" + re.sub(r"\.[jt]sx?$", "", base), name.lower()), set())
-                if len(targets) != 1:
-                    warning = Symbol("unresolved", "link:" + target, item.line)
-                    conn.execute(
-                        """INSERT OR IGNORE INTO code_nodes(repo_id,rel_path,kind,name,terms,line,attrs)
-                        VALUES(?,?,'unresolved',?,'',?,?)""",
-                        (repo, path, warning.name, item.line, msgspec.json.encode(warning).decode()),
-                    )
+            elif source.startswith(".") or error or kind in {"render", "event", "call", "import"}:
+                if name == "*" and not error:
                     continue
+                targets = candidates(idx, target, kind)
+                if error or (source.startswith(".") and len(targets) != 1):
+                    alias = aliases.get(file, {}).get(target)
+                    reason = error or ("multiple candidates" if targets else "unknown")
+                    if not error and not targets:
+                        base = posixpath.normpath(posixpath.join(posixpath.dirname(path), source))
+                        if (repo, base) in inventory:
+                            reason = (
+                                "exported but unindexed"
+                                if (repo, base) in definitions
+                                else "no indexed definitions"
+                            )
+                        elif resolved := next(
+                            (
+                                (repo, base + ext)
+                                for ext in (
+                                    ".ts",
+                                    ".tsx",
+                                    ".js",
+                                    ".jsx",
+                                    "/index.ts",
+                                    "/index.tsx",
+                                    "/index.js",
+                                    "/index.jsx",
+                                )
+                                if (repo, base + ext) in inventory
+                            ),
+                            None,
+                        ):
+                            reason = (
+                                "exported but unindexed"
+                                if resolved in definitions
+                                else "no indexed definitions"
+                            )
+                        else:
+                            reason = "no local target"
+                    if alias:
+                        for origin in alias:
+                            failures[repo, path, origin] = reason
+                        notice = "configured alias unresolved — " + reason
+                        if notice not in links[idx].issues:
+                            links[idx].issues.append(notice)
+                    else:
+                        warning = Symbol("unresolved", "link:" + target, item.line, reason=reason)
+                        conn.execute(
+                            """INSERT OR IGNORE INTO code_nodes(repo_id,rel_path,kind,name,terms,line,attrs)
+                            VALUES(?,?,'unresolved',?,'',?,?)""",
+                            (repo, path, warning.name, item.line, msgspec.json.encode(warning).decode()),
+                        )
+                    continue
+                for dst in targets:
+                    if not source.startswith(".") and (source or files[dst] != file):
+                        links[idx].tentative.add(dst)
             else:
-                targets = lookup.get(
-                    ("import" if kind in {"render", "event", "call"} else kind, name.lower()), set()
-                )
-            if not changed:
-                continue
+                targets = lookup.get((kind, name.lower()), set())
             if kind in {"guard", "flag", "storage_key", "query_param"}:
-                targets = {n for n in targets if files[n] == files[idx]}
+                targets = {n for n in targets if files[n] == file}
+            if kind == "resolver":
+                links[idx].resolvers[target] = dict.fromkeys(targets, "")
             for dst in targets - {idx}:
-                conn.execute("INSERT OR IGNORE INTO code_edges VALUES(?,?,?)", (idx, dst, kind))
-    for src, dst in conn.execute("SELECT src,dst FROM code_edges"):
+                edges.add((idx, dst, kind))
+    for src, targets in fragments.items():
+        visited: set[int] = set()
+        pending = list(targets)
+        while pending and len(visited) < 256:
+            dest = pending.pop()
+            if dest == src:
+                links[src].issues.append("cyclic fragment")
+                break
+            if dest not in visited:
+                visited.add(dest)
+                pending.extend(fragments.get(dest, ()))
+        else:
+            if pending:
+                links[src].issues.append("fragment traversal limit")
+            else:
+                edges.update((src, dest, "fragment") for dest in targets)
+    bindings.save_resolvers(nodes, files, links)
+    conn.execute("DELETE FROM meta WHERE key GLOB 'source:links:*'")
+    conn.executemany(
+        "INSERT INTO meta VALUES(?,?)",
+        (("source:links:" + str(i), msgspec.json.encode(v).decode()) for i, v in links.items()),
+    )
+    evidence.put(
+        conn, "source:aliases", msgspec.json.encode([(r, p, v) for (r, p, _), v in failures.items()]).decode()
+    )
+    existing = {(i, j, k) for i, j, k in conn.execute("SELECT src,dst,kind FROM code_edges")}
+    conn.executemany("DELETE FROM code_edges WHERE src=? AND dst=? AND kind=?", existing - edges)
+    conn.executemany("INSERT INTO code_edges VALUES(?,?,?)", sorted(edges - existing))
+    for src, dst, _ in edges:
         outgoing[src].add(dst)
     forwarding(conn, nodes, outgoing)
     conn.execute("UPDATE pages SET churn_30d=0")

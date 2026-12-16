@@ -14,6 +14,10 @@ def _attributes(node: SgNode) -> str:
 def extract(source: str) -> list[Symbol]:
     symbols = []
     root = SgRoot(source, "csharp").root()
+    for call in root.find_all(kind="invocation_expression"):
+        if fn := call.field("function"):
+            if match := re.search(r"\bAddType\s*<\s*(\w+)\s*>$", fn.text()):
+                symbols.append(Symbol("registration", match[1], call.range().start.line + 1))
     rules = {
         "NotNull": "required",
         "NotEmpty": "required",
@@ -60,10 +64,15 @@ def extract(source: str) -> list[Symbol]:
                 node = item
             else:
                 alias = re.search(r'GraphQLName\("(\w+)"', attrs)
+                marker = re.search(
+                    r"ExtendObjectType\(\s*OperationTypeNames\.(Query|Mutation|Subscription)\s*\)", attributes
+                )
                 node = Symbol(
                     "resolver",
                     action,
                     method.range().start.line + 1,
+                    owner=name,
+                    category=marker[1].lower() if marker else "",
                     aliases=[alias[1] if alias else action.removeprefix("Get")],
                 )
             if node is not item:
@@ -75,7 +84,14 @@ def extract(source: str) -> list[Symbol]:
             for guard in method.find_all(kind="if_statement"):
                 if guard.find(kind="throw_statement") and (condition := guard.field("condition")):
                     node.rules.append(("if", "guard_branch", condition.text()))
-            args = (method.field("parameters") or method).text()
+            args = (
+                ",".join(
+                    p.text()
+                    for p in (method.field("parameters") or method).children()
+                    if p.kind() == "parameter" and not re.search(r"\[\s*(?:Service|FromServices)\b", p.text())
+                )
+                + ","
+            )
             for ref in re.findall(r"\b(\w+)\s+\w+[,)= ]", args) + re.findall(r"\bnew\s+(\w+)", method.text()):
                 node.refs.extend([("handler", ref), ("validator", ref), ("input", ref)])
     return symbols
