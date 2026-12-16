@@ -126,7 +126,9 @@ requests, plus supported C# actions, validators and GraphQL relationships.
 It recognizes literal keys in `readSetting`, `getSetting`, `settings.get`, `useFeatureFlag`,
 `useFlag` and `hasPermission`. It finds writes via `writeSetting`, `setSetting`
 and `settings.set`. It does not run source or interpret arbitrary prose, callbacks, reflection,
-SQL, deployment configuration or external services. Imported aliases, dynamic
+SQL, deployment configuration or external services. Relative modules are resolved locally. Imports beginning with `@/`, `~/`, `#` or `/`
+and calls on imported objects provide tentative leads. Other bare imports, including
+`src/…` and `@acme/…`, are treated as external packages. Imported aliases, dynamic
 dispatch and complex state changes may need manual checks. Only simple direct
 bounds and opposing access rules are compared automatically. Treat unsupported
 expressions as gaps. Always compare reviewed intent against the actual code.

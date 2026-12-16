@@ -117,12 +117,14 @@ def paths(g: Graph, selected: set[int]) -> dict[int, set[tuple[str, tuple[str, .
     calls = defaultdict(list)
     for src in selected:
         owner = g.nodes[src]
-        if src in g.tentative or src in g.contested:
-            continue
         for kind, dest in g.out[src]:
             if dest not in selected or kind not in {"event", "call", "render"}:
                 continue
             child = g.nodes[dest]
+            if owner.item.ambiguous or (src, kind, dest) in g.tentative:
+                contexts[dest].add(("", ()))
+                continue
+            matched = False
             for e in owner.item.effects:
                 if (
                     (kind == "event" and e.action == "event" and e.value == child.item.name)
@@ -133,8 +135,12 @@ def paths(g: Graph, selected: set[int]) -> dict[int, set[tuple[str, tuple[str, .
                     )
                     or (kind == "render" and e.action == "renders" and e.subject == child.item.name)
                 ):
+                    matched = True
                     sorter.add(dest, src)
                     calls[src].append((dest, e))
+            if not matched:
+                # Routes have no call effect. Keep the direct path alongside conditional callers.
+                contexts[dest].add(("", ()))
     try:
         sorter.prepare()
     except CycleError:
@@ -387,7 +393,7 @@ class Explanation:
         self.contexts = paths(g, self.nodes)
         for k in sorted(self.nodes, key=lambda i: (g.nodes[i].key, g.nodes[i].item.kind)):
             self.explain_node(g.nodes[k])
-        if self.nodes & g.tentative:
+        if any(src in self.nodes and dst in self.nodes for src, _, dst in g.tentative):
             g.gaps.add("Name-only binding. Check before relying on it.")
         if not self.events:
             g.gaps.add("Event wiring unverified.")

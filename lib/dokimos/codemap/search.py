@@ -197,7 +197,11 @@ def find(g: Graph, phrase: str) -> tuple[tuple[int, int] | None, list[str]]:
                 g.gaps.add("No mapped render for " + shown(node.key))
             reasons.append((0, "Unmapped lead " + shown(node.key)))
             continue
-        if len(routes) > 1 or parents & (g.contested | g.tentative):
+        if (
+            len(routes) > 1
+            or parents & g.contested
+            or any(kind == "render" and src in parents and dst in parents for src, kind, dst in g.tentative)
+        ):
             uncertain = True
         for root, path in routes.items():
             branch = {root}
