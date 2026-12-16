@@ -105,17 +105,11 @@ def warning_groups(
             raise ValueError("Unknown warning source")
         if source is not None and source != order[repo]:
             return
-        normalized = path.replace("\\", "/")
-        if (
-            not path
-            or "\0" in path
-            or normalized.startswith("/")
-            or re.match(r"^[a-zA-Z]:/", normalized)
-            or ".." in normalized.split("/")
-        ):
+        normalized = re.sub(r"^[A-Za-z]:", "", path.replace("\\", "/"))
+        if not normalized or "\0" in path or normalized.startswith("/") or ".." in normalized.split("/"):
             raise ValueError("Invalid warning path")
-        _, dot, ext = path.rpartition("/")[2].rpartition(".")
-        if not dot or ext not in ("ts", "tsx", "js", "jsx", "graphql", "gql", "cs"):
+        stem, _, ext = path.rpartition("/")[2].rpartition(".")
+        if not stem or ext not in ("ts", "tsx", "js", "jsx", "graphql", "gql", "cs"):
             ext = "other"
         groups[order[repo], ext, kind, reason if reason in REASONS else "unknown"][path] += 1
 

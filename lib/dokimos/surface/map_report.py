@@ -27,7 +27,7 @@ def warning_page(
             continue
         hidden = withheld = 0
         for path, count in sorted(files.items()):
-            if ":" in path or shown(path) != path or evidence_text(path) != path:
+            if ":" in path or shown(path) == "[withheld]" or evidence_text(path) != path:
                 hidden += 1
                 withheld += count
             else:

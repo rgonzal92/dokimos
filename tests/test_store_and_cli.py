@@ -658,6 +658,7 @@ def test_warning_validation(workspace: Path) -> None:
             "/private-marker",
             r"C:\private-marker",
             "D:/private-marker",
+            r"C:..\private-marker",
             "../private-marker",
             r"a\..\private-marker",
             r"\\private-marker\share",
@@ -674,6 +675,9 @@ def test_warning_validation(workspace: Path) -> None:
             "line\nbreak.ts",
             "x" * 181 + ".ts",
             "ts",
+            ".ts",
+            "[withheld]",
+            "PasswordReset",
         ]
         evidence.put(
             conn, "source:aliases", msgspec.json.encode([("web", p, "unknown") for p in paths]).decode()
@@ -681,9 +685,15 @@ def test_warning_validation(workspace: Path) -> None:
         out = run(*args, "--files")
         assert "ts alias=5 (unknown) [withheld] files=5" in out and "other alias=1 (unknown) ts" in out
         assert "prefix" not in out and "123456" not in out
+        assert "other alias=1 (unknown) .ts" in out
+        assert "other alias=2 (unknown) [withheld] files=2" in out
+        record = '{"kind":"unresolved","name":"x","line":1}'
+        for saved in (None, record.ljust(65536)):
+            conn.execute("UPDATE code_nodes SET attrs=? WHERE kind='unresolved'", (saved,))
+            assert "tsx unresolved=1 (unknown) routes.tsx" in run(*args, "--files")
         for attrs in (
             "private-marker",
-            "[" + " " * 65536 + "]",
+            record.ljust(65537),
             '{"kind":"wrong","name":"private-marker","line":1}',
         ):
             conn.execute("UPDATE code_nodes SET attrs=? WHERE kind='unresolved'", (attrs,))

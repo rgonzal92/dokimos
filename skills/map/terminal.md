@@ -1,6 +1,7 @@
 # Run the installed plugin from a terminal
 
-Use one shell function per project. Choose a name you don't already use.
+This example uses POSIX shell syntax. Use it in sh, Bash or Zsh.
+Choose a unique function name for each project.
 Copy the example into your own terminal and replace the three placeholders
 with the absolute paths for your active plugin, private plugin data and application.
 Use shell quoting appropriate to each path. Keep local paths out of chat and source control.
