@@ -70,7 +70,16 @@ def test_connected_shelf(tmp_path: Path) -> None:
     page_file = tmp_path / "web/Signals.tsx"
     page_file.write_text(
         "import {usePanel} from './usePanel'\n"
-        + page_file.read_text().replace('readSetting("site.panels")', "usePanel()")
+        + page_file.read_text()
+        .replace('readSetting("site.panels")', "usePanel()")
+        .replace("<SignalCard", "<button onClick={toolbar}/><SignalCard")
+        .replace("function select", "function toolbar(){setMenu(true)}\n function select")
+    )
+    panel_file = tmp_path / "web/Panel.tsx"
+    panel_file.write_text(
+        panel_file.read_text().replace(
+            "return <div>", "function close(){setOpen(false)}\n return <div><button onClick={close}/>"
+        )
     )
     (tmp_path / "web/usePanel.ts").write_text("export function usePanel(){return readSetting('site.panels')}")
     cfg = load_config(tmp_path / ".dokimos/config.toml")
@@ -109,7 +118,7 @@ def test_connected_shelf(tmp_path: Path) -> None:
             )
             if fields == 45:
                 clipped = query(c, cfg, time.monotonic(), "/signals", PANEL)
-                assert "lines omitted" in clipped and "SignalCard.onClick" in clipped
+                assert "lines omitted" in clipped and "SignalCard.onClick select" in clipped
                 assert "renders SidePanel if" in clipped and "selected.label" in clipped
             for name in ("select", "SidePanel", "usePanel"):
                 branch = c.execute("SELECT node_id FROM code_nodes WHERE name=?", (name,)).fetchone()[0]
@@ -120,7 +129,7 @@ def test_connected_shelf(tmp_path: Path) -> None:
                 ]:
                     assert "partial:" in a and "8000" in a and "conflict checks incomplete" in a, (name, a)
                     assert (
-                        "SignalCard.onClick" in a
+                        "SignalCard.onClick select" in a
                         and "renders SidePanel if" in a
                         and "active && !archived" in a
                     ), (name, a)
