@@ -185,6 +185,8 @@ class Explanation:
         self.focus: int | None = None
         self.callers: set[int] = set()
         self.caller_events: dict[str, bool] = {}
+        self.selection_setters: set[tuple[int, str]] = set()
+        self.highlights: dict[str, str] = {}
         self.events = False
         self.expected = False
 
@@ -267,8 +269,11 @@ class Explanation:
                         )
             for kind, n in g.out[src]:
                 item = g.nodes[n].item
-                if kind == "event" and any(e.action == "sets" and e.subject in setters for e in item.effects):
-                    feeds.add(n)
+                if kind == "event":
+                    for e in item.effects:
+                        if e.action == "sets" and e.subject in setters:
+                            self.selection_setters.add((n, e.subject))
+                            feeds.add(n)
                 elif kind in {"call", "store", "api", "operation"} and n not in self.nodes:
                     if names.intersection([item.name, *item.aliases]):
                         feeds.add(n)
@@ -382,6 +387,7 @@ class Explanation:
         local = Explanation(g)
         local.focus = self.focus
         local.callers = self.callers
+        local.selection_setters = self.selection_setters
         local.nodes = self.nodes
         local.wrappers = self.wrappers
         local.contexts = paths(g, self.nodes)
@@ -394,6 +400,8 @@ class Explanation:
             g.check()
             local.explain_node(g.nodes[k])
 
+        # The editor may render the same panel under a different condition.
+        self.highlights.update(local.highlights)
         facts = local.prioritize(local.facts)
         kept = self.head[:3]
         if len(facts) > 12 or omitted:
@@ -404,11 +412,8 @@ class Explanation:
 
     def prioritize(self, facts: list[str]) -> list[str]:
         """Keep caller clicks ahead of panel actions such as closing the panel."""
-        render = f" renders {title(self.g.nodes[self.focus])} if " if self.focus is not None else " renders "
         first = sorted(self.caller_events, key=self.caller_events.__getitem__, reverse=True)[:4]
-        for marker in (render, " displays ", " sets ", ".onClick ", " event "):
-            if match := next((line for line in facts if marker in line), ""):
-                first.append(match)
+        first.extend(line for line in self.highlights.values() if line in facts)
         return list(dict.fromkeys(first + facts))
 
     def render(self) -> list[str]:
@@ -569,6 +574,17 @@ class Explanation:
                 self.proof.extend(v for v in variants if v != line)
             else:
                 self.facts.append(line)
+            if (
+                node.id == self.focus
+                and (effect.action == "displays" or effect.action in {"returns", "throws"} and effect.when)
+                or effect.action == "renders"
+                and node.id in self.callers
+                and self.focus is not None
+                and effect.subject == g.nodes[self.focus].item.name
+                or effect.action == "sets"
+                and (node.id, effect.subject) in self.selection_setters
+            ):
+                self.highlights.setdefault(effect.action, variants[0] if variants else line)
             if any("?" in v.replace("??", "") for v in variants):
                 g.gaps.add("Unsupported expression at " + site)
         if (

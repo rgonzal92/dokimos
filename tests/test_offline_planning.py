@@ -646,3 +646,45 @@ def test_guard_slots_count_owners(tmp_path: Path) -> None:
         assert (
             "Multiple possible guards" in a and "ZCard.tsx" in a and "Panel.tsx" in a and "partial:" not in a
         )
+
+
+def test_remote_editor_cannot_displace_focused_evidence(tmp_path: Path) -> None:
+    signals(tmp_path)
+    web = tmp_path / "web"
+    routes = web / "routes.tsx"
+    routes.write_text(
+        routes.read_text()
+        .replace("import {Policy} from './Policy'", "import {Admin} from './Admin'")
+        .replace("Component:Policy", "Component:Admin")
+    )
+    (web / "Admin.tsx").write_text("""import {SidePanel} from './Panel'
+import {Editor} from './AEditor'
+export function Admin(){return <>{adminMode && <SidePanel/>}<Editor/></>}""")
+    (web / "AEditor.tsx").write_text(
+        """export function Editor(){
+        if (!canEdit) return null
+        setAdmin(tab)
+        writeSetting("site.panels", enabled)
+        return <div>"""
+        + "".join("{policy.value" + str(i) + "}" for i in range(30))
+        + "</div>}"
+    )
+    (web / "Panel.tsx").write_text(
+        "export function SidePanel(){return <div>{selected.label}"
+        + "".join("{selected.value" + str(i) + "}" for i in range(44))
+        + "</div>}"
+    )
+    cfg = load_config(tmp_path / ".dokimos/config.toml")
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as c:
+        sync_repos(c, cfg.repos)
+        a = query(c, cfg, time.monotonic(), "/signals", PANEL)
+        for expected in [
+            "lines omitted",
+            "SignalCard.onClick select",
+            "selected.label",
+            "Signals renders SidePanel if",
+            "active && !archived",
+            "sets setSelected item",
+        ]:
+            assert expected in a, a
+        assert "adminMode" not in a.split("selected.label")[0]
