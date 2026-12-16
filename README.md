@@ -45,6 +45,14 @@ You can also [check an exported PDF privately](skills/setup/pdf-check.md) in a s
 
 Browser actions can change staging data. Keep `.dokimos/` private, including reports and screenshots in `.dokimos/runs/`.
 
+## Start after `/clear`
+
+When you run `/dokimos:test` or `/dokimos:explore` in a new conversation, the previous browser page may still be open. In default mode, save your work before approving a fresh page. A reset closes all managed tabs and may end your sign-in. Declining stops the task before it reads or changes the old page. A blank tab can still retain history, site data and workspace choices.
+
+A confirmed unused default connection starts blank without another reset. Continuing the same task after `/compact` keeps the current page if the connection is unchanged. Shared mode keeps the draft and checks the visible account and workspace again. You don't need to rerun setup just because you cleared the chat.
+
+If you changed browser settings while connected, save your drafts before reconnecting through `/mcp`. The running browser may still use the old settings.
+
 ## Keep a shared browser open (native Linux only)
 
 By default, closing a tool connection closes its browser. To keep one visible Chrome window per project between connections, set `shared = true` and `headless = false` under `[browser]` in `.dokimos/config.toml`. Run `/dokimos:setup` to check support and sign in personally to a separate profile. Close the sign-in tab, not the whole window. This requires a graphical desktop and a working Chrome sandbox. It is unavailable on WSL and systems where Dokimos cannot verify native Linux.

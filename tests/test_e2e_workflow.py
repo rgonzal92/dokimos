@@ -141,6 +141,47 @@ def test_plugin_contract(tmp_path: Path) -> None:
     assert commands == {"map sync", "doctor", "context", "auth status", "finding add", "trace", "find"}
 
 
+def test_setup_verification_scope() -> None:
+    setup = (ROOT / "skills/setup/SKILL.md").read_text()
+    before = setup.split("reload_auth=false")[0]
+    assert "verified in this conversation on this connection" in before
+    assert "conversation switch invalidates prior verification" in before
+    assert "Never start setup or check status solely for a new task, restart or `/clear`" in before
+    assert "Do not reset a healthy shared page just to reconnect" in before
+
+
+@pytest.mark.parametrize("skill", ["test", "explore"])
+def test_browser_start_after_clear(skill: str) -> None:
+    rules = (ROOT / "skills" / skill / "SKILL.md").read_text()
+    checks, paths = rules.split("**Recovery only.**")
+    recovery, ordinary = paths.split("**Ordinary start.**")
+    continuity, fresh = ordinary.split("**Default on first use or broken continuity only.**")
+    default, after = fresh.split("After reset compare")
+    assert checks.index("info_only=true alone") < checks.index("settings may have changed")
+    assert "mode is unclear" in checks and "stop before page access or reset" in checks
+    assert checks.index("session-only sign-in") < checks.index("one approved /mcp reconnect")
+    assert "Recheck doctor, tools and build" in checks and "Never reset for this check" in checks
+    assert "uncertain continuity discard old refs, screenshots, approvals and cached results" in checks
+    assert "verified expiry or known temporary mode" in recovery
+    assert recovery.index("consent") < recovery.index("reload_auth=false")
+    assert "instead of an ordinary start" in recovery
+    assert rules.count("auth status --live") == 1 and rules.count("reload_auth=true") == 2
+    assert "Never run setup or check status solely for a new task, restart or `/clear`" in continuity
+    assert "`/compact`, continue without reset" in continuity
+    assert "Shared: take a fresh snapshot and verify sign-in and workspace" in continuity
+    assert "Never reset, run setup or check live solely to reconnect" in continuity
+    assert "An empty chat proves nothing" in default
+    assert "unused connection in this conversation, start blank on demand" in default
+    assert "never inspect the prior page" in default
+    assert default.index("lose drafts and session-only sign-in") < default.index("Ask once")
+    assert default.index("Ask once") < default.index("Stop on refusal") < default.index("browser_reset")
+    assert "reload_auth=true` once before any ordinary snapshot, action or navigation" in default
+    assert "once outside cases" in after and "Never use them for verdicts or replay" in after
+    assert "only `unassigned_graphql` proceed unless blocked" in after
+    assert "`unassigned_popup_blob_seen`, downloads, other counts or incomplete results" in after
+    assert after.index("pause and ask before page access") < after.index("verify visible sign-in")
+
+
 def test_shared_browser_guidance(tmp_path: Path) -> None:
     setup = (ROOT / "skills/setup/SKILL.md").read_text()
     prefix = '"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}"'
