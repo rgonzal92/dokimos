@@ -55,7 +55,7 @@ def test_marketplace_setup(tmp_path: Path) -> None:
     data = tmp_path / "private data"
     app = tmp_path / "application project"
     tools = tmp_path / "tools"
-    for folder in (plugin / "scripts", data, app, tools):
+    for folder in (plugin / "scripts", app, tools):
         folder.mkdir(parents=True)
     shutil.copy(root / "scripts/dokimos", plugin / "scripts")
     shutil.copytree(root / "lib", plugin / "lib", ignore=shutil.ignore_patterns("__pycache__"))
@@ -119,7 +119,7 @@ exit "$SYNC_STATUS"
     for action in ("init", "mcp", "doctor", "audit"):
         assert "/dokimos:setup" in invoke(action, code=1)
     assert "approval" in invoke("--install", "wrong", code=1)
-    assert not syncs.exists() and not any(app.iterdir()) and not any(data.iterdir())
+    assert not syncs.exists() and not any(app.iterdir()) and not data.exists()
 
     env["SYNC_STATUS"] = "3"
     invoke("--install", lock, code=3)
@@ -128,6 +128,7 @@ exit "$SYNC_STATUS"
     assert invoke("--install", lock) == "READY"
     assert invoke("--check") == invoke("--install", lock) == "READY"
     failed, success = (Path(p) for p in syncs.read_text().splitlines())
+    assert data.stat().st_mode & 0o777 == 0o700
     assert failed != success and failed.parent == success.parent == data
     assert not (failed / ".ready").exists() and (success / ".ready").exists()
     for project in (tmp_path / "missing project", tools / "uv"):
@@ -211,6 +212,8 @@ exit "$SYNC_STATUS"
             runtime_record({n: (plugin / n).read_text() for n in ("uv.lock", "pyproject.toml")})
         )
 
+    (plugin / "lib/dokimos/runtime.json").write_text("{\n")
+    assert "Check the Dokimos release" in invoke("--check", code=1)
     record()
     assert invoke("--check") == "READY"
     previous_plugin = tmp_path / "older plugin"
@@ -232,6 +235,13 @@ exit "$SYNC_STATUS"
         assert "usage:" in invoke("--help", project=other if plugin == previous_plugin else app)
     assert len(list(data.glob("verified-*"))) == 2
     assert not any(other.iterdir())
+    env["PYTHON_STATUS"] = "0"
+    newest = Path(syncs.read_text().splitlines()[-1])
+    receipt = next(p for p in data.glob("verified-*") if p.read_text().startswith(newest.name))
+    receipt.write_text("")
+    assert invoke("--check") == f"APPROVAL_REQUIRED {changed}"
+    assert invoke("--install", changed) == "READY"
+    assert invoke("--check") == "READY" and newest.is_dir()
     invoke("init")
     assert "Keep me" in invoke("finding", "list")
     assert config.read_text() == custom
@@ -272,7 +282,7 @@ def test_adopt_older_installations(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         data = tmp_path / digest
         folder = data / ("runtime-" + digest)
         fake_runtime(folder, root)
-        (folder / ".ready").touch()
+        (folder / ".ready").touch(mode=0o600)
         before = folder.stat().st_ctime_ns
         assert _launch(root, data, app, "--check").stdout.strip() == "READY"
         assert list(data.iterdir()) == [folder]
@@ -299,7 +309,7 @@ def test_damaged_legacy_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     data = tmp_path / "data"
     folder = data / ("runtime-" + LEGACY[0])
     fake_runtime(folder, root)
-    (folder / ".ready").touch()
+    (folder / ".ready").touch(mode=0o600)
     site = next((folder / "lib").glob("*/site-packages"))
 
     def rejected() -> None:
@@ -330,7 +340,7 @@ def test_damaged_legacy_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     (folder / ".ready").symlink_to(folder / "pyvenv.cfg")
     rejected()
     (folder / ".ready").unlink()
-    (folder / ".ready").touch()
+    (folder / ".ready").touch(mode=0o600)
     folder.chmod(0o777)
     rejected()
     folder.chmod(0o700)
@@ -348,3 +358,74 @@ def test_damaged_legacy_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setenv("PATH", str(tools))
     result = _launch(root, data, app, "mcp")
     assert not result.stdout and "Make uv available" in result.stderr
+
+
+def test_receipt_recovery_and_python_alias(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from dokimos.bootstrap import LEGACY, PLATFORM
+    from runtime_fixture import fake_runtime
+
+    root = Path(__file__).resolve().parents[1]
+    app = tmp_path / "app"
+    app.mkdir()
+    data = tmp_path / "data"
+    folder = data / ("runtime-" + LEGACY[0])
+    fake_runtime(folder, root)
+    data.chmod(0o2700)
+    (folder / ".ready").touch(mode=0o600)
+    home = tmp_path / "alias"
+    home.mkdir(mode=0o700)
+    base = Path(sys.executable).resolve()
+    (home / base.name).symlink_to(base)
+    config = folder / "pyvenv.cfg"
+    config.write_text(f"home = {home}\nversion_info = 3.{sys.version_info.minor}.0\n")
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for tool in ("id", "uname", "sha256sum", "stat"):
+        host = shutil.which(tool)
+        assert host
+        (tools / tool).symlink_to(host)
+    verifier = subprocess.run(  # noqa: S603 - optional offline interpreter, no downloads
+        [
+            shutil.which("uv") or "uv",
+            "python",
+            "find",
+            "--offline",
+            "--no-python-downloads",
+            "--system",
+            "3.13",
+        ],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    uv = tools / "uv"
+    uv.write_text('#!/bin/sh\ntest "$1" = python || exit 4\necho "$VERIFIER"\n')
+    uv.chmod(0o700)
+    monkeypatch.setenv("VERIFIER", verifier.stdout.strip() if not verifier.returncode else str(base))
+    with monkeypatch.context() as isolated:
+        isolated.setenv("PATH", str(tools))
+        assert _launch(root, data, app, "mcp").returncode == 0
+    receipt = next(data.glob(f"verified-*-{PLATFORM}-cp3*"))
+    valid = receipt.read_bytes()
+    for content, mode in [(b"", 0o600), (valid, 0o644), (folder.name.encode() + b"\nstale\n", 0o600)]:
+        receipt.write_bytes(content)
+        receipt.chmod(mode)
+        assert _launch(root, data, app, "--check").stdout.strip() == "READY"
+        assert receipt.read_bytes() == content
+        assert _launch(root, data, app, "mcp").returncode == 0
+        assert receipt.read_bytes() == valid and receipt.stat().st_mode & 0o777 == 0o600
+    config.write_text(config.read_text().replace(".0\n", ".1\n"))
+    assert _launch(root, data, app, "mcp").returncode == 0
+    assert receipt.read_bytes() != valid
+    backup = config.rename(folder / "original")
+    config.symlink_to(backup)
+    assert _launch(root, data, app, "mcp").returncode != 0
+    config.unlink()
+    backup.rename(config)
+    for path in (data, tmp_path, next((folder / "lib").glob("*/site-packages/*.dist-info/METADATA"))):
+        previous = path.stat().st_mode
+        path.chmod(previous | 0o020)
+        try:
+            assert "chmod go-w" in _launch(root, data, app, "--check").stderr
+        finally:
+            path.chmod(previous)

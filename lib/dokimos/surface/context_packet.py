@@ -96,7 +96,8 @@ def packet(conn: sqlite3.Connection, config: WorkspaceConfig, target: str, paste
         return _render(conn, config, ticket, target, key, paste, touched, mapping, warning, usable)
     finally:
         conn.row_factory = previous
-        conn.execute("ROLLBACK")
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
 
 
 def _render(

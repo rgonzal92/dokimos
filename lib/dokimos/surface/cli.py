@@ -15,6 +15,7 @@ from importlib.util import find_spec
 from pathlib import Path
 
 from dokimos import __version__
+from dokimos.core import SettingsError
 from dokimos.store import db
 from dokimos.surface import build_info
 
@@ -106,8 +107,6 @@ def _audit() -> int:
 
 
 def _doctor(live: bool = False) -> int:
-    from dokimos.core.config import SettingsError, load_config
-
     print(build_info())
     timeout = 5
     checks = {
@@ -125,6 +124,7 @@ def _doctor(live: bool = False) -> int:
 
     try:
         from dokimos.browser.auth import private_dir
+        from dokimos.core.config import load_config
 
         try:
             private_dir()
@@ -424,8 +424,6 @@ def main(prog: str = "dokimos") -> int:
             return auth_command(cfg, args.action, live)
         return _finding(args)
     except (OSError, sqlite3.Error, ValueError, subprocess.TimeoutExpired) as exc:
-        from dokimos.core.config import SettingsError
-
         if isinstance(exc, SettingsError):
             print(str(exc), file=sys.stderr)
             return 1

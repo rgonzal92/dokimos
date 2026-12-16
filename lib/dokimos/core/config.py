@@ -12,6 +12,8 @@ from urllib.parse import urlsplit
 
 import msgspec
 
+from dokimos.core import SettingsError
+
 
 def personal_storage(*, create: bool = False) -> Path:
     home = Path.home()
@@ -197,10 +199,6 @@ def regular_file(path: Path) -> Iterator[int]:
         yield fd
     finally:
         os.close(fd)
-
-
-class SettingsError(ValueError):
-    """Safe to display without disclosing workspace data."""
 
 
 def _setting_hint(error: ValueError) -> str:

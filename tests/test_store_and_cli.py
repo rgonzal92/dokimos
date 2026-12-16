@@ -518,3 +518,30 @@ def test_upgrade_all_map_readers(
         cli.CONFIG.write_text(cli.CONFIG.read_text().replace('role="frontend"', 'role="backend"'))
         for args in queries:
             assert "/dokimos:map" in ask(args, 1)
+
+
+def test_impact_deadline(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from unittest.mock import patch
+
+    from dokimos.codemap.sync import sync_repos
+    from sample_code import workspace as populate
+
+    config = populate(workspace)
+    with closing(db.connect(cli.DATABASE)) as conn:
+        sync_repos(conn, config.repos)
+    monkeypatch.setattr(sys, "argv", ["dokimos", "impact", "/orders"])
+    with patch.object(db, "snapshot", wraps=db.snapshot) as opening:
+        assert cli.main() == 0
+        opening.assert_called_once_with(cli.DATABASE, seconds=1.0)
+        assert "/orders" in capsys.readouterr().out
+
+    def interrupt(conn: sqlite3.Connection, target: str, top: int) -> None:
+        conn.set_progress_handler(lambda: 1, 1)
+        conn.execute("SELECT 1")
+
+    with patch("dokimos.codemap.impact.compute_impact", side_effect=interrupt):
+        assert cli.main() == 1
+        captured = capsys.readouterr()
+        assert not captured.out and captured.err == "Impact analysis timed out. No results returned.\n"
