@@ -60,7 +60,7 @@ if [ "$mode" = run ]; then
         venv=$data/$name
         [ ! -L "$venv" ] && [ ! -L "$venv/bin" ] && [ ! -L "$venv/.ready" ] &&
             [ ! -L "$venv/pyvenv.cfg" ] || continue
-        stamp=$(LC_ALL=C stat -L --printf='%d:%i:%f:%u:%s:%.9Z/' "$venv" "$venv/bin" "$venv/bin/python" \
+        stamp=$(LC_ALL=C TZ=UTC stat -L --printf='%d:%i:%f:%u:%s:%z/' "$venv" "$venv/bin" "$venv/bin/python" \
             "$venv/.ready" "$venv/pyvenv.cfg" 2>/dev/null) || continue
         [ "$stamp" = "$expected" ] && start "$@"
     done

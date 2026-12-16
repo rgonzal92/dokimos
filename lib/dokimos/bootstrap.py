@@ -181,13 +181,17 @@ def verify(folder: Path, project: Path, packages: dict[str, str], *, installing:
 
 
 def stamp(folder: Path) -> str:
-    # Same format as the launcher's constant-size stat check.
-    parts = []
-    for name in (".", "bin", "bin/python", ".ready", "pyvenv.cfg"):
-        s = (folder / name).stat()
-        seconds, ns = divmod(s.st_ctime_ns, 10**9)
-        parts.append(f"{s.st_dev}:{s.st_ino}:{s.st_mode:x}:{s.st_uid}:{s.st_size}:{seconds}.{ns:09d}/")
-    return "".join(parts)
+    # Use the launcher's stat for both sides. Some versions round fractional epoch seconds.
+    paths = [folder / name for name in (".", "bin", "bin/python", ".ready", "pyvenv.cfg")]
+    value = subprocess.check_output(  # noqa: S603 - fixed metadata fields and absolute paths
+        [shutil.which("stat") or "stat", "-L", "--printf=%d:%i:%f:%u:%s:%z/", *paths],
+        text=True,
+        env={**os.environ, "LC_ALL": "C", "TZ": "UTC"},
+        stderr=subprocess.DEVNULL,
+        timeout=5,
+    ).rstrip("\n")
+    require(value.count("/") == len(paths) and "\n" not in value)
+    return value
 
 
 def publish(folder: Path, key: str, abi: str) -> None:
@@ -216,7 +220,7 @@ def select(data: Path, project: Path, mode: str, lock: str) -> str:
             if mode == "run" and not any((folder / p).is_symlink() for p in ("bin", ".ready", "pyvenv.cfg")):
                 if stamp(folder) == previous:
                     return name
-        except (ValueError, OSError):
+        except (ValueError, OSError, subprocess.SubprocessError):
             continue
     if key == LEGACY_KEY:
         candidates.extend(data / ("runtime-" + digest) for digest in LEGACY)

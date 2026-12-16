@@ -307,6 +307,7 @@ def test_adopt_older_installations(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         assert folder.stat().st_ctime_ns == before
         with monkeypatch.context() as patch:
             patch.setenv("BASE_PYTHON", "missing")
+            patch.setenv("TZ", "America/Chicago")
             assert _launch(root, data, app, "map", "sync").returncode == 0
             assert "/orders" in _launch(root, data, app, "find", "orders").stdout
 
@@ -419,6 +420,9 @@ def test_receipt_recovery_and_python_alias(tmp_path: Path, monkeypatch: pytest.M
         assert _launch(root, data, app, "mcp").returncode == 0
     receipt = next(data.glob(f"verified-*-{PLATFORM}-cp3*"))
     valid = receipt.read_bytes()
+    for name in (".", "bin", "bin/python", ".ready", "pyvenv.cfg"):
+        ns = (folder / name).stat().st_ctime_ns % 1_000_000_000
+        assert f".{ns:09d} +0000/".encode() in valid
     for content, mode in [(b"", 0o600), (valid, 0o644), (folder.name.encode() + b"\nstale\n", 0o600)]:
         receipt.write_bytes(content)
         receipt.chmod(mode)
@@ -441,3 +445,57 @@ def test_receipt_recovery_and_python_alias(tmp_path: Path, monkeypatch: pytest.M
             assert "chmod go-w" in _launch(root, data, app, "--check").stderr
         finally:
             path.chmod(previous)
+
+
+def test_changed_release_cannot_publish_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    from dokimos import bootstrap
+
+    plugin = tmp_path / "plugin"
+    data = tmp_path / "data"
+    app = tmp_path / "app"
+    app.mkdir()
+    (plugin / "lib/dokimos").mkdir(parents=True)
+    for file in ("uv.lock", "pyproject.toml", "lib/dokimos/runtime.json"):
+        shutil.copyfile(bootstrap.ROOT / file, plugin / file)
+    monkeypatch.setattr(bootstrap, "ROOT", plugin)
+    locked = plugin / "uv.lock"
+    original = locked.read_bytes()
+    lock = hashlib.sha256(original).hexdigest()
+
+    # Only the disposable installer is on PATH besides standard system tools.
+    installer = tmp_path / "uv"
+    installer.write_text("""#!/bin/sh
+set -eu
+"$TEST_PYTHON" -IB "$RUNTIME_FIXTURE"
+if [ "$CHANGE" = yes ]; then echo >> uv.lock; fi
+""")
+    installer.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.defpath)
+    monkeypatch.setenv("TEST_PYTHON", sys.executable)
+    monkeypatch.setenv("RUNTIME_FIXTURE", str(Path(__file__).with_name("runtime_fixture.py")))
+    monkeypatch.setenv("CHANGE", "yes")
+
+    def launch(mode: str) -> str:
+        monkeypatch.setattr(sys, "argv", ["bootstrap", str(data), str(app), mode, lock, lock])
+        bootstrap.main()
+        return capfd.readouterr().out.strip()
+
+    assert launch("--check") == f"APPROVAL_REQUIRED {lock}" and not data.exists()
+    with pytest.raises(ValueError, match="Invalid runtime"):
+        launch("--install")
+    assert locked.read_bytes() != original
+    assert not list(data.glob("runtime-*/.ready")) and not list(data.glob("verified-*"))
+
+    locked.write_bytes(original)
+    monkeypatch.setenv("CHANGE", "no")
+    assert launch("--install") == "READY"
+    receipt = next(data.glob("verified-*"))
+    folder, saved = receipt.read_text().splitlines()
+    assert saved == bootstrap.stamp(data / folder)
+    assert launch("run") == folder
+    (data / folder / ".ready").unlink()
+    assert launch("--check") == f"APPROVAL_REQUIRED {lock}"
+    with pytest.raises(SystemExit, match="/dokimos:setup"):
+        launch("run")
