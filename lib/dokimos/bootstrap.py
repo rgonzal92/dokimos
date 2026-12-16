@@ -36,6 +36,10 @@ SCRIPTS = {
     "deactivate.bat",
     "pydoc.bat",
 }
+PACKAGE_PERMISSIONS = (
+    "Check Python and package permissions. Remove group and other write access (chmod go-w). "
+    "Retry /dokimos:setup."
+)
 PLATFORM = f"{os.uname().sysname}-{os.uname().machine}"
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -233,10 +237,7 @@ def select(data: Path, project: Path, mode: str, lock: str) -> str:
             publish(folder, key, abi)
         return folder.name if mode == "run" else "READY"
     if unsafe:
-        raise SystemExit(
-            "Check Python and package permissions. Remove group and other write access (chmod go-w). "
-            "Retry /dokimos:setup."
-        )
+        raise SystemExit(PACKAGE_PERMISSIONS)
     if mode == "--check":
         return f"APPROVAL_REQUIRED {lock}"
     if mode != "--install":
@@ -262,7 +263,10 @@ def select(data: Path, project: Path, mode: str, lock: str) -> str:
     )
     if status.returncode:
         raise SystemExit(status.returncode)
-    abi = verify(folder, project, record["packages"], installing=True)
+    try:
+        abi = verify(folder, project, record["packages"], installing=True)
+    except PermissionError:
+        raise SystemExit(PACKAGE_PERMISSIONS) from None
     require(release(lock) == record)
     (folder / ".ready").touch(exist_ok=False)
     publish(folder, key, abi)
