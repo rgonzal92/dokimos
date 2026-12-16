@@ -28,7 +28,7 @@ Dokimos keeps your settings, reports, approvals and saved controls. It checks co
 Use a direct plugin data path without symbolic links. Keep the data folder, its parents, Python and package files protected from other writers. If setup flags shared write access, check the named location before removing group and other write access with `chmod go-w`. Never change a shared folder without its owner's agreement.
 
 - If packages changed or the installation cannot be verified, run `/dokimos:setup`. Installing a separate copy requires your approval. Declining leaves the old copy intact.
-- If your saved map comes from 0.1.9 through 0.1.14, run `/dokimos:map` once. Compatible maps need no refresh just because the plugin updated.
+- If your saved map comes from 0.1.9 through 0.1.18, run `/dokimos:map` once. A normal sync refreshes the saved definitions and links.
 - If browser tools still show an older release, save drafts before reconnecting through `/mcp`. Checking the version alone never needs a browser reset or sign-in.
 
 When comparing an external wrapper with the plugin, run both from the same

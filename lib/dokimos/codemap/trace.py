@@ -691,6 +691,11 @@ def lookup(g: Graph, target: str, focus: str | None = None, phrase: bool = False
             return candidates, True
         report.include(*match)
         report.head.append("Name-based selection. Weaker matches omitted.")
+    elif re.fullmatch(r"[A-Za-z_$][\w.$]*", target):
+        return [
+            "Trace expects a route beginning with /. For a symbol use find -- NAME or impact -- NAME.",
+            "To follow a definition on a known route, use trace --focus NAME -- /route.",
+        ], True
     else:
         roots, notes = route(g, target)
         if not roots and not focus:

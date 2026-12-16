@@ -55,8 +55,12 @@ def expression(node: SgNode | None, depth: int = 0, members: set[str] | None = N
         left = expression(node.field("left"), depth + 1, members)
         right = expression(node.field("right"), depth + 1, members)
         return f"({left} {op.text()} {right})" if len(left) + len(right) < 160 else "?"
-    if kind == "unary_expression" and node.text().startswith("!"):
-        return node.children()[0].text() + expression(node.field("argument"), depth + 1, members)
+    if kind == "unary_expression" and (arg := node.field("argument")):
+        operator = node.children()[0].text()
+        if operator == "!":
+            return "!" + expression(arg, depth + 1, members)
+        if operator == "-" and arg.kind() == "number" and re.fullmatch(r"\d{1,4}", arg.text()):
+            return "-" + arg.text()
     return "?"
 
 

@@ -34,6 +34,28 @@ def command(
     return invoke
 
 
+def test_symbol_trace_explains_route_scope(tmp_path: Path, command: Callable[..., str]) -> None:
+    workspace(tmp_path)
+    command(tmp_path, "map", "sync")
+    for name in ("rootStore", "Row", "StatusBadge", "privateToken"):
+        text = command(tmp_path, "trace", "--", name)
+        assert "route" in text and "find --" in text and "impact --" in text and "trace --focus" in text
+        assert "ValueError" not in text and name not in text
+    assert "StatusBadge" in command(tmp_path, "trace", "--focus", "StatusBadge", "--", "/orders")
+
+
+def test_signed_route_literals_stay_bounded(tmp_path: Path, command: Callable[..., str]) -> None:
+    workspace(tmp_path)
+    (tmp_path / "web/routes.tsx").write_text("""function First(){} function Other(){}
+const r=<Route path="/view" component={mode===-1?First:Other}/>
+const s=<Route path="/masked" component={mode===-12345?First:Other}/>""")
+    command(tmp_path, "map", "sync")
+    for action in ("trace", "impact", "context"):
+        assert "mode === -1" in command(tmp_path, action, "/view")
+        text = command(tmp_path, action, "/masked")
+        assert "mode === ?" in text and "12345" not in text
+
+
 def test_conditional_routes(tmp_path: Path, command: Callable[..., str]) -> None:
     workspace(tmp_path)
     web = tmp_path / "web"
@@ -114,6 +136,66 @@ function Foo(){const rootStore=useStore();return rootStore.name}""")
     assert "Shared.tsx:1" in text and "Shared.tsx:5" not in text and "/login" not in text, text
 
 
+def test_scoped_package_cannot_borrow_a_widget(tmp_path: Path, command: Callable[..., str]) -> None:
+    workspace(tmp_path)
+    web = tmp_path / "web"
+    (web / "widgets").mkdir()
+    (web / "widgets/Box.tsx").write_text("""const Header = styled('h1')
+const Box = () => <Header/>
+export function Widget(){ return <Box/> }""")
+    (web / "routes.tsx").write_text("""import {Box,Header} from '@acme/design-system'
+function Report(){return <><Box/><Header/></>}
+const r=<Route path="/report" component={Report}/>""")
+    (web / "Box.tsx").write_text("const Box = () => null")
+    command(tmp_path, "map", "sync")
+    for action in ("impact", "context", "trace"):
+        text = command(tmp_path, action, "/report")
+        assert "Box.tsx" not in text and "name-only binding" not in text.lower(), text
+    for target in ("Box", "Header"):
+        assert "/report" not in command(tmp_path, "impact", target)
+    assert "Header" in command(tmp_path, "impact", "Widget")
+    (web / "widgets/Box.tsx").write_text("export const Box = () => null; export const Header = () => null")
+    command(tmp_path, "map", "sync")
+    assert "widgets/Box.tsx" not in command(tmp_path, "impact", "/report")
+    (web / "tsconfig.json").write_text(
+        '{"compilerOptions":{"paths":{"@acme/design-system":["./widgets/Box.tsx"]}}}'
+    )
+    command(tmp_path, "map", "sync")
+    assert "widgets/Box.tsx" in command(tmp_path, "impact", "/report")
+
+
+def test_matching_definitions_survive_truncation(tmp_path: Path, command: Callable[..., str]) -> None:
+    workspace(tmp_path)
+    web, api = tmp_path / "web", tmp_path / "api"
+    (web / "Toast.ts").write_text("export class Toast {}\nexport const toast = new Toast();")
+    (web / "routes.tsx").write_text(
+        "import {toast} from './Toast';\n"
+        + "".join(f"const LongPanel{i} = () => <span/>;\n" for i in range(600))
+        + "function Dashboard(){toast.show(); return <>"
+        + "".join(f"<LongPanel{i}/>" for i in range(600))
+        + "</>;} const r=<Route path='/dashboard' component={Dashboard}/>;"
+    )
+    (api / "ToastStore.ts").write_text("export const toast = new Toast();")
+    (api / "DataStore.ts").write_text(
+        "import {toast} from './ToastStore'; class DataStore {run(){toast.show()}} "
+        "export default new DataStore()"
+    )
+    (api / "Auth.tsx").write_text(
+        "import data from './DataStore'; function SignIn(){data.run()} "
+        "const r=<Route path='/in' component={SignIn}/>;"
+    )
+    command(tmp_path, "map", "sync")
+    for action in ("impact", "context"):
+        result = command(tmp_path, action, "--", "toast")
+        assert "Additional lines omitted" in result
+        assert "value toast (api:ToastStore.ts:1)" in result
+        assert "value toast (web:Toast.ts:2)" in result and "component Toast (web:Toast.ts:1)" in result
+        assert "SignIn → DataStore → toast (api:ToastStore.ts:1)" in result
+        assert "Dashboard → toast (web:Toast.ts:2)" in result
+    assert "/in " not in command(tmp_path, "impact", "--", "web:Toast.ts")
+    assert "/dashboard " not in command(tmp_path, "impact", "--", "api:ToastStore.ts")
+
+
 def test_named_value_exports(tmp_path: Path, command: Callable[..., str]) -> None:
     workspace(tmp_path)
     web = tmp_path / "web"
@@ -130,6 +212,73 @@ const app=<Route path="/page" component={Page}/>""")
             assert "value " + name + " (" in text, text
 
 
+def test_exported_values_and_base_classes(tmp_path: Path, command: Callable[..., str]) -> None:
+    workspace(tmp_path)
+    web = tmp_path / "web"
+    (web / "Values.ts").write_text("""export abstract class FrameBase {}
+export const adapter = class extends FrameBase {}
+export const ids = items.map(i => i.id) as unknown as Readonly<[X, ...X[]]>
+export const props = ({ color: C } satisfies Props)
+export const priorities = [High, Low] as const
+const events = new Emitter()
+export {events as stream}
+class Utils {}
+const utils = new Utils()
+export default utils
+function unrelated() { const utils = new Other(); const secretLocal = new Utils() }
+""")
+    (web / "Barrel.ts").write_text("export {default as tools, stream} from './Values'")
+    (web / "routes.tsx").write_text("""import {tools, stream} from './Barrel'
+import {FrameBase, adapter, ids, props, priorities} from './Values'
+class View extends FrameBase {
+  render(){
+    tools.run(); stream.send()
+    return <Widget {...props} items={priorities.map(f)} ids={ids} adapter={new adapter()}/>
+  }
+}
+const r=<Route path="/view" component={View}/>""")
+    for flags in [(), (), ("--full",)]:
+        result = command(tmp_path, "map", "sync", *flags)
+        assert "warnings=0" in result, result
+        text = command(tmp_path, "impact", "/view")
+        for name in ("FrameBase", "adapter", "ids", "props", "priorities", "events", "utils"):
+            assert f" {name} (web:Values.ts:" in text, text
+        assert "utils (web:Values.ts:9)" in text
+        assert "No matches" in command(tmp_path, "impact", "secretLocal")
+
+
+def test_calling_imported_value_keeps_binding_and_call_uncertainty(
+    tmp_path: Path, command: Callable[..., str]
+) -> None:
+    workspace(tmp_path)
+    web = tmp_path / "web"
+    (web / "ids.ts").write_text("export const anchorId = makeId('prefix-')")
+    (web / "routes.tsx").write_text("""import {anchorId} from './ids'
+function Page(){return <Widget id={anchorId(x)} getId={anchorId} />}
+const r=<Route path="/view" component={Page}/>""")
+    result = command(tmp_path, "map", "sync")
+    assert "warnings=0" in result, result
+    assert "value anchorId (web:ids.ts:1)" in command(tmp_path, "impact", "/view")
+    assert "unresolved call" in command(tmp_path, "trace", "/view")
+
+
+def test_nested_wrapped_default(tmp_path: Path, command: Callable[..., str]) -> None:
+    workspace(tmp_path)
+    web = tmp_path / "web"
+    (web / "routes.tsx").write_text(
+        "import Main from './View'; const r=<Route path='/view' component={Main}/>"
+    )
+    for wrap in ("withRouter(observer(View))", "observer(withRouter(View))", "observer(pick(View))"):
+        (web / "View.tsx").write_text(f"function View(){{}} export default {wrap}")
+        result = command(tmp_path, "map", "sync")
+        text = command(tmp_path, "impact", "/view")
+        if "pick" in wrap:
+            assert "warnings=1" in result and "web:View.tsx" not in text
+        else:
+            assert "warnings=0" in result and "web:View.tsx" in text
+            assert "wrapped component, permission unverified" in text
+
+
 def test_same_named_helpers_in_sibling_blocks(tmp_path: Path, command: Callable[..., str]) -> None:
     workspace(tmp_path)
     (tmp_path / "web/routes.tsx").write_text("""function Big(){
@@ -140,6 +289,25 @@ const app=<Route path="/big" component={Big}/>""")
     command(tmp_path, "map", "sync")
     text = command(tmp_path, "trace", "/big")
     assert "merged" not in text and "day" in text and "night" in text, text
+
+
+def test_controller_keeps_absolute_action_ownership(tmp_path: Path, command: Callable[..., str]) -> None:
+    workspace(tmp_path)
+    (tmp_path / "api/Banners.cs").write_text("""[Route("banners")] class BannersController {
+[HttpGet] public void List(){}
+[HttpPost] public void Add(){}
+[HttpPut("{id}")] public void Change(){}
+[HttpDelete("{id}")] public void Remove(){}
+[HttpGet("/banners/{id}")] public void One(){}
+[HttpGet("~/banners/groups/{group}")] public void Group(){}
+}""")
+    command(tmp_path, "map", "sync")
+    for action in ("impact", "context"):
+        text = command(tmp_path, action, "/banners")
+        assert text.count("Banners.cs:") == 6, text
+        assert "api /banners/{id} GET" in text and "api /banners/groups/{group} GET" in text
+    assert "Banners.cs:7" in command(tmp_path, "impact", "/banners/groups/{group}")
+    assert "No matches" in command(tmp_path, "impact", "/banners/banners/groups/{group}")
 
 
 def test_http_methods_templates_and_callers(tmp_path: Path, command: Callable[..., str]) -> None:
@@ -235,6 +403,30 @@ def test_route_label_and_deadline_continuation(tmp_path: Path, command: Callable
     )
     assert "deadline" in incomplete and "retry" in incomplete.lower() and "invalid" not in incomplete
     assert "Restart" in output([], {"one"}, time.monotonic(), True, scope=scope, cursor=cursor)
+
+
+def test_dynamic_json_and_png_use_the_asset_inventory(tmp_path: Path, command: Callable[..., str]) -> None:
+    workspace(tmp_path)
+    web = tmp_path / "web"
+    (web / "routes.tsx").write_text("""import logo from './logo.png'
+async function load(){return [logo, await import('./Schema'), await import('./Schema.json'),
+                             await import('./Missing'), await import(source)]}""")
+    schema = web / "Schema.json"
+    logo = web / "logo.png"
+    schema.write_text("sensitive asset contents")
+    logo.write_bytes(b"\x89PNG\x00")
+    args = ("map", "unresolved", "--source", "1", "--files", "--details", "--reason")
+    for flags in [(), (), ("--full",)]:
+        text = command(tmp_path, "map", "sync", *flags)
+        assert "unresolved=3 (asset import)" in text and "unresolved=1 (nonliteral import)" in text
+        assets = command(tmp_path, *args, "asset import")
+        assert "Schema#" in assets and "Schema.json#*" in assets and "logo.png#logo" in assets
+        missing = command(tmp_path, *args, "no local target")
+        assert "Missing#" in missing and "Schema" not in missing and "logo.png" not in missing
+    schema.rename(web / "Moved.json")
+    logo.rename(web / "Moved.png")
+    text = command(tmp_path, "map", "sync")
+    assert "unresolved=4 (no local target)" in text and "asset import" not in text
 
 
 def test_asset_warnings_and_private_details(tmp_path: Path, command: Callable[..., str]) -> None:

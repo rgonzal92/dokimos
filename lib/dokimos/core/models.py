@@ -48,6 +48,7 @@ class Symbol(msgspec.Struct, omit_defaults=True):
     effects: list[Effect] = []
     parameters: tuple[str, ...] = ()
     ambiguous: bool = False
+    exported: bool = False
     forwards: bool = False
     wrapped: dict[str, tuple[int, str]] = {}
     clients: list[tuple[int, str]] = []

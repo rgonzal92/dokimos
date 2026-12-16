@@ -6,7 +6,14 @@ from collections import Counter
 from ast_grep_py import SgNode
 
 from dokimos.codemap import behavior, graphql
-from dokimos.codemap.modules import Bindings, client_argument, describe
+from dokimos.codemap.modules import (
+    LITERAL_IMPORT,
+    Bindings,
+    client_argument,
+    describe,
+    dynamic_name,
+    expression_value,
+)
 from dokimos.codemap.routes import route as route_info
 from dokimos.core.models import Effect, Symbol
 
@@ -25,6 +32,7 @@ def extract(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]:
         info = describe(root.text())
         bindings = Bindings(
             imports={key: mod + "#" + name for key, (mod, name) in info.imports.items()},
+            exports=info.local_exports(),
             documents=info.documents,
             routes=info.routes,
         )
@@ -38,7 +46,13 @@ def extract(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]:
     declarations = root.find_all(
         any=[
             {"kind": k}
-            for k in ("function_declaration", "class_declaration", "variable_declarator", "enum_declaration")
+            for k in (
+                "function_declaration",
+                "class_declaration",
+                "abstract_class_declaration",
+                "variable_declarator",
+                "enum_declaration",
+            )
         ]
     )
     counts = Counter(ident.text() for d in declarations if (ident := d.field("name")))
@@ -46,9 +60,10 @@ def extract(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]:
     for decl in declarations:
         if not (ident := decl.field("name")) or ident.kind() not in {"identifier", "type_identifier"}:
             continue
-        if decl.kind() == "enum_declaration":
-            if (parent := decl.parent()) and parent.kind() == "export_statement":
-                result.append(Symbol("ts_enum", ident.text(), ident.range().start.line + 1))
+        if decl.kind() in {"enum_declaration", "abstract_class_declaration"}:
+            if ident.text() in bindings.exports and not decl.inside(kind="statement_block"):
+                kind = "ts_enum" if decl.kind() == "enum_declaration" else "value"
+                result.append(Symbol(kind, ident.text(), ident.range().start.line + 1))
             continue
         fn = decl.field("value") or decl
         name = ident.text()
@@ -62,12 +77,14 @@ def extract(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]:
             "arrow_function",
         } and not re.fullmatch(r"(?:[A-Z]|use[A-Z]).*|\w+(?:Schema|Store)", ident.text()):
             if (
-                fn.kind() in {"array", "object", "new_expression", "call_expression"}
+                name in bindings.exports
+                and name not in bindings.documents
                 and (parent := decl.parent())
                 and parent.children()[0].kind() == "const"
                 and (stmt := parent.parent())
-                and stmt.kind() == "export_statement"
-                and name not in bindings.documents
+                and stmt.kind() in {"program", "export_statement"}
+                and expression_value(fn).kind()
+                in {"array", "object", "new_expression", "call_expression", "class"}
             ):
                 result.append(Symbol("value", name, ident.range().start.line + 1))
             continue
@@ -81,7 +98,9 @@ def extract(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]:
             name = scopes.setdefault(name, {}).setdefault(
                 pos.index, f"{name}_L{pos.line + 1}_C{pos.column + 1}"
             )
-        item = Symbol(kind, name, ident.range().start.line + 1)
+        item = Symbol(
+            kind, name, ident.range().start.line + 1, exported=not block and name in bindings.exports
+        )
         if name in bindings.lazy:
             reference_to(item, name, bindings.lazy[name])
             item.effects.append(Effect(item.line, "renders", bindings.lazy[name].rpartition("#")[2]))
@@ -225,9 +244,9 @@ def extract(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]:
                 else:
                     owner.issues.append("unresolved operation document")
             if text.startswith("import("):
-                if target := re.fullmatch(r"""import\(\s*['"]([^'"]+)['"]\s*\)""", text):
+                if target := LITERAL_IMPORT.fullmatch(text):
                     if owner.name not in bindings.lazy:
-                        owner.refs.append(("import", target[1] + "#" + target[1].split("/")[-1]))
+                        owner.refs.append(("import", target[1] + "#" + dynamic_name(target[1])))
                 else:
                     result.append(
                         Symbol("unresolved", f"dynamic import L{line}", line, reason="nonliteral import")

@@ -61,8 +61,9 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
     unavailable = set()
     endpoints = set()
     definitions: dict[str, set[int]] = defaultdict(set)
-    for node, kind, name, repo, path, missing, prefix in conn.execute(
-        """SELECT node_id,kind,name,repo_id,rel_path,
+    anchors = {}
+    for node, kind, name, repo, path, line_no, missing, prefix in conn.execute(
+        """SELECT node_id,kind,name,repo_id,rel_path,line,
         CASE WHEN kind='resolver' THEN coalesce(length(attrs),0) NOT BETWEEN 1 AND 65536 END,
         CASE WHEN kind='api' AND length(attrs) BETWEEN 1 AND 65536 THEN json_extract(attrs,'$.owner') END
         FROM code_nodes WHERE kind!='unresolved'"""
@@ -82,9 +83,12 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
             start.add(node)
         if name.lower() in targets_lower and kind in {"store", "value", "symbol", "component"}:
             definitions[name.lower()].add(node)
+            anchors[node] = shown(f"{repo}:{path}:{line_no}")
         if name.lower() in targets_lower or path in names or f"{repo}:{path}" in names:
             start.add(node)
     competing = {i for group in definitions.values() if len(group) > 1 for i in group}
+    for node in competing:
+        labels[node] += f" ({anchors[node]})"
     graph: dict[int, list[int]] = defaultdict(list)
     business: dict[int, list[int]] = defaultdict(list)
     renders: dict[int, list[int]] = defaultdict(list)
@@ -195,6 +199,7 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
         notes.add(bindings.UNVERIFIED)
     chain, rules = sorted(notes), []
     direct: list[tuple[int, str]] = []
+    matches: list[tuple[str, str]] = []
     for row in conn.execute(
         """SELECT n.* FROM code_nodes n
             WHERE n.kind!='function' AND n.node_id IN (SELECT value FROM json_each(?))
@@ -237,15 +242,18 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
             )
             line = prefix + label
             if destinations:
-                if node in primary and len(destinations) > 300:
+                if (node in primary or node in anchors) and len(destinations) > 300:
                     # Keep long destination lists from crowding out the direct render path.
                     chain.append(line + " -> " + destinations)
                 else:
                     line += " -> " + destinations
             if node in primary:
                 direct.append((len(primary[node]), line))
+            elif node in anchors:
+                matches.append((anchor, line))
             else:
                 chain.append(line)
+    chain[len(notes) : len(notes)] = [line for _, line in sorted(matches)]
     chain[:0] = [line for _, line in sorted(direct)]
     for repo, path, line, field, rule, value in conn.execute(
         """SELECT repo_id,rel_path,line,field,rule,value

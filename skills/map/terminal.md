@@ -31,3 +31,14 @@ orders_map() (
 This shortcut always uses the chosen application folder. After a plugin
 update, change a versioned launcher path by hand and repeat the comparison.
 The function lasts for this shell session unless you save it yourself.
+
+## Check a saved result
+
+- Use `orders_map impact -- toast` to see matching definitions. When names collide,
+  the route explanation includes the destination file. To narrow the search, use
+  the source ID and relative path, as in `orders_map impact -- 'web:src/Toast.ts'`.
+- Use `orders_map find -- Panel` for a symbol or `orders_map trace --focus Panel -- /orders`
+  to follow a component on a known route.
+- An `asset import` warning means Dokimos found a JSON, SVG or PNG asset by filename.
+  A `target excluded` warning means a mapped source file exists outside the index.
+  Check whether Git ignores it. Both kinds count toward the warning total.
