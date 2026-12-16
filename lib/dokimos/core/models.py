@@ -23,6 +23,11 @@ class MacroStep(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     save_as: str | None = None
 
 
+def package_import(ref: str) -> bool:
+    """Leave ordinary package exports outside application name resolution."""
+    return "#" in ref and not ref.startswith((".", "@/", "~/", "#", "/"))
+
+
 class Effect(msgspec.Struct, omit_defaults=True):
     line: int
     action: str
