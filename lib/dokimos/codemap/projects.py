@@ -55,6 +55,8 @@ class Projects:
         for path in self.files:
             stem = pp.splitext(path)[0]
             self.modules.setdefault(stem, []).append(path)
+            if stem == "index":
+                self.modules.setdefault(".", []).append(path)
             if stem.endswith("/index"):
                 self.modules.setdefault(stem[:-6], []).append(path)
 
@@ -91,7 +93,7 @@ class Projects:
         refs = []
         for entry in obj.get("references", []):
             dest = local(folder, entry["path"])
-            refs.append(dest if dest.endswith(".json") else pp.join(dest, "tsconfig.json"))
+            refs.append(dest if dest.endswith(".json") else pp.normpath(pp.join(dest, "tsconfig.json")))
         self.references[path] = refs
         self.cache[path] = opts
         return opts
@@ -173,6 +175,8 @@ class Projects:
             else:
                 if opts.error:
                     return "", opts.error, False
+                if re.match(r"^[\w+.-]+:", module):
+                    return "", "", False
                 pattern = max(
                     (
                         p

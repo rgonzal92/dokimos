@@ -506,3 +506,177 @@ export function useListQuery(){return Client.useQuery(ListDocument)}
         assert sync_repos(conn, cfg.repos)["parsed"] == 0
         out = query(conn, cfg, time.monotonic(), "/orders")
         assert "cyclic fragment" in out and "Candidate operation List" in out and "Fetch" not in out, out
+
+
+@pytest.mark.parametrize("specifier", ["./Leaf.js", "./Leaf.jsx", "./"])
+def test_static_barrel_spelling(tmp_path: Path, specifier: str) -> None:
+    cfg = workspace(tmp_path)
+    web = tmp_path / "web"
+    write(web, "index.ts", "export * from './Leaf';export * from './other'")
+    write(web, "other.ts", "export default unknown(x,y)")
+    write(web, "Leaf.tsx", "export function Leaf(){}")
+    write(
+        web,
+        "routes.tsx",
+        f"import {{Leaf}} from '{specifier}';const r=<Route path='/leaf' element={{<Leaf/>}}/>",
+    )
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        assert sync_repos(conn, cfg.repos)["unresolved"] == 0
+        assert "Component Leaf" in query(conn, cfg, time.monotonic(), "/leaf", "Leaf")
+        assert compute_impact(conn, "Leaf").pages
+
+
+def test_lazy_guard_and_named_path(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    web = tmp_path / "web"
+    write(
+        web,
+        "Page.tsx",
+        "export function Inner(){fetch('/details')}\nexport default withPermission(Inner,'view')",
+    )
+    for fn in ("lazy", "React.lazy"):
+        write(
+            web,
+            "routes.tsx",
+            f"""import {{Inner as Plain}} from './Page'
+const Lazy={fn}(()=>import('./Page'))
+function Main(){{return ready && <Lazy value={{item}}/>}}
+const routes=<><Route path='/guard' element={{<Main/>}}/><Route path='/plain' element={{<Plain/>}}/></>""",
+        )
+        with closing(db.connect(tmp_path / "state.db")) as conn:
+            sync_repos(conn, cfg.repos)
+            out = query(conn, cfg, time.monotonic(), "/guard", "Inner")
+            assert "permission unverified at web:Page.tsx:2" in out and "if ready" in out, out
+            assert "wrapped component" not in query(conn, cfg, time.monotonic(), "/plain", "Inner")
+            conn.execute("UPDATE code_nodes SET attrs=? WHERE name='Inner'", ("x" * 65537,))
+            assert "oversized" in query(conn, cfg, time.monotonic(), "/guard")
+            sync_repos(conn, cfg.repos, full=True)
+
+
+def test_imported_hook_document(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    web = tmp_path / "web"
+    write(
+        web,
+        "routes.tsx",
+        """import {useOrdersQuery} from './hooks'
+function View(){useOrdersQuery();return null}
+const r=<Route path='/orders' element={<View/>}/>""",
+    )
+    write(
+        web,
+        "docs.ts",
+        """export const Doc=gql`# café
+query Orders{orders{...A ...B}} fragment A on Order{id} ${B}`
+export const B=gql`fragment B on Order{status}`""",
+    )
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        for body in ("useQuery(Doc)", "useQuery(ok ? Doc : Other)", "useQuery(Doc)"):
+            write(
+                web,
+                "hooks.ts",
+                f"import {{Doc}} from './docs';export function useOrdersQuery(){{return {body}}}",
+            )
+            for full in (False, True):
+                assert sync_repos(conn, cfg.repos, full)["unresolved"] == 0
+                out = query(conn, cfg, time.monotonic(), "/orders")
+                if "?" in body:
+                    assert "computed operation document" in out, out
+                else:
+                    for fact in (
+                        "calls useOrdersQuery",
+                        "Candidate operation Orders",
+                        "Candidate fragment A",
+                        "Candidate fragment B",
+                    ):
+                        assert fact in out, out
+                    assert "Focus" in query(conn, cfg, time.monotonic(), "/orders", "B")
+        write(web, "docs.ts", "export const Doc=gql`query Orders{orders{id}} ${Missing}`")
+        sync_repos(conn, cfg.repos)
+        assert "unresolved fragment interpolation" in query(conn, cfg, time.monotonic(), "/orders")
+
+
+@pytest.mark.parametrize("marker", ['("Query")', "(typeof(Query))", "<Query>", "(OperationTypeNames.Query)"])
+def test_marker_variants(marker: str) -> None:
+    from dokimos.codemap import csharp
+
+    data = csharp.extract(f"""[ExtendObjectType{marker}] public class OrderQueries{{
+ public string GetOrders([Service] IService a,[Service] IOther b)=>null;}}
+class Startup{{void Configure(){{server.AddType<Ns.OrderQueries>();}}}}""")
+    assert any(x.kind == "resolver" and x.category == "query" for x in data)
+    assert any(x.kind == "registration" and x.name == "OrderQueries" for x in data)
+
+
+def test_warm_hook_errors(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    web = tmp_path / "web"
+    write(
+        web,
+        "routes.tsx",
+        "import {useOrdersQuery} from './generated';export function Main(){useOrdersQuery()}",
+    )
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        target = web / "generated.ts"
+        for exists in (False, True, False):
+            if exists:
+                target.write_text("export function useOrdersQuery(){return other()}")
+            elif target.exists():
+                target.unlink()
+            states = []
+            for full in (False, True):
+                stats = sync_repos(conn, cfg.repos, full)
+                states.append(
+                    (
+                        stats["unresolved"],
+                        conn.execute("SELECT attrs FROM code_nodes WHERE name='Main'").fetchone()[0],
+                    )
+                )
+            assert states[0] == states[1]
+
+
+def test_base_only_and_escape(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    web = tmp_path / "web"
+    write(
+        web,
+        "routes.tsx",
+        """import {Leaf as Child} from 'ui/Leaf'
+import {openItem} from 'actions'
+import {Button} from 'react'
+function Main(){return ready && <Child onClick={openItem}/>}
+const r=<Route path='/orders' element={<Main/>}/>""",
+    )
+    write(web, "src/ui/Leaf.tsx", "export function Leaf(){return null}")
+    write(tmp_path, "api/Leaf.tsx", "export function Leaf(){return <Decoy/>} function Decoy(){}")
+    write(web, "src/actions.ts", "export function openItem(){fetch('/clicked')}")
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        for target in ("", "../../api/*", "missing/*"):
+            mapping = ',"paths":{"ui/*":["' + target + '"]}' if target else ""
+            write(web, "tsconfig.json", '{"compilerOptions":{"baseUrl":"src"' + mapping + "}}")
+            assert sync_repos(conn, cfg.repos)["unresolved"] == 0
+            out = query(conn, cfg, time.monotonic(), "/orders")
+            if target:
+                assert "configured alias unresolved" in out and not compute_impact(conn, "Leaf").pages, out
+            else:
+                assert "if ready" in out and "requests /clicked" in out, out
+            assert not compute_impact(conn, "Decoy").pages
+
+
+def test_trace_gap_redaction(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    write(
+        tmp_path / "web",
+        "routes.tsx",
+        "function Main(){return <Missing/>} const r=<Route path='/x' element={<Main/>}/>",
+    )
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        conn.execute(
+            "INSERT OR REPLACE INTO meta SELECT 'source:links:'||node_id,json_object('issues',json(?)) "
+            "FROM code_nodes WHERE name='Main'",
+            ('["A","B","C","D","E","F","G","Z password=hidden"]',),
+        )
+    first = command(tmp_path, "trace", "/x")
+    cursor = first.split("--gaps ")[1].split()[0]
+    page = command(tmp_path, "trace", "--gaps", cursor, "/x")
+    assert "hidden" not in page and "[masked]" in page, page

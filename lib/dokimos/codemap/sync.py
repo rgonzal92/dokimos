@@ -56,7 +56,12 @@ def _inputs(root: Path) -> Iterator[str]:
             continue
         if file.suffix not in SUFFIXES and not re.fullmatch(r"(ts|js)config(?:\..+)?\.json", file.name):
             continue
-        if file.is_file() and file.resolve() == file:
+        if file.parent.resolve() != file.parent:
+            continue
+        if file.is_symlink():
+            if file.suffix == ".json":
+                yield path
+        elif file.is_file():
             yield path
 
 
@@ -110,7 +115,7 @@ def sync_repos(
         evidence.meta(conn, "source:interfaces") or "{}", type=dict[str, dict[str, Module]]
     )
     interfaces: dict[str, dict[str, Module]] = {}
-    aliases: dict[tuple[str, str], dict[str, list[str]]] = {}
+    aliases: dict[tuple[str, str], dict[str, list[tuple[str, str]]]] = {}
     errors: dict[tuple[str, str], dict[str, str]] = {}
     configs = []
     reused = 0
@@ -124,11 +129,13 @@ def sync_repos(
         pending: dict[str, tuple[str, bytes | None]] = {}
         for path in _inputs(root):
             file = root / path
-            info = file.stat()
+            info = file.lstat()
             versions[file] = (info.st_ino, info.st_size, info.st_ctime_ns)
             if path.endswith(".json"):
-                with regular_file(file) as fd:
-                    data = os.read(fd, 262145)
+                data = b""
+                if not file.is_symlink():
+                    with regular_file(file) as fd, os.fdopen(fd, "rb", closefd=False) as stream:
+                        data = stream.read(262145)
                 configs.append((repo.id, path, blake3(data).hexdigest()))
                 settings[path] = data if len(data) <= 262144 else b""
                 continue
@@ -168,6 +175,13 @@ def sync_repos(
                     binding.lazy,
                     binding.operations,
                     binding.project_error,
+                    # Only hook extraction consumes errors. All other failures are relinked below.
+                    sorted(
+                        ref
+                        for name, ref in binding.imports.items()
+                        if name.startswith("use") and ref in binding.errors
+                    ),
+                    binding.wrapped,
                     sorted(binding.documents),
                 )
                 if raw is None and signature != modules[path].signature:
@@ -237,7 +251,7 @@ def sync_repos(
         if current != versions.keys():
             raise MapChanged("Map inputs changed")
         for file, stamp in versions.items():
-            info = file.stat()
+            info = file.lstat()
             if stamp != (info.st_ino, info.st_size, info.st_ctime_ns):
                 raise MapChanged("Map inputs changed")
         with db.write(conn):

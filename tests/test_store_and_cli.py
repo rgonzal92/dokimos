@@ -488,7 +488,12 @@ def test_upgrade_all_map_readers(
     from sample_code import workspace as populate
 
     populate(workspace)
-    queries = (("impact", "/orders"), ("find", "orders"), ("trace", "/orders"))
+    queries = (
+        ("map", "unresolved", "--source", "1"),
+        ("impact", "/orders"),
+        ("find", "orders"),
+        ("trace", "/orders"),
+    )
 
     def ask(args: tuple[str, ...], status: int = 0) -> str:
         monkeypatch.setattr(sys, "argv", ["dokimos", *args])
@@ -514,7 +519,7 @@ def test_upgrade_all_map_readers(
             assert list(conn.iterdump()) == before
             ask(("map", "sync"))
         for args in queries:
-            assert "/orders" in ask(args)
+            assert ("/orders" if args[0] != "map" else "Source 1") in ask(args)
         cli.CONFIG.write_text(cli.CONFIG.read_text().replace('role="frontend"', 'role="backend"'))
         for args in queries:
             assert "/dokimos:map" in ask(args, 1)

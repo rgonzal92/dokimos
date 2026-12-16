@@ -146,7 +146,7 @@ def _render(
                 (route,),
             )
         ]
-        pages.append(" ".join([route, *samples, *frames, impact.reasons[page_id]]))
+        pages.append(" ".join([route, impact.reasons[page_id], *samples, *frames]))
         macros = [
             r[0]
             for r in conn.execute(

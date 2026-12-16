@@ -706,3 +706,60 @@ export function Admin(){return <>{adminMode && <SidePanel/>}<Editor/></>}""")
             assert expected in a, a
             assert expected in stopped, stopped
         assert "adminMode" not in a.split("selected.label")[0]
+
+
+def test_focus_limits(tmp_path: Path) -> None:
+    from sample_code import workspace
+
+    cfg = workspace(tmp_path)
+    source = tmp_path / "web/routes.tsx"
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+
+        def check(body: str, focus: str = "Side") -> str:
+            source.write_text("const r=<Route path='/one' element={<Main/>}/>\n" + body)
+            sync_repos(conn, cfg.repos)
+            return query(conn, cfg, time.monotonic(), "/one", focus)
+
+        assert "no supported link found" in check(
+            "function Main(){return React.createElement(Side)} function Side(){}"
+        )
+        assert "unresolved render" in check("import Lost from './lost';function Main(){return <Lost/>}")
+        many = "".join(f"function V{i}(){{return <V{i + 1}/>}}" for i in range(68))
+        assert "reachability unverified" in check("function Main(){return <V0/>}" + many)
+        for path in ("first", "second"):
+            (source.parent / f"{path}.tsx").write_text("export function Side(){}")
+        imports = "import {Side as A} from './first';import {Side as B} from './second';"
+        assert "multiple reachable matches" in check(imports + "function Main(){return <><A/><B/></>}")
+        assert "reachability unverified" in check(
+            imports + "function Main(){return <><A/><B/><V0/></>}" + many
+        )
+        conn.execute("UPDATE code_nodes SET attrs=? WHERE name='Side'", ("x" * 65537,))
+        assert "reachability unverified" in query(conn, cfg, time.monotonic(), "/one", "Side")
+
+
+def test_unavailable_resolver_and_citation(tmp_path: Path) -> None:
+    from test_source_tracing import app, documents, write
+
+    web = app(tmp_path)
+    documents(web)
+    write(
+        web,
+        "lib/Leaf.tsx",
+        "import {useOrdersQuery} from '__generated__/graphql';export function Leaf(){useOrdersQuery()}",
+    )
+    cfg = load_config(tmp_path / ".dokimos/config.toml")
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        key = evidence.meta(conn, evidence.GENERATION)[:12] + ".component:web:lib/Leaf.tsx#Leaf"
+        assert "Parent conditions and permissions unverified" in query(conn, cfg, time.monotonic(), cite=key)
+        for attrs in ("", "x" * 65537):
+            conn.execute("UPDATE code_nodes SET attrs=? WHERE rel_path='Queries.cs'", (attrs,))
+            out = query(conn, cfg, time.monotonic(), "/orders")
+            assert "resolver binding unverified" in out and "Candidate resolver GetOrders" not in out, out
+
+
+def test_gap_cli_combinations(monkeypatch: pytest.MonkeyPatch) -> None:
+    for args in (["--cite", "key"], ["--page", "1", "/route"]):
+        monkeypatch.setattr(sys, "argv", ["dokimos", "trace", "--gaps", "cursor", *args])
+        with pytest.raises(SystemExit, match="2"):
+            cli.main()

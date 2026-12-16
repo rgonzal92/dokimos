@@ -239,8 +239,12 @@ class Graph:
             chosen: set[tuple[str, int]] = set()
             if facts:
                 self.unmatched[src].update(facts.issues)
-                if facts.wrapped:
-                    self.unmatched[src].add("wrapped component, permission unverified")
+                for dst, line in facts.wrapped.items():
+                    if dst in raw[src].get("render", ()):
+                        self.unmatched[src].add(
+                            "wrapped component, permission unverified at "
+                            f"{self.nodes[dst].repo}:{self.nodes[dst].path}:{line}"
+                        )
                 if facts.resolvers:
                     accepted, leads, rejected = bindings.selected(facts, self.unavailable.keys())
                     chosen.update(("resolver", i) for i in accepted & raw[src]["resolver"])
@@ -267,7 +271,11 @@ class Graph:
                         "fragment",
                     }:
                         unknown_aliases[edge].add(dst)
-                    for alias in (item.name, *item.aliases):
+                    for alias in (
+                        (item.name,)
+                        if item.kind in {"component", "function", "symbol"}
+                        else (item.name, *item.aliases)
+                    ):
                         by_name[edge, alias.lower()].add(dst)
             for kind, target in set(owner.item.refs):
                 if kind == "resolver" and facts and facts.resolvers:
@@ -304,7 +312,7 @@ class Graph:
                             elif len(endpoints) > 1 or not endpoints:
                                 self.unmatched[src].add("endpoint method ambiguous")
                         candidates = selected
-                if kind in {"render", "event", "call"} and not target.startswith("."):
+                if kind in {"render", "event", "call", "operation"} and not target.startswith("."):
                     if "#" in target:
                         self.unmatched[src].add("unverified module or member " + kind)
                     for dst in candidates:

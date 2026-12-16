@@ -127,3 +127,46 @@ def test_relevant_paths(tmp_path: Path) -> None:
         assert sync_repos(conn, cfg.repos)["unresolved"] == 2
         assert not compute_impact(conn, "web:Missing.tsx").pages
     assert "shared" in command(tmp_path, "impact", "/orders")
+
+
+def test_wrapped_path_only(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    web = tmp_path / "web"
+    (web / "routes.tsx").write_text("""import Wrapped,{Inner} from './Page'
+const routes=[{path:'/wrapped',element:<Wrapped/>},{path:'/direct',element:<Inner/>}]""")
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        for helper in ("withPermission", "memo", "observer"):
+            (web / "Page.tsx").write_text(
+                "export function Inner(){return <Leaf/>}\nfunction Leaf(){}\n"
+                + f"export default {helper}(Inner)"
+            )
+            for full in (False, True):
+                sync_repos(conn, cfg.repos, full)
+                impact = compute_impact(conn, "Leaf")
+                assert {
+                    p["route_pattern"]: "wrapped component" in impact.reasons[p["page_id"]]
+                    for p in impact.pages
+                } == {"/wrapped": True, "/direct": False}
+
+
+@pytest.mark.parametrize(("left", "right"), [(True, False), (False, True), (True, True)])
+def test_shared_wrapper_legs(tmp_path: Path, left: bool, right: bool) -> None:
+    cfg = workspace(tmp_path)
+    web = tmp_path / "web"
+    (web / "routes.tsx").write_text(
+        "import Page from './Page';const r=<Route path='/one' element={<Page/>}/>"
+    )
+    (web / "Card.tsx").write_text("export function Card(){};export default withPermission(Card)")
+    for name, wrapped in (("Page", left), ("Target", right)):
+        (web / f"{name}.tsx").write_text(
+            "import "
+            + ("Card" if wrapped else "{Card}")
+            + " from './Card';"
+            + f"export default function {name}(){{return <Card/>}}"
+        )
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        impact = compute_impact(conn, "Target")
+        reason = impact.reasons[impact.pages[0]["page_id"]]
+        assert reason.count("wrapped component") == 1 and "shared" in reason
+        assert any(s.startswith("[tentative: wrapped") and "component Target" in s for s in impact.chain)

@@ -532,6 +532,8 @@ class Explanation:
         note_unavailable(g, g.alternatives[node.id])
         for candidate in g.alternatives[node.id]:
             g.gaps.add("Possible definition " + safe(g.nodes[candidate].key))
+        for line_no, called in item.clients:
+            self.facts.append(f"{name} calls {safe(called)} ({safe(node.repo + ':' + node.path)}:{line_no})")
         for msg in g.unmatched[node.id]:
             g.gaps.add(f"{msg} at {site}")
         for kind, idx in g.out[node.id]:
@@ -648,7 +650,7 @@ def candidates_for(g: Graph, focus: str, probe: set[int]) -> set[int]:
                 """
                 SELECT n.node_id FROM code_fts JOIN code_nodes n ON n.node_id=code_fts.rowid
                 WHERE code_fts MATCH ? AND n.name=? AND n.kind IN
-                ('component','store','operation','symbol','function') LIMIT 101""",
+                ('component','store','operation','fragment','symbol','function') LIMIT 101""",
                 (f'name:"{focus}"', focus),
             )
         else:
@@ -656,7 +658,7 @@ def candidates_for(g: Graph, focus: str, probe: set[int]) -> set[int]:
             rows = g.conn.execute(
                 """
                 SELECT node_id FROM code_nodes WHERE name=? AND kind IN
-                ('component','store','operation','symbol','function') LIMIT 101""",
+                ('component','store','operation','fragment','symbol','function') LIMIT 101""",
                 (focus,),
             )
         options = {row[0] for row in rows}
@@ -707,14 +709,15 @@ def lookup(g: Graph, target: str, focus: str | None = None, phrase: bool = False
             if len(options) != 1:
                 note_unavailable(g, reachable | roots | {n for src in reachable for n in g.alternatives[src]})
                 reason = "reachability unverified. Leads unverified."
-                if len(options) > 1:
-                    reason = "multiple reachable matches."
-                elif len(probe) <= 64:
+                if len(probe) <= 64:
                     g.neighbors(probe, False)
                     visited = g.bound(roots, probe)
                     issues = sorted({issue for n in visited for issue in g.unmatched[n]})
-                    if not visited.intersection(g.unavailable):
-                        if issues:
+                    if not probe.intersection(g.unavailable):
+                        if len(options) > 1:
+                            if not any(g.alternatives[n] for n in visited):
+                                reason = "multiple reachable matches."
+                        elif issues:
                             reason = issues[0] + "."
                         elif not any(g.alternatives[n] for n in visited):
                             reason = "no supported link found from this route in the saved map."
@@ -864,6 +867,8 @@ def output(
                     "Gap: resolver binding",
                     "Gap: wrapped component",
                     "Gap: configured alias",
+                    "Gap: unsupported project",
+                    "Gap: ambiguous project",
                 )
             )
             else 2

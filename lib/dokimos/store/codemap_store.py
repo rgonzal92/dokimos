@@ -39,6 +39,7 @@ def index_file(
             first.refs.extend(item.refs)
             first.rules.extend(item.rules)
             first.aliases.extend(item.aliases)
+            first.wrapped.update(item.wrapped)
     for item in unique.values():
         if item.kind in ("operation", "fragment") and item.ambiguous:
             item.refs.clear()
@@ -172,7 +173,7 @@ def link(
     conn: sqlite3.Connection,
     churn: dict[tuple[str, str], int],
     anchors: set[str],
-    aliases: dict[tuple[str, str], dict[str, list[str]]],
+    aliases: dict[tuple[str, str], dict[str, list[tuple[str, str]]]],
     errors: dict[tuple[str, str], dict[str, str]],
 ) -> None:
     settings: dict[str, list[tuple[int, str]]] = defaultdict(list)
@@ -184,7 +185,7 @@ def link(
     for file, refs in errors.items():
         for ref, reason in refs.items():
             for origin in aliases[file].get(ref, []):
-                failures[*file, origin] = reason
+                failures[file[0], *origin] = reason
 
     lookup: dict[tuple[str, str], set[int]] = defaultdict(set)
     files: dict[int, tuple[str, str]] = {}
@@ -206,8 +207,6 @@ def link(
                     hits.append((-1, -1))  # An overflow marker, never a candidate.
             if effect.action in {"reads", "writes"} and effect.subject != "?":
                 settings[effect.subject].append((idx, effect.action))
-        if item.wrapped:
-            links[idx].wrapped = True
         if item.issues:
             links[idx].issues.extend(item.issues)
         nodes[idx] = item
@@ -233,7 +232,8 @@ def link(
     conn.execute("CREATE INDEX IF NOT EXISTS reverse_edges ON code_edges(dst,src)")
     outgoing: dict[int, set[int]] = defaultdict(set)
     inventory = {(r, p) for r, p in conn.execute("SELECT repo_id,rel_path FROM indexed_files")}
-    definitions = set(files.values())
+
+    inventory.update((r, posixpath.splitext(p)[0].removesuffix("/index")) for r, p in list(inventory))
 
     def candidates(idx: int, target: str, kind: str) -> set[int]:
         repo, path = files[idx]
@@ -271,38 +271,44 @@ def link(
         repo, path = files[idx]
         file = files[idx]
         references = set(item.refs)
-        if item.spreads:
-            for spread in set(item.spreads):
-                docs: set[int] = set()
-                for ref in item.fragments:
-                    if "#" in ref and not ref.startswith("."):
-                        continue
-                    docs.update(
-                        n
-                        for n in candidates(idx, ref, "fragment")
-                        if nodes[n].name == spread
-                        and nodes[n].kind == "fragment"
-                        and ("#" in ref or files[n] == file)
-                    )
-                if not item.fragments:
-                    docs = {
-                        n
-                        for n in lookup["fragment", spread.lower()]
-                        if files[n] == file and nodes[n].name == spread and nodes[n].owner == item.owner
-                    }
-                if len(docs) == 1 and idx not in docs and not nodes[next(iter(docs))].ambiguous:
-                    dst = next(iter(docs))
-                    fragments[idx].add(dst)
-                else:
-                    links[idx].issues.append("missing, cyclic or ambiguous fragment")
+        interpolated = set()
+        for ref in item.fragments:
+            bound = {
+                n
+                for n in candidates(idx, ref, "fragment")
+                if ref.startswith(".") or "#" not in ref and files[n] == file
+            }
+            if not bound:
+                links[idx].issues.append("unresolved fragment interpolation")
+            interpolated.update(bound)
+        for spread in set(item.spreads):
+            docs = {
+                n
+                for n in lookup["fragment", spread.lower()]
+                if nodes[n].name == spread
+                and (n in interpolated or files[n] == file and nodes[n].owner == item.owner)
+            }
+            if len(docs) == 1 and idx not in docs and not nodes[next(iter(docs))].ambiguous:
+                dst = next(iter(docs))
+                fragments[idx].add(dst)
+            else:
+                links[idx].issues.append("missing, cyclic or ambiguous fragment")
         for kind, target in sorted(references):
+            if kind == "import" and ("operation", target) in references:
+                continue
             source, _, name = target.rpartition("#")
             error = errors.get(file, {}).get(target)
             if kind == "inner":
                 targets = {
                     n for n in lookup["function", name.lower()] if files[n] == file and nodes[n].name == name
                 }
-            elif source.startswith(".") or error or kind in {"render", "event", "call", "import"}:
+            elif (
+                source.startswith(".")
+                or error
+                or kind == "operation"
+                and source
+                or kind in {"render", "event", "call", "import"}
+            ):
                 if name == "*" and not error:
                     continue
                 targets = candidates(idx, target, kind)
@@ -310,44 +316,19 @@ def link(
                     alias = aliases.get(file, {}).get(target)
                     reason = error or ("multiple candidates" if targets else "unknown")
                     if not error and not targets:
-                        base = posixpath.normpath(posixpath.join(posixpath.dirname(path), source))
-                        if (repo, base) in inventory:
-                            reason = (
-                                "exported but unindexed"
-                                if (repo, base) in definitions
-                                else "no indexed definitions"
-                            )
-                        elif resolved := next(
-                            (
-                                (repo, base + ext)
-                                for ext in (
-                                    ".ts",
-                                    ".tsx",
-                                    ".js",
-                                    ".jsx",
-                                    "/index.ts",
-                                    "/index.tsx",
-                                    "/index.js",
-                                    "/index.jsx",
-                                )
-                                if (repo, base + ext) in inventory
-                            ),
-                            None,
-                        ):
-                            reason = (
-                                "exported but unindexed"
-                                if resolved in definitions
-                                else "no indexed definitions"
-                            )
-                        else:
-                            reason = "no local target"
+                        base = (
+                            path
+                            if source == "./"
+                            else posixpath.normpath(posixpath.join(posixpath.dirname(path), source))
+                        )
+                        reason = "exported but unindexed" if (repo, base) in inventory else "no local target"
                     if alias:
                         for origin in alias:
-                            failures[repo, path, origin] = reason
+                            failures[repo, *origin] = reason
                         notice = "configured alias unresolved — " + reason
                         if notice not in links[idx].issues:
                             links[idx].issues.append(notice)
-                    else:
+                    elif source.startswith("."):
                         warning = Symbol("unresolved", "link:" + target, item.line, reason=reason)
                         conn.execute(
                             """INSERT OR IGNORE INTO code_nodes(repo_id,rel_path,kind,name,terms,line,attrs)
@@ -355,11 +336,14 @@ def link(
                             (repo, path, warning.name, item.line, msgspec.json.encode(warning).decode()),
                         )
                     continue
-                for dst in targets:
-                    if not source.startswith(".") and (source or files[dst] != file):
-                        links[idx].tentative.add(dst)
             else:
                 targets = lookup.get((kind, name.lower()), set())
+            if kind in {"render", "event", "call", "import", "operation"}:
+                for dst in targets:
+                    if target in item.wrapped:
+                        links[idx].wrapped[dst] = item.wrapped[target]
+                    if not source.startswith(".") and (source or files[dst] != file):
+                        links[idx].tentative.add(dst)
             if kind in {"guard", "flag", "storage_key", "query_param"}:
                 targets = {n for n in targets if files[n] == file}
             if kind == "resolver":
