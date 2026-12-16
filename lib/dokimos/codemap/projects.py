@@ -4,7 +4,7 @@ import fnmatch
 import json
 import posixpath as pp
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 import msgspec
@@ -46,7 +46,14 @@ def strings(value: object) -> list[str]:
 
 
 class Projects:
-    def __init__(self, configs: dict[str, bytes], files: Iterable[str], assets: set[str]):
+    def __init__(
+        self,
+        configs: dict[str, bytes],
+        files: Iterable[str],
+        assets: set[str],
+        excluded: Callable[[str], bool] | None = None,
+    ):
+        self.excluded = excluded
         self.assets = assets
         self.configs = configs
         self.files = set(files)
@@ -209,6 +216,8 @@ class Projects:
                     return found[0], "", not relative
                 if choice.removesuffix("?raw") in self.assets or choice + ".json" in self.assets:
                     return "", "asset import", not relative
+            if pattern not in ("", "*") and self.excluded and any(self.excluded(p) for p in choices):
+                return "", "target excluded", True
         except ValueError:
             return "", "outside root", not relative
         if relative or pattern not in ("", "*"):

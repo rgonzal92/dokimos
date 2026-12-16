@@ -583,9 +583,17 @@ def test_generated_enum_alias_counts(tmp_path: Path) -> None:
         assert "unresolved=0 alias=1 warnings=1" in command(tmp_path, "map", "sync", *args)
         assert "unresolved=0 alias=1 warnings=1" in command(tmp_path, "context", "/view")
         files = command(
-            tmp_path, "map", "unresolved", "--source", "1", "--files", "--reason", "no local target"
+            tmp_path, "map", "unresolved", "--source", "1", "--files", "--reason", "target excluded"
         )
-        assert "tsx alias=1 (no local target) view.tsx" in files and "ignored" in files
+        assert "tsx alias=1 (target excluded) view.tsx" in files and "ignored" in files
+    generated = web / "generated/types.ts"
+    moved = generated.rename(web / "generated/other.ts")
+    assert "alias=1 (no local target)" in command(tmp_path, "map", "sync")
+    generated.symlink_to(moved)
+    assert "alias=1 (no local target)" in command(tmp_path, "map", "sync")
+    generated.unlink()
+    moved.rename(generated)
+    assert "alias=1 (target excluded)" in command(tmp_path, "map", "sync")
     (web / "missing.ts").write_text("import {f} from './absent'; function run(){return f()}")
     assert "unresolved=1 alias=1 warnings=2" in command(tmp_path, "map", "sync")
     ignore.write_text("")

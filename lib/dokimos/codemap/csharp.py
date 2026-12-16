@@ -62,11 +62,14 @@ def extract(source: str) -> list[Symbol]:
             attrs = attributes + " " + method_attrs
             endpoint = re.search(r'\bHttp(Get|Post|Put|Patch|Delete)\b(?:\s*\(\s*"([^"]*)")?', method_attrs)
             if endpoint:
-                prefix = template(attributes).replace("[controller]", name.removesuffix("Controller"))
+                prefix = (
+                    template(attributes).replace("[controller]", name.removesuffix("Controller")).strip("/")
+                )
                 suffix = endpoint[2] or template(method_attrs)
                 if suffix.startswith(("/", "~/")):
-                    prefix, suffix = "", suffix.removeprefix("~")
-                path = "/".join(filter(None, (prefix.strip("/"), suffix.strip("/"))))
+                    path = suffix.removeprefix("~").strip("/")
+                else:
+                    path = "/".join(filter(None, (prefix, suffix.strip("/"))))
                 path = path.replace("[controller]", name.removesuffix("Controller")).replace(
                     "[action]", action
                 )
@@ -76,7 +79,7 @@ def extract(source: str) -> list[Symbol]:
                     "/" + path,
                     method.range().start.line + 1,
                     aliases=[action],
-                    owner="/" + prefix.strip("/") if prefix else "",
+                    owner="/" + prefix if prefix else "",
                     category=verb,
                 )
                 node.effects.append(Effect(node.line, "handles", action, verb))

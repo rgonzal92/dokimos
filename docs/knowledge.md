@@ -224,7 +224,8 @@ and colons can hide a name. Unsafe paths or damaged records stop the lookup.
 | --- | --- |
 | `unknown` | Dokimos could not classify the link, or the saved reason is missing or unrecognized. |
 | `no local target` | No eligible file matched. Check the mapping and whether Git ignores an untracked target. |
-| `asset import` | An eligible JSON or SVG file matched by name. The warning remains because the map indexes code. |
+| `target excluded` | An explicit alias target exists outside the index. Check whether Git ignores it. |
+| `asset import` | An eligible JSON, SVG or PNG file matched by name. The warning remains because the map indexes code. |
 | `constructed default export unsupported` | The instance cannot be linked to a single local class. |
 | `external re-export` | Following a local export led outside the locally resolved modules. |
 | `nonliteral import` | The import path is calculated at runtime. |
@@ -254,8 +255,9 @@ when it forwards the remaining properties to `Route` and renders the supplied
 component in its `render` callback. Check any condition and possible redirect.
 `observer` and `memo` identify wrappers without implying a permission check.
 
-Use `impact -- /api/Views` to list a controller's actions. Add a method path
-to narrow the list. A literal request can match a plain parameter such as
+Use `impact -- /api/Views` to list a controller's actions, including actions
+with absolute paths. Query an action's own path to narrow the list. A literal
+request can match a plain parameter such as
 `{id}` or a version such as `v{version:apiVersion}`. A unique action must
 match the HTTP method. A store instance's `baseUrl` field can supply a path
 from a local constant. The actual server remains unverified. An endpoint
@@ -337,8 +339,15 @@ files it excludes ignored, untracked files even if the alias matches and
 the file exists. A generated folder name alone does not exclude a file.
 Check the active config, the path within that root and the file's tracking
 status before changing anything. An indexed file can also lack an indexed
-definition. Named constant exports initialized by an array, object, call or
-constructor can supply import links. Named TypeScript enum exports and direct default instances such
+definition. Dokimos checks explicit JS and TS alias filenames for exclusion
+without reading the excluded content. An extensionless mapping may still
+show `no local target`.
+
+Exported abstract classes and constants initialized by an array, object, call,
+class expression or constructor can supply import links. This includes
+`const events = new Emitter(); export default events;` and TypeScript assertions.
+An imported value can still have an unresolved call in a trace.
+Named TypeScript enum exports and direct default instances such
 as `export default new MainStore()` with one local class supply import
 links only. These links do not prove a render, method call or state change.
 
@@ -349,12 +358,15 @@ and cross-root paths can leave gaps. Dokimos never runs bundler configuration.
 Re-export lookup stops after eight hops or 64 module and name pairs.
 A failed explicit mapping prevents guesses by name. A bare package such as
 `reactstrap` cannot supply an application component by name. Unconfigured
-workspace paths containing a slash, unbound tags and member calls can still
-give tentative matches within the same configured source. A name lookup
-marks competing definitions. Use the relative file path to narrow the search.
+package paths containing a slash can give a tentative match to an exported
+definition in a same-named sibling file. Unbound tags and member calls can
+also give tentative matches within the source. A name lookup marks competing
+definitions and shows their locations when safe. Use `impact -- 'web:src/Item.ts'`
+to narrow the search to one file.
 
-An extensionless relative import can match a JSON file after code lookup
-fails. SVG paths can include `?raw`. Sync checks eligible asset names only.
+Static imports and literal dynamic imports such as `import("./Schema")`
+can match a JSON file after code lookup fails. SVG paths can include `?raw`.
+Sync checks eligible asset names only.
 It skips ignored, untracked targets when Git supplies the file list.
 
 For literal lazy imports, check the actual default export. A permission
@@ -371,7 +383,7 @@ expressions as gaps. Always compare reviewed intent against the actual code.
 
 An explicit sync hashes sources. It reuses unchanged parses and updates affected
 bindings. Shared indexes and page counts can still require a map-wide pass.
-Maps saved by 0.1.9 through 0.1.14 need one `/dokimos:map` refresh (`map sync`).
+Maps saved by 0.1.9 through 0.1.18 need one `/dokimos:map` refresh (`map sync`).
 Older maps lack a reliable generation or use earlier extraction rules. Until
 refreshed, `find`, `trace` and direct `impact` stop without scanning source files.
 Context preparation can refresh an authorized workspace. If that fails, it labels

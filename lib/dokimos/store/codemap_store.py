@@ -9,7 +9,7 @@ from collections.abc import Iterable, Mapping
 import msgspec
 
 from dokimos.core.endpoints import matches as endpoint_matches
-from dokimos.core.models import Locator, Symbol
+from dokimos.core.models import Locator, Symbol, package_import
 from dokimos.store import bindings, evidence
 from dokimos.store import navigation as nav
 from dokimos.store.db import now_ms
@@ -265,10 +265,16 @@ def link(
         if source.startswith("."):
             pool = lookup.get((repo + ":" + source_path, name.lower()), set())
         else:
-            # Legacy workspace paths are leads within the importer’s own source only.
             if source and "/" not in source and (source != "member" or kind != "call"):
                 return set()
             pool = {n for n in lookup.get(("import", name.lower()), set()) if files[n][0] == repo}
+            if source and source != "member":
+                # Configured paths already resolved above. Legacy package-like workspace
+                # leads require an exported peer module, never private or distant UI names.
+                pool = {n for n in pool if nodes[n].exported and not nodes[n].ambiguous}
+                if package_import(target):
+                    peer = posixpath.join(posixpath.dirname(path), name)
+                    pool = {n for n in pool if posixpath.splitext(files[n][1])[0] == peer}
         matches = set()
         for n in pool:
             dest = nodes[n]
@@ -356,6 +362,13 @@ def link(
                     alias = aliases.get(file, {}).get(target)
                     reason = error or ("multiple candidates" if targets else "unknown")
                     if not error and not targets:
+                        # A value can have a known definition without a proven callable body.
+                        # Trace retains the unresolved use. Don't report a second, failed import.
+                        if (
+                            kind in {"call", "event", "render"}
+                            and len(candidates(idx, target, "import")) == 1
+                        ):
+                            continue
                         base = (
                             path
                             if source == "./"

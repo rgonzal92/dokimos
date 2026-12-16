@@ -44,7 +44,7 @@ Without arguments refresh the map.
    Report rejected declarations and counts by source in configuration order. Explain omitted sources and show unresolved counts by extension and reason.
    The first 20 sources get summaries. Up to 21 warning groups fit. Beyond that, report the first 20
    and the visible and omitted totals for each kind. The header adds `unresolved` and `alias` into `warnings`.
-   Both modes skip node_modules. Direct package imports are external unless mapped locally.
+   Both modes skip node_modules. Treat same-name package matches as tentative until a local mapping confirms them.
    External re-exports can warn. A full sync rebuilds eligible inputs and refreshes history.
    `trace --setting` looks up application settings. Check tsconfig.json or jsconfig.json for aliases.
    Git can omit ignored untracked targets. Report alias failures separately. No eligible files and no extracted definitions

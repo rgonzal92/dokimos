@@ -22,6 +22,7 @@ from dokimos.store import db, evidence
 EXTRACTION_REVISION = 1
 SKIP = {".git", ".dokimos", "node_modules", "dist", "build", "bin", "obj", ".venv"}
 SUFFIXES = {".ts", ".tsx", ".js", ".jsx", ".cs", ".graphql", ".gql"}
+ASSETS = {".json", ".svg", ".png"}
 
 
 def git(root: Path, *args: str) -> str | None:
@@ -53,12 +54,21 @@ def config_file(name: str) -> bool:
     return bool(re.fullmatch(r"(ts|js)config(?:\..+)?\.json", name))
 
 
+def _present(file: Path) -> bool:
+    # Only verify an explicit mapped filename. Never follow links or read excluded data.
+    try:
+        with regular_file(file):
+            return True
+    except (OSError, ValueError):
+        return False
+
+
 def _inputs(root: Path) -> Iterator[str]:
     for path in _files(root):
         file = root / path
         if SKIP.intersection(Path(path).parts):
             continue
-        if file.suffix not in SUFFIXES and file.suffix not in {".json", ".svg"}:
+        if file.suffix not in SUFFIXES and file.suffix not in ASSETS:
             continue
         if file.parent.resolve() != file.parent:
             continue
@@ -104,6 +114,7 @@ def sync_repos(
     upgrade = evidence.meta(conn, "knowledge:revision") != str(evidence.REVISION)
     manifest: list[tuple[str, str, str]] = []
     versions: dict[Path, tuple[int, int, int]] = {}
+    probes: dict[Path, bool] = {}
     old = {(r, p): h for r, p, h in conn.execute("SELECT repo_id,rel_path,blake3_hash FROM indexed_files")}
     previous = {
         r: (root, role, head)
@@ -137,7 +148,7 @@ def sync_repos(
             file = root / path
             info = file.lstat()
             versions[file] = (info.st_ino, info.st_size, info.st_ctime_ns)
-            if file.suffix in {".json", ".svg"} and not config_file(file.name):
+            if file.suffix in ASSETS and not config_file(file.name):
                 assets.add(path)
                 configs.append((repo.id, path, "asset"))
                 continue
@@ -172,7 +183,17 @@ def sync_repos(
                     same = False
                     modules[path] = describe(data.decode("utf-8-sig", errors="replace"))
             pending[path] = (digest, None if same else data)
-        resolver = Resolver(Projects(settings, modules, assets), modules)
+
+        def excluded(candidate: str, base: Path = root) -> bool:
+            path = Path(candidate)
+            if path.suffix not in {".ts", ".tsx", ".js", ".jsx"} or SKIP.intersection(path.parts):
+                return False
+            target = base / path
+            if target not in probes:
+                probes[target] = _present(target)
+            return probes[target]
+
+        resolver = Resolver(Projects(settings, modules, assets, excluded), modules)
         for path, (digest, raw) in pending.items():
             file = root / path
             binding = None
@@ -241,7 +262,14 @@ def sync_repos(
         gaps.append((spec.id, reason))
     published = evidence.publish(conn, entries)
     fingerprint = evidence.fingerprint(
-        evidence.REVISION, updated, manifest, configs, knowledge, published, gaps
+        evidence.REVISION,
+        updated,
+        manifest,
+        configs,
+        knowledge,
+        published,
+        gaps,
+        sorted(str(file) for file, present in probes.items() if present),
     )
     refresh = (
         bool(changes)
@@ -265,7 +293,7 @@ def sync_repos(
             churn.update((key, p) for p in paths)
         # Check inputs after the slow parse/history pass and serialize competing publications.
         current = {Path(folder) / path for folder, _, _ in updated.values() for path in _inputs(Path(folder))}
-        if current != versions.keys():
+        if current != versions.keys() or any(_present(p) != present for p, present in probes.items()):
             raise MapChanged("Map inputs changed")
         for file, stamp in versions.items():
             info = file.lstat()

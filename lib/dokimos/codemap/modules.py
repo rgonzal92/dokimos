@@ -11,6 +11,13 @@ from dokimos.codemap.behavior import PRIVATE, arguments
 from dokimos.codemap.projects import Projects
 from dokimos.codemap.routes import forwarding
 
+LITERAL_IMPORT = re.compile(r"""import\(\s*['"]([^'"]+)['"]\s*\)""")
+
+
+def dynamic_name(module: str) -> str:
+    name = pp.basename(module)
+    return name if name.isidentifier() else "*"
+
 
 class Module(msgspec.Struct, omit_defaults=True):
     imports: dict[str, tuple[str, str]] = {}
@@ -30,11 +37,16 @@ class Module(msgspec.Struct, omit_defaults=True):
     routes: dict[str, tuple[str, str]] = {}
     documents: set[str] = set()
     lazy: dict[str, str] = {}
+    dynamic: list[str] = []
     signature: str = ""
+
+    def local_exports(self) -> set[str]:
+        return {key for module, key in self.exports.values() if not module and key not in self.imports}
 
 
 class Bindings(msgspec.Struct, omit_defaults=True):
     imports: dict[str, str] = {}
+    exports: set[str] = set()
     operations: dict[str, str] = {}
     lazy: dict[str, str] = {}
     aliases: dict[str, list[tuple[str, str]]] = {}
@@ -46,6 +58,20 @@ class Bindings(msgspec.Struct, omit_defaults=True):
     project_error: str = ""
 
 
+def expression_value(node: SgNode) -> SgNode:
+    while node.kind() in {
+        "parenthesized_expression",
+        "non_null_expression",
+        "as_expression",
+        "satisfies_expression",
+    }:
+        child = next((c for c in node.children() if c.is_named() and c.kind() != "comment"), None)
+        if not child:
+            break
+        node = child
+    return node
+
+
 def client_argument(node: SgNode) -> str:
     fn = node.field("function")
     if fn and re.fullmatch(
@@ -54,17 +80,7 @@ def client_argument(node: SgNode) -> str:
         args = arguments(node)
         if not args:
             return ""
-        arg = args[0]
-        while arg.kind() in {
-            "parenthesized_expression",
-            "non_null_expression",
-            "as_expression",
-            "satisfies_expression",
-        }:
-            child = next((c for c in arg.children() if c.is_named() and c.kind() != "comment"), None)
-            if not child:
-                return "?"
-            arg = child
+        arg = expression_value(args[0])
         if arg.kind() == "identifier":
             return arg.text()
         # Object and function forms are common in HTTP query libraries.
@@ -89,7 +105,7 @@ def lazy_import(node: SgNode) -> str:
         node = args[0]
         if fn.text() in ("lazy", "React.lazy") and node.kind() == "arrow_function":
             body = node.field("body")
-            if body and (match := re.fullmatch(r"""import\(\s*['"]([^'"]+)['"]\s*\)""", body.text())):
+            if body and (match := LITERAL_IMPORT.fullmatch(body.text())):
                 return match[1]
             break
     return ""
@@ -120,9 +136,38 @@ def base_path(value: SgNode) -> str:
     return match[1].rstrip("/") if match and not PRIVATE.search(text) else ""
 
 
+def wrapped_default(node: SgNode) -> tuple[str, str] | None:
+    wrapper = ""
+    for _ in range(4):
+        fn = node.field("function")
+        args = arguments(node)
+        if (
+            not fn
+            or not re.fullmatch(r"with[A-Z]\w*|(?:React\.)?memo|observer", fn.text())
+            or not args
+            or any(a.kind() not in ("string", "number", "true", "false", "null") for a in args[1:])
+        ):
+            break
+        # A transparent outer wrapper cannot verify an inner permission check.
+        if not wrapper or fn.text().startswith("with"):
+            wrapper = fn.text()
+        node = args[0]
+        if node.kind() == "identifier" and node.text()[:1].isupper():
+            return wrapper, node.text()
+        if node.kind() != "call_expression":
+            break
+    return None
+
+
 def describe(source: str) -> Module:
     root = SgRoot(source, "tsx").root()
     info = Module()
+    if "import(" in source:
+        info.dynamic = [
+            match[1]
+            for keyword in root.find_all(kind="import")
+            if (call := keyword.parent()) and (match := LITERAL_IMPORT.fullmatch(call.text()))
+        ]
     locals_: list[str] = []
     classes: set[str] = set()
     instance = ""
@@ -195,19 +240,10 @@ def describe(source: str) -> Module:
                         instance = constructor.text()
                     info.unsupported_instance = True
                 elif value.kind() == "call_expression":
-                    args = arguments(value)
-                    fn = value.field("function")
-                    if (
-                        fn
-                        and re.fullmatch(r"with[A-Z]\w*|(?:React\.)?memo|observer", fn.text())
-                        and args
-                        and args[0].kind() == "identifier"
-                        and args[0].text()[:1].isupper()
-                        and all(a.kind() in ("string", "number", "true", "false", "null") for a in args[1:])
-                    ):
+                    if wrapped := wrapped_default(value):
                         info.wrapped = value.range().start.line + 1
-                        info.wrapper = fn.text()
-                        info.exports["default"] = ("", args[0].text())
+                        info.wrapper, component = wrapped
+                        info.exports["default"] = ("", component)
                     else:
                         info.unknown_default = True
                 else:
@@ -395,7 +431,12 @@ class Resolver:
     def bind(self, path: str) -> Bindings:
         info = self.modules[path]
         opts = self.projects.owner(path)
-        result = Bindings(routes=info.routes.copy(), documents=info.documents, project_error=opts.error)
+        result = Bindings(
+            exports=info.local_exports(),
+            routes=info.routes.copy(),
+            documents=info.documents,
+            project_error=opts.error,
+        )
 
         def relative(dest: str, key: str) -> str:
             return "./" + pp.relpath(dest, pp.dirname(path) or ".") + "#" + key
@@ -462,6 +503,9 @@ class Resolver:
             result.imports[handle] = resolve(module, key, handle)
         for handle, module in info.lazy.items():
             result.lazy[handle] = resolve(module, "default", handle)
+        # Recheck literal dynamic imports against the current asset inventory even on reuse.
+        for module in sorted(set(info.dynamic).difference(info.lazy.values())):
+            resolve(module, "*", dynamic_name(module))
         for name, doc in info.hooks.items():
             if doc in info.imports or doc in info.documents:
                 result.operations[name] = result.imports.get(doc, relative(path, doc))
