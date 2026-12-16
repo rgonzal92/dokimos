@@ -209,9 +209,14 @@ class Explanation:
                     if parent in reachable and parent not in parents:
                         parents.add(parent)
                         pending.append(parent)
+            # The panel and its callers are verified before any potentially wide dependency walk.
+            self.nodes.update(parents)
+            self.wrappers = parents - {focus}
+            self.keep_local()
             descendants = g.walk({focus})
-            self.nodes.update(parents | descendants)
-            self.wrappers = parents - descendants
+            self.nodes.update(descendants)
+            self.wrappers.difference_update(descendants)
+            g.stage = "parent inputs and handlers"
             self.parent_inputs()
         else:
             self.nodes.update(g.walk({root}))
@@ -368,19 +373,19 @@ class Explanation:
         g.stage = "conflict checks"
 
     def keep_local(self) -> None:
-        """Save cited local effects before an unrelated editor can exhaust the shared budget."""
+        """Save cited local effects before further expansion can exhaust the shared budget."""
         g = self.g
         local = Explanation(g)
         local.nodes = self.nodes
         local.wrappers = self.wrappers
         local.contexts = paths(g, self.nodes)
-        g.kept = self.head[:3]
         for k in sorted(self.nodes, key=lambda n: (n != self.focus, n not in self.wrappers, g.nodes[n].key)):
             if len(local.facts) >= 40:
                 break
             local.explain_node(g.nodes[k])
-        g.kept.extend(
-            sorted(
+        g.kept = (
+            self.head[:3]
+            + sorted(
                 local.facts,
                 key=lambda s: not any(word in s for word in (" event ", " renders ", " displays ", " sets ")),
             )[:12]
