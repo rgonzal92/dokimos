@@ -11,7 +11,7 @@ from secrets import randbits
 from urllib.parse import urljoin, urlsplit
 
 import msgspec
-from playwright.async_api import Error
+from playwright.async_api import Error, Page
 from playwright.async_api import TimeoutError as BrowserTimeout
 
 from dokimos.browser import auth, locators
@@ -60,6 +60,19 @@ class BrowserSession:
             stack, self.resources = self.resources, None
             await stack.aclose()
 
+    def bind(self, stack: AsyncExitStack, page: Page) -> None:
+        self.page = page
+        page.set_default_timeout(4000)
+        page.set_default_navigation_timeout(30000)
+        self.view = Snapshot(page, self.generations, self.cfg.field_state)
+        stack.push_async_callback(self.view.close)
+        self.monitor = Monitor(page, self.cfg.app, testing=True)
+        stack.callback(self.monitor.close)
+        self.expiry_hint = SAVED_EXPIRY if self.reload_auth else "Temporary browser. Check saved sign-in."
+        self.location: tuple[str, str | None, int] = ("", None, 0)
+        self.expired = False
+        self.resources = stack.pop_all()
+
     async def reset(self, reload_auth: bool = True) -> str:
         self.reset_error = "Reset failed. Get approval before retrying browser_reset."
         self.reload_auth = reload_auth
@@ -68,16 +81,7 @@ class BrowserSession:
         async with AsyncExitStack() as stack:
             path = stack.enter_context(auth.profile(self.cfg)) if reload_auth else ""
             manager = auth.browser_page(self.cfg, path, self.cfg.browser.headless)
-            self.page = await stack.enter_async_context(manager)
-            self.page.set_default_timeout(4000)
-            self.page.set_default_navigation_timeout(30000)
-            self.view = Snapshot(self.page, self.generations, self.cfg.field_state)
-            stack.push_async_callback(self.view.close)
-            self.monitor = Monitor(self.page, self.cfg.app, testing=True)
-            self.expiry_hint = SAVED_EXPIRY if reload_auth else "Temporary browser. Check saved sign-in."
-            self.location: tuple[str, str | None, int] = ("", None, 0)
-            self.expired = False
-            self.resources = stack.pop_all()
+            self.bind(stack, await stack.enter_async_context(manager))
         self.reset_error = None
         if previous and previous.unassigned:
             return "\n" + " ".join(f"{k}={v}" for k, v in sorted(previous.unassigned.items()))

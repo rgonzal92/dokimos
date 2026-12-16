@@ -76,9 +76,14 @@ jobs:
           uv sync --frozen --no-build --system-certs --compile-bytecode
           .venv/bin/python -m playwright --version
           uv pip install --python .venv/bin/python --no-build --no-deps coverage==7.18.0
-          .venv/bin/python tests/run_parallel.py --hosted
+          command -v Xvfb
+          command -v xvfb-run
+          command -v xauth
+          DOKIMOS_VISIBLE_TESTS=1 xvfb-run -a -s "-screen 0 1280x720x24 -nolisten tcp" \
+            .venv/bin/python tests/run_parallel.py --hosted
           .venv/bin/coverage combine
           .venv/bin/coverage xml
+          .venv/bin/coverage report --include="lib/dokimos/browser/owner.py,lib/dokimos/browser/shared*.py,lib/dokimos/browser/registry.py"
       - name: Keep numeric diagnostics for this failed attempt
         if: failure() && steps.suite.outcome == 'failure'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

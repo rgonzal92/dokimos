@@ -10,6 +10,7 @@ graphql_paths = []  # Additional exact paths, e.g. ["/query"]
 channel = "chrome"  # chrome or msedge
 # executable_path = "/path/to/chromium"
 headless = true
+shared = false  # Opt in only on native Linux with headless=false. Later clients see earlier work.
 viewport = { width = 1280, height = 720 }
 
 [jira]

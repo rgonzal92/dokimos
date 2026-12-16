@@ -133,6 +133,32 @@ def test_plugin_contract(tmp_path: Path) -> None:
     assert commands == {"map sync", "doctor", "context", "auth status", "finding add"}
 
 
+def test_shared_browser_guidance(tmp_path: Path) -> None:
+    setup = (ROOT / "skills/setup/SKILL.md").read_text()
+    prefix = '"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}"'
+    assert f"`{prefix} browser release`" in setup
+    assert "usage:" in command(tmp_path, "browser", "release", "--help")
+    assert "close only the sign-in tab" in setup and "default mode close the window" in setup
+    for text in (setup, (ROOT / "README.md").read_text()):
+        for phrase in (
+            "native Linux",
+            "WSL",
+            "headless = false",
+            "shared = false",
+            "Later sessions can see earlier drafts",
+            "permanently block sharing",
+            "Real Claude Code exit and `/clear` are unverified",
+        ):
+            assert phrase in text
+    for skill in ("test", "explore", "audit"):
+        rules = (ROOT / "skills" / skill / "SKILL.md").read_text()
+        assert "Exclude `prior_activity` and Prior activity" in rules
+        if skill != "audit":
+            assert "fresh snapshot and verify sign-in and workspace" in rules
+            assert "Never reuse old refs or approvals" in rules and "solely to reconnect" in rules
+            assert "Ask before replacing tabs or losing drafts" in rules
+
+
 @pytest.mark.parametrize("skill", ["test", "explore"])
 def test_research_before_browser_use(skill: str) -> None:
     text = (ROOT / "skills" / skill / "SKILL.md").read_text()

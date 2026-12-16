@@ -21,6 +21,19 @@ def system_browser() -> str:
 
 def reply(path: str, port: int, frame_port: int) -> tuple[int, str, str]:
     html = "Content-Type: text/html; charset=utf-8"
+    if path == "/owner-login":
+        return (
+            200,
+            html,
+            """<h1>Test account</h1><script>
+            if (!document.cookie.includes("trial=active")) {
+                document.cookie = "trial=active; path=/";
+                window.open("/owner-provider");
+            }
+            </script>""",
+        )
+    if path == "/owner-provider":
+        return 200, html, "<script>setTimeout(() => window.close(), 900)</script>"
     if path == "/redirect":
         return 302, f"Location: http://localhost:{port}/login", ""
     if path in {"/500", "/400", "/401", "/ignored"}:
@@ -212,6 +225,9 @@ async def serve() -> AsyncIterator[str]:
         try:
             request = await reader.readuntil(b"\r\n\r\n")
             path = urlsplit(request.split()[1].decode()).path
+            if path == "/never":
+                await reader.read()
+                return
             status, headers, body = reply(path, port, frame_port)
             writer.write(f"HTTP/1.1 {status} Test\r\n{headers}\r\nConnection: close\r\n\r\n{body}".encode())
             await writer.drain()

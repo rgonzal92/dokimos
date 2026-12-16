@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import asyncio
 import fcntl
 import os
 import re
 import stat
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from hashlib import sha256
 from pathlib import Path
@@ -65,8 +64,7 @@ def require_approval(identity: tuple[object, ...], description: str) -> None:
         raise ValueError(f"Personal approval required for {description}: {key}")
 
 
-@contextmanager
-def profile(cfg: WorkspaceConfig, create: bool = False) -> Iterator[Path]:
+def profile_id(cfg: WorkspaceConfig) -> str:
     browser = cfg.browser
     exe = browser.executable_path
     origin = urlsplit(cfg.app.base_url)
@@ -78,8 +76,13 @@ def profile(cfg: WorkspaceConfig, create: bool = False) -> Iterator[Path]:
         browser.channel,
         str(Path(exe).expanduser().resolve()) if exe else None,
     )
+    return sha256(msgspec.json.encode((*identity, "shared") if browser.shared else identity)).hexdigest()
+
+
+@contextmanager
+def profile(cfg: WorkspaceConfig, create: bool = False) -> Iterator[Path]:
     folder = private_dir() / "profiles"
-    path = folder / sha256(msgspec.json.encode(identity)).hexdigest()
+    path = folder / profile_id(cfg)
     for part in (folder, path):
         if create:
             part.mkdir(mode=0o700, exist_ok=True)
@@ -100,13 +103,21 @@ def profile(cfg: WorkspaceConfig, create: bool = False) -> Iterator[Path]:
         os.close(fd)
 
 
-async def initial_page(context: BrowserContext, interactive: bool) -> Page:
+async def initial_page(
+    context: BrowserContext, interactive: bool, notify: Callable[[str], None] | None = None
+) -> Page:
+    import asyncio
+
     if not context.pages:
         return await context.new_page()
     if len(context.pages) != 1 or context.pages[0].url != "about:blank":
         if not interactive:
             raise ValueError("Unexpected restored tabs. Run auth login to recover.")
-        print("Close restored tabs and confirm by leaving only one about:blank tab.", flush=True)
+        message = "Close restored tabs and confirm by leaving only one about:blank tab."
+        if notify:
+            notify(message)
+        else:
+            print(message, flush=True)
         while len(context.pages) != 1 or context.pages[0].url != "about:blank":
             if not context.pages:
                 raise ValueError("Login cancelled.")
@@ -161,6 +172,8 @@ async def _verify(page: Page, app: App) -> str:
 
 
 async def _online(cfg: WorkspaceConfig, path: Path, login: bool) -> str:
+    import asyncio
+
     if login:
         async with asyncio.timeout(LOGIN_TIMEOUT), browser_page(cfg, path, False, True) as page:
             response = await page.goto(cfg.app.base_url, wait_until="domcontentloaded")
@@ -176,11 +189,17 @@ async def _online(cfg: WorkspaceConfig, path: Path, login: bool) -> str:
 
 def auth_command(cfg: WorkspaceConfig, action: str, live: bool) -> int:
     login = action == "login"
+    if cfg.browser.shared and (login or live):
+        raise ValueError("Use the shared browser owner for live checks.")
     try:
         with profile(cfg, login) as path:
             if login:
                 print("Sign in personally and close the browser when ready. You have 10 minutes.", flush=True)
-            status = asyncio.run(_online(cfg, path, login)) if login or live else "UNCHECKED"
+            status = "UNCHECKED"
+            if login or live:
+                import asyncio
+
+                status = asyncio.run(_online(cfg, path, login))
     except (ValueError, PermissionError) as exc:
         status = str(exc)
     except TimeoutError:

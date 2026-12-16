@@ -69,3 +69,4 @@ class StepResult(msgspec.Struct, frozen=True):
     evidence: dict[str, int] | None = None
     cache: tuple[tuple[int, str], ...] = ()
     field_state: FieldState | msgspec.UnsetType = msgspec.UNSET
+    prior_activity: str | msgspec.UnsetType = msgspec.UNSET
