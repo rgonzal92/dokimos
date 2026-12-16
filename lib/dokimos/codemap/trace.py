@@ -875,6 +875,8 @@ def output(
     stop: str = "",
     scope: str = "",
     cursor: str | None = None,
+    *,
+    timed_out: bool = False,
 ) -> str:
     cap = 1200 if short else 3000
     body: list[str] = []
@@ -934,11 +936,19 @@ def output(
     scope_id = fingerprint(scope)[:12] + "."
     prefix = scope_id + fingerprint(scope, notices, stop, flags)[:16] + "."
     offset = 0
-    if cursor is not None:
+    # A timed walk can discover new groups before the old offset on its next run.
+    restart = scope_id + "restart"
+    if timed_out and cursor and (not scope or cursor.startswith(scope_id)):
+        return fence(stop + " Retry the same --gaps lookup. The full gap list could not be checked.")
+    if scope and timed_out and cursor is None:
+        entries.append(f"Restart the gap list with --gaps {restart}")
+    elif scope and cursor == restart:
+        entries.append(
+            "Gap list restarted after a timeout." if notices else "Gap list restarted. No gaps found."
+        )
+    elif cursor is not None:
         suffix = cursor.removeprefix(prefix)
         if suffix == cursor or not re.fullmatch(r"[1-9][0-9]{0,7}", suffix) or int(suffix) >= len(notices):
-            if cursor.startswith(scope_id) and ("deadline" in stop or "time limit" in stop):
-                return fence(stop + " Retry the same --gaps lookup. The full gap list could not be checked.")
             return fence("Saved gaps changed or continuation invalid. Restart the original query.")
         offset = int(suffix)
     available = cap - 300 - sum(len(x.encode()) + 1 for x in entries)
@@ -951,7 +961,11 @@ def output(
         available -= cost
         end += 1
     if end < len(notices):
-        hint = f"Repeat with --gaps {prefix}{end}" if scope and end > offset else "Narrow the scope."
+        hint = (
+            f"Repeat with --gaps {prefix}{end}"
+            if scope and not timed_out and end > offset
+            else "Narrow the scope."
+        )
         entries.append(f"partial: {len(notices) - end} gap groups omitted. {hint}")
     if cursor is None:
         entries += lines
@@ -1024,4 +1038,5 @@ def query(
         "Check a cited location or specify a definition.",
         scope,
         cursor,
+        timed_out=stop.endswith(("ms deadline", "database time limit")),
     )

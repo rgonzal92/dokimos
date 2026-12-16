@@ -30,9 +30,11 @@ dokimos map unresolved --source 1
 
 Each continuation repeats the search against the saved map. The first lookup
 has 250 ms. A `--gaps` lookup has one second to rebuild and verify the list.
-Two runs can stop at different points even with the same saved map. If a
-retry times out, try the same continuation again or narrow the search with
-`--focus`. A changed map, query or set of results requires a fresh search.
+Two runs can stop at different points even with the same saved map.
+After a timeout, the printed `--gaps` value restarts the list from the
+first group. This can repeat warnings and avoids skipping any that were
+missing from the partial result. If a retry times out, try the same
+continuation again or narrow the search with `--focus`. A changed map, query or set of results requires a fresh search.
 Citation pages use `--cite` and `--page` separately.
 
 Trace skips a definition's saved summary when it exceeds 65,536 characters.

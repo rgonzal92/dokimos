@@ -202,6 +202,7 @@ def test_route_label_and_deadline_continuation(tmp_path: Path) -> None:
         stop="partial: page stopped (250 ms deadline)",
         scope=scope,
         cursor=cursor,
+        timed_out=True,
     )
     assert "deadline" in incomplete and "retry" in incomplete.lower() and "invalid" not in incomplete
     assert "Restart" in output([], {"one"}, time.monotonic(), True, scope=scope, cursor=cursor)
@@ -277,3 +278,27 @@ def test_warning_target_pages(tmp_path: Path) -> None:
     assert "outside" not in first.replace("outside root", "") and "--details --after" in first
     second = command(tmp_path, *args, "--after", first.split("--after ")[1].split()[0])
     assert (first + second).count("#A") == 54 and "[withheld]" in first + second
+
+
+def test_deadline_restarts_gap_list_without_losing_earlier_groups(tmp_path: Path) -> None:
+    import time
+    from contextlib import closing
+
+    from dokimos.codemap.sync import sync_repos
+    from dokimos.codemap.trace import query
+    from dokimos.store import db
+
+    cfg = workspace(tmp_path)
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        expired = query(conn, cfg, time.monotonic() - 2, "/orders")
+        assert "250 ms deadline" in expired and "--gaps " in expired, expired
+        token = expired.split("--gaps ")[1].split()[0]
+        again = query(conn, cfg, time.monotonic() - 2, "/orders", cursor=token)
+        assert "1000 ms deadline" in again and "Retry" in again and "invalid" not in again
+        completed = query(conn, cfg, time.monotonic(), "/orders", cursor=token)
+        assert "Gap list restarted" in completed and "Gap:" in completed and "invalid" not in completed, (
+            completed
+        )
+        changed = query(conn, cfg, time.monotonic(), "/invoices", cursor=token)
+        assert "Restart the original query" in changed
