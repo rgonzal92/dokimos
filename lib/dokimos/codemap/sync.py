@@ -246,9 +246,12 @@ def sync_repos(
         history = {}
         for key, (folder, _, _) in updated.items():
             log = git(Path(folder), *log_args)
-            history[key] = "unavailable" if log is None else "available" if log else "empty"
-            if log:
-                churn.update((key, p) for p in log.split("\0") if p)
+            if log is None:
+                history[key] = "unavailable"
+                continue
+            paths = [p for p in log.split("\0") if p]
+            history[key] = "available" if paths else "empty"
+            churn.update((key, p) for p in paths)
         # Check inputs after the slow parse/history pass and serialize competing publications.
         current = {Path(folder) / path for folder, _, _ in updated.values() for path in _inputs(Path(folder))}
         if current != versions.keys():

@@ -470,14 +470,16 @@ def test_source_summary(tmp_path: Path) -> None:
     workspace(tmp_path)
     settings = tmp_path / ".dokimos/config.toml"
     with settings.open("a") as f:
-        for i in range(21):
+        for i in range(24):
             path = f"root{i}"
             f.write(f'\n[[repos]]\nid="{path}"\nroot="{path}"\nrole="backend"\n')
             name = {0: "only.md", 1: "Only.java", 2: "Only.cs"}.get(i, "remote.ts")
             write(tmp_path, path + "/" + name, "class Only{}" if i < 3 else "import(foo)")
     out = command(tmp_path, "map", "sync")
     assert "Source 4 files=0 nodes=0" in out and "Source 5 files=0 nodes=0" in out
-    assert "Source 6 files=1 nodes=0" in out and "4 additional source summaries omitted" in out
+    assert "Source 6 files=1 nodes=0" in out and "7 additional source summaries omitted" in out
+    assert "unresolved=22" in out.splitlines()[1]
+    assert "2 groups omitted. Visible unresolved=20 alias=0. Omitted unresolved=2 alias=0." in out
     assert "Source 24 ts unresolved=1" in command(tmp_path, "map", "unresolved", "--source", "24")
 
 

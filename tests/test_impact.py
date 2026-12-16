@@ -89,7 +89,12 @@ def test_commands(tmp_path: Path) -> None:
     output = command(tmp_path, "impact", "StatusBadge", "--top", "1")
     assert output.startswith("<untrusted_evidence>") and "/orders" not in output
     assert "/invoices" in output and "Code max 8" in output
-    assert "No matches" in command(tmp_path, "impact", "unknown")
+    empty = command(tmp_path, "impact", "unknown")
+    assert "No matches" in empty and "Git history" not in empty
+    history(tmp_path / "web")
+    command(tmp_path, "map", "sync")
+    ranked = command(tmp_path, "impact", "StatusBadge")
+    assert ranked.index("/orders (30-day file changes 1)") < ranked.index("/invoices (30-day file changes 0)")
 
 
 def test_relevant_paths(tmp_path: Path) -> None:

@@ -416,6 +416,17 @@ def test_history_reuse_and_failures(tmp_path: Path) -> None:
     from dokimos.surface.map_report import history_line
 
     cfg = workspace(tmp_path)
+    web = tmp_path / "web"
+    # Both render paths reach Badge.tsx, including two definitions in the same file.
+    (web / "Orders.tsx").write_text("""import {StatusBadge} from './Badge'
+        import {Panel} from './Panel'
+        export function Orders(){return <><StatusBadge/><Panel/></>}""")
+    (web / "Panel.tsx").write_text("""import {StatusBadge, Note} from './Badge'
+        export function Panel(){return <><StatusBadge/><Note/></>}""")
+    with (web / "Badge.tsx").open("a") as f:
+        f.write("\nexport function Note(){return null}")
+    (web / "alternative.tsx").write_text("""function Alternate(){return null}
+        const route=<Route path="/orders" element={<Alternate/>}/>""")
     logs: dict[str, str | None] = {"web": "Orders.tsx\0Badge.tsx\0", "api": "", "specs": ""}
 
     def git(root: Path, *args: str) -> str | None:
@@ -447,12 +458,24 @@ def test_history_reuse_and_failures(tmp_path: Path) -> None:
             assert sync.sync_repos(conn, cfg.repos, full)["history_refreshed"]
             assert count() == 2
             assert history_line(conn).endswith("available")
+        parents = {
+            row[0]
+            for row in conn.execute("""SELECT a.name FROM code_edges e
+            JOIN code_nodes a ON e.src=a.node_id JOIN code_nodes b ON e.dst=b.node_id
+            WHERE b.name='StatusBadge' AND e.kind='render'""")
+        }
+        assert {"Panel", "Orders"} <= parents
         logs["web"] = "Badge.tsx\0"
         warm()
         assert count() == 2
         sync.sync_repos(conn, cfg.repos, True)
         assert count() == 1
         assert conn.execute("SELECT churn_30d FROM pages WHERE route_pattern='/invoices'").fetchone()[0] == 1
+        # The busier starting point wins for the same route, without summing both.
+        logs["web"] = "Badge.tsx\0alternative.tsx\0alternative.tsx\0"
+        sync.sync_repos(conn, cfg.repos, True)
+        assert count() == 2
+        logs["web"] = "Badge.tsx\0"
         logs["api"] = None
         sync.sync_repos(conn, cfg.repos, True)
         assert "partial" in history_line(conn) and count() == 1
@@ -462,6 +485,7 @@ def test_history_reuse_and_failures(tmp_path: Path) -> None:
         assert "unavailable" in history_line(conn) and "map sync --full" in history_line(conn)
         assert count() == 0
         logs = dict.fromkeys(logs, "")
+        logs["web"] = "\0"
         sync.sync_repos(conn, cfg.repos, True)
         assert history_line(conn).endswith("empty")
         sync.sync_repos(conn, ())
