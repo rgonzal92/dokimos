@@ -183,6 +183,7 @@ class Explanation:
         self.refs: set[str] = set()
         self.contexts: dict[int, set[tuple[str, tuple[str, ...]]]] = {}
         self.focus: int | None = None
+        self.field_owner: int | None = None
         self.callers: set[int] = set()
         self.caller_events: dict[str, bool] = {}
         self.selection_setters: set[tuple[int, str]] = set()
@@ -195,7 +196,7 @@ class Explanation:
         origin = g.nodes[root]
         self.head.append(f"Saved {title(origin)} ({safe(origin.site)}), parent coverage unchecked")
         if focus is not None:
-            self.focus = focus
+            self.focus = self.field_owner = focus
             target = g.nodes[focus]
             self.head.append(f"Focus {safe(target.key)} ({safe(target.site)})")
             # Keep all route-to-focus parents, never other consumers of a shared child.
@@ -222,6 +223,20 @@ class Explanation:
             descendants = g.walk({focus})
             self.nodes.update(descendants)
             self.wrappers.difference_update(descendants)
+            # Choose the display before adding parent inputs or remote editors.
+            if not any(e.action == "displays" for e in target.item.effects):
+                self.field_owner = min(
+                    (
+                        n
+                        for n in descendants - self.callers
+                        if not g.nodes[n].item.ambiguous
+                        and any(e.action == "displays" for e in g.nodes[n].item.effects)
+                    ),
+                    key=lambda n: g.nodes[n].key,
+                    default=None,
+                )
+                if self.field_owner is not None:
+                    self.keep_local()
             g.stage = "parent inputs and handlers"
             self.parent_inputs()
         else:
@@ -386,15 +401,18 @@ class Explanation:
         g = self.g
         local = Explanation(g)
         local.focus = self.focus
+        local.field_owner = self.field_owner
         local.callers = self.callers
         local.selection_setters = self.selection_setters
         local.nodes = self.nodes
         local.wrappers = self.wrappers
         local.contexts = paths(g, self.nodes)
-        ordered = sorted(self.nodes, key=lambda n: (n != self.focus, n not in self.wrappers, g.nodes[n].key))
+        core = self.callers | {n for n, _ in self.selection_setters}
+        core.update(n for n in (self.focus, self.field_owner) if n is not None)
+        ordered = sorted(self.nodes, key=lambda n: (n not in core, n != self.focus, g.nodes[n].key))
         omitted = 0
         for i, k in enumerate(ordered):
-            if len(local.facts) >= 40 and k not in self.wrappers:
+            if len(local.facts) >= 40 and k not in core:
                 omitted = len(ordered) - i
                 break
             g.check()
@@ -575,8 +593,11 @@ class Explanation:
             else:
                 self.facts.append(line)
             if (
-                node.id == self.focus
-                and (effect.action == "displays" or effect.action in {"returns", "throws"} and effect.when)
+                effect.action == "displays"
+                and node.id == self.field_owner
+                or node.id == self.focus
+                and effect.action in {"returns", "throws"}
+                and effect.when
                 or effect.action == "renders"
                 and node.id in self.callers
                 and self.focus is not None
