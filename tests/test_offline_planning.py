@@ -648,7 +648,8 @@ def test_guard_slots_count_owners(tmp_path: Path) -> None:
         )
 
 
-def test_remote_editor_cannot_displace_focused_evidence(tmp_path: Path) -> None:
+@pytest.mark.parametrize("child", [False, True])
+def test_remote_editor_cannot_displace_focused_evidence(tmp_path: Path, child: bool) -> None:
     signals(tmp_path)
     web = tmp_path / "web"
     routes = web / "routes.tsx"
@@ -669,17 +670,33 @@ export function Admin(){return <>{adminMode && <SidePanel/>}<Editor/></>}""")
         + "".join("{policy.value" + str(i) + "}" for i in range(30))
         + "</div>}"
     )
-    (web / "Panel.tsx").write_text(
+    panel = web / "Panel.tsx"
+    panel.write_text(
         "export function SidePanel(){return <div>{selected.label}"
         + "".join("{selected.value" + str(i) + "}" for i in range(44))
         + "</div>}"
     )
+    if child:
+        (web / "PanelBody.tsx").write_text(panel.read_text().replace("SidePanel", "PanelBody"))
+        panel.write_text(
+            "import {PanelBody} from './PanelBody'\n"
+            "export function SidePanel(){return <PanelBody item={selected}/>}"
+        )
     cfg = load_config(tmp_path / ".dokimos/config.toml")
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as c:
         sync_repos(c, cfg.repos)
         a = query(c, cfg, time.monotonic(), "/signals", PANEL)
+        assert "lines omitted" in a
+        editor = web / "AEditor.tsx"
+        editor.write_text(
+            editor.read_text().replace(
+                "setAdmin(tab)", "".join(f'readSetting("extra{i}");' for i in range(257))
+            )
+        )
+        sync_repos(c, cfg.repos)
+        stopped = query(c, cfg, time.monotonic(), "/signals", PANEL)
+        assert "settings" in stopped and "> 256" in stopped
         for expected in [
-            "lines omitted",
             "SignalCard.onClick select",
             "selected.label",
             "Signals renders SidePanel if",
@@ -687,4 +704,5 @@ export function Admin(){return <>{adminMode && <SidePanel/>}<Editor/></>}""")
             "sets setSelected item",
         ]:
             assert expected in a, a
+            assert expected in stopped, stopped
         assert "adminMode" not in a.split("selected.label")[0]
