@@ -564,6 +564,49 @@ position=1
         assert "unknown" in await client.tool("browser_act", steps=[step], error=True)
 
 
+async def test_mode_change_requires_new_connection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from dokimos.browser import auth
+    from dokimos.core.config import App, Browser, WorkspaceConfig
+    from synthetic_app import system_browser
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.chdir(workspace)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    cfg = WorkspaceConfig(App("https://app.example.test"), Browser(executable_path=system_browser()))
+    with auth.profile(cfg, True):
+        pass
+    monkeypatch.setattr(mcp_server, "load_config", lambda: cfg)
+    client = Mock()
+    monkeypatch.setattr(mcp_server, "Client", client)
+    server = mcp_server.Server(tmp_path / "state.db")
+    try:
+        snapshot = await server.call(mcp_server.Snapshot())
+        assert not snapshot["isError"] and server.session
+        page = server.session.page
+        assert page.context.pages == [page] and page.url == "about:blank"
+        await page.set_content('<input value="draft">')
+
+        cfg = WorkspaceConfig(cfg.app, Browser(shared=True, headless=False))
+        params = {"name": "browser_snapshot", "arguments": {"info_only": True}}
+        reply = await server.reply(
+            msgspec.json.encode({"jsonrpc": "2.0", "method": "tools/call", "id": 1, "params": params})
+        )
+        assert reply and server.build in reply["result"]["content"][0]["text"]
+        await server.prepare(mcp_server.Snapshot())
+        assert server.session.page is page and await page.input_value("input") == "draft"
+        client.assert_not_called()
+    finally:
+        if server.session:
+            await server.session.close()
+            server.session.conn.close()
+
+    fresh = mcp_server.Server(server.database)
+    await fresh.prepare(mcp_server.Snapshot())
+    client.assert_called_once_with(cfg, fresh.build)
+    assert fresh.shared is client.return_value and fresh.session is None
+
+
 async def test_status_preserves_failed_connection(tmp_path: Path) -> None:
     server = mcp_server.Server(tmp_path / "absent.db")
     server.reset_error = "pending"
