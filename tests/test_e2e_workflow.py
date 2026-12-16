@@ -65,7 +65,13 @@ def test_plugin_contract(tmp_path: Path) -> None:
         "this connection",
     ):
         assert rule in setup
-    assert setup.index("`doctor`") < setup.index("failure cached") < setup.index("/mcp")
+    assert (
+        setup.index("`doctor`")
+        < setup.index("Doctor checks local readiness only")
+        < setup.index("failure cached")
+    )
+    assert setup.index("failure cached") < setup.index("permission to reconnect once") < setup.index("/mcp")
+    assert "Offline map queries remain available" in setup
     assert setup.index("/mcp") < setup.index("Recheck all three") < setup.index("Stop if declined, missing")
     assert "duplicate or uncertain" in setup and "Never poll" in setup
     assert setup.index("Stop if declined, missing") < setup.index("permission to close")

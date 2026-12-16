@@ -201,12 +201,39 @@ def _map(args: argparse.Namespace) -> int:
             ]
             lines.extend(impact.chain + impact.rules)
         else:
+            import msgspec
+
+            from dokimos.codemap.search import shown
             from dokimos.codemap.sync import sync_repos
             from dokimos.core.config import load_config
+            from dokimos.store import evidence
 
             cfg = load_config()
             stats = sync_repos(conn, cfg.repos, args.full, cfg.knowledge)
-            lines = [" ".join(f"{k}={v}" for k, v in stats.items()), "Most changed routes in 30 days"]
+            lines = [" ".join(f"{k}={v}" for k, v in stats.items())]
+            if stats.get("knowledge_gaps"):
+                gaps = msgspec.json.decode(evidence.meta(conn, "knowledge:gaps"))
+                for gap in gaps[:5]:
+                    key, reason = (gap, "check declaration") if isinstance(gap, str) else gap
+                    if reason not in {
+                        "missing file",
+                        "unsafe file",
+                        "stale line or digest",
+                        "invalid record",
+                        "unindexed source",
+                    }:
+                        reason = "check declaration"
+                    lines.append(f"Declaration {shown(key)} rejected ({reason})")
+                if len(gaps) > 5:
+                    lines.append(f"{len(gaps) - 5} additional declaration gaps.")
+            for index, repo in enumerate(cfg.repos[:20], 1):
+                files, nodes = conn.execute(
+                    """SELECT (SELECT count(*) FROM indexed_files WHERE repo_id=?),
+                    (SELECT count(*) FROM code_nodes WHERE repo_id=?)""",
+                    (repo.id, repo.id),
+                ).fetchone()
+                lines.append(f"Source {index} files={files} nodes={nodes}")
+            lines.append("Most changed routes in 30 days")
             lines.extend(
                 f"{route} {count}"
                 for route, count in conn.execute(
@@ -338,6 +365,8 @@ def main(prog: str = "dokimos") -> int:
                         print("Choose one configured evidence file.", file=sys.stderr)
                         return 1
                     spec = specs[0]
+                    if spec.purpose in {"contract", "setting"} or spec.source_repo:
+                        raise ValueError("Expected a local review proposal")
                     entry = load_entry(spec, roots[spec.repo])
                 digest = propose(DATABASE, entry, generation)
                 print("Unreviewed proposal. Review personally before granting this digest:", digest)
@@ -384,6 +413,8 @@ def main(prog: str = "dokimos") -> int:
         return _finding(args)
     except (OSError, sqlite3.Error, ValueError, subprocess.TimeoutExpired) as exc:
         if args.command in {"find", "trace", "knowledge"}:
+            if isinstance(exc, ValueError) and str(exc) == "Refresh application extraction":
+                print("Map extraction changed. Run map sync before lookup.", file=sys.stderr)
             print(
                 "Check map inputs, permissions and citations. Refresh changed sources with map sync. "
                 "Use map sync --full to rebuild missing indexes.",

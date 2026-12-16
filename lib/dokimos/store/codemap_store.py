@@ -39,6 +39,7 @@ def index_file(
             first.rules.extend(item.rules)
             first.aliases.extend(item.aliases)
     for item in unique.values():
+        item.refs = list(dict.fromkeys(item.refs))
         terms = re.sub(
             r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[A-Za-z])(?=\d)|[_/.-]",
             " ",
@@ -166,20 +167,32 @@ def link(
     touched: set[tuple[str, str]],
     dirty: set[str],
     full: bool,
+    anchors: set[str],
 ) -> None:
     settings: dict[str, list[tuple[int, str]]] = defaultdict(list)
+    guards: dict[str, list[tuple[int, int]]] = defaultdict(list)
     conn.execute("DELETE FROM code_nodes WHERE kind='unresolved' AND name GLOB 'link:*'")
     nodes = {}
     lookup: dict[tuple[str, str], set[int]] = defaultdict(set)
     files: dict[int, tuple[str, str]] = {}
-    for row in conn.execute("SELECT node_id,repo_id,rel_path,attrs FROM code_nodes"):
+    for row in conn.execute("""SELECT node_id,repo_id,rel_path,attrs FROM code_nodes
+        ORDER BY repo_id,rel_path,kind,name"""):
         idx, repo, path, data = row
         item = msgspec.json.decode(data, type=Symbol)
         if item.kind == "unresolved":
             continue
         if (repo, path) in touched:
             dirty.update(n.lower() for n in (item.name, *item.aliases))
-        for effect in item.effects:
+        # Never group a forwarding call that has evidence attached to its own definition.
+        if item.forwards and f"{repo}:{path}#{item.name}" in anchors:
+            item.forwards = False
+        for slot, effect in enumerate(item.effects):
+            for key in effect.guards:
+                hits = guards[key]
+                if len(hits) < 5:
+                    hits.append((idx, slot))
+                elif len(hits) == 5:
+                    hits.append((-1, -1))  # An overflow marker, never a candidate.
             if effect.action in {"reads", "writes"} and effect.subject != "?":
                 settings[effect.subject].append((idx, effect.action))
         nodes[idx] = item
@@ -195,6 +208,11 @@ def link(
     conn.executemany(
         "INSERT INTO meta VALUES(?,?)",
         (("knowledge:setting:" + k, msgspec.json.encode(v).decode()) for k, v in settings.items()),
+    )
+    conn.execute("DELETE FROM meta WHERE key GLOB 'knowledge:guard:*'")
+    conn.executemany(
+        "INSERT INTO meta VALUES(?,?)",
+        (("knowledge:guard:" + k, msgspec.json.encode(v).decode()) for k, v in guards.items()),
     )
     if full:
         conn.execute("DELETE FROM code_edges")

@@ -139,7 +139,8 @@ def search_ids(g: Graph, terms: set[str], primary: bool) -> set[int]:
               WHERE code_fts MATCH ?
               AND n.kind NOT IN ('unresolved','guard','storage_key','flag','query_param')
               AND (? OR coverage(n.name)>0 OR EXISTS(
-                SELECT 1 FROM json_each(n.attrs,'$.aliases') WHERE coverage(value)>0))
+                SELECT 1 FROM json_each(CASE WHEN length(n.attrs) BETWEEN 1 AND 65536 THEN n.attrs END,
+                '$.aliases') WHERE coverage(value)>0))
               ORDER BY coverage(n.name) DESC,n.repo_id,n.rel_path,n.kind,n.name LIMIT 101"""
         hits = g.conn.execute(sql, (query, False)).fetchall()
         rows = hits or g.conn.execute(sql, (query, True)).fetchall()
@@ -170,6 +171,15 @@ def controls(g: Graph, terms: set[str]) -> list[str]:
     return result
 
 
+def note_unavailable(g: Graph, keys: set[int]) -> None:
+    for idx in g.unavailable.keys() & keys:
+        node = g.nodes[idx]
+        g.gaps.add(
+            f"partial: {g.unavailable[idx]} for {shown(node.item.kind)} at {shown(node.site)}. "
+            "Route and conditions unverified, conflict checks incomplete. Check source."
+        )
+
+
 def find(g: Graph, phrase: str) -> tuple[tuple[int, int] | None, list[str]]:
     if len(phrase) > 160:
         raise ValueError("Narrow the phrase")
@@ -183,12 +193,16 @@ def find(g: Graph, phrase: str) -> tuple[tuple[int, int] | None, list[str]]:
     qualified: dict[int, int] = {}
     ancestors: dict[int, set[int]] = {}
     uncertain = any(warning.startswith("partial:") for warning in g.gaps)
+    g.get(matches, headers=True)
+    g.kept = ["Possible match " + shown(g.nodes[i].key) for i in sorted(matches)[:5]]
     for candidate in sorted(matches):
         parents = g.walk({candidate}, reverse=True, render=bool(primary))
+        note_unavailable(g, parents)
         ancestors[candidate] = parents
         node = g.nodes[candidate]
         routes = g.roots(parents)
         if any(candidate in group for group in g.alternatives.values()):
+            g.gaps.add("Ambiguous search binding. Check a qualified definition.")
             uncertain = True
         if not routes:
             if len(parents) > 1:
@@ -203,6 +217,7 @@ def find(g: Graph, phrase: str) -> tuple[tuple[int, int] | None, list[str]]:
             or any(kind == "render" and src in parents and dst in parents for src, kind, dst in g.tentative)
         ):
             uncertain = True
+            g.gaps.add("Ambiguous route or binding. Check a qualified definition.")
         for root, path in routes.items():
             branch = {root}
             for idx in _descend(g, root, parents):
@@ -251,6 +266,7 @@ def fallback(g: Graph, terms: set[str], exclude: set[int]) -> list[tuple[int, st
     for candidate in sorted(search_ids(g, terms, False) - exclude):
         parents = g.walk({candidate}, reverse=True)
         node = g.nodes[candidate]
+        note_unavailable(g, parents)
         for path in g.roots(parents).values():
             leads.append(
                 (

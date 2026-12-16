@@ -130,21 +130,36 @@ def sync_repos(
             if test:
                 counts[path] = skipped
             changes.append((repo.id, path, digest, file.suffix[1:], symbols, seeds))
+    roots = {name: Path(data[0]) for name, data in updated.items()}
+    configured = {repo.id: Path(repo.root).expanduser() for repo in repos}
+
+    def load(spec: KnowledgeInput) -> evidence.Entry:
+        source = evidence.citation_root(spec, roots, configured)
+        return evidence.load_entry(spec, roots[spec.repo], source)
+
     entries = []
-    gaps = []
+    gaps: list[tuple[str, str]] = []
+    hashes = {(repo, path): digest for repo, path, digest in manifest}
     for spec in knowledge:
         try:
-            entries.append(evidence.load_entry(spec, Path(updated[spec.repo][0])))
-        except (OSError, ValueError):
-            gaps.append(spec.id)
-    hashes = {(repo, path): digest for repo, path, digest in manifest}
-    for entry in entries.copy():
-        if (
-            entry.spec.purpose == "link"
-            and hashes.get((entry.spec.repo, entry.fact.source)) != entry.fact.digest
-        ):
-            entries.remove(entry)
-            gaps.append(entry.spec.id)
+            entry = load(spec)
+        except FileNotFoundError:
+            reason = "missing file"
+        except (OSError, evidence.UnsafeEvidence):
+            reason = "unsafe file"
+        except evidence.StaleSource:
+            reason = "stale line or digest"
+        except ValueError:
+            reason = "invalid record"
+        else:
+            if (spec.source_repo or spec.purpose == "link") and hashes.get(
+                (spec.source_repo or spec.repo, entry.fact.source)
+            ) != entry.fact.digest:
+                reason = "unindexed source"
+            else:
+                entries.append(entry)
+                continue
+        gaps.append((spec.id, reason))
     published = evidence.publish(conn, entries)
     fingerprint = evidence.fingerprint(evidence.REVISION, updated, manifest, knowledge, published, gaps)
     if (
@@ -179,7 +194,7 @@ def sync_repos(
             ):
                 raise MapChanged("Concurrent map update")
             for entry in entries:
-                if evidence.load_entry(entry.spec, Path(updated[entry.spec.repo][0])) != entry:
+                if load(entry.spec) != entry:
                     raise MapChanged("Evidence changed")
             evidence.put(conn, evidence.GENERATION, fingerprint)
             evidence.put(conn, "knowledge:revision", str(evidence.REVISION))
@@ -200,7 +215,7 @@ def sync_repos(
             conn.executemany("DELETE FROM indexed_files WHERE repo_id=? AND rel_path=?", old.keys())
             for change in changes:
                 store.index_file(conn, *change)
-            store.link(conn, churn, touched, dirty, full or upgrade)
+            store.link(conn, churn, touched, dirty, full or upgrade, {e.fact.subject for e in entries})
             meta = dict(
                 revision=EXTRACTION_REVISION, files=files, seeded_controls=store.seed_navigation(conn)
             )

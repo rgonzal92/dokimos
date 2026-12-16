@@ -59,12 +59,69 @@ def launcher(data: Path, app: Path) -> list[str]:
     return [str(ROOT / "scripts/dokimos"), str(data), str(app)]
 
 
+def planning(app: Path, size: int) -> None:
+    """30 pages with a toggleable 9,031-definition sibling of the requested panel."""
+    web = app / "web"
+    web.mkdir()
+    (app / ".dokimos").mkdir(mode=0o700)
+    config = '[app]\nbase_url="https://app.example.test"\n'
+    for i in range(10 if size == 4400 else 1):
+        name = "web" if i == 0 else "tests" if i == 1 else f"api{i}"
+        folder = app / name
+        role = "frontend" if i == 0 else "tests" if i == 1 else "backend"
+        config += f'[[repos]]\nid="{name}"\nrole="{role}"\nroot="{folder}"\n'
+        if not i:
+            continue
+        folder.mkdir()
+        if i == 1:
+            for j in range(8):
+                (folder / f"Go{j}.spec.ts").write_text("test('target',async()=>{await page.goto('/items')})")
+        else:
+            for j in range(299):
+                (folder / f"Svc{j}.cs").write_text(
+                    f'[Route("s{i}")] class Svc{j}Controller {{\n'
+                    f'[HttpGet("row{j}")] public string Status{j}() => "ok";\n}}'
+                )
+    (app / ".dokimos/config.toml").write_text(config)
+    (web / "routes.tsx").write_text(
+        "import {Items} from './Items'\nconst r=[{path:'/items',Component:Items}]"
+    )
+    (web / "Items.tsx").write_text("""import {SelectedItemDetailsPanel} from './Panel'
+import {Shelf} from './Shelf'
+export function Items({flags}){
+ function pick(item){setSelected(item)}
+ return <><button onClick={pick}/>{flags.showPanel && selected && <SelectedItemDetailsPanel/>}<Shelf/></>
+}""")
+    (web / "Panel.tsx").write_text(
+        "export function SelectedItemDetailsPanel(){return <b>{selected.label}</b>}"
+    )
+
+    def group(name: str, children: list[str], local: bool = False) -> None:
+        defs = "".join(
+            f"function {n}(){{return <span/>}}\n" if local else f"import {{{n}}} from './{n}'\n"
+            for n in children
+        )
+        body = "".join(f"<{n}/>" for n in children)
+        (web / f"{name}.tsx").write_text(defs + f"export function {name}(){{return <>{body}</>}}")
+
+    for i in range(1800):
+        group(f"Bucket{i}", [f"Leaf{i}Part{j}" for j in range(4)], True)
+    for i in range(30):
+        group(f"Section{i}", [f"Bucket{i * 60 + j}" for j in range(60)])
+    group("Shelf", [f"Section{i}" for i in range(30)])
+    for i in range(166):
+        route = f'\nconst r=<Route path="/view/{i}" element={{<View{i}/>}}/>' if i < 29 else ""
+        (web / f"View{i}.tsx").write_text(f"export function View{i}(){{return null}}" + route)
+
+
 def benchmark(app: Path, args: argparse.Namespace) -> None:
-    signals(app, args.depth)
-    noise(app, args.files)
+    if args.planning:
+        planning(app, args.files)
+    else:
+        signals(app, args.depth)
+        noise(app, args.files)
     cfg = load_config(app / ".dokimos/config.toml")
     path = app / ".dokimos/state.db"
-    launch = launcher(app / "data", app)
 
     def invoke(*tail: str) -> bytes:
         command = launch + list(tail)
@@ -121,6 +178,55 @@ def benchmark(app: Path, args: argparse.Namespace) -> None:
             report("one percent", batch, args.sync)
         conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         print("database bytes", path.stat().st_size)
+        print(
+            "guard paths, metadata bytes",
+            tuple(
+                conn.execute("""
+            SELECT count(*),coalesce(sum(length(CAST(key||value AS BLOB))),0)
+            FROM meta WHERE key GLOB 'knowledge:guard:*'""").fetchone()
+            ),
+        )
+
+    if args.launch:
+        launch = launcher(app / "data", app)
+
+    if args.planning:
+        question = "details panel for a selected item"
+        focus = "web:Panel.tsx#SelectedItemDetailsPanel"
+
+        def inspect(phrase: bool) -> str:
+            with db.snapshot(path) as reader:
+                answer = query(
+                    reader,
+                    cfg,
+                    time.monotonic(),
+                    question if phrase else "/items",
+                    None if phrase else focus,
+                    phrase,
+                )
+            assert "selected.label" in answer and "flags.showPanel" in answer and "button.onClick" in answer
+            assert "partial:" not in answer, answer
+            return answer
+
+        def fresh_panel(phrase: bool) -> None:
+            cmd = ("find", "--", question) if phrase else ("trace", "--focus", focus, "--", "/items")
+            answer = invoke(*cmd)
+            assert b"selected.label" in answer and b"partial:" not in answer, answer
+
+        for state in ("connected", "disconnected"):
+            if state == "disconnected":
+                page = app / "web/Items.tsx"
+                page.write_text(page.read_text().replace("<Shelf/>", ""))
+                with closing(db.connect(path)) as changed:
+                    assert sync_repos(changed, cfg.repos)["parsed"] == 1
+            print(state, "bytes", len(inspect(True).encode()))
+            report("phrase", lambda: inspect(True), args.runs)
+            report("focus", lambda: inspect(False), args.runs)
+            if args.launch:
+                report("hook + phrase", lambda: fresh_panel(True), args.launch)
+                report("hook + focus", lambda: fresh_panel(False), args.launch)
+        print("peak RSS KiB", resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+        return
 
     def ask(phrase: bool = True) -> str:
         with db.snapshot(path) as reader:
@@ -156,6 +262,7 @@ def benchmark(app: Path, args: argparse.Namespace) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="p50/p95/p99 in milliseconds")
+    parser.add_argument("--planning", action="store_true")
     parser.add_argument("--files", type=int, default=0)
     parser.add_argument("--controls", type=int, default=0)
     parser.add_argument("--depth", type=int, default=64)
@@ -164,6 +271,8 @@ if __name__ == "__main__":
     parser.add_argument("--sync", type=int, default=1)
     with TemporaryDirectory() as temp:
         options = parser.parse_args()
+        if options.planning and options.files not in {2000, 4400}:
+            parser.error("planning needs --files 2000 or 4400")
         if options.controls and not options.files:
             parser.error("controls require files")
         benchmark(Path(temp), options)

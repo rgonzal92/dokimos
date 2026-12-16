@@ -32,6 +32,8 @@ auth_timeout_seconds = 5
 # file = "criteria/R1.json"
 # purpose = "requirement"  # setting, contract, requirement, observation or link
 # revision = 1
+# For setting or contract only, cite code under a different configured repository.
+# source_repo = "api"  # Keep the JSON in web. Use a relative code path in its source field.
 
 # Candidates still require personal approval in counted.allow.
 # Only for a button with a changing count like "3 Pending".

@@ -30,8 +30,8 @@ Recommend saving work and requesting release before logout, shutdown or update. 
 Run `doctor` and resolve failures before continuing. Jira is optional and read-only. For optional field checks follow `skills/test/verification.md` in the plugin.
 Only if the user requests Jira, run `doctor --jira` to check access.
 ## 3. Verify sign-in and browser tools
-Await one browser call at a time. Check browser_act, browser_snapshot and browser_reset separately from doctor. If absent or failure cached, ask the user for permission to reconnect once via `/mcp`. Recheck all three.
-Stop if declined, missing, duplicate or uncertain. Never poll, clear caches or sign in to reconnect. Skip a redundant reset and live check only for verified tools, build, schema and identity on this connection. Do not reset a healthy shared page just to reconnect.
+Await one browser call at a time. Check browser_act, browser_snapshot and browser_reset separately from doctor. Doctor checks local readiness only. If the host reports a failure cached, explain that it skipped a connection attempt. If tools are absent or the failure is cached, ask the user for permission to reconnect once via `/mcp`. Recheck all three.
+Stop if declined, missing, duplicate or uncertain. Offline map queries remain available without browser setup. Never poll, clear caches or sign in to reconnect. Skip a redundant reset and live check only for verified tools, build, schema and identity on this connection. Do not reset a healthy shared page just to reconnect.
 Explain effects (reset closes all managed tabs and can discard drafts), reason, next check and refusal. Get permission to close, check and reopen only on VALID. Use one approval where allowed. Never ask twice for unchanged approved steps.
 Use `browser_reset` with `reload_auth=false` for a temporary browser without saved sign-in. This only detaches from a shared window. Compare the build with doctor. Never visit protected pages in temporary mode.
 Ask the user once per connection to report match, mismatch or unknown in `/mcp` → Dokimos → View tools → `browser_snapshot`.

@@ -136,12 +136,13 @@ class FieldRule(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
             raise ValueError("Check the field rule and one-based position.")
 
 
-class KnowledgeInput(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+class KnowledgeInput(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_defaults=True):
     id: str
     repo: str
     file: str
     purpose: Literal["setting", "contract", "requirement", "observation", "link"]
     revision: Literal[1]
+    source_repo: str = ""
 
 
 class WorkspaceConfig(msgspec.Struct, frozen=True, forbid_unknown_fields=True):

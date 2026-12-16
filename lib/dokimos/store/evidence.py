@@ -18,7 +18,7 @@ from dokimos.store import db
 
 PRIVATE = re.compile("secret|password|passwd|credential|cookie|token|api.?key|session.?id|bearer", re.I)
 LABEL = re.compile(r"[a-zA-Z_][a-zA-Z0-9_.-]{0,63}")
-REVISION = 1
+REVISION = 2
 PUBLISHED = "knowledge:published"
 GENERATION = "knowledge:generation"
 
@@ -159,6 +159,10 @@ def fingerprint(*parts: object) -> str:
     return sha256(msgspec.json.encode(parts)).hexdigest()
 
 
+class UnsafeEvidence(ValueError):
+    pass
+
+
 def _read(path: Path, private: bool, limit: int = 16384) -> bytes:
     with regular_file(path) as fd:
         info = os.fstat(fd)
@@ -168,11 +172,11 @@ def _read(path: Path, private: bool, limit: int = 16384) -> bytes:
             or info.st_size > limit
             or (stat.S_IMODE(info.st_mode) != 0o600 if private else info.st_mode & 0o022)
         ):
-            raise ValueError("Unsafe evidence file")
+            raise UnsafeEvidence("Unsafe evidence file")
         with os.fdopen(fd, "rb", closefd=False) as f:
             data = f.read(limit + 1)
             if len(data) > limit:
-                raise ValueError("Oversize input")
+                raise UnsafeEvidence("Oversize input")
             return data
 
 
@@ -210,7 +214,33 @@ class StaleSource(ValueError):
     pass
 
 
-def load_entry(spec: KnowledgeInput, root: Path) -> Entry:
+def citation_root(spec: KnowledgeInput, roots: dict[str, Path], configured: dict[str, Path]) -> Path | None:
+    if not spec.source_repo:
+        return None
+    if (
+        spec.purpose not in {"contract", "setting"}
+        or not re.fullmatch(r"[\w.-]+", spec.source_repo)
+        or spec.source_repo not in roots
+        or roots[spec.repo] == roots[spec.source_repo]
+    ):
+        raise ValueError("Invalid source repository")
+    for name in (spec.repo, spec.source_repo):
+        path = configured[name].absolute()
+        if any(p.is_symlink() for p in (path, *path.parents)) or path.resolve() != roots[name]:
+            raise UnsafeEvidence("Linked evidence repository")
+    return roots[spec.source_repo]
+
+
+def identity(spec: KnowledgeInput, fact: Record, root: Path, source: Path | None) -> str:
+    # Keep the original four-part grant byte-for-byte for existing approvals.
+    if source is None:
+        return fingerprint(str(Path.cwd()), str(root), spec, fact)
+    return fingerprint(str(Path.cwd()), str(root), str(source), spec, fact)
+
+
+def load_entry(spec: KnowledgeInput, root: Path, source_root: Path | None = None) -> Entry:
+    if bool(spec.source_repo) != (source_root is not None):
+        raise ValueError("Missing citation root")
     try:
         data = json.loads(_read(root / spec.file, True), object_pairs_hook=_unique)
         _depth(data)
@@ -223,10 +253,12 @@ def load_entry(spec: KnowledgeInput, root: Path) -> Entry:
         raise ValueError("Observation requires build")
     if spec.purpose == "link" and fact.source.endswith(".md"):
         raise ValueError("A technical lead needs a code anchor")
-    source = _read(root / fact.source, False, 2_000_000)
+    if source_root and fact.source.endswith(".md"):
+        raise ValueError("Cross-repository citations need code")
+    source = _read((source_root or root) / fact.source, False, 2_000_000)
     if blake3(source).hexdigest() != fact.digest or fact.line > len(source.splitlines()):
         raise StaleSource("Stale evidence source")
-    return Entry(spec, fact, fingerprint(str(Path.cwd()), str(root), spec, fact))
+    return Entry(spec, fact, identity(spec, fact, root, source_root))
 
 
 def publish(conn: sqlite3.Connection, entries: list[Entry]) -> str:
@@ -243,7 +275,11 @@ def publish(conn: sqlite3.Connection, entries: list[Entry]) -> str:
 
 
 def read_entries(
-    conn: sqlite3.Connection, roots: dict[str, Path], inputs: tuple[KnowledgeInput, ...], gaps: set[str]
+    conn: sqlite3.Connection,
+    roots: dict[str, Path],
+    inputs: tuple[KnowledgeInput, ...],
+    gaps: set[str],
+    configured: dict[str, Path],
 ) -> list[tuple[Entry, str]]:
     published = msgspec.json.decode(meta(conn, PUBLISHED) or "[]", type=list[Entry])
     allowed = grants() if published else set()
@@ -252,7 +288,21 @@ def read_entries(
         spec = entry.spec
         if spec not in inputs or spec.repo not in roots:
             raise ValueError("Unconfigured evidence")
-        digest = fingerprint(str(Path.cwd()), str(roots[spec.repo]), spec, entry.fact)
+        try:
+            source = citation_root(spec, roots, configured)
+        except (OSError, ValueError):
+            gaps.add("Missing or stale evidence input. Check declarations.")
+            continue
+        if (
+            source
+            and not conn.execute(
+                "SELECT 1 FROM indexed_files WHERE repo_id=? AND rel_path=? AND blake3_hash=?",
+                (spec.source_repo, entry.fact.source, entry.fact.digest),
+            ).fetchone()
+        ):
+            gaps.add("Missing or stale evidence input. Check declarations.")
+            continue
+        digest = identity(spec, entry.fact, roots[spec.repo], source)
         if digest != entry.grant:
             raise ValueError("Invalid stored evidence")
         if spec.purpose in {"setting", "contract"}:

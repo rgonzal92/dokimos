@@ -29,25 +29,34 @@ def key(node: SgNode) -> str:
     return "?"
 
 
-def expression(node: SgNode | None, depth: int = 0) -> str:
+def expression(node: SgNode | None, depth: int = 0, members: set[str] | None = None) -> str:
     """Only reconstruct known operators, identifiers and small safe scalar literals."""
     if not node or depth >= 12:
         return "?"
     kind = node.kind()
     if kind in {"identifier", "member_expression", "true", "false", "null", "undefined"}:
-        return identifier(node.text())
+        text = identifier(node.text())
+        if (
+            members is not None
+            and kind == "member_expression"
+            and len(text) <= 64
+            and re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+", text, re.ASCII)
+            and not re.search(r"\d{6,}|[0-9a-fA-F]{16,}", text)
+        ):
+            members.add(text)
+        return text
     if kind == "number" and re.fullmatch(r"\d{1,4}", node.text()):
         return node.text()
     if kind == "call_expression" and (fn := node.field("function")) and fn.text() in READ:
         return f"{fn.text()}({key(node)})"
     if kind == "parenthesized_expression" and len(node.children()) == 3:
-        return expression(node.children()[1], depth + 1)
+        return expression(node.children()[1], depth + 1, members)
     if kind == "binary_expression" and (op := node.field("operator")) and op.text() in OPS:
-        left = expression(node.field("left"), depth + 1)
-        right = expression(node.field("right"), depth + 1)
+        left = expression(node.field("left"), depth + 1, members)
+        right = expression(node.field("right"), depth + 1, members)
         return f"({left} {op.text()} {right})" if len(left) + len(right) < 160 else "?"
     if kind == "unary_expression" and node.text().startswith("!"):
-        return node.children()[0].text() + expression(node.field("argument"), depth + 1)
+        return node.children()[0].text() + expression(node.field("argument"), depth + 1, members)
     return "?"
 
 
@@ -70,22 +79,20 @@ def direct_exit(node: SgNode) -> bool:
     return False
 
 
-def conditions(node: SgNode, owner: SgNode | None) -> str:
+def conditions(node: SgNode, owner: SgNode | None, members: set[str]) -> str:
     parts = []
     for parent in node.ancestors():
         if parent == owner:
             break
         kind = parent.kind()
         if kind in {"ternary_expression", "if_statement"}:
-            cond = expression(parent.field("condition"))
-            if node == parent.field("consequence"):
-                parts.append(cond)
-            elif node == parent.field("alternative"):
-                parts.append(f"!({cond})")
+            if node in (parent.field("consequence"), parent.field("alternative")):
+                cond = expression(parent.field("condition"), members=members)
+                parts.append(cond if node == parent.field("consequence") else f"!({cond})")
         elif kind == "binary_expression" and node == parent.field("right"):
             operator = parent.field("operator")
             if operator and operator.text() in {"&&", "||", "??"}:
-                left = expression(parent.field("left"))
+                left = expression(parent.field("left"), members=members)
                 parts.append({"&&": left, "||": f"!({left})", "??": f"nullish({left})"}[operator.text()])
         elif kind == "statement_block":
             for sibling in parent.children():
@@ -108,7 +115,7 @@ def conditions(node: SgNode, owner: SgNode | None) -> str:
                         parts.append("?")
                     exits.append(exiting)
                 if any(exits):
-                    cond = expression(sibling.field("condition"))
+                    cond = expression(sibling.field("condition"), members=members)
                     parts.append("?" if all(exits) else f"!({cond})" if exits[0] else cond)
         elif kind in {
             "switch_case",
@@ -196,8 +203,9 @@ def summarize(root: SgNode, owners: dict[int, Symbol], imports: dict[str, str]) 
         line = node.range().start.line + 1
         kind = node.kind()
         fact = None
+        members: set[str] = set()
         if kind == "call_expression":
-            fact = called(node, item, imports, local, conditions(node, scope))
+            fact = called(node, item, imports, local, conditions(node, scope, members))
             if fact and fact.action in {"calls", "requests"}:
                 for parent in node.ancestors():
                     if parent == scope:
@@ -217,7 +225,7 @@ def summarize(root: SgNode, owners: dict[int, Symbol], imports: dict[str, str]) 
                 line,
                 "renders",
                 identifier(imports.get(tag.text(), tag.text()).rpartition("#")[-1]),
-                when=conditions(node, scope),
+                when=conditions(node, scope, members),
                 binding=" ".join(
                     identifier(n.text())
                     for n in node.find_all(kind="identifier")
@@ -241,16 +249,20 @@ def summarize(root: SgNode, owners: dict[int, Symbol], imports: dict[str, str]) 
             element = node.parent()
             tag = element.field("name") if element else None
             control = identifier(tag.text()) if tag else "?"
-            fact = Effect(line, "event", control + "." + identifier(name), target, conditions(node, scope))
+            fact = Effect(
+                line, "event", control + "." + identifier(name), target, conditions(node, scope, members)
+            )
         elif kind == "jsx_expression" and (par := node.parent()) and par.kind() == "jsx_element":
             if len(node.children()) == 3 and node.children()[1].kind() in {"identifier", "member_expression"}:
-                fact = Effect(line, "displays", expression(node.children()[1]), when=conditions(node, scope))
+                fact = Effect(
+                    line, "displays", expression(node.children()[1]), when=conditions(node, scope, members)
+                )
         elif kind == "return_statement" and len(node.children()) > 1:
             result = expression(node.children()[1])
             if result != "?":
-                fact = Effect(line, "returns", result, when=conditions(node, scope))
+                fact = Effect(line, "returns", result, when=conditions(node, scope, members))
         elif kind == "throw_statement":
-            fact = Effect(line, "throws", "error", when=conditions(node, scope))
+            fact = Effect(line, "throws", "error", when=conditions(node, scope, members))
         elif kind in {"variable_declarator", "assignment_expression"}:
             field = node.field("name") or node.field("left")
             value = node.field("value") or node.field("right")
@@ -260,9 +272,15 @@ def summarize(root: SgNode, owners: dict[int, Symbol], imports: dict[str, str]) 
                 and value.kind() in {"binary_expression", "unary_expression", "member_expression"}
             ):
                 fact = Effect(
-                    line, "binds", identifier(field.text()), expression(value), conditions(node, scope)
+                    line,
+                    "binds",
+                    identifier(field.text()),
+                    expression(value),
+                    conditions(node, scope, members),
                 )
         if fact:
+            if members and fact.when and "?" not in fact.when.replace("??", ""):
+                fact.guards = tuple(sorted(members))
             item.effects.append(fact)
         if kind == "call_expression" and fact and fact.action == "sets":
             for parent in node.ancestors():
