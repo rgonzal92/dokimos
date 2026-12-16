@@ -29,6 +29,8 @@ def extract(root: SgNode) -> list[Symbol]:
             if imported := spec.field("name"):
                 local = spec.field("alias") or imported
                 imports[local.text()] = module + "#" + imported.text()
+        if namespace := re.match(r"import\s+\*\s+as\s+(\w+)", imp.text()):
+            imports[namespace[1]] = module + "#" + namespace[1]
         if default := re.match(r"import\s+(\w+)\s*(?:from|,)", imp.text()):
             imports[default[1]] = module + "#" + default[1]
     for decl in root.find_all(

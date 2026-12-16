@@ -200,25 +200,78 @@ class Explanation:
             descendants = g.walk({focus})
             self.nodes.update(parents | descendants)
             self.wrappers = parents - descendants
-            # A sibling click handler can prepare state consumed by the focused view.
-            uses = {
-                word
-                for n in self.nodes
-                for e in g.nodes[n].item.effects
-                for word in re.findall(r"\w+", e.subject + " " + e.value + " " + e.when)
-                if word[:1].islower()
-            }
-            setters = {"set" + v[:1].upper() + v[1:] for v in uses}
-            for ancestor in self.wrappers:
-                for kind, n in g.out[ancestor]:
-                    if kind == "event" and any(
-                        e.action == "sets" and e.subject in setters for e in g.nodes[n].item.effects
-                    ):
-                        self.nodes.add(n)
+            self.parent_inputs()
         else:
             self.nodes.update(g.walk({root}))
             self.head.extend(memories(g, origin.item.name))
         self.refs.add(self.citation(g.nodes[focus] if focus is not None else origin))
+
+    def parent_inputs(self) -> None:
+        """Only expand parent dependencies feeding a selected render, including props."""
+        g = self.g
+        selected = {g.nodes[i].item.name for i in self.nodes}
+        uses = set()
+        for n in self.nodes:
+            for e in g.nodes[n].item.effects:
+                if n not in self.wrappers or e.action == "renders" and e.subject in selected:
+                    uses.update(re.findall(r"\w+", " ".join((e.subject, e.value, e.when, e.binding))))
+        feeds_by_name: dict[str, set[str]] = defaultdict(set)
+        for src in self.wrappers:
+            for e in g.nodes[src].item.effects:
+                if e.action == "binds" or e.action == "calls" and e.binding:
+                    feeds_by_name[e.subject if e.action == "binds" else e.binding].update(
+                        re.findall(r"\w+", e.value + " " + e.when)
+                    )
+        pending = list(uses)
+        for name in pending:
+            more = feeds_by_name.get(name, set()) - uses
+            pending.extend(more)
+            uses.update(more)
+        g.check()
+        setters = {"set" + v[:1].upper() + v[1:] for v in uses}
+        feeds = set()
+        for src in self.wrappers:
+            owners = g.nodes[src].item.effects
+            names = set()
+            for effect in owners:
+                if effect.binding in uses or effect.subject in uses:
+                    names.add(effect.subject)
+                    if effect.action in {"calls", "requests"} and effect.binding:
+                        self.facts.append(
+                            f"Possible input {safe(effect.binding)} from {describe(effect)} "
+                            f"({safe(g.nodes[src].repo + ':' + g.nodes[src].path)}:{effect.line})"
+                        )
+            for kind, n in g.out[src]:
+                item = g.nodes[n].item
+                if kind == "event" and any(e.action == "sets" and e.subject in setters for e in item.effects):
+                    self.nodes.add(n)
+                elif kind in {"call", "store", "api", "operation"} and n not in self.nodes:
+                    if names.intersection([item.name, *item.aliases]):
+                        feeds.add(n)
+                    else:
+                        g.gaps.add("Other parent calls excluded. Check bindings if needed.")
+        self.nodes.update(g.walk(feeds))
+
+    def consumers(self, starts: set[int]) -> dict[int, str]:
+        """Keep behavior through the nearest component, then only its path to the page."""
+        g = self.g
+        ancestors = g.walk(starts, reverse=True)
+        owners = set(starts)
+        pending = list(owners)
+        for n in pending:
+            if g.nodes[n].item.kind in {"component", "route"}:
+                continue
+            for _, src in g.parents[n]:
+                if src in ancestors and src not in owners:
+                    owners.add(src)
+                    pending.append(src)
+        self.wrappers.update(ancestors - owners - self.nodes)
+        # When an editor is itself a parent, retain its actions without pulling in sibling views.
+        related = {n for owner in owners for kind, n in g.out[owner] if kind != "render"}
+        expanded = owners | g.walk(related)
+        self.wrappers.difference_update(expanded)
+        self.nodes.update(ancestors | expanded)
+        return g.roots(ancestors)
 
     def citation(self, node: Node) -> str:
         return self.g.generation[:12] + "." + node.item.kind + ":" + safe(node.key)
@@ -268,18 +321,14 @@ class Explanation:
                     g.gaps.add("Multiple possible writers for " + safe(key))
                 if not writers:
                     g.gaps.add("No indexed writer for " + safe(key))
-                ancestors = g.walk(writers, reverse=True)
-                editors = g.roots(ancestors)
+                editors = self.consumers(writers)
                 if writers and not editors:
                     g.gaps.add("No mapped editor for " + safe(key))
-                self.wrappers.update(ancestors - writers - self.nodes)
-                self.nodes.update(ancestors)
                 for idx, path in sorted(editors.items(), key=lambda pair: pair[1]):
                     self.facts.append(
                         f"Possible editor {safe(normalize_route(path))} for {safe(key)} "
                         f"({safe(g.nodes[idx].site)})"
                     )
-                self.nodes.update(g.walk(writers))
         try:
             dependencies.prepare()
         except CycleError:
@@ -397,6 +446,8 @@ class Explanation:
             self.events |= effect.action == "event"
             line = f"{name} {describe(effect)} ({safe(node.repo + ':' + node.path)}:{effect.line})"
             self.proof.append(line)
+            if "?" in line.replace("??", ""):
+                g.gaps.add("Unsupported expression at " + site)
             if effect.action == "calls" and not effect.when:
                 continue
             if effect.action == "renders" and not effect.when:
@@ -416,16 +467,18 @@ class Explanation:
                         if effect.action in {"returns", "displays"}
                         else effect.subject
                     )
-                    if (when, value, subject) != (effect.when, effect.value, effect.subject):
+                    if (when, value, subject) == (effect.when, effect.value, effect.subject):
+                        variants.append(line)
+                    else:
                         bound = Effect(effect.line, effect.action, subject, value, when)
                         at = safe(node.repo + ":" + node.path) + ":" + str(effect.line)
                         variants.append(f"Via caller {name} {describe(bound)} ({at})")
             if variants:
                 self.facts.extend(variants)
-                self.proof.extend(variants)
+                self.proof.extend(v for v in variants if v != line)
             else:
                 self.facts.append(line)
-            if "?" in line.replace("??", ""):
+            if any("?" in v.replace("??", "") for v in variants):
                 g.gaps.add("Unsupported expression at " + site)
         if (
             node.id not in self.wrappers
@@ -525,15 +578,11 @@ def subject(g: Graph, key: str, criterion: bool) -> list[str]:
             else:
                 starts.update(i for i, _ in g.setting(name))
                 report.keys.add(name)
-    ancestors = g.walk(starts, reverse=True)
-    report.nodes.update(ancestors)
-    report.wrappers.update(ancestors - starts)
-    roots = g.roots(ancestors)
+    roots = report.consumers(starts)
     for root, path in sorted(roots.items(), key=lambda pair: pair[1]):
         report.head.append(
             "Related Page " + safe(normalize_route(path)) + " (" + safe(g.nodes[root].site) + ")"
         )
-    report.nodes.update(g.walk(starts))
     if starts:
         report.refs.add(report.citation(min((g.nodes[i] for i in starts), key=lambda n: n.key)))
     return report.render()
