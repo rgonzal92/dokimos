@@ -78,21 +78,27 @@ async def launch(workspace: Path) -> AsyncIterator[Client]:
         settings.write_text(config + f'[browser]\nexecutable_path="{system_browser()}"\n')
         home = workspace.with_name(workspace.name + "-home")
         home.mkdir(mode=0o700, exist_ok=True)
-        proc = await asyncio.create_subprocess_exec(
-            *plugin_command(workspace),
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            cwd=workspace.parent,
-            env={**os.environ, "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD": "1", "HOME": str(home)},
-        )
-        client = Client(proc)
-        try:
+        async with connect(workspace, home) as client:
             yield client
-        finally:
-            client.writer.close()
-            await asyncio.wait_for(proc.wait(), 3)
-            assert proc.stderr
-            assert not await proc.stderr.read()
-            assert not await client.reader.read()
-            assert proc.returncode == 0
+
+
+@asynccontextmanager
+async def connect(workspace: Path, home: Path) -> AsyncIterator[Client]:
+    proc = await asyncio.create_subprocess_exec(
+        *plugin_command(workspace),
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        cwd=workspace.parent,
+        env={**os.environ, "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD": "1", "HOME": str(home)},
+    )
+    client = Client(proc)
+    try:
+        yield client
+    finally:
+        client.writer.close()
+        await asyncio.wait_for(proc.wait(), 3)
+        assert proc.stderr
+        assert not await proc.stderr.read()
+        assert not await client.reader.read()
+        assert proc.returncode == 0

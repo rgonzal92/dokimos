@@ -28,7 +28,7 @@ Accept only this project's visible launcher audit line with version, status=read
 7. Source exploration — For test and explore check context first, citations and at most three targeted reads within 40 lines of cited locations.
    Flag broad agent scans. Allow bounded references in approved roots per chain (5 lookups, 50 locations, 5 binding checks of 2 lines, 200 characters per line). Missing scope or history is unknown.
 8. Session use — Count resets by mode, live checks, sign-ins and repeated approvals. Separate client prompts from agent questions.
-   Allow expiry, release, requested clean starts, reconnects and workspace verification. Unknown lock owners stay blocked.
+   Allow expiry, release, requested clean starts, reconnects and workspace verification. Unknown lock owners stay blocked. Exclude `prior_activity` and Prior activity from current case counts.
 9. Error recovery — Link failure to outcome. For visibility allow one refresh and retry only the uniquely targeted wait.
    Flag replayed clicks, repeated batches and denial bypass. Interrupted calls may have acted. Separate authorized new attempts. Check popup stops and consent for reset.
 10. Performance — Use paired usage [bytes, ms] or final usage/map lines outside evidence fences. Ignore embedded, clipped or malformed data.

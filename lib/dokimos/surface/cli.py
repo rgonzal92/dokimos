@@ -132,6 +132,16 @@ def _doctor(live: bool = False) -> int:
         timeout = config.jira.auth_timeout_seconds
         checks[str(CONFIG)] = True
         checks["System browser"] = _browser_available(config.browser.channel, config.browser.executable_path)
+        if config.browser.shared:
+            from dokimos.browser.registry import require_native
+
+            try:
+                require_native(config)
+                checks["Shared browser configured. Later sessions can see earlier work."] = True
+            except ValueError as exc:
+                checks[str(exc)] = False
+        else:
+            checks["Per-connection browser (default)"] = True
         for index, repo in enumerate(config.repos, 1):
             checks[f"Source folder {index}"] = Path(repo.root).expanduser().is_dir()
     except (OSError, ValueError, ImportError):
@@ -235,9 +245,12 @@ def main(prog: str = "dokimos") -> int:
     context.add_argument("target")
     context.add_argument("--paste", metavar="@FILE", help="Use a local ticket instead of Jira")
     auth = group("auth", "Manage local browser sign-in")
-    auth.add_parser("login", help="Sign in and close the browser when the application loads")
+    auth.add_parser("login", help="Sign in personally. Close the login tab only in shared mode.")
     auth.add_parser("status", help="Check sign-in. LOCK_PRESENT means owner unknown.").add_argument(
-        "--live", action="store_true", help="Check the application in a headless browser"
+        "--live", action="store_true", help="Check sign-in in the configured browser"
+    )
+    group("browser", "Manage the shared browser").add_parser(
+        "release", help="Close the project's shared browser. Save drafts and get permission first."
     )
     actions = group("finding", "Manage local findings")
     add = actions.add_parser("add", help="Record a finding or update its last sighting")
@@ -263,6 +276,10 @@ def main(prog: str = "dokimos") -> int:
             parser.error("--http-status must be between 100 and 599")
 
     try:
+        if args.command == "browser":
+            from dokimos.browser.shared import control
+
+            return control("release")
         if WORK.is_symlink() or DATABASE.is_symlink() or CONFIG.is_symlink():
             parser.error("Use a local workspace without symbolic links")
         if args.command == "init":
@@ -291,7 +308,13 @@ def main(prog: str = "dokimos") -> int:
             from dokimos.browser.auth import auth_command
             from dokimos.core.config import load_config
 
-            return auth_command(load_config(), args.action, getattr(args, "live", False))
+            cfg = load_config()
+            live = getattr(args, "live", False)
+            if cfg.browser.shared and (args.action == "login" or live):
+                from dokimos.browser.shared import control
+
+                return control(args.action, cfg, build_info())
+            return auth_command(cfg, args.action, live)
         return _finding(args)
     except (OSError, sqlite3.Error, ValueError, subprocess.TimeoutExpired) as exc:
         print(

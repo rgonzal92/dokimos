@@ -25,14 +25,14 @@ disable-model-invocation: true
    Per claim list prior rule, consumer, checkpoint, proof and PLANNED or BLOCKED. Stop if no safe case remains or reporting is unsafe.
 3. Use staging only. Stop before destructive, unknown or unapproved effects. Leave saves and live commands to the user.
    A ticket, saved intent, numbered-button approval or earlier run never authorizes a live effect. No bypass via refs, keys, selectors or scripts.
-   On expiry or in temporary mode, get consent for one check and restore. Use `browser_reset` with `reload_auth=false` only if needed for release. Expiry already released it.
+   In shared mode after `/clear` or reconnect, take a fresh snapshot and verify sign-in and workspace. Never reuse old refs or approvals. Do not reset, rerun setup or check live solely to reconnect. Ask before replacing tabs or losing drafts.
+   On expiry or in temporary mode, get consent for one check and restore. Default: use `browser_reset` with `reload_auth=false` only if needed for release. Expiry already released it. Shared: this only detaches; check live while idle.
    `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" auth status --live`
    Only on VALID restore once with `reload_auth=true` and verify sign-in. Never retry after disagreement, BUSY, LOCK_PRESENT or errors. MISSING, EXPIRED or restored tabs require /dokimos:setup.
    Compare the active build with doctor only on needed resets. After reset, login, expiry or a switch, verify the visible active selection first.
    On mismatch stop for personal correction or ask the user to authorize one exact unique visible choice. Re-read independently.
    Missing, duplicate or inconsistent means BLOCKED. Never replay or count-match selection. Cached controls prove no identity. Keep IDs local.
-   Never edit counted.allow. Numbered buttons need a stable save_as and personal approval via /dokimos:setup.
-   Stop on denial. Never bypass it with a fresh target. Never enroll records, inputs or workspace choices.
+   Never edit counted.allow. Numbered buttons need a stable save_as and personal approval via /dokimos:setup. Stop on denial. Never bypass it with a fresh target. Never enroll records, inputs or workspace choices.
 4. Keep one agent and tab. Await one browser call at a time, including reset and snapshot. Stop on partial completion. Await each decision or approval.
    Use 1–20 ordered `browser_act` steps with ticket run_id. Use visible navigation or unscoped `{"op":"goto","target":"/sample"}` with a verified path. Never guess routes.
    Recheck workspace and readiness after navigation. Ignore transient states. After clicks wait for readiness before a fresh snapshot. Keep valid refs. Reacquire once after change.
@@ -53,7 +53,7 @@ disable-model-invocation: true
    Each PASS and FAIL needs expected and actual results, a screenshot path and passive error counts. Otherwise use BLOCKED.
    For rechecks, refresh prerequisites and affected views in a new dated report. Repeat only affected safe cases. Never replay live actions.
    Report popup and download as events only. Never infer cause or content, follow a tab or access a file. Cite manual observations separately by session and checkpoint.
-Sum each batch's `evidence` per case for console, page, HTTP and GraphQL. Null or absent counts are unknown. Keep unassigned_ counts separate, including on reset.
+Sum each batch's `evidence` per case for console, page, HTTP and GraphQL. Null or absent counts are unknown. Keep unassigned_ counts separate, including on reset. Exclude `prior_activity` and Prior activity from this case.
 Report positive graphql_incomplete with known errors. Its incomplete_ reasons explain that total. Never add them again or clear gaps with later results.
 Use graphql_errors only with positive graphql_checked. Otherwise report “none observed” only for confirmed no traffic. Required missing or incomplete
 GraphQL evidence means BLOCKED. Check readiness for pending work and passive errors for failures. Keep unknown or unsupported evidence open.

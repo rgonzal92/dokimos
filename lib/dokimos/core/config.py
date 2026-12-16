@@ -70,6 +70,7 @@ class Browser(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     executable_path: str | None = None
     headless: bool = True
     viewport: Viewport = Viewport()
+    shared: bool = False
 
 
 class Jira(msgspec.Struct, frozen=True, forbid_unknown_fields=True):

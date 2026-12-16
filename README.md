@@ -4,7 +4,7 @@ Test a staging site from Claude Code. Dokimos connects tickets to affected pages
 
 ## Install
 
-Use Arch Linux or Ubuntu on WSL2 with Python 3.12+, uv, Git, Claude Code and Linux Chrome or Edge. WSL2 needs WSLg for sign-in.
+Use native Linux or Ubuntu on WSL2 with Python 3.12+, uv, Git, Claude Code and Linux Chrome or Edge. WSL2 needs WSLg for sign-in and supports only the default, per-connection browser.
 
 Run these commands in your application folder to enable Dokimos just for you in this project.
 
@@ -32,3 +32,13 @@ Type these commands yourself in Claude Code and check the Dokimos tools in `/mcp
 You can also [check an exported PDF privately](skills/setup/pdf-check.md) in a separate terminal.
 
 Browser actions can change staging data. Keep `.dokimos/` private, including reports and screenshots in `.dokimos/runs/`.
+
+## Keep a shared browser open (native Linux only)
+
+By default, closing a tool connection closes its browser. To keep one visible Chrome window per project between connections, set `shared = true` and `headless = false` under `[browser]` in `.dokimos/config.toml`. Run `/dokimos:setup` to check support and sign in personally to a separate profile. Close the sign-in tab, not the whole window. This requires a graphical desktop and a working Chrome sandbox. It is unavailable on WSL and systems where Dokimos cannot verify native Linux.
+
+**Later sessions can see earlier drafts, history and workspace choices.** Use only a trusted project and account. One client controls the page at a time, even while idle. Disconnect that client before taking over. A temporary reset uses a different browser; an approved saved reset replaces the shared tabs and can discard unsaved work.
+
+The browser stays open after an ordinary tool disconnect. Real Claude Code exit and `/clear` are unverified. A host that stops the entire session may also stop the browser. Save drafts and request `browser release` through `/dokimos:setup` before logout, shutdown or a plugin update.
+
+Even an ordinary shutdown can permanently block sharing if cleanup is interrupted. Never remove a lock or force a process to stop. Set `shared = false` and reconnect to use the separate default profile. This does not close a remaining window or repair the shared profile. Confirm shutdown and remove the `shared` setting before downgrading.

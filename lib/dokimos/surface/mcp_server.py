@@ -8,36 +8,21 @@ import sys
 from contextlib import redirect_stdout
 from pathlib import Path
 from time import monotonic_ns
-from typing import Annotated, Any, get_args
+from typing import Any, get_args
 
 import msgspec
 from playwright.async_api import Error
 
 from dokimos import __version__
 from dokimos.browser.session import BrowserSession
+from dokimos.browser.shared import SETUP, Client, Request
+from dokimos.browser.shared import Act as Act
+from dokimos.browser.shared import Reset as Reset
+from dokimos.browser.shared import Snapshot as Snapshot
 from dokimos.core.config import load_config
 from dokimos.core.models import MacroStep
 from dokimos.store import db
 from dokimos.surface import build_info
-
-
-class Act(msgspec.Struct, forbid_unknown_fields=True):
-    steps: Annotated[list[MacroStep], msgspec.Meta(min_length=1, max_length=20)]
-    run_id: str = "local"
-    screenshot: bool = False
-    save_macro: str | None = None
-
-
-class Snapshot(msgspec.Struct, forbid_unknown_fields=True):
-    scope: str | None = None
-    max_lines: int = 55
-    cursor: str | None = None
-    find: str | None = None
-
-
-class Reset(msgspec.Struct, forbid_unknown_fields=True):
-    reload_auth: bool = True
-
 
 ARGUMENTS = {"browser_act": Act, "browser_snapshot": Snapshot, "browser_reset": Reset}
 STRING = {"type": "string"}
@@ -96,6 +81,29 @@ class Server:
         self.build = build_info()
         self.database = database
         self.session: BrowserSession | None = None
+        self.shared: Client | None = None
+        self.reset_error = ""
+
+    async def prepare(self, args: Act | Snapshot | Reset) -> None:
+        if not isinstance(args, Reset) and (self.session or self.shared):
+            return
+        if self.session:
+            await self.session.close()
+        cfg = load_config()
+        if cfg.browser.shared and (not isinstance(args, Reset) or args.reload_auth):
+            if self.session:
+                self.session.conn.close()
+                self.session = None
+            if not self.shared or self.shared.lost:
+                self.shared = Client(cfg, self.build)
+        else:
+            if self.shared:
+                self.shared.close()
+                self.shared = None
+            if self.session:
+                self.session.cfg = cfg
+            else:
+                self.session = BrowserSession(cfg, db.connect(self.database))
 
     async def call(self, args: Act | Snapshot | Reset) -> dict[str, Any]:
         start = monotonic_ns()
@@ -107,31 +115,50 @@ class Server:
             size, ms = usage(text.encode())
             return content(f"{text}\nusage bytes={size} ms={ms}")
 
+        if self.reset_error and not isinstance(args, Reset):
+            return content(self.reset_error, True)
         try:
-            if self.session is None:
-                self.session = BrowserSession(load_config(), db.connect(self.database))
-            elif isinstance(args, Reset):
-                await self.session.close()
-                self.session.cfg = load_config()
+            await self.prepare(args)
         except (OSError, sqlite3.Error, ValueError):
-            message = "Run /dokimos:setup and check .dokimos/config.toml."
             if self.session:
                 # Preserve the stopped session and its pending events until an explicit reset succeeds.
-                self.session.reset_error = message
-            return content(message, True)
+                self.session.reset_error = SETUP
+            if self.shared:
+                self.reset_error = SETUP
+            return content(SETUP, True)
         try:
-            if isinstance(args, Reset):
+            self.reset_error = ""
+            if self.shared:
+                if isinstance(args, Reset):
+                    self.reset_error = "Shared reset failed. Ask before retrying browser_reset."
+                reply = await self.shared.call(Request.tool(args))
+                if reply.error:
+                    return content(reply.error, True)
+                self.reset_error = ""
+                if isinstance(args, Reset):
+                    return measured(f"{self.build}\n{reply.text}")
+                if isinstance(args, Snapshot):
+                    return measured(reply.text)
+                if reply.result is None:
+                    return content(SETUP, True)
+                result = reply.result
+            elif not self.session:
+                return content(SETUP, True)
+            elif isinstance(args, Reset):
                 pending = await self.session.reset(args.reload_auth)
                 mode = "Saved profile" if args.reload_auth else "Temporary browser without saved sign-in"
-                reset = f"Closed any prior session on this connection. {mode} opened."
+                reset = (
+                    f"Detached from shared mode. {mode} opened."
+                    if self.session.cfg.browser.shared
+                    else f"Closed any prior session on this connection. {mode} opened."
+                )
                 check = "Verify sign-in and workspace selection before protected actions."
                 return measured(f"{self.build}\n{reset} {check}{pending}")
-            if isinstance(args, Snapshot):
+            elif isinstance(args, Snapshot):
                 return measured(await self.session.snapshot(**msgspec.structs.asdict(args)))
-            result = await self.session.act(**msgspec.structs.asdict(args))
-            body = msgspec.structs.asdict(result)
-            if result.field_state is msgspec.UNSET:
-                del body["field_state"]
+            else:
+                result = await self.session.act(**msgspec.structs.asdict(args))
+            body = {k: v for k, v in msgspec.structs.asdict(result).items() if v is not msgspec.UNSET}
             body["usage"] = usage(msgspec.json.encode(body))
             return content(msgspec.json.encode(body).decode(), not result.ok)
         except ValueError as exc:
@@ -227,6 +254,8 @@ async def _serve(server: Server) -> None:
         pipe.close()
         for sig in (signal.SIGTERM, signal.SIGINT):
             loop.remove_signal_handler(sig)
+        if server.shared:
+            server.shared.close()
         if server.session:
             try:
                 await server.session.close()

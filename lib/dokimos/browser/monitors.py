@@ -49,8 +49,18 @@ class Monitor:
         if testing:
             page.on("popup", self._popup)
             page.on("download", lambda _: self._document("download"))
-            page.context.on("page", self._extra_page)
+            self.context = page.context
+            self.listen()
             self.stopped = len(page.context.pages) > 1
+
+    def listen(self) -> None:
+        self.context.on("page", self._extra_page)
+        self.listening = True
+
+    def close(self) -> None:
+        if self.listening:
+            self.context.remove_listener("page", self._extra_page)
+            self.listening = False
 
     @staticmethod
     def _empty() -> dict[str, int]:
