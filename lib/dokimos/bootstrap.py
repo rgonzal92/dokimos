@@ -196,8 +196,9 @@ def stamp(folder: Path) -> str:
 
 def publish(folder: Path, key: str, abi: str) -> None:
     path = folder.parent / f"verified-{key}-{PLATFORM}-{abi}"
+    identity = stamp(folder)
     with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as tmp:
-        tmp.write(f"{folder.name}\n{stamp(folder)}\n")
+        tmp.write(f"{folder.name}\n{identity}\n")
     Path(tmp.name).replace(path)
 
 

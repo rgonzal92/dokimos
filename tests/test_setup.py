@@ -496,6 +496,10 @@ if [ "$CHANGE" = yes ]; then echo >> uv.lock; fi
     assert saved == bootstrap.stamp(data / folder)
     assert launch("run") == folder
     (data / folder / ".ready").unlink()
+    before = set(data.iterdir())
+    with pytest.raises(subprocess.CalledProcessError):
+        bootstrap.publish(data / folder, "missing", "cp312")
+    assert set(data.iterdir()) == before
     assert launch("--check") == f"APPROVAL_REQUIRED {lock}"
     with pytest.raises(SystemExit, match="/dokimos:setup"):
         launch("run")

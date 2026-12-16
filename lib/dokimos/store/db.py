@@ -103,10 +103,12 @@ def connect(db_path: Path) -> sqlite3.Connection:
         _enable_wal(conn)
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         if version == 0:
+            from importlib.resources import files
+
             with write(conn):
                 # Another process may have initialized the database while we waited.
                 if conn.execute("PRAGMA user_version").fetchone()[0] == 0:
-                    schema = Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
+                    schema = files("dokimos.store").joinpath("schema.sql").read_text(encoding="utf-8")
                     if sha256(schema.encode()).hexdigest() != SCHEMA_SHA256:
                         raise sqlite3.DatabaseError("Unexpected schema. Check the Dokimos installation.")
                     conn.executescript(schema)
