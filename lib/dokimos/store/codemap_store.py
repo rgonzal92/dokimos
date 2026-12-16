@@ -211,7 +211,13 @@ def link(
             conn.execute("DELETE FROM code_edges WHERE src=?", (idx,))
         for kind, target in set(item.refs):
             source, _, name = target.rpartition("#")
-            if source.startswith("."):
+            if kind == "inner":
+                targets = {
+                    n
+                    for n in lookup.get(("function", name.lower()), set())
+                    if files[n] == files[idx] and nodes[n].name == name
+                }
+            elif source.startswith("."):
                 base = posixpath.normpath(posixpath.join(posixpath.dirname(path), source))
                 targets = lookup.get((repo + ":" + re.sub(r"\.[jt]sx?$", "", base), name.lower()), set())
                 if len(targets) != 1:

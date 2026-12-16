@@ -2,7 +2,7 @@
 
 import re
 
-from dokimos.codemap.graph import Graph, Partial
+from dokimos.codemap.graph import Graph
 from dokimos.store.evidence import PRIVATE
 from dokimos.store.findings import normalize_route
 
@@ -50,7 +50,15 @@ VARIANTS = {
 
 def words(value: str) -> set[str]:
     value = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[A-Za-z])(?=\d)", " ", value)
-    return {VARIANTS.get(w, w) for w in re.findall(r"[^\W_]+", value.casefold())}
+
+    def singular(w: str) -> str:
+        if w in VARIANTS:
+            return VARIANTS[w]
+        if len(w) > 3 and w.endswith("s") and not w.endswith(("ss", "us", "is")):
+            return w[:-1]
+        return w
+
+    return {singular(w) for w in re.findall(r"[^\W_]+", value.casefold())}
 
 
 def pattern(path: str) -> str:
@@ -122,21 +130,23 @@ def search_ids(g: Graph, terms: set[str], primary: bool) -> set[int]:
     if primary:
         rows = g.conn.execute(
             """SELECT n.node_id FROM code_fts JOIN code_nodes n ON code_fts.rowid=n.node_id
-              WHERE code_fts MATCH ? AND n.kind='component' AND coverage(n.name)>=2 LIMIT 101""",
+              WHERE code_fts MATCH ? AND n.kind='component' AND coverage(n.name)>=2
+              ORDER BY n.repo_id,n.rel_path,n.name LIMIT 101""",
             (query,),
-        )
+        ).fetchall()
     else:
-        rows = g.conn.execute(
-            """SELECT n.node_id FROM code_fts JOIN code_nodes n ON code_fts.rowid=n.node_id
+        sql = """SELECT n.node_id FROM code_fts JOIN code_nodes n ON code_fts.rowid=n.node_id
               WHERE code_fts MATCH ?
               AND n.kind NOT IN ('unresolved','guard','storage_key','flag','query_param')
-              ORDER BY coverage(n.name) DESC,n.repo_id,n.rel_path,n.kind,n.name LIMIT 101""",
-            (query,),
-        )
-    result = {r[0] for r in rows}
-    if len(result) > 100:
-        raise Partial
-    return result
+              AND (? OR coverage(n.name)>0 OR EXISTS(
+                SELECT 1 FROM json_each(n.attrs,'$.aliases') WHERE coverage(value)>0))
+              ORDER BY coverage(n.name) DESC,n.repo_id,n.rel_path,n.kind,n.name LIMIT 101"""
+        hits = g.conn.execute(sql, (query, False)).fetchall()
+        rows = hits or g.conn.execute(sql, (query, True)).fetchall()
+    found = [r[0] for r in rows]
+    if len(found) > 100:
+        g.gaps.add("partial: additional search hits omitted")
+    return set(found[:100])
 
 
 def controls(g: Graph, terms: set[str]) -> list[str]:
@@ -172,7 +182,7 @@ def find(g: Graph, phrase: str) -> tuple[tuple[int, int] | None, list[str]]:
     reasons: list[tuple[int, str]] = []
     qualified: dict[int, int] = {}
     ancestors: dict[int, set[int]] = {}
-    uncertain = False
+    uncertain = any(warning.startswith("partial:") for warning in g.gaps)
     for candidate in sorted(matches):
         parents = g.walk({candidate}, reverse=True, render=bool(primary))
         ancestors[candidate] = parents
@@ -187,7 +197,7 @@ def find(g: Graph, phrase: str) -> tuple[tuple[int, int] | None, list[str]]:
                 g.gaps.add("No mapped render for " + shown(node.key))
             reasons.append((0, "Unmapped lead " + shown(node.key)))
             continue
-        if len(routes) > 1 or parents & g.contested:
+        if len(routes) > 1 or parents & (g.contested | g.tentative):
             uncertain = True
         for root, path in routes.items():
             branch = {root}
@@ -223,11 +233,28 @@ def find(g: Graph, phrase: str) -> tuple[tuple[int, int] | None, list[str]]:
     if len(choices) == 1 and not uncertain:
         focus = next(iter(choices))
         return (qualified[focus], focus), []
+    if primary:
+        reasons.extend(fallback(g, terms, primary))
     leads = [s for _, s in sorted(reasons)]
     leads = controls(g, terms) + leads
     if not leads:
         return None, ["No match in indexed vocabulary. Check a name or route."]
     return None, ["Choose a Page or definition."] + list(dict.fromkeys(leads))[:5]
+
+
+def fallback(g: Graph, terms: set[str], exclude: set[int]) -> list[tuple[int, str]]:
+    leads = []
+    for candidate in sorted(search_ids(g, terms, False) - exclude):
+        parents = g.walk({candidate}, reverse=True)
+        node = g.nodes[candidate]
+        for path in g.roots(parents).values():
+            leads.append(
+                (
+                    -len(words(node.item.name) & terms),
+                    f"{shown(normalize_route(path))}  {shown(node.key)}  possible match",
+                )
+            )
+    return leads
 
 
 def _descend(g: Graph, root: int, allowed: set[int]) -> set[int]:

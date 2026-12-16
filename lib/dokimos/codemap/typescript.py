@@ -12,7 +12,7 @@ READS = {
     "query_param": r"""(?:params|searchParams|query|URLSearchParams\([^)]*\))\.get\(['"]([\w.-]+)""",
     "storage_key": r"""(?:local|session)Storage\.getItem\(['"]([\w.-]+)""",
     "store": r"\buse(\w*Store)\(",
-    "api": r"""(?:fetch|axios\.\w+)\(\s*['"\x60]([^'"\x60?]+)""",
+    "api": r"""(?:fetch|axios\.\w+)\(\s*['"\x60]([^'"\x60?#]+)""",
 }
 
 
@@ -60,6 +60,12 @@ def extract(root: SgNode) -> list[Symbol]:
             item.forwards = bool(re.fullmatch(r"\{\s*return\s+\w+\([\w,\s]*\)\s*;?\s*\}", body.text()))
         if name.startswith("use"):
             item.aliases.append(name[3:])
+        if kind == "function":
+            # Preserve nested declaration ownership for legacy impact, even before a call is known.
+            for parent in decl.ancestors():
+                if outer := owners.get(parent.range().start.index):
+                    outer.refs.append(("inner", name))
+                    break
         owners[decl.range().start.index] = item
         result.append(item)
     module_symbol = Symbol("module", "module", 1)

@@ -6,7 +6,7 @@ from pathlib import Path
 from urllib.parse import urljoin
 
 from dokimos.codemap.impact import compute_impact
-from dokimos.codemap.sync import git, sync_repos
+from dokimos.codemap.sync import MapChanged, git, sync_repos
 from dokimos.core.config import WorkspaceConfig
 from dokimos.core.sanitize import cap_lines, fence
 from dokimos.jira.client import Ticket, read_ticket, ticket_key
@@ -52,7 +52,7 @@ def _matches(conn: sqlite3.Connection, ticket: Ticket) -> list[str]:
         for r in conn.execute(
             """SELECT repo_id||':'||rel_path FROM code_fts
         JOIN code_nodes ON node_id=code_fts.rowid
-        WHERE code_fts MATCH ? AND kind!='unresolved' ORDER BY rank LIMIT 12""",
+        WHERE code_fts MATCH ? AND kind NOT IN ('unresolved','function') ORDER BY rank LIMIT 12""",
             (query,),
         )
     ]
@@ -60,9 +60,15 @@ def _matches(conn: sqlite3.Connection, ticket: Ticket) -> list[str]:
 
 def packet(conn: sqlite3.Connection, config: WorkspaceConfig, target: str, paste: str | None = None) -> str:
     try:
-        stats = sync_repos(conn, config.repos, knowledge=config.knowledge)
+        try:
+            stats = sync_repos(conn, config.repos, knowledge=config.knowledge)
+        except MapChanged:
+            stats = sync_repos(conn, config.repos, knowledge=config.knowledge)
         mapping = f"parsed={stats['parsed']} reused={stats['reused']}"
         warning = f"{stats['unresolved']} unresolved source references" if stats["unresolved"] else ""
+    except MapChanged:
+        mapping = "fallback"
+        warning = "[WARN] Sources changed during refresh. Using the last saved map."
     except OSError:
         mapping = "fallback"
         warning = "[WARN] Source folder unavailable. Using the last saved map."

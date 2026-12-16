@@ -13,6 +13,22 @@ from urllib.parse import urlsplit
 import msgspec
 
 
+def personal_storage(*, create: bool = False) -> Path:
+    home = Path.home()
+    root = home / ".local/share/dokimos"
+    if not home.is_absolute() or ".." in home.parts or root.is_relative_to(Path.cwd()):
+        raise ValueError("Keep private Dokimos data outside the application.")
+    for part in reversed(root.parents):
+        if create and part.is_relative_to(home) and part != home:
+            part.mkdir(mode=0o700, exist_ok=True)
+        info = part.lstat()
+        sticky = info.st_uid == 0 and info.st_mode & stat.S_ISVTX and part in home.parents
+        unsafe = info.st_mode & 0o022 and not sticky
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, os.getuid()) or unsafe:
+            raise ValueError(f"Unsafe private directory component: {part.name}")
+    return root
+
+
 def _matches(url: str, hosts: tuple[str, ...]) -> bool:
     parsed = urlsplit(url)
     return any(host.lower() in (parsed.hostname, parsed.netloc.lower()) for host in hosts)

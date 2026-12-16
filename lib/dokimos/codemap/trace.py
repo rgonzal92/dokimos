@@ -155,7 +155,10 @@ def paths(g: Graph, selected: set[int]) -> dict[int, set[tuple[str, tuple[str, .
                         else ()
                     )
                     if len(chain) > 300 or any(len(v) > 160 for v in actual) or len(contexts[dst]) >= 32:
-                        raise Partial
+                        g.gaps.add(
+                            "partial: additional caller conditions unknown at " + safe(g.nodes[dst].site)
+                        )
+                        continue
                     contexts[dst].add((chain, actual))
             g.check()
     return contexts
@@ -168,6 +171,7 @@ class Explanation:
         self.facts: list[str] = []
         self.proof: list[str] = []
         self.sites: set[str] = set()
+        self.wrappers: set[int] = set()
         self.keys: set[str] = set()
         self.nodes: set[int] = set()
         self.refs: set[str] = set()
@@ -193,18 +197,28 @@ class Explanation:
                     if parent in reachable and parent not in parents:
                         parents.add(parent)
                         pending.append(parent)
-            self.nodes.update(parents)
-            related = {
-                n
-                for p in parents
-                for kind, n in g.out[p]
-                if kind in {"call", "event", "store", "operation", "api"}
+            descendants = g.walk({focus})
+            self.nodes.update(parents | descendants)
+            self.wrappers = parents - descendants
+            # A sibling click handler can prepare state consumed by the focused view.
+            uses = {
+                word
+                for n in self.nodes
+                for e in g.nodes[n].item.effects
+                for word in re.findall(r"\w+", e.subject + " " + e.value + " " + e.when)
+                if word[:1].islower()
             }
-            self.nodes.update(g.walk({focus} | related))
+            setters = {"set" + v[:1].upper() + v[1:] for v in uses}
+            for ancestor in self.wrappers:
+                for kind, n in g.out[ancestor]:
+                    if kind == "event" and any(
+                        e.action == "sets" and e.subject in setters for e in g.nodes[n].item.effects
+                    ):
+                        self.nodes.add(n)
         else:
             self.nodes.update(g.walk({root}))
-        self.head.extend(memories(g, origin.item.name))
-        self.refs.add(self.citation(origin))
+            self.head.extend(memories(g, origin.item.name))
+        self.refs.add(self.citation(g.nodes[focus] if focus is not None else origin))
 
     def citation(self, node: Node) -> str:
         return self.g.generation[:12] + "." + node.item.kind + ":" + safe(node.key)
@@ -254,7 +268,13 @@ class Explanation:
                     g.gaps.add("Multiple possible writers for " + safe(key))
                 if not writers:
                     g.gaps.add("No indexed writer for " + safe(key))
-                for idx, path in g.roots(g.walk(writers, reverse=True)).items():
+                ancestors = g.walk(writers, reverse=True)
+                editors = g.roots(ancestors)
+                if writers and not editors:
+                    g.gaps.add("No mapped editor for " + safe(key))
+                self.wrappers.update(ancestors - writers - self.nodes)
+                self.nodes.update(ancestors)
+                for idx, path in sorted(editors.items(), key=lambda pair: pair[1]):
                     self.facts.append(
                         f"Possible editor {safe(normalize_route(path))} for {safe(key)} "
                         f"({safe(g.nodes[idx].site)})"
@@ -330,7 +350,15 @@ class Explanation:
         if self.refs and g.generation and "[withheld]" not in sorted(self.refs)[0]:
             summary.append("Proof --cite " + sorted(self.refs)[0])
         g.check()
-        return self.head + summary + list(dict.fromkeys(self.facts))
+
+        def priority(line: str) -> int:
+            if line.startswith(("expected ", "declared", "observed ")):
+                return 0
+            if line.startswith(("Component ", "Candidate ", "Guard present")):
+                return 3
+            return 1 if " if " in line or "event " in line else 2
+
+        return self.head + summary + sorted(dict.fromkeys(self.facts), key=priority)
 
     def explain_node(self, node: Node) -> None:
         g = self.g
@@ -359,6 +387,13 @@ class Explanation:
             return
         details = rules(node)
         for effect in item.effects:
+            if node.id in self.wrappers:
+                if effect.action in {"requests", "calls", "displays", "writes"}:
+                    continue
+                if effect.action == "renders" and not any(
+                    n in self.nodes and g.nodes[n].item.name == effect.subject for _, n in g.out[node.id]
+                ):
+                    continue
             self.events |= effect.action == "event"
             line = f"{name} {describe(effect)} ({safe(node.repo + ':' + node.path)}:{effect.line})"
             self.proof.append(line)
@@ -366,24 +401,40 @@ class Explanation:
                 continue
             if effect.action == "renders" and not effect.when:
                 continue
-            self.facts.append(line)
-            if effect.action in {"sets", "writes", "returns", "throws", "activates"}:
+            variants = []
+            if effect.action in {"sets", "writes", "returns", "throws", "requests", "displays", "reads"}:
                 for guard, values in sorted(self.contexts.get(node.id, ())):
                     args = dict(zip(item.parameters, values, strict=False))
                     when = " && ".join(filter(None, (guard, substitute(effect.when, args))))
-                    if when and when != effect.when or (args and effect.when):
-                        bound = Effect(
-                            effect.line, effect.action, effect.subject, substitute(effect.value, args), when
-                        )
-                        self.facts.append(f"Via caller {name} {describe(bound)} ({site})")
+                    value = (
+                        substitute(effect.value, args)
+                        if effect.action in {"writes", "sets"}
+                        else effect.value
+                    )
+                    subject = (
+                        substitute(effect.subject, args)
+                        if effect.action in {"returns", "displays"}
+                        else effect.subject
+                    )
+                    if (when, value, subject) != (effect.when, effect.value, effect.subject):
+                        bound = Effect(effect.line, effect.action, subject, value, when)
+                        at = safe(node.repo + ":" + node.path) + ":" + str(effect.line)
+                        variants.append(f"Via caller {name} {describe(bound)} ({at})")
+            if variants:
+                self.facts.extend(variants)
+                self.proof.extend(variants)
+            else:
+                self.facts.append(line)
             if "?" in line.replace("??", ""):
                 g.gaps.add("Unsupported expression at " + site)
-        if any(e.action == "requests" for e in item.effects) and not any(
-            e.action == "sets" and "===" in e.when and ".key" in e.when for e in item.effects
+        if (
+            node.id not in self.wrappers
+            and any(e.action == "requests" for e in item.effects)
+            and not any(e.action == "sets" and "===" in e.when and ".key" in e.when for e in item.effects)
         ):
             g.gaps.add("Response ordering unverified at " + site)
         if item.kind == "component" and not any(e.action == "renders" and e.when for e in item.effects):
-            self.facts.append("Component " + defn)
+            self.facts.append(f"Component {name} ({site})")
         for rule in details:
             self.proof.append("  " + rule)
             self.facts.append(f"{name} {rule} ({site})")
@@ -474,7 +525,10 @@ def subject(g: Graph, key: str, criterion: bool) -> list[str]:
             else:
                 starts.update(i for i, _ in g.setting(name))
                 report.keys.add(name)
-    roots = g.roots(g.walk(starts, reverse=True))
+    ancestors = g.walk(starts, reverse=True)
+    report.nodes.update(ancestors)
+    report.wrappers.update(ancestors - starts)
+    roots = g.roots(ancestors)
     for root, path in sorted(roots.items(), key=lambda pair: pair[1]):
         report.head.append(
             "Related Page " + safe(normalize_route(path)) + " (" + safe(g.nodes[root].site) + ")"
@@ -506,7 +560,22 @@ def proof(g: Graph, reference: str, page: int) -> list[str]:
 def output(lines: list[str], gaps: set[str], start: float, short: bool) -> str:
     cap = 1200 if short else 3000
     body: list[str] = []
-    entries = ["Gap: " + s for s in sorted(gaps)] + lines
+    grouped: dict[str, list[str]] = defaultdict(list)
+    for warning in sorted(gaps):
+        grouped[warning.partition(" at ")[0]].append(warning)
+    notices = []
+    for group in grouped.values():
+        notices.append("Gap: " + group[0] + (f" (+{len(group) - 1} more)" if len(group) > 1 else ""))
+    notices.sort(
+        key=lambda line: (
+            not line.startswith(("Gap: Potential", "Gap: Historical", "Gap: partial", "Gap: Reviewed"))
+        )
+    )
+    limit = 2 if short else 6
+    entries = notices[:limit]
+    if len(notices) > limit:
+        entries.append(f"partial: {len(notices) - limit} gap groups omitted. Narrow the scope.")
+    entries += lines
     size = 0
     for line in entries:
         line = evidence_text(line.replace("\n", " ").replace("\r", " "))

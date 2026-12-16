@@ -73,6 +73,10 @@ def parse_file(path: str, role: str, source: str) -> tuple[list[Symbol], store.S
     return typescript.extract(root), [], 0
 
 
+class MapChanged(ValueError):
+    """Transient conflict while assembling a generation."""
+
+
 def sync_repos(
     conn: sqlite3.Connection,
     repos: tuple[Repo, ...],
@@ -163,20 +167,20 @@ def sync_repos(
             Path(folder) / path for folder, _, _ in updated.values() for path in _sources(Path(folder))
         }
         if current != versions.keys():
-            raise ValueError("Map inputs changed")
+            raise MapChanged("Map inputs changed")
         for file, stamp in versions.items():
             info = file.stat()
             if stamp != (info.st_ino, info.st_size, info.st_ctime_ns):
-                raise ValueError("Map inputs changed")
+                raise MapChanged("Map inputs changed")
         with db.write(conn):
             if (
                 evidence.meta(conn, evidence.GENERATION) != generation
                 or evidence.publish(conn, entries) != published
             ):
-                raise ValueError("Concurrent map update")
+                raise MapChanged("Concurrent map update")
             for entry in entries:
                 if evidence.load_entry(entry.spec, Path(updated[entry.spec.repo][0])) != entry:
-                    raise ValueError("Evidence changed")
+                    raise MapChanged("Evidence changed")
             evidence.put(conn, evidence.GENERATION, fingerprint)
             evidence.put(conn, "knowledge:revision", str(evidence.REVISION))
             evidence.put(conn, "knowledge:inputs", evidence.fingerprint(knowledge))
