@@ -20,7 +20,7 @@ FORWARD = """
 WITH RECURSIVE walk(id) AS (
  SELECT value FROM json_each(?)
  UNION SELECT e.dst FROM walk JOIN code_edges e ON e.src=walk.id
- WHERE e.kind NOT IN ('guard','flag','storage_key','query_param','import')
+ WHERE e.kind NOT IN ('guard','flag','storage_key','query_param','import','inner')
  LIMIT ?
 )
 SELECT id FROM walk
@@ -34,7 +34,7 @@ BACKWARD = """
 WITH RECURSIVE walk(id) AS (
  SELECT value FROM json_each(?)
  UNION SELECT e.src FROM walk JOIN code_edges e ON e.dst=walk.id
- WHERE e.kind NOT IN ('guard','flag','storage_key','query_param','import')
+ WHERE e.kind NOT IN ('guard','flag','storage_key','query_param','import','inner')
  LIMIT ?
 )
 SELECT id FROM walk
@@ -99,10 +99,10 @@ class Graph:
         self.offline = any(not p.is_dir() for p in roots.values())
         if self.generation and evidence.meta(conn, "knowledge:revision") != str(evidence.REVISION):
             raise ValueError("Refresh application extraction")
-        self.entries = evidence.read_entries(conn, roots, cfg.knowledge) if not self.offline else []
+        self.gaps: set[str] = set()
+        self.entries = evidence.read_entries(conn, roots, cfg.knowledge, self.gaps)
         self.compress = not self.entries
         self.jumps: dict[int, int] = {}
-        self.gaps: set[str] = set()
         if not self.generation:
             self.gaps.add("Legacy source map. Sync for conditions and current citations.")
         if evidence.meta(conn, "knowledge:gaps") not in ("", "[]"):
@@ -162,7 +162,7 @@ class Graph:
         for src, dst, kind in self.conn.execute(
             """
             SELECT src,dst,kind FROM code_edges WHERE src IN (SELECT value FROM json_each(?))
-            AND kind NOT IN ('guard','flag','query_param','storage_key','import') LIMIT ?""",
+            AND kind NOT IN ('guard','flag','query_param','storage_key','import','inner') LIMIT ?""",
             (ids(sources), 32001 - self.count),
         ):
             self.count += 1
@@ -179,16 +179,16 @@ class Graph:
                 continue
             chosen: set[tuple[str, int]] = set()
             for kind, target in set(owner.item.refs):
-                if kind in EXCLUDED or kind == "import":
+                if kind in EXCLUDED or kind in {"import", "inner"}:
                     continue
                 candidates = self.resolve(owner, target, raw[src][kind])
                 if kind == "api":
                     verbs = {
                         e.value for e in owner.item.effects if e.action == "requests" and e.subject == target
                     }
-                    if not verbs and self.generation:
-                        candidates = set()
-                    if verbs:
+                    if "?" in verbs or not verbs:
+                        self.unmatched[src].add("endpoint method ambiguous")
+                    else:
                         selected = set()
                         for i in candidates:
                             endpoints = {e.value for e in self.nodes[i].item.effects if e.action == "handles"}

@@ -26,11 +26,14 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
     labels = {}
     start = set()
     components = set()
+    helpers = set()
     for node, kind, name, repo, path in conn.execute(
-        "SELECT node_id,kind,name,repo_id,rel_path FROM code_nodes "
-        "WHERE kind NOT IN ('unresolved','function')"
+        "SELECT node_id,kind,name,repo_id,rel_path FROM code_nodes WHERE kind!='unresolved'"
     ):
         labels[node] = name
+        if kind == "function":
+            helpers.add(node)
+            continue
         if kind == "component":
             components.add(node)
         if name.lower() in targets_lower or path in names or f"{repo}:{path}" in names:
@@ -38,10 +41,10 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
     graph: dict[int, list[int]] = defaultdict(list)
     business: dict[int, list[int]] = defaultdict(list)
     for src, dst, kind in conn.execute("SELECT src,dst,kind FROM code_edges ORDER BY src,dst"):
-        if src not in labels or dst not in labels or kind in {"call", "event"}:
+        if kind in {"call", "event"} or (dst in helpers and kind != "inner"):
             continue
         graph[src].append(dst)
-        if kind in {"render", "store", "operation", "api"}:
+        if kind in {"render", "store", "operation", "api", "inner"}:
             business[src].append(dst)
     forward = paths_from(business, start)
     pages = conn.execute(
@@ -72,9 +75,18 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
         if page["page_id"] in reasons:
             continue
         chosen.append(page)
-        reason = "exact route" if not tier else " → ".join(labels[n] for n in steps[1:]) or route
+        reason = (
+            "exact route"
+            if not tier
+            else " → ".join(labels[n] for n in steps[1:] if n not in helpers) or route
+        )
         if tier == 2:
-            reason = "shared " + reason + " ← " + " ← ".join(labels[n] for n in reversed(forward[via][:-1]))
+            reason = (
+                "shared "
+                + reason
+                + " ← "
+                + " ← ".join(labels[n] for n in reversed(forward[via][:-1]) if n not in helpers)
+            )
         reasons[page["page_id"]] = reason
         if tier == 1:
             related.add(next((n for n in reversed(steps) if n in components), via))
@@ -84,8 +96,10 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
     chain, rules = [], []
     for row in conn.execute(
         """SELECT n.*,group_concat(DISTINCT d.name) AS targets FROM code_nodes n
-            LEFT JOIN code_edges e ON e.src=n.node_id LEFT JOIN code_nodes d ON d.node_id=e.dst
-            WHERE n.node_id IN (SELECT value FROM json_each(?)) GROUP BY n.node_id ORDER BY n.node_id""",
+            LEFT JOIN code_edges e ON e.src=n.node_id
+            LEFT JOIN code_nodes d ON d.node_id=e.dst AND d.kind!='function'
+            WHERE n.kind!='function' AND n.node_id IN (SELECT value FROM json_each(?))
+            GROUP BY n.node_id ORDER BY n.node_id""",
         (included,),
     ):
         anchor = f"{row['repo_id']}:{row['rel_path']}:{row['line']}"

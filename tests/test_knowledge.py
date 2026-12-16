@@ -187,10 +187,12 @@ def declaration(root: Path, purpose: str = "requirement") -> Path:
     return file
 
 
-def test_personal_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_personal_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> None:
     signals(tmp_path)
     file = declaration(tmp_path)
-    home = tmp_path / "home"
+    home = tmp_path_factory.mktemp("owner") / "home"
     monkeypatch.setenv("HOME", str(home))
     command(tmp_path, "map", "sync")
     digest = command(tmp_path, "knowledge", "record", "--", str(file)).split()[-1]
@@ -206,6 +208,23 @@ def test_personal_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     result = command(tmp_path, "trace", "--criterion", "R1")
     assert "expected [R1 Site/Viewer]" in result and "LatestStatus" in result
     assert "all(site.panels eq True, not(archived eq True))" in result
+    web = tmp_path / "web"
+    offline = tmp_path / "offline"
+    web.rename(offline)
+    historical = command(tmp_path, "trace", "--criterion", "R1")
+    assert "Historical only" in historical and "expected [R1" in historical
+    offline.rename(web)
+    allow.parent.parent.chmod(0o777)
+    assert "LatestStatus" not in command(tmp_path, "trace", "/signals")
+    allow.parent.parent.chmod(0o700)
+    with monkeypatch.context() as local:
+        local.setenv("HOME", str(tmp_path / "web"))
+        unsafe = tmp_path / "web/.local/share/dokimos/knowledge.allow"
+        unsafe.parent.mkdir(mode=0o700, parents=True)
+        unsafe.write_text(digest)
+        unsafe.chmod(0o600)
+        assert "LatestStatus" not in command(tmp_path, "trace", "/signals")
+    assert command(tmp_path, "knowledge", "record", "web/../web/R1.json").endswith(digest + "\n")
     allow.write_text("")
     assert "LatestStatus" not in command(tmp_path, "find", QUESTION)
     allow.write_text(digest)
@@ -311,7 +330,8 @@ class SaveValidator : AbstractValidator<SaveReport> {
         assert expected in output, output
     assert "Potential conflict" not in output
     assert "partial:" not in output
-    assert "Via caller step63 sets setAvailable true if (profile && canView) && (((interval >= 5)" in output
+    assert "Via caller step63 sets setAvailable true if !(!canRead) && (active && !archived)" in output
+    assert "(profile && canView) && (((interval >= 5)" in output
     service.write_text(service.read_text().replace("To(5)", "To(10)"))
     assert "parsed=1" in command(tmp_path, "map", "sync")
     changed = command(tmp_path, "trace", "--setting", "report.interval")
@@ -325,9 +345,11 @@ class SaveValidator : AbstractValidator<SaveReport> {
     )
 
 
-def test_conflicting_roles_and_observation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_conflicting_roles_and_observation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> None:
     signals(tmp_path)
-    home = tmp_path / "home"
+    home = tmp_path_factory.mktemp("owner") / "home"
     monkeypatch.setenv("HOME", str(home))
     allow = home / ".local/share/dokimos/knowledge.allow"
     allow.parent.mkdir(parents=True, mode=0o700)
@@ -422,7 +444,11 @@ def test_search_scope_and_limits(tmp_path: Path) -> None:
         assert "Specify" in ask("open the")
         with pytest.raises(ValueError):
             ask("f" * 161)
-        assert "Focus" not in ask(QUESTION + " delete")
+        for phrase in (QUESTION + " delete", "SidePanelStore"):
+            choices = ask(phrase)
+            assert "Focus" not in choices and "/signals" in choices and "work limit" not in choices
+        assert "Focus" in ask("side panels")
+        assert "Footer" in ask("footer")
         assert "Focus" not in query(conn, cfg, time.monotonic(), "/signals", focus="PayInvoice")
         page = navigation.ensure_page(conn, "/signals/:id")
         navigation.ensure_page(conn, "/signals/:signalId")
@@ -558,3 +584,127 @@ function Report{i}Detail(){{step0(row{i});return <div>{{row{i}.label}}</div>}}
         assert sync_repos(conn, cfg.repos)["parsed"] == 1
     replay(True)
     assert probes == 100
+
+
+def test_focused_handlers_and_editor_guards(tmp_path: Path) -> None:
+    signals(tmp_path)
+    web = tmp_path / "web"
+    route = web / "routes.tsx"
+    route.write_text(
+        route.read_text().replace("Component:Policy", "Component:AdminShell")
+        + "function AdminShell(){return isAdmin && <Policy/>}"
+    )
+    (web / "Policy.tsx").write_text("""
+import {setSitePanels} from './save'
+export function Policy(){
+ if(!approved) { /* logged */ warn(); return null }
+ setSitePanels(edited)
+}
+""")
+    (web / "save.ts").write_text('export function setSitePanels(x){writeSetting("site.panels",x)}')
+    page = web / "Signals.tsx"
+    page.write_text(
+        page.read_text().replace("return <>", "fetch('/api/billing'); return <><BillingDrawer/>")
+        + "function BillingDrawer(){return <p>{account.balance}</p>}"
+    )
+    command(tmp_path, "map", "sync")
+    focused = command(tmp_path, "trace", "--focus", "SidePanel", "--", "/signals")
+    assert "isAdmin" in focused and "!(!approved)" in focused and "writes site.panels edited" in focused, (
+        focused
+    )
+    assert "BillingDrawer" not in focused and "billing" not in focused
+    assert "SignalCard.onClick" in focused and "Via caller SidePanel displays selected.label if" in focused
+    cite = focused.split("Proof --cite ")[1].splitlines()[0]
+    assert "web:Panel.tsx#SidePanel" in cite
+    proof = command(tmp_path, "trace", "--cite", cite)
+    assert "balance" not in proof and "billing" not in proof
+    related = command(tmp_path, "trace", "--setting", "site.panels")
+    assert "/settings" in related and "isAdmin" in related and "writes site.panels edited" in related
+
+
+def test_redirects_helpers_and_legacy_impact(tmp_path: Path) -> None:
+    signals(tmp_path)
+    web = tmp_path / "web"
+    (web / "Panel.tsx").write_text("""
+function setValue(x){setDisplayed(x)}
+export function SidePanel(){
+ const load=async()=>fetch('/api/details?expand=1')
+ setTimeout(tick,5)
+ setValue(current)
+ if (!allowed){ // reason
+   return null
+ } else { warn() }
+ fetch(`/api/details`)
+ for (const row of data){setSeen(row)}
+ return <div>{current.title}</div>
+}
+""")
+    command(tmp_path, "map", "sync")
+    out = command(tmp_path, "trace", "/signals")
+    assert "sets setDisplayed current" in out and "sets setTimeout" not in out
+    assert "handles Details GET" in out and "!(!allowed)" in out and "Unsupported expression" in out, out
+    assert "/signals" in command(tmp_path, "impact", "/api/details")
+    (web / "Panel.tsx").write_text("""
+export function SidePanel(){
+ const load=async()=>fetch('/api/details?expand=1')
+}
+""")
+    command(tmp_path, "map", "sync")
+    for action in ("impact", "context"):
+        out = command(tmp_path, action, "/api/details")
+        assert "/signals" in out and "function load" not in out, out
+
+
+def test_package_names_and_context_overflow(tmp_path: Path) -> None:
+    signals(tmp_path)
+    web = tmp_path / "web"
+    page = web / "Signals.tsx"
+    src = page.read_text()
+    page.write_text(src.replace("./Panel", "@acme/ui"))
+    command(tmp_path, "map", "sync")
+    assert "Focus " not in command(tmp_path, "find", QUESTION)
+    page.write_text(src)
+    parts = "".join(f"<Part{i}/>" for i in range(35))
+    helpers = "\n".join(f"function Part{i}(){{useState(); if(permit{i}) show(item{i})}}" for i in range(35))
+    (web / "Panel.tsx").write_text(
+        "import {useState} from 'react'\nfunction show(x){setOpen(x)}\n"
+        + helpers
+        + "\nexport function SidePanel(){if(!visible) return null; return <>"
+        + parts
+        + "</>}"
+    )
+    declaration(tmp_path, "contract")
+    command(tmp_path, "map", "sync")
+    out = command(tmp_path, "trace", "--focus", "SidePanel", "--", "/signals")
+    for item in ("Proof --cite", "partial: additional caller", "LatestStatus", "visible"):
+        assert item in out, out
+    assert "unresolved call" not in out and "work limit" not in out
+
+
+def test_context_handles_repeated_map_race(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from dokimos.codemap.sync import MapChanged
+    from dokimos.surface import context_packet
+
+    cfg = workspace(tmp_path)
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        attempts = 0
+
+        def race(*args: object, **kwargs: object) -> None:
+            nonlocal attempts
+            attempts += 1
+            raise MapChanged("busy")
+
+        monkeypatch.setattr(context_packet, "sync_repos", race)
+        out = context_packet.packet(conn, cfg, "/orders")
+        assert attempts == 2 and "last saved map" in out and "StatusBadge" in out
+
+
+def test_unmapped_primary_keeps_candidates(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    (tmp_path / "web/Unused.tsx").write_text("function CatalogOrders(){return null}")
+    command(tmp_path, "map", "sync")
+    leads = command(tmp_path, "find", "catalog orders")
+    assert "/orders" in leads and "Unused.tsx" in leads and "Focus " not in leads
+    plural = command(tmp_path, "find", "status badges")
+    assert "/orders" in plural and "/invoices" in plural

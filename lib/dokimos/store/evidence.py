@@ -13,7 +13,7 @@ from typing import Any, Literal
 import msgspec
 from blake3 import blake3
 
-from dokimos.core.config import KnowledgeInput, regular_file
+from dokimos.core.config import KnowledgeInput, personal_storage, regular_file
 from dokimos.store import db
 
 PRIVATE = re.compile("secret|password|passwd|credential|cookie|token|api.?key|session.?id|bearer", re.I)
@@ -177,8 +177,8 @@ def _read(path: Path, private: bool, limit: int = 16384) -> bytes:
 
 
 def grants() -> set[str]:
-    path = Path.home() / ".local/share/dokimos/knowledge.allow"
     try:
+        path = personal_storage() / "knowledge.allow"
         parent = path.parent.lstat()
         if parent.st_uid != os.getuid() or parent.st_mode != stat.S_IFDIR | 0o700:
             return set()
@@ -243,7 +243,7 @@ def publish(conn: sqlite3.Connection, entries: list[Entry]) -> str:
 
 
 def read_entries(
-    conn: sqlite3.Connection, roots: dict[str, Path], inputs: tuple[KnowledgeInput, ...]
+    conn: sqlite3.Connection, roots: dict[str, Path], inputs: tuple[KnowledgeInput, ...], gaps: set[str]
 ) -> list[tuple[Entry, str]]:
     published = msgspec.json.decode(meta(conn, PUBLISHED) or "[]", type=list[Entry])
     allowed = grants() if published else set()
@@ -260,6 +260,7 @@ def read_entries(
         elif spec.purpose == "link":
             label = "unverified lead"
         elif entry.grant not in allowed:
+            gaps.add("Reviewed evidence withheld. Check personal approvals.")
             continue
         else:
             label = {"requirement": "expected", "observation": "observed"}[spec.purpose]

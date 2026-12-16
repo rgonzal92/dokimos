@@ -72,14 +72,36 @@ def conditions(node: SgNode, owner: SgNode | None) -> str:
             for sibling in parent.children():
                 if sibling == node:
                     break
-                if sibling.kind() == "if_statement" and not sibling.field("alternative"):
-                    branch = sibling.field("consequence")
-                    if branch and branch.kind() == "statement_block":
-                        body = [n for n in branch.children() if n.is_named()]
-                        branch = body[0] if len(body) == 1 else None
-                    if branch and branch.kind() in {"return_statement", "throw_statement"}:
-                        parts.append(f"!({expression(sibling.field('condition'))})")
-        elif kind in {"switch_case", "switch_default", "for_statement", "while_statement", "catch_clause"}:
+                if sibling.kind() == "if_statement":
+                    exits = []
+                    for branch in (sibling.field("consequence"), sibling.field("alternative")):
+                        if branch and branch.kind() == "else_clause":
+                            branch = branch.children()[-1]
+                        if branch and branch.kind() == "statement_block":
+                            body = [n for n in branch.children() if n.is_named() and n.kind() != "comment"]
+                            if any(
+                                n.kind() in {"if_statement", "try_statement", "switch_statement"}
+                                for n in body
+                            ):
+                                parts.append("?")
+                            branch = body[-1] if body else None
+                        exits.append(
+                            bool(branch and branch.kind() in {"return_statement", "throw_statement"})
+                        )
+                    cond = expression(sibling.field("condition"))
+                    if any(exits):
+                        parts.append("?" if all(exits) else f"!({cond})" if exits[0] else cond)
+                    elif sibling.find(kind="return_statement") or sibling.find(kind="throw_statement"):
+                        parts.append("?")
+        elif kind in {
+            "switch_case",
+            "switch_default",
+            "for_statement",
+            "for_in_statement",
+            "do_statement",
+            "while_statement",
+            "catch_clause",
+        }:
             parts.append("?")
         node = parent
     result = " && ".join(reversed(parts))
@@ -100,7 +122,9 @@ def called(node: SgNode, item: Symbol, imports: dict[str, str], local: set[str],
             value = identifier(decl.text())
         return Effect(line, "writes" if name in WRITE else "reads", key(node), value, when)
     if name == "fetch" or name.startswith("axios."):
-        path = args[0].text()[1:-1] if args and args[0].kind() == "string" else ""
+        path = ""
+        if args and args[0].kind() in {"string", "template_string"}:
+            path = re.split("[?#]", args[0].text()[1:-1], maxsplit=1)[0]
         verb = "GET" if len(args) == 1 else "?"
         if name.startswith("axios."):
             verb = name[6:].upper()
@@ -116,16 +140,18 @@ def called(node: SgNode, item: Symbol, imports: dict[str, str], local: set[str],
                 verb = "?"
         if verb not in {"GET", "POST", "PUT", "PATCH", "DELETE"}:
             verb = "?"
-        if not re.fullmatch(r"/[A-Za-z][\w/-]{0,96}", path) or PRIVATE.search(path):
+        if not re.fullmatch(r"/[A-Za-z][\w./-]{0,96}", path) or PRIVATE.search(path):
             path = "?"
         return Effect(line, "requests", path, verb, when)
-    if re.fullmatch("set[A-Z]\\w*", name):
-        return Effect(line, "sets", identifier(name), expression(args[0] if args else None), when)
+    if name in imports and not imports[name].startswith("."):
+        return None
     if name in local or name in imports:
         item.refs.append(("call", imports.get(name, name)))
         values = ", ".join(expression(a) for a in args[:6])
         # Retain the actual arguments and guard on each individual call site.
         return Effect(line, "calls", identifier(imports.get(name, name).rpartition("#")[-1]), values, when)
+    if re.fullmatch(r"set[A-Z]\w*", name) and name not in {"setTimeout", "setInterval", "setImmediate"}:
+        return Effect(line, "sets", identifier(name), expression(args[0] if args else None), when)
     return None
 
 

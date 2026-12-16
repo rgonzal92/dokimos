@@ -332,7 +332,12 @@ def main(prog: str = "dokimos") -> int:
 
                 with db.snapshot(DATABASE) as conn:
                     generation, roots = check_workspace(conn, cfg)
-                    (spec,) = [s for s in cfg.knowledge if roots[s.repo] / s.file == args.file.absolute()]
+                    requested = args.file.resolve(strict=True)
+                    specs = [s for s in cfg.knowledge if roots[s.repo] / s.file == requested]
+                    if len(specs) != 1:
+                        print("Choose one configured evidence file.", file=sys.stderr)
+                        return 1
+                    spec = specs[0]
                     entry = load_entry(spec, roots[spec.repo])
                 digest = propose(DATABASE, entry, generation)
                 print("Unreviewed proposal. Review personally before granting this digest:", digest)

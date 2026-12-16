@@ -123,7 +123,9 @@ other prerequisites still matter.
 The index covers selected TS/JS functions, direct JSX events and renders,
 simple setters, branch conditions, literal setting accessors and literal HTTP
 requests, plus supported C# actions, validators and GraphQL relationships.
-It does not run source or interpret arbitrary prose, callbacks, reflection,
+It recognizes literal keys in `readSetting`, `getSetting`, `settings.get`, `useFeatureFlag`,
+`useFlag` and `hasPermission`. It finds writes via `writeSetting`, `setSetting`
+and `settings.set`. It does not run source or interpret arbitrary prose, callbacks, reflection,
 SQL, deployment configuration or external services. Imported aliases, dynamic
 dispatch and complex state changes may need manual checks. Only simple direct
 bounds and opposing access rules are compared automatically. Treat unsupported
