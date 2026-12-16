@@ -390,6 +390,8 @@ def test_route_before_tentative_reports(tmp_path: Path) -> None:
     workspace(tmp_path)
     host, editor = tmp_path / "web", tmp_path / "api"
     (host / "routes.tsx").write_text("")
+    host = editor / "reports"
+    host.mkdir()
     route = "/edit/:id/:kind(a|b)/:config"
     tags = ["Box", "Grid", "Card", "Panel", "Stack", "Label"]
     for tag in tags:
@@ -413,11 +415,7 @@ def test_route_before_tentative_reports(tmp_path: Path) -> None:
     )
     tree = editor / "Tree.js"
     tree.write_text(
-        "import {"
-        + ",".join(tags)
-        + "} from 'kit'; export default function Tree(){return <>"
-        + "".join(f"<{tag}/>" for tag in tags)
-        + "</>}"
+        "export default function Tree(){return <>" + "".join(f"<{tag}/>" for tag in tags) + "</>}"
     )
     config = tmp_path / ".dokimos/config.toml"
     header, web, api, specs = config.read_text().split("[[repos]]")

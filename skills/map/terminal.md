@@ -26,6 +26,7 @@ orders_map() (
    before using the shortcut. Matching builds can still point to different projects.
 4. Try `orders_map map unresolved --source 1 --files --reason "no local target"`
    to read the first source's saved warnings.
+5. Add `--details` to see the saved module and name for each warning where available.
 
 This shortcut always uses the chosen application folder. After a plugin
 update, change a versioned launcher path by hand and repeat the comparison.

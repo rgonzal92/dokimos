@@ -132,9 +132,25 @@ def conditions(node: SgNode, owner: SgNode | None, members: set[str]) -> str:
     return result if len(result) <= 240 else "?"
 
 
-def called(node: SgNode, item: Symbol, imports: dict[str, str], local: set[str], when: str) -> Effect | None:
+def scoped(node: SgNode, name: str, scopes: dict[str, dict[int, str]]) -> str:
+    if name in scopes:
+        for parent in node.ancestors():
+            if (key := parent.range().start.index) in scopes[name]:
+                return scopes[name][key]
+    return name
+
+
+def called(
+    node: SgNode,
+    item: Symbol,
+    imports: dict[str, str],
+    local: set[str],
+    when: str,
+    scopes: dict[str, dict[int, str]],
+    bases: dict[str, str],
+) -> Effect | None:
     fn = node.field("function")
-    name = fn.text() if fn else ""
+    name = scoped(node, fn.text(), scopes) if fn else ""
     args = arguments(node)
     line = node.range().start.line + 1
     if name in READ | WRITE:
@@ -149,6 +165,14 @@ def called(node: SgNode, item: Symbol, imports: dict[str, str], local: set[str],
         path = ""
         if args and args[0].kind() in {"string", "template_string"}:
             path = re.split("[?#]", args[0].text()[1:-1], maxsplit=1)[0]
+            if (
+                args[0].kind() == "template_string"
+                and (prefix := re.fullmatch(r"\$\{(\w+\.\w+)\}(/.+)", path))
+                and prefix[1] in bases
+                and scoped(node, prefix[1].split(".")[0], scopes)
+            ):
+                path = bases[prefix[1]] + prefix[2]
+                item.issues.append("Request path inferred from store field, base URL unverified")
         verb = "GET" if len(args) == 1 else "?"
         if name.startswith("axios."):
             verb = name[6:].upper()
@@ -166,6 +190,7 @@ def called(node: SgNode, item: Symbol, imports: dict[str, str], local: set[str],
             verb = "?"
         if not re.fullmatch(r"/[A-Za-z][\w./-]{0,96}", path) or PRIVATE.search(path):
             path = "?"
+        item.refs.append(("api", path))
         return Effect(line, "requests", path, verb, when)
     base, dot, member = name.partition(".")
     imported = imports.get(base, "")
@@ -182,7 +207,13 @@ def called(node: SgNode, item: Symbol, imports: dict[str, str], local: set[str],
     return None
 
 
-def summarize(root: SgNode, owners: dict[int, Symbol], imports: dict[str, str]) -> None:
+def summarize(
+    root: SgNode,
+    owners: dict[int, Symbol],
+    imports: dict[str, str],
+    scopes: dict[str, dict[int, str]],
+    bases: dict[str, str],
+) -> None:
     local = {owner.name for owner in owners.values()}
     kinds = (
         "jsx_opening_element",
@@ -205,7 +236,7 @@ def summarize(root: SgNode, owners: dict[int, Symbol], imports: dict[str, str]) 
         fact = None
         members: set[str] = set()
         if kind == "call_expression":
-            fact = called(node, item, imports, local, conditions(node, scope, members))
+            fact = called(node, item, imports, local, conditions(node, scope, members), scopes, bases)
             if fact and fact.action in {"calls", "requests"}:
                 for parent in node.ancestors():
                     if parent == scope:
@@ -243,6 +274,7 @@ def summarize(root: SgNode, owners: dict[int, Symbol], imports: dict[str, str]) 
                 fn = body.field("function")
                 if fn:
                     target = identifier(fn.text())
+            target = scoped(node, target, scopes)
             if target in local or target in imports and not package_import(imports[target]):
                 item.refs.append(("event", imports.get(target, target)))
                 target = identifier(imports.get(target, target).rpartition("#")[-1])

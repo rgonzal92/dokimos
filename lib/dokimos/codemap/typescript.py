@@ -1,11 +1,13 @@
 """Associate JSX, calls and validation rules with the enclosing declaration."""
 
 import re
+from collections import Counter
 
 from ast_grep_py import SgNode
 
 from dokimos.codemap import behavior, graphql
 from dokimos.codemap.modules import Bindings, client_argument, describe
+from dokimos.codemap.routes import route as route_info
 from dokimos.core.models import Effect, Symbol
 
 READS = {
@@ -13,7 +15,6 @@ READS = {
     "query_param": r"""(?:params|searchParams|query|URLSearchParams\([^)]*\))\.get\(['"]([\w.-]+)""",
     "storage_key": r"""(?:local|session)Storage\.getItem\(['"]([\w.-]+)""",
     "store": r"\buse(\w*Store)\(",
-    "api": r"""(?:fetch|axios\.\w+)\(\s*['"\x60]([^'"\x60?#]+)""",
 }
 
 
@@ -25,6 +26,7 @@ def extract(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]:
         bindings = Bindings(
             imports={key: mod + "#" + name for key, (mod, name) in info.imports.items()},
             documents=info.documents,
+            routes=info.routes,
         )
     imports = bindings.imports
 
@@ -33,12 +35,15 @@ def extract(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]:
         if handle in bindings.wrapped and ref == bindings.lazy.get(handle, imports.get(handle)):
             owner.wrapped[ref] = bindings.wrapped[handle]
 
-    for decl in root.find_all(
+    declarations = root.find_all(
         any=[
             {"kind": k}
             for k in ("function_declaration", "class_declaration", "variable_declarator", "enum_declaration")
         ]
-    ):
+    )
+    counts = Counter(ident.text() for d in declarations if (ident := d.field("name")))
+    scopes: dict[str, dict[int, str]] = {}
+    for decl in declarations:
         if not (ident := decl.field("name")) or ident.kind() not in {"identifier", "type_identifier"}:
             continue
         if decl.kind() == "enum_declaration":
@@ -46,18 +51,36 @@ def extract(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]:
                 result.append(Symbol("ts_enum", ident.text(), ident.range().start.line + 1))
             continue
         fn = decl.field("value") or decl
+        name = ident.text()
+        block = next((p for p in decl.ancestors() if p.kind() == "statement_block"), None)
+        if block and name.endswith("Store") and decl.kind() == "variable_declarator":
+            scopes.setdefault(name, {})[block.range().start.index] = ""
+            continue
         if fn.kind() not in {
             "function_declaration",
             "function_expression",
             "arrow_function",
         } and not re.fullmatch(r"(?:[A-Z]|use[A-Z]).*|\w+(?:Schema|Store)", ident.text()):
+            if (
+                fn.kind() in {"array", "object", "new_expression", "call_expression"}
+                and (parent := decl.parent())
+                and parent.children()[0].kind() == "const"
+                and (stmt := parent.parent())
+                and stmt.kind() == "export_statement"
+                and name not in bindings.documents
+            ):
+                result.append(Symbol("value", name, ident.range().start.line + 1))
             continue
-        name = ident.text()
         if name in bindings.documents:
             continue
         kind = "store" if name.endswith("Store") else "component" if name[0].isupper() else "symbol"
         if kind == "symbol" and not name.startswith("use") and not name.endswith("Schema"):
             kind = "function"
+        if block and counts[name] > 1 and kind == "function":
+            pos = block.range().start
+            name = scopes.setdefault(name, {}).setdefault(
+                pos.index, f"{name}_L{pos.line + 1}_C{pos.column + 1}"
+            )
         item = Symbol(kind, name, ident.range().start.line + 1)
         if name in bindings.lazy:
             reference_to(item, name, bindings.lazy[name])
@@ -117,18 +140,17 @@ def extract(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]:
         kind = node.kind()
         text = node.text()
         if kind in ("jsx_opening_element", "jsx_self_closing_element", "object"):
-            if kind == "object":
-                text = " ".join(
-                    c.text()
-                    for c in node.children()
-                    if c.kind() == "pair" and not c.text().startswith("children")
-                )
-            path = re.search(r"""\bpath\s*[:=]\s*(?:\{\s*)?['"]([^'"]+)""", text)
-            component = re.search(r"(?:element|[Cc]omponent)\s*[:=]\s*(?:\{\s*)?<?([A-Z]\w*)", text)
-            if path and component and (kind == "object" or text.startswith("<Route")):
+            if found := route_info(node, bindings.routes):
+                path, branches, note = found
                 routes.add(node.range().start.index)
-                route = Symbol("route", "/" + path[1].lstrip("/"), line)
-                reference_to(route, component[1], imports.get(component[1], component[1]))
+                route = Symbol("route", path, line)
+                if note:
+                    route.issues.append(note)
+                for handle, when in branches:
+                    ref = imports.get(handle, handle)
+                    reference_to(route, handle, ref)
+                    if when:
+                        route.effects.append(Effect(line, "renders", ref.rpartition("#")[2], when=when))
                 result.append(route)
             elif tag_name := re.match(r"<([A-Z]\w*)", text):
                 reference_to(owner, tag_name[1], imports.get(tag_name[1], tag_name[1]))
@@ -136,7 +158,12 @@ def extract(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]:
                 field := re.search(r"""(?:name|id)=['"](\w+)""", text)
             ):
                 owner.rules.append((field[1], "required", ""))
-        elif kind == "identifier" and text in imports and not node.inside(kind="import_statement"):
+        elif (
+            kind == "identifier"
+            and text in imports
+            and behavior.scoped(node, text, scopes) == text
+            and not node.inside(kind="import_statement")
+        ):
             if not computed or not any(a.range().start.index in computed for a in node.ancestors()):
                 reference_to(owner, text, imports[text], "import")
         elif (
@@ -171,6 +198,9 @@ def extract(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]:
         elif kind == "call_expression":
             fn_node = node.field("function")
             called = fn_node.text() if fn_node else ""
+            if owner is module_symbol and (called == "fetch" or called.startswith("axios.")):
+                if request := behavior.called(node, owner, imports, declared, "", scopes, bindings.bases):
+                    owner.effects.append(request)
             doc_arg = client_argument(node)
             if doc_arg == "?":
                 owner.issues.append("computed operation document")
@@ -206,10 +236,11 @@ def extract(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]:
                 if match := re.match(pattern, text, re.I):
                     reference = imports.get("use" + match[1], match[1]) if key == "store" else match[1]
                     owner.refs.append((key, reference))
-                    if key not in ("store", "api"):
+                    if key != "store":
                         result.append(Symbol(key, match[1], line))
         elif kind == "member_expression" and (store := re.match(r"(\w*[Ss]tore)\.", text)):
-            owner.refs.append(("store", store[1]))
+            if store[1] not in imports and behavior.scoped(node, store[1], scopes):
+                owner.refs.append(("store", store[1]))
         elif kind == "if_statement" and (condition := node.field("condition")):
             owner.refs.append(("guard", condition.text()))
             result.append(Symbol("guard", condition.text(), line))
@@ -224,7 +255,7 @@ def extract(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]:
             for rule, arg in re.findall(r"\b(required|min|max|pattern)\s*:\s*([^,}]+)", value.text()):
                 if arg.strip() != "false":
                     owner.rules.append((field_name, "regex" if rule == "pattern" else rule, arg.strip()))
-    behavior.summarize(root, owners, imports)
+    behavior.summarize(root, owners, imports, scopes, bindings.bases)
     if module_symbol.refs or module_symbol.rules:
         result.append(module_symbol)
     if bindings.project_error:

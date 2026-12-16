@@ -20,6 +20,7 @@ with citation paging. Restart if the saved results changed. Report incomplete
 traversal separately. For saved counts only use the same launcher with
 `map unresolved --source N` where N is the one-based configuration position.
 On explicit request add `--files` and optionally `--reason "no local target"` or another exact label.
+Add `--details` with `--files` only for requested import targets. Keep sensitive names hidden.
 For an explicit next page repeat the same arguments with the printed `--after` value.
 Restart if results changed. Keep withheld names private. For a manual terminal shortcut
 see `${CLAUDE_PLUGIN_ROOT}/skills/map/terminal.md`.

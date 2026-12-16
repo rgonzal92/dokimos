@@ -1,6 +1,7 @@
 """Trace controller actions and resolver calls to requests, handlers and validators."""
 
 import re
+from collections import Counter
 
 from ast_grep_py import SgNode, SgRoot
 
@@ -9,6 +10,11 @@ from dokimos.core.models import Effect, Symbol
 
 def _attributes(node: SgNode) -> str:
     return " ".join(c.text() for c in node.children() if c.kind() == "attribute_list")
+
+
+def template(attrs: str) -> str:
+    match = re.search(r'\bRoute\s*\(\s*"([^"]*)"', attrs)
+    return match[1] if match else ""
 
 
 def extract(source: str) -> list[Symbol]:
@@ -52,14 +58,28 @@ def extract(source: str) -> list[Symbol]:
             item = None
         for method in cls.find_all(kind="method_declaration"):
             action = (method.field("name") or method).text().removesuffix("Async")
-            attrs = attributes + " " + _attributes(method)
-            endpoint = re.search(r'\[Http(Get|Post|Put|Patch|Delete)(?:\("([^"]*)"\))?', attrs)
+            method_attrs = _attributes(method)
+            attrs = attributes + " " + method_attrs
+            endpoint = re.search(r'\bHttp(Get|Post|Put|Patch|Delete)\b(?:\s*\(\s*"([^"]*)")?', method_attrs)
             if endpoint:
-                prefix = re.search(r'\[Route\("([^"]+)"', attrs)
-                path = (prefix[1] if prefix else "").replace("[controller]", name.removesuffix("Controller"))
-                path += "/" + (endpoint[2] or "")
-                node = Symbol("api", "/" + path.strip("/"), method.range().start.line + 1, aliases=[action])
-                node.effects.append(Effect(node.line, "handles", action, endpoint[1].upper()))
+                prefix = template(attributes).replace("[controller]", name.removesuffix("Controller"))
+                suffix = endpoint[2] or template(method_attrs)
+                if suffix.startswith(("/", "~/")):
+                    prefix, suffix = "", suffix.removeprefix("~")
+                path = "/".join(filter(None, (prefix.strip("/"), suffix.strip("/"))))
+                path = path.replace("[controller]", name.removesuffix("Controller")).replace(
+                    "[action]", action
+                )
+                verb = endpoint[1].upper()
+                node = Symbol(
+                    "api",
+                    "/" + path,
+                    method.range().start.line + 1,
+                    aliases=[action],
+                    owner="/" + prefix.strip("/") if prefix else "",
+                    category=verb,
+                )
+                node.effects.append(Effect(node.line, "handles", action, verb))
             elif item:
                 node = item
             else:
@@ -95,4 +115,9 @@ def extract(source: str) -> list[Symbol]:
             )
             for ref in re.findall(r"\b(\w+)\s+\w+[,)= ]", args) + re.findall(r"\bnew\s+(\w+)", method.text()):
                 node.refs.extend([("handler", ref), ("validator", ref), ("input", ref)])
+    paths = Counter(s.name for s in symbols if s.kind == "api")
+    for node in symbols:
+        if node.kind == "api" and paths[node.name] > 1:
+            node.aliases.append(node.name)
+            node.name += " " + node.category
     return symbols

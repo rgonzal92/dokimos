@@ -274,9 +274,9 @@ def test_ambiguous_bindings(tmp_path: Path) -> None:
     [
         ("", "no indexed definitions"),
         ("export type T=number", "no indexed definitions"),
-        ("export const cfg={}", "exported but unindexed"),
+        ("export let cfg={}", "exported but unindexed"),
         ("export const cfg=2", "exported but unindexed"),
-        ("export const cfg = new Map()", "exported but unindexed"),
+        ("export const cfg = other", "exported but unindexed"),
         ("export const other=2", "no matching export"),
         ("export * as cfg from './Badge'", "unknown"),
         ("export const {cfg}=value", "exported but unindexed"),

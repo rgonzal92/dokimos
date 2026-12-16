@@ -18,6 +18,12 @@ def shown(text: str) -> str:
     return text
 
 
+def shown_pattern(path: str) -> str:
+    # Only admit literal alternatives and named route parameters through the same redaction checks.
+    plain = re.sub(r"\(\w+(?:\|\w+)+\)|\{\w+(?::\w+)?\}", lambda m: re.sub(r"[()|{}]", "_", m[0]), path)
+    return path if shown(plain) == plain else "[withheld]"
+
+
 FILLER = {
     "a",
     "an",

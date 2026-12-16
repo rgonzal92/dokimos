@@ -11,6 +11,7 @@ from pathlib import Path
 import msgspec
 
 from dokimos.core.config import WorkspaceConfig
+from dokimos.core.endpoints import matches as endpoint_matches
 from dokimos.core.models import Effect, Symbol, package_import
 from dokimos.store import bindings, db, evidence
 
@@ -96,9 +97,18 @@ def ids(values: Iterable[int]) -> str:
 
 
 class Graph:
-    def __init__(self, conn: sqlite3.Connection, cfg: WorkspaceConfig, start: float, gaps: set[str]) -> None:
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        cfg: WorkspaceConfig,
+        start: float,
+        gaps: set[str],
+        *,
+        continuing: bool = False,
+    ) -> None:
         self.conn = conn
-        self.deadline = start + 0.25
+        self.budget = 1.0 if continuing else 0.25
+        self.deadline = start + self.budget
         self.generation, roots = check_workspace(conn, cfg)
         self.gaps = gaps
         if any(not p.is_dir() for p in roots.values()):
@@ -126,12 +136,12 @@ class Graph:
         self.contested: set[int] = set()
         self.tentative: set[tuple[int, str, int]] = set()
         self.alternatives: dict[int, set[int]] = defaultdict(set)
-        self.wrapped: dict[int, set[str]] = defaultdict(set)
+        self.wrapped: dict[int, set[tuple[str, str]]] = defaultdict(set)
         self.unmatched: dict[int, set[str]] = defaultdict(set)
 
     def check(self) -> None:
         if time.monotonic() > self.deadline:
-            raise Partial("250 ms deadline")
+            raise Partial(f"{int(self.budget * 1000)} ms deadline")
 
     def get(self, keys: Iterable[int], *, headers: bool = False) -> None:
         """Resolve sibling names without decoding their effects. Upgrade headers on demand."""
@@ -240,9 +250,14 @@ class Graph:
             chosen: set[tuple[str, int]] = set()
             if facts:
                 self.unmatched[src].update(facts.issues)
-                for dst, line in facts.wrapped.items():
+                for dst, (line, wrapper) in facts.wrapped.items():
                     if dst in raw[src].get("render", ()):
-                        self.wrapped[src].add(f"{self.nodes[dst].repo}:{self.nodes[dst].path}:{line}")
+                        self.wrapped[src].add(
+                            (
+                                bindings.wrapper(wrapper),
+                                f"{self.nodes[dst].repo}:{self.nodes[dst].path}:{line}",
+                            )
+                        )
                 if facts.resolvers:
                     accepted, leads, rejected = bindings.selected(facts, self.unavailable.keys())
                     chosen.update(("resolver", i) for i in accepted & raw[src]["resolver"])
@@ -281,7 +296,14 @@ class Graph:
                 if kind in EXCLUDED or kind in {"import", "inner"}:
                     continue
                 self.check()
-                candidates = self.resolve(owner, target, by_name[kind, target.rpartition("#")[2].lower()])
+                if kind == "api":
+                    candidates = {
+                        i
+                        for i in raw[src].get("api", ())
+                        if endpoint_matches(self.nodes[i].item.name, target)
+                    }
+                else:
+                    candidates = self.resolve(owner, target, by_name[kind, target.rpartition("#")[2].lower()])
                 # Endpoint aliases are action names and cannot match URL paths.
                 if kind in unknown_aliases and not (kind == "api" and target.startswith("/")):
                     uncertain = self.scoped(owner, target, unknown_aliases[kind] - candidates)
@@ -320,7 +342,7 @@ class Graph:
                             or self.nodes[dst].repo != owner.repo
                         ):
                             self.tentative.add((src, kind, dst))
-                if len(candidates) > 1:
+                if len(candidates) > 1 and kind != "api":
                     if kind == "render":
                         self.contested.add(src)
                     self.unmatched[src].add("ambiguous " + kind)

@@ -206,7 +206,9 @@ def _map(args: argparse.Namespace, cfg: WorkspaceConfig) -> int:
         with db.snapshot(DATABASE) as saved:
             generation, _ = check_workspace(saved, cfg)
             if args.files:
-                print(warning_page(saved, repos, generation, args.source, args.reason, args.after))
+                print(
+                    warning_page(saved, repos, generation, args.source, args.reason, args.after, args.details)
+                )
             else:
                 rows = breakdown(saved, repos, args.source)
                 print(fence("\n".join(rows), max_lines=len(rows), max_chars=30000))
@@ -303,6 +305,11 @@ def main(prog: str = "dokimos") -> int:
     warnings.add_argument(
         "--files", action="store_true", help="List counts by relative file, hiding sensitive names"
     )
+    warnings.add_argument(
+        "--details",
+        action="store_true",
+        help="Show saved import targets with --files, hiding sensitive names",
+    )
     warnings.add_argument("--reason", help="Exact reason label with --files, e.g. 'no local target'")
     warnings.add_argument("--after", help="Continue the same --files lookup with the printed value")
     find = commands.add_parser("find", help="Find a saved feature")
@@ -358,8 +365,8 @@ def main(prog: str = "dokimos") -> int:
     if args.command == "map" and args.action == "unresolved":
         from dokimos.store.bindings import REASONS
 
-        if not args.files and (args.reason is not None or args.after is not None):
-            warnings.error("--reason and --after require --files")
+        if not args.files and (args.details or args.reason is not None or args.after is not None):
+            warnings.error("--reason, --details and --after require --files")
         if args.reason is not None and args.reason not in REASONS:
             warnings.error("Use an exact --reason label from the saved warning counts")
     if args.command == "trace":
@@ -456,7 +463,7 @@ def main(prog: str = "dokimos") -> int:
                 return 0
             from dokimos.codemap.trace import query
 
-            with db.snapshot(DATABASE) as conn:
+            with db.snapshot(DATABASE, seconds=1 if args.gaps else 0.25) as conn:
                 if args.command == "find":
                     result = query(conn, cfg, start, args.target, phrase=True, cursor=args.gaps)
                 else:

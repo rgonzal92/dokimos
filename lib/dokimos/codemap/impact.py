@@ -6,7 +6,8 @@ from typing import NamedTuple
 
 import msgspec
 
-from dokimos.codemap.search import shown
+from dokimos.codemap.search import shown, shown_pattern
+from dokimos.core.endpoints import matches as endpoint_matches
 from dokimos.core.models import Symbol
 from dokimos.store import bindings
 from dokimos.store.codemap_store import paths_from
@@ -20,6 +21,33 @@ class Impact(NamedTuple):
     reasons: dict[int, str]
 
 
+def api_label(endpoint: Symbol, anchor: str) -> str:
+    path = shown_pattern(endpoint.name.partition(" ")[0])
+    return f"api {path} {endpoint.category} ({anchor})"
+
+
+def api_callers(conn: sqlite3.Connection, node: int, endpoint: Symbol) -> list[str]:
+    rows = conn.execute(
+        """SELECT repo_id,rel_path,attrs FROM code_edges JOIN code_nodes ON src=node_id
+         WHERE dst=? AND code_edges.kind='api' AND length(attrs) BETWEEN 1 AND 65536
+         ORDER BY repo_id,rel_path,line,node_id LIMIT 51""",
+        (node,),
+    )
+    lines = []
+    for index, (repo, path, data) in enumerate(rows):
+        if index == 50:
+            lines.append("partial: additional callers omitted")
+            break
+        for e in msgspec.json.decode(data, type=Symbol).effects:
+            if (
+                e.action == "requests"
+                and e.value == endpoint.category
+                and endpoint_matches(endpoint.name, e.subject)
+            ):
+                lines.append(f"caller {e.value} {shown(e.subject)} ({shown(f'{repo}:{path}:{e.line}')})")
+    return lines
+
+
 def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int = 10) -> Impact:
     if top < 1:
         raise ValueError("Expected a positive page limit")
@@ -31,9 +59,12 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
     components = set()
     helpers = set()
     unavailable = set()
-    for node, kind, name, repo, path, missing in conn.execute(
+    endpoints = set()
+    definitions: dict[str, set[int]] = defaultdict(set)
+    for node, kind, name, repo, path, missing, prefix in conn.execute(
         """SELECT node_id,kind,name,repo_id,rel_path,
-        CASE WHEN kind='resolver' THEN coalesce(length(attrs),0) NOT BETWEEN 1 AND 65536 END
+        CASE WHEN kind='resolver' THEN coalesce(length(attrs),0) NOT BETWEEN 1 AND 65536 END,
+        CASE WHEN kind='api' AND length(attrs) BETWEEN 1 AND 65536 THEN json_extract(attrs,'$.owner') END
         FROM code_nodes WHERE kind!='unresolved'"""
     ):
         if missing:
@@ -44,8 +75,16 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
             continue
         if kind == "component":
             components.add(node)
+        if kind == "api" and any(
+            endpoint_matches(name, t) or prefix and endpoint_matches(prefix, t) for t in targets
+        ):
+            endpoints.add(node)
+            start.add(node)
+        if name.lower() in targets_lower and kind in {"store", "value", "symbol", "component"}:
+            definitions[name.lower()].add(node)
         if name.lower() in targets_lower or path in names or f"{repo}:{path}" in names:
             start.add(node)
+    competing = {i for group in definitions.values() if len(group) > 1 for i in group}
     graph: dict[int, list[int]] = defaultdict(list)
     business: dict[int, list[int]] = defaultdict(list)
     renders: dict[int, list[int]] = defaultdict(list)
@@ -70,10 +109,14 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
             for i, n in enumerate(path):
                 info = links.get(n)
                 if info and i + 1 < len(path) and path[i + 1] in info.wrapped:
-                    notes.add(bindings.WRAPPED)
+                    label = bindings.wrapper(info.wrapped[path[i + 1]][1])
+                    notes.add(f"[tentative: {label}]" if "permission" in label else f"[{label}]")
                 if info and i + 1 < len(path) and path[i + 1] in info.tentative:
                     notes.add(bindings.TENTATIVE)
-        return "".join(label + " " for label in sorted(notes))
+        prefix = "".join(label + " " for label in sorted(notes))
+        if any(not competing.isdisjoint(path) for path in paths):
+            prefix += "[tentative: multiple matching definitions] "
+        return prefix
 
     for src, dst, kind in conn.execute("SELECT src,dst,kind FROM code_edges ORDER BY src,dst"):
         if kind in {"call", "event"} or (dst in helpers and kind != "inner"):
@@ -160,10 +203,16 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
     ):
         anchor = shown(f"{row['repo_id']}:{row['rel_path']}:{row['line']}")
         label = f"{row['kind']} {row['name']} ({anchor})"
+        if row["kind"] == "api" and row["attrs"] and len(row["attrs"]) <= 65536:
+            endpoint = msgspec.json.decode(row["attrs"], type=Symbol)
+            label = api_label(endpoint, anchor)
+            if row["node_id"] in endpoints:
+                chain.extend(api_callers(conn, row["node_id"], endpoint))
         if row["kind"] in {"flag", "query_param", "storage_key", "guard"}:
             rules.append(label)
         else:
             node = row["node_id"]
+            conditions: dict[str, str] = {}
             if node in roots:
                 page_id = roots[node]
                 attrs = row["attrs"]
@@ -173,11 +222,18 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
                     reasons[page_id] = "exact route (multiple declarations)"
                 else:
                     reasons[page_id] = f"exact route ({anchor})"
+                    for effect in msgspec.json.decode(attrs, type=Symbol).effects:
+                        if effect.action == "renders" and effect.when:
+                            conditions[effect.subject] = " if " + effect.when
                     if not renders.get(node):
                         reasons[page_id] += " · rendered component unconfirmed"
             prefix = annotated.get(node, markers(primary.get(node, reachable[node])))
             destinations = ", ".join(
-                dict.fromkeys(markers((node, n)) + labels[n] for n in graph[node] if n not in helpers)
+                dict.fromkeys(
+                    markers((node, n)) + labels[n] + conditions.get(labels[n], "")
+                    for n in graph[node]
+                    if n not in helpers
+                )
             )
             line = prefix + label
             if destinations:

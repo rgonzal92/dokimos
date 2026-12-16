@@ -8,6 +8,7 @@ from collections.abc import Iterable, Mapping
 
 import msgspec
 
+from dokimos.core.endpoints import matches as endpoint_matches
 from dokimos.core.models import Locator, Symbol
 from dokimos.store import bindings, evidence
 from dokimos.store import navigation as nav
@@ -213,8 +214,17 @@ def link(
         files[idx] = repo, path
         for name in (item.name, *item.aliases):
             lookup[item.kind, name.lower()].add(idx)
-            if item.kind in ("component", "store", "symbol", "operation", "fragment", "function", "ts_enum"):
-                if item.kind != "ts_enum":
+            if item.kind in (
+                "component",
+                "store",
+                "symbol",
+                "operation",
+                "fragment",
+                "function",
+                "ts_enum",
+                "value",
+            ):
+                if item.kind not in {"ts_enum", "value"}:
                     lookup["import", name.lower()].add(idx)
                 module = repo + ":" + posixpath.splitext(path)[0]
                 lookup[repo + ":" + path, name.lower()].add(idx)
@@ -236,6 +246,8 @@ def link(
 
     inventory.update((r, posixpath.splitext(p)[0].removesuffix("/index")) for r, p in list(inventory))
 
+    templates = {i for i, s in nodes.items() if s.kind == "api" and "{" in s.name}
+
     def candidates(idx: int, target: str, kind: str) -> set[int]:
         repo, path = files[idx]
         source, _, name = target.rpartition("#")
@@ -253,13 +265,16 @@ def link(
         if source.startswith("."):
             pool = lookup.get((repo + ":" + source_path, name.lower()), set())
         else:
-            pool = lookup.get(("import", name.lower()), set())
+            # Legacy workspace paths are leads within the importer’s own source only.
+            if source and "/" not in source and (source != "member" or kind != "call"):
+                return set()
+            pool = {n for n in lookup.get(("import", name.lower()), set()) if files[n][0] == repo}
         matches = set()
         for n in pool:
             dest = nodes[n]
             if instance and dest.kind not in {"component", "store"}:
                 continue
-            if instance or dest.kind == "ts_enum":
+            if instance or dest.kind in {"ts_enum", "value"}:
                 if kind == "import" and name == dest.name and not dest.ambiguous:
                     matches.add(n)
             elif dest.kind in ("operation", "fragment"):
@@ -309,14 +324,28 @@ def link(
                 continue
             source, _, name = target.rpartition("#")
             error = errors.get(file, {}).get(target)
-            if kind == "inner":
+            if kind == "api":
+                targets = set()
+                if target.startswith("/"):
+                    pool = lookup.get(("api", target.lower()), set()) or {
+                        i for i in templates if endpoint_matches(nodes[i].name, target)
+                    }
+                    for verb in {
+                        e.value for e in item.effects if e.action == "requests" and e.subject == target
+                    }:
+                        actions = {i for i in pool if nodes[i].category == verb}
+                        if len(actions) == 1 and not nodes[next(iter(actions))].ambiguous:
+                            targets.update(actions)
+                        elif actions:
+                            links[idx].issues.append("endpoint method ambiguous")
+            elif kind == "inner":
                 targets = {
                     n for n in lookup["function", name.lower()] if files[n] == file and nodes[n].name == name
                 }
             elif (
                 source.startswith(".")
                 or error
-                or kind == "operation"
+                or kind in {"operation", "store"}
                 and source
                 or kind in {"render", "event", "call", "import"}
             ):
@@ -364,7 +393,7 @@ def link(
                         links[idx].wrapped[dst] = item.wrapped[target]
                     if not source.startswith(".") and (source or files[dst] != file):
                         links[idx].tentative.add(dst)
-            if kind in {"guard", "flag", "storage_key", "query_param"}:
+            if kind in {"guard", "flag", "storage_key", "query_param"} or kind == "store" and not source:
                 targets = {n for n in targets if files[n] == file}
             if kind == "resolver":
                 links[idx].resolvers[target] = dict.fromkeys(targets, "")
@@ -392,8 +421,12 @@ def link(
         "INSERT INTO meta VALUES(?,?)",
         (("source:links:" + str(i), msgspec.json.encode(v).decode()) for i, v in links.items()),
     )
+    alias_rows = [(r, p, v) for (r, p, _), v in failures.items()]
+    evidence.put(conn, "source:aliases", msgspec.json.encode(alias_rows).decode())
     evidence.put(
-        conn, "source:aliases", msgspec.json.encode([(r, p, v) for (r, p, _), v in failures.items()]).decode()
+        conn,
+        "source:alias-targets",
+        msgspec.json.encode((evidence.fingerprint(alias_rows), [ref for _, _, ref in failures])).decode(),
     )
     existing = {(i, j, k) for i, j, k in conn.execute("SELECT src,dst,kind FROM code_edges")}
     conn.executemany("DELETE FROM code_edges WHERE src=? AND dst=? AND kind=?", existing - edges)
