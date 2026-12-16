@@ -101,11 +101,23 @@ def _command(tool: Literal["pdfinfo", "pdftotext"], info: int, policy: int, dead
 
 
 def _ready(fd: int, deadline: float) -> None:
-    if not select.select([fd], [], [], max(0, deadline - monotonic()))[0]:
-        raise TimeoutError
-    report = json.loads(os.read(fd, 4096))
+    # Bubblewrap can write the closing brace of its flat status object separately.
+    data = bytearray()
+    while not data.rstrip().endswith(b"}"):
+        if len(data) == 4096:
+            raise ValueError
+        remaining = deadline - monotonic()
+        if remaining <= 0 or not select.select([fd], [], [], remaining)[0]:
+            raise TimeoutError
+        chunk = os.read(fd, 4096 - len(data))
+        if not chunk:
+            raise ValueError
+        data.extend(chunk)
+    report = json.loads(data)
+    if not isinstance(report, dict):
+        raise ValueError
     for name in ("mnt", "pid", "net"):
-        other = report[name + "-namespace"]
+        other = report.get(name + "-namespace")
         if type(other) is not int or other <= 0 or other == Path("/proc/self/ns", name).stat().st_ino:
             raise ValueError
 
