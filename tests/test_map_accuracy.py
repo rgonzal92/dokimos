@@ -1,11 +1,40 @@
 """Static map regressions using disposable synthetic source trees."""
 
+import sys
+from collections.abc import Callable
 from pathlib import Path
 
-from sample_code import command, workspace
+import pytest
+
+from dokimos.surface import cli
+from sample_code import command as launch
+from sample_code import workspace
 
 
-def test_conditional_routes(tmp_path: Path) -> None:
+@pytest.fixture(params=["fresh", "same-process"])
+def command(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path_factory: pytest.TempPathFactory,
+    capsys: pytest.CaptureFixture[str],
+) -> Callable[..., str]:
+    """Check both isolated CLI launches and repeated lookups by a long-lived client."""
+    monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("owner")))
+    if request.param == "fresh":
+        return launch
+
+    def invoke(root: Path, *args: str) -> str:
+        monkeypatch.chdir(root)
+        monkeypatch.setattr(sys, "argv", ["dokimos", *args])
+        status = cli.main()
+        captured = capsys.readouterr()
+        assert status == 0, captured.err
+        return captured.out
+
+    return invoke
+
+
+def test_conditional_routes(tmp_path: Path, command: Callable[..., str]) -> None:
     workspace(tmp_path)
     web = tmp_path / "web"
     for name in ("LoginComponent", "ValidateComponent", "Next"):
@@ -36,7 +65,7 @@ const Layout=()=> <><RouteHelper path="/bogus" component={X}/>
         assert "No source root" in command(tmp_path, "trace", route)
 
 
-def test_route_wrapper_requires_forwarding(tmp_path: Path) -> None:
+def test_route_wrapper_requires_forwarding(tmp_path: Path, command: Callable[..., str]) -> None:
     workspace(tmp_path)
     web = tmp_path / "web"
     wrapper = web / "PrivateRoute.jsx"
@@ -61,7 +90,7 @@ function Layout(){return (mode===0 || mode===3) && <Container>
     assert "No source root" in command(tmp_path, "trace", "/list")
 
 
-def test_package_and_store_boundaries(tmp_path: Path) -> None:
+def test_package_and_store_boundaries(tmp_path: Path, command: Callable[..., str]) -> None:
     workspace(tmp_path)
     web = tmp_path / "web"
     (web / "routes.tsx").write_text("""import {Row} from 'reactstrap'
@@ -85,7 +114,7 @@ function Foo(){const rootStore=useStore();return rootStore.name}""")
     assert "Shared.tsx:1" in text and "Shared.tsx:5" not in text and "/login" not in text, text
 
 
-def test_named_value_exports(tmp_path: Path) -> None:
+def test_named_value_exports(tmp_path: Path, command: Callable[..., str]) -> None:
     workspace(tmp_path)
     web = tmp_path / "web"
     (web / "values.ts").write_text("""export const snack=new Snack()
@@ -101,7 +130,7 @@ const app=<Route path="/page" component={Page}/>""")
             assert "value " + name + " (" in text, text
 
 
-def test_same_named_helpers_in_sibling_blocks(tmp_path: Path) -> None:
+def test_same_named_helpers_in_sibling_blocks(tmp_path: Path, command: Callable[..., str]) -> None:
     workspace(tmp_path)
     (tmp_path / "web/routes.tsx").write_text("""function Big(){
 if(a){const flagPlans=()=> readSetting('day'); flagPlans()}
@@ -113,7 +142,7 @@ const app=<Route path="/big" component={Big}/>""")
     assert "merged" not in text and "day" in text and "night" in text, text
 
 
-def test_http_methods_templates_and_callers(tmp_path: Path) -> None:
+def test_http_methods_templates_and_callers(tmp_path: Path, command: Callable[..., str]) -> None:
     workspace(tmp_path)
     site = tmp_path / "api/wwwroot"
     site.mkdir()
@@ -149,7 +178,7 @@ const app=<Route path='/edit' component={Edit}/>""")
         assert "Status.cs:10" in command(tmp_path, "impact", path)
 
 
-def test_store_base_path(tmp_path: Path) -> None:
+def test_store_base_path(tmp_path: Path, command: Callable[..., str]) -> None:
     workspace(tmp_path)
     web = tmp_path / "web"
     (web / "routes.tsx").write_text("""import dbStore from './db'
@@ -177,7 +206,7 @@ export default new DbStore()""")
     assert "requests ? POST" in text and "handles Login" not in text, text
 
 
-def test_route_label_and_deadline_continuation(tmp_path: Path) -> None:
+def test_route_label_and_deadline_continuation(tmp_path: Path, command: Callable[..., str]) -> None:
     import time
 
     from dokimos.codemap.trace import output
@@ -208,7 +237,7 @@ def test_route_label_and_deadline_continuation(tmp_path: Path) -> None:
     assert "Restart" in output([], {"one"}, time.monotonic(), True, scope=scope, cursor=cursor)
 
 
-def test_asset_warnings_and_private_details(tmp_path: Path) -> None:
+def test_asset_warnings_and_private_details(tmp_path: Path, command: Callable[..., str]) -> None:
     workspace(tmp_path)
     web = tmp_path / "web"
     (web / "tsconfig.json").write_text('{"compilerOptions":{"paths":{"@app/types":["./missing.ts"]}}}')
@@ -236,7 +265,7 @@ function Page(){return [schema,logo,A,Value,Status]}""")
     assert "Schema#schema" in text and "Logo.svg" not in text
 
 
-def test_ambiguous_endpoint_never_selects_an_action(tmp_path: Path) -> None:
+def test_ambiguous_endpoint_never_selects_an_action(tmp_path: Path, command: Callable[..., str]) -> None:
     workspace(tmp_path)
     (tmp_path / "web/routes.tsx").write_text("""function Login(){axios.post('/api/start')}
 const app=<Route path="/login" component={Login}/>""")
@@ -252,7 +281,7 @@ const app=<Route path="/login" component={Login}/>""")
     assert "handles Start POST" in command(tmp_path, "trace", "/login")
 
 
-def test_nested_store_reference_is_not_an_import(tmp_path: Path) -> None:
+def test_nested_store_reference_is_not_an_import(tmp_path: Path, command: Callable[..., str]) -> None:
     workspace(tmp_path)
     web = tmp_path / "web"
     (web / "State.ts").write_text("export const rootStore=new RootStore()")
@@ -265,7 +294,7 @@ const routes=[{path:'/real',component:Real},{path:'/mock',component:Mock}]""")
     assert "State.ts:1" in text and "/real" in text and "/mock" not in text, text
 
 
-def test_warning_target_pages(tmp_path: Path) -> None:
+def test_warning_target_pages(tmp_path: Path, command: Callable[..., str]) -> None:
     workspace(tmp_path)
     web = tmp_path / "web"
     (web / "routes.tsx").write_text(
