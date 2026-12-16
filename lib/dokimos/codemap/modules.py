@@ -111,7 +111,7 @@ def describe(source: str) -> Module:
     defaults = 0
     for stmt in root.children():
         decl = stmt
-        if stmt.text().lstrip().startswith("export") and (stmt.kind() == "ERROR" or stmt.find(kind="ERROR")):
+        if stmt.kind() == "ERROR" and re.search(r"\bexport\b", stmt.text()):
             info.incomplete = True
         if stmt.kind() == "import_statement":
             src = stmt.field("source")
@@ -134,6 +134,12 @@ def describe(source: str) -> Module:
         exported = stmt.kind() == "export_statement"
         default = False
         if exported:
+            # A TSX parse error inside a function body does not invalidate sibling exports.
+            if any(
+                child.kind() == "ERROR" or child.kind() == "export_clause" and child.find(kind="ERROR")
+                for child in stmt.children()
+            ):
+                info.incomplete = True
             if re.match(r"export\s+(?:type|interface)\b", stmt.text()):
                 if declaration := stmt.field("declaration"):
                     if type_name := declaration.field("name"):

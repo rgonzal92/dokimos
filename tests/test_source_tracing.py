@@ -512,7 +512,8 @@ export function useListQuery(){return Client.useQuery(ListDocument)}
 def test_static_barrel_spelling(tmp_path: Path, specifier: str) -> None:
     cfg = workspace(tmp_path)
     web = tmp_path / "web"
-    write(web, "index.ts", "export * from './Leaf';export * from './other'")
+    write(web, "index.ts", "export * from './dom';export * from './Leaf';export * from './other'")
+    write(web, "dom.ts", "export function body(){return <HTMLElement>document.body}")
     write(web, "other.ts", "export default unknown(x,y)")
     write(web, "Leaf.tsx", "export function Leaf(){}")
     write(
