@@ -153,8 +153,8 @@ def test_search_and_read_only(tmp_path: Path) -> None:
     assert "Historical only" in command(tmp_path, "trace", "/signals")
 
 
-def declaration(root: Path, purpose: str = "requirement") -> Path:
-    src = root / "web/Panel.tsx"
+def declaration(root: Path, purpose: str = "requirement", anchor: str = "Panel.tsx") -> Path:
+    src = root / "web" / anchor
     if purpose == "requirement":
         src = root / "web/criteria.md"
         src.write_text("# Criteria\n\nShow the latest status for eligible viewers.")
@@ -884,3 +884,107 @@ def test_workspace_imports_keep_impact_links(tmp_path: Path, module: str) -> Non
         assert "/orders" in command(tmp_path, action, "Orders")
     trace = command(tmp_path, "trace", "/orders")
     assert "Name-only binding" in trace and "Component Orders" in trace, trace
+
+
+def test_workspace_evidence_lifecycle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A long-lived client must not retain a revoked criterion or reuse a proof from another generation."""
+    import sys
+
+    from dokimos.surface import cli
+
+    app = tmp_path / "app"
+    signals(app)
+    record = declaration(app)
+    home = tmp_path / "owner"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.chdir(app)
+
+    def invoke(*args: str, status: int = 0) -> str:
+        monkeypatch.setattr(sys, "argv", ["dokimos", *args])
+        assert cli.main() == status
+        captured = capsys.readouterr()
+        return captured.err if status else captured.out
+
+    assert "No saved map" in invoke("trace", "/signals", status=1)
+    assert not cli.DATABASE.exists()
+    invoke("map", "sync")
+    assert "configured evidence file" in invoke("knowledge", "record", "web/Panel.tsx", status=1)
+    digest = invoke("knowledge", "record", "--", str(record)).split()[-1]
+    assert "No active" in invoke("trace", "--criterion", "R1")
+    allow = home / ".local/share/dokimos/knowledge.allow"
+    allow.parent.mkdir(parents=True, mode=0o700)
+    allow.write_text(digest)
+    allow.chmod(0o600)
+    invoke("map", "sync")
+    found = invoke("find", "--", QUESTION)
+    assert "expected [R1" in found
+    cite = found.split("Proof --cite ")[1].splitlines()[0]
+    assert "expected [R1" in invoke("trace", "--cite", cite, "--page", "1")
+    assert "LatestStatus" in invoke("trace", "--criterion", "R1")
+    related = invoke("trace", "--setting", "site.panels")
+    assert "Related Page /signals" in related and "/settings" in related
+    assert "LatestStatus" in related
+    allow.write_text("invalid")
+    assert "LatestStatus" not in invoke("trace", "--cite", cite)
+    assert "withheld" in invoke("trace", "--focus", "SidePanel", "--", "/signals")
+    allow.write_text(digest)
+    (app / "web/criteria.md").write_text("Superseded")
+    assert "knowledge_gaps=1" in invoke("map", "sync")
+    assert "No active" in invoke("trace", "--criterion", "R1")
+    assert "LatestStatus" not in invoke("trace", "/signals")
+    assert "citations" in invoke("trace", "--cite", cite, status=1)
+    for args in [
+        ("trace",),
+        ("trace", "--page", "2", "/signals"),
+        ("trace", "--setting", "site.panels", "/signals"),
+    ]:
+        with pytest.raises(SystemExit) as error:
+            invoke(*args)
+        assert error.value.code == 2
+        capsys.readouterr()
+
+
+def test_constraint_conflict_and_review_boundaries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep declarations separate even when only the implementation changes."""
+    initial = workspace(tmp_path)
+    source = tmp_path / "api/Status.cs"
+    file = declaration(tmp_path, "contract", "Badge.tsx")
+    data = json.loads(file.read_bytes())
+    data.update(subject="api:Status.cs#StatusValidator", relation="maximum", target="Code", bound=8)
+    del data["when"]
+    file.write_text(json.dumps(data))
+    cfg = load_config(tmp_path / ".dokimos/config.toml")
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / ".dokimos/state.db"
+    with closing(db.connect(path)) as conn:
+
+        def refresh() -> str:
+            sync_repos(conn, cfg.repos, knowledge=cfg.knowledge)
+            return query(conn, cfg, time.monotonic(), "/orders")
+
+        before = refresh()
+        for expected in ("maximum Code 8", "Code max 8", "State enum", "authorization required"):
+            assert expected in before, before
+        assert "Potential conflict" not in before
+        source.write_text(source.read_text().replace("MaximumLength(8)", "MaximumLength(6)"))
+        after = refresh()
+        assert "Code max 6" in after and "maximum Code 8" in after and "Potential conflict" in after
+        entry = evidence.load_entry(cfg.knowledge[0], tmp_path / "web")
+        with pytest.raises(ValueError):
+            evidence.propose(path, entry, evidence.meta(conn, evidence.GENERATION))
+        with pytest.raises(ValueError, match="inputs changed"):
+            query(conn, initial, time.monotonic(), "/orders")
+    for change in (
+        {"bound": None},
+        {"bound": 10000},
+        {"line": 0},
+        {"subject": "../outside"},
+        {"when": {"op": "not", "terms": []}},
+        {"when": {"op": "min", "key": "n", "value": "invalid"}},
+        {"when": {"op": "eq", "key": "x", "value": "a b"}},
+    ):
+        file.write_text(json.dumps(data | change))
+        with pytest.raises(ValueError):
+            evidence.load_entry(cfg.knowledge[0], tmp_path / "web")
