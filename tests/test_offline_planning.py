@@ -75,6 +75,16 @@ def test_connected_shelf(tmp_path: Path) -> None:
         .replace("<SignalCard", "<button onClick={toolbar}/><SignalCard")
         .replace("function select", "function toolbar(){setMenu(true)}\n function select")
     )
+    routes = tmp_path / "web/routes.tsx"
+    routes.write_text(
+        "import {AdminShell} from './AdminShell'\n"
+        + routes.read_text().replace("Component:Policy", "Component:AdminShell")
+    )
+    (tmp_path / "web/AdminShell.tsx").write_text(
+        "import {Policy} from './Policy'\nexport function AdminShell(){return <>"
+        + "".join(f"<button onClick={{tab{i}}}/>" for i in range(4))
+        + "{isAdmin && <Policy/>}</>}"
+    )
     panel_file = tmp_path / "web/Panel.tsx"
     panel_file.write_text(
         panel_file.read_text().replace(
@@ -119,6 +129,7 @@ def test_connected_shelf(tmp_path: Path) -> None:
             if fields == 45:
                 clipped = query(c, cfg, time.monotonic(), "/signals", PANEL)
                 assert "lines omitted" in clipped and "SignalCard.onClick select" in clipped
+                assert "AdminShell event" not in clipped.split("SignalCard.onClick select")[0]
                 assert "renders SidePanel if" in clipped and "selected.label" in clipped
             for name in ("select", "SidePanel", "usePanel"):
                 branch = c.execute("SELECT node_id FROM code_nodes WHERE name=?", (name,)).fetchone()[0]

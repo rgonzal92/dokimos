@@ -183,6 +183,7 @@ class Explanation:
         self.refs: set[str] = set()
         self.contexts: dict[int, set[tuple[str, tuple[str, ...]]]] = {}
         self.focus: int | None = None
+        self.callers: set[int] = set()
         self.caller_events: dict[str, bool] = {}
         self.events = False
         self.expected = False
@@ -212,7 +213,9 @@ class Explanation:
                         pending.append(parent)
             # The panel and its callers are verified before any potentially wide dependency walk.
             self.nodes.update(parents)
-            self.wrappers = parents - {focus}
+            # Remote prerequisite editors add their own wrappers later. Keep them out of caller priority.
+            self.callers = parents - {focus}
+            self.wrappers = self.callers.copy()
             self.keep_local()
             descendants = g.walk({focus})
             self.nodes.update(descendants)
@@ -378,6 +381,7 @@ class Explanation:
         g = self.g
         local = Explanation(g)
         local.focus = self.focus
+        local.callers = self.callers
         local.nodes = self.nodes
         local.wrappers = self.wrappers
         local.contexts = paths(g, self.nodes)
@@ -530,7 +534,7 @@ class Explanation:
                     continue
             self.events |= effect.action == "event"
             line = f"{name} {describe(effect)} ({safe(node.repo + ':' + node.path)}:{effect.line})"
-            if effect.action == "event" and node.id in self.wrappers:
+            if effect.action == "event" and node.id in self.callers:
                 self.caller_events[line] = effect.subject.endswith(".onClick")
             self.proof.append(line)
             if "?" in line.replace("??", ""):
