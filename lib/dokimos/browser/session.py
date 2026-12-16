@@ -26,7 +26,7 @@ from dokimos.store.findings import normalize_route
 
 SAVED_EXPIRY = "Saved sign-in unverified. Check auth status --live with permission."
 TAB_STOP = (
-    "Popup or extra page detected. Browser actions stopped. Document unverified. "
+    "Popup request or extra page detected. Browser actions stopped. Document unverified. "
     "An approved reset closes all managed tabs. Never replay."
 )
 
@@ -105,6 +105,7 @@ class BrowserSession:
             raise ValueError(self.expiry_hint if self.expired else "Window closed. Call browser_reset.")
         if self.page.url != "about:blank" and not self.cfg.app.allowed(self.page.url):
             raise ValueError("Outside configured application. Call browser_reset.")
+        await self.monitor.watch_windows(self.page)
 
     def _location(self) -> tuple[str, str | None, int]:
         if not self.cfg.app.allowed(self.page.url):
@@ -144,6 +145,7 @@ class BrowserSession:
         ref = target in self.view.refs
         cached = None if ref or ":" in target else nav.get_locator(self.conn, page_id, target)
         element, anchor = await locators.control(self.view, step, self.location, cached, saving)
+        self._single_page()
         if step.save_as and not anchor:
             raise ValueError("No stable anchor for this control.")
         if saving and (step.scope or (ref and not anchor)):
@@ -159,6 +161,7 @@ class BrowserSession:
                 /password|secret|token|one-time-code|cc-|pin/i.test(
                     [el.type, el.name, el.id, el.autocomplete, el.getAttribute('aria-label')].join(' '))"""):
                 raise ValueError("Cannot save sensitive fields in a macro.")
+            self._single_page()
             await element.fill(step.value)
         elif step.op == "select":
             await element.select_option(step.value)

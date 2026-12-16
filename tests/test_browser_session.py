@@ -17,10 +17,10 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 import pytest_asyncio
-from playwright.async_api import BrowserContext, BrowserType, Locator, Page
+from playwright.async_api import BrowserContext, BrowserType, Locator, Page, Route
 
 from diagnostics import record
-from dokimos.browser import auth
+from dokimos.browser import auth, locators
 from dokimos.browser.session import BrowserSession
 from dokimos.core.config import App, Browser, WorkspaceConfig
 from dokimos.core.models import Locator as SavedLocator
@@ -689,6 +689,49 @@ async def test_same_frame_download_can_be_unrelated_to_click(
     triggered = await observe("button")
     unrelated = await observe("background")
     assert triggered == unrelated
+
+
+async def test_pending_popup_stops_export(app: BrowserSession) -> None:
+    assert (await app.act([HOME])).ok
+    page = app.page
+    await page.set_content("""
+        <button onclick="window.open('/slow-preview')">Preview</button>
+        <a download="sample.pdf" href="data:application/pdf,example" onclick="exports++">Export</a>
+        <script>let exports=0</script>""")
+    release = asyncio.Event()
+
+    async def hold_preview(route: Route) -> None:
+        await release.wait()
+        await route.fulfill(body="preview")
+
+    # Playwright cannot report the popup until its first response arrives.
+    await page.context.route("**/slow-preview", hold_preview)
+    async with page.expect_popup():
+        try:
+            result = await app.act([Step("click", "text:Preview"), Step("click", "text:Export")])
+        finally:
+            release.set()
+    assert await page.evaluate("exports") == 0
+    assert not result.ok and result.steps_completed == 1 and "Popup" in str(result.error)
+    assert result.evidence and "download" not in result.evidence and "popup" not in result.evidence
+    blocked = await app.act([HOME])
+    assert not blocked.ok and blocked.steps_completed == 0 and blocked.evidence == {"unassigned_popup": 1}
+
+
+async def test_popup_during_control_lookup_stops_click(app: BrowserSession) -> None:
+    assert (await app.act([HOME])).ok
+    page = app.page
+    await page.set_content('<button onclick="edits++">Edit</button><script>let edits=0</script>')
+
+    async def find_edit(*_: object) -> tuple[Locator, None]:
+        async with page.expect_popup():
+            await page.evaluate("() => { window.open() }")
+        return page.get_by_text("Edit"), None
+
+    with patch.object(locators, "control", find_edit):
+        result = await app.act([Step("click", "text:Edit")])
+    assert await page.evaluate("edits") == 0
+    assert not result.ok and result.steps_completed == 0 and result.evidence and result.evidence["popup"] == 1
 
 
 async def test_delayed_preview_stops_the_next_action(app: BrowserSession) -> None:
