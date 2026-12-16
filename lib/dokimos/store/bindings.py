@@ -11,15 +11,20 @@ from dokimos.core.models import Symbol
 from dokimos.store import evidence
 
 TENTATIVE = "[tentative: name-only binding]"
-WRAPPED = "[tentative: wrapped component, permission unverified]"
 UNVERIFIED = "resolver binding unverified"
+
+
+def wrapper(name: str) -> str:
+    if name in {"memo", "React.memo", "observer"}:
+        return f"wrapped component ({name})"
+    return "wrapped component, permission unverified"
 
 
 class Links(msgspec.Struct, omit_defaults=True):
     issues: list[str] = []
     failed_aliases: dict[str, set[str]] = {}
     tentative: set[int] = set()
-    wrapped: dict[int, int] = {}
+    wrapped: dict[int, tuple[int, str]] = {}
     # One group per root field, including rejected candidates for availability checks.
     resolvers: dict[str, dict[int, str]] = {}
 
@@ -85,6 +90,7 @@ REASONS = {
     "export cycle": "Following exports led back to an earlier lookup.",
     "export limit": "Following exports reached the lookup limit.",
     "external re-export": "A local export points outside the resolved modules.",
+    "asset import": "A JSON or SVG file matched. Asset contents are not indexed.",
     "unknown": "The link could not be classified or the saved reason is missing or unrecognized.",
     "unsupported project config": "The project settings could not be resolved safely.",
     "ambiguous project": "Multiple project configurations could apply.",
@@ -94,14 +100,17 @@ type WarningGroup = tuple[int, str, str, str]
 
 
 def warning_groups(
-    conn: sqlite3.Connection, repos: Iterable[str], source: int | None = None
+    conn: sqlite3.Connection,
+    repos: Iterable[str],
+    source: int | None = None,
+    details: dict[tuple[str, str, str], list[str]] | None = None,
 ) -> dict[WarningGroup, Counter[str]]:
     order = {repo: i for i, repo in enumerate(repos, 1)}
     if source is not None and source not in order.values():
         raise ValueError("Invalid source")
     groups: dict[WarningGroup, Counter[str]] = defaultdict(Counter)
 
-    def add(repo: str, path: str, kind: str, reason: str) -> None:
+    def add(repo: str, path: str, kind: str, reason: str, target: str = "") -> None:
         if repo not in order:
             raise ValueError("Unknown warning source")
         if source is not None and source != order[repo]:
@@ -112,7 +121,10 @@ def warning_groups(
         stem, _, ext = path.rpartition("/")[2].rpartition(".")
         if not stem or ext not in ("ts", "tsx", "js", "jsx", "graphql", "gql", "cs"):
             ext = "other"
-        groups[order[repo], ext, kind, reason if reason in REASONS else "unknown"][path] += 1
+        label = reason if reason in REASONS else "unknown"
+        groups[order[repo], ext, kind, label][path] += 1
+        if details is not None:
+            details.setdefault((path, kind, label), []).append(target)
 
     sql = """SELECT repo_id,rel_path,
         CASE WHEN length(attrs)>65536 OR instr(attrs,char(0)) THEN '!' ELSE attrs END
@@ -126,11 +138,18 @@ def warning_groups(
             item = msgspec.json.decode(attrs, type=Symbol) if attrs else None
             if item and item.kind != "unresolved":
                 raise ValueError("Invalid warning")
-            add(repo, path, "unresolved", item.reason if item else "unknown")
-        for repo, path, reason in msgspec.json.decode(
+            ref = item.name.removeprefix("link:") if item and item.name.startswith("link:") else ""
+            add(repo, path, "unresolved", item.reason if item else "unknown", ref)
+        aliases = msgspec.json.decode(
             evidence.meta(conn, "source:aliases") or "[]", type=list[tuple[str, str, str]]
-        ):
-            add(repo, path, "alias", reason)
+        )
+        refs: list[str] = []
+        if details is not None and (saved := evidence.meta(conn, "source:alias-targets")):
+            digest, refs = msgspec.json.decode(saved, type=tuple[str, list[str]])
+            if digest != evidence.fingerprint(aliases) or len(refs) != len(aliases):
+                refs = []
+        for i, (repo, path, reason) in enumerate(aliases):
+            add(repo, path, "alias", reason, refs[i].rpartition(":")[0] if refs else "")
     except (msgspec.DecodeError, RecursionError) as exc:
         raise ValueError("Invalid saved warnings") from exc
     return groups

@@ -46,7 +46,8 @@ def strings(value: object) -> list[str]:
 
 
 class Projects:
-    def __init__(self, configs: dict[str, bytes], files: Iterable[str]):
+    def __init__(self, configs: dict[str, bytes], files: Iterable[str], assets: set[str]):
+        self.assets = assets
         self.configs = configs
         self.files = set(files)
         self.cache: dict[str, Options] = {}
@@ -206,6 +207,8 @@ class Projects:
                     return "", "multiple candidates", not relative
                 if found:
                     return found[0], "", not relative
+                if choice.removesuffix("?raw") in self.assets or choice + ".json" in self.assets:
+                    return "", "asset import", not relative
         except ValueError:
             return "", "outside root", not relative
         if relative or pattern not in ("", "*"):

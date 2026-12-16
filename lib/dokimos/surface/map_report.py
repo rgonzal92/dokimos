@@ -1,5 +1,6 @@
 """Read-only display of saved warning groups and route history."""
 
+import posixpath
 import re
 import sqlite3
 from datetime import UTC, datetime
@@ -12,6 +13,23 @@ from dokimos.core.sanitize import evidence_text, fence
 from dokimos.store import bindings, evidence
 
 
+def target_label(path: str, ref: str) -> str:
+    if not ref:
+        return "target unavailable"
+    module, _, name = ref.rpartition("#")
+    if (
+        not re.fullmatch(r"@?[\w./-]+(?:\?raw)?", module)
+        or not re.fullmatch(r"\w+|\*", name)
+        or module.startswith("/")
+    ):
+        return "[withheld]"
+    if module.startswith("."):
+        module = posixpath.normpath(posixpath.join(posixpath.dirname(path), module))
+    label = module + "#" + name
+    check = label.removeprefix("@").replace("?raw", "").replace("*", "all")
+    return label if shown(check) == check and evidence_text(label) == label else "[withheld]"
+
+
 def warning_page(
     conn: sqlite3.Connection,
     repos: list[str],
@@ -19,8 +37,10 @@ def warning_page(
     source: int,
     reason: str | None,
     after: str | None,
+    details: bool = False,
 ) -> str:
-    groups = bindings.warning_groups(conn, repos, source)
+    targets: dict[tuple[str, str, str], list[str]] = {}
+    groups = bindings.warning_groups(conn, repos, source, targets if details else None)
     rows = []
     for (_, ext, kind, label), files in sorted(groups.items()):
         if reason is not None and reason != label:
@@ -30,6 +50,9 @@ def warning_page(
             if ":" in path or shown(path) == "[withheld]" or evidence_text(path) != path:
                 hidden += 1
                 withheld += count
+            elif details:
+                for ref in sorted(targets[path, kind, label]):
+                    rows.append(f"{ext} {kind}=1 ({label}) {path} -> {target_label(path, ref)}")
             else:
                 rows.append(f"{ext} {kind}={count} ({label}) {path}")
         if hidden:
@@ -37,10 +60,13 @@ def warning_page(
 
     heading = f"Source {source} · warnings by file"
     command = f"map unresolved --source {source} --files"
+    if details:
+        heading += " and target"
+        command += " --details"
     if reason:
         heading += f"\n{reason} — {bindings.REASONS[reason]}"
         command += f' --reason "{reason}"'
-    digest = evidence.fingerprint(generation, source, repos[source - 1], reason, rows)
+    digest = evidence.fingerprint(generation, source, repos[source - 1], reason, details, rows)
 
     def cursor(index: int) -> str:
         return f"{evidence.fingerprint(digest, index)}.{index}"

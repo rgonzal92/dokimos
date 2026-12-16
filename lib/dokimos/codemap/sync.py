@@ -49,17 +49,21 @@ def _files(root: Path) -> Iterator[str]:
                 yield (folder / name).relative_to(root).as_posix()
 
 
+def config_file(name: str) -> bool:
+    return bool(re.fullmatch(r"(ts|js)config(?:\..+)?\.json", name))
+
+
 def _inputs(root: Path) -> Iterator[str]:
     for path in _files(root):
         file = root / path
         if SKIP.intersection(Path(path).parts):
             continue
-        if file.suffix not in SUFFIXES and not re.fullmatch(r"(ts|js)config(?:\..+)?\.json", file.name):
+        if file.suffix not in SUFFIXES and file.suffix not in {".json", ".svg"}:
             continue
         if file.parent.resolve() != file.parent:
             continue
         if file.is_symlink():
-            if file.suffix == ".json":
+            if config_file(file.name):
                 yield path
         elif file.is_file():
             yield path
@@ -127,11 +131,16 @@ def sync_repos(
         updated[repo.id] = (str(root), repo.role, git(root, "rev-parse", "HEAD"))
         modules = interfaces[repo.id] = {}
         settings: dict[str, bytes] = {}
+        assets: set[str] = set()
         pending: dict[str, tuple[str, bytes | None]] = {}
         for path in _inputs(root):
             file = root / path
             info = file.lstat()
             versions[file] = (info.st_ino, info.st_size, info.st_ctime_ns)
+            if file.suffix in {".json", ".svg"} and not config_file(file.name):
+                assets.add(path)
+                configs.append((repo.id, path, "asset"))
+                continue
             if path.endswith(".json"):
                 data = b""
                 if not file.is_symlink():
@@ -163,7 +172,7 @@ def sync_repos(
                     same = False
                     modules[path] = describe(data.decode("utf-8-sig", errors="replace"))
             pending[path] = (digest, None if same else data)
-        resolver = Resolver(Projects(settings, modules), modules)
+        resolver = Resolver(Projects(settings, modules, assets), modules)
         for path, (digest, raw) in pending.items():
             file = root / path
             binding = None
@@ -183,6 +192,8 @@ def sync_repos(
                         if name.startswith("use") and ref in binding.errors
                     ),
                     binding.wrapped,
+                    binding.routes,
+                    binding.bases,
                     sorted(binding.documents),
                 )
                 if raw is None and signature != modules[path].signature:

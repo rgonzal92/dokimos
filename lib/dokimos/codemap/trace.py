@@ -7,9 +7,11 @@ from collections import defaultdict
 from graphlib import CycleError, TopologicalSorter
 
 from dokimos.codemap.graph import FOCUS, FORWARD, Graph, Node, Partial, ids
-from dokimos.codemap.search import find, note_unavailable, route
+from dokimos.codemap.impact import api_callers, api_label
+from dokimos.codemap.search import find, note_unavailable, route, shown_pattern
 from dokimos.codemap.search import shown as safe
 from dokimos.core.config import WorkspaceConfig
+from dokimos.core.endpoints import matches as endpoint_matches
 from dokimos.core.models import Effect
 from dokimos.core.sanitize import evidence_text, fence
 from dokimos.store.evidence import PRIVATE, Entry, check_label, fingerprint
@@ -17,7 +19,9 @@ from dokimos.store.findings import normalize_route
 
 
 def title(node: Node) -> str:
-    return safe(normalize_route(node.item.name) if node.item.kind in {"api", "route"} else node.item.name)
+    if node.item.kind not in {"api", "route"}:
+        return safe(node.item.name)
+    return shown_pattern(normalize_route(node.item.name.partition(" ")[0]))
 
 
 def rules(node: Node) -> list[str]:
@@ -532,8 +536,8 @@ class Explanation:
         note_unavailable(g, g.alternatives[node.id])
         for candidate in g.alternatives[node.id]:
             g.gaps.add("Possible definition " + safe(g.nodes[candidate].key))
-        for location in g.wrapped[node.id]:
-            g.gaps.add("wrapped component, permission unverified at " + safe(location))
+        for label, location in g.wrapped[node.id]:
+            g.gaps.add(label + " at " + safe(location))
         for msg in g.unmatched[node.id]:
             g.gaps.add(f"{msg} at {site}")
         for kind, idx in g.out[node.id]:
@@ -689,6 +693,26 @@ def lookup(g: Graph, target: str, focus: str | None = None, phrase: bool = False
         report.head.append("Name-based selection. Weaker matches omitted.")
     else:
         roots, notes = route(g, target)
+        if not roots and not focus:
+            lines: list[str] = []
+            for idx, name in g.conn.execute(
+                "SELECT node_id,name FROM code_nodes WHERE kind='api' ORDER BY name,repo_id,rel_path,line"
+            ):
+                g.check()
+                if not endpoint_matches(name, target):
+                    continue
+                if len(lines) >= 50:
+                    g.gaps.add("partial: additional endpoint matches omitted")
+                    break
+                g.get([idx])
+                endpoint = g.nodes[idx]
+                if idx in g.unavailable:
+                    note_unavailable(g, {idx})
+                    continue
+                lines.append(api_label(endpoint.item, safe(endpoint.site)))
+                lines.extend(api_callers(g.conn, idx, endpoint.item))
+            if lines:
+                return ["Saved HTTP actions and possible callers. Runtime routing unverified.", *lines], False
         if len(roots) != 1:
             g.get(roots, headers=True)
             leads = [safe(g.nodes[i].key) for i in roots]
@@ -718,8 +742,7 @@ def lookup(g: Graph, target: str, focus: str | None = None, phrase: bool = False
                     g.neighbors(probe, False)
                     visited = g.bound(roots, probe)
                     issues = sorted({issue for n in visited for issue in g.unmatched[n]})
-                    if any(g.wrapped[n] for n in visited):
-                        issues.append("wrapped component, permission unverified")
+                    issues.extend(label for n in sorted(visited) for label, _ in sorted(g.wrapped[n]))
                     if not probe.intersection(g.unavailable):
                         if len(options) > 1:
                             if not any(g.alternatives[n] for n in visited):
@@ -868,6 +891,7 @@ def output(
             else 1
             if line.startswith(
                 (
+                    "Gap: Rules withheld for merged",
                     "Gap: Potential",
                     "Gap: Historical",
                     "Gap: Reviewed",
@@ -895,6 +919,9 @@ def output(
         if any(warning.startswith(prefixes) for warning in gaps)
     ]
     entries = [stop] if stop else []
+    if cursor is None and lines and lines[0].startswith("Saved "):
+        entries.append(lines[0])
+        lines = lines[1:]
     if flags:
         entries.append("Status " + ", ".join(flags))
     for index, notice in enumerate(notices):
@@ -904,11 +931,14 @@ def output(
         if len(safe_notice.encode()) > 400:
             safe_notice = safe_notice.encode()[:390].decode(errors="ignore") + "..."
         notices[index] = safe_notice
-    prefix = scope[:12] + "." + fingerprint(scope, notices, stop, flags)[:16] + "."
+    scope_id = fingerprint(scope)[:12] + "."
+    prefix = scope_id + fingerprint(scope, notices, stop, flags)[:16] + "."
     offset = 0
     if cursor is not None:
         suffix = cursor.removeprefix(prefix)
         if suffix == cursor or not re.fullmatch(r"[1-9][0-9]{0,7}", suffix) or int(suffix) >= len(notices):
+            if cursor.startswith(scope_id) and ("deadline" in stop or "time limit" in stop):
+                return fence(stop + " Retry the same --gaps lookup. The full gap list could not be checked.")
             return fence("Saved gaps changed or continuation invalid. Restart the original query.")
         offset = int(suffix)
     available = cap - 300 - sum(len(x.encode()) + 1 for x in entries)
@@ -958,7 +988,7 @@ def query(
     stop = ""
     scope = ""
     try:
-        g = Graph(conn, cfg, start, gaps)
+        g = Graph(conn, cfg, start, gaps, continuing=bool(cursor))
         if not cite:
             scope = g.generation[:12] + fingerprint(g.generation, target, focus, phrase, setting, criterion)
         g.check()
@@ -980,6 +1010,8 @@ def query(
             stop = "database time limit"
         else:
             raise
+    if g:
+        note_unavailable(g, set(g.nodes) - g.headers)
     if g and (g.contested or any(g.alternatives.values())):
         gaps.add("ambiguous bindings")
     stage = g.stage if g else "workspace checks (state unknown)"

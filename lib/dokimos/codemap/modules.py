@@ -7,8 +7,9 @@ from collections.abc import Iterator
 import msgspec
 from ast_grep_py import SgNode, SgRoot
 
-from dokimos.codemap.behavior import arguments
+from dokimos.codemap.behavior import PRIVATE, arguments
 from dokimos.codemap.projects import Projects
+from dokimos.codemap.routes import forwarding
 
 
 class Module(msgspec.Struct, omit_defaults=True):
@@ -16,13 +17,17 @@ class Module(msgspec.Struct, omit_defaults=True):
     exports: dict[str, tuple[str, str]] = {}
     stars: list[str] = []
     wrapped: int = 0
+    wrapper: str = ""
     unknown_default: bool = False
     unsupported_instance: bool = False
+    fields: dict[str, dict[str, str]] = {}
     types: set[str] = set()
     uncertain: set[str] = set()
     declarations: bool = False
     incomplete: bool = False
     hooks: dict[str, str] = {}
+    bases: dict[str, str] = {}
+    routes: dict[str, tuple[str, str]] = {}
     documents: set[str] = set()
     lazy: dict[str, str] = {}
     signature: str = ""
@@ -34,7 +39,9 @@ class Bindings(msgspec.Struct, omit_defaults=True):
     lazy: dict[str, str] = {}
     aliases: dict[str, list[tuple[str, str]]] = {}
     errors: dict[str, str] = {}
-    wrapped: dict[str, int] = {}
+    wrapped: dict[str, tuple[int, str]] = {}
+    bases: dict[str, str] = {}
+    routes: dict[str, tuple[str, str]] = {}
     documents: set[str] = set()
     project_error: str = ""
 
@@ -103,6 +110,14 @@ def names(pattern: SgNode) -> Iterator[str]:
     }:
         if children := [c for c in pattern.children() if c.is_named()]:
             yield from names(children[-1] if pattern.kind() == "pair_pattern" else children[0])
+
+
+def base_path(value: SgNode) -> str:
+    if value.kind() not in {"string", "template_string"}:
+        return ""
+    text = value.text()[1:-1]
+    match = re.fullmatch(r"(?:\$\{\w+\})?(/[A-Za-z][\w/-]{0,64})", text)
+    return match[1].rstrip("/") if match and not PRIVATE.search(text) else ""
 
 
 def describe(source: str) -> Module:
@@ -191,6 +206,7 @@ def describe(source: str) -> Module:
                         and all(a.kind() in ("string", "number", "true", "false", "null") for a in args[1:])
                     ):
                         info.wrapped = value.range().start.line + 1
+                        info.wrapper = fn.text()
                         info.exports["default"] = ("", args[0].text())
                     else:
                         info.unknown_default = True
@@ -227,9 +243,23 @@ def describe(source: str) -> Module:
             name = ident.text()
             if d.kind() == "class_declaration":
                 classes.add(name)
+                for field in (d.field("body") or d).children():
+                    if (
+                        field.kind() == "public_field_definition"
+                        and (key := field.field("name"))
+                        and key.text().lower() == "baseurl"
+                        and (init := field.field("value"))
+                    ):
+                        info.fields.setdefault(name, {})[key.text()] = (
+                            init.text() if init.kind() == "identifier" else base_path(init)
+                        )
             if d.kind() != "function_signature":
                 locals_.append(name)
             value = d.field("value")
+            if value and decl.children()[0].kind() == "const" and (base := base_path(value)):
+                info.bases[name] = base
+            if name[:1].isupper() and (wrapper := forwarding(value or d)):
+                info.routes[name] = wrapper
             if (
                 d.kind() in {"function_declaration", "class_declaration"}
                 or value
@@ -293,9 +323,9 @@ class Resolver:
             raise ValueError("unknown")
         if name in info.exports:
             module, key = info.exports[name]
+            if not module and key in info.imports:
+                module, key = info.imports[key]
             if not module:
-                if key in info.imports:
-                    raise ValueError("unknown")
                 target = {(path, key, info.wrapped if name == "default" else 0)}
                 seen[path, name] = target
                 return target
@@ -329,16 +359,11 @@ class Resolver:
         seen[path, name] = results
         return results
 
-    def hook_document(self, path: str, name: str) -> tuple[str, str] | None:
+    def definition(self, path: str, name: str) -> tuple[str, str] | None:
         owner = self.modules[path]
-        doc = owner.hooks.get(name)
-        if not doc:
-            return None
-        if doc in owner.documents:
-            return path, doc
-        if doc not in owner.imports:
-            return None
-        spec, key = owner.imports[doc]
+        if name not in owner.imports:
+            return path, name
+        spec, key = owner.imports[name]
         dest, _, _ = self.projects.resolve(path, spec, self.projects.owner(path))
         if not dest:
             return None
@@ -349,12 +374,28 @@ class Resolver:
         if len(matches) != 1:
             return None
         file, var, _ = matches.pop()
-        return (file, var) if var in self.modules[file].documents else None
+        return file, var
+
+    def hook_document(self, path: str, name: str) -> tuple[str, str] | None:
+        doc = self.modules[path].hooks.get(name)
+        if doc and (target := self.definition(path, doc)):
+            file, var = target
+            if var in self.modules[file].documents:
+                return target
+        return None
+
+    def base(self, path: str, name: str) -> str:
+        if name.startswith("/"):
+            return name
+        if target := self.definition(path, name):
+            file, var = target
+            return self.modules[file].bases.get(var, "")
+        return ""
 
     def bind(self, path: str) -> Bindings:
         info = self.modules[path]
         opts = self.projects.owner(path)
-        result = Bindings(documents=info.documents, project_error=opts.error)
+        result = Bindings(routes=info.routes.copy(), documents=info.documents, project_error=opts.error)
 
         def relative(dest: str, key: str) -> str:
             return "./" + pp.relpath(dest, pp.dirname(path) or ".") + "#" + key
@@ -388,8 +429,14 @@ class Resolver:
                             and not pp.splitext(module)[1]
                         ):
                             ref = raw
+                        if actual.startswith("new "):
+                            for field, variable in self.modules[file].fields.get(actual[4:], {}).items():
+                                if base := self.base(file, variable):
+                                    result.bases[handle + "." + field] = base
+                        if actual in self.modules[file].routes:
+                            result.routes[handle] = self.modules[file].routes[actual]
                         if line:
-                            result.wrapped[handle] = line
+                            result.wrapped[handle] = line, self.modules[file].wrapper
                         if alias:
                             result.aliases.setdefault(ref, []).append(origin)
                         if doc := self.hook_document(file, actual):

@@ -28,10 +28,18 @@ dokimos trace --gaps '<value>' --focus SidePanel -- /signals
 dokimos map unresolved --source 1
 ```
 
-Each continuation shows another group of warnings from the saved search.
-A changed map, query or set of results requires a fresh search. A time limit
-can leave some code unexamined even after the last group. Citation pages
-use `--cite` and `--page` separately.
+Each continuation repeats the search against the saved map. The first lookup
+has 250 ms. A `--gaps` lookup has one second to rebuild and verify the list.
+Two runs can stop at different points even with the same saved map. If a
+retry times out, try the same continuation again or narrow the search with
+`--focus`. A changed map, query or set of results requires a fresh search.
+Citation pages use `--cite` and `--page` separately.
+
+Trace skips a definition's saved summary when it exceeds 65,536 characters.
+Its location can still appear. Conditions and rules through that definition
+remain unverified. A separate warning identifies rules withheld because
+multiple declarations were merged. A focused trace can avoid unrelated
+large definitions.
 
 Read the result as of the last successful sync. A **generation** identifies those
 saved inputs. Each **claim** is one statement about a subject in a stated scope.
@@ -178,6 +186,7 @@ a command for the first one.
 ```sh
 dokimos map unresolved --source 1
 dokimos map unresolved --source 1 --files
+dokimos map unresolved --source 1 --files --details
 dokimos map unresolved --source 1 --files --reason "no local target"
 dokimos map unresolved --source 1 --files --reason "no local target" --after '<printed value>'
 ```
@@ -187,6 +196,14 @@ to see relative filenames and warning counts. Use an exact reason label in
 quotes to narrow the list. Repeat the printed command with the same source
 and filter to continue. Restart without `--after` if the results changed.
 These commands read the saved map without refreshing or opening source files.
+
+Add `--details` to `--files` to list individual saved targets. For example,
+`views/List.js -> store/Main#store` identifies the referring file, the
+source-relative module and the name used for lookup. An alias can appear as
+`@app/types#Status`. The name after `#` can be the local name for a default
+import. A re-export can identify the intermediate module. Missing details
+show as `target unavailable`. Sensitive names stay hidden. Include
+`--details` again when continuing a page.
 
 Counts represent stored warnings. Repeated uses of a target can share one
 warning. An alias warning points to the file that used the alias, which can
@@ -205,6 +222,7 @@ and colons can hide a name. Unsafe paths or damaged records stop the lookup.
 | --- | --- |
 | `unknown` | Dokimos could not classify the link, or the saved reason is missing or unrecognized. |
 | `no local target` | No eligible file matched. Check the mapping and whether Git ignores an untracked target. |
+| `asset import` | An eligible JSON or SVG file matched by name. The warning remains because the map indexes code. |
 | `constructed default export unsupported` | The instance cannot be linked to a single local class. |
 | `external re-export` | Following a local export led outside the locally resolved modules. |
 | `nonliteral import` | The import path is calculated at runtime. |
@@ -227,6 +245,20 @@ with the declaration and local render links. A tentative shared page can
 have its own permission wrapper. Its warnings apply to that path. Check
 `trace` for more detail when output is shortened. A route match alone
 cannot establish access or which conditional section was displayed.
+
+A conditional `component` property can give two possible destinations.
+The saved location is the opening tag. A custom wrapper can supply a route
+when it forwards the remaining properties to `Route` and renders the supplied
+component in its `render` callback. Check any condition and possible redirect.
+`observer` and `memo` identify wrappers without implying a permission check.
+
+Use `impact -- /api/Views` to list a controller's actions. Add a method path
+to narrow the list. A literal request can match a plain parameter such as
+`{id}` or a version such as `v{version:apiVersion}`. A unique action must
+match the HTTP method. A store instance's `baseUrl` field can supply a path
+from a local constant. The actual server remains unverified. An endpoint
+lookup can show callers in standalone scripts even without a mapped page.
+`trace` prefers a declared page when a page and endpoint share a path.
 
 Both sync modes skip `node_modules`. Direct package imports without a local mapping
 do not by themselves create missing local link warnings. A local file that
@@ -303,7 +335,8 @@ files it excludes ignored, untracked files even if the alias matches and
 the file exists. A generated folder name alone does not exclude a file.
 Check the active config, the path within that root and the file's tracking
 status before changing anything. An indexed file can also lack an indexed
-definition. Named TypeScript enum exports and direct default instances such
+definition. Named constant exports initialized by an array, object, call or
+constructor can supply import links. Named TypeScript enum exports and direct default instances such
 as `export default new MainStore()` with one local class supply import
 links only. These links do not prove a render, method call or state change.
 
@@ -312,9 +345,15 @@ JSON files, comments, trailing commas, baseUrl and exact or single-wildcard
 paths. Config files over 256 KiB, package configs, links, conflicting owners
 and cross-root paths can leave gaps. Dokimos never runs bundler configuration.
 Re-export lookup stops after eight hops or 64 module and name pairs.
-A failed explicit mapping prevents guesses by name. Ordinary package calls
-are skipped. Unconfigured bare renders and object member calls can give
-tentative matches.
+A failed explicit mapping prevents guesses by name. A bare package such as
+`reactstrap` cannot supply an application component by name. Unconfigured
+workspace paths containing a slash, unbound tags and member calls can still
+give tentative matches within the same configured source. A name lookup
+marks competing definitions. Use the relative file path to narrow the search.
+
+An extensionless relative import can match a JSON file after code lookup
+fails. SVG paths can include `?raw`. Sync checks eligible asset names only.
+It skips ignored, untracked targets when Git supplies the file list.
 
 For literal lazy imports, check the actual default export. A permission
 wrapper is a tentative path. The map cannot establish access. Unsupported
