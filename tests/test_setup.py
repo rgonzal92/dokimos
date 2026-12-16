@@ -1,6 +1,9 @@
 """Exercise setup without installing packages into the developer's account."""
 
+import base64
+import hashlib
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -8,6 +11,9 @@ import sys
 from contextlib import closing
 from pathlib import Path
 
+import pytest
+
+from check_release import runtime_record
 from dokimos import __version__
 
 
@@ -64,13 +70,12 @@ test -f uv.lock
 test "$PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD" = 1
 if [ "$1" = python ]; then
     test "$*" = "python find --offline --no-python-downloads --system >=3.12"
+    echo "$TEST_PYTHON"
     exit "$PYTHON_STATUS"
 fi
 test "$*" = "sync --frozen --no-dev --no-install-project --no-build --no-python-downloads --system-certs"
 echo "$UV_PROJECT_ENVIRONMENT" >> "$HOME/syncs"
-mkdir -p "$UV_PROJECT_ENVIRONMENT/bin"
-printf '#!/bin/sh\\nexec "$TEST_PYTHON" "$@"\\n' > "$UV_PROJECT_ENVIRONMENT/bin/python"
-chmod +x "$UV_PROJECT_ENVIRONMENT/bin/python"
+"$TEST_PYTHON" -IB "$RUNTIME_FIXTURE"
 exit "$SYNC_STATUS"
 """)
     (tools / "uv").chmod(0o700)
@@ -80,6 +85,7 @@ exit "$SYNC_STATUS"
         "HOME": str(tmp_path),
         "PATH": str(tools) + os.pathsep + os.defpath,
         "TEST_PYTHON": sys.executable,
+        "RUNTIME_FIXTURE": str(Path(__file__).with_name("runtime_fixture.py")),
         "PYTHON_STATUS": "0",
         "SYNC_STATUS": "0",
         "UV_PROJECT_ENVIRONMENT": str(app / ".venv"),
@@ -121,7 +127,9 @@ exit "$SYNC_STATUS"
     env["SYNC_STATUS"] = "0"
     assert invoke("--install", lock) == "READY"
     assert invoke("--check") == invoke("--install", lock) == "READY"
-    assert syncs.read_text().splitlines() == [str(data / f"runtime-{lock}")] * 2
+    failed, success = (Path(p) for p in syncs.read_text().splitlines())
+    assert failed != success and failed.parent == success.parent == data
+    assert not (failed / ".ready").exists() and (success / ".ready").exists()
     for project in (tmp_path / "missing project", tools / "uv"):
         error = invoke("init", code=1, project=project)
         assert "project directory" in error and str(tmp_path) not in error
@@ -182,7 +190,7 @@ exit "$SYNC_STATUS"
     assert build_info(plugin) != baseline
     audit.write_bytes(original)
     assert baseline.startswith(f"Dokimos {__version__} build=")
-    assert baseline.endswith("snapshot=scope,cursor,max_lines,find")
+    assert baseline.endswith("snapshot=scope,cursor,max_lines,find,info_only")
     assert invoke("doctor").splitlines()[0] == baseline
     with patch("dokimos.surface.mcp_server.build_info", side_effect=lambda: build_info(plugin)):
         running = Server(work / "state.db")
@@ -195,15 +203,148 @@ exit "$SYNC_STATUS"
     assert invoke("--check") == "READY"
     with (plugin / "uv.lock").open("a") as stream:
         stream.write("\n# updated\n")
+    assert "Inconsistent" in invoke("--check", code=1)
+    assert "Inconsistent" in invoke("--install", lock, code=1)
+
+    def record() -> None:
+        (plugin / "lib/dokimos/runtime.json").write_text(
+            runtime_record({n: (plugin / n).read_text() for n in ("uv.lock", "pyproject.toml")})
+        )
+
+    record()
+    assert invoke("--check") == "READY"
+    previous_plugin = tmp_path / "older plugin"
+    shutil.copytree(plugin, previous_plugin)
+    locked = plugin / "uv.lock"
+    locked.write_text(re.sub(r'(name = "pycparser"\nversion = ")[^"]+', r"\g<1>99.1", locked.read_text()))
+    record()
     state, changed = invoke("--check").split()
     assert state == "APPROVAL_REQUIRED" and changed != lock
     assert "approval" in invoke("--install", lock, code=1)
     assert "/dokimos:setup" in invoke("mcp", code=1)
     assert invoke("--install", changed) == "READY"
     assert len(syncs.read_text().splitlines()) == 3
+    new_plugin = plugin
+    other = tmp_path / "other application"
+    other.mkdir()
+    env["PYTHON_STATUS"] = "1"  # Neither release should need uv on repeat startup.
+    for plugin in (previous_plugin, new_plugin, previous_plugin, new_plugin):
+        assert "usage:" in invoke("--help", project=other if plugin == previous_plugin else app)
+    assert len(list(data.glob("verified-*"))) == 2
+    assert not any(other.iterdir())
     invoke("init")
     assert "Keep me" in invoke("finding", "list")
     assert config.read_text() == custom
     assert (work / "auth/state.enc").read_text() == (work / "runs/report.md").read_text() == "preserve"
     assert not any((folder / ".venv").exists() for folder in (app, plugin))
     assert not (plugin / ".dokimos").exists() and not (tmp_path / ".dokimos").exists()
+
+
+def _launch(root: Path, data: Path, app: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603 - private fixture
+        [root / "scripts/dokimos", data, app, *args],
+        cwd=app,
+        input='{"jsonrpc":"2.0","id":1,"method":"ping"}\n' if args == ("mcp",) else "",
+        timeout=12,
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_adopt_older_installations(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    from dokimos.bootstrap import LEGACY
+    from runtime_fixture import fake_runtime
+    from sample_code import workspace
+
+    root = Path(__file__).resolve().parents[1]
+    app = tmp_path / "app"
+    workspace(app)
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    uv = tools / "uv"
+    uv.write_text('#!/bin/sh\ntest "$1" = python || exit 4\necho "$BASE_PYTHON"\n')
+    uv.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tools) + ":" + os.defpath)
+    monkeypatch.setenv("BASE_PYTHON", str(Path(sys.executable).resolve()))
+    for digest in LEGACY:
+        data = tmp_path / digest
+        folder = data / ("runtime-" + digest)
+        fake_runtime(folder, root)
+        (folder / ".ready").touch()
+        before = folder.stat().st_ctime_ns
+        assert _launch(root, data, app, "--check").stdout.strip() == "READY"
+        assert list(data.iterdir()) == [folder]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            jobs = [pool.submit(_launch, root, data, app, "mcp") for _ in range(2)]
+            calls = [job.result() for job in jobs]
+        assert all(r.returncode == 0 and not r.stderr and '"result"' in r.stdout for r in calls), calls
+        receipts = list(data.glob("verified-*"))
+        assert len(receipts) == 1 and receipts[0].read_text().splitlines()[0] == folder.name
+        assert folder.stat().st_ctime_ns == before
+        with monkeypatch.context() as patch:
+            patch.setenv("BASE_PYTHON", "missing")
+            assert _launch(root, data, app, "map", "sync").returncode == 0
+            assert "/orders" in _launch(root, data, app, "find", "orders").stdout
+
+
+def test_damaged_legacy_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from dokimos.bootstrap import LEGACY
+    from runtime_fixture import fake_runtime
+
+    root = Path(__file__).resolve().parents[1]
+    app = tmp_path / "app"
+    app.mkdir()
+    data = tmp_path / "data"
+    folder = data / ("runtime-" + LEGACY[0])
+    fake_runtime(folder, root)
+    (folder / ".ready").touch()
+    site = next((folder / "lib").glob("*/site-packages"))
+
+    def rejected() -> None:
+        result = _launch(root, data, app, "mcp")
+        assert result.returncode != 0 and not result.stdout and "/dokimos:setup" in result.stderr
+        assert not list(data.glob("verified-*"))
+
+    # Match the hash in RECORD, but not the required package identity.
+    metadata = next(site.glob("*.dist-info/METADATA"))
+    record = metadata.with_name("RECORD")
+    original = metadata.read_bytes()
+    rows = record.read_text()
+
+    def digest(content: bytes) -> str:
+        return base64.urlsafe_b64encode(hashlib.sha256(content).digest()).decode().rstrip("=")
+
+    wrong = original.replace(b"Version:", b"Invalid:")
+    metadata.write_bytes(wrong)
+    record.write_text(rows.replace(digest(original), digest(wrong)))
+    rejected()
+    record.write_text(rows)
+    metadata.write_bytes(original)
+    extra = site / "stray.pyc"
+    extra.write_bytes(b"broken")
+    rejected()
+    extra.unlink()
+    (folder / ".ready").unlink()
+    (folder / ".ready").symlink_to(folder / "pyvenv.cfg")
+    rejected()
+    (folder / ".ready").unlink()
+    (folder / ".ready").touch()
+    folder.chmod(0o777)
+    rejected()
+    folder.chmod(0o700)
+    metadata.write_text("altered")
+    rejected()
+    (folder / "bin/python").unlink()
+    (folder / "bin/python").symlink_to(app / "missing")
+    rejected()
+    tools = tmp_path / "only-tools"
+    tools.mkdir()
+    for name in ("git", "python3", "id", "uname", "sha256sum", "stat"):
+        host = shutil.which(name)
+        assert host
+        (tools / name).symlink_to(host)
+    monkeypatch.setenv("PATH", str(tools))
+    result = _launch(root, data, app, "mcp")
+    assert not result.stdout and "Make uv available" in result.stderr

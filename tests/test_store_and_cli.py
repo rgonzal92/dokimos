@@ -16,7 +16,7 @@ import msgspec
 import pytest
 
 from dokimos.core.models import Finding, Locator, MacroStep
-from dokimos.store import db, findings, navigation
+from dokimos.store import db, evidence, findings, navigation
 from dokimos.surface import cli
 
 
@@ -326,7 +326,7 @@ def test_init_and_doctor(workspace: Path) -> None:
     assert cli.CONFIG.read_text() == local
     assert (workspace / ".git/info/exclude").read_text().splitlines() == ["keep-this", ".dokimos/"]
     status = run("doctor")
-    assert "build=" in status and "scope,cursor,max_lines,find" in status
+    assert "build=" in status and "scope,cursor,max_lines,find,info_only" in status
     assert "WARN" in status and "Jira" in status
     assert "SQLite WAL" in status and "System browser" in status and "Source folder" in status
     fake = workspace / "bin/acli"
@@ -451,3 +451,70 @@ def test_field_state_never_saved_or_decoded(conn: sqlite3.Connection) -> None:
     conn.execute("UPDATE nav_macros SET steps=?", (msgspec.json.encode(steps).decode(),))
     with pytest.raises(ValueError, match="replayed"):
         navigation.get_macro(conn, "probe")
+
+
+def test_settings_update_preserves_choices_and_hides_errors(workspace: Path) -> None:
+    from dokimos.browser.auth import profile_id
+    from dokimos.core.config import load_config
+
+    run("init")
+    old = '[app]\nbase_url="https://app.example.test"\nallowed_hosts=[]\n[browser]\nheadless=false\n# keep\n'
+    cli.CONFIG.write_text(old)
+    cli.CONFIG.chmod(0o600)
+    cfg = load_config()
+    assert not cfg.browser.headless and not cfg.browser.shared
+    assert not cfg.app.allowed_hosts
+    run("init")
+    assert cli.CONFIG.read_bytes() == old.encode() and cli.CONFIG.stat().st_mode & 0o777 == 0o600
+    assert profile_id(load_config()) == profile_id(cfg)
+    # Exercise a possible spelling change only in the fixture. No released key has been renamed.
+    before = old.replace("headless=false", "hidden_window=false")
+    cli.CONFIG.write_text(before)
+    with pytest.raises(ValueError):
+        load_config()
+    cli.CONFIG.write_text(before.replace("hidden_window=", "headless="))
+    assert load_config() == cfg
+    for change in ('channel="private-marker"', "private-marker=true", "private-marker="):
+        cli.CONFIG.write_text(old + change)
+        for text in (run("doctor", code=1), run("trace", "/orders", code=1)):
+            assert "private-marker" not in text and "config.toml" in text
+        assert "status=readable" in run("audit")
+        assert cli.CONFIG.read_text() == old + change
+
+
+def test_upgrade_all_map_readers(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from sample_code import workspace as populate
+
+    populate(workspace)
+    queries = (("impact", "/orders"), ("find", "orders"), ("trace", "/orders"))
+
+    def ask(args: tuple[str, ...], status: int = 0) -> str:
+        monkeypatch.setattr(sys, "argv", ["dokimos", *args])
+        assert cli.main() == status
+        output = capsys.readouterr()
+        return output.err if status else output.out
+
+    for args in queries:
+        assert "/dokimos:map" in ask(args, 1)
+    assert not cli.DATABASE.exists()
+    ask(("map", "sync"))
+    with closing(db.connect(cli.DATABASE)) as conn:
+        for key, value in [
+            (evidence.GENERATION, ""),
+            ("knowledge:revision", "1"),
+            ("knowledge:revision", "999"),
+            ("knowledge:revision", ""),
+        ]:
+            evidence.put(conn, key, value)
+            before = list(conn.iterdump())
+            for args in queries:
+                assert "/dokimos:map" in ask(args, 1)
+            assert list(conn.iterdump()) == before
+            ask(("map", "sync"))
+        for args in queries:
+            assert "/orders" in ask(args)
+        cli.CONFIG.write_text(cli.CONFIG.read_text().replace('role="frontend"', 'role="backend"'))
+        for args in queries:
+            assert "/dokimos:map" in ask(args, 1)

@@ -17,7 +17,17 @@ Start Claude Code there and run `/dokimos:setup`. Approve the Python packages, c
 
 The sign-in profile in `~/.local/share/dokimos/profiles/` can retain cookies and browsing history. Keep it private.
 
-Run setup again if an update requests new packages. For Jira, sign in to `acli`.
+For Jira, sign in to `acli`.
+
+## Updates
+
+Update Dokimos in Claude Code and keep working. If Claude Code still shows a pending update, save open work and use `/reload-plugins` or start a new session. For a shared browser, [release it first](#keep-a-shared-browser-open-native-linux-only).
+
+Dokimos keeps your settings, reports, approvals and saved controls. It checks compatible packages on first use and reuses them in place, including installations from 0.1.9 through 0.1.12. Keep Git, Python and uv available to Claude Code. Older projects may still need their own packages, so Dokimos leaves them alone.
+
+- If packages changed or the installation cannot be verified, run `/dokimos:setup`. Installing a separate copy requires your approval. Declining leaves the old copy intact.
+- If your saved map comes from 0.1.9 through 0.1.11, run `/dokimos:map` once. Compatible maps need no refresh just because the plugin updated.
+- If browser tools still show an older release, save drafts before reconnecting through `/mcp`. Checking the version alone never needs a browser reset or sign-in.
 
 ## Use
 

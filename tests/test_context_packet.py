@@ -324,3 +324,25 @@ def test_rule_sources_and_conflicting_story_stay_separate(tmp_path: Path) -> Non
     assert "web:Badge.tsx:" in rest and "flag preview" in rest
     assert "api:Status.cs:" in rest and "Code max 8" in rest
     assert not (tmp_path / ".dokimos/runs").exists()
+
+
+@pytest.mark.parametrize("failure", [OSError, "changed"])
+def test_incompatible_fallback_preserves_brief(tmp_path: Path, failure: type[OSError] | str) -> None:
+    from dokimos.codemap.sync import MapChanged, sync_repos
+    from dokimos.store import evidence
+    from dokimos.surface.context_packet import packet
+
+    cfg = workspace(tmp_path)
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        evidence.put(conn, "knowledge:revision", "1")
+        before = conn.total_changes
+        factory = conn.row_factory
+        with patch(
+            "dokimos.surface.context_packet.sync_repos",
+            side_effect=MapChanged if failure == "changed" else OSError,
+        ):
+            reply = packet(conn, cfg, "/orders")
+        assert "/orders" in reply and "No compatible saved map" in reply and "StatusBadge" not in reply
+        assert "\nmap fallback bytes=" in reply and not conn.in_transaction
+        assert conn.total_changes == before and conn.row_factory == factory

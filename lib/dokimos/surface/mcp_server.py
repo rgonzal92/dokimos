@@ -42,15 +42,22 @@ STEPS = {
 def tool(name: str, **properties: Any) -> dict[str, Any]:
     required = {"required": ["steps"]} if "steps" in properties else {}
     schema = {"type": "object", **required, "properties": properties}
-    hint = "For checks, have the user run /dokimos:test or /dokimos:explore. Record prerequisites first."
+    hint = "Ask user to run /dokimos:test or /dokimos:explore. Record prerequisites first."
     if name == "browser_snapshot":
-        hint += " Optional find matches a literal role or label. Continue with cursor alone."
+        hint += " Literal role/label find. Use cursor or info_only=true alone."
     return {"name": name, "description": hint, "inputSchema": schema}
 
 
 TOOLS = [
     tool("browser_act", steps=STEPS, run_id=STRING, screenshot=BOOL, save_macro=STRING),
-    tool("browser_snapshot", scope=STRING, cursor=STRING, max_lines={"type": "integer"}, find=STRING),
+    tool(
+        "browser_snapshot",
+        scope=STRING,
+        cursor=STRING,
+        max_lines={"type": "integer"},
+        find=STRING,
+        info_only=BOOL,
+    ),
     tool("browser_reset", reload_auth=BOOL),
 ]
 
@@ -74,6 +81,12 @@ def _argument_error(name: str, args: object, exc: msgspec.ValidationError) -> st
 
 def content(text: str, failed: bool = False) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": text}], "isError": failed}
+
+
+def _measured(text: str, start: int) -> dict[str, Any]:
+    size = len(text.encode())
+    ms = (monotonic_ns() - start) // 1_000_000
+    return content(f"{text}\nusage bytes={size} ms={ms}")
 
 
 class Server:
@@ -112,8 +125,7 @@ class Server:
             return len(body), (monotonic_ns() - start) // 1_000_000
 
         def measured(text: str) -> dict[str, Any]:
-            size, ms = usage(text.encode())
-            return content(f"{text}\nusage bytes={size} ms={ms}")
+            return _measured(text, start)
 
         if self.reset_error and not isinstance(args, Reset):
             return content(self.reset_error, True)
@@ -205,6 +217,11 @@ class Server:
                 return error(-32602, "Unknown tool")
             try:
                 arguments = params.get("arguments", {})
+                if name == "browser_snapshot" and isinstance(arguments, dict) and "info_only" in arguments:
+                    start = monotonic_ns()
+                    if len(arguments) != 1 or arguments["info_only"] is not True:
+                        return error(-32602, "Use info_only=true alone.")
+                    return response | {"result": _measured(self.build, start)}
                 args = msgspec.convert(arguments, type=ARGUMENTS[name])
                 if isinstance(args, Act) and any(step.op == "field_state" for step in args.steps):
                     if len(args.steps) != 1 or set(arguments["steps"][0]) != {"op", "target"}:

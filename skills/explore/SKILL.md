@@ -25,11 +25,11 @@ disable-model-invocation: true
    Per claim list prior rule, consumer, checkpoint, proof and PLANNED or BLOCKED. Stop if no safe case remains or reporting is unsafe.
 3. Use staging only. Stop before destructive, unknown or unapproved effects. Leave saves and live commands to the user.
    A ticket, saved intent, numbered-button approval or earlier run never authorizes a live effect. No bypass via refs, keys, selectors or scripts.
-   In shared mode after `/clear` or reconnect, take a fresh snapshot and verify sign-in and workspace. Never reuse old refs or approvals. Do not reset, rerun setup or check live solely to reconnect. Ask before replacing tabs or losing drafts.
+   When advertised, use browser_snapshot with info_only=true alone once per connection before page work. Compare with doctor. If a required update is missing or uncertain, stop and offer one approved /mcp reconnect after saving drafts. Never reset for this check. In shared mode after `/clear` or reconnect, take a fresh snapshot and verify sign-in and workspace. Never reuse old refs or approvals. Do not reset, rerun setup or check live solely to reconnect. Ask before replacing tabs or losing drafts.
    On expiry or in temporary mode, get consent for one check and restore. Default: use `browser_reset` with `reload_auth=false` only if needed for release. Expiry already released it. Shared: this only detaches; check live while idle.
    `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" auth status --live`
    Only on VALID restore once with `reload_auth=true` and verify sign-in. Never retry after disagreement, BUSY, LOCK_PRESENT or errors. MISSING, EXPIRED or restored tabs require /dokimos:setup.
-   Compare the active build with doctor only on needed resets. After reset, login, expiry or a switch, verify the visible active selection first.
+   After reset, login, expiry or a switch, verify the visible active selection first.
    On mismatch stop for personal correction or ask the user to authorize one exact unique visible choice. Re-read independently.
    Missing, duplicate or inconsistent means BLOCKED. Never replay or count-match selection. Cached controls prove no identity. Keep IDs local.
    Never edit counted.allow. Numbered buttons need a stable save_as and personal approval via /dokimos:setup. Stop on denial. Never bypass it with a fresh target. Never enroll records, inputs or workspace choices.

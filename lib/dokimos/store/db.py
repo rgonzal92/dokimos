@@ -7,7 +7,6 @@ import time
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from hashlib import sha256
-from importlib.resources import files
 from pathlib import Path
 
 SCHEMA_SHA256 = "8e6aa9c01ee6f6fba1d715696cadff6463979e3fd3e46f5fef1c479b9c5c7804"
@@ -18,7 +17,7 @@ def now_ms() -> int:
 
 
 @contextmanager
-def snapshot(path: Path) -> Iterator[sqlite3.Connection]:
+def snapshot(path: Path, *, seconds: float = 0.25) -> Iterator[sqlite3.Connection]:
     """Read existing data only. SQLite may manage auxiliary files for a live WAL."""
     for suffix in ("", "-wal", "-shm", "-journal"):
         try:
@@ -31,7 +30,7 @@ def snapshot(path: Path) -> Iterator[sqlite3.Connection]:
             raise PermissionError
     uri = path.absolute().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True, timeout=0.05)) as conn:
-        deadline = time.monotonic() + 0.25
+        deadline = time.monotonic() + seconds
         conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
         conn.execute("PRAGMA trusted_schema = OFF")
         conn.execute("PRAGMA query_only = ON")
@@ -40,7 +39,7 @@ def snapshot(path: Path) -> Iterator[sqlite3.Connection]:
 
 
 def validate_map(conn: sqlite3.Connection) -> None:
-    schema = files("dokimos.store").joinpath("schema.sql").read_text(encoding="utf-8")
+    schema = Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
     expected = re.findall(r"CREATE (?:VIRTUAL )?TABLE (\w+)[^;]+", schema)
     actual = dict(conn.execute("SELECT name,sql FROM sqlite_schema WHERE type='table'"))
     if (
@@ -107,7 +106,7 @@ def connect(db_path: Path) -> sqlite3.Connection:
             with write(conn):
                 # Another process may have initialized the database while we waited.
                 if conn.execute("PRAGMA user_version").fetchone()[0] == 0:
-                    schema = files("dokimos.store").joinpath("schema.sql").read_text(encoding="utf-8")
+                    schema = Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
                     if sha256(schema.encode()).hexdigest() != SCHEMA_SHA256:
                         raise sqlite3.DatabaseError("Unexpected schema. Check the Dokimos installation.")
                     conn.executescript(schema)
