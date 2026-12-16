@@ -28,9 +28,9 @@ def extract(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]:
         )
     imports = bindings.imports
 
-    def render(owner: Symbol, handle: str, ref: str) -> None:
-        owner.refs.append(("render", ref))
-        if handle in bindings.wrapped:
+    def reference_to(owner: Symbol, handle: str, ref: str, kind: str = "render") -> None:
+        owner.refs.append((kind, ref))
+        if handle in bindings.wrapped and ref == bindings.lazy.get(handle, imports.get(handle)):
             owner.wrapped[ref] = bindings.wrapped[handle]
 
     for decl in root.find_all(
@@ -53,7 +53,7 @@ def extract(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]:
             kind = "function"
         item = Symbol(kind, name, ident.range().start.line + 1)
         if name in bindings.lazy:
-            render(item, name, bindings.lazy[name])
+            reference_to(item, name, bindings.lazy[name])
             item.effects.append(Effect(item.line, "renders", bindings.lazy[name].rpartition("#")[2]))
         if params := fn.field("parameters"):
             item.parameters = tuple(
@@ -78,6 +78,7 @@ def extract(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]:
     declared = {item.name for item in owners.values()}
     module_symbol = Symbol("module", "module", 1)
     routes: set[int] = set()
+    computed: set[int] = set()
     for node in root.find_all(
         any=[
             {"kind": k}
@@ -120,17 +121,17 @@ def extract(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]:
             if path and component and (kind == "object" or text.startswith("<Route")):
                 routes.add(node.range().start.index)
                 route = Symbol("route", "/" + path[1].lstrip("/"), line)
-                render(route, component[1], imports.get(component[1], component[1]))
+                reference_to(route, component[1], imports.get(component[1], component[1]))
                 result.append(route)
             elif tag_name := re.match(r"<([A-Z]\w*)", text):
-                render(owner, tag_name[1], imports.get(tag_name[1], tag_name[1]))
+                reference_to(owner, tag_name[1], imports.get(tag_name[1], tag_name[1]))
             elif re.search(r"\brequired\b", text) and (
                 field := re.search(r"""(?:name|id)=['"](\w+)""", text)
             ):
                 owner.rules.append((field[1], "required", ""))
         elif kind == "identifier" and text in imports and not node.inside(kind="import_statement"):
-            if not any(a.kind() == "call_expression" and client_argument(a) == "?" for a in node.ancestors()):
-                owner.refs.append(("import", imports[text]))
+            if not computed or not any(a.range().start.index in computed for a in node.ancestors()):
+                reference_to(owner, text, imports[text], "import")
         elif (
             kind == "template_string"
             and (tag := node.parent())
@@ -166,6 +167,7 @@ def extract(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]:
             doc_arg = client_argument(node)
             if doc_arg == "?":
                 owner.issues.append("computed operation document")
+                computed.add(behavior.arguments(node)[0].range().start.index)
                 continue
             if doc_arg or called in bindings.operations:
                 owner.clients.append((line, called))
@@ -220,6 +222,6 @@ def extract(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]:
         result.append(module_symbol)
     if bindings.project_error:
         for symbol in result:
-            if symbol.kind in ("route", "component", "function", "symbol"):
+            if symbol.kind != "unresolved":
                 symbol.issues.append(bindings.project_error)
     return result

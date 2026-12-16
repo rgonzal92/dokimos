@@ -2,6 +2,7 @@
 
 import posixpath as pp
 import re
+from collections.abc import Iterator
 
 import msgspec
 from ast_grep_py import SgNode, SgRoot
@@ -17,6 +18,8 @@ class Module(msgspec.Struct, omit_defaults=True):
     wrapped: int = 0
     unknown_default: bool = False
     types: set[str] = set()
+    uncertain: set[str] = set()
+    declarations: bool = False
     incomplete: bool = False
     hooks: dict[str, str] = {}
     documents: set[str] = set()
@@ -43,7 +46,14 @@ def client_argument(node: SgNode) -> str:
         args = arguments(node)
         if args and args[0].kind() == "identifier":
             return args[0].text()
-        return "?"
+        if args and args[0].kind() in {
+            "ternary_expression",
+            "member_expression",
+            "subscript_expression",
+            "call_expression",
+            "binary_expression",
+        }:
+            return "?"
     return ""
 
 
@@ -60,6 +70,23 @@ def lazy_import(node: SgNode) -> str:
                 return match[1]
             break
     return ""
+
+
+def names(pattern: SgNode) -> Iterator[str]:
+    if pattern.kind() in {"identifier", "shorthand_property_identifier_pattern"}:
+        yield pattern.text()
+    elif pattern.kind() in {"object_pattern", "array_pattern"}:
+        for child in pattern.children():
+            if child.is_named() and child.kind() != "comment":
+                yield from names(child)
+    elif pattern.kind() in {
+        "pair_pattern",
+        "object_assignment_pattern",
+        "assignment_pattern",
+        "rest_pattern",
+    }:
+        if children := [c for c in pattern.children() if c.is_named()]:
+            yield from names(children[-1] if pattern.kind() == "pair_pattern" else children[0])
 
 
 def describe(source: str) -> Module:
@@ -99,10 +126,12 @@ def describe(source: str) -> Module:
                         info.types.add(type_name.text())
                 continue
             default = any(c.kind() == "default" for c in stmt.children())
+            if re.match(r"export\s*=", stmt.text()):
+                info.incomplete = True
             defaults += int(default)
             src = stmt.field("source")
-            if any(c.kind() == "namespace_export" for c in stmt.children()):
-                info.incomplete = True
+            if ns := stmt.find(kind="namespace_export"):
+                info.uncertain.add(ns.children()[-1].text())
                 continue
             if src and any(c.kind() == "*" for c in stmt.children()):
                 info.stars.append(src.text()[1:-1])
@@ -139,7 +168,9 @@ def describe(source: str) -> Module:
             if not (decl_node := stmt.field("declaration")):
                 continue
             decl = decl_node
-        if decl.kind() in ("expression_statement", "ERROR") and "export" in decl.text():
+        if decl.kind() in ("expression_statement", "ERROR") and re.search(
+            r"\b(?:module\.exports|exports[.\[])", decl.text()
+        ):
             info.incomplete = True
         for d in (
             decl.children() if decl.kind() in ("lexical_declaration", "variable_declaration") else [decl]
@@ -147,10 +178,13 @@ def describe(source: str) -> Module:
             ident = d.field("name")
             if ident and ident.kind() in ("object_pattern", "array_pattern"):
                 if exported:
-                    info.incomplete = True
+                    for export in names(ident):
+                        info.exports[export] = ("", export)
                 continue
             if not ident or d.kind() not in (
                 "function_declaration",
+                "generator_function_declaration",
+                "abstract_class_declaration",
                 "class_declaration",
                 "variable_declarator",
                 "enum_declaration",
@@ -162,9 +196,16 @@ def describe(source: str) -> Module:
                 continue
             name = ident.text()
             locals_.append(name)
+            value = d.field("value")
+            if (
+                d.kind() in {"function_declaration", "class_declaration"}
+                or value
+                and value.kind() in {"arrow_function", "function_expression"}
+                or name[:1].isupper()
+            ):
+                info.declarations = True
             if exported:
                 info.exports["default" if default else name] = ("", name)
-            value = d.field("value")
             if value and value.kind() == "call_expression":
                 if mod := lazy_import(value):
                     info.lazy[name] = mod
@@ -189,6 +230,7 @@ class Resolver:
         path: str,
         name: str,
         seen: dict[tuple[str, str], set[tuple[str, str, int]] | None],
+        origins: list[tuple[str, str]],
         depth: int = 0,
     ) -> set[tuple[str, str, int]]:
         if depth > 8 or len(seen) >= 64:
@@ -200,7 +242,7 @@ class Resolver:
             return prior
         seen[path, name] = None
         info = self.modules.get(path)
-        if not info or info.incomplete and name not in info.exports:
+        if not info or name in info.uncertain or info.incomplete and name not in info.exports:
             raise ValueError("unknown")
         if name == "default" and info.unknown_default:
             raise ValueError("unknown")
@@ -213,6 +255,11 @@ class Resolver:
                 seen[path, name] = target
                 return target
             next_steps = [(module, key)]
+        elif name in info.types:
+            # A type can satisfy an import but must never supply a runtime edge.
+            typed = {(path, "*", 0)}
+            seen[path, name] = typed
+            return typed
         elif name == "default":
             seen[path, name] = set()
             return set()
@@ -224,14 +271,16 @@ class Resolver:
             try:
                 if not dest:
                     raise ValueError(error or "external re-export")
-                matches = self.follow(dest, key, seen, depth + 1)
-                if alias and not matches and name in info.exports:
-                    raise ValueError("no matching export")
+                matches = self.follow(dest, key, seen, origins, depth + 1)
+                if alias:
+                    origins.append((path, module + "#" + key + ":" + name))
                 results.update(matches)
             except ValueError as exc:
                 if alias and not exc.args[1:]:
                     raise ValueError(exc.args[0], (path, module + "#" + key + ":" + name)) from exc
                 raise
+        runtime = {item for item in results if item[1] != "*"}
+        results = runtime or set(sorted(results)[:1])
         seen[path, name] = results
         return results
 
@@ -249,7 +298,7 @@ class Resolver:
         if not dest:
             return None
         try:
-            matches = self.follow(dest, key, {})
+            matches = self.follow(dest, key, {}, [])
         except ValueError:
             return None
         if len(matches) != 1:
@@ -274,8 +323,9 @@ class Resolver:
             if dest and key == "*":
                 return relative(dest, "*")
             if dest:
+                origins: list[tuple[str, str]] = []
                 try:
-                    targets = self.follow(dest, key, {})
+                    targets = self.follow(dest, key, {}, origins)
                 except ValueError as exc:
                     error = exc.args[0]
                     if len(exc.args) > 1:
@@ -301,13 +351,14 @@ class Resolver:
                             result.operations[handle] = relative(*doc)
                         return ref
                     target = self.modules[dest]
-                    if key in target.types and not targets:
-                        return relative(dest, key)
+                    if origins:
+                        result.aliases.setdefault(raw, []).extend(origins)
+                        alias = False
                     error = (
                         "multiple candidates"
                         if targets
                         else "no matching export"
-                        if target.exports or target.stars
+                        if target.exports or target.stars or target.declarations or target.uncertain
                         else "no indexed definitions"
                     )
             if alias:

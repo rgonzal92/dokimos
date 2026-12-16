@@ -532,8 +532,8 @@ class Explanation:
         note_unavailable(g, g.alternatives[node.id])
         for candidate in g.alternatives[node.id]:
             g.gaps.add("Possible definition " + safe(g.nodes[candidate].key))
-        for line_no, called in item.clients:
-            self.facts.append(f"{name} calls {safe(called)} ({safe(node.repo + ':' + node.path)}:{line_no})")
+        for location in g.wrapped[node.id]:
+            g.gaps.add("wrapped component, permission unverified at " + safe(location))
         for msg in g.unmatched[node.id]:
             g.gaps.add(f"{msg} at {site}")
         for kind, idx in g.out[node.id]:
@@ -548,6 +548,11 @@ class Explanation:
         if item.ambiguous:
             g.gaps.add("Rules withheld for merged definitions at " + site)
             return
+        if node.id not in self.wrappers:
+            for line_no, called in item.clients:
+                self.facts.append(
+                    f"{name} calls {safe(called)} ({safe(node.repo + ':' + node.path)}:{line_no})"
+                )
         details = rules(node)
         for effect in item.effects:
             if node.id in self.wrappers:
@@ -713,6 +718,8 @@ def lookup(g: Graph, target: str, focus: str | None = None, phrase: bool = False
                     g.neighbors(probe, False)
                     visited = g.bound(roots, probe)
                     issues = sorted({issue for n in visited for issue in g.unmatched[n]})
+                    if any(g.wrapped[n] for n in visited):
+                        issues.append("wrapped component, permission unverified")
                     if not probe.intersection(g.unavailable):
                         if len(options) > 1:
                             if not any(g.alternatives[n] for n in visited):
@@ -890,6 +897,13 @@ def output(
     entries = [stop] if stop else []
     if flags:
         entries.append("Status " + ", ".join(flags))
+    for index, notice in enumerate(notices):
+        safe_notice = evidence_text(notice.replace("\n", " ").replace("\r", " "))
+        if PRIVATE.search(safe_notice):
+            safe_notice = "Gap: Sensitive detail withheld. Check source."
+        if len(safe_notice.encode()) > 400:
+            safe_notice = safe_notice.encode()[:390].decode(errors="ignore") + "..."
+        notices[index] = safe_notice
     prefix = scope[:12] + "." + fingerprint(scope, notices, stop, flags)[:16] + "."
     offset = 0
     if cursor is not None:
@@ -899,12 +913,7 @@ def output(
         offset = int(suffix)
     available = cap - 300 - sum(len(x.encode()) + 1 for x in entries)
     end = offset
-    for notice in notices[offset : offset + limit]:
-        safe_notice = evidence_text(notice.replace("\n", " ").replace("\r", " "))
-        if PRIVATE.search(safe_notice):
-            safe_notice = "Gap: Sensitive detail withheld. Check source."
-        if len(safe_notice.encode()) > 400:
-            safe_notice = safe_notice.encode()[:390].decode(errors="ignore") + "..."
+    for safe_notice in notices[offset : offset + limit]:
         cost = len(safe_notice.encode()) + 1
         if cost > available:
             break

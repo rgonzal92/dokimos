@@ -271,7 +271,8 @@ def test_ambiguous_bindings(tmp_path: Path) -> None:
         ("export enum cfg {A}", "exported but unindexed"),
         ("export const other=2", "no matching export"),
         ("export * as cfg from './Badge'", "unknown"),
-        ("export const {cfg}=value", "unknown"),
+        ("export const {cfg}=value", "exported but unindexed"),
+        ("function Other(){}", "no matching export"),
         ("export * from './second'", "export cycle"),
     ],
 )

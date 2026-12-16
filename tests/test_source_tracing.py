@@ -680,3 +680,95 @@ def test_trace_gap_redaction(tmp_path: Path) -> None:
     cursor = first.split("--gaps ")[1].split()[0]
     page = command(tmp_path, "trace", "--gaps", cursor, "/x")
     assert "hidden" not in page and "[masked]" in page, page
+
+
+def test_shortcut_and_private_wrapper_site(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    web = tmp_path / "web"
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        for file in ("PasswordReset", "pages/123456/Card"):
+            write(
+                web,
+                file + ".tsx",
+                "export function Inner(){return <Leaf/>}\nfunction Leaf(){}\n"
+                "export default withPermission(Inner)",
+            )
+            write(
+                web,
+                "routes.tsx",
+                f"""import View from './{file}'
+const Lazy=lazy(()=>import('./{file}'))
+function Main(){{return React.createElement(View)}}
+const routes=[{{path:'/shortcut',element:<Main/>}},{{path:'/lazy',element:<Lazy/>}}]""",
+            )
+            sync_repos(conn, cfg.repos)
+            out = query(conn, cfg, time.monotonic(), "/lazy", "Leaf")
+            assert "wrapped component, permission unverified at [withheld]" in out, out
+            assert "123456" not in out and "PasswordReset" not in out and "[withheld] at" not in out, out
+            assert "/shortcut [tentative: wrapped" in command(tmp_path, "context", "Leaf")
+
+
+def test_http_and_parent_client_scope(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    web = tmp_path / "web"
+    write(web, "client.ts", "export const useOrderLoader=()=>fetch('/api')")
+    write(
+        web,
+        "routes.tsx",
+        """import {useOrderLoader} from './client'
+function Main(){useQuery({queryKey:['data'],queryFn:useOrderLoader});return <Leaf/>}
+function Leaf(){}
+const r=<Route path='/one' element={<Main/>}/>""",
+    )
+    with closing(db.connect(tmp_path / "map.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        assert "computed operation" not in query(conn, cfg, time.monotonic(), "/one")
+        assert compute_impact(conn, "web:client.ts").pages
+        file = web / "routes.tsx"
+        file.write_text(
+            "const Doc=gql`query MainQuery{orders}`\n"
+            + file.read_text().replace(
+                "useQuery({queryKey:['data'],queryFn:useOrderLoader})", "useQuery(Doc)"
+            )
+        )
+        sync_repos(conn, cfg.repos)
+        assert "Main calls useQuery" in query(conn, cfg, time.monotonic(), "/one")
+        assert "Main calls useQuery" not in query(conn, cfg, time.monotonic(), "/one", "Leaf")
+
+
+def test_mapped_star_and_type_barrel(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    web = tmp_path / "web"
+    write(web, "tsconfig.json", '{"compilerOptions":{"baseUrl":"."}}')
+    write(
+        web,
+        "routes.tsx",
+        """import {Leaf} from './barrel'
+import {Row} from 'types'
+function Main(row:Row){return <Leaf/>}
+const r=<Route path='/one' element={<Main/>}/>""",
+    )
+    write(web, "types/index.ts", "export * from './row'")
+    write(web, "types/row.ts", "export interface Row {id:number}")
+    write(
+        web,
+        "slice.ts",
+        "export const {increment}=actions;register({exportLabel:1});export * as ns from './Badge'",
+    )
+    write(web, "barrel.ts", "export * from 'slice'")
+    with closing(db.connect(tmp_path / "map.db")) as conn:
+        for state in ("missing", "found", "ambiguous"):
+            if state == "found":
+                write(web, "card.tsx", "export function Leaf(){}")
+                write(web, "barrel.ts", "export * from 'slice';export * from './card'")
+            if state == "ambiguous":
+                write(web, "twin.tsx", "export function Leaf(){}")
+                write(web, "conflict.ts", "export * from './card'; export * from './twin'")
+                write(web, "barrel.ts", "export {Leaf} from 'conflict'")
+            for full in (False, True):
+                assert sync_repos(conn, cfg.repos, full)["unresolved"] == 0
+                out = query(conn, cfg, time.monotonic(), "/one")
+                assert ("configured alias unresolved" in out) == (state != "found"), out
+                assert ("Component Leaf" in out) == (state == "found"), out
+                meta = evidence.meta(conn, "source:aliases")
+                assert meta.count("barrel.ts") == int(state != "found") and "routes.tsx" not in meta, meta
