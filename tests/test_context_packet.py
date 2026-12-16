@@ -154,6 +154,7 @@ def test_offline_and_keyword_fallback(tmp_path: Path, monkeypatch: pytest.Monkey
     (tmp_path / "web").rename(tmp_path / "absent")
     fallback = command(tmp_path, "context", "/orders")
     assert "Using the last saved map" in fallback and "\nmap fallback bytes=" in fallback
+    assert "Historical results only." in fallback
 
 
 def test_ticket_format_and_timeout(tmp_path: Path) -> None:

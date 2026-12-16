@@ -16,22 +16,24 @@ umask 077
 export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
 cd "$root"
 unset VIRTUAL_ENV
-[ -d "$data" ] && [ "$(CDPATH='' cd -P "$data" && pwd)" = "$data" ] ||
-    fail "Use a plugin data directory without symbolic links."
 case "$data/" in "$project/"*) fail "Keep plugin data outside the application." ;; esac
 owner=$(id -u)
-case "$(stat -c %u:%a "$data")" in
-    "$owner":7[0145][0145]) ;;
-    *) fail "Use a private plugin data directory owned by you." ;;
-esac
+if [ -e "$data" ] || [ -L "$data" ]; then
+    [ -d "$data" ] && [ "$(CDPATH='' cd -P "$data" && pwd)" = "$data" ] ||
+        fail "Use a plugin data directory without symbolic links."
+    case "$(stat -c %u:%04a "$data")" in
+        "$owner":[02]7[0145][0145]) ;;
+        *) fail "Use your own plugin data directory. Remove group and other write access (chmod go-w)." ;;
+    esac
+fi
 
 # Read only the generated header. Cold starts validate the full installation.
 {
-    read -r opening
-    IFS='"' read -r _ _ _ key _
-    IFS='"' read -r _ _ _ lock _
+    read -r opening &&
+    IFS='"' read -r _ _ _ key _ &&
+    IFS='"' read -r _ _ _ lock _ &&
     IFS='"' read -r _ _ _ project_hash _
-} < lib/dokimos/runtime.json
+} < lib/dokimos/runtime.json || fail "Check the Dokimos release."
 case "$key$lock$project_hash" in *[!a-f0-9]*) fail "Check the Dokimos release." ;; esac
 [ "${#key}" = 64 ] && printf '%s  uv.lock\n%s  pyproject.toml\n' "$lock" "$project_hash" |
     sha256sum --check --status || fail "Inconsistent release files. Check the installed Dokimos plugin."
@@ -48,20 +50,23 @@ start() {
 # A receipt contains data only. Compare stat identities including the interpreter
 # target before running anything from plugin storage. No uv or Python preflight.
 if [ "$mode" = run ]; then
-    for receipt in "$data/verified-$key-$(uname -m)-"cp3*; do
+    platform=$(uname -sm)
+    for receipt in "$data/verified-$key-${platform% *}-${platform#* }-"cp3*; do
         [ -f "$receipt" ] && [ ! -L "$receipt" ] || continue
         [ "$(stat -c %u:%a:%h "$receipt")" = "$owner:600:1" ] || continue
         { read -r name && read -r expected; } < "$receipt" || continue
         case "$name" in runtime-*) ;; *) continue ;; esac
         case "$name" in *[!a-z0-9_-]*) continue ;; esac
         venv=$data/$name
-        [ ! -L "$venv" ] && [ ! -L "$venv/bin" ] && [ ! -L "$venv/.ready" ] || continue
+        [ ! -L "$venv" ] && [ ! -L "$venv/bin" ] && [ ! -L "$venv/.ready" ] &&
+            [ ! -L "$venv/pyvenv.cfg" ] || continue
         stamp=$(LC_ALL=C stat -L --printf='%d:%i:%f:%u:%s:%.9Z/' "$venv" "$venv/bin" "$venv/bin/python" \
             "$venv/.ready" "$venv/pyvenv.cfg" 2>/dev/null) || continue
         [ "$stamp" = "$expected" ] && start "$@"
     done
 fi
-for tool in git python3 uv; do
+for tool in uv git python3; do
+    [ "$mode" != run ] || [ "$tool" = uv ] || continue
     command -v "$tool" >/dev/null || fail "Make $tool available to Claude Code and retry /dokimos:setup."
 done
 verifier=$(uv python find --offline --no-python-downloads --system '>=3.12') ||

@@ -31,10 +31,12 @@ SCRIPTS = {
     "activate.fish",
     "activate.nu",
     "activate.ps1",
+    "activate.xsh",
     "activate_this.py",
     "deactivate.bat",
     "pydoc.bat",
 }
+PLATFORM = f"{os.uname().sysname}-{os.uname().machine}"
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -47,7 +49,9 @@ def check_path(path: Path, directory: bool = False) -> None:
     info = path.lstat()
     require(stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode))
     sticky = directory and info.st_uid == 0 and bool(info.st_mode & stat.S_ISVTX)
-    require(info.st_uid in (0, os.getuid()) and (sticky or not info.st_mode & 0o022))
+    require(info.st_uid in (0, os.getuid()))
+    if not sticky and info.st_mode & 0o022:
+        raise PermissionError("Shared write access")
 
 
 def release(lock: str) -> dict[str, Any]:
@@ -63,7 +67,7 @@ def interpreter(folder: Path, project: Path) -> str:
     cfg = dict(
         line.split(" = ", 1) for line in (folder / "pyvenv.cfg").read_text().splitlines() if " = " in line
     )
-    require(cfg["include-system-site-packages"] == "false")
+    require(cfg.get("include-system-site-packages", "false") == "false")
     binary = folder / "bin/python"
     base = binary.resolve(strict=True)
     require(not base.is_relative_to(project) and not base.is_relative_to(folder.parent))
@@ -71,8 +75,14 @@ def interpreter(folder: Path, project: Path) -> str:
     for parent in base.parents:
         check_path(parent, True)
     check_path(base)
-    require(Path(cfg["home"]).resolve(strict=True) == base.parent)
-    require(not (base.parent.parent / "pyvenv.cfg").exists())
+    home = Path(cfg["home"]).resolve(strict=True)
+    for parent in (home, *home.parents):
+        check_path(parent, True)
+    require(not home.is_relative_to(project) and not home.is_relative_to(folder.parent))
+    require(not (home.parent / "pyvenv.cfg").exists() and not (base.parent.parent / "pyvenv.cfg").exists())
+    require(
+        home == base.parent or any((home / n).resolve() == base for n in (base.name, "python3", "python"))
+    )
     # Inspect only the trusted base, with site initialization disabled.
     version = subprocess.check_output(  # noqa: S603
         [base, "-ISB", "-c", "import sys; print(sys.implementation.cache_tag)"],
@@ -152,7 +162,8 @@ def verify(folder: Path, project: Path, packages: dict[str, str], *, installing:
         recorded.update(distribution(folder, site, dist, minor))
         with (dist / "METADATA").open("rb") as stream:
             metadata = BytesHeaderParser().parse(stream)
-        require(metadata.get_all("Name") == [name] and metadata.get_all("Version") == [version])
+        names = [re.sub("[-_.]+", "-", n.lower()) for n in metadata.get_all("Name", [])]
+        require(names == [name] and metadata.get_all("Version") == [version])
     for path in site.rglob("*"):
         check_path(path, path.is_dir())
         require(path.is_dir() or path in recorded)
@@ -176,37 +187,36 @@ def stamp(folder: Path) -> str:
 
 
 def publish(folder: Path, key: str, abi: str) -> None:
-    path = folder.parent / f"verified-{key}-{os.uname().machine}-{abi}"
+    path = folder.parent / f"verified-{key}-{PLATFORM}-{abi}"
     with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as tmp:
         tmp.write(f"{folder.name}\n{stamp(folder)}\n")
     Path(tmp.name).replace(path)
 
 
-def select(data: Path, project: Path, mode: str, approval: str, lock: str) -> str:
+def select(data: Path, project: Path, mode: str, lock: str) -> str:
     record = release(lock)
     key = record["fingerprint"]
-    if mode == "--install" and approval != lock:
-        raise SystemExit("Packages changed. Repeat /dokimos:setup for approval.")
     candidates = []
-    for path in sorted(data.glob(f"verified-{key}-{os.uname().machine}-cp3*")):
-        check_path(path)
-        require(
-            path.stat().st_uid == os.getuid()
-            and path.stat().st_mode & 0o777 == 0o600
-            and path.stat().st_nlink == 1
-        )
-        name, previous = path.read_text().splitlines()
-        require(bool(re.fullmatch("runtime-[a-z0-9_-]+", name)))
-        folder = data / name
-        candidates.append(folder)
-        if mode == "run" and folder.is_dir() and folder.resolve() == folder:
-            try:
+    for path in sorted(data.glob(f"verified-{key}-{PLATFORM}-cp3*")):
+        try:
+            info = path.lstat()
+            require(
+                info.st_mode == stat.S_IFREG | 0o600 and info.st_uid == os.getuid() and info.st_nlink == 1
+            )
+            name, previous = path.read_text().splitlines()
+            require(bool(re.fullmatch("runtime-[a-z0-9_-]+", name)))
+            folder = data / name
+            if folder.is_symlink():
+                continue
+            candidates.append(folder)
+            if mode == "run" and not any((folder / p).is_symlink() for p in ("bin", ".ready", "pyvenv.cfg")):
                 if stamp(folder) == previous:
                     return name
-            except FileNotFoundError:
-                continue
+        except (ValueError, OSError):
+            continue
     if key == LEGACY_KEY:
         candidates.extend(data / ("runtime-" + digest) for digest in LEGACY)
+    unsafe = False
     for folder in dict.fromkeys(candidates):
         if folder.is_symlink():
             raise ValueError("Linked runtime")
@@ -214,11 +224,19 @@ def select(data: Path, project: Path, mode: str, approval: str, lock: str) -> st
             continue
         try:
             abi = verify(folder, project, record["packages"])
+        except PermissionError:
+            unsafe = True
+            continue
         except (ValueError, OSError, KeyError, csv.Error, subprocess.SubprocessError):
             continue
         if mode != "--check":
             publish(folder, key, abi)
         return folder.name if mode == "run" else "READY"
+    if unsafe:
+        raise SystemExit(
+            "Check Python and package permissions. Remove group and other write access (chmod go-w). "
+            "Retry /dokimos:setup."
+        )
     if mode == "--check":
         return f"APPROVAL_REQUIRED {lock}"
     if mode != "--install":
@@ -254,13 +272,32 @@ def select(data: Path, project: Path, mode: str, approval: str, lock: str) -> st
 def main() -> None:
     data, project, mode, approval, lock = sys.argv[1:]
     root = Path(data)
+    if mode == "--install" and approval != lock:
+        raise SystemExit("Packages changed. Repeat /dokimos:setup for approval.")
+    project_root = Path(project).resolve()
+    require(root.resolve() == root and not root.is_relative_to(project_root))
+    for parent in root.parents:
+        if parent.exists():
+            try:
+                check_path(parent, True)
+            except PermissionError:
+                raise SystemExit(
+                    "Remove group and other write access on plugin data parents (chmod go-w)."
+                ) from None
+    if not root.exists():
+        release(lock)
+        if mode == "--check":
+            print(f"APPROVAL_REQUIRED {lock}")
+            return
+        if mode != "--install":
+            raise SystemExit("Run /dokimos:setup to prepare the plugin.")
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
     require(root.resolve(strict=True) == root and root.stat().st_uid == os.getuid())
-    for parent in (root, *root.parents):
-        check_path(parent, True)
+    check_path(root, True)
     descriptor = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX)
-        print(select(root, Path(project).resolve(), mode, approval, lock))
+        print(select(root, project_root, mode, lock))
     finally:
         os.close(descriptor)
 
