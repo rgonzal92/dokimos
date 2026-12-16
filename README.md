@@ -23,7 +23,7 @@ For Jira, sign in to `acli`.
 
 Update Dokimos in Claude Code and keep working. If Claude Code still shows a pending update, save open work and use `/reload-plugins` or start a new session. For a shared browser, [release it first](#keep-a-shared-browser-open-native-linux-only).
 
-Dokimos keeps your settings, reports, approvals and saved controls. It checks compatible packages on first use and reuses them in place, including installations from 0.1.9 through 0.1.12. Keep Git, Python and uv available to Claude Code. Older projects may still need their own packages, so Dokimos leaves them alone.
+Dokimos keeps your settings, reports, approvals and saved controls. It checks compatible packages on first use and reuses them in place, including installations from 0.1.9 through 0.1.12. Keep Git, Python and uv available to Claude Code. We tested with uv 0.13.15. Older projects may still need their own packages, so Dokimos leaves them alone.
 
 Use a direct plugin data path without symbolic links. Keep the data folder, its parents, Python and package files protected from other writers. If setup flags shared write access, check the named location before removing group and other write access with `chmod go-w`. Never change a shared folder without its owner's agreement.
 

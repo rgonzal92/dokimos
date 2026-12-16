@@ -76,6 +76,10 @@ fi
 test "$*" = "sync --frozen --no-dev --no-install-project --no-build --no-python-downloads --system-certs"
 echo "$UV_PROJECT_ENVIRONMENT" >> "$HOME/syncs"
 "$TEST_PYTHON" -IB "$RUNTIME_FIXTURE"
+if [ "$SYNC_STATUS" = unsafe ]; then
+    chmod g+w "$UV_PROJECT_ENVIRONMENT"/lib/python*/site-packages/cffi-*.dist-info/METADATA
+    exit 0
+fi
 exit "$SYNC_STATUS"
 """)
     (tools / "uv").chmod(0o700)
@@ -225,8 +229,16 @@ exit "$SYNC_STATUS"
     assert state == "APPROVAL_REQUIRED" and changed != lock
     assert "approval" in invoke("--install", lock, code=1)
     assert "/dokimos:setup" in invoke("mcp", code=1)
+    previous = {p: p.read_bytes() for p in data.glob("verified-*")}
+    env["SYNC_STATUS"] = "unsafe"
+    hint = invoke("--install", changed, code=1)
+    assert "Python and package permissions" in hint and "chmod go-w" in hint
+    unfinished = Path(syncs.read_text().splitlines()[-1])
+    assert unfinished.is_dir() and not (unfinished / ".ready").exists()
+    assert previous and {p: p.read_bytes() for p in data.glob("verified-*")} == previous
+    env["SYNC_STATUS"] = "0"
     assert invoke("--install", changed) == "READY"
-    assert len(syncs.read_text().splitlines()) == 3
+    assert len(syncs.read_text().splitlines()) == 4
     new_plugin = plugin
     other = tmp_path / "other application"
     other.mkdir()

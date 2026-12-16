@@ -16,7 +16,7 @@ umask 077
 export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
 cd "$root"
 unset VIRTUAL_ENV
-case "$data/" in "$project/"*) fail "Keep plugin data outside the application." ;; esac
+case "$data/" in "$project/"*) fail "Keep plugin data outside the application. Open your application folder instead." ;; esac
 owner=$(id -u)
 if [ -e "$data" ] || [ -L "$data" ]; then
     [ -d "$data" ] && [ "$(CDPATH='' cd -P "$data" && pwd)" = "$data" ] ||
