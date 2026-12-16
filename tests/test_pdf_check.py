@@ -174,7 +174,10 @@ def test_launcher_refuses_redirects_and_arguments(tmp_path: Path) -> None:
     assert not (tmp_path / ".dokimos").exists()
 
 
-@pytest.mark.parametrize("outcome", ["ok", "isolation", "silent", "stall", "warning", "flood", "fail"])
+@pytest.mark.parametrize(
+    "outcome",
+    ["ok", "split", "truncated", "oversize", "isolation", "silent", "stall", "warning", "flood", "fail"],
+)
 def test_worker_boundaries(outcome: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """Exercise the real pipe and reaper with a synthetic child, never a PDF parser."""
     children: list[subprocess.Popen[bytes]] = []
@@ -194,7 +197,12 @@ def test_worker_boundaries(outcome: str, monkeypatch: pytest.MonkeyPatch) -> Non
 import os,sys,time
 kind={outcome!r}
 if kind=='silent': time.sleep(10)
-os.write({info},{json.dumps(record).encode()!r})
+status={json.dumps(record).encode()!r}
+if kind=='oversize': os.write({info}, b' '*4096)
+os.write({info},status[:-1])
+if kind=='truncated': sys.exit(0)
+if kind=='split': time.sleep(0.05)
+os.write({info},status[-1:])
 sys.stdin.buffer.read()
 if kind=='stall': time.sleep(10)
 if kind=='warning': sys.stderr.write('private diagnostic')
@@ -207,7 +215,7 @@ sys.stdout.write('x'*50000 if kind=='flood' else 'ok')
     monkeypatch.setattr(pdf, "_filter", lambda _: None)
     monkeypatch.setattr(subprocess, "Popen", spawn)
     deadline = monotonic() + (0.4 if outcome in ("stall", "silent") else 4)
-    if outcome == "ok":
+    if outcome in ("ok", "split"):
         assert pdf._run(b"x" * 9000, 1, 3, deadline) == b"ok"
     else:
         with pytest.raises((TimeoutError, ValueError)):
