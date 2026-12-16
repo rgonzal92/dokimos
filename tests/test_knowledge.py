@@ -708,3 +708,118 @@ def test_unmapped_primary_keeps_candidates(tmp_path: Path) -> None:
     assert "/orders" in leads and "Unused.tsx" in leads and "Focus " not in leads
     plural = command(tmp_path, "find", "status badges")
     assert "/orders" in plural and "/invoices" in plural
+
+
+def test_parent_inputs_and_reverse_helpers(tmp_path: Path) -> None:
+    signals(tmp_path, 64)
+    web = tmp_path / "web"
+    page = web / "Signals.tsx"
+    page.write_text("""
+import {SidePanel} from './Panel'
+import {usePanelEnabled,useStatus,useBilling} from './hooks'
+export function Signals(){
+ const enabled=usePanelEnabled()
+ const status=useStatus()
+ const unrelated=useBilling()
+ return enabled && <SidePanel status={status}/>
+}
+""")
+    (web / "hooks.ts").write_text("""
+export function usePanelEnabled(){return readSetting("site.panels")}
+export function useStatus(){return readSetting("site.status")}
+export function useBilling(){return readSetting("site.billing")}
+""")
+    (web / "save.ts").write_text("export function setPanels(x){writeSetting('site.panels',x)}")
+    (web / "Policy.tsx").write_text("""
+import {setPanels} from './save'
+export function Policy(){
+ setPanels(edited)
+ writeSetting('site.status',current)
+ fetch('/api/details')
+}
+""")
+    command(tmp_path, "map", "sync")
+    focused = command(tmp_path, "trace", "--focus", "SidePanel", "--", "/signals")
+    for expected in (
+        "reads site.panels",
+        "reads site.status",
+        "Possible input enabled from calls usePanelEnabled",
+        "writes site.panels edited",
+        "writes site.status current",
+        "/settings",
+        "Other parent calls excluded",
+    ):
+        assert expected in focused, focused
+    assert "site.billing" not in focused
+    reverse = command(tmp_path, "trace", "--setting", "remote.eligible")
+    assert "displays selected.label" in reverse and "requests /api/details" in reverse, reverse
+    editor = command(tmp_path, "trace", "--setting", "site.panels")
+    assert "Policy requests /api/details" in editor and "handles Details GET" in editor, editor
+
+
+def test_wrapper_writes_and_mixed_paths(tmp_path: Path) -> None:
+    signals(tmp_path)
+    web = tmp_path / "web"
+    (web / "Signals.tsx").write_text("""
+import {SidePanel} from './Panel'
+function save(){writeSetting("access.level", current)}
+function setPane(x){writeSetting("user.pane", x)}
+export function Signals(){
+ const enabled=readSetting("local.panels")
+ save()
+ if(isAdmin) save()
+ setPane(left+right)
+ if(canWrite) writeSetting("local.panels", enabled)
+ return enabled && <SidePanel/>
+}
+""")
+    command(tmp_path, "map", "sync")
+    out = command(tmp_path, "trace", "--focus", "SidePanel", "--", "/signals")
+    assert "writes local.panels enabled if canWrite" in out, out
+    out = command(tmp_path, "trace", "/signals")
+    for expected in (
+        "save writes access.level current (web:",
+        "save writes access.level current if isAdmin",
+        "setPane writes user.pane ?",
+        "Unsupported expression",
+    ):
+        assert expected in out, out
+
+
+@pytest.mark.parametrize(
+    "early",
+    [
+        "if(loading) return null; else if(!canRead) return null;",
+        "switch(mode){case 1: return null;}",
+        "for(const row of rows){if(!row.ok) return null}",
+        "try {if(failed) throw Error()} catch {return null}",
+    ],
+)
+def test_uncertain_early_exits(tmp_path: Path, early: str) -> None:
+    signals(tmp_path)
+    page = tmp_path / "web/Signals.tsx"
+    page.write_text(page.read_text().replace("if(!canRead) return null", early))
+    command(tmp_path, "map", "sync")
+    out = command(tmp_path, "trace", "/signals")
+    assert "Unsupported expression" in out and "?" in out, out
+
+
+def test_alias_calls_need_confirmation(tmp_path: Path) -> None:
+    signals(tmp_path)
+    web = tmp_path / "web"
+    (web / "Panel.tsx").write_text("""
+import {getGate} from '@/lib/settings'
+import * as api from './api'
+import {useState} from 'react'
+export function SidePanel(){
+ useState()
+ getGate()
+ api.load()
+}
+""")
+    (web / "settings.ts").write_text("export function getGate(){return readSetting('site.panels')}")
+    (web / "api.ts").write_text("export function load(){fetch('/api/details')}")
+    command(tmp_path, "map", "sync")
+    out = command(tmp_path, "trace", "/signals")
+    assert "unverified module or member call" in out and "reads site.panels" in out, out
+    assert "requests /api/details" in out and "unresolved call" not in out, out

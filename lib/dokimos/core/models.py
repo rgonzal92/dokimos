@@ -29,6 +29,7 @@ class Effect(msgspec.Struct, omit_defaults=True):
     subject: str
     value: str = ""
     when: str = ""
+    binding: str = ""
 
 
 class Symbol(msgspec.Struct, omit_defaults=True):

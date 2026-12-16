@@ -198,6 +198,9 @@ class Graph:
                                 self.unmatched[src].add("endpoint method ambiguous")
                         candidates = selected
                 if kind in {"render", "event", "call"}:
+                    if "#" in target and not target.startswith("."):
+                        self.tentative.add(src)
+                        self.unmatched[src].add("unverified module or member " + kind)
                     if not target.startswith(".") and any(
                         self.nodes[i].path != owner.path or self.nodes[i].repo != owner.repo
                         for i in candidates

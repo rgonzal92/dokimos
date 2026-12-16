@@ -72,6 +72,12 @@ def conditions(node: SgNode, owner: SgNode | None) -> str:
             for sibling in parent.children():
                 if sibling == node:
                     break
+                if sibling.kind() != "if_statement" and sibling.kind() not in {
+                    "function_declaration",
+                    "lexical_declaration",
+                }:
+                    if sibling.find(kind="return_statement") or sibling.find(kind="throw_statement"):
+                        parts.append("?")
                 if sibling.kind() == "if_statement":
                     exits = []
                     for branch in (sibling.field("consequence"), sibling.field("alternative")):
@@ -85,9 +91,14 @@ def conditions(node: SgNode, owner: SgNode | None) -> str:
                             ):
                                 parts.append("?")
                             branch = body[-1] if body else None
-                        exits.append(
-                            bool(branch and branch.kind() in {"return_statement", "throw_statement"})
-                        )
+                        exiting = bool(branch and branch.kind() in {"return_statement", "throw_statement"})
+                        if (
+                            branch
+                            and not exiting
+                            and (branch.find(kind="return_statement") or branch.find(kind="throw_statement"))
+                        ):
+                            parts.append("?")
+                        exits.append(exiting)
                     cond = expression(sibling.field("condition"))
                     if any(exits):
                         parts.append("?" if all(exits) else f"!({cond})" if exits[0] else cond)
@@ -143,13 +154,16 @@ def called(node: SgNode, item: Symbol, imports: dict[str, str], local: set[str],
         if not re.fullmatch(r"/[A-Za-z][\w./-]{0,96}", path) or PRIVATE.search(path):
             path = "?"
         return Effect(line, "requests", path, verb, when)
-    if name in imports and not imports[name].startswith("."):
+    base, dot, member = name.partition(".")
+    imported = imports.get(base, "")
+    if imported and not imported.startswith((".", "@/", "~/", "#", "/")):
         return None
-    if name in local or name in imports:
-        item.refs.append(("call", imports.get(name, name)))
+    if name in local or imported:
+        ref = "member#" + identifier(member) if dot else imports.get(name, name)
+        item.refs.append(("call", ref))
         values = ", ".join(expression(a) for a in args[:6])
         # Retain the actual arguments and guard on each individual call site.
-        return Effect(line, "calls", identifier(imports.get(name, name).rpartition("#")[-1]), values, when)
+        return Effect(line, "calls", identifier(ref.rpartition("#")[-1]), values, when)
     if re.fullmatch(r"set[A-Z]\w*", name) and name not in {"setTimeout", "setInterval", "setImmediate"}:
         return Effect(line, "sets", identifier(name), expression(args[0] if args else None), when)
     return None
@@ -178,12 +192,29 @@ def summarize(root: SgNode, owners: dict[int, Symbol], imports: dict[str, str]) 
         fact = None
         if kind == "call_expression":
             fact = called(node, item, imports, local, conditions(node, scope))
+            if fact and fact.action in {"calls", "requests"}:
+                for parent in node.ancestors():
+                    if parent == scope:
+                        break
+                    if parent.kind() == "variable_declarator" and (declaration := parent.field("name")):
+                        fact.binding = identifier(declaration.text())
+                        break
+                    if parent.kind() in {"jsx_opening_element", "jsx_self_closing_element"} and (
+                        tag := parent.field("name")
+                    ):
+                        fact.binding = identifier(imports.get(tag.text(), tag.text()).rpartition("#")[-1])
+                        break
         elif kind.startswith("jsx_") and (tag := node.field("name")) and tag.text()[:1].isupper():
             fact = Effect(
                 line,
                 "renders",
                 identifier(imports.get(tag.text(), tag.text()).rpartition("#")[-1]),
                 when=conditions(node, scope),
+                binding=" ".join(
+                    identifier(n.text())
+                    for n in node.find_all(kind="identifier")
+                    if n.inside(kind="jsx_expression")
+                )[:256],
             )
         elif kind == "jsx_attribute" and re.match(r"on[A-Z]\w*=", node.text()):
             name = node.children()[0].text()
