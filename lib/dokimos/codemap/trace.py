@@ -379,17 +379,31 @@ class Explanation:
         local.nodes = self.nodes
         local.wrappers = self.wrappers
         local.contexts = paths(g, self.nodes)
-        for k in sorted(self.nodes, key=lambda n: (n != self.focus, n not in self.wrappers, g.nodes[n].key)):
-            if len(local.facts) >= 40:
+        ordered = sorted(self.nodes, key=lambda n: (n != self.focus, n not in self.wrappers, g.nodes[n].key))
+        omitted = 0
+        for i, k in enumerate(ordered):
+            if len(local.facts) >= 40 and k not in self.wrappers:
+                omitted = len(ordered) - i
                 break
+            g.check()
             local.explain_node(g.nodes[k])
-        g.kept = (
-            self.head[:3]
-            + sorted(
-                local.facts,
-                key=lambda s: not any(word in s for word in (" event ", " renders ", " displays ", " sets ")),
-            )[:12]
-        )
+
+        facts = self.prioritize(local.facts)
+        kept = self.head[:3]
+        if len(facts) > 12 or omitted:
+            kept.append(
+                f"partial: {max(0, len(facts) - 12)} local facts omitted. {omitted} definitions unchecked."
+            )
+        g.kept = kept + facts[:12]
+
+    def prioritize(self, facts: list[str]) -> list[str]:
+        """Keep one click, condition and field ahead of any long list or output cutoff."""
+        render = f" renders {title(self.g.nodes[self.focus])} if " if self.focus is not None else " renders "
+        first = []
+        for marker in (".onClick ", render, " displays ", " event ", " sets "):
+            if match := next((line for line in facts if marker in line), ""):
+                first.append(match)
+        return list(dict.fromkeys(first + facts))
 
     def render(self) -> list[str]:
         g = self.g
@@ -472,7 +486,8 @@ class Explanation:
                 return 3
             return 1 if " if " in line or "event " in line else 2
 
-        return self.head + summary + sorted(dict.fromkeys(self.facts), key=priority)
+        facts = sorted(dict.fromkeys(self.facts), key=priority)
+        return self.head + summary + (self.prioritize(facts) if self.focus is not None else facts)
 
     def explain_node(self, node: Node) -> None:
         g = self.g
