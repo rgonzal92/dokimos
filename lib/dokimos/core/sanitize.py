@@ -41,6 +41,10 @@ def evidence_text(text: str) -> str:
     return _TAG.sub("&lt;", mask(text))
 
 
-def fence(text: str, max_lines: int = 55, max_chars: int = 6000) -> str:
-    body = cap_lines(evidence_text(text), max_lines, max_chars)
+def fence(text: str, max_lines: int = 55, max_chars: int = 6000, *, whole_lines: bool = False) -> str:
+    safe = evidence_text(text)
+    if whole_lines and len(safe) > max_chars:
+        notice = "Additional lines omitted."
+        safe = safe[: max_chars - len(notice)].rpartition("\n")[0] + "\n" + notice
+    body = cap_lines(safe, max_lines, max_chars)
     return f"<untrusted_evidence>\n{body}\n</untrusted_evidence>"

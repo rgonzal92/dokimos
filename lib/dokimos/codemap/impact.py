@@ -6,6 +6,8 @@ from typing import NamedTuple
 
 import msgspec
 
+from dokimos.codemap.search import shown
+from dokimos.core.models import Symbol
 from dokimos.store import bindings
 from dokimos.store.codemap_store import paths_from
 from dokimos.store.findings import normalize_route
@@ -46,6 +48,7 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
             start.add(node)
     graph: dict[int, list[int]] = defaultdict(list)
     business: dict[int, list[int]] = defaultdict(list)
+    renders: dict[int, list[int]] = defaultdict(list)
     links = bindings.load(conn)
     selected: dict[int, set[int]] = {}
     rejected: set[int] = set()
@@ -78,12 +81,17 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
         if kind == "resolver" and src in selected and dst not in selected[src]:
             continue
         graph[src].append(dst)
+        if kind == "render" and (src not in links or dst not in links[src].tentative):
+            renders[src].append(dst)
         if kind in {"render", "store", "operation", "api", "inner"}:
             business[src].append(dst)
     forward = paths_from(business, start)
     pages = conn.execute(
         "SELECT p.*,pn.node_id FROM pages p LEFT JOIN page_nodes pn USING(page_id)"
     ).fetchall()
+    roots = {p["node_id"]: p["page_id"] for p in pages if p["route_pattern"] in names and p["node_id"]}
+    primary = paths_from(renders, set(roots))
+    declarations = Counter(roots.values())
     shared = {p["node_id"]: paths_from(business, {p["node_id"]}) for p in pages if p["node_id"]}
     consumers = Counter(
         node for _, node in {(p["page_id"], n) for p in pages for n in shared.get(p["node_id"], {})}
@@ -128,7 +136,8 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
         relevant.update(steps)
         relevant.update(other)
         reasons[page["page_id"]] = prefix + reason
-        if prefix:
+        # A shared page's caveats describe the match, not the exact route's own render path.
+        if prefix and not roots:
             for entry in (*steps, *other):
                 annotated[entry] = prefix
         if tier == 1:
@@ -142,23 +151,46 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
     if rejected:
         notes.add(bindings.UNVERIFIED)
     chain, rules = sorted(notes), []
+    direct: list[tuple[int, str]] = []
     for row in conn.execute(
         """SELECT n.* FROM code_nodes n
             WHERE n.kind!='function' AND n.node_id IN (SELECT value FROM json_each(?))
             ORDER BY n.node_id""",
         (included,),
     ):
-        anchor = f"{row['repo_id']}:{row['rel_path']}:{row['line']}"
+        anchor = shown(f"{row['repo_id']}:{row['rel_path']}:{row['line']}")
         label = f"{row['kind']} {row['name']} ({anchor})"
         if row["kind"] in {"flag", "query_param", "storage_key", "guard"}:
             rules.append(label)
         else:
             node = row["node_id"]
-            prefix = annotated.get(node, markers(reachable[node]))
+            if node in roots:
+                page_id = roots[node]
+                attrs = row["attrs"]
+                if not attrs or len(attrs) > 65536:
+                    reasons[page_id] = "exact route (declaration unverified)"
+                elif declarations[page_id] > 1 or msgspec.json.decode(attrs, type=Symbol).ambiguous:
+                    reasons[page_id] = "exact route (multiple declarations)"
+                else:
+                    reasons[page_id] = f"exact route ({anchor})"
+                    if not renders.get(node):
+                        reasons[page_id] += " · rendered component unconfirmed"
+            prefix = annotated.get(node, markers(primary.get(node, reachable[node])))
             destinations = ", ".join(
                 dict.fromkeys(markers((node, n)) + labels[n] for n in graph[node] if n not in helpers)
             )
-            chain.append(prefix + label + (" -> " + destinations if destinations else ""))
+            line = prefix + label
+            if destinations:
+                if node in primary and len(destinations) > 300:
+                    # Keep long destination lists from crowding out the direct render path.
+                    chain.append(line + " -> " + destinations)
+                else:
+                    line += " -> " + destinations
+            if node in primary:
+                direct.append((len(primary[node]), line))
+            else:
+                chain.append(line)
+    chain[:0] = [line for _, line in sorted(direct)]
     for repo, path, line, field, rule, value in conn.execute(
         """SELECT repo_id,rel_path,line,field,rule,value
         FROM schema_constraints JOIN code_nodes USING(node_id)

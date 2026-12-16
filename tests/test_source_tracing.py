@@ -864,3 +864,22 @@ def test_summary_boundaries(tmp_path: Path) -> None:
         assert not summary(0)
         footer = summary(30)[-1]
         assert "Omitted unresolved=0 alias=10" in footer and "21, 22, 23, 24, 25 and 5 more" in footer
+
+
+def test_mixed_warning_pages(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    web = tmp_path / "web"
+    write(web, "routes.tsx", "")
+    assert "unresolved=0 alias=0 warnings=0" in command(tmp_path, "map", "sync")
+    write(web, "tsconfig.json", '{"compilerOptions":{"paths":{"ui/*":["missing/*"]}}}')
+    write(web, "alias.ts", "import {a} from 'ui/a'; function first(){return a}")
+    write(web, "last.tsx", "import {b} from 'ui/b'; function last(){return b}")
+    for i in range(49):
+        write(web, f"file{i}.ts", "import {c} from './gone'; function read(){return c}")
+    assert "unresolved=49 alias=2 warnings=51" in command(tmp_path, "map", "sync")
+    args = ("map", "unresolved", "--source", "1", "--files", "--reason", "no local target")
+    first = command(tmp_path, *args)
+    assert "1 row remaining across unresolved and alias file groups" in first
+    assert first.count("ts alias=1") == 1 and first.count("ts unresolved=1") == 49
+    second = command(tmp_path, *args, "--after", first.split("--after ")[1].split()[0])
+    assert "tsx alias=1 (no local target) last.tsx" in second and "--after" not in second

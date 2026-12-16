@@ -42,10 +42,11 @@ Without arguments refresh the map.
    Snapshots can list saved names. Screenshots capture the live page. healed_locators lists repaired intents after successful use.
    Report rejected declarations and counts by source in configuration order. Explain omitted sources and show unresolved counts by extension and reason.
    The first 20 sources get summaries. Up to 21 warning groups fit. Beyond that, report the first 20
-   and the visible and omitted totals for each kind. Only unresolved rows count toward the header.
+   and the visible and omitted totals for each kind. The header adds `unresolved` and `alias` into `warnings`.
    Both modes skip node_modules. Direct package imports are external unless mapped locally.
    External re-exports can warn. A full sync rebuilds eligible inputs and refreshes history.
-   Report alias failures separately. No eligible files and no extracted definitions
+   `trace --setting` looks up application settings. Check tsconfig.json or jsconfig.json for aliases.
+   Git can omit ignored untracked targets. Report alias failures separately. No eligible files and no extracted definitions
    are different. A model can support citations and a test can supply controls.
 3. List top routes by 30-day file changes. Report history availability, saved time and reuse.
    Missing history may lower counts and affect ordering. Mention unresolved references as gaps in the map.

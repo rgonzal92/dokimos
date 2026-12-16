@@ -163,6 +163,11 @@ unsupported here. Requirements, observations and technical leads stay local.
 
 ## Trace saved warnings
 
+The sync header separates ordinary unresolved links from failed aliases.
+For example, `unresolved=8 alias=2 warnings=10` means ten stored warnings.
+A context packet includes the same breakdown when there are warnings.
+These counts cannot tell you how many imports succeeded.
+
 Sync lists file and definition counts for the first 20 sources in configuration
 order. Count from 1. The warning list has its own limit. Up to 21 groups fit.
 For 22 or more groups, sync shows 20 and gives visible and omitted totals for
@@ -187,7 +192,10 @@ Counts represent stored warnings. Repeated uses of a target can share one
 warning. An alias warning points to the file that used the alias, which can
 be a file that forwards an export. A saved line can belong to the surrounding
 function, so the file list omits line numbers.
-Each page has at most 50 rows and 6,000 characters. A `[withheld]` row groups
+The remaining row count includes both alias and unresolved file groups for
+the selected reason across all extensions. Use the summary without `--files`
+to count warnings by kind. Each page has at most 50 rows and 6,000 characters.
+A `[withheld]` row groups
 hidden files for that extension, kind and reason. It shows both warning and
 file counts. Sensitive words, long numbers or hex strings, paths over 180
 characters and characters such as spaces, brackets, parentheses, backslashes
@@ -196,7 +204,8 @@ and colons can hide a name. Unsafe paths or damaged records stop the lookup.
 | Reason | Meaning |
 | --- | --- |
 | `unknown` | Dokimos could not classify the link, or the saved reason is missing or unrecognized. |
-| `no local target` | No eligible file matched the relative path or configured local alias. |
+| `no local target` | No eligible file matched. Check the mapping and whether Git ignores an untracked target. |
+| `constructed default export unsupported` | The instance cannot be linked to a single local class. |
 | `external re-export` | Following a local export led outside the locally resolved modules. |
 | `nonliteral import` | The import path is calculated at runtime. |
 | `GraphQL parse failure` | Dokimos could not parse the document. |
@@ -211,6 +220,13 @@ and colons can hide a name. Unsafe paths or damaged records stop the lookup.
 | `ambiguous project` | Multiple project configurations could apply. |
 
 ## Source coverage and route history
+
+An exact route match identifies a pattern. When it has one declaration,
+impact and context show its source location when safe. The chain starts
+with the declaration and local render links. A tentative shared page can
+have its own permission wrapper. Its warnings apply to that path. Check
+`trace` for more detail when output is shortened. A route match alone
+cannot establish access or which conditional section was displayed.
 
 Both sync modes skip `node_modules`. Direct package imports without a local mapping
 do not by themselves create missing local link warnings. A local file that
@@ -274,8 +290,24 @@ It recognizes literal keys in `readSetting`, `getSetting`, `settings.get`, `useF
 and `settings.set`. It does not run source or interpret arbitrary prose, callbacks, reflection,
 SQL, deployment configuration or external services. Sync resolves local imports within each configured
 root. Keep the app, its shared sources and its project configs together.
-Use the nearest applicable tsconfig.json or jsconfig.json. The reader supports
-local inheritance and project references among visible tsconfig and jsconfig
+Alias mappings come from the nearest applicable tsconfig.json or jsconfig.json.
+`trace --setting` searches application settings. Dokimos has no separate
+alias override. For example, a project may have this mapping at its root.
+
+```json
+{"compilerOptions":{"paths":{"ui/*":["src/ui/*"]}}}
+```
+
+Here `ui/Card` can resolve to `src/ui/Card.tsx`. When Git lists source
+files it excludes ignored, untracked files even if the alias matches and
+the file exists. A generated folder name alone does not exclude a file.
+Check the active config, the path within that root and the file's tracking
+status before changing anything. An indexed file can also lack an indexed
+definition. Named TypeScript enum exports and direct default instances such
+as `export default new MainStore()` with one local class supply import
+links only. These links do not prove a render, method call or state change.
+
+The reader supports local inheritance and project references among visible tsconfig and jsconfig
 JSON files, comments, trailing commas, baseUrl and exact or single-wildcard
 paths. Config files over 256 KiB, package configs, links, conflicting owners
 and cross-root paths can leave gaps. Dokimos never runs bundler configuration.

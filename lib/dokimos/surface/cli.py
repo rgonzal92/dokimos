@@ -287,7 +287,9 @@ def main(prog: str = "dokimos") -> int:
         help="Refresh changed files",
         description=(
             "Hash eligible local sources and reuse unchanged parses. Both modes skip node_modules. "
+            "Aliases use local tsconfig.json or jsconfig.json. Git omits ignored untracked targets. "
             "Unmapped package imports are external. Local re-exports can warn. "
+            "Warnings are unresolved links plus alias failures. "
             "30-day file changes use saved Git history on unchanged syncs. Check its age and availability."
         ),
     )
@@ -311,7 +313,7 @@ def main(prog: str = "dokimos") -> int:
     trace.add_argument("--focus")
     trace.add_argument("--gaps")
     choices = trace.add_mutually_exclusive_group()
-    choices.add_argument("--setting")
+    choices.add_argument("--setting", help="Trace an application setting, such as a feature flag")
     choices.add_argument("--criterion")
     choices.add_argument("--cite")
     trace.add_argument("--page", type=int)
@@ -432,7 +434,7 @@ def main(prog: str = "dokimos") -> int:
                         lines.insert(0, history_line(conn))
                     lines.extend(ranked.chain + ranked.rules)
                 body = "\n".join(lines) or "No matches. Run /dokimos:map or use the launcher with 'map sync'."
-                print(fence(body, max_lines=max(1, len(lines)), max_chars=30000))
+                print(fence(body, max_lines=max(1, len(lines)), max_chars=30000, whole_lines=True))
                 return 0
             if args.command == "knowledge":
                 from dokimos.codemap.graph import check_workspace

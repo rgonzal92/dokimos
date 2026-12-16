@@ -75,7 +75,8 @@ def load(conn: sqlite3.Connection, keys: set[int] | None = None) -> dict[int, Li
 REASONS = {
     "nonliteral import": "The import path is calculated at runtime.",
     "GraphQL parse failure": "The document could not be parsed.",
-    "no local target": "No eligible local file matched the path or alias.",
+    "no local target": "No eligible local file matched. Check paths and Git-ignored untracked files.",
+    "constructed default export unsupported": "Cannot link this instance to one local class.",
     "outside root": "The path would leave this source.",
     "multiple candidates": "More than one local target matched.",
     "no matching export": "The module has definitions but no matching export.",

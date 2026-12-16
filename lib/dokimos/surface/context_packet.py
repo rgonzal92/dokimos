@@ -65,7 +65,11 @@ def packet(conn: sqlite3.Connection, config: WorkspaceConfig, target: str, paste
         except MapChanged:
             stats = sync_repos(conn, config.repos, knowledge=config.knowledge)
         mapping = f"parsed={stats['parsed']} reused={stats['reused']}"
-        warning = f"{stats['unresolved']} unresolved source references" if stats["unresolved"] else ""
+        warning = (
+            " ".join(f"{k}={stats[k]}" for k in ("unresolved", "alias", "warnings"))
+            if stats["warnings"]
+            else ""
+        )
     except MapChanged:
         mapping = "fallback"
         warning = "[WARN] Sources changed during refresh. Using the last saved map."
@@ -146,7 +150,9 @@ def _render(
                 (route,),
             )
         ]
-        pages.append(" ".join([route, impact.reasons[page_id], *samples, *frames]))
+        pages.append(f"{route} {impact.reasons[page_id]}")
+        if samples or frames:
+            pages.append("  " + " ".join([*samples, *frames]))
         macros = [
             r[0]
             for r in conn.execute(
@@ -169,7 +175,12 @@ def _render(
         files = ["Keyword matches only. Impact is tentative.", *dict.fromkeys(targets)]
     bodies = (brief, files, pages, impact.chain, [warning, *impact.rules], controls, bugs)
     body = "\n\n".join(
-        f"## {title}\n" + fence("\n".join(filter(None, lines)) or "None", max_chars=size)
+        f"## {title}\n"
+        + fence(
+            "\n".join(filter(None, lines)) or "None",
+            max_chars=size,
+            whole_lines=lines is pages or lines is impact.chain,
+        )
         for (title, size), lines in zip(SECTIONS, bodies, strict=True)
     )
     size = len(body.encode())

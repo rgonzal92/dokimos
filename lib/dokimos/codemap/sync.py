@@ -303,6 +303,10 @@ def sync_repos(
                 "INSERT OR REPLACE INTO meta VALUES('test_extraction',?)",
                 (msgspec.json.encode(meta).decode(),),
             )
+    unresolved, failed = conn.execute(
+        """SELECT (SELECT count(*) FROM code_nodes WHERE kind='unresolved'),
+                  coalesce((SELECT json_array_length(value) FROM meta WHERE key='source:aliases'),0)"""
+    ).fetchone()
     return {
         **({"knowledge_gaps": len(gaps)} if gaps else {}),
         "parsed": len(changes),
@@ -314,5 +318,7 @@ def sync_repos(
         "files": conn.execute("SELECT count(*) FROM indexed_files").fetchone()[0],
         "pages": conn.execute("SELECT count(DISTINCT page_id) FROM page_nodes").fetchone()[0],
         "locators": conn.execute("SELECT count(*) FROM locator_cache").fetchone()[0],
-        "unresolved": conn.execute("SELECT count(*) FROM code_nodes WHERE kind='unresolved'").fetchone()[0],
+        "unresolved": unresolved,
+        "alias": failed,
+        "warnings": unresolved + failed,
     }
