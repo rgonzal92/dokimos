@@ -19,6 +19,8 @@ auth_timeout_seconds = 5
 # project_key = "DEMO"
 # acceptance_criteria_field = "customfield_10000"
 
+# Keep a monorepo's project config and shared modules inside the same source root.
+# Use backend for C# models. Markdown and Java add no source definitions.
 # Repeat for each source folder. Relative paths start at the workspace root.
 # [[repos]]
 # id = "web"

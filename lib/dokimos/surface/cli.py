@@ -191,17 +191,27 @@ def _finding(args: argparse.Namespace) -> int:
 
 
 def _map(args: argparse.Namespace) -> int:
+    from dokimos.core.config import load_config
     from dokimos.core.sanitize import fence
+    from dokimos.store.bindings import breakdown
+
+    cfg = load_config()
+    if args.action == "unresolved":
+        from dokimos.codemap.graph import check_workspace
+
+        with db.snapshot(DATABASE) as saved:
+            check_workspace(saved, cfg)
+            rows = breakdown(saved, (r.id for r in cfg.repos), args.source)
+            print(fence("\n".join(rows), max_lines=len(rows), max_chars=30000))
+        return 0
 
     with closing(db.connect(DATABASE)) as conn:
         import msgspec
 
         from dokimos.codemap.search import shown
         from dokimos.codemap.sync import sync_repos
-        from dokimos.core.config import load_config
         from dokimos.store import evidence
 
-        cfg = load_config()
         stats = sync_repos(conn, cfg.repos, args.full, cfg.knowledge)
         lines = [" ".join(f"{k}={v}" for k, v in stats.items())]
         if stats.get("knowledge_gaps"):
@@ -226,6 +236,9 @@ def _map(args: argparse.Namespace) -> int:
                 (repo.id, repo.id),
             ).fetchone()
             lines.append(f"Source {index} files={files} nodes={nodes}")
+        if len(cfg.repos) > 20:
+            lines.append(f"{len(cfg.repos) - 20} additional source summaries omitted.")
+        lines.extend(breakdown(conn, (r.id for r in cfg.repos)))
         lines.append("Most changed routes in 30 days")
         lines.extend(
             f"{route} {count}"
@@ -261,10 +274,16 @@ def main(prog: str = "dokimos") -> int:
     commands.add_parser("mcp", help="Serve the browser tools over standard input and output")
     mapping = group("map", "Index application source")
     mapping.add_parser("sync", help="Refresh changed files").add_argument("--full", action="store_true")
-    commands.add_parser("find", help="Find a saved feature").add_argument("target")
+    mapping.add_parser("unresolved", help="Read saved warning counts").add_argument(
+        "--source", type=int, required=True
+    )
+    find = commands.add_parser("find", help="Find a saved feature")
+    find.add_argument("target")
+    find.add_argument("--gaps")
     trace = commands.add_parser("trace", help="Explain a saved route, setting, criterion or proof")
     trace.add_argument("target", nargs="?")
     trace.add_argument("--focus")
+    trace.add_argument("--gaps")
     choices = trace.add_mutually_exclusive_group()
     choices.add_argument("--setting")
     choices.add_argument("--criterion")
@@ -305,6 +324,7 @@ def main(prog: str = "dokimos") -> int:
         if (
             sum(bool(v) for v in (args.target, args.setting, args.criterion, args.cite)) != 1
             or (args.focus is not None and (not args.target or not args.focus))
+            or (args.gaps is not None and args.cite)
             or (args.page is not None and (not args.cite or args.page < 1))
         ):
             parser.error("Select one trace target. Use --focus with a route or --page with --cite.")
@@ -387,7 +407,7 @@ def main(prog: str = "dokimos") -> int:
 
             with db.snapshot(DATABASE) as conn:
                 if args.command == "find":
-                    result = query(conn, cfg, start, args.target, phrase=True)
+                    result = query(conn, cfg, start, args.target, phrase=True, cursor=args.gaps)
                 else:
                     result = query(
                         conn,
@@ -399,6 +419,7 @@ def main(prog: str = "dokimos") -> int:
                         criterion=args.criterion,
                         cite=args.cite,
                         page=args.page or 1,
+                        cursor=args.gaps,
                     )
             print(result)
             return 0

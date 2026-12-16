@@ -12,7 +12,7 @@ from dokimos.codemap.search import shown as safe
 from dokimos.core.config import WorkspaceConfig
 from dokimos.core.models import Effect
 from dokimos.core.sanitize import evidence_text, fence
-from dokimos.store.evidence import PRIVATE, Entry, check_label
+from dokimos.store.evidence import PRIVATE, Entry, check_label, fingerprint
 from dokimos.store.findings import normalize_route
 
 
@@ -620,7 +620,8 @@ class Explanation:
             self.proof.append("  " + rule)
             self.facts.append(f"{name} {rule} ({site})")
         if (
-            item.kind in {"operation", "handler", "resolver", "validator", "input", "api", "store"}
+            item.kind
+            in {"operation", "fragment", "handler", "resolver", "validator", "input", "api", "store"}
             and not details
         ):
             self.facts.append("Candidate " + defn)
@@ -705,9 +706,20 @@ def lookup(g: Graph, target: str, focus: str | None = None, phrase: bool = False
             options.intersection_update(reachable)
             if len(options) != 1:
                 note_unavailable(g, reachable | roots | {n for src in reachable for n in g.alternatives[src]})
-                return ["Choose one reachable definition. Check these possible matches."] + (
-                    choices(g, options) or leads
-                ), True
+                reason = "reachability unverified. Leads unverified."
+                if len(options) > 1:
+                    reason = "multiple reachable matches."
+                elif len(probe) <= 64:
+                    g.neighbors(probe, False)
+                    visited = g.bound(roots, probe)
+                    issues = sorted({issue for n in visited for issue in g.unmatched[n]})
+                    if not visited.intersection(g.unavailable):
+                        if issues:
+                            reason = issues[0] + "."
+                        elif not any(g.alternatives[n] for n in visited):
+                            reason = "no supported link found from this route in the saved map."
+                            leads = choices(g, visited)
+                return ["Choose one reachable definition. " + reason] + (choices(g, options) or leads), True
             report.include(root, next(iter(options)), reachable)
         else:
             g.kept.extend("Possible " + lead for lead in choices(g, g.raw(FORWARD, roots, 6)))
@@ -814,6 +826,7 @@ def proof(g: Graph, reference: str, page: int) -> list[str]:
     if len(chosen) != 1:
         raise ValueError("Invalid citation")
     report = Explanation(g)
+    g.gaps.add("Parent conditions and permissions unverified.")
     report.nodes = g.walk(chosen)
     report.render()
     if (page - 1) * 10 >= len(report.proof):
@@ -821,7 +834,15 @@ def proof(g: Graph, reference: str, page: int) -> list[str]:
     return [f"Proof {page}/{(len(report.proof) + 9) // 10}"] + report.proof[(page - 1) * 10 : page * 10]
 
 
-def output(lines: list[str], gaps: set[str], start: float, short: bool, stop: str = "") -> str:
+def output(
+    lines: list[str],
+    gaps: set[str],
+    start: float,
+    short: bool,
+    stop: str = "",
+    scope: str = "",
+    cursor: str | None = None,
+) -> str:
     cap = 1200 if short else 3000
     body: list[str] = []
     grouped: dict[str, list[str]] = defaultdict(list)
@@ -835,7 +856,16 @@ def output(lines: list[str], gaps: set[str], start: float, short: bool, stop: st
             0
             if line.startswith("Gap: partial:")
             else 1
-            if line.startswith(("Gap: Potential", "Gap: Historical", "Gap: Reviewed"))
+            if line.startswith(
+                (
+                    "Gap: Potential",
+                    "Gap: Historical",
+                    "Gap: Reviewed",
+                    "Gap: resolver binding",
+                    "Gap: wrapped component",
+                    "Gap: configured alias",
+                )
+            )
             else 2
         )
     )
@@ -855,20 +885,42 @@ def output(lines: list[str], gaps: set[str], start: float, short: bool, stop: st
     entries = [stop] if stop else []
     if flags:
         entries.append("Status " + ", ".join(flags))
-    entries += notices[:limit]
-    if len(notices) > limit:
-        entries.append(f"partial: {len(notices) - limit} gap groups omitted. Narrow the scope.")
-    entries += lines
+    prefix = scope[:12] + "." + fingerprint(scope, notices, stop, flags)[:16] + "."
+    offset = 0
+    if cursor is not None:
+        suffix = cursor.removeprefix(prefix)
+        if suffix == cursor or not re.fullmatch(r"[1-9][0-9]{0,7}", suffix) or int(suffix) >= len(notices):
+            return fence("Saved gaps changed or continuation invalid. Restart the original query.")
+        offset = int(suffix)
+    available = cap - 300 - sum(len(x.encode()) + 1 for x in entries)
+    end = offset
+    for notice in notices[offset : offset + limit]:
+        safe_notice = evidence_text(notice.replace("\n", " ").replace("\r", " "))
+        if PRIVATE.search(safe_notice):
+            safe_notice = "Gap: Sensitive detail withheld. Check source."
+        if len(safe_notice.encode()) > 400:
+            safe_notice = safe_notice.encode()[:390].decode(errors="ignore") + "..."
+        cost = len(safe_notice.encode()) + 1
+        if cost > available:
+            break
+        entries.append(safe_notice)
+        available -= cost
+        end += 1
+    if end < len(notices):
+        hint = f"Repeat with --gaps {prefix}{end}" if scope and end > offset else "Narrow the scope."
+        entries.append(f"partial: {len(notices) - end} gap groups omitted. {hint}")
+    if cursor is None:
+        entries += lines
     size = 0
     for line in entries:
         line = evidence_text(line.replace("\n", " ").replace("\r", " "))
         if PRIVATE.search(line):
             line = "Sensitive detail withheld. Check source."
-        if len(body) >= 53 or size + len(line) > cap - 180:
+        if len(body) >= 53 or size + len(line.encode()) > cap - 180:
             body.append(f"partial: {len(entries) - len(body)} lines omitted. Narrow or expand a citation.")
             break
         body.append(line)
-        size += len(line) + 1
+        size += len(line.encode()) + 1
     wrapped = fence("\n".join(body))
     elapsed = max(0, int((time.monotonic() - start) * 1000))
     return f"{wrapped}\nmap saved freshness=unchecked bytes={len(wrapped.encode())} ms={elapsed}"
@@ -885,12 +937,16 @@ def query(
     criterion: str | None = None,
     cite: str | None = None,
     page: int = 1,
+    cursor: str | None = None,
 ) -> str:
     g: Graph | None = None
     gaps: set[str] = set()
     stop = ""
+    scope = ""
     try:
         g = Graph(conn, cfg, start, gaps)
+        if not cite:
+            scope = g.generation[:12] + fingerprint(g.generation, target, focus, phrase, setting, criterion)
         g.check()
         short = False
         if cite or setting or criterion:
@@ -902,7 +958,7 @@ def query(
         else:
             lines, short = lookup(g, target, focus, phrase)
         g.check()
-        return output(lines, gaps, start, short)
+        return output(lines, gaps, start, short, scope=scope, cursor=cursor)
     except Partial as exc:
         stop = str(exc)
     except sqlite3.OperationalError as exc:
@@ -920,4 +976,6 @@ def query(
         not g or len(g.kept) <= 1,
         f"partial: {stage} stopped ({stop}). Remaining dependencies and conflict checks incomplete. "
         "Check a cited location or specify a definition.",
+        scope,
+        cursor,
     )

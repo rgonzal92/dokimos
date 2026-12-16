@@ -49,6 +49,13 @@ class Symbol(msgspec.Struct, omit_defaults=True):
     parameters: tuple[str, ...] = ()
     ambiguous: bool = False
     forwards: bool = False
+    wrapped: bool = False
+    reason: str = ""
+    category: str = ""
+    owner: str = ""
+    issues: list[str] = []
+    spreads: list[str] = []
+    fragments: list[str] = []
 
 
 class Finding(msgspec.Struct, frozen=True):
