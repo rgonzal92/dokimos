@@ -17,7 +17,7 @@ UNVERIFIED = "resolver binding unverified"
 class Links(msgspec.Struct, omit_defaults=True):
     issues: list[str] = []
     tentative: set[int] = set()
-    wrapped: bool = False
+    wrapped: dict[int, int] = {}
     # One group per root field, including rejected candidates for availability checks.
     resolvers: dict[str, dict[int, str]] = {}
 

@@ -59,14 +59,15 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
                 warnings[key].add(bindings.UNVERIFIED)
         warnings[key].update(fact.issues)
 
-    def markers(path: tuple[int, ...]) -> str:
+    def markers(*paths: tuple[int, ...]) -> str:
         notes = set()
-        for i, n in enumerate(path):
-            info = links.get(n)
-            if info and info.wrapped:
-                notes.add(bindings.WRAPPED)
-            if info and i + 1 < len(path) and path[i + 1] in info.tentative:
-                notes.add(bindings.TENTATIVE)
+        for path in paths:
+            for i, n in enumerate(path):
+                info = links.get(n)
+                if info and i + 1 < len(path) and path[i + 1] in info.wrapped:
+                    notes.add(bindings.WRAPPED)
+                if info and i + 1 < len(path) and path[i + 1] in info.tentative:
+                    notes.add(bindings.TENTATIVE)
         return "".join(label + " " for label in sorted(notes))
 
     for src, dst, kind in conn.execute("SELECT src,dst,kind FROM code_edges ORDER BY src,dst"):
@@ -120,14 +121,13 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
                 + " ← "
                 + " ← ".join(labels[n] for n in reversed(forward[via][:-1]) if n not in helpers)
             )
-        prefix = markers(steps)
+        other = forward[via] if tier == 2 else ()
+        prefix = markers(steps, other)
         relevant.update(steps)
-        if tier == 2:
-            prefix += markers(forward[via])
-            relevant.update(forward[via])
+        relevant.update(other)
         reasons[page["page_id"]] = prefix + reason
         if prefix:
-            for entry in steps:
+            for entry in (*steps, *other):
                 annotated[entry] = prefix
         if tier == 1:
             related.add(next((n for n in reversed(steps) if n in components), via))

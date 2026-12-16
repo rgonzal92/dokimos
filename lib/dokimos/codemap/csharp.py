@@ -16,7 +16,7 @@ def extract(source: str) -> list[Symbol]:
     root = SgRoot(source, "csharp").root()
     for call in root.find_all(kind="invocation_expression"):
         if fn := call.field("function"):
-            if match := re.search(r"\bAddType\s*<\s*(\w+)\s*>$", fn.text()):
+            if match := re.search(r"\bAddType\s*<\s*(?:\w+\.)*(\w+)\s*>$", fn.text()):
                 symbols.append(Symbol("registration", match[1], call.range().start.line + 1))
     rules = {
         "NotNull": "required",
@@ -65,7 +65,8 @@ def extract(source: str) -> list[Symbol]:
             else:
                 alias = re.search(r'GraphQLName\("(\w+)"', attrs)
                 marker = re.search(
-                    r"ExtendObjectType\(\s*OperationTypeNames\.(Query|Mutation|Subscription)\s*\)", attributes
+                    r'ExtendObjectType\s*(?:<\s*|\(\s*(?:OperationTypeNames\.|"|typeof\(\s*))(Query|Mutation|Subscription)\s*(?:>|"?\s*\)+)',
+                    attributes,
                 )
                 node = Symbol(
                     "resolver",

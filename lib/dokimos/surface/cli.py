@@ -356,7 +356,9 @@ def main(prog: str = "dokimos") -> int:
             parser.error("Run /dokimos:setup or use the launcher with 'init' first.")
         if args.command == "audit":
             return _audit()
-        if args.command in ("find", "trace", "knowledge", "impact"):
+        if args.command in ("find", "trace", "knowledge", "impact") or (
+            args.command == "map" and args.action == "unresolved"
+        ):
             from dokimos.core.config import load_config
 
             cfg = load_config()
@@ -366,6 +368,8 @@ def main(prog: str = "dokimos") -> int:
             if not DATABASE.is_file():
                 print("No saved map. Run /dokimos:map first.", file=sys.stderr)
                 return 1
+            if args.command == "map":
+                return _map(args)
             if args.command == "impact":
                 from dokimos.codemap.graph import check_workspace
                 from dokimos.codemap.impact import compute_impact
@@ -451,7 +455,9 @@ def main(prog: str = "dokimos") -> int:
         if args.command == "impact" and getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT:
             print("Impact analysis timed out. No results returned.", file=sys.stderr)
             return 1
-        if args.command in {"find", "trace", "knowledge", "impact"}:
+        if args.command in {"find", "trace", "knowledge", "impact"} or (
+            args.command == "map" and args.action == "unresolved"
+        ):
             if isinstance(exc, ValueError) and str(exc) == "Refresh application extraction":
                 print("Map extraction changed. Run /dokimos:map (map sync) before lookup.", file=sys.stderr)
                 return 1

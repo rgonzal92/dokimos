@@ -347,3 +347,24 @@ def test_incompatible_fallback_preserves_brief(tmp_path: Path, failure: type[OSE
         assert "/orders" in reply and "No compatible saved map" in reply and "StatusBadge" not in reply
         assert "\nmap fallback bytes=" in reply and not conn.in_transaction
         assert conn.total_changes == before and conn.row_factory == factory
+
+
+def test_context_wrapper_and_resolver(tmp_path: Path) -> None:
+    from test_source_tracing import app, documents, write
+
+    web = app(tmp_path)
+    documents(web)
+    write(
+        web,
+        "lib/Leaf.tsx",
+        "import {useOrdersQuery} from '__generated__/graphql';export function Leaf(){useOrdersQuery()}",
+    )
+    command(tmp_path, "map", "sync")
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        conn.execute("INSERT INTO route_samples VALUES('/orders',?,'manual',0)", ("/orders/" + "a" * 700,))
+        assert "/orders [tentative: wrapped" in command(tmp_path, "context", "api:Queries.cs")
+        for attrs in ("", "x" * 65537):
+            conn.execute("UPDATE code_nodes SET attrs=? WHERE rel_path='Queries.cs'", (attrs,))
+            for target in ("Queries", "Decoy"):
+                out = command(tmp_path, "context", f"api:{target}.cs")
+                assert "resolver binding unverified" in out and "/orders" not in out, out

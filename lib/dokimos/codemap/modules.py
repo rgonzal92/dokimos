@@ -14,7 +14,9 @@ class Module(msgspec.Struct, omit_defaults=True):
     imports: dict[str, tuple[str, str]] = {}
     exports: dict[str, tuple[str, str]] = {}
     stars: list[str] = []
-    wrapped: str = ""
+    wrapped: int = 0
+    unknown_default: bool = False
+    types: set[str] = set()
     incomplete: bool = False
     hooks: dict[str, str] = {}
     documents: set[str] = set()
@@ -26,9 +28,9 @@ class Bindings(msgspec.Struct, omit_defaults=True):
     imports: dict[str, str] = {}
     operations: dict[str, str] = {}
     lazy: dict[str, str] = {}
-    aliases: dict[str, list[str]] = {}
+    aliases: dict[str, list[tuple[str, str]]] = {}
     errors: dict[str, str] = {}
-    wrapped: str = ""
+    wrapped: dict[str, int] = {}
     documents: set[str] = set()
     project_error: str = ""
 
@@ -41,6 +43,7 @@ def client_argument(node: SgNode) -> str:
         args = arguments(node)
         if args and args[0].kind() == "identifier":
             return args[0].text()
+        return "?"
     return ""
 
 
@@ -62,6 +65,8 @@ def lazy_import(node: SgNode) -> str:
 def describe(source: str) -> Module:
     root = SgRoot(source, "tsx").root()
     info = Module()
+    locals_: list[str] = []
+    defaults = 0
     for stmt in root.children():
         decl = stmt
         if stmt.kind() == "import_statement":
@@ -85,15 +90,28 @@ def describe(source: str) -> Module:
         exported = stmt.kind() == "export_statement"
         default = False
         if exported:
-            if re.match(r"export\s+type\b", stmt.text()):
+            if re.match(r"export\s+(?:type|interface)\b", stmt.text()):
+                if declaration := stmt.field("declaration"):
+                    if type_name := declaration.field("name"):
+                        info.types.add(type_name.text())
+                for spec in stmt.find_all(kind="export_specifier"):
+                    if type_name := spec.field("alias") or spec.field("name"):
+                        info.types.add(type_name.text())
                 continue
             default = any(c.kind() == "default" for c in stmt.children())
+            defaults += int(default)
             src = stmt.field("source")
+            if any(c.kind() == "namespace_export" for c in stmt.children()):
+                info.incomplete = True
+                continue
             if src and any(c.kind() == "*" for c in stmt.children()):
                 info.stars.append(src.text()[1:-1])
             for spec in stmt.find_all(kind="export_specifier"):
                 key = spec.field("name")
-                if key and not spec.text().startswith("type "):
+                if key and spec.text().startswith("type "):
+                    info.types.add((spec.field("alias") or key).text())
+                elif key:
+                    defaults += int((spec.field("alias") or key).text() == "default")
                     info.exports[(spec.field("alias") or key).text()] = (
                         src.text()[1:-1] if src else "",
                         key.text(),
@@ -106,18 +124,18 @@ def describe(source: str) -> Module:
                     fn = value.field("function")
                     if (
                         fn
-                        and re.fullmatch(r"with[A-Z]\w*", fn.text())
+                        and re.fullmatch(r"with[A-Z]\w*|(?:React\.)?memo|observer", fn.text())
                         and args
                         and args[0].kind() == "identifier"
                         and args[0].text()[:1].isupper()
                         and all(a.kind() in ("string", "number", "true", "false", "null") for a in args[1:])
                     ):
-                        info.wrapped = args[0].text()
-                        info.exports["default"] = ("", info.wrapped)
+                        info.wrapped = value.range().start.line + 1
+                        info.exports["default"] = ("", args[0].text())
                     else:
-                        info.incomplete = True
+                        info.unknown_default = True
                 else:
-                    info.incomplete = True
+                    info.unknown_default = True
             if not (decl_node := stmt.field("declaration")):
                 continue
             decl = decl_node
@@ -127,18 +145,23 @@ def describe(source: str) -> Module:
             decl.children() if decl.kind() in ("lexical_declaration", "variable_declaration") else [decl]
         ):
             ident = d.field("name")
+            if ident and ident.kind() in ("object_pattern", "array_pattern"):
+                if exported:
+                    info.incomplete = True
+                continue
             if not ident or d.kind() not in (
                 "function_declaration",
                 "class_declaration",
                 "variable_declarator",
                 "enum_declaration",
             ):
-                if d.is_named() and (
-                    default or (ident and ident.kind() in ("object_pattern", "array_pattern"))
-                ):
+                if default:
+                    info.unknown_default = True
+                elif exported and d.is_named() and d.kind() != "comment":
                     info.incomplete = True
                 continue
             name = ident.text()
+            locals_.append(name)
             if exported:
                 info.exports["default" if default else name] = ("", name)
             value = d.field("value")
@@ -149,8 +172,10 @@ def describe(source: str) -> Module:
                     info.documents.add(name)
             if name.startswith("use"):
                 docs = {doc for call in d.find_all(kind="call_expression") if (doc := client_argument(call))}
-                if len(docs) == 1:
+                if len(docs) == 1 and "?" not in docs:
                     info.hooks[name] = docs.pop()
+    if defaults > 1 or info.wrapped and locals_.count(info.exports["default"][1]) != 1:
+        info.unknown_default = True
     return info
 
 
@@ -160,8 +185,12 @@ class Resolver:
         self.modules = modules
 
     def follow(
-        self, path: str, name: str, seen: dict[tuple[str, str], set[tuple[str, str]] | None], depth: int = 0
-    ) -> set[tuple[str, str]]:
+        self,
+        path: str,
+        name: str,
+        seen: dict[tuple[str, str], set[tuple[str, str, int]] | None],
+        depth: int = 0,
+    ) -> set[tuple[str, str, int]]:
         if depth > 8 or len(seen) >= 64:
             raise ValueError("export limit")
         if (path, name) in seen:
@@ -173,38 +202,72 @@ class Resolver:
         info = self.modules.get(path)
         if not info or info.incomplete and name not in info.exports:
             raise ValueError("unknown")
+        if name == "default" and info.unknown_default:
+            raise ValueError("unknown")
         if name in info.exports:
             module, key = info.exports[name]
             if not module:
                 if key in info.imports:
                     raise ValueError("unknown")
-                seen[path, name] = {(path, key)}
-                return {(path, key)}
+                target = {(path, key, info.wrapped if name == "default" else 0)}
+                seen[path, name] = target
+                return target
             next_steps = [(module, key)]
         elif name == "default":
+            seen[path, name] = set()
             return set()
         else:
             next_steps = [(m, name) for m in info.stars]
         results = set()
         for module, key in next_steps:
-            dest, error, _ = self.projects.resolve(path, module, self.projects.owner(path))
-            if not dest:
-                raise ValueError(error or "external re-export")
-            results.update(self.follow(dest, key, seen, depth + 1))
+            dest, error, alias = self.projects.resolve(path, module, self.projects.owner(path))
+            try:
+                if not dest:
+                    raise ValueError(error or "external re-export")
+                matches = self.follow(dest, key, seen, depth + 1)
+                if alias and not matches and name in info.exports:
+                    raise ValueError("no matching export")
+                results.update(matches)
+            except ValueError as exc:
+                if alias and not exc.args[1:]:
+                    raise ValueError(exc.args[0], (path, module + "#" + key + ":" + name)) from exc
+                raise
         seen[path, name] = results
         return results
+
+    def hook_document(self, path: str, name: str) -> tuple[str, str] | None:
+        owner = self.modules[path]
+        doc = owner.hooks.get(name)
+        if not doc:
+            return None
+        if doc in owner.documents:
+            return path, doc
+        if doc not in owner.imports:
+            return None
+        spec, key = owner.imports[doc]
+        dest, _, _ = self.projects.resolve(path, spec, self.projects.owner(path))
+        if not dest:
+            return None
+        try:
+            matches = self.follow(dest, key, {})
+        except ValueError:
+            return None
+        if len(matches) != 1:
+            return None
+        file, var, _ = matches.pop()
+        return (file, var) if var in self.modules[file].documents else None
 
     def bind(self, path: str) -> Bindings:
         info = self.modules[path]
         opts = self.projects.owner(path)
-        result = Bindings(wrapped=info.wrapped, documents=info.documents, project_error=opts.error)
+        result = Bindings(documents=info.documents, project_error=opts.error)
 
         def relative(dest: str, key: str) -> str:
             return "./" + pp.relpath(dest, pp.dirname(path) or ".") + "#" + key
 
         def resolve(module: str, key: str, handle: str) -> str:
             dest, error, alias = self.projects.resolve(path, module, opts)
-            origin = module + "#" + key + ":" + handle
+            origin = (path, module + "#" + key + ":" + handle)
             raw = module + "#" + (handle if key in ("default", "*") else key)
             if not dest and not alias and not module.startswith(".") and not error:
                 return raw
@@ -214,17 +277,39 @@ class Resolver:
                 try:
                     targets = self.follow(dest, key, {})
                 except ValueError as exc:
-                    error = str(exc)
+                    error = exc.args[0]
+                    if len(exc.args) > 1:
+                        alias, origin = True, exc.args[1]
                 else:
                     if len(targets) == 1:
-                        file, actual = targets.pop()
-                        ref = raw if not alias and file == dest and actual == key else relative(file, actual)
+                        file, actual, line = targets.pop()
+                        ref = relative(file, actual)
+                        if (
+                            file == dest
+                            and actual == key
+                            and module.startswith(".")
+                            and module not in ("./", ".", "..")
+                            and not module.endswith("/")
+                            and not pp.splitext(module)[1]
+                        ):
+                            ref = raw
+                        if line:
+                            result.wrapped[handle] = line
                         if alias:
                             result.aliases.setdefault(ref, []).append(origin)
-                        if hook := self.modules[file].hooks.get(actual):
-                            result.operations[handle] = relative(file, hook)
+                        if doc := self.hook_document(file, actual):
+                            result.operations[handle] = relative(*doc)
                         return ref
-                    error = "multiple candidates" if targets else "no matching export"
+                    target = self.modules[dest]
+                    if key in target.types and not targets:
+                        return relative(dest, key)
+                    error = (
+                        "multiple candidates"
+                        if targets
+                        else "no matching export"
+                        if target.exports or target.stars
+                        else "no indexed definitions"
+                    )
             if alias:
                 result.aliases.setdefault(raw, []).append(origin)
             result.errors[raw] = error or "unknown"
@@ -235,5 +320,6 @@ class Resolver:
         for handle, module in info.lazy.items():
             result.lazy[handle] = resolve(module, "default", handle)
         for name, doc in info.hooks.items():
-            result.operations[name] = result.imports.get(doc, relative(path, doc))
+            if doc in info.imports or doc in info.documents:
+                result.operations[name] = result.imports.get(doc, relative(path, doc))
         return result

@@ -988,3 +988,25 @@ def test_constraint_conflict_and_review_boundaries(tmp_path: Path, monkeypatch: 
         file.write_text(json.dumps(data | change))
         with pytest.raises(ValueError):
             evidence.load_entry(cfg.knowledge[0], tmp_path / "web")
+
+
+def test_parallel_document_bindings(tmp_path: Path) -> None:
+    from test_source_tracing import app, documents, write
+
+    web = app(tmp_path)
+    generated = documents(web)
+    write(web, "other/copy.ts", generated.read_text())
+    write(
+        web,
+        "lib/Leaf.tsx",
+        """import {useOrdersQuery as useGenerated} from '__generated__/graphql'
+import {OrdersQueryDoc as Hand} from 'shared/hand'
+export function Leaf(){useGenerated();useQuery(Hand)}""",
+    )
+    for missing in (False, True):
+        if missing:
+            generated.unlink()
+        command(tmp_path, "map", "sync")
+        out = command(tmp_path, "trace", "/orders")
+        assert "lib/hand.ts" in out and "lib/fragments.ts" in out and "other/copy" not in out, out
+        assert ("__generated__/graphql.ts" in out) != missing, out

@@ -6,7 +6,7 @@ from ast_grep_py import SgNode
 
 from dokimos.codemap import behavior, graphql
 from dokimos.codemap.modules import Bindings, client_argument, describe
-from dokimos.core.models import Symbol
+from dokimos.core.models import Effect, Symbol
 
 READS = {
     "flag": r"""(?:use(?:Feature)?Flag|isEnabled|hasFeature|isFeatureEnabled)\(['"]([\w.-]+)""",
@@ -25,9 +25,14 @@ def extract(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]:
         bindings = Bindings(
             imports={key: mod + "#" + name for key, (mod, name) in info.imports.items()},
             documents=info.documents,
-            wrapped=info.wrapped,
         )
     imports = bindings.imports
+
+    def render(owner: Symbol, handle: str, ref: str) -> None:
+        owner.refs.append(("render", ref))
+        if handle in bindings.wrapped:
+            owner.wrapped[ref] = bindings.wrapped[handle]
+
     for decl in root.find_all(
         any=[{"kind": k} for k in ("function_declaration", "class_declaration", "variable_declarator")]
     ):
@@ -47,10 +52,9 @@ def extract(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]:
         if kind == "symbol" and not name.startswith("use") and not name.endswith("Schema"):
             kind = "function"
         item = Symbol(kind, name, ident.range().start.line + 1)
-        if name == bindings.wrapped:
-            item.wrapped = True
         if name in bindings.lazy:
-            item.refs.append(("render", bindings.lazy[name]))
+            render(item, name, bindings.lazy[name])
+            item.effects.append(Effect(item.line, "renders", bindings.lazy[name].rpartition("#")[2]))
         if params := fn.field("parameters"):
             item.parameters = tuple(
                 behavior.identifier((p.field("pattern") or p).text())
@@ -116,16 +120,17 @@ def extract(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]:
             if path and component and (kind == "object" or text.startswith("<Route")):
                 routes.add(node.range().start.index)
                 route = Symbol("route", "/" + path[1].lstrip("/"), line)
-                route.refs.append(("render", imports.get(component[1], component[1])))
+                render(route, component[1], imports.get(component[1], component[1]))
                 result.append(route)
             elif tag_name := re.match(r"<([A-Z]\w*)", text):
-                owner.refs.append(("render", imports.get(tag_name[1], tag_name[1])))
+                render(owner, tag_name[1], imports.get(tag_name[1], tag_name[1]))
             elif re.search(r"\brequired\b", text) and (
                 field := re.search(r"""(?:name|id)=['"](\w+)""", text)
             ):
                 owner.rules.append((field[1], "required", ""))
         elif kind == "identifier" and text in imports and not node.inside(kind="import_statement"):
-            owner.refs.append(("import", imports[text]))
+            if not any(a.kind() == "call_expression" and client_argument(a) == "?" for a in node.ancestors()):
+                owner.refs.append(("import", imports[text]))
         elif (
             kind == "template_string"
             and (tag := node.parent())
@@ -159,6 +164,11 @@ def extract(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]:
             fn_node = node.field("function")
             called = fn_node.text() if fn_node else ""
             doc_arg = client_argument(node)
+            if doc_arg == "?":
+                owner.issues.append("computed operation document")
+                continue
+            if doc_arg or called in bindings.operations:
+                owner.clients.append((line, called))
             if doc_arg:
                 ref = imports.get(doc_arg, doc_arg)
                 if doc_arg in bindings.documents:

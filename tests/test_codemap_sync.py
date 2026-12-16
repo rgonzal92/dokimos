@@ -259,3 +259,68 @@ def test_ambiguous_bindings(tmp_path: Path) -> None:
         assert stats["seeded_controls"] == stats["locators"] == 0
         assert stats["skipped_unbound"] == 1
         assert sync.sync_repos(conn, cfg.repos) == {**stats, "parsed": 0, "reused": stats["files"]}
+
+
+@pytest.mark.parametrize(
+    ("source", "reason"),
+    [
+        ("", "no indexed definitions"),
+        ("export type T=number", "no indexed definitions"),
+        ("export const cfg={}", "exported but unindexed"),
+        ("export const cfg=2", "exported but unindexed"),
+        ("export enum cfg {A}", "exported but unindexed"),
+        ("export const other=2", "no matching export"),
+        ("export * as cfg from './Badge'", "unknown"),
+        ("export const {cfg}=value", "unknown"),
+        ("export * from './second'", "export cycle"),
+    ],
+)
+def test_link_reasons(tmp_path: Path, source: str, reason: str) -> None:
+    from dokimos.store.bindings import breakdown
+
+    cfg = workspace(tmp_path)
+    web = tmp_path / "web"
+    (web / "routes.tsx").write_text("import {cfg} from './first'; function View(){return [cfg,cfg]}")
+    (web / "first.ts").write_text(source)
+    (web / "second.ts").write_text("export * from './first'")
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        for full in (False, False, True):
+            assert sync.sync_repos(conn, cfg.repos, full)["unresolved"] == 1
+            assert breakdown(conn, ["web"], 1) == [f"Source 1 tsx unresolved=1 ({reason})"]
+        conn.execute("UPDATE code_nodes SET attrs=json_remove(attrs,'$.reason') WHERE kind='unresolved'")
+        assert "unknown" in str(breakdown(conn, ["web"], 1))
+
+
+def test_alias_origin_and_config(tmp_path: Path) -> None:
+    from dokimos.store import evidence
+
+    cfg = workspace(tmp_path)
+    web = tmp_path / "web"
+    (web / "tsconfig.json").write_text(
+        '{"compilerOptions":{"baseUrl":".","paths":{"ui/*":["components/*"]}}}'
+    )
+    (web / "barrel.ts").write_text("export {Leaf} from 'ui/missing'")
+    (web / "routes.tsx").write_text("""import {Leaf} from './barrel'
+import {Leaf as Other} from 'barrel'
+import {read} from 'node:fs'
+function View(){read();return <><Leaf/><Other/></>}""")
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        for full in (False, True):
+            assert sync.sync_repos(conn, cfg.repos, full)["unresolved"] == 0
+            assert evidence.meta(conn, "source:aliases") == '[["web","barrel.ts","no local target"]]'
+        (web / "app").mkdir()
+        config = web / "app/tsconfig.json"
+        config.symlink_to(web / "tsconfig.json")
+        (web / "app/view.tsx").write_text("import {useState} from 'react';function View(){useState()}")
+        for parent in ("", '"pkg"', '["./other"]', '"./missing"'):
+            if parent:
+                if config.is_symlink():
+                    config.unlink()
+                config.write_text('{"extends":' + parent + "}")
+            assert sync.sync_repos(conn, cfg.repos)["unresolved"] == 0
+            assert (
+                "unsupported project config"
+                in conn.execute(
+                    "SELECT attrs FROM code_nodes WHERE rel_path='app/view.tsx' AND name='View'"
+                ).fetchone()[0]
+            )
