@@ -66,6 +66,12 @@ def test_large_sibling_and_late_failure(tmp_path: Path) -> None:
 def test_connected_shelf(tmp_path: Path) -> None:
     signals(tmp_path)
     shelf(tmp_path, "export function Shelf(){return null}")
+    page_file = tmp_path / "web/Signals.tsx"
+    page_file.write_text(
+        "import {usePanel} from './usePanel'\n"
+        + page_file.read_text().replace('readSetting("site.panels")', "usePanel()")
+    )
+    (tmp_path / "web/usePanel.ts").write_text("export function usePanel(){return readSetting('site.panels')}")
     cfg = load_config(tmp_path / ".dokimos/config.toml")
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as c:
         sync_repos(c, cfg.repos)
@@ -92,6 +98,18 @@ def test_connected_shelf(tmp_path: Path) -> None:
             assert "selected.label" in a and "partial:" not in a, a
         c.execute("DELETE FROM indexed_files WHERE rel_path='Unrelated.tsx'")
         assert "selected.label" in query(c, cfg, time.monotonic(), QUESTION, phrase=True)
+        # Put the same 9,000 candidates behind each dependency after the route is verified.
+        for name in ("select", "SidePanel", "usePanel"):
+            branch = c.execute("SELECT node_id FROM code_nodes WHERE name=?", (name,)).fetchone()[0]
+            c.execute("INSERT INTO code_edges VALUES(?, ?, 'call')", (branch, source))
+            for a in [
+                query(c, cfg, time.monotonic(), "/signals", PANEL),
+                query(c, cfg, time.monotonic(), QUESTION, phrase=True),
+            ]:
+                assert "partial:" in a and "8000" in a and "conflict checks incomplete" in a, (name, a)
+                assert "SignalCard.onClick" in a and "active && !archived" in a, (name, a)
+                assert "selected.label" in a and "web:Panel.tsx:" in a, (name, a)
+            c.execute("DELETE FROM code_edges WHERE src=? AND dst=?", (branch, source))
         miss = query(c, cfg, time.monotonic(), "/signals", "Wrong")
         assert "Choose one reachable" in miss and "Signals" in miss
         page = query(c, cfg, time.monotonic(), "/signals")
