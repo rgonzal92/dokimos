@@ -63,7 +63,11 @@ def warning_page(
 
     # Reserve room for the longest footer before adding whole, already display-safe rows.
     def footer(index: int) -> str:
-        return f"{len(rows) - index} rows remaining. Repeat with {command} --after {cursor(index)}"
+        left = len(rows) - index
+        return (
+            f"{left} {'row' if left == 1 else 'rows'} remaining across unresolved and alias file groups. "
+            f"Repeat with {command} --after {cursor(index)}"
+        )
 
     remaining = 6000 - len(fence(heading)) - len(footer(0)) - len(str(len(rows))) - 1
     end = offset

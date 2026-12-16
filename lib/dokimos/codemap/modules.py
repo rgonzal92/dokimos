@@ -17,6 +17,7 @@ class Module(msgspec.Struct, omit_defaults=True):
     stars: list[str] = []
     wrapped: int = 0
     unknown_default: bool = False
+    unsupported_instance: bool = False
     types: set[str] = set()
     uncertain: set[str] = set()
     declarations: bool = False
@@ -108,6 +109,8 @@ def describe(source: str) -> Module:
     root = SgRoot(source, "tsx").root()
     info = Module()
     locals_: list[str] = []
+    classes: set[str] = set()
+    instance = ""
     defaults = 0
     for stmt in root.children():
         decl = stmt
@@ -171,6 +174,11 @@ def describe(source: str) -> Module:
             if value := stmt.field("value"):
                 if value.kind() == "identifier":
                     info.exports["default"] = ("", value.text())
+                elif value.kind() == "new_expression":
+                    constructor = value.field("constructor")
+                    if constructor and constructor.kind() == "identifier" and not value.find(kind="ERROR"):
+                        instance = constructor.text()
+                    info.unsupported_instance = True
                 elif value.kind() == "call_expression":
                     args = arguments(value)
                     fn = value.field("function")
@@ -217,6 +225,8 @@ def describe(source: str) -> Module:
                     info.incomplete = True
                 continue
             name = ident.text()
+            if d.kind() == "class_declaration":
+                classes.add(name)
             if d.kind() != "function_signature":
                 locals_.append(name)
             value = d.field("value")
@@ -238,6 +248,16 @@ def describe(source: str) -> Module:
                 docs = {doc for call in d.find_all(kind="call_expression") if (doc := client_argument(call))}
                 if len(docs) == 1 and "?" not in docs:
                     info.hooks[name] = docs.pop()
+    if (
+        instance in classes
+        and defaults == 1
+        and locals_.count(instance) == 1
+        and instance not in info.imports
+        and not info.incomplete
+    ):
+        # Preserve the distinction from a named import of the constructor through re-exports.
+        info.exports["default"] = ("", "new " + instance)
+        info.unsupported_instance = False
     if defaults > 1 or info.wrapped and locals_.count(info.exports["default"][1]) != 1:
         info.unknown_default = True
     return info
@@ -265,6 +285,8 @@ class Resolver:
             return prior
         seen[path, name] = None
         info = self.modules.get(path)
+        if info and name == "default" and info.unsupported_instance:
+            raise ValueError("constructed default export unsupported")
         if not info or name in info.uncertain or info.incomplete and name not in info.exports:
             raise ValueError("unknown")
         if name == "default" and info.unknown_default:

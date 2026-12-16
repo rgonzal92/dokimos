@@ -34,9 +34,16 @@ def extract(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]:
             owner.wrapped[ref] = bindings.wrapped[handle]
 
     for decl in root.find_all(
-        any=[{"kind": k} for k in ("function_declaration", "class_declaration", "variable_declarator")]
+        any=[
+            {"kind": k}
+            for k in ("function_declaration", "class_declaration", "variable_declarator", "enum_declaration")
+        ]
     ):
         if not (ident := decl.field("name")) or ident.kind() not in {"identifier", "type_identifier"}:
+            continue
+        if decl.kind() == "enum_declaration":
+            if (parent := decl.parent()) and parent.kind() == "export_statement":
+                result.append(Symbol("ts_enum", ident.text(), ident.range().start.line + 1))
             continue
         fn = decl.field("value") or decl
         if fn.kind() not in {

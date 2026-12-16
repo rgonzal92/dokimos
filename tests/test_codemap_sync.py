@@ -38,6 +38,8 @@ def test_multilanguage_sync(tmp_path: Path) -> None:
             pages=3,
             locators=3,
             unresolved=1,
+            alias=0,
+            warnings=1,
             test_files=1,
             seeded_controls=3,
             skipped_unbound=1,
@@ -274,7 +276,7 @@ def test_ambiguous_bindings(tmp_path: Path) -> None:
         ("export type T=number", "no indexed definitions"),
         ("export const cfg={}", "exported but unindexed"),
         ("export const cfg=2", "exported but unindexed"),
-        ("export enum cfg {A}", "exported but unindexed"),
+        ("export const cfg = new Map()", "exported but unindexed"),
         ("export const other=2", "no matching export"),
         ("export * as cfg from './Badge'", "unknown"),
         ("export const {cfg}=value", "exported but unindexed"),
@@ -467,6 +469,7 @@ def test_history_reuse_and_failures(tmp_path: Path) -> None:
         assert {"Panel", "Orders"} <= parents
         logs["web"] = "Badge.tsx\0"
         warm()
+        assert history_line(conn).endswith("available")
         assert count() == 2
         sync.sync_repos(conn, cfg.repos, True)
         assert count() == 1
@@ -490,3 +493,108 @@ def test_history_reuse_and_failures(tmp_path: Path) -> None:
         assert history_line(conn).endswith("empty")
         sync.sync_repos(conn, ())
         assert "no sources" in history_line(conn)
+
+
+def test_constructed_store_imports(tmp_path: Path) -> None:
+    from dokimos.store import evidence
+    from dokimos.store.bindings import breakdown
+
+    cfg = workspace(tmp_path)
+    web = tmp_path / "web"
+    (web / "tsconfig.json").write_text('{"compilerOptions":{"allowJs":true}}')
+    (web / "routes.tsx").write_text("")
+    (web / "Other.ts").write_text("export class MainStore {}")
+    store = web / "MainStore.ts"
+    declaration = "export class MainStore {} export type {MainStore}; "
+    source = declaration + "export default new MainStore();"
+    store.write_text(source)
+    folder = web / "app/views"
+    folder.mkdir(parents=True)
+    for name in ("First", "Second", "Unused"):
+        body = "" if name == "Unused" else f"export function {name}(){{return [store.x,store.x]}}"
+        (folder / f"{name}.js").write_text("import store from '../../MainStore';" + body)
+
+    with closing(db.connect(tmp_path / "store.db")) as conn:
+
+        def links() -> list[tuple[str, str, str, str]]:
+            return [
+                tuple(row)
+                for row in conn.execute("""SELECT a.name,e.kind,b.rel_path,b.name
+                FROM code_edges e JOIN code_nodes a ON a.node_id=e.src JOIN code_nodes b ON b.node_id=e.dst
+                WHERE a.rel_path LIKE 'app/views/%' ORDER BY a.name""")
+            ]
+
+        for full in (False, False, True):
+            assert sync.sync_repos(conn, cfg.repos, full)["unresolved"] == 0
+            assert links() == [(n, "import", "MainStore.ts", "MainStore") for n in ("First", "Second")]
+        for unsupported in (
+            "import {MainStore} from './Other'; export default new MainStore()",
+            declaration + "export default new registry.MainStore()",
+            declaration + "export default new (getStore())()",
+            source + " export default MainStore",
+            source + " class MainStore {}",
+        ):
+            store.write_text(unsupported)
+            assert sync.sync_repos(conn, cfg.repos)["unresolved"] == 2
+            assert breakdown(conn, ["web"], 1) == [
+                "Source 1 js unresolved=2 (constructed default export unsupported)"
+            ]
+            assert not links()
+        store.write_text(source)
+        assert sync.sync_repos(conn, cfg.repos)["unresolved"] == 0
+        evidence.put(conn, "knowledge:revision", "3")
+        stats = sync.sync_repos(conn, cfg.repos)
+        assert stats["parsed"] == stats["files"] - stats["test_files"]
+        assert stats["unresolved"] == 0 and len(links()) == 2
+        (folder / "First.js").write_text(
+            "import store from '../../MainStore'; import {x} from './absent';"
+            "function First(){return [store,x]}"
+        )
+        assert sync.sync_repos(conn, cfg.repos)["unresolved"] == 1 and len(links()) == 2
+        assert sync.sync_repos(conn, cfg.repos)["parsed"] == 0
+        (web / "forward.ts").write_text("export {default as Store} from './MainStore'")
+        (folder / "First.js").write_text(
+            "import {Store} from '../../forward'; function First(){return <Store/>}"
+        )
+        sync.sync_repos(conn, cfg.repos)
+        assert all(kind == "import" for _, kind, _, _ in links())
+        assert ("First", "import", "MainStore.ts", "MainStore") in links()
+
+
+def test_generated_enum_alias_counts(tmp_path: Path) -> None:
+    from sample_code import command, fixture_git
+
+    workspace(tmp_path)
+    web = tmp_path / "web"
+    (web / "routes.tsx").write_text("")
+    (web / "tsconfig.json").write_text('{"extends":"./tsconfig.base.json"}')
+    (web / "tsconfig.base.json").write_text(
+        '{"compilerOptions":{"paths":{"@app/types":["./generated/types.ts"],"ui/*":["missing/*"]}}}'
+    )
+    (web / "generated").mkdir()
+    (web / "generated/types.ts").write_text("export enum State { Ready }")
+    (web / "view.tsx").write_text(
+        "import {State} from '@app/types'; export function View(){return State.Ready}"
+    )
+    ignore = web / ".gitignore"
+    ignore.write_text("generated/\n")
+    fixture_git(web, "status", "--short")
+    for args in ((), ("--full",)):
+        assert "unresolved=0 alias=1 warnings=1" in command(tmp_path, "map", "sync", *args)
+        assert "unresolved=0 alias=1 warnings=1" in command(tmp_path, "context", "/view")
+        files = command(
+            tmp_path, "map", "unresolved", "--source", "1", "--files", "--reason", "no local target"
+        )
+        assert "tsx alias=1 (no local target) view.tsx" in files and "ignored" in files
+    (web / "missing.ts").write_text("import {f} from './absent'; function run(){return f()}")
+    assert "unresolved=1 alias=1 warnings=2" in command(tmp_path, "map", "sync")
+    ignore.write_text("")
+    for args in ((), ("--full",)):
+        assert "unresolved=1 alias=0 warnings=1" in command(tmp_path, "map", "sync", *args)
+        with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+            assert [
+                tuple(r)
+                for r in conn.execute("""SELECT e.kind,b.kind,b.rel_path FROM code_edges e
+                JOIN code_nodes a ON a.node_id=e.src JOIN code_nodes b ON b.node_id=e.dst
+                WHERE a.name='View'""")
+            ] == [("import", "ts_enum", "generated/types.ts")]

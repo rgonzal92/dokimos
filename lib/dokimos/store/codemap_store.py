@@ -213,8 +213,9 @@ def link(
         files[idx] = repo, path
         for name in (item.name, *item.aliases):
             lookup[item.kind, name.lower()].add(idx)
-            if item.kind in ("component", "store", "symbol", "operation", "fragment", "function"):
-                lookup["import", name.lower()].add(idx)
+            if item.kind in ("component", "store", "symbol", "operation", "fragment", "function", "ts_enum"):
+                if item.kind != "ts_enum":
+                    lookup["import", name.lower()].add(idx)
                 module = repo + ":" + posixpath.splitext(path)[0]
                 lookup[repo + ":" + path, name.lower()].add(idx)
                 lookup[module, name.lower()].add(idx)
@@ -240,6 +241,11 @@ def link(
         source, _, name = target.rpartition("#")
         if target in errors.get((repo, path), {}):
             return set()
+        instance = name.startswith("new ")
+        if instance:
+            if not source.startswith("."):
+                return set()
+            name = name.removeprefix("new ")
         if source == "./":
             source_path = path
         else:
@@ -251,7 +257,12 @@ def link(
         matches = set()
         for n in pool:
             dest = nodes[n]
-            if dest.kind in ("operation", "fragment"):
+            if instance and dest.kind not in {"component", "store"}:
+                continue
+            if instance or dest.kind == "ts_enum":
+                if kind == "import" and name == dest.name and not dest.ambiguous:
+                    matches.add(n)
+            elif dest.kind in ("operation", "fragment"):
                 if kind in (dest.kind, "import") and name in dest.aliases:
                     matches.add(n)
             elif (

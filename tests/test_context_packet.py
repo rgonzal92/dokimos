@@ -47,7 +47,14 @@ def test_map_footer_is_bounded_and_separate(tmp_path: Path) -> None:
     with closing(db.connect(tmp_path / "index.db")) as conn:
         with patch("dokimos.surface.context_packet.sync_repos") as sync:
             for parsed in (0, 10**40):
-                sync.return_value = {"unresolved": 0, "parsed": parsed, "reused": 0, "history_refreshed": 1}
+                sync.return_value = {
+                    "unresolved": 0,
+                    "alias": 0,
+                    "warnings": 0,
+                    "parsed": parsed,
+                    "reused": 0,
+                    "history_refreshed": 1,
+                }
                 output = packet(conn, cfg, fake)
                 body, footer = output.rsplit("\n", 1)
                 assert "parsed=999" in body and body.endswith("</untrusted_evidence>")
@@ -218,7 +225,14 @@ def test_live_requires_json(bad: str, tmp_path: Path) -> None:
         patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, bad)),
         patch(
             "dokimos.surface.context_packet.sync_repos",
-            return_value={"unresolved": 0, "parsed": 0, "reused": 0, "history_refreshed": 0},
+            return_value={
+                "unresolved": 0,
+                "alias": 0,
+                "warnings": 0,
+                "parsed": 0,
+                "reused": 0,
+                "history_refreshed": 0,
+            },
         ),
         patch("dokimos.surface.context_packet._touched", return_value=[]),
         patch("dokimos.surface.context_packet._matches") as matches,
@@ -368,3 +382,71 @@ def test_context_wrapper_and_resolver(tmp_path: Path) -> None:
             for target in ("Queries", "Decoy"):
                 out = command(tmp_path, "context", f"api:{target}.cs")
                 assert "resolver binding unverified" in out and "/orders" not in out, out
+
+
+def test_route_before_tentative_reports(tmp_path: Path) -> None:
+    from dokimos.codemap.impact import compute_impact
+
+    workspace(tmp_path)
+    host, editor = tmp_path / "web", tmp_path / "api"
+    (host / "routes.tsx").write_text("")
+    route = "/edit/:id/:kind(a|b)/:config"
+    tags = ["Box", "Grid", "Card", "Panel", "Stack", "Label"]
+    for tag in tags:
+        (host / f"Pattern{tag}.jsx").write_text(
+            f"export function {tag}(){{return <>"
+            + "".join(f"<Widget{tag}{i}/>" for i in range(50))
+            + "</>}\n"
+            + "\n".join(f"export function Widget{tag}{i}(){{return null}}" for i in range(50))
+        )
+        (host / f"Report{tag}.jsx").write_text(
+            f"import {{{tag}}} from './Pattern{tag}'; function Report{tag}(){{return <{tag}/>}}"
+            f"export default withPermission(Report{tag})"
+        )
+        (host / f"Page{tag}.jsx").write_text(
+            f"import Report from './Report{tag}'; const r=<Route path='/report{tag}' component={{Report}}/>"
+        )
+    layout = editor / "Layout.js"
+    layout.write_text(
+        "import Tree from './Tree';\nfunction Wrapper(){return <Tree/>}\n"
+        f"const r=<Route exact path='{route}' component={{Wrapper}}/>"
+    )
+    tree = editor / "Tree.js"
+    tree.write_text(
+        "import {"
+        + ",".join(tags)
+        + "} from 'kit'; export default function Tree(){return <>"
+        + "".join(f"<{tag}/>" for tag in tags)
+        + "</>}"
+    )
+    config = tmp_path / ".dokimos/config.toml"
+    header, web, api, specs = config.read_text().split("[[repos]]")
+    for sources in ((web, api), (api, web)):
+        config.write_text("[[repos]]".join([header, *sources, specs]))
+        command(tmp_path, "map", "sync", "--full")
+        ctx = command(tmp_path, "context", route)
+        pages, chain = ctx.split("## Impacted Pages")[1].split("## Component-to-Backend Chain")
+        assert "exact route (api:Layout.js:3)" in pages
+        assert chain.index("api:Layout.js:3") < chain.index("api:Layout.js:2") < chain.index("api:Tree.js")
+        assert "omitted" in pages and "omitted" in chain and "…" not in ctx
+        out = command(tmp_path, "impact", route)
+        assert "omitted" in out and "…" not in out
+        assert "api:Layout.js:3" in command(tmp_path, "trace", route)
+        with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+            for limit in (1, 10):
+                result = compute_impact(conn, route, limit)
+                assert result.pages[0]["route_pattern"] == route
+                assert result.chain[0].startswith("route ") and "Layout.js:3" in result.chain[0]
+                assert result.chain[1].startswith("component Wrapper")
+                assert "name-only" in result.chain[2] and "wrapped component" not in result.chain[2]
+                if limit > 1:
+                    reason = result.reasons[result.pages[1]["page_id"]]
+                    assert "wrapped component" in reason and "name-only" in reason
+    tree.write_text("import {Box} from './Local'; export default function Tree(){return <Box/>}")
+    (editor / "Local.js").write_text("export function Box(){return null}")
+    assert "/report" not in command(tmp_path, "context", route)
+    layout.rename(editor / "PrivateToken.js")
+    redacted = command(tmp_path, "context", route)
+    assert "exact route ([withheld])" in redacted and "PrivateToken.js" not in redacted
+    (editor / "Other.js").write_text((editor / "PrivateToken.js").read_text())
+    assert "multiple declarations" in command(tmp_path, "context", route)
