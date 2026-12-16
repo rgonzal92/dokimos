@@ -114,16 +114,21 @@ def extract(root: SgNode) -> list[Symbol]:
             if path and component and (kind == "object" or text.startswith("<Route")):
                 routes.add(node.range().start.index)
                 route = Symbol("route", "/" + path[1].lstrip("/"), line)
-                route.refs.append(("render", imports.get(component[1], component[1])))
+                ref = imports.get(component[1], component[1])
+                if not behavior.external(ref):
+                    route.refs.append(("render", ref))
                 result.append(route)
             elif tag_name := re.match(r"<([A-Z]\w*)", text):
-                owner.refs.append(("render", imports.get(tag_name[1], tag_name[1])))
+                ref = imports.get(tag_name[1], tag_name[1])
+                if not behavior.external(ref):
+                    owner.refs.append(("render", ref))
             elif re.search(r"\brequired\b", text) and (
                 field := re.search(r"""(?:name|id)=['"](\w+)""", text)
             ):
                 owner.rules.append((field[1], "required", ""))
         elif kind == "identifier" and text in imports and not node.inside(kind="import_statement"):
-            owner.refs.append(("import", imports[text]))
+            if not behavior.external(imports[text]):
+                owner.refs.append(("import", imports[text]))
         elif kind == "template_string" and (tag := node.parent()) and tag.text().startswith("gql"):
             result.extend(graphql.extract(re.sub(r"\$\{[^}]*\}", "", text[1:-1]), line - 1))
         elif kind == "call_expression":

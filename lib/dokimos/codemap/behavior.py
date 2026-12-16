@@ -51,6 +51,30 @@ def expression(node: SgNode | None, depth: int = 0) -> str:
     return "?"
 
 
+def external(ref: str) -> bool:
+    """Leave ordinary package exports outside application name resolution."""
+    return "#" in ref and not ref.startswith((".", "@/", "~/", "#", "/"))
+
+
+def direct_exit(node: SgNode) -> bool:
+    # A callback's exit cannot stop the enclosing render.
+    todo = [node]
+    for child in todo:
+        if child.kind() in {"return_statement", "throw_statement"}:
+            return True
+        if child.kind() not in {
+            "arrow_function",
+            "function_expression",
+            "function_declaration",
+            "method_definition",
+            "generator_function",
+            "generator_function_declaration",
+            "class_declaration",
+        }:
+            todo.extend(n for n in child.children() if n.is_named())
+    return False
+
+
 def conditions(node: SgNode, owner: SgNode | None) -> str:
     parts = []
     for parent in node.ancestors():
@@ -72,38 +96,25 @@ def conditions(node: SgNode, owner: SgNode | None) -> str:
             for sibling in parent.children():
                 if sibling == node:
                     break
-                if sibling.kind() != "if_statement" and sibling.kind() not in {
-                    "function_declaration",
-                    "lexical_declaration",
-                }:
-                    if sibling.find(kind="return_statement") or sibling.find(kind="throw_statement"):
+                if sibling.kind() != "if_statement":
+                    if direct_exit(sibling):
                         parts.append("?")
-                if sibling.kind() == "if_statement":
-                    exits = []
-                    for branch in (sibling.field("consequence"), sibling.field("alternative")):
-                        if branch and branch.kind() == "else_clause":
-                            branch = branch.children()[-1]
-                        if branch and branch.kind() == "statement_block":
-                            body = [n for n in branch.children() if n.is_named() and n.kind() != "comment"]
-                            if any(
-                                n.kind() in {"if_statement", "try_statement", "switch_statement"}
-                                for n in body
-                            ):
-                                parts.append("?")
-                            branch = body[-1] if body else None
-                        exiting = bool(branch and branch.kind() in {"return_statement", "throw_statement"})
-                        if (
-                            branch
-                            and not exiting
-                            and (branch.find(kind="return_statement") or branch.find(kind="throw_statement"))
-                        ):
-                            parts.append("?")
-                        exits.append(exiting)
+                    continue
+                exits = []
+                for branch in (sibling.field("consequence"), sibling.field("alternative")):
+                    if branch and branch.kind() == "else_clause":
+                        branch = branch.children()[-1]
+                    last = branch
+                    if branch and branch.kind() == "statement_block":
+                        body = [n for n in branch.children() if n.is_named() and n.kind() != "comment"]
+                        last = body[-1] if body else None
+                    exiting = bool(last and last.kind() in {"return_statement", "throw_statement"})
+                    if branch and not exiting and direct_exit(branch):
+                        parts.append("?")
+                    exits.append(exiting)
+                if any(exits):
                     cond = expression(sibling.field("condition"))
-                    if any(exits):
-                        parts.append("?" if all(exits) else f"!({cond})" if exits[0] else cond)
-                    elif sibling.find(kind="return_statement") or sibling.find(kind="throw_statement"):
-                        parts.append("?")
+                    parts.append("?" if all(exits) else f"!({cond})" if exits[0] else cond)
         elif kind in {
             "switch_case",
             "switch_default",
@@ -156,7 +167,7 @@ def called(node: SgNode, item: Symbol, imports: dict[str, str], local: set[str],
         return Effect(line, "requests", path, verb, when)
     base, dot, member = name.partition(".")
     imported = imports.get(base, "")
-    if imported and not imported.startswith((".", "@/", "~/", "#", "/")):
+    if external(imported):
         return None
     if name in local or imported:
         ref = "member#" + identifier(member) if dot else imports.get(name, name)
@@ -205,6 +216,8 @@ def summarize(root: SgNode, owners: dict[int, Symbol], imports: dict[str, str]) 
                         fact.binding = identifier(imports.get(tag.text(), tag.text()).rpartition("#")[-1])
                         break
         elif kind.startswith("jsx_") and (tag := node.field("name")) and tag.text()[:1].isupper():
+            if external(imports.get(tag.text(), "")):
+                continue
             fact = Effect(
                 line,
                 "renders",
@@ -227,7 +240,7 @@ def summarize(root: SgNode, owners: dict[int, Symbol], imports: dict[str, str]) 
                 fn = body.field("function")
                 if fn:
                     target = identifier(fn.text())
-            if target in local or target in imports:
+            if target in local or target in imports and not external(imports[target]):
                 item.refs.append(("event", imports.get(target, target)))
                 target = identifier(imports.get(target, target).rpartition("#")[-1])
             element = node.parent()

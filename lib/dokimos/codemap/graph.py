@@ -113,7 +113,7 @@ class Graph:
         self.loaded: set[int] = set()
         self.count = 0
         self.contested: set[int] = set()
-        self.tentative: set[int] = set()
+        self.tentative: set[tuple[int, str, int]] = set()
         self.alternatives: dict[int, set[int]] = defaultdict(set)
         self.unmatched: dict[int, set[str]] = defaultdict(set)
 
@@ -197,19 +197,19 @@ class Graph:
                             elif len(endpoints) > 1 or not endpoints:
                                 self.unmatched[src].add("endpoint method ambiguous")
                         candidates = selected
-                if kind in {"render", "event", "call"}:
-                    if "#" in target and not target.startswith("."):
-                        self.tentative.add(src)
+                if kind in {"render", "event", "call"} and not target.startswith("."):
+                    if "#" in target:
                         self.unmatched[src].add("unverified module or member " + kind)
-                    if not target.startswith(".") and any(
-                        self.nodes[i].path != owner.path or self.nodes[i].repo != owner.repo
-                        for i in candidates
-                    ):
-                        self.tentative.add(src)
-                        if any(self.nodes[i].repo != owner.repo for i in candidates):
-                            self.contested.add(src)
+                    for dst in candidates:
+                        if (
+                            "#" in target
+                            or self.nodes[dst].path != owner.path
+                            or self.nodes[dst].repo != owner.repo
+                        ):
+                            self.tentative.add((src, kind, dst))
                 if len(candidates) > 1:
-                    self.contested.add(src)
+                    if kind == "render":
+                        self.contested.add(src)
                     self.unmatched[src].add("ambiguous " + kind)
                     self.alternatives[src].update(candidates)
                     continue

@@ -823,3 +823,51 @@ export function SidePanel(){
     out = command(tmp_path, "trace", "/signals")
     assert "unverified module or member call" in out and "reads site.panels" in out, out
     assert "requests /api/details" in out and "unresolved call" not in out, out
+
+
+def test_external_tags_and_callbacks_do_not_mask_local_paths(tmp_path: Path) -> None:
+    signals(tmp_path)
+    web = tmp_path / "web"
+    (web / "Signals.tsx").write_text("""
+import {SidePanel} from './Panel'
+import {Link} from 'react-router-dom'
+import {Button} from '@mui/material'
+import {useEffect} from 'react'
+import * as api from './api'
+export function Signals(){
+ useEffect(() => {if(!ready) return;})
+ useEffect(() => {return () => {}})
+ rows.forEach(x => {if(!x) return;})
+ api.load()
+ return <><Link/><Button/>{enabled && <SidePanel/>}</>
+}
+""")
+    (web / "api.ts").write_text("export function load(){return true}")
+    (web / "Panel.tsx").write_text("""
+import {Button} from '@mui/material'
+export function SidePanel(){return <><Button/>{selected.label}</>}
+""")
+    command(tmp_path, "map", "sync")
+    result = command(tmp_path, "find", QUESTION)
+    for expected in (
+        "Focus web:Panel.tsx#SidePanel",
+        "displays selected.label if enabled",
+        "unverified module",
+    ):
+        assert expected in result, result
+    for omitted in ("Unsupported expression", "unresolved render", "if ?", "Link", "Button"):
+        assert omitted not in result, result
+
+
+def test_setting_keeps_direct_route_and_guarded_path(tmp_path: Path) -> None:
+    signals(tmp_path)
+    web = tmp_path / "web"
+    (web / "routes.tsx").write_text("""
+import {Signals} from './Signals'
+const routes=[{path:'/signals', Component:Signals},{path:'/dashboard',Component:Dashboard}]
+function Dashboard(){return isAdmin && <Signals/>}
+""")
+    command(tmp_path, "map", "sync")
+    answer = command(tmp_path, "trace", "--setting", "site.panels")
+    assert "Signals reads site.panels enabled (web:Signals.tsx" in answer, answer
+    assert "Signals reads site.panels enabled if isAdmin" in answer
