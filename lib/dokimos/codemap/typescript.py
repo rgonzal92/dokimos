@@ -4,7 +4,7 @@ import re
 
 from ast_grep_py import SgNode
 
-from dokimos.codemap import graphql
+from dokimos.codemap import behavior, graphql
 from dokimos.core.models import Symbol
 
 READS = {
@@ -34,13 +34,30 @@ def extract(root: SgNode) -> list[Symbol]:
     for decl in root.find_all(
         any=[{"kind": k} for k in ("function_declaration", "class_declaration", "variable_declarator")]
     ):
-        if not (ident := decl.field("name")) or not re.fullmatch(
-            r"(?:[A-Z]|use[A-Z]).*|\w+(?:Schema|Store)", ident.text()
-        ):
+        if not (ident := decl.field("name")) or ident.kind() not in {"identifier", "type_identifier"}:
+            continue
+        fn = decl.field("value") or decl
+        if fn.kind() not in {
+            "function_declaration",
+            "function_expression",
+            "arrow_function",
+        } and not re.fullmatch(r"(?:[A-Z]|use[A-Z]).*|\w+(?:Schema|Store)", ident.text()):
             continue
         name = ident.text()
         kind = "store" if name.endswith("Store") else "component" if name[0].isupper() else "symbol"
+        if kind == "symbol" and not name.startswith("use") and not name.endswith("Schema"):
+            kind = "function"
         item = Symbol(kind, name, ident.range().start.line + 1)
+        if params := fn.field("parameters"):
+            item.parameters = tuple(
+                behavior.identifier((p.field("pattern") or p).text())
+                for p in params.children()
+                if p.is_named()
+            )
+        elif param := fn.field("parameter"):
+            item.parameters = (behavior.identifier(param.text()),)
+        if body := fn.field("body"):
+            item.forwards = bool(re.fullmatch(r"\{\s*return\s+\w+\([\w,\s]*\)\s*;?\s*\}", body.text()))
         if name.startswith("use"):
             item.aliases.append(name[3:])
         owners[decl.range().start.index] = item
@@ -133,6 +150,7 @@ def extract(root: SgNode) -> list[Symbol]:
             for rule, arg in re.findall(r"\b(required|min|max|pattern)\s*:\s*([^,}]+)", value.text()):
                 if arg.strip() != "false":
                     owner.rules.append((field_name, "regex" if rule == "pattern" else rule, arg.strip()))
+    behavior.summarize(root, owners, imports)
     if module_symbol.refs or module_symbol.rules:
         result.append(module_symbol)
     return result

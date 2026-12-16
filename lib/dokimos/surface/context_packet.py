@@ -60,7 +60,7 @@ def _matches(conn: sqlite3.Connection, ticket: Ticket) -> list[str]:
 
 def packet(conn: sqlite3.Connection, config: WorkspaceConfig, target: str, paste: str | None = None) -> str:
     try:
-        stats = sync_repos(conn, config.repos)
+        stats = sync_repos(conn, config.repos, knowledge=config.knowledge)
         mapping = f"parsed={stats['parsed']} reused={stats['reused']}"
         warning = f"{stats['unresolved']} unresolved source references" if stats["unresolved"] else ""
     except OSError:

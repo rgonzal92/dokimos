@@ -4,7 +4,7 @@ import re
 
 from ast_grep_py import SgNode, SgRoot
 
-from dokimos.core.models import Symbol
+from dokimos.core.models import Effect, Symbol
 
 
 def _attributes(node: SgNode) -> str:
@@ -55,6 +55,7 @@ def extract(source: str) -> list[Symbol]:
                 path = (prefix[1] if prefix else "").replace("[controller]", name.removesuffix("Controller"))
                 path += "/" + (endpoint[2] or "")
                 node = Symbol("api", "/" + path.strip("/"), method.range().start.line + 1, aliases=[action])
+                node.effects.append(Effect(node.line, "handles", action, endpoint[1].upper()))
             elif item:
                 node = item
             else:

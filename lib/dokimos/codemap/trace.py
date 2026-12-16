@@ -1,0 +1,556 @@
+"""Read-only evidence for one behavior. Never derive intent from an implementation."""
+
+import re
+import sqlite3
+import time
+from collections import defaultdict
+from graphlib import CycleError, TopologicalSorter
+
+from dokimos.codemap.graph import FOCUS, Graph, Node, Partial, ids
+from dokimos.codemap.search import find, route
+from dokimos.codemap.search import shown as safe
+from dokimos.core.config import WorkspaceConfig
+from dokimos.core.models import Effect
+from dokimos.core.sanitize import evidence_text, fence
+from dokimos.store.evidence import PRIVATE, Entry, check_label
+from dokimos.store.findings import normalize_route
+
+
+def title(node: Node) -> str:
+    return safe(normalize_route(node.item.name) if node.item.kind in {"api", "route"} else node.item.name)
+
+
+def rules(node: Node) -> list[str]:
+    result = []
+    for field, kind, value in node.item.rules:
+        if kind in {"guard_branch", "authorize"}:
+            result.append("guard present" if kind == "guard_branch" else "authorization required")
+        elif kind in {"required", "optional"} and value in {
+            "",
+            "true",
+            "false",
+            "String",
+            "Int",
+            "Boolean",
+            "Float",
+            "ID",
+        }:
+            result.append(f"{safe(field)} {kind}")
+        elif kind in {"min", "max"} and re.fullmatch(r"-?\d{1,4}", value):
+            result.append(f"{safe(field)} {kind} {value}")
+        elif (
+            kind == "enum"
+            and len(value) <= 120
+            and re.fullmatch(r"[A-Za-z_]\w*(?:\|[A-Za-z_]\w*)*", value, re.ASCII)
+            and not PRIVATE.search(value)
+        ):
+            result.append(f"{safe(field)} enum {value}")
+        else:
+            result.append(f"{safe(field)} constraint, check owner")
+    return result
+
+
+def describe(effect: Effect) -> str:
+    if effect.action not in {
+        "event",
+        "transition",
+        "calls",
+        "sets",
+        "reads",
+        "writes",
+        "renders",
+        "binds",
+        "displays",
+        "requests",
+        "handles",
+        "throws",
+        "returns",
+    }:
+        raise ValueError("Invalid effect")
+    detail = " ".join(filter(None, [effect.action, effect.subject, effect.value]))
+    if effect.when:
+        detail += " if " + effect.when
+    if PRIVATE.search(detail) or not re.fullmatch(r"[\w .?!,()/&|<>=-]{1,520}", detail):
+        return "condition or effect withheld"
+    return detail
+
+
+def claim(entry: Entry, label: str) -> str:
+    f = entry.fact
+    scope = "/".join(filter(None, [f.scope, f.role, f.build]))
+    bound = f" {f.bound}" if f.bound is not None else ""
+    cond = " if " + f.when.render() if f.when else ""
+    return (
+        f"{label} [{entry.spec.id} {scope}] {safe(f.subject)} {f.relation} {f.target}{bound}{cond}"
+        f" because {f.reason} ({safe(entry.spec.repo + ':' + f.source)}:{f.line})"
+    )
+
+
+def memories(g: Graph, path: str) -> list[str]:
+    row = g.conn.execute("SELECT page_id FROM pages WHERE route_pattern=?", (path,)).fetchone()
+    if not row:
+        return []
+    names = [
+        safe(r[0])
+        for r in g.conn.execute(
+            "SELECT intent FROM locator_cache WHERE page_id=? ORDER BY intent LIMIT 9", (row[0],)
+        )
+    ]
+    macros = g.conn.execute("SELECT target_page_id,name FROM nav_macros ORDER BY name LIMIT 2001").fetchall()
+    if len(macros) > 2000 or len(names) > 8:
+        g.gaps.add("Page hints truncated.")
+    names.extend(safe(name) for page, name in macros[:2000] if page == row[0])
+    return ["Page memory, effects unknown: " + ", ".join(names[:8])] if names else []
+
+
+def substitute(text: str, args: dict[str, str]) -> str:
+    if not args:
+        return text
+    # Never substitute a member name or a literal setting key.
+    return re.sub(r"\w+\([\w.]*\)|(?<![\w.])\w+(?![\w(])", lambda m: args.get(m[0], m[0]), text)
+
+
+def paths(g: Graph, selected: set[int]) -> dict[int, set[tuple[str, tuple[str, ...]]]]:
+    """Carry alternative caller guards and positional inputs separately, without unrolling cycles."""
+    contexts: dict[int, set[tuple[str, tuple[str, ...]]]] = defaultdict(set)
+    sorter: TopologicalSorter[int] = TopologicalSorter()
+    calls = defaultdict(list)
+    for src in selected:
+        owner = g.nodes[src]
+        if src in g.tentative or src in g.contested:
+            continue
+        for kind, dest in g.out[src]:
+            if dest not in selected or kind not in {"event", "call", "render"}:
+                continue
+            child = g.nodes[dest]
+            for e in owner.item.effects:
+                if (
+                    (kind == "event" and e.action == "event" and e.value == child.item.name)
+                    or (
+                        kind == "call"
+                        and e.action == "calls"
+                        and (src in g.jumps or e.subject == child.item.name)
+                    )
+                    or (kind == "render" and e.action == "renders" and e.subject == child.item.name)
+                ):
+                    sorter.add(dest, src)
+                    calls[src].append((dest, e))
+    try:
+        sorter.prepare()
+    except CycleError:
+        g.gaps.add("Cyclic dependencies. Check independent support.")
+    while sorter.is_active():
+        for src in sorter.get_ready():
+            sorter.done(src)
+            owner = g.nodes[src]
+            for guard, values in contexts[src] or {("", ())}:
+                args = dict(zip(owner.item.parameters, values, strict=False))
+                for dst, e in calls[src]:
+                    when = substitute(e.when, args)
+                    event = e.subject if e.action == "event" else ""
+                    chain = " && ".join(filter(None, (guard, when, event)))
+                    actual = (
+                        tuple(substitute(v, args) for v in e.value.split(", "))
+                        if e.action == "calls" and e.value
+                        else ()
+                    )
+                    if len(chain) > 300 or any(len(v) > 160 for v in actual) or len(contexts[dst]) >= 32:
+                        raise Partial
+                    contexts[dst].add((chain, actual))
+            g.check()
+    return contexts
+
+
+class Explanation:
+    def __init__(self, g: Graph):
+        self.g = g
+        self.head: list[str] = []
+        self.facts: list[str] = []
+        self.proof: list[str] = []
+        self.sites: set[str] = set()
+        self.keys: set[str] = set()
+        self.nodes: set[int] = set()
+        self.refs: set[str] = set()
+        self.contexts: dict[int, set[tuple[str, tuple[str, ...]]]] = {}
+        self.events = False
+        self.expected = False
+
+    def include(self, root: int, focus: int | None = None) -> None:
+        g = self.g
+        origin = g.nodes[root]
+        self.head.append(f"Saved {title(origin)} ({safe(origin.site)}), parent coverage unchecked")
+        if focus is not None:
+            target = g.nodes[focus]
+            self.head.append(f"Focus {safe(target.key)} ({safe(target.site)})")
+            # Keep all route-to-focus parents, never other consumers of a shared child.
+            parents = {focus}
+            pending = [focus]
+            reachable = g.walk({root})
+            if focus not in reachable:
+                raise ValueError("Unreachable focus")
+            for k in pending:
+                for _, parent in g.parents[k]:
+                    if parent in reachable and parent not in parents:
+                        parents.add(parent)
+                        pending.append(parent)
+            self.nodes.update(parents)
+            related = {
+                n
+                for p in parents
+                for kind, n in g.out[p]
+                if kind in {"call", "event", "store", "operation", "api"}
+            }
+            self.nodes.update(g.walk({focus} | related))
+        else:
+            self.nodes.update(g.walk({root}))
+        self.head.extend(memories(g, origin.item.name))
+        self.refs.add(self.citation(origin))
+
+    def citation(self, node: Node) -> str:
+        return self.g.generation[:12] + "." + node.item.kind + ":" + safe(node.key)
+
+    def expand(self) -> None:
+        g = self.g
+        seen: set[int] = set()
+        settings: set[str] = set()
+        seen_records: set[str] = set()
+        dependencies: TopologicalSorter[str] = TopologicalSorter()
+        while True:
+            g.check()
+            for k in self.nodes - seen:
+                node = g.nodes[k]
+                self.sites.add(node.key)
+                self.keys.update(
+                    e.subject
+                    for e in node.item.effects
+                    if e.action in {"reads", "writes"} and e.subject != "?"
+                )
+            seen.update(self.nodes)
+            for entry, label in g.entries:
+                f = entry.fact
+                if entry.spec.id in seen_records or f.subject not in self.sites | self.keys:
+                    continue
+                seen_records.add(entry.spec.id)
+                if label == "expected":
+                    self.expected = True
+                self.facts.append(claim(entry, label))
+                self.proof.append(claim(entry, label))
+                if label not in {"unverified lead", "observed"}:
+                    if f.when:
+                        self.keys.update(f.when.keys())
+                    if f.relation in {"requires", "depends", "precedes", "maps"}:
+                        self.keys.add(f.target)
+                        dependencies.add(f.subject, f.target)
+            todo = self.keys - settings
+            if not todo and seen == self.nodes:
+                break
+            settings.update(todo)
+            if len(settings) > 256:
+                raise Partial
+            for key in sorted(todo):
+                links = g.setting(key)
+                writers = {i for i, op in links if op == "writes"}
+                if len(writers) > 1:
+                    g.gaps.add("Multiple possible writers for " + safe(key))
+                if not writers:
+                    g.gaps.add("No indexed writer for " + safe(key))
+                for idx, path in g.roots(g.walk(writers, reverse=True)).items():
+                    self.facts.append(
+                        f"Possible editor {safe(normalize_route(path))} for {safe(key)} "
+                        f"({safe(g.nodes[idx].site)})"
+                    )
+                self.nodes.update(g.walk(writers))
+        try:
+            dependencies.prepare()
+        except CycleError:
+            g.gaps.add("Circular prerequisite. Independent support missing.")
+        if not self.expected:
+            g.gaps.add("No reviewed expectation in scope.")
+        if len(self.nodes) > 8000:
+            raise Partial
+
+    def render(self) -> list[str]:
+        self.expand()
+        g = self.g
+        conflicts: dict[tuple[str, ...], set[str]] = defaultdict(set)
+        for entry, label in g.entries:
+            f = entry.fact
+            if f.subject not in self.keys | self.sites or label == "unverified lead":
+                continue
+            family = "access" if f.relation in {"allows", "denies"} else f.relation
+            if family not in {"access", "minimum", "maximum"}:
+                continue
+            group = conflicts[f.subject, f.target, f.scope, f.role, f.build, family]
+            group.add(f.relation if family == "access" else str(f.bound))
+            if f.bound is not None:
+                for idx in self.nodes:
+                    owner = g.nodes[idx]
+                    if owner.key != f.subject and not any(
+                        e.action in {"reads", "writes"} and e.subject == f.subject for e in owner.item.effects
+                    ):
+                        continue
+                    for field, rule, value in owner.item.rules:
+                        if field == f.target and rule == family[:3] and value.isdecimal():
+                            group.add(value)
+                    operator = ">=" if family == "minimum" else "<="
+                    for e in owner.item.effects:
+                        group.update(
+                            re.findall(
+                                r"(?<![\w.])" + re.escape(f.target) + r"\s*" + operator + r"\s*(\d+)\b",
+                                e.when,
+                            )
+                        )
+        for (subject, target, *_), values in conflicts.items():
+            if len(values) > 1:
+                g.gaps.add(
+                    f"Potential conflict for {safe(subject)} {safe(target)}. Compare scope and conditions."
+                )
+        if any("declared," in line for line in self.facts):
+            g.gaps.add("Check declarations against implementation for conflicts.")
+        if self.nodes:
+            for repo, path in g.conn.execute(
+                """SELECT DISTINCT w.repo_id,w.rel_path FROM code_nodes n
+                JOIN code_nodes w ON w.repo_id=n.repo_id AND w.rel_path=n.rel_path AND w.kind='unresolved'
+                WHERE n.node_id IN (SELECT value FROM json_each(?)) LIMIT 9""",
+                (ids(self.nodes),),
+            ):
+                g.gaps.add("Unresolved file reference at " + safe(repo + ":" + path))
+        self.contexts = paths(g, self.nodes)
+        for k in sorted(self.nodes, key=lambda i: (g.nodes[i].key, g.nodes[i].item.kind)):
+            self.explain_node(g.nodes[k])
+        if self.nodes & g.tentative:
+            g.gaps.add("Name-only binding. Check before relying on it.")
+        if not self.events:
+            g.gaps.add("Event wiring unverified.")
+        if g.jumps:
+            self.head.append("Forwarding calls grouped. Expand proof for all definitions.")
+        summary = [
+            f"Indexed evidence, {len(self.nodes)} definitions. Static links do not prove runtime effects."
+        ]
+        if self.refs and g.generation and "[withheld]" not in sorted(self.refs)[0]:
+            summary.append("Proof --cite " + sorted(self.refs)[0])
+        g.check()
+        return self.head + summary + list(dict.fromkeys(self.facts))
+
+    def explain_node(self, node: Node) -> None:
+        g = self.g
+        item = node.item
+        site = safe(node.site)
+        name = title(node)
+        defn = f"{item.kind} {name} ({site})"
+        self.proof.append(defn)
+        if item.kind == "api" and len([e for e in item.effects if e.action == "handles"]) != 1:
+            g.gaps.add(f"Endpoint {name} method or action ambiguous. Check owner.")
+        for candidate in g.alternatives[node.id]:
+            g.gaps.add("Possible definition " + safe(g.nodes[candidate].key))
+        for msg in g.unmatched[node.id]:
+            g.gaps.add(f"{msg} at {site}")
+        for kind, idx in g.out[node.id]:
+            if idx in self.nodes:
+                other = g.nodes[idx]
+                self.proof.append(f"  {safe(kind)} → {title(other)} ({safe(other.site)})")
+        for kind, ref in item.refs:
+            if kind == "guard":
+                self.facts.append(f"Guard present ({site})")
+            elif kind in {"storage_key", "query_param", "flag"}:
+                self.facts.append(f"{kind} {safe(ref)} ({site})")
+        if item.ambiguous:
+            g.gaps.add("Rules withheld for merged definitions at " + site)
+            return
+        details = rules(node)
+        for effect in item.effects:
+            self.events |= effect.action == "event"
+            line = f"{name} {describe(effect)} ({safe(node.repo + ':' + node.path)}:{effect.line})"
+            self.proof.append(line)
+            if effect.action == "calls" and not effect.when:
+                continue
+            if effect.action == "renders" and not effect.when:
+                continue
+            self.facts.append(line)
+            if effect.action in {"sets", "writes", "returns", "throws", "activates"}:
+                for guard, values in sorted(self.contexts.get(node.id, ())):
+                    args = dict(zip(item.parameters, values, strict=False))
+                    when = " && ".join(filter(None, (guard, substitute(effect.when, args))))
+                    if when and when != effect.when or (args and effect.when):
+                        bound = Effect(
+                            effect.line, effect.action, effect.subject, substitute(effect.value, args), when
+                        )
+                        self.facts.append(f"Via caller {name} {describe(bound)} ({site})")
+            if "?" in line.replace("??", ""):
+                g.gaps.add("Unsupported expression at " + site)
+        if any(e.action == "requests" for e in item.effects) and not any(
+            e.action == "sets" and "===" in e.when and ".key" in e.when for e in item.effects
+        ):
+            g.gaps.add("Response ordering unverified at " + site)
+        if item.kind == "component" and not any(e.action == "renders" and e.when for e in item.effects):
+            self.facts.append("Component " + defn)
+        for rule in details:
+            self.proof.append("  " + rule)
+            self.facts.append(f"{name} {rule} ({site})")
+        if (
+            item.kind in {"operation", "handler", "resolver", "validator", "input", "api", "store"}
+            and not details
+        ):
+            self.facts.append("Candidate " + defn)
+
+
+def lookup(g: Graph, target: str, focus: str | None = None, phrase: bool = False) -> tuple[list[str], bool]:
+    report = Explanation(g)
+    if phrase:
+        match, candidates = find(g, target)
+        if not match:
+            return candidates, True
+        report.include(*match)
+        report.head.append("Name-based selection. Weaker matches omitted.")
+    else:
+        roots, notes = route(g, target)
+        if len(roots) != 1:
+            g.get(roots)
+            leads = [safe(g.nodes[i].key) for i in roots]
+            return (
+                ["Competing roots. Check the definition."]
+                if roots
+                else ["No source root. Check nested routes or refresh."]
+            ) + sorted(leads) + notes, True
+        root = next(iter(roots))
+        reachable = g.walk(roots)
+        report.head.extend(notes)
+        chosen = None
+        if focus:
+            options = [
+                i
+                for i in reachable
+                if g.nodes[i].item.kind in FOCUS
+                and focus
+                in {g.nodes[i].item.name, g.nodes[i].key, g.nodes[i].item.kind + ":" + g.nodes[i].key}
+            ]
+            if len(options) != 1:
+                return ["Choose one reachable definition."] + sorted(
+                    g.nodes[i].item.kind + ":" + safe(g.nodes[i].key)
+                    for i in options or reachable
+                    if g.nodes[i].item.kind in FOCUS
+                )[:5], True
+            chosen = options[0]
+        report.include(root, chosen)
+    return report.render(), False
+
+
+def subject(g: Graph, key: str, criterion: bool) -> list[str]:
+    report = Explanation(g)
+    check_label(key)
+    if criterion:
+        entries = [e for e, label in g.entries if label == "expected" and e.spec.id == key]
+        if len(entries) != 1:
+            return ["No active reviewed criterion."]
+        key = entries[0].fact.subject
+    if "#" in key:
+        starts = g.named(key)
+        report.sites.add(key)
+    else:
+        starts = {idx for idx, _ in g.setting(key)}
+        report.keys.add(key)
+    if "#" not in key:
+        affected = {key}
+        while True:
+            more = {
+                e.fact.subject
+                for e, label in g.entries
+                if label not in {"observed", "unverified lead"}
+                and (
+                    e.fact.relation in {"requires", "depends", "maps", "precedes"}
+                    and e.fact.target in affected
+                    or e.fact.when
+                    and e.fact.when.keys() & affected
+                )
+            }
+            if more <= affected:
+                break
+            affected.update(more)
+            g.check()
+        for name in sorted(affected - {key}):
+            if "#" in name:
+                starts.update(g.named(name))
+                report.sites.add(name)
+            else:
+                starts.update(i for i, _ in g.setting(name))
+                report.keys.add(name)
+    roots = g.roots(g.walk(starts, reverse=True))
+    for root, path in sorted(roots.items(), key=lambda pair: pair[1]):
+        report.head.append(
+            "Related Page " + safe(normalize_route(path)) + " (" + safe(g.nodes[root].site) + ")"
+        )
+    report.nodes.update(g.walk(starts))
+    if starts:
+        report.refs.add(report.citation(min((g.nodes[i] for i in starts), key=lambda n: n.key)))
+    return report.render()
+
+
+def proof(g: Graph, reference: str, page: int) -> list[str]:
+    generation, _, selector = reference.partition(".")
+    kind, _, key = selector.partition(":")
+    if not generation or generation != g.generation[:12] or page < 1:
+        raise ValueError("Expired proof")
+    found = g.named(key)
+    g.get(found)
+    chosen = {i for i in found if g.nodes[i].item.kind == kind}
+    if len(chosen) != 1:
+        raise ValueError("Invalid citation")
+    report = Explanation(g)
+    report.nodes = g.walk(chosen)
+    report.render()
+    if (page - 1) * 10 >= len(report.proof):
+        raise ValueError("Invalid page")
+    return [f"Proof {page}/{(len(report.proof) + 9) // 10}"] + report.proof[(page - 1) * 10 : page * 10]
+
+
+def output(lines: list[str], gaps: set[str], start: float, short: bool) -> str:
+    cap = 1200 if short else 3000
+    body: list[str] = []
+    entries = ["Gap: " + s for s in sorted(gaps)] + lines
+    size = 0
+    for line in entries:
+        line = evidence_text(line.replace("\n", " ").replace("\r", " "))
+        if PRIVATE.search(line):
+            line = "Sensitive detail withheld. Check source."
+        if len(body) >= 53 or size + len(line) > cap - 180:
+            body.append(f"partial: {len(entries) - len(body)} lines omitted. Narrow or expand a citation.")
+            break
+        body.append(line)
+        size += len(line) + 1
+    wrapped = fence("\n".join(body))
+    elapsed = max(0, int((time.monotonic() - start) * 1000))
+    return f"{wrapped}\nmap saved freshness=unchecked bytes={len(wrapped.encode())} ms={elapsed}"
+
+
+def query(
+    conn: sqlite3.Connection,
+    cfg: WorkspaceConfig,
+    start: float,
+    target: str = "",
+    focus: str | None = None,
+    phrase: bool = False,
+    setting: str | None = None,
+    criterion: str | None = None,
+    cite: str | None = None,
+    page: int = 1,
+) -> str:
+    try:
+        g = Graph(conn, cfg, start)
+        short = False
+        if cite or setting or criterion or focus:
+            g.compress = False
+        if cite:
+            lines = proof(g, cite, page)
+        elif setting or criterion:
+            lines = subject(g, setting or criterion or "", bool(criterion))
+        else:
+            lines, short = lookup(g, target, focus, phrase)
+        if g.offline:
+            g.gaps.add("Historical only. Source offline.")
+        return output(lines, g.gaps, start, short)
+    except Partial:
+        return output(["partial: work limit. Narrow the question or expand the index."], set(), start, True)
+    except sqlite3.OperationalError as exc:
+        if exc.sqlite_errorcode == sqlite3.SQLITE_INTERRUPT:
+            return output(["partial: time limit. No reliable conclusion."], set(), start, True)
+        raise

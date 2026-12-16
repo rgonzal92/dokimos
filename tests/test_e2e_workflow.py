@@ -128,9 +128,10 @@ def test_plugin_contract(tmp_path: Path) -> None:
             args = shlex.split(invocation)
             words = [arg for arg in args if arg.isalpha()]
             commands.add(" ".join(words))
-            assert "usage:" in command(tmp_path, *args, "--help")
+            args.insert(args.index("--") if "--" in args else len(args), "--help")
+            assert "usage:" in command(tmp_path, *args)
     assert tools == {tool["name"] for tool in TOOLS}
-    assert commands == {"map sync", "doctor", "context", "auth status", "finding add"}
+    assert commands == {"map sync", "doctor", "context", "auth status", "finding add", "trace", "find"}
 
 
 def test_shared_browser_guidance(tmp_path: Path) -> None:

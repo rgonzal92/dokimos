@@ -27,7 +27,8 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
     start = set()
     components = set()
     for node, kind, name, repo, path in conn.execute(
-        "SELECT node_id,kind,name,repo_id,rel_path FROM code_nodes WHERE kind!='unresolved'"
+        "SELECT node_id,kind,name,repo_id,rel_path FROM code_nodes "
+        "WHERE kind NOT IN ('unresolved','function')"
     ):
         labels[node] = name
         if kind == "component":
@@ -37,6 +38,8 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
     graph: dict[int, list[int]] = defaultdict(list)
     business: dict[int, list[int]] = defaultdict(list)
     for src, dst, kind in conn.execute("SELECT src,dst,kind FROM code_edges ORDER BY src,dst"):
+        if src not in labels or dst not in labels or kind in {"call", "event"}:
+            continue
         graph[src].append(dst)
         if kind in {"render", "store", "operation", "api"}:
             business[src].append(dst)

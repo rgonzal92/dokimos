@@ -120,15 +120,36 @@ class FieldRule(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
             raise ValueError("Check the field rule and one-based position.")
 
 
+class KnowledgeInput(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    id: str
+    repo: str
+    file: str
+    purpose: Literal["setting", "contract", "requirement", "observation", "link"]
+    revision: Literal[1]
+
+
 class WorkspaceConfig(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     app: App
     browser: Browser = Browser()
     jira: Jira = Jira()
     repos: tuple[Repo, ...] = ()
+    knowledge: tuple[KnowledgeInput, ...] = ()
     counted_controls: tuple[CountedControl, ...] = ()
     field_state: FieldRule | None = None
 
     def __post_init__(self) -> None:
+        if len({k.id for k in self.knowledge}) != len(self.knowledge) or len(self.knowledge) > 200:
+            raise ValueError("Expected unique knowledge IDs (at most 200)")
+        for item in self.knowledge:
+            if (
+                item.repo not in {r.id for r in self.repos}
+                or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]{0,47}", item.id)
+                or not re.fullmatch(r"(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]+[.]json", item.file)
+                or re.search(
+                    "secret|credential|password|token|private|keyfile|auth|environment", item.file, re.I
+                )
+            ):
+                raise ValueError("Invalid knowledge input")
         if self.field_state and not self.app.allowed(self.field_state.frame_origin):
             raise ValueError("Field origin outside the configured application.")
         if len(set(self.counted_controls)) != len(self.counted_controls):

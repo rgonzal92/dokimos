@@ -1,5 +1,6 @@
 """SQLite connections shared by the local commands and browser."""
 
+import re
 import sqlite3
 import stat
 import time
@@ -16,7 +17,8 @@ def now_ms() -> int:
     return time.time_ns() // 1_000_000
 
 
-def inventory(path: Path) -> tuple[int, int, int, int, int]:
+@contextmanager
+def snapshot(path: Path) -> Iterator[sqlite3.Connection]:
     """Read existing data only. SQLite may manage auxiliary files for a live WAL."""
     for suffix in ("", "-wal", "-shm", "-journal"):
         try:
@@ -34,6 +36,23 @@ def inventory(path: Path) -> tuple[int, int, int, int, int]:
         conn.execute("PRAGMA trusted_schema = OFF")
         conn.execute("PRAGMA query_only = ON")
         conn.execute("BEGIN")
+        yield conn
+
+
+def validate_map(conn: sqlite3.Connection) -> None:
+    schema = files("dokimos.store").joinpath("schema.sql").read_text(encoding="utf-8")
+    expected = re.findall(r"CREATE (?:VIRTUAL )?TABLE (\w+)[^;]+", schema)
+    actual = dict(conn.execute("SELECT name,sql FROM sqlite_schema WHERE type='table'"))
+    if (
+        conn.execute("PRAGMA user_version").fetchone()[0] != 1
+        or sha256(schema.encode()).hexdigest() != SCHEMA_SHA256
+        or any(not actual.get(name) or actual[name] + ";" not in schema for name in expected)
+    ):
+        raise ValueError("Incompatible map")
+
+
+def inventory(path: Path) -> tuple[int, int, int, int, int]:
+    with snapshot(path) as conn:
         tables = {r[1] for r in conn.execute("PRAGMA main.table_list") if r[2] == "table" and r[5]}
         required = {"indexed_files", "page_nodes", "locator_cache"}
         if conn.execute("PRAGMA user_version").fetchone()[0] != 1 or not required <= tables:

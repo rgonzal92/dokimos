@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import time
 from contextlib import closing
 from importlib import import_module
 from importlib.util import find_spec
@@ -203,7 +204,8 @@ def _map(args: argparse.Namespace) -> int:
             from dokimos.codemap.sync import sync_repos
             from dokimos.core.config import load_config
 
-            stats = sync_repos(conn, load_config().repos, args.full)
+            cfg = load_config()
+            stats = sync_repos(conn, cfg.repos, args.full, cfg.knowledge)
             lines = [" ".join(f"{k}={v}" for k, v in stats.items()), "Most changed routes in 30 days"]
             lines.extend(
                 f"{route} {count}"
@@ -218,6 +220,7 @@ def _map(args: argparse.Namespace) -> int:
 
 
 def main(prog: str = "dokimos") -> int:
+    start = time.monotonic()
     os.environ.setdefault("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1")
     parser = argparse.ArgumentParser(prog=prog)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -238,6 +241,17 @@ def main(prog: str = "dokimos") -> int:
     commands.add_parser("mcp", help="Serve the browser tools over standard input and output")
     mapping = group("map", "Index application source")
     mapping.add_parser("sync", help="Refresh changed files").add_argument("--full", action="store_true")
+    commands.add_parser("find", help="Find a saved feature").add_argument("target")
+    trace = commands.add_parser("trace", help="Explain a saved route, setting, criterion or proof")
+    trace.add_argument("target", nargs="?")
+    trace.add_argument("--focus")
+    choices = trace.add_mutually_exclusive_group()
+    choices.add_argument("--setting")
+    choices.add_argument("--criterion")
+    choices.add_argument("--cite")
+    trace.add_argument("--page", type=int)
+    record = group("knowledge", "Propose workspace evidence").add_parser("record")
+    record.add_argument("file", type=Path)
     impact = commands.add_parser("impact", help="Find affected pages and rules")
     impact.add_argument("target")
     impact.add_argument("--top", type=int, default=10)
@@ -267,6 +281,13 @@ def main(prog: str = "dokimos") -> int:
         print("BLOCKED. Use pdf-check alone. Enter private details only at the prompts.")
         return 1
     args = parser.parse_args()
+    if args.command == "trace":
+        if (
+            sum(bool(v) for v in (args.target, args.setting, args.criterion, args.cite)) != 1
+            or (args.focus is not None and (not args.target or not args.focus))
+            or (args.page is not None and (not args.cite or args.page < 1))
+        ):
+            parser.error("Select one trace target. Use --focus with a route or --page with --cite.")
     if args.command == "pdf-check":
         from dokimos.surface.pdf_check import pdf_check
 
@@ -295,6 +316,46 @@ def main(prog: str = "dokimos") -> int:
             parser.error("Run /dokimos:setup or use the launcher with 'init' first.")
         if args.command == "audit":
             return _audit()
+        if args.command in ("find", "trace", "knowledge"):
+            from dokimos.core.config import load_config
+
+            cfg = load_config()
+            if not cfg.repos:
+                print("Configure source repositories before using the map.", file=sys.stderr)
+                return 1
+            if not DATABASE.is_file():
+                print("No saved map. Run /dokimos:map first.", file=sys.stderr)
+                return 1
+            if args.command == "knowledge":
+                from dokimos.codemap.graph import check_workspace
+                from dokimos.store.evidence import load_entry, propose
+
+                with db.snapshot(DATABASE) as conn:
+                    generation, roots = check_workspace(conn, cfg)
+                    (spec,) = [s for s in cfg.knowledge if roots[s.repo] / s.file == args.file.absolute()]
+                    entry = load_entry(spec, roots[spec.repo])
+                digest = propose(DATABASE, entry, generation)
+                print("Unreviewed proposal. Review personally before granting this digest:", digest)
+                return 0
+            from dokimos.codemap.trace import query
+
+            with db.snapshot(DATABASE) as conn:
+                if args.command == "find":
+                    result = query(conn, cfg, start, args.target, phrase=True)
+                else:
+                    result = query(
+                        conn,
+                        cfg,
+                        start,
+                        args.target,
+                        args.focus,
+                        setting=args.setting,
+                        criterion=args.criterion,
+                        cite=args.cite,
+                        page=args.page or 1,
+                    )
+            print(result)
+            return 0
         if args.command in ("map", "impact"):
             return _map(args)
         if args.command == "context":
@@ -317,6 +378,12 @@ def main(prog: str = "dokimos") -> int:
             return auth_command(cfg, args.action, live)
         return _finding(args)
     except (OSError, sqlite3.Error, ValueError, subprocess.TimeoutExpired) as exc:
+        if args.command in {"find", "trace", "knowledge"}:
+            print(
+                "Check map inputs, permissions and citations. Refresh changed sources with map sync. "
+                "Use map sync --full to rebuild missing indexes.",
+                file=sys.stderr,
+            )
         print(
             f"Cannot complete {args.command} ({type(exc).__name__}). Check workspace data and permissions.",
             file=sys.stderr,
