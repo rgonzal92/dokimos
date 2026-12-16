@@ -11,7 +11,7 @@ from pathlib import Path
 import msgspec
 
 from dokimos.core.config import WorkspaceConfig
-from dokimos.core.models import Symbol, package_import
+from dokimos.core.models import Effect, Symbol, package_import
 from dokimos.store import db, evidence
 
 FOCUS = {"component", "store", "operation", "symbol", "function"}
@@ -28,7 +28,8 @@ SELECT id FROM walk
 COMPRESSED = FORWARD.replace(
     "SELECT e.dst",
     """SELECT coalesce(
- (SELECT CAST(value AS INTEGER) FROM meta WHERE key='knowledge:jump:' || e.src), e.dst)""",
+ (SELECT CAST(value AS INTEGER) FROM meta WHERE key='knowledge:jump:' || e.src
+ AND e.src NOT IN (SELECT value FROM json_each(?))), e.dst)""",
 )
 BACKWARD = """
 WITH RECURSIVE walk(id) AS (
@@ -92,21 +93,32 @@ def ids(values: Iterable[int]) -> str:
 
 
 class Graph:
-    def __init__(self, conn: sqlite3.Connection, cfg: WorkspaceConfig, start: float) -> None:
+    def __init__(self, conn: sqlite3.Connection, cfg: WorkspaceConfig, start: float, gaps: set[str]) -> None:
         self.conn = conn
         self.deadline = start + 0.25
         self.generation, roots = check_workspace(conn, cfg)
-        self.offline = any(not p.is_dir() for p in roots.values())
+        self.gaps = gaps
+        if any(not p.is_dir() for p in roots.values()):
+            gaps.add("Historical only. Source offline.")
         if self.generation and evidence.meta(conn, "knowledge:revision") != str(evidence.REVISION):
             raise ValueError("Refresh application extraction")
-        self.gaps: set[str] = set()
-        self.entries = evidence.read_entries(conn, roots, cfg.knowledge, self.gaps)
-        self.compress = not self.entries
+        self.stage = "lookup"
+        self.kept: list[str] = []
+        self.headers: set[int] = set()
+        self.unavailable: dict[int, str] = {}
+        if evidence.meta(conn, "knowledge:gaps") not in ("", "[]"):
+            self.gaps.add("Missing or stale evidence input. Check declarations.")
+        self.entries = evidence.read_entries(
+            conn,
+            roots,
+            cfg.knowledge,
+            self.gaps,
+            {repo.id: Path(repo.root).expanduser() for repo in cfg.repos},
+        )
+        self.compress = True
         self.jumps: dict[int, int] = {}
         if not self.generation:
             self.gaps.add("Legacy source map. Sync for conditions and current citations.")
-        if evidence.meta(conn, "knowledge:gaps") not in ("", "[]"):
-            self.gaps.add("Missing or stale evidence input. Check declarations.")
         self.nodes: dict[int, Node] = {}
         self.out: dict[int, list[tuple[str, int]]] = defaultdict(list)
         self.parents: dict[int, list[tuple[str, int]]] = defaultdict(list)
@@ -119,28 +131,57 @@ class Graph:
 
     def check(self) -> None:
         if time.monotonic() > self.deadline:
-            raise Partial
+            raise Partial("250 ms deadline")
 
-    def get(self, keys: Iterable[int]) -> None:
-        missing = set(keys) - self.nodes.keys()
+    def get(self, keys: Iterable[int], *, headers: bool = False) -> None:
+        """Resolve sibling names without decoding their effects. Upgrade headers on demand."""
+        wanted = set(keys)
+        missing = wanted - self.nodes.keys()
+        if not headers:
+            missing.update(wanted & self.headers)
         if not missing:
             return
-        if len(missing) + len(self.nodes) > 8000:
-            raise Partial
-        for idx, repo, path, kind, name, data in self.conn.execute(
+        total = len(self.nodes) - len(self.headers) + len(missing)
+        if not headers and total > 8000:
+            raise Partial(f"nodes {total} > 8000")
+        self.check()
+        for idx, repo, path, kind, name, line, size, data, methods in self.conn.execute(
             """
-            SELECT node_id,repo_id,rel_path,kind,name,CASE WHEN length(attrs)<=65536 THEN attrs END
+            SELECT node_id,repo_id,rel_path,kind,name,line,length(attrs),
+              CASE WHEN length(attrs)<=65536 AND attrs<>'' THEN
+                CASE WHEN ? THEN coalesce(json_extract(attrs,'$.aliases'),'[]') ELSE attrs END
+              END,
+              CASE WHEN ? AND kind='api' AND length(attrs) BETWEEN 1 AND 65536 THEN
+                (SELECT json_group_array(json(value)) FROM json_each(attrs,'$.effects')
+                 WHERE json_extract(value,'$.action')='handles')
+              END
             FROM code_nodes WHERE node_id IN (SELECT value FROM json_each(?))""",
-            (ids(missing),),
+            (headers, headers, ids(missing)),
         ):
-            if not data:
-                raise Partial
-            item = msgspec.json.decode(data, type=Symbol)
-            if (item.name, item.kind) != (name, kind) or item.kind in EXCLUDED:
+            if kind in EXCLUDED:
                 raise ValueError("Invalid node")
+            if not data:
+                item = Symbol(kind, name, line or 1, ambiguous=True)
+                self.unavailable[idx] = (
+                    f"oversized summary {size} > 65536 chars" if size else "missing summary"
+                )
+            elif headers:
+                item = Symbol(kind, name, line or 1, aliases=msgspec.json.decode(data, type=list[str]))
+                if methods:
+                    item.effects = msgspec.json.decode(methods, type=list[Effect])
+            else:
+                item = msgspec.json.decode(data, type=Symbol)
+                if (item.name, item.kind) != (name, kind):
+                    raise ValueError("Invalid node")
             self.nodes[idx] = Node(idx, repo, path, item)
+            if len(self.nodes) % 128 == 0:
+                self.check()
         if missing - self.nodes.keys():
             raise ValueError("Missing node")
+        if headers:
+            self.headers.update(missing)
+        else:
+            self.headers.difference_update(missing)
         self.check()
 
     def neighbors(self, keys: set[int], fast: bool) -> None:
@@ -166,22 +207,57 @@ class Graph:
             (ids(sources), 32001 - self.count),
         ):
             self.count += 1
+            if self.count % 128 == 0:
+                self.check()
             if self.count > 32000:
-                raise Partial
+                raise Partial("links 32001 > 32000")
             raw[src][kind].add(self.jumps.get(src, dst))
-        self.get(d for by_kind in raw.values() for group in by_kind.values() for d in group)
+        self.get((d for group in raw.values() for dests in group.values() for d in dests), headers=True)
         for src in sources:
+            self.check()
             owner = self.nodes[src]
-            if src in self.jumps:
+            if src in self.jumps and src not in self.unavailable:
                 dest = self.jumps[src]
                 self.out[src].append(("call", dest))
                 self.parents[dest].append(("call", src))
                 continue
+            if src in self.unavailable:
+                # Raw links are leads only. Never propagate a caller guard through this record.
+                self.contested.add(src)
+                for kind, targets in raw[src].items():
+                    for dst in sorted(targets):
+                        self.out[src].append((kind, dst))
+                        self.parents[dst].append((kind, src))
+                        self.tentative.add((src, kind, dst))
+                continue
+            unknown_aliases: set[str] = set()
+            by_name: dict[tuple[str, str], set[int]] = defaultdict(set)
+            for edge, targets in raw[src].items():
+                for dst in targets:
+                    item = self.nodes[dst].item
+                    if dst in self.unavailable and item.kind in {
+                        "symbol",
+                        "store",
+                        "api",
+                        "operation",
+                        "resolver",
+                        "handler",
+                        "validator",
+                    }:
+                        unknown_aliases.add(edge)
+                    for alias in (item.name, *item.aliases):
+                        by_name[edge, alias.lower()].add(dst)
             chosen: set[tuple[str, int]] = set()
             for kind, target in set(owner.item.refs):
                 if kind in EXCLUDED or kind in {"import", "inner"}:
                     continue
-                candidates = self.resolve(owner, target, raw[src][kind])
+                self.check()
+                if kind in unknown_aliases:
+                    if kind == "render":
+                        self.contested.add(src)
+                    self.alternatives[src].update(raw[src][kind])
+                    continue
+                candidates = self.resolve(owner, target, by_name[kind, target.rpartition("#")[2].lower()])
                 # Keep legacy workspace imports in the map. Unmatched library tags add no application gap.
                 if kind == "render" and not candidates and package_import(target):
                     continue
@@ -260,18 +336,37 @@ class Graph:
                 return local
         return candidates
 
+    def raw(self, sql: str, seeds: set[int], limit: int = 8001, within: set[int] | None = None) -> set[int]:
+        self.check()
+        params: list[str | int] = [ids(seeds)]
+        if sql == COMPRESSED:
+            # A previously resolved parent still points at its immediate child.
+            params.append(ids(self.loaded - self.jumps.keys()))
+        if within is not None:
+            constraint = (
+                " AND e.src IN (SELECT value FROM json_each(?)) LIMIT ?"
+                if sql == BACKWARD
+                else " AND e.dst IN (SELECT value FROM json_each(?)) LIMIT ?"
+            )
+            sql = sql.replace(" LIMIT ?", constraint)
+            params.append(ids(within))
+        return {r[0] for r in self.conn.execute(sql, (*params, limit))}
+
     def walk(self, seeds: set[int], reverse: bool = False, render: bool = False) -> set[int]:
         if not seeds:
             return set()
-        query = RENDER if render else BACKWARD if reverse else FORWARD
+        sql = RENDER if render else BACKWARD if reverse else FORWARD
         fast = self.compress and not reverse
-        if fast:
-            query = COMPRESSED
-        reach = {r[0] for r in self.conn.execute(query, (ids(seeds), 8001))}
+        reach = self.raw(COMPRESSED if fast else sql, seeds)
         self.neighbors(reach, fast)
+        return self.bound(seeds, reach, reverse, render)
+
+    def bound(
+        self, seeds: set[int], reach: set[int], reverse: bool = False, render: bool = False
+    ) -> set[int]:
         # Raw reachability is a superset. Apply scoped bindings before returning any evidence.
-        result = set(seeds)
-        todo = list(seeds)
+        result = seeds & reach
+        todo = list(result)
         for node in todo:
             for kind, n in (self.parents if reverse else self.out)[node]:
                 if render and kind != "render":
@@ -279,8 +374,25 @@ class Graph:
                 if n in reach and n not in result:
                     result.add(n)
                     todo.append(n)
+            if len(result) % 128 == 0:
+                self.check()
         self.check()
         return result
+
+    def focus_paths(self, root: int, candidates: set[int], probe: set[int]) -> set[int]:
+        """Intersect raw routes and ancestors before loading summaries, then verify bindings."""
+        forward = probe if len(probe) <= 64 else None
+        parents = self.raw(BACKWARD, candidates, within=forward)
+        if len(parents) > 8000:
+            forward = self.raw(FORWARD, {root})
+            if len(forward) > 8000:
+                raise Partial("both directions exceed 8000 nodes")
+            parents = self.raw(BACKWARD, candidates & forward, within=forward)
+        if root not in parents:
+            return set()
+        path = self.raw(FORWARD, {root}, within=parents)
+        self.neighbors(path, False)
+        return self.bound({root}, path)
 
     def roots(self, keys: set[int]) -> dict[int, str]:
         routes = {i for i in keys if self.nodes[i].item.kind == "route"}
@@ -299,6 +411,10 @@ class Graph:
     def setting(self, key: str) -> list[tuple[int, str]]:
         raw = evidence.meta(self.conn, "knowledge:setting:" + key)
         return msgspec.json.decode(raw, type=list[tuple[int, str]]) if raw else []
+
+    def guard_sites(self, key: str) -> list[tuple[int, int]]:
+        raw = evidence.meta(self.conn, "knowledge:guard:" + key)
+        return msgspec.json.decode(raw, type=list[tuple[int, int]]) if raw else []
 
     def named(self, key: str) -> set[int]:
         file, _, name = key.partition("#")

@@ -35,6 +35,7 @@ class Effect(msgspec.Struct, omit_defaults=True):
     value: str = ""
     when: str = ""
     binding: str = ""
+    guards: tuple[str, ...] = ()
 
 
 class Symbol(msgspec.Struct, omit_defaults=True):
