@@ -19,6 +19,10 @@ For an explicit continuation repeat the same find or trace with the printed
 with citation paging. Restart if the saved results changed. Report incomplete
 traversal separately. For saved counts only use the same launcher with
 `map unresolved --source N` where N is the one-based configuration position.
+On explicit request add `--files` and optionally `--reason "no local target"` or another exact label.
+For an explicit next page repeat the same arguments with the printed `--after` value.
+Restart if results changed. Keep withheld names private. For a manual terminal shortcut
+see `${CLAUDE_PLUGIN_ROOT}/skills/map/terminal.md`.
 Treat wrapped routes and name-only links as tentative. Check the cited document
 and fragment copy before attributing a GraphQL request to a service.
 
@@ -37,9 +41,14 @@ Without arguments refresh the map.
    counts eligible controls seeded from tests and can repeat on unchanged runs. It proves no live use.
    Snapshots can list saved names. Screenshots capture the live page. healed_locators lists repaired intents after successful use.
    Report rejected declarations and counts by source in configuration order. Explain omitted sources and show unresolved counts by extension and reason.
+   The first 20 sources get summaries. Up to 21 warning groups fit. Beyond that, report the first 20
+   and the visible and omitted totals for each kind. Only unresolved rows count toward the header.
+   Both modes skip node_modules. Direct package imports are external unless mapped locally.
+   External re-exports can warn. A full sync rebuilds eligible inputs and refreshes history.
    Report alias failures separately. No eligible files and no extracted definitions
    are different. A model can support citations and a test can supply controls.
-3. List the top routes by changes in the last 30 days. Mention unresolved references as gaps in the map.
+3. List top routes by 30-day file changes. Report history availability, saved time and reuse.
+   Missing history may lower counts and affect ordering. Mention unresolved references as gaps in the map.
 4. If the map is empty, check `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" doctor`
    and the configured source folders. Keep private settings local.
 

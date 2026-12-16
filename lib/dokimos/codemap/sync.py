@@ -232,21 +232,23 @@ def sync_repos(
     fingerprint = evidence.fingerprint(
         evidence.REVISION, updated, manifest, configs, knowledge, published, gaps
     )
-    if (
-        changes
-        or old
+    refresh = (
+        bool(changes)
+        or bool(old)
         or updated != previous
         or full
         or meta.get("revision") != EXTRACTION_REVISION
         or fingerprint != generation
-    ):
+    )
+    if refresh:
         log_args = ("log", "--since=30 days ago", "--format=", "--name-only", "-z", "--relative", "--", ".")
-        churn = Counter(
-            (key, p)
-            for key, (folder, _, _) in updated.items()
-            for p in (git(Path(folder), *log_args) or "").split("\0")
-            if p
-        )
+        churn: Counter[tuple[str, str]] = Counter()
+        history = {}
+        for key, (folder, _, _) in updated.items():
+            log = git(Path(folder), *log_args)
+            history[key] = "unavailable" if log is None else "available" if log else "empty"
+            if log:
+                churn.update((key, p) for p in log.split("\0") if p)
         # Check inputs after the slow parse/history pass and serialize competing publications.
         current = {Path(folder) / path for folder, _, _ in updated.values() for path in _inputs(Path(folder))}
         if current != versions.keys():
@@ -272,11 +274,13 @@ def sync_repos(
             conn.executemany(
                 "DELETE FROM repos WHERE repo_id=?", [(r,) for r in previous.keys() - updated.keys()]
             )
+            saved = db.now_ms()
+            evidence.put(conn, "source:history", msgspec.json.encode((saved, history)).decode())
             conn.executemany(
                 """INSERT INTO repos VALUES(?,?,?,?,?) ON CONFLICT(repo_id) DO UPDATE SET
                 root=excluded.root,role=excluded.role,head_sha=excluded.head_sha,
                 last_synced_ms=excluded.last_synced_ms""",
-                [(key, *value, db.now_ms()) for key, value in updated.items()],
+                [(key, *value, saved) for key, value in updated.items()],
             )
             conn.executemany("DELETE FROM indexed_files WHERE repo_id=? AND rel_path=?", old.keys())
             for change in changes:
@@ -299,6 +303,7 @@ def sync_repos(
     return {
         **({"knowledge_gaps": len(gaps)} if gaps else {}),
         "parsed": len(changes),
+        "history_refreshed": int(refresh),
         "reused": reused,
         "test_files": sum(map(len, files.values())),
         "skipped_unbound": sum(sum(d.values()) for d in files.values()),

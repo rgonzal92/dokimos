@@ -32,6 +32,7 @@ def test_multilanguage_sync(tmp_path: Path) -> None:
         counts = sync.sync_repos(conn, cfg.repos)
         assert counts == dict(
             parsed=8,
+            history_refreshed=1,
             reused=0,
             files=8,
             pages=3,
@@ -208,7 +209,7 @@ def test_safe_bindings_and_upgrade(tmp_path: Path) -> None:
         }
         assert stats["test_files"] == 2 and stats["seeded_controls"] == 4 and stats["skipped_unbound"] == 5
         assert not conn.execute("SELECT 1 FROM route_samples WHERE sample_path LIKE '%private%'").fetchone()
-        expected = {**stats, "parsed": 0, "reused": stats["files"]}
+        expected = {**stats, "parsed": 0, "reused": stats["files"], "history_refreshed": 0}
         upgrade = {**stats, "parsed": 2, "reused": stats["files"] - 2}
         assert sync.sync_repos(conn, cfg.repos) == expected
         conn.execute("DELETE FROM meta WHERE key='test_extraction'")
@@ -258,7 +259,12 @@ def test_ambiguous_bindings(tmp_path: Path) -> None:
         stats = sync.sync_repos(conn, cfg.repos)
         assert stats["seeded_controls"] == stats["locators"] == 0
         assert stats["skipped_unbound"] == 1
-        assert sync.sync_repos(conn, cfg.repos) == {**stats, "parsed": 0, "reused": stats["files"]}
+        assert sync.sync_repos(conn, cfg.repos) == {
+            **stats,
+            "parsed": 0,
+            "reused": stats["files"],
+            "history_refreshed": 0,
+        }
 
 
 @pytest.mark.parametrize(
@@ -329,3 +335,134 @@ function View(){read();return <><Leaf/><Other/></>}""")
                     "SELECT attrs FROM code_nodes WHERE rel_path='app/view.tsx' AND name='View'"
                 ).fetchone()[0]
             )
+
+
+@pytest.mark.parametrize("use_git", [False, True])
+def test_dependency_boundary(tmp_path: Path, use_git: bool) -> None:
+    from dokimos.store import evidence
+    from dokimos.store.bindings import breakdown
+    from sample_code import fixture_git
+
+    cfg = workspace(tmp_path)
+    web = tmp_path / "web"
+    if use_git:
+        fixture_git(web, "add", "routes.tsx")
+    (web / "routes.tsx").write_text("""import {cfg} from './options'
+import {badge} from './badge'
+import {decorate} from 'demo-kit'
+import {Button} from 'ui/Button'
+function View(){return [cfg,cfg,badge(),decorate(),<Button/>]}""")
+    (web / "options.js").write_text("Object.assign(exports,{cfg:2})")
+    (web / "widget.tsx").write_text("export function Button(){return null}")
+    (web / "jsconfig.json").write_text('{"compilerOptions":{"paths":{"ui/*":["missing/*"]}}}')
+    for name, export in (
+        ("named", "export {Button} from 'demo-kit'"),
+        ("star", "export * from 'demo-kit'"),
+        ("mixed", "export * from './widget'; export * from 'demo-kit'"),
+    ):
+        (web / f"{name}.ts").write_text(export)
+        (web / f"{name}View.tsx").write_text(
+            f"import {{Button}} from './{name}'; function Show(){{return <Button/>}}"
+        )
+
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+
+        def compare() -> list[str]:
+            def state(full: bool) -> tuple[object, ...]:
+                sync.sync_repos(conn, cfg.repos[:1], full)
+                return (
+                    list(conn.execute("SELECT rel_path FROM indexed_files ORDER BY 1")),
+                    list(
+                        conn.execute("""SELECT rel_path,name,json_extract(attrs,'$.reason')
+                        FROM code_nodes WHERE kind='unresolved' ORDER BY 1,2""")
+                    ),
+                    evidence.meta(conn, "source:aliases"),
+                    list(
+                        conn.execute("""SELECT a.rel_path,a.kind,a.name,e.kind,b.rel_path,b.kind,b.name
+                        FROM code_edges e JOIN code_nodes a ON a.node_id=e.src
+                        JOIN code_nodes b ON b.node_id=e.dst ORDER BY 1,2,3,4,5,6,7""")
+                    ),
+                )
+
+            assert state(False) == state(True)
+            return breakdown(conn, ["web"], 1)
+
+        expected = compare()
+        assert expected == [
+            "Source 1 tsx alias=1 (no local target)",
+            "Source 1 tsx unresolved=3 (external re-export)",
+            "Source 1 tsx unresolved=1 (no local target)",
+            "Source 1 tsx unresolved=1 (unknown)",
+        ]
+        package = web / "node_modules/demo-kit/index.js"
+        package.parent.mkdir(parents=True)
+        package.write_text("export function decorate(){}; export function Button(){}")
+        if use_git:
+            fixture_git(web, "add", "-f", "node_modules/demo-kit/index.js")
+        assert compare() == expected
+        assert not conn.execute("SELECT 1 FROM indexed_files WHERE rel_path LIKE 'node_modules/%'").fetchone()
+        package.unlink()
+        assert compare() == expected
+        badge = web / "badge.js"
+        badge.write_text("export function badge(){return 1}")
+        assert compare() == [expected[0], expected[1], expected[3]]
+        badge.unlink()
+        assert compare() == expected
+        (web / "jsconfig.json").write_text('{"compilerOptions":{"paths":{"ui/Button":["widget"]}}}')
+        assert compare() == expected[1:]
+
+
+def test_history_reuse_and_failures(tmp_path: Path) -> None:
+    from dokimos.surface.map_report import history_line
+
+    cfg = workspace(tmp_path)
+    logs: dict[str, str | None] = {"web": "Orders.tsx\0Badge.tsx\0", "api": "", "specs": ""}
+
+    def git(root: Path, *args: str) -> str | None:
+        if args[0] == "log":
+            assert "--since=30 days ago" in args
+            return logs[root.name]
+        return None
+
+    with (
+        closing(db.connect(tmp_path / "state.db")) as conn,
+        patch.object(sync, "git", side_effect=git) as calls,
+        patch.object(db, "now_ms", return_value=1700000000123),
+    ):
+
+        def count() -> int:
+            return int(
+                conn.execute("SELECT churn_30d FROM pages WHERE route_pattern='/orders'").fetchone()[0]
+            )
+
+        def warm() -> None:
+            before = conn.total_changes
+            calls.reset_mock()
+            stats = sync.sync_repos(conn, cfg.repos)
+            assert not stats["parsed"] and stats["reused"] == stats["files"]
+            assert not stats["history_refreshed"] and conn.total_changes == before
+            assert all(call.args[1] != "log" for call in calls.call_args_list)
+
+        for full in (False, True):
+            assert sync.sync_repos(conn, cfg.repos, full)["history_refreshed"]
+            assert count() == 2
+            assert history_line(conn).endswith("available")
+        logs["web"] = "Badge.tsx\0"
+        warm()
+        assert count() == 2
+        sync.sync_repos(conn, cfg.repos, True)
+        assert count() == 1
+        assert conn.execute("SELECT churn_30d FROM pages WHERE route_pattern='/invoices'").fetchone()[0] == 1
+        logs["api"] = None
+        sync.sync_repos(conn, cfg.repos, True)
+        assert "partial" in history_line(conn) and count() == 1
+        logs = dict.fromkeys(logs)
+        sync.sync_repos(conn, cfg.repos, True)
+        warm()
+        assert "unavailable" in history_line(conn) and "map sync --full" in history_line(conn)
+        assert count() == 0
+        logs = dict.fromkeys(logs, "")
+        sync.sync_repos(conn, cfg.repos, True)
+        assert history_line(conn).endswith("empty")
+        sync.sync_repos(conn, ())
+        assert "no sources" in history_line(conn)

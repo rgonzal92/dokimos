@@ -170,3 +170,32 @@ def test_shared_wrapper_legs(tmp_path: Path, left: bool, right: bool) -> None:
         reason = impact.reasons[impact.pages[0]["page_id"]]
         assert reason.count("wrapped component") == 1 and "shared" in reason
         assert any(s.startswith("[tentative: wrapped") and "component Target" in s for s in impact.chain)
+
+
+def test_history_across_builds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from dokimos.store import evidence
+
+    workspace(tmp_path)
+    monkeypatch.setenv("TZ", "EST5")
+    first = command(tmp_path, "map", "sync")
+    assert "recalculated" in first and "history_refreshed" not in first
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        # An older writer updates the route counts and timestamps but leaves unknown metadata alone.
+        conn.execute("UPDATE pages SET churn_30d=0")
+        conn.execute("UPDATE repos SET last_synced_ms=1700000000123")
+        for record in (evidence.meta(conn, "source:history"), "", "[1700000000123,{}]", "invalid"):
+            if record:
+                evidence.put(conn, "source:history", record)
+            else:
+                conn.execute("DELETE FROM meta WHERE key='source:history'")
+            before = list(conn.iterdump())
+            sync = command(tmp_path, "map", "sync")
+            impact = command(tmp_path, "impact", "/orders")
+            for result in (sync, impact):
+                assert "30-day file changes" in result
+                assert "2023-11-14T22:13:20.123+00:00" in result
+                assert "history status not recorded" in result
+            assert "· reused" in sync and "reused" not in impact
+            assert list(conn.iterdump()) == before
+        assert "recalculated" in command(tmp_path, "map", "sync", "--full")
+        assert "history status not recorded" not in command(tmp_path, "impact", "/orders")

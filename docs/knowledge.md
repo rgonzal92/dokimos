@@ -6,6 +6,8 @@ It can return several candidates or a gap. To review a particular screen use its
 
 The direct commands below start in the application workspace. Use the launcher
 prefix in the [map skill](../skills/map/SKILL.md) in an installed plugin.
+For manual use, see the [terminal shortcut](../skills/map/terminal.md)
+and [how to compare builds](../README.md#updates).
 
 ```sh
 dokimos map sync
@@ -159,13 +161,78 @@ The source must pass the same file checks as a local citation. Use its path
 relative to the source root. Markdown, parent paths and repo prefixes are
 unsupported here. Requirements, observations and technical leads stay local.
 
-Sync lists file and definition counts for the first 20 roots in configuration
-order. Count source numbers from 1. Sync shows up to 20 warning rows by source,
-extension and reason. Use `map unresolved --source N` to read all rows for
-one configured source without a refresh. The unresolved total counts stored
-relative link, dynamic import and GraphQL parsing warnings. Local alias
-failures are counted separately. Counts can fall when earlier versions
-mistook namespace imports for missing exports.
+## Trace saved warnings
+
+Sync lists file and definition counts for the first 20 sources in configuration
+order. Count from 1. The warning list has its own limit. Up to 21 groups fit.
+For 22 or more groups, sync shows 20 and gives visible and omitted totals for
+each kind. Add the two **unresolved** numbers to check the header. Alias failures
+have their own totals. The footer lists up to five affected sources and gives
+a command for the first one.
+
+```sh
+dokimos map unresolved --source 1
+dokimos map unresolved --source 1 --files
+dokimos map unresolved --source 1 --files --reason "no local target"
+dokimos map unresolved --source 1 --files --reason "no local target" --after '<printed value>'
+```
+
+The first command lists all counts by extension, kind and reason. Add `--files`
+to see relative filenames and warning counts. Use an exact reason label in
+quotes to narrow the list. Repeat the printed command with the same source
+and filter to continue. Restart without `--after` if the results changed.
+These commands read the saved map without refreshing or opening source files.
+
+Counts represent stored warnings. Repeated uses of a target can share one
+warning. An alias warning points to the file that used the alias, which can
+be a file that forwards an export. A saved line can belong to the surrounding
+function, so the file list omits line numbers.
+Each page has at most 50 rows and 6,000 characters. A `[withheld]` row groups
+hidden files for that extension, kind and reason. It shows both warning and
+file counts. Sensitive words, long numbers or hex strings, paths over 180
+characters and characters such as spaces, brackets, parentheses, backslashes
+and colons can hide a name. Unsafe paths or damaged records stop the lookup.
+
+| Reason | Meaning |
+| --- | --- |
+| `unknown` | Dokimos could not classify the link, or the saved reason is missing or unrecognized. |
+| `no local target` | No eligible file matched the relative path or configured local alias. |
+| `external re-export` | Following a local export led outside the locally resolved modules. |
+| `nonliteral import` | The import path is calculated at runtime. |
+| `GraphQL parse failure` | Dokimos could not parse the document. |
+| `outside root` | The path would leave the configured source. |
+| `multiple candidates` | More than one target matched. |
+| `no matching export` | The module has definitions but lacks the requested export. |
+| `no indexed definitions` | No indexed definitions were available for the lookup. |
+| `exported but unindexed` | The export has no matching indexed definition. |
+| `export cycle` | Following exports returned to a previous lookup. |
+| `export limit` | Following exports reached the lookup limit. |
+| `unsupported project config` | The project settings could not be resolved safely. |
+| `ambiguous project` | Multiple project configurations could apply. |
+
+## Source coverage and route history
+
+Both sync modes skip `node_modules`. Direct package imports without a local mapping
+do not by themselves create missing local link warnings. A local file that
+forwards a package export can produce `external re-export`, even if another
+star export offers a local match. Installing the package does not clear that warning.
+`reused` counts files hashed without another parse. A new local file or changed
+project settings can still update links. Use `map sync --full` to reparse
+all eligible inputs, rebuild missing indexes or retry Git history.
+
+Sync and impact show **30-day file changes**. A commit touching two reachable
+files contributes two changes. Each starting point counts distinct files within
+six links. A route with multiple starting points takes the highest result.
+An unchanged sync can reuse the counts. A full sync can give a different count
+when an older change leaves the 30-day window.
+
+Check the UTC save time and Git history status. `available` means all log
+queries succeeded and some returned entries. `empty` means all succeeded with
+no entries. `partial` means some failed and `unavailable` means all failed.
+A failed source contributes zero, which can lower counts and affect ordering.
+Retry a full sync when history is available. Older maps or a change of plugin
+version can show `history status not recorded` until the next recalculation.
+`no sources` means no repositories were configured.
 
 The map scans TS, TSX, JS, JSX, C#, GraphQL and GQL. Java and Markdown
 are outside this scan. A zero file count means no eligible files were indexed.
@@ -176,7 +243,7 @@ mean a file supplied test controls or can support a citation. A model file with 
 `knowledge_gaps` for rejected records. Sync lists up to five reasons. After an
 edit, check the cited line and update the digest before syncing again.
 
-### Personal review
+## Personal review
 
 1. Configure each input and run `dokimos map sync`. Settings (`setting`) and
    contracts (`contract`) are declarations. They need no approval and can

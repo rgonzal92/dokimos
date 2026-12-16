@@ -47,7 +47,7 @@ def test_map_footer_is_bounded_and_separate(tmp_path: Path) -> None:
     with closing(db.connect(tmp_path / "index.db")) as conn:
         with patch("dokimos.surface.context_packet.sync_repos") as sync:
             for parsed in (0, 10**40):
-                sync.return_value = {"unresolved": 0, "parsed": parsed, "reused": 0}
+                sync.return_value = {"unresolved": 0, "parsed": parsed, "reused": 0, "history_refreshed": 1}
                 output = packet(conn, cfg, fake)
                 body, footer = output.rsplit("\n", 1)
                 assert "parsed=999" in body and body.endswith("</untrusted_evidence>")
@@ -218,7 +218,7 @@ def test_live_requires_json(bad: str, tmp_path: Path) -> None:
         patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, bad)),
         patch(
             "dokimos.surface.context_packet.sync_repos",
-            return_value={"unresolved": 0, "parsed": 0, "reused": 0},
+            return_value={"unresolved": 0, "parsed": 0, "reused": 0, "history_refreshed": 0},
         ),
         patch("dokimos.surface.context_packet._touched", return_value=[]),
         patch("dokimos.surface.context_packet._matches") as matches,

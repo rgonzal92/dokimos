@@ -4,6 +4,7 @@ import base64
 import hashlib
 import os
 import re
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -188,6 +189,46 @@ exit "$SYNC_STATUS"
     assert build_info(plugin) == baseline
     guide = Path("skills/test/verification.md")
     assert (plugin / guide).read_bytes() == (root / guide).read_bytes()
+    terminal = plugin / "skills/map/terminal.md"
+    text = terminal.read_text()
+    assert "doctor" in text and "version and build hash" in text
+    assert "README" not in text and "docs/" not in text
+    assert "skills/map/terminal.md" in (plugin / "skills/map/SKILL.md").read_text()
+    terminal.write_text(text + "\n")
+    assert build_info(plugin) != baseline
+    terminal.write_text(text)
+    knowledge = (root / "docs/knowledge.md").read_text()
+    assert "../skills/map/terminal.md" in knowledge and "../README.md#updates" in knowledge
+    assert "## Updates" in (root / "README.md").read_text()
+    example = text.split("```sh\n")[1].split("```")[0]
+
+    def shortcut(launcher: Path, project: Path, *args: str) -> subprocess.CompletedProcess[str]:
+        body = example.replace("'/path/to/active/plugin/scripts/dokimos'", shlex.quote(str(launcher)))
+        body = body.replace("'/path/to/private/plugin/data'", shlex.quote(str(data)))
+        body = body.replace("'/path/to/orders'", shlex.quote(str(project)))
+        return subprocess.run(  # noqa: S603 - shipped example with synthetic arguments
+            ["/bin/sh", "-c", body + '\norders_map "$@"', "sh", *args],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+
+    launcher = plugin / "scripts/dokimos"
+    (app / "src").mkdir()
+    (app / "src/view.js").write_text("import {read} from './missing'; function View(){return read()}")
+    config.write_text(custom + '\n[[repos]]\nid="web"\nroot="src"\nrole="frontend"\n')
+    assert "unresolved=1" in invoke("map", "sync")
+    args = ("map", "unresolved", "--source", "1", "--files", "--reason", "no local target")
+    result = shortcut(launcher, app, *args)
+    assert result.returncode == 0 and "view.js" in result.stdout and result.stdout.strip() == invoke(*args)
+    for failed_call in (
+        shortcut(plugin / "gone", app, *args),
+        shortcut(launcher, tmp_path / "absent", *args),
+    ):
+        assert failed_call.returncode == 1 and failed_call.stderr and not failed_call.stdout
+        assert str(tmp_path) not in failed_call.stderr
+    config.write_text(custom)
     audit = plugin / "skills/audit/SKILL.md"
     original = audit.read_bytes()
     assert original == (root / "skills/audit/SKILL.md").read_bytes()

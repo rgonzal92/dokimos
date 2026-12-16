@@ -550,3 +550,142 @@ def test_impact_deadline(
         assert cli.main() == 1
         captured = capsys.readouterr()
         assert not captured.out and captured.err == "Impact analysis timed out. No results returned.\n"
+
+
+def test_warning_pages(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import re
+    from unittest.mock import patch
+
+    from dokimos.codemap.sync import sync_repos
+    from sample_code import workspace as populate
+
+    cfg = populate(workspace)
+    with closing(db.connect(cli.DATABASE)) as conn:
+        sync_repos(conn, cfg.repos)
+        paths = [f"a{i:03}.ts" for i in range(50)] + ["z" * 174 + f"{i:03}.ts" for i in range(62)]
+        aliases = [("web", path, "no local target") for path in paths for _ in range(20)]
+        aliases.extend([("web", "PasswordReset.ts", "no local target")] * 2)
+        evidence.put(conn, "source:aliases", msgspec.json.encode(aliases).decode())
+        before = list(conn.iterdump())
+        args = ["map", "unresolved", "--source", "1", "--files", "--reason", "no local target"]
+
+        def ask(*extra: str, status: int = 0) -> str:
+            monkeypatch.setattr(sys, "argv", ["dokimos", *args, *extra])
+            assert cli.main() == status
+            out = capsys.readouterr()
+            assert "PasswordReset" not in out.out and "map sync --full" not in out.err
+            if status:
+                assert not out.out
+                return out.err
+            assert len(out.out.rstrip()) <= 6000 and "…" not in out.out
+            return out.out
+
+        page = ask()
+        cursor = page.split("--after ")[1].split()[0]
+        seen: list[str] = []
+        sizes = []
+        total = 0
+        for _ in range(10):
+            rows = re.findall(r"ts alias=(\d+) \(no local target\) (.+)", page)
+            seen.extend(path for _, path in rows)
+            total += sum(int(n) for n, _ in rows)
+            sizes.append(len(rows))
+            if "--after " not in page:
+                break
+            assert f"{len(paths) + 1 - len(seen)} rows remaining" in page
+            page = ask("--after", page.split("--after ")[1].split()[0])
+        assert sizes[0] == 50 and 0 < sizes[1] < 50 and 0 < sizes[-1] < sizes[1]
+        assert seen == [*paths, "[withheld] files=1"] and total == len(aliases)
+        assert list(conn.iterdump()) == before
+        for bad in ("", "bad", cursor.split(".")[0] + ".1", cursor.split(".")[0] + ".9999"):
+            assert "Restart" in ask("--after", bad, status=1)
+        args[-1] = "unknown"
+        assert "Restart" in ask("--after", cursor, status=1)
+        args[-1] = "no local target"
+        args[3] = "2"
+        assert "Restart" in ask("--after", cursor, status=1)
+        args[3] = "1"
+        config = cli.CONFIG.read_text()
+        head, web, api, specs = config.split("[[repos]]")
+        cli.CONFIG.write_text("[[repos]]".join([head, api, web, specs]))
+        assert "Restart" in ask("--after", cursor, status=1)
+        cli.CONFIG.write_text(config)
+        original = evidence.meta(conn, evidence.GENERATION)
+        evidence.put(conn, evidence.GENERATION, "another")
+        assert "Restart" in ask("--after", cursor, status=1)
+        evidence.put(conn, evidence.GENERATION, original)
+        evidence.put(conn, "source:aliases", msgspec.json.encode(aliases[:-1]).decode())
+        assert "Restart" in ask("--after", cursor, status=1)
+
+        def interrupt(saved: sqlite3.Connection, *unused: object) -> None:
+            saved.set_progress_handler(lambda: 1, 1)
+            saved.execute("SELECT 1")
+
+        with patch("dokimos.store.bindings.warning_groups", side_effect=interrupt):
+            assert "timed out" in ask(status=1)
+
+
+def test_warning_validation(workspace: Path) -> None:
+    from dokimos.codemap.sync import sync_repos
+    from sample_code import workspace as populate
+
+    cfg = populate(workspace)
+    args = ("map", "unresolved", "--source", "1")
+    with closing(db.connect(cli.DATABASE)) as conn:
+        sync_repos(conn, cfg.repos)
+        for extra in (
+            ("--source", "0"),
+            ("--source", "4"),
+            ("--reason", "unknown"),
+            ("--after", "1"),
+            ("--files", "--reason", "Unknown"),
+        ):
+            error = run(*args, *extra, code=2)
+            assert "error:" in error and "--full" not in error
+        assert "nonliteral import" in run(*args, "--files")
+
+        def rejected() -> None:
+            for flags in ((), ("--files",)):
+                error = run(*args, *flags, code=1)
+                assert (
+                    "Cannot complete" in error and "private-marker" not in error and "Source 1" not in error
+                )
+
+        for path in (
+            "",
+            "/private-marker",
+            r"C:\private-marker",
+            "D:/private-marker",
+            "../private-marker",
+            r"a\..\private-marker",
+            r"\\private-marker\share",
+        ):
+            evidence.put(conn, "source:aliases", msgspec.json.encode([("web", path, "unknown")]).decode())
+            rejected()
+        for aliases in ('[["web","private-marker"]]', '[["wrong","private-marker","unknown"]]', "{"):
+            evidence.put(conn, "source:aliases", aliases)
+            rejected()
+        paths = [
+            "colon:name.ts",
+            "prefix\\file.ts",
+            "pages/123456.ts",
+            "line\nbreak.ts",
+            "x" * 181 + ".ts",
+            "ts",
+        ]
+        evidence.put(
+            conn, "source:aliases", msgspec.json.encode([("web", p, "unknown") for p in paths]).decode()
+        )
+        out = run(*args, "--files")
+        assert "ts alias=5 (unknown) [withheld] files=5" in out and "other alias=1 (unknown) ts" in out
+        assert "prefix" not in out and "123456" not in out
+        for attrs in (
+            "private-marker",
+            "[" + " " * 65536 + "]",
+            '{"kind":"wrong","name":"private-marker","line":1}',
+        ):
+            conn.execute("UPDATE code_nodes SET attrs=? WHERE kind='unresolved'", (attrs,))
+            rejected()
+            assert "no unresolved" in run("map", "unresolved", "--source", "2")

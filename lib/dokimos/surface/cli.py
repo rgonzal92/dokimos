@@ -13,11 +13,15 @@ from contextlib import closing
 from importlib import import_module
 from importlib.util import find_spec
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from dokimos import __version__
 from dokimos.core import SettingsError
 from dokimos.store import db
 from dokimos.surface import build_info
+
+if TYPE_CHECKING:
+    from dokimos.core.config import WorkspaceConfig
 
 WORK = Path(".dokimos")
 CONFIG = WORK / "config.toml"
@@ -190,19 +194,22 @@ def _finding(args: argparse.Namespace) -> int:
     return 0
 
 
-def _map(args: argparse.Namespace) -> int:
-    from dokimos.core.config import load_config
+def _map(args: argparse.Namespace, cfg: WorkspaceConfig) -> int:
     from dokimos.core.sanitize import fence
     from dokimos.store.bindings import breakdown
+    from dokimos.surface.map_report import history_line, warning_page
 
-    cfg = load_config()
+    repos = [r.id for r in cfg.repos]
     if args.action == "unresolved":
         from dokimos.codemap.graph import check_workspace
 
         with db.snapshot(DATABASE) as saved:
-            check_workspace(saved, cfg)
-            rows = breakdown(saved, (r.id for r in cfg.repos), args.source)
-            print(fence("\n".join(rows), max_lines=len(rows), max_chars=30000))
+            generation, _ = check_workspace(saved, cfg)
+            if args.files:
+                print(warning_page(saved, repos, generation, args.source, args.reason, args.after))
+            else:
+                rows = breakdown(saved, repos, args.source)
+                print(fence("\n".join(rows), max_lines=len(rows), max_chars=30000))
         return 0
 
     with closing(db.connect(DATABASE)) as conn:
@@ -213,6 +220,7 @@ def _map(args: argparse.Namespace) -> int:
         from dokimos.store import evidence
 
         stats = sync_repos(conn, cfg.repos, args.full, cfg.knowledge)
+        refreshed = stats.pop("history_refreshed")
         lines = [" ".join(f"{k}={v}" for k, v in stats.items())]
         if stats.get("knowledge_gaps"):
             gaps = msgspec.json.decode(evidence.meta(conn, "knowledge:gaps"))
@@ -238,8 +246,9 @@ def _map(args: argparse.Namespace) -> int:
             lines.append(f"Source {index} files={files} nodes={nodes}")
         if len(cfg.repos) > 20:
             lines.append(f"{len(cfg.repos) - 20} additional source summaries omitted.")
-        lines.extend(breakdown(conn, (r.id for r in cfg.repos)))
-        lines.append("Most changed routes in 30 days")
+        lines.extend(breakdown(conn, repos))
+        lines.append("Top routes by 30-day file changes")
+        lines.append(history_line(conn, refreshed))
         lines.extend(
             f"{route} {count}"
             for route, count in conn.execute(
@@ -273,10 +282,27 @@ def main(prog: str = "dokimos") -> int:
     )
     commands.add_parser("mcp", help="Serve the browser tools over standard input and output")
     mapping = group("map", "Index application source")
-    mapping.add_parser("sync", help="Refresh changed files").add_argument("--full", action="store_true")
-    mapping.add_parser("unresolved", help="Read saved warning counts").add_argument(
-        "--source", type=int, required=True
+    sync = mapping.add_parser(
+        "sync",
+        help="Refresh changed files",
+        description=(
+            "Hash eligible local sources and reuse unchanged parses. Both modes skip node_modules. "
+            "Unmapped package imports are external. Local re-exports can warn. "
+            "30-day file changes use saved Git history on unchanged syncs. Check its age and availability."
+        ),
     )
+    sync.add_argument(
+        "--full", action="store_true", help="Reparse all eligible files and refresh Git history"
+    )
+    warnings = mapping.add_parser("unresolved", help="Read saved warning counts or files")
+    warnings.add_argument(
+        "--source", type=int, required=True, help="Source number in settings, starting at 1"
+    )
+    warnings.add_argument(
+        "--files", action="store_true", help="List counts by relative file, hiding sensitive names"
+    )
+    warnings.add_argument("--reason", help="Exact reason label with --files, e.g. 'no local target'")
+    warnings.add_argument("--after", help="Continue the same --files lookup with the printed value")
     find = commands.add_parser("find", help="Find a saved feature")
     find.add_argument("target")
     find.add_argument("--gaps")
@@ -291,7 +317,14 @@ def main(prog: str = "dokimos") -> int:
     trace.add_argument("--page", type=int)
     record = group("knowledge", "Propose workspace evidence").add_parser("record")
     record.add_argument("file", type=Path)
-    impact = commands.add_parser("impact", help="Find affected pages and rules")
+    impact = commands.add_parser(
+        "impact",
+        help="Find affected pages and rules",
+        description=(
+            "Find affected pages and rules. Saved 30-day file changes can affect ordering. "
+            "Check the saved time and Git history availability."
+        ),
+    )
     impact.add_argument("target")
     impact.add_argument("--top", type=int, default=10)
     context = commands.add_parser("context", help="Summarize a ticket, route or symbol")
@@ -320,6 +353,13 @@ def main(prog: str = "dokimos") -> int:
         print("BLOCKED. Use pdf-check alone. Enter private details only at the prompts.")
         return 1
     args = parser.parse_args()
+    if args.command == "map" and args.action == "unresolved":
+        from dokimos.store.bindings import REASONS
+
+        if not args.files and (args.reason is not None or args.after is not None):
+            warnings.error("--reason and --after require --files")
+        if args.reason is not None and args.reason not in REASONS:
+            warnings.error("Use an exact --reason label from the saved warning counts")
     if args.command == "trace":
         if (
             sum(bool(v) for v in (args.target, args.setting, args.criterion, args.cite)) != 1
@@ -365,15 +405,18 @@ def main(prog: str = "dokimos") -> int:
             if not cfg.repos:
                 print("Configure source repositories before using the map.", file=sys.stderr)
                 return 1
+            if args.command == "map" and not 1 <= args.source <= len(cfg.repos):
+                warnings.error(f"--source must be between 1 and {len(cfg.repos)}")
             if not DATABASE.is_file():
                 print("No saved map. Run /dokimos:map first.", file=sys.stderr)
                 return 1
             if args.command == "map":
-                return _map(args)
+                return _map(args, cfg)
             if args.command == "impact":
                 from dokimos.codemap.graph import check_workspace
                 from dokimos.codemap.impact import compute_impact
                 from dokimos.core.sanitize import fence
+                from dokimos.surface.map_report import history_line
 
                 with db.snapshot(DATABASE, seconds=1.0) as conn:
                     check_workspace(conn, cfg)
@@ -381,10 +424,12 @@ def main(prog: str = "dokimos") -> int:
 
                     ranked = compute_impact(conn, args.target, args.top)
                     lines = [
-                        f"{p['route_pattern']} (30-day changes {p['churn_30d']}) "
+                        f"{p['route_pattern']} (30-day file changes {p['churn_30d']}) "
                         f"{ranked.reasons[p['page_id']]}"
                         for p in ranked.pages
                     ]
+                    if lines:
+                        lines.insert(0, history_line(conn))
                     lines.extend(ranked.chain + ranked.rules)
                 body = "\n".join(lines) or "No matches. Run /dokimos:map or use the launcher with 'map sync'."
                 print(fence(body, max_lines=max(1, len(lines)), max_chars=30000))
@@ -428,7 +473,9 @@ def main(prog: str = "dokimos") -> int:
             print(result)
             return 0
         if args.command == "map":
-            return _map(args)
+            from dokimos.core.config import load_config
+
+            return _map(args, load_config())
         if args.command == "context":
             from dokimos.core.config import load_config
             from dokimos.surface.context_packet import packet
@@ -452,12 +499,14 @@ def main(prog: str = "dokimos") -> int:
         if isinstance(exc, SettingsError):
             print(str(exc), file=sys.stderr)
             return 1
-        if args.command == "impact" and getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT:
-            print("Impact analysis timed out. No results returned.", file=sys.stderr)
+        reading_warnings = args.command == "map" and args.action == "unresolved"
+        if (reading_warnings or args.command == "impact") and getattr(
+            exc, "sqlite_errorcode", None
+        ) == sqlite3.SQLITE_INTERRUPT:
+            task = "Warning lookup" if reading_warnings else "Impact analysis"
+            print(f"{task} timed out. No results returned.", file=sys.stderr)
             return 1
-        if args.command in {"find", "trace", "knowledge", "impact"} or (
-            args.command == "map" and args.action == "unresolved"
-        ):
+        if args.command in {"find", "trace", "knowledge", "impact"} or reading_warnings:
             if isinstance(exc, ValueError) and str(exc) == "Refresh application extraction":
                 print("Map extraction changed. Run /dokimos:map (map sync) before lookup.", file=sys.stderr)
                 return 1

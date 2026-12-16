@@ -788,3 +788,77 @@ const r=<Route path='/one' element={<Main/>}/>""",
                 assert ("Component Leaf" in out) == (state == "found"), out
                 meta = evidence.meta(conn, "source:aliases")
                 assert meta.count("barrel.ts") == int(state != "found") and "routes.tsx" not in meta, meta
+
+
+def test_warning_files(tmp_path: Path) -> None:
+    import msgspec
+
+    cfg = workspace(tmp_path)
+    web = tmp_path / "web"
+    write(web, "routes.tsx", "")
+    write(web, "view.js", "import {cfg} from './options'; function View(){return [cfg,cfg]}")
+    write(web, "options.js", "Object.assign(exports,{cfg:2})")
+    write(web, "bad.graphql", "query {")
+    write(web, "visible.ts", "import(name)")
+    write(web, "PasswordReset.ts", "import(name)\nimport(other)")
+    write(web, "pages/[id].ts", "import(name)")
+    write(tmp_path / "api", "visible.ts", "import(name)\nimport(other)")
+    args = ("map", "unresolved", "--source", "1")
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        evidence.put(
+            conn,
+            "source:aliases",
+            msgspec.json.encode(
+                [("web", "auth/token.ts", "no local target"), ("web", "visible.ts", "no local target")]
+            ).decode(),
+        )
+        before = list(conn.iterdump())
+        counts = command(tmp_path, *args)
+        assert "visible.ts" not in counts and "ts unresolved=4 (nonliteral import)" in counts
+        files = command(tmp_path, *args, "--files")
+        assert "ts unresolved=1 (nonliteral import) visible.ts" in files
+        assert "ts unresolved=3 (nonliteral import) [withheld] files=2" in files
+        assert "ts alias=1 (no local target) [withheld] files=1" in files
+        assert "js unresolved=1 (unknown) view.js" in files
+        assert not any(s in files for s in ("PasswordReset", "[id]", "token.ts", str(web), "./options"))
+        assert "unresolved=2 (nonliteral import) visible.ts" in command(
+            tmp_path, "map", "unresolved", "--source", "2", "--files"
+        )
+        selected = command(tmp_path, *args, "--files", "--reason", "GraphQL parse failure")
+        assert (
+            "bad.graphql" in selected and "could not be parsed" in selected and "visible.ts" not in selected
+        )
+        empty = command(tmp_path, *args, "--files", "--reason", "export limit")
+        assert "No matching" in empty and "lookup limit" in empty
+        assert list(conn.iterdump()) == before
+
+
+def test_summary_boundaries(tmp_path: Path) -> None:
+    import msgspec
+
+    from dokimos.store.bindings import breakdown
+
+    cfg = workspace(tmp_path)
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        repos = [f"src{i}" for i in range(30)] + ["web"]
+
+        def summary(n: int) -> list[str]:
+            aliases = [(f"src{i}", "file.ts", "no local target") for i in range(n)]
+            evidence.put(conn, "source:aliases", msgspec.json.encode(aliases).decode())
+            return breakdown(conn, repos)
+
+        for n in (19, 20):
+            rows = summary(n)
+            assert len(rows) == n + 1 and "unresolved=1" in rows[-1]
+        rows = summary(21)
+        assert len(rows) == 21 and "2 groups omitted" in rows[-1]
+        assert "Visible unresolved=0 alias=20. Omitted unresolved=1 alias=1." in rows[-1]
+        assert "Sources 21, 31. Use map unresolved --source 21" in rows[-1]
+        assert "alias=1" in breakdown(conn, repos, 21)[0]
+        assert "unresolved=1" in breakdown(conn, repos, 31)[0]
+        conn.execute("DELETE FROM code_nodes WHERE kind='unresolved'")
+        assert not summary(0)
+        footer = summary(30)[-1]
+        assert "Omitted unresolved=0 alias=10" in footer and "21, 22, 23, 24, 25 and 5 more" in footer

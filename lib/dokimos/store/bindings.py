@@ -1,5 +1,6 @@
 """Shared binding and coverage facts for saved-map readers."""
 
+import re
 import sqlite3
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Set
@@ -72,51 +73,95 @@ def load(conn: sqlite3.Connection, keys: set[int] | None = None) -> dict[int, Li
 
 
 REASONS = {
-    "nonliteral import",
-    "GraphQL parse failure",
-    "no local target",
-    "outside root",
-    "multiple candidates",
-    "no matching export",
-    "no indexed definitions",
-    "exported but unindexed",
-    "export cycle",
-    "export limit",
-    "external re-export",
-    "unknown",
-    "unsupported project config",
-    "ambiguous project",
+    "nonliteral import": "The import path is calculated at runtime.",
+    "GraphQL parse failure": "The document could not be parsed.",
+    "no local target": "No eligible local file matched the path or alias.",
+    "outside root": "The path would leave this source.",
+    "multiple candidates": "More than one local target matched.",
+    "no matching export": "The module has definitions but no matching export.",
+    "no indexed definitions": "The module has no indexed definitions for this lookup.",
+    "exported but unindexed": "The export has no matching indexed definition.",
+    "export cycle": "Following exports led back to an earlier lookup.",
+    "export limit": "Following exports reached the lookup limit.",
+    "external re-export": "A local export points outside the resolved modules.",
+    "unknown": "The link could not be classified or the saved reason is missing or unrecognized.",
+    "unsupported project config": "The project settings could not be resolved safely.",
+    "ambiguous project": "Multiple project configurations could apply.",
 }
 
+type WarningGroup = tuple[int, str, str, str]
 
-def breakdown(conn: sqlite3.Connection, repos: Iterable[str], source: int | None = None) -> list[str]:
+
+def warning_groups(
+    conn: sqlite3.Connection, repos: Iterable[str], source: int | None = None
+) -> dict[WarningGroup, Counter[str]]:
     order = {repo: i for i, repo in enumerate(repos, 1)}
     if source is not None and source not in order.values():
         raise ValueError("Invalid source")
-    counts: Counter[tuple[int, str, str, str]] = Counter()
+    groups: dict[WarningGroup, Counter[str]] = defaultdict(Counter)
 
     def add(repo: str, path: str, kind: str, reason: str) -> None:
-        ext = path.rpartition(".")[2]
-        if ext not in ("ts", "tsx", "js", "jsx", "graphql", "gql", "cs"):
+        if repo not in order:
+            raise ValueError("Unknown warning source")
+        if source is not None and source != order[repo]:
+            return
+        normalized = path.replace("\\", "/")
+        if (
+            not path
+            or "\0" in path
+            or normalized.startswith("/")
+            or re.match(r"^[a-zA-Z]:/", normalized)
+            or ".." in normalized.split("/")
+        ):
+            raise ValueError("Invalid warning path")
+        _, dot, ext = path.rpartition("/")[2].rpartition(".")
+        if not dot or ext not in ("ts", "tsx", "js", "jsx", "graphql", "gql", "cs"):
             ext = "other"
-        if source is None or source == order[repo]:
-            counts[order[repo], ext, kind, reason if reason in REASONS else "unknown"] += 1
+        groups[order[repo], ext, kind, reason if reason in REASONS else "unknown"][path] += 1
 
-    for repo, path, attrs in conn.execute(
-        "SELECT repo_id,rel_path,attrs FROM code_nodes WHERE kind='unresolved'"
-    ):
-        add(repo, path, "unresolved", msgspec.json.decode(attrs, type=Symbol).reason if attrs else "unknown")
-    for repo, path, reason in msgspec.json.decode(
-        evidence.meta(conn, "source:aliases") or "[]", type=list[tuple[str, str, str]]
-    ):
-        add(repo, path, "alias", reason)
+    sql = """SELECT repo_id,rel_path,
+        CASE WHEN length(attrs)>65536 OR instr(attrs,char(0)) THEN '!' ELSE attrs END
+        FROM code_nodes WHERE kind='unresolved'"""
+    params: tuple[str, ...] = ()
+    if source is not None:
+        sql += " AND repo_id=?"
+        params = (next(repo for repo, n in order.items() if n == source),)
+    try:
+        for repo, path, attrs in conn.execute(sql, params):
+            item = msgspec.json.decode(attrs, type=Symbol) if attrs else None
+            if item and item.kind != "unresolved":
+                raise ValueError("Invalid warning")
+            add(repo, path, "unresolved", item.reason if item else "unknown")
+        for repo, path, reason in msgspec.json.decode(
+            evidence.meta(conn, "source:aliases") or "[]", type=list[tuple[str, str, str]]
+        ):
+            add(repo, path, "alias", reason)
+    except (msgspec.DecodeError, RecursionError) as exc:
+        raise ValueError("Invalid saved warnings") from exc
+    return groups
+
+
+def breakdown(conn: sqlite3.Connection, repos: Iterable[str], source: int | None = None) -> list[str]:
+    groups = sorted(warning_groups(conn, repos, source).items())
+    visible = groups[:20] if source is None and len(groups) > 21 else groups
     rows = [
-        f"Source {n} {ext} {kind}={count} ({reason})"
-        for (n, ext, kind, reason), count in sorted(counts.items())
+        f"Source {n} {ext} {kind}={files.total()} ({reason})" for (n, ext, kind, reason), files in visible
     ]
-    if source is None and len(rows) > 20:
-        omitted = sum(value for _, value in sorted(counts.items())[20:])
-        return rows[:20] + [
-            f"{len(rows) - 20} rows omitted ({omitted} warnings). Use map unresolved --source N."
-        ]
+    if len(visible) < len(groups):
+        hidden = groups[20:]
+        sources = sorted({key[0] for key, _ in hidden})
+        numbers = ", ".join(map(str, sources[:5]))
+        if len(sources) > 5:
+            numbers += f" and {len(sources) - 5} more"
+
+        def totals(items: list[tuple[WarningGroup, Counter[str]]]) -> str:
+            counts: Counter[str] = Counter()
+            for key, files in items:
+                counts[key[2]] += files.total()
+            return f"unresolved={counts['unresolved']} alias={counts['alias']}"
+
+        rows.append(
+            f"{len(hidden)} groups omitted. Visible {totals(visible)}. Omitted {totals(hidden)}. "
+            f"Sources {numbers}. Use map unresolved --source {sources[0]}."
+        )
     return rows or ([] if source is None else [f"Source {source} has no unresolved references."])
