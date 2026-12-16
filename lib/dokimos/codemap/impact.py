@@ -50,7 +50,9 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
     selected: dict[int, set[int]] = {}
     rejected: set[int] = set()
     warnings: dict[int, set[str]] = defaultdict(set)
+    notes: set[str] = set()
     for key, fact in links.items():
+        notes.update(note for note, keys in fact.failed_aliases.items() if not targets_lower.isdisjoint(keys))
         if fact.resolvers:
             selected[key], leads, removed = bindings.selected(fact, unavailable)
             fact.tentative.update(leads)
@@ -136,7 +138,7 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
     reachable = paths_from(graph, related)
     relevant.update(reachable)
     included = msgspec.json.encode(list(reachable)).decode()
-    notes = {note for n in relevant for note in warnings.get(n, set())}
+    notes.update(note for n in relevant for note in warnings.get(n, set()))
     if rejected:
         notes.add(bindings.UNVERIFIED)
     chain, rules = sorted(notes), []

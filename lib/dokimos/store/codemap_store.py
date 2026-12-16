@@ -326,6 +326,15 @@ def link(
                         for origin in alias:
                             failures[repo, *origin] = reason
                         notice = "configured alias unresolved — " + reason
+                        # Retain lookup keys for warning-only searches. Never infer a page from these.
+                        keys = links[idx].failed_aliases.setdefault(notice, set())
+                        if name != "*":
+                            keys.add(name.lower())
+                        if source.startswith("."):
+                            module_path = posixpath.normpath(posixpath.join(posixpath.dirname(path), source))
+                            keys.update((module_path.lower(), (repo + ":" + module_path).lower()))
+                        else:
+                            keys.add(source.lower())
                         if notice not in links[idx].issues:
                             links[idx].issues.append(notice)
                     elif source.startswith("."):
