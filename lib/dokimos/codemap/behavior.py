@@ -4,7 +4,7 @@ import re
 
 from ast_grep_py import SgNode
 
-from dokimos.core.models import Effect, Symbol
+from dokimos.core.models import Effect, Symbol, package_import
 
 IDENT = r"[A-Za-z_][\w.]{0,79}"
 PRIVATE = re.compile(r"secret|password|passwd|credential|cookie|token|api.?key|session.?id|bearer", re.I)
@@ -49,11 +49,6 @@ def expression(node: SgNode | None, depth: int = 0) -> str:
     if kind == "unary_expression" and node.text().startswith("!"):
         return node.children()[0].text() + expression(node.field("argument"), depth + 1)
     return "?"
-
-
-def external(ref: str) -> bool:
-    """Leave ordinary package exports outside application name resolution."""
-    return "#" in ref and not ref.startswith((".", "@/", "~/", "#", "/"))
 
 
 def direct_exit(node: SgNode) -> bool:
@@ -167,7 +162,7 @@ def called(node: SgNode, item: Symbol, imports: dict[str, str], local: set[str],
         return Effect(line, "requests", path, verb, when)
     base, dot, member = name.partition(".")
     imported = imports.get(base, "")
-    if external(imported):
+    if package_import(imported):
         return None
     if name in local or imported:
         ref = "member#" + identifier(member) if dot else imports.get(name, name)
@@ -216,7 +211,7 @@ def summarize(root: SgNode, owners: dict[int, Symbol], imports: dict[str, str]) 
                         fact.binding = identifier(imports.get(tag.text(), tag.text()).rpartition("#")[-1])
                         break
         elif kind.startswith("jsx_") and (tag := node.field("name")) and tag.text()[:1].isupper():
-            if external(imports.get(tag.text(), "")):
+            if package_import(imports.get(tag.text(), "")):
                 continue
             fact = Effect(
                 line,
@@ -240,7 +235,7 @@ def summarize(root: SgNode, owners: dict[int, Symbol], imports: dict[str, str]) 
                 fn = body.field("function")
                 if fn:
                     target = identifier(fn.text())
-            if target in local or target in imports and not external(imports[target]):
+            if target in local or target in imports and not package_import(imports[target]):
                 item.refs.append(("event", imports.get(target, target)))
                 target = identifier(imports.get(target, target).rpartition("#")[-1])
             element = node.parent()

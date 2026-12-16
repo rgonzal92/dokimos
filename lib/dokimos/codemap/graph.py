@@ -11,7 +11,7 @@ from pathlib import Path
 import msgspec
 
 from dokimos.core.config import WorkspaceConfig
-from dokimos.core.models import Symbol
+from dokimos.core.models import Symbol, package_import
 from dokimos.store import db, evidence
 
 FOCUS = {"component", "store", "operation", "symbol", "function"}
@@ -182,6 +182,9 @@ class Graph:
                 if kind in EXCLUDED or kind in {"import", "inner"}:
                     continue
                 candidates = self.resolve(owner, target, raw[src][kind])
+                # Keep legacy workspace imports in the map. Unmatched library tags add no application gap.
+                if kind == "render" and not candidates and package_import(target):
+                    continue
                 if kind == "api":
                     verbs = {
                         e.value for e in owner.item.effects if e.action == "requests" and e.subject == target

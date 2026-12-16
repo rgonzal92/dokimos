@@ -871,3 +871,16 @@ function Dashboard(){return isAdmin && <Signals/>}
     answer = command(tmp_path, "trace", "--setting", "site.panels")
     assert "Signals reads site.panels enabled (web:Signals.tsx" in answer, answer
     assert "Signals reads site.panels enabled if isAdmin" in answer
+
+
+@pytest.mark.parametrize("module", ["src/pages/Orders", "@acme/pages", "components/Orders"])
+def test_workspace_imports_keep_impact_links(tmp_path: Path, module: str) -> None:
+    workspace(tmp_path)
+    (tmp_path / "web/routes.tsx").write_text(
+        f"import {{Orders}} from '{module}'\nconst orders=<Route path='/orders' element={{<Orders/>}}/>\n"
+    )
+    command(tmp_path, "map", "sync")
+    for action in ("impact", "context"):
+        assert "/orders" in command(tmp_path, action, "Orders")
+    trace = command(tmp_path, "trace", "/orders")
+    assert "Name-only binding" in trace and "Component Orders" in trace, trace
