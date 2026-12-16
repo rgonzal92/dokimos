@@ -1,0 +1,285 @@
+"""Workspace-scoped evidence. Inputs are data and cannot confer approval."""
+
+import json
+import os
+import re
+import sqlite3
+import stat
+from contextlib import closing
+from hashlib import sha256
+from pathlib import Path
+from typing import Any, Literal
+
+import msgspec
+from blake3 import blake3
+
+from dokimos.core.config import KnowledgeInput, regular_file
+from dokimos.store import db
+
+PRIVATE = re.compile("secret|password|passwd|credential|cookie|token|api.?key|session.?id|bearer", re.I)
+LABEL = re.compile(r"[a-zA-Z_][a-zA-Z0-9_.-]{0,63}")
+REVISION = 1
+PUBLISHED = "knowledge:published"
+GENERATION = "knowledge:generation"
+
+
+class Condition(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_defaults=True):
+    op: Literal["all", "any", "not", "eq", "min", "max", "present"]
+    key: str = ""
+    value: str | int | bool | None = None
+    terms: tuple["Condition", ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.op in {"all", "any", "not"}:
+            if (
+                self.key
+                or self.value is not None
+                or not self.terms
+                or (self.op == "not" and len(self.terms) != 1)
+            ):
+                raise ValueError("Invalid condition group")
+        else:
+            check_label(self.key)
+            if self.terms or ((self.op == "present") != (self.value is None)):
+                raise ValueError("Invalid condition")
+            if self.op in {"min", "max"} and type(self.value) is not int:
+                raise ValueError("Expected numeric bound")
+            check_value(self.value)
+
+    def render(self) -> str:
+        if self.terms:
+            return self.op + "(" + ", ".join(t.render() for t in self.terms) + ")"
+        return f"{self.key} {self.op}" + (f" {self.value}" if self.value is not None else "")
+
+    def keys(self) -> set[str]:
+        return {self.key} if self.key else set().union(*(term.keys() for term in self.terms))
+
+    def evaluate(self, state: dict[str, str | int | bool | None]) -> bool | None:
+        if self.terms:
+            values = [t.evaluate(state) for t in self.terms]
+            if self.op == "not":
+                return None if values[0] is None else not values[0]
+            decisive = self.op == "any"
+            if decisive in values:
+                return decisive
+            return None if None in values else not decisive
+        if self.key not in state:
+            return None
+        actual = state[self.key]
+        if self.op == "present":
+            return actual is not None
+        if self.op == "eq":
+            return type(actual) is type(self.value) and actual == self.value
+        if type(actual) is int and type(self.value) is int:
+            return actual >= self.value if self.op == "min" else actual <= self.value
+        return None
+
+
+def check_label(value: str) -> None:
+    if not LABEL.fullmatch(value) or PRIVATE.search(value):
+        raise ValueError("Use short non-sensitive labels")
+
+
+def check_value(value: str | int | bool | None) -> None:
+    if isinstance(value, str):
+        check_label(value)
+    elif type(value) is int and abs(value) > 9999:
+        raise ValueError("Use a small rule boundary")
+
+
+class Record(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_defaults=True):
+    subject: str
+    relation: Literal[
+        "displays",
+        "requires",
+        "allows",
+        "denies",
+        "clears",
+        "changes",
+        "minimum",
+        "maximum",
+        "precedes",
+        "maps",
+        "activates",
+        "fails",
+        "depends",
+        "observed",
+        "returns",
+    ]
+    target: str
+    scope: str
+    reason: str
+    source: str
+    line: int
+    digest: str
+    when: Condition | None = None
+    bound: int | None = None
+    role: str = ""
+    build: str = ""
+
+    def __post_init__(self) -> None:
+        for value in (self.target, self.reason, self.scope, self.role or "all", self.build or "any"):
+            check_label(value)
+        check_value(self.bound)
+        if (self.relation in {"minimum", "maximum"}) != (self.bound is not None):
+            raise ValueError("Invalid boundary")
+        if not (LABEL.fullmatch(self.subject) or re.fullmatch(r"[\w.-]+:[\w./-]+#[\w.]+", self.subject)):
+            raise ValueError("Use a qualified definition or setting")
+        if len(self.subject) > 180 or PRIVATE.search(self.subject) or ".." in self.subject:
+            raise ValueError("Unsafe subject")
+        if (
+            not re.fullmatch(r"(?:[\w-]+/)*[\w.-]+\.(?:md|tsx?|jsx?|cs|graphql|gql)", self.source)
+            or PRIVATE.search(self.source)
+            or self.source.startswith(".")
+            or len(self.source) > 180
+            or not re.fullmatch("[0-9a-f]{64}", self.digest)
+            or not 1 <= self.line <= 1_000_000
+        ):
+            raise ValueError("Invalid source reference")
+        if self.when and len(self.when.render()) > 320:
+            raise ValueError("Condition too large")
+
+
+class Entry(msgspec.Struct, frozen=True):
+    spec: KnowledgeInput
+    fact: Record
+    grant: str
+
+
+def meta(conn: sqlite3.Connection, key: str) -> str:
+    row = conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+    return row[0] if row else ""
+
+
+def put(conn: sqlite3.Connection, key: str, value: str) -> None:
+    conn.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (key, value))
+
+
+def fingerprint(*parts: object) -> str:
+    return sha256(msgspec.json.encode(parts)).hexdigest()
+
+
+def _read(path: Path, private: bool, limit: int = 16384) -> bytes:
+    with regular_file(path) as fd:
+        info = os.fstat(fd)
+        if (
+            info.st_uid != os.getuid()
+            or info.st_nlink != 1
+            or info.st_size > limit
+            or (stat.S_IMODE(info.st_mode) != 0o600 if private else info.st_mode & 0o022)
+        ):
+            raise ValueError("Unsafe evidence file")
+        with os.fdopen(fd, "rb", closefd=False) as f:
+            data = f.read(limit + 1)
+            if len(data) > limit:
+                raise ValueError("Oversize input")
+            return data
+
+
+def grants() -> set[str]:
+    path = Path.home() / ".local/share/dokimos/knowledge.allow"
+    try:
+        parent = path.parent.lstat()
+        if parent.st_uid != os.getuid() or parent.st_mode != stat.S_IFDIR | 0o700:
+            return set()
+        lines = _read(path, True, 65536).decode("ascii").splitlines()
+    except (OSError, ValueError):
+        return set()
+    return set(lines) if all(re.fullmatch("[0-9a-f]{64}", line) for line in lines) else set()
+
+
+def _unique(items: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = dict(items)
+    if len(result) != len(items):
+        raise ValueError("Duplicate evidence field")
+    return result
+
+
+def _depth(value: object, level: int = 0) -> None:
+    if level > 16:
+        raise ValueError("Evidence nesting limit")
+    if isinstance(value, dict):
+        for child in value.values():
+            _depth(child, level + 1)
+    if isinstance(value, list):
+        for child in value:
+            _depth(child, level + 1)
+
+
+class StaleSource(ValueError):
+    pass
+
+
+def load_entry(spec: KnowledgeInput, root: Path) -> Entry:
+    try:
+        data = json.loads(_read(root / spec.file, True), object_pairs_hook=_unique)
+        _depth(data)
+        fact = msgspec.convert(data, type=Record)
+    except RecursionError as exc:
+        raise ValueError("Evidence nesting limit") from exc
+    if spec.purpose == "requirement" and not fact.source.endswith(".md"):
+        raise ValueError("Pin the reviewed specification")
+    if spec.purpose == "observation" and not fact.build:
+        raise ValueError("Observation requires build")
+    if spec.purpose == "link" and fact.source.endswith(".md"):
+        raise ValueError("A technical lead needs a code anchor")
+    source = _read(root / fact.source, False, 2_000_000)
+    if blake3(source).hexdigest() != fact.digest or fact.line > len(source.splitlines()):
+        raise StaleSource("Stale evidence source")
+    return Entry(spec, fact, fingerprint(str(Path.cwd()), str(root), spec, fact))
+
+
+def publish(conn: sqlite3.Connection, entries: list[Entry]) -> str:
+    allowed = grants() if entries else set()
+    active = []
+    for entry in entries:
+        if entry.spec.purpose in {"contract", "setting"}:
+            active.append(entry)
+        elif meta(conn, "knowledge:proposal:" + entry.spec.id) == entry.grant and (
+            entry.spec.purpose == "link" or entry.grant in allowed
+        ):
+            active.append(entry)
+    return msgspec.json.encode(active).decode()
+
+
+def read_entries(
+    conn: sqlite3.Connection, roots: dict[str, Path], inputs: tuple[KnowledgeInput, ...]
+) -> list[tuple[Entry, str]]:
+    published = msgspec.json.decode(meta(conn, PUBLISHED) or "[]", type=list[Entry])
+    allowed = grants() if published else set()
+    result = []
+    for entry in published:
+        spec = entry.spec
+        if spec not in inputs or spec.repo not in roots:
+            raise ValueError("Unconfigured evidence")
+        digest = fingerprint(str(Path.cwd()), str(roots[spec.repo]), spec, entry.fact)
+        if digest != entry.grant:
+            raise ValueError("Invalid stored evidence")
+        if spec.purpose in {"setting", "contract"}:
+            label = "declared, code confirmation missing"
+        elif spec.purpose == "link":
+            label = "unverified lead"
+        elif entry.grant not in allowed:
+            continue
+        else:
+            label = {"requirement": "expected", "observation": "observed"}[spec.purpose]
+        result.append((entry, label))
+    return result
+
+
+def propose(path: Path, entry: Entry, generation: str) -> str:
+    if not generation or entry.spec.purpose in {"setting", "contract"}:
+        raise ValueError("Expected a claim and an existing map")
+    with closing(db.connect(path)) as conn:
+        with db.write(conn):
+            if entry.spec.purpose == "link":
+                row = conn.execute(
+                    "SELECT blake3_hash FROM indexed_files WHERE repo_id=? AND rel_path=?",
+                    (entry.spec.repo, entry.fact.source),
+                ).fetchone()
+                if not row or row[0] != entry.fact.digest:
+                    raise ValueError("Refresh before recording a technical lead")
+            if generation != meta(conn, GENERATION):
+                raise ValueError("Map changed")
+            put(conn, "knowledge:proposal:" + entry.spec.id, entry.grant)
+    return entry.grant

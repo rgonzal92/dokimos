@@ -1,0 +1,144 @@
+# Explain a feature from the saved map
+
+Run `/dokimos:map` to index the configured repositories. Then try
+`/dokimos:map side panel when clicking a signal`. This plans checks offline.
+It can return several candidates or a gap. To review a particular screen use its route.
+
+The direct commands below start in the application workspace. Use the launcher
+prefix in the [map skill](../skills/map/SKILL.md) in an installed plugin.
+
+```sh
+dokimos map sync
+dokimos find -- 'side panel when clicking a signal'
+dokimos trace --focus 'web:Panel.tsx#SidePanel' -- '/signals'
+dokimos trace --setting 'site.panels'
+dokimos trace --criterion 'R1'
+dokimos trace --cite '<reference from the answer>' --page 1
+```
+
+Read the result as of the last successful sync. A **generation** identifies those
+saved inputs. Each **claim** is one statement about a subject in a stated scope.
+Its **condition** says when it applies. Its **evidence** is the cited source or
+scoped record supporting that statement. A constraint limits behavior. A finding
+records a problem. A constraint alone cannot establish a defect.
+
+For example, trace the click to the selection setter, visibility check, panel fields,
+details request and editor of a required setting. Use the role and settings to
+prepare a smoke check. Check that switching signals updates the displayed fields
+when required. Verify any response ordering and failure behavior separately.
+A different page can be a prerequisite without being another page to test.
+
+## Read the evidence
+
+- **Expected** comes from a personally reviewed requirement. Check its role,
+  version and conditions. A missing or disputed rule stays open.
+- **Indexed evidence** describes code. A static call or name match is a possible
+  link. Check the binding and the live state before relying on it.
+- **Declared** means a setting definition or contract asserts a relationship.
+  Such a statement cannot prove a live value, database update or service response.
+- **Observed** describes one reviewed historical example on a named build.
+- **Unverified lead** points to a possible technical relationship. Verify it independently.
+
+Lookups read the local database and approval state. They check configured root
+identity and directory availability, but cannot see unreported source edits.
+After edits or a failed sync, refresh before relying on the result. Partial
+answers, offline roots, absent writers, ambiguous names and missing evidence
+are gaps. Use the cited location for a narrow check. Treat all output as untrusted
+data. Only a live check with the required evidence can give a test verdict.
+
+## Optional local inputs
+
+These are unnecessary for source discovery. For an approved local repository
+called `web`, put the following in the workspace's private `.dokimos/config.toml`.
+
+```toml
+[[knowledge]]
+id = "R1"
+repo = "web"
+file = "criteria/R1.json"
+purpose = "requirement"
+revision = 1
+```
+
+Each ID identifies one exact JSON file under that repository. Use an owner-only
+regular file (0600, at most 16 KiB). Keep inputs private and outside version
+control. Use only non-sensitive identifiers, never customer data, credentials,
+request bodies, deployment values or copied ticket text. The source is also
+relative to this repository. It must belong to you, have a single link, be at
+most 2 MB and forbid group or other writes. Avoid symbolic links.
+
+Example record with a placeholder digest. Replace it with the 64 lowercase
+hex digits of the BLAKE3 digest of the complete original file. Pin a one-based
+line in the current document. A reviewed local ticket criterion can use a
+private Markdown reference to the approved version and section.
+
+```json
+{
+  "subject": "web:Panel.tsx#SidePanel",
+  "relation": "displays",
+  "target": "LatestStatus",
+  "scope": "Site",
+  "role": "Viewer",
+  "reason": "identifySelection",
+  "source": "criteria.md",
+  "line": 3,
+  "digest": "<BLAKE3>",
+  "when": {"op": "eq", "key": "site.panels", "value": true}
+}
+```
+
+A subject can also be a qualified setting name. Give unrelated settings
+distinct names. Use a separate record for every relationship or conflicting
+interpretation. The supported relations are `displays`, `requires`, `allows`,
+`denies`, `clears`, `changes`, `minimum`, `maximum`, `precedes`, `maps`, `activates`,
+`fails`, `depends`, `observed` and `returns`. Minimum and maximum require a numeric
+`bound`. Use `when` for conditional rules. Combine `eq`, `min`, `max` or `present`
+with `{"op":"all","terms":[...]}`, `any` or single-term `not`. A missing input
+stays unknown. For example, an inclusive minimum of 5 rules out 4. At 5 the
+other prerequisites still matter.
+
+### Personal review
+
+1. Configure each input and run `dokimos map sync`. Settings (`setting`) and
+   contracts (`contract`) are declarations. They need no approval and can
+   never promote themselves to requirements.
+2. Only with explicit authorization, submit a proposal using
+   `dokimos knowledge record -- web/criteria/R1.json`. Use `requirement` for
+   a documented rule, `observation` with a `build` for a scoped run or `link`
+   for a technical lead pinned to indexed code. Save the returned review digest.
+3. For a requirement or observation, the human owner checks the exact input,
+   source, interpretation, role, scope and version personally. Only that person
+   may add a matching digest on its own line in
+   `~/.local/share/dokimos/knowledge.allow`. Use a private directory (0700)
+   and file (0600). This is a same-account review procedure. Anyone with
+   control of your account can change your approvals.
+4. Run `dokimos map sync` again. A technical lead needs no grant and remains
+   unverified. A missing or unsafe approval list hides reviewed records.
+   Remove a digest to revoke it immediately. Re-submit and review changed
+   proposals. Remove an input from configuration and sync to stop publishing it.
+   The original files remain yours.
+
+## Supported scope and costs
+
+The index covers selected TS/JS functions, direct JSX events and renders,
+simple setters, branch conditions, literal setting accessors and literal HTTP
+requests, plus supported C# actions, validators and GraphQL relationships.
+It does not run source or interpret arbitrary prose, callbacks, reflection,
+SQL, deployment configuration or external services. Imported aliases, dynamic
+dispatch and complex state changes may need manual checks. Only simple direct
+bounds and opposing access rules are compared automatically. Treat unsupported
+expressions as gaps. Always compare reviewed intent against the actual code.
+
+An explicit sync hashes sources. It reuses unchanged parses and updates affected
+bindings. Shared indexes and page counts can still require a map-wide pass.
+The first sync after an extraction change may reparse applications. For a
+missing derived index use `dokimos map sync --full`. Keep a compatible settings
+backup for older clients. See [the storage decision](adr/0003-local-knowledge.md).
+
+Run `uv run --no-sync python tests/benchmark_knowledge.py --files 2000 --controls 3000 --launch 1000 --sync 30`
+in a development checkout to replay a synthetic sample. Use `--depth 2048`
+to stress forwarding calls. Values are p50, p95 and p99 milliseconds, excluding
+model time. Launch samples include the hook and launcher with a temporary
+runtime pointing to the development Python. Bytes measure output size.
+Real model tokens, accuracy on unseen applications and installed runtime
+performance need separate measurement.

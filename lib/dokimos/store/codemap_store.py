@@ -33,11 +33,17 @@ def index_file(
     for item in symbols:
         first = unique.setdefault((item.kind, item.name), item)
         if first is not item:
+            first.ambiguous = True
+            first.effects.extend(item.effects)
             first.refs.extend(item.refs)
             first.rules.extend(item.rules)
             first.aliases.extend(item.aliases)
     for item in unique.values():
-        terms = re.sub(r"(?<=[a-z])(?=[A-Z])|[_/.-]", " ", " ".join([path, item.name, *item.aliases]))
+        terms = re.sub(
+            r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[A-Za-z])(?=\d)|[_/.-]",
+            " ",
+            " ".join([path, item.name, *item.aliases]),
+        )
         node_id = conn.execute(
             "INSERT INTO code_nodes(repo_id,rel_path,kind,name,terms,line,attrs) VALUES(?,?,?,?,?,?,?)",
             (repo, path, item.kind, item.name, terms, item.line, msgspec.json.encode(item).decode()),
@@ -97,7 +103,71 @@ def paths_from(graph: Mapping[int, Iterable[int]], start: set[int]) -> dict[int,
     return paths
 
 
-def link(conn: sqlite3.Connection, churn: dict[tuple[str, str], int]) -> None:
+def names_in(conn: sqlite3.Connection, touched: set[tuple[str, str]]) -> set[str]:
+    names: set[str] = set()
+    for file in touched:
+        for (data,) in conn.execute("SELECT attrs FROM code_nodes WHERE repo_id=? AND rel_path=?", file):
+            item = msgspec.json.decode(data, type=Symbol)
+            names.update(n.lower() for n in (item.name, *item.aliases))
+    return names
+
+
+def forwarding(conn: sqlite3.Connection, nodes: dict[int, Symbol], outgoing: dict[int, set[int]]) -> None:
+    """Shortcut only pure pass-through summaries. Proof reads use the original edges."""
+    steps = {}
+    for src, targets in outgoing.items():
+        item = nodes[src]
+        if (
+            item.kind != "function"
+            or not item.forwards
+            or item.ambiguous
+            or item.rules
+            or len(targets) != 1
+            or len(item.effects) != 1
+        ):
+            continue
+        call = item.effects[0]
+        dest = next(iter(targets))
+        if (
+            call.action == "calls"
+            and not call.when
+            and call.value == ", ".join(item.parameters)
+            and "?" not in call.value
+            and call.subject == nodes[dest].name
+            and not nodes[dest].ambiguous
+            and any(kind == "call" and ref.startswith(".") for kind, ref in item.refs)
+            and all(
+                kind in {"call", "import"} and ref.startswith(".") and ref.endswith("#" + call.subject)
+                for kind, ref in item.refs
+            )
+        ):
+            steps[src] = dest
+    conn.execute("DELETE FROM meta WHERE key GLOB 'knowledge:jump:*'")
+    # Resolve shared tails once. A cycle has no eligible terminal.
+    ends: dict[int, int | None] = {}
+    for start in steps:
+        path: set[int] = set()
+        cursor = start
+        while cursor in steps and cursor not in path and cursor not in ends:
+            path.add(cursor)
+            cursor = steps[cursor]
+        end = None if cursor in path else ends.get(cursor, cursor)
+        for member in path:
+            ends[member] = end
+    conn.executemany(
+        "INSERT INTO meta VALUES(?,?)",
+        (("knowledge:jump:" + str(src), str(dst)) for src, dst in ends.items() if dst and dst != steps[src]),
+    )
+
+
+def link(
+    conn: sqlite3.Connection,
+    churn: dict[tuple[str, str], int],
+    touched: set[tuple[str, str]],
+    dirty: set[str],
+    full: bool,
+) -> None:
+    settings: dict[str, list[tuple[int, str]]] = defaultdict(list)
     conn.execute("DELETE FROM code_nodes WHERE kind='unresolved' AND name GLOB 'link:*'")
     nodes = {}
     lookup: dict[tuple[str, str], set[int]] = defaultdict(set)
@@ -107,20 +177,38 @@ def link(conn: sqlite3.Connection, churn: dict[tuple[str, str], int]) -> None:
         item = msgspec.json.decode(data, type=Symbol)
         if item.kind == "unresolved":
             continue
+        if (repo, path) in touched:
+            dirty.update(n.lower() for n in (item.name, *item.aliases))
+        for effect in item.effects:
+            if effect.action in {"reads", "writes"} and effect.subject != "?":
+                settings[effect.subject].append((idx, effect.action))
         nodes[idx] = item
         files[idx] = repo, path
         for name in (item.name, *item.aliases):
             lookup[item.kind, name.lower()].add(idx)
-            if item.kind in ("component", "store", "symbol", "operation"):
+            if item.kind in ("component", "store", "symbol", "operation", "function"):
                 lookup["import", name.lower()].add(idx)
                 module = repo + ":" + posixpath.splitext(path)[0]
                 lookup[module, name.lower()].add(idx)
                 lookup[module.removesuffix("/index"), name.lower()].add(idx)
-    conn.execute("DELETE FROM code_edges")
+    conn.execute("DELETE FROM meta WHERE key GLOB 'knowledge:setting:*'")
+    conn.executemany(
+        "INSERT INTO meta VALUES(?,?)",
+        (("knowledge:setting:" + k, msgspec.json.encode(v).decode()) for k, v in settings.items()),
+    )
+    if full:
+        conn.execute("DELETE FROM code_edges")
     conn.execute("CREATE INDEX IF NOT EXISTS reverse_edges ON code_edges(dst,src)")
     outgoing: dict[int, set[int]] = defaultdict(set)
     for idx, item in nodes.items():
         repo, path = files[idx]
+        changed = (
+            full
+            or files[idx] in touched
+            or any(ref.rpartition("#")[2].lower() in dirty for _, ref in item.refs)
+        )
+        if changed and not full:
+            conn.execute("DELETE FROM code_edges WHERE src=?", (idx,))
         for kind, target in set(item.refs):
             source, _, name = target.rpartition("#")
             if source.startswith("."):
@@ -135,10 +223,18 @@ def link(conn: sqlite3.Connection, churn: dict[tuple[str, str], int]) -> None:
                     )
                     continue
             else:
-                targets = lookup.get(("import" if kind == "render" else kind, name.lower()), set())
+                targets = lookup.get(
+                    ("import" if kind in {"render", "event", "call"} else kind, name.lower()), set()
+                )
+            if not changed:
+                continue
+            if kind in {"guard", "flag", "storage_key", "query_param"}:
+                targets = {n for n in targets if files[n] == files[idx]}
             for dst in targets - {idx}:
-                outgoing[idx].add(dst)
                 conn.execute("INSERT OR IGNORE INTO code_edges VALUES(?,?,?)", (idx, dst, kind))
+    for src, dst in conn.execute("SELECT src,dst FROM code_edges"):
+        outgoing[src].add(dst)
+    forwarding(conn, nodes, outgoing)
     conn.execute("UPDATE pages SET churn_30d=0")
     for page, start in conn.execute("SELECT page_id,node_id FROM page_nodes"):
         seen = paths_from(outgoing, {start})

@@ -1,0 +1,212 @@
+"""Local, source-anchored summaries for a deliberately small syntax subset."""
+
+import re
+
+from ast_grep_py import SgNode
+
+from dokimos.core.models import Effect, Symbol
+
+IDENT = r"[A-Za-z_][\w.]{0,79}"
+PRIVATE = re.compile(r"secret|password|passwd|credential|cookie|token|api.?key|session.?id|bearer", re.I)
+READ = {"useFeatureFlag", "useFlag", "readSetting", "getSetting", "settings.get", "hasPermission"}
+WRITE = {"writeSetting", "setSetting", "settings.set"}
+OPS = {"&&", "||", "??", "==", "===", "!=", "!==", ">", "<", "<=", ">="}
+
+
+def identifier(text: str) -> str:
+    return text if re.fullmatch(IDENT, text) and not PRIVATE.search(text) else "?"
+
+
+def arguments(node: SgNode) -> list[SgNode]:
+    args = node.field("arguments")
+    return [child for child in args.children() if child.is_named()] if args else []
+
+
+def key(node: SgNode) -> str:
+    args = arguments(node)
+    if args and args[0].kind() == "string":
+        return identifier(args[0].text()[1:-1])
+    return "?"
+
+
+def expression(node: SgNode | None, depth: int = 0) -> str:
+    """Only reconstruct known operators, identifiers and small safe scalar literals."""
+    if not node or depth >= 12:
+        return "?"
+    kind = node.kind()
+    if kind in {"identifier", "member_expression", "true", "false", "null", "undefined"}:
+        return identifier(node.text())
+    if kind == "number" and re.fullmatch(r"\d{1,4}", node.text()):
+        return node.text()
+    if kind == "call_expression" and (fn := node.field("function")) and fn.text() in READ:
+        return f"{fn.text()}({key(node)})"
+    if kind == "parenthesized_expression" and len(node.children()) == 3:
+        return expression(node.children()[1], depth + 1)
+    if kind == "binary_expression" and (op := node.field("operator")) and op.text() in OPS:
+        left = expression(node.field("left"), depth + 1)
+        right = expression(node.field("right"), depth + 1)
+        return f"({left} {op.text()} {right})" if len(left) + len(right) < 160 else "?"
+    if kind == "unary_expression" and node.text().startswith("!"):
+        return node.children()[0].text() + expression(node.field("argument"), depth + 1)
+    return "?"
+
+
+def conditions(node: SgNode, owner: SgNode | None) -> str:
+    parts = []
+    for parent in node.ancestors():
+        if parent == owner:
+            break
+        kind = parent.kind()
+        if kind in {"ternary_expression", "if_statement"}:
+            cond = expression(parent.field("condition"))
+            if node == parent.field("consequence"):
+                parts.append(cond)
+            elif node == parent.field("alternative"):
+                parts.append(f"!({cond})")
+        elif kind == "binary_expression" and node == parent.field("right"):
+            operator = parent.field("operator")
+            if operator and operator.text() in {"&&", "||", "??"}:
+                left = expression(parent.field("left"))
+                parts.append({"&&": left, "||": f"!({left})", "??": f"nullish({left})"}[operator.text()])
+        elif kind == "statement_block":
+            for sibling in parent.children():
+                if sibling == node:
+                    break
+                if sibling.kind() == "if_statement" and not sibling.field("alternative"):
+                    branch = sibling.field("consequence")
+                    if branch and branch.kind() == "statement_block":
+                        body = [n for n in branch.children() if n.is_named()]
+                        branch = body[0] if len(body) == 1 else None
+                    if branch and branch.kind() in {"return_statement", "throw_statement"}:
+                        parts.append(f"!({expression(sibling.field('condition'))})")
+        elif kind in {"switch_case", "switch_default", "for_statement", "while_statement", "catch_clause"}:
+            parts.append("?")
+        node = parent
+    result = " && ".join(reversed(parts))
+    return result if len(result) <= 240 else "?"
+
+
+def called(node: SgNode, item: Symbol, imports: dict[str, str], local: set[str], when: str) -> Effect | None:
+    fn = node.field("function")
+    name = fn.text() if fn else ""
+    args = arguments(node)
+    line = node.range().start.line + 1
+    if name in READ | WRITE:
+        value = ""
+        parent = node.parent()
+        if name in WRITE:
+            value = expression(args[1] if len(args) > 1 else None)
+        elif parent and parent.kind() == "variable_declarator" and (decl := parent.field("name")):
+            value = identifier(decl.text())
+        return Effect(line, "writes" if name in WRITE else "reads", key(node), value, when)
+    if name == "fetch" or name.startswith("axios."):
+        path = args[0].text()[1:-1] if args and args[0].kind() == "string" else ""
+        verb = "GET" if len(args) == 1 else "?"
+        if name.startswith("axios."):
+            verb = name[6:].upper()
+        elif len(args) > 1 and args[1].kind() == "object":
+            methods = [
+                c
+                for c in args[1].children()
+                if c.kind() == "pair" and (k := c.field("key")) and k.text().strip("'\"") == "method"
+            ]
+            if len(methods) == 1 and (method := methods[0].field("value")) and method.kind() == "string":
+                verb = method.text()[1:-1].upper()
+            if any(c.kind() == "spread_element" for c in args[1].children()):
+                verb = "?"
+        if verb not in {"GET", "POST", "PUT", "PATCH", "DELETE"}:
+            verb = "?"
+        if not re.fullmatch(r"/[A-Za-z][\w/-]{0,96}", path) or PRIVATE.search(path):
+            path = "?"
+        return Effect(line, "requests", path, verb, when)
+    if re.fullmatch("set[A-Z]\\w*", name):
+        return Effect(line, "sets", identifier(name), expression(args[0] if args else None), when)
+    if name in local or name in imports:
+        item.refs.append(("call", imports.get(name, name)))
+        values = ", ".join(expression(a) for a in args[:6])
+        # Retain the actual arguments and guard on each individual call site.
+        return Effect(line, "calls", identifier(imports.get(name, name).rpartition("#")[-1]), values, when)
+    return None
+
+
+def summarize(root: SgNode, owners: dict[int, Symbol], imports: dict[str, str]) -> None:
+    local = {owner.name for owner in owners.values()}
+    kinds = (
+        "jsx_opening_element",
+        "jsx_self_closing_element",
+        "jsx_attribute",
+        "call_expression",
+        "jsx_expression",
+        "return_statement",
+        "variable_declarator",
+        "assignment_expression",
+        "throw_statement",
+    )
+    for node in root.find_all(any=[{"kind": k} for k in kinds]):
+        scope = next((a for a in node.ancestors() if a.range().start.index in owners), None)
+        if not scope:
+            continue
+        item = owners[scope.range().start.index]
+        line = node.range().start.line + 1
+        kind = node.kind()
+        fact = None
+        if kind == "call_expression":
+            fact = called(node, item, imports, local, conditions(node, scope))
+        elif kind.startswith("jsx_") and (tag := node.field("name")) and tag.text()[:1].isupper():
+            fact = Effect(
+                line,
+                "renders",
+                identifier(imports.get(tag.text(), tag.text()).rpartition("#")[-1]),
+                when=conditions(node, scope),
+            )
+        elif kind == "jsx_attribute" and re.match(r"on[A-Z]\w*=", node.text()):
+            name = node.children()[0].text()
+            val = node.children()[-1]
+            handler = (
+                val.children()[1] if val.kind() == "jsx_expression" and len(val.children()) == 3 else None
+            )
+            target = expression(handler)
+            if handler and handler.kind() == "arrow_function" and (body := handler.field("body")):
+                fn = body.field("function")
+                if fn:
+                    target = identifier(fn.text())
+            if target in local or target in imports:
+                item.refs.append(("event", imports.get(target, target)))
+                target = identifier(imports.get(target, target).rpartition("#")[-1])
+            element = node.parent()
+            tag = element.field("name") if element else None
+            control = identifier(tag.text()) if tag else "?"
+            fact = Effect(line, "event", control + "." + identifier(name), target, conditions(node, scope))
+        elif kind == "jsx_expression" and (par := node.parent()) and par.kind() == "jsx_element":
+            if len(node.children()) == 3 and node.children()[1].kind() in {"identifier", "member_expression"}:
+                fact = Effect(line, "displays", expression(node.children()[1]), when=conditions(node, scope))
+        elif kind == "return_statement" and len(node.children()) > 1:
+            result = expression(node.children()[1])
+            if result != "?":
+                fact = Effect(line, "returns", result, when=conditions(node, scope))
+        elif kind == "throw_statement":
+            fact = Effect(line, "throws", "error", when=conditions(node, scope))
+        elif kind in {"variable_declarator", "assignment_expression"}:
+            field = node.field("name") or node.field("left")
+            value = node.field("value") or node.field("right")
+            if (
+                field
+                and value
+                and value.kind() in {"binary_expression", "unary_expression", "member_expression"}
+            ):
+                fact = Effect(
+                    line, "binds", identifier(field.text()), expression(value), conditions(node, scope)
+                )
+        if fact:
+            item.effects.append(fact)
+        if kind == "call_expression" and fact and fact.action == "sets":
+            for parent in node.ancestors():
+                if parent == scope:
+                    break
+                if parent.kind() == "jsx_attribute":
+                    event = parent.children()[0].text()
+                    if re.fullmatch(r"on[A-Z]\w*", event):
+                        item.effects.append(
+                            Effect(line, "transition", event, f"{fact.subject}({fact.value})", fact.when)
+                        )
+                    break

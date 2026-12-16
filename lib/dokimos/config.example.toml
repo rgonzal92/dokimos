@@ -25,6 +25,14 @@ auth_timeout_seconds = 5
 # root = "."
 # role = "frontend"  # frontend, backend or tests
 
+# Optional exact file relative to this repository. Read docs/knowledge.md before adding.
+# [[knowledge]]
+# id = "R1"
+# repo = "web"
+# file = "criteria/R1.json"
+# purpose = "requirement"  # setting, contract, requirement, observation or link
+# revision = 1
+
 # Candidates still require personal approval in counted.allow.
 # Only for a button with a changing count like "3 Pending".
 # Never use this for a record identifier or workspace selection.

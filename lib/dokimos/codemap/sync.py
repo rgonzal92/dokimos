@@ -10,10 +10,10 @@ from pathlib import Path
 import msgspec
 from blake3 import blake3
 
-from dokimos.core.config import Repo
+from dokimos.core.config import KnowledgeInput, Repo
 from dokimos.core.models import Symbol
 from dokimos.store import codemap_store as store
-from dokimos.store import db
+from dokimos.store import db, evidence
 
 EXTRACTION_REVISION = 1
 SKIP = {".git", ".dokimos", "node_modules", "dist", "build", "bin", "obj", ".venv"}
@@ -45,6 +45,15 @@ def _files(root: Path) -> Iterator[str]:
                 yield (folder / name).relative_to(root).as_posix()
 
 
+def _sources(root: Path) -> Iterator[str]:
+    for path in _files(root):
+        file = root / path
+        if file.suffix not in SUFFIXES or SKIP.intersection(Path(path).parts):
+            continue
+        if not file.is_symlink() and file.is_file() and file.resolve().is_relative_to(root):
+            yield path
+
+
 def _test(path: str, role: str) -> bool:
     return not path.endswith((".cs", ".graphql", ".gql")) and (role == "tests" or ".spec." in path)
 
@@ -64,7 +73,16 @@ def parse_file(path: str, role: str, source: str) -> tuple[list[Symbol], store.S
     return typescript.extract(root), [], 0
 
 
-def sync_repos(conn: sqlite3.Connection, repos: tuple[Repo, ...], full: bool = False) -> dict[str, int]:
+def sync_repos(
+    conn: sqlite3.Connection,
+    repos: tuple[Repo, ...],
+    full: bool = False,
+    knowledge: tuple[KnowledgeInput, ...] = (),
+) -> dict[str, int]:
+    generation = evidence.meta(conn, evidence.GENERATION)
+    upgrade = evidence.meta(conn, "knowledge:revision") != str(evidence.REVISION)
+    manifest: list[tuple[str, str, str]] = []
+    versions: dict[Path, tuple[int, int, int]] = {}
     old = {(r, p): h for r, p, h in conn.execute("SELECT repo_id,rel_path,blake3_hash FROM indexed_files")}
     previous = {
         r: (root, role, head)
@@ -82,19 +100,19 @@ def sync_repos(conn: sqlite3.Connection, repos: tuple[Repo, ...], full: bool = F
         if not root.is_dir():
             raise NotADirectoryError(root)
         updated[repo.id] = (str(root), repo.role, git(root, "rev-parse", "HEAD"))
-        for path in _files(root):
+        for path in _sources(root):
             file = root / path
-            if file.suffix not in SUFFIXES or SKIP.intersection(Path(path).parts):
-                continue
-            if file.is_symlink() or not file.is_file() or not file.resolve().is_relative_to(root):
-                continue
+            info = file.stat()
+            versions[file] = (info.st_ino, info.st_size, info.st_ctime_ns)
             data = file.read_bytes()
             digest = blake3(data).hexdigest()
+            manifest.append((repo.id, path, digest))
             test = _test(path, repo.role)
             if test:
                 counts = files.setdefault(repo.id, {})
             if (
                 not full
+                and (test or not upgrade)
                 and (not test or path in prior.get(repo.id, {}))
                 and previous.get(repo.id, ())[:2] == updated[repo.id][:2]
                 and old.get((repo.id, path)) == digest
@@ -108,7 +126,31 @@ def sync_repos(conn: sqlite3.Connection, repos: tuple[Repo, ...], full: bool = F
             if test:
                 counts[path] = skipped
             changes.append((repo.id, path, digest, file.suffix[1:], symbols, seeds))
-    if changes or old or updated != previous or full or meta.get("revision") != EXTRACTION_REVISION:
+    entries = []
+    gaps = []
+    for spec in knowledge:
+        try:
+            entries.append(evidence.load_entry(spec, Path(updated[spec.repo][0])))
+        except (OSError, ValueError):
+            gaps.append(spec.id)
+    hashes = {(repo, path): digest for repo, path, digest in manifest}
+    for entry in entries.copy():
+        if (
+            entry.spec.purpose == "link"
+            and hashes.get((entry.spec.repo, entry.fact.source)) != entry.fact.digest
+        ):
+            entries.remove(entry)
+            gaps.append(entry.spec.id)
+    published = evidence.publish(conn, entries)
+    fingerprint = evidence.fingerprint(evidence.REVISION, updated, manifest, knowledge, published, gaps)
+    if (
+        changes
+        or old
+        or updated != previous
+        or full
+        or meta.get("revision") != EXTRACTION_REVISION
+        or fingerprint != generation
+    ):
         log_args = ("log", "--since=30 days ago", "--format=", "--name-only", "-z", "--relative", "--", ".")
         churn = Counter(
             (key, p)
@@ -116,7 +158,32 @@ def sync_repos(conn: sqlite3.Connection, repos: tuple[Repo, ...], full: bool = F
             for p in (git(Path(folder), *log_args) or "").split("\0")
             if p
         )
+        # Check inputs after the slow parse/history pass and serialize competing publications.
+        current = {
+            Path(folder) / path for folder, _, _ in updated.values() for path in _sources(Path(folder))
+        }
+        if current != versions.keys():
+            raise ValueError("Map inputs changed")
+        for file, stamp in versions.items():
+            info = file.stat()
+            if stamp != (info.st_ino, info.st_size, info.st_ctime_ns):
+                raise ValueError("Map inputs changed")
         with db.write(conn):
+            if (
+                evidence.meta(conn, evidence.GENERATION) != generation
+                or evidence.publish(conn, entries) != published
+            ):
+                raise ValueError("Concurrent map update")
+            for entry in entries:
+                if evidence.load_entry(entry.spec, Path(updated[entry.spec.repo][0])) != entry:
+                    raise ValueError("Evidence changed")
+            evidence.put(conn, evidence.GENERATION, fingerprint)
+            evidence.put(conn, "knowledge:revision", str(evidence.REVISION))
+            evidence.put(conn, "knowledge:inputs", evidence.fingerprint(knowledge))
+            evidence.put(conn, evidence.PUBLISHED, published)
+            evidence.put(conn, "knowledge:gaps", msgspec.json.encode(gaps).decode())
+            touched = set(old) | {(item[0], item[1]) for item in changes}
+            dirty = store.names_in(conn, touched)
             conn.executemany(
                 "DELETE FROM repos WHERE repo_id=?", [(r,) for r in previous.keys() - updated.keys()]
             )
@@ -129,7 +196,7 @@ def sync_repos(conn: sqlite3.Connection, repos: tuple[Repo, ...], full: bool = F
             conn.executemany("DELETE FROM indexed_files WHERE repo_id=? AND rel_path=?", old.keys())
             for change in changes:
                 store.index_file(conn, *change)
-            store.link(conn, churn)
+            store.link(conn, churn, touched, dirty, full or upgrade)
             meta = dict(
                 revision=EXTRACTION_REVISION, files=files, seeded_controls=store.seed_navigation(conn)
             )
@@ -138,6 +205,7 @@ def sync_repos(conn: sqlite3.Connection, repos: tuple[Repo, ...], full: bool = F
                 (msgspec.json.encode(meta).decode(),),
             )
     return {
+        **({"knowledge_gaps": len(gaps)} if gaps else {}),
         "parsed": len(changes),
         "reused": reused,
         "test_files": sum(map(len, files.values())),

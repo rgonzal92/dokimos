@@ -1,0 +1,28 @@
+# 3. Keep code evidence in the source map
+
+## Decision
+
+Use the existing SQLite transaction and schema version 1. A declaration stores
+local effects and their conditions in its optional Symbol fields. A reference
+connects summaries. Build the explanation from these links at read time. Never
+cache an answer that could outlive a change to its premises. Refresh local
+summaries by file digest and extraction revision. Rebind callers when a candidate
+is added, removed or changes. Keep settings indexes, approved evidence and the
+generation in namespaced meta entries, separate from navigation and findings.
+
+An explicit sync upgrades derived data. No user table migration, second database
+or browser release is needed. Existing readers ignore optional Symbol fields.
+Before downgrading, preserve the settings file and remove the new input sections
+from the older client's copy. After switching versions, run a full sync before
+relying on the map. Never reset the database to repair derived evidence.
+
+## Consequences
+
+Scope is limited to the supported syntax and supplied contracts. A reference can
+explain a possible outcome without proving product intent or runtime behavior.
+Use the direct commands from ADR-0001. Do not add an always-running service,
+global path closure, compiler installation or embedding index without a
+measured quality or cost problem. Compare exact indexed traversal with richer
+analysis using the same evidence and budgets. A future change to the schema
+needs a separate migration decision, exclusive maintenance, backup and restore
+testing including audit and browser clients.

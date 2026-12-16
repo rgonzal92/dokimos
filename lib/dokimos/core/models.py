@@ -23,6 +23,14 @@ class MacroStep(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     save_as: str | None = None
 
 
+class Effect(msgspec.Struct, omit_defaults=True):
+    line: int
+    action: str
+    subject: str
+    value: str = ""
+    when: str = ""
+
+
 class Symbol(msgspec.Struct, omit_defaults=True):
     kind: str
     name: str
@@ -30,6 +38,10 @@ class Symbol(msgspec.Struct, omit_defaults=True):
     refs: list[tuple[str, str]] = []
     rules: list[tuple[str, str, str]] = []
     aliases: list[str] = []
+    effects: list[Effect] = []
+    parameters: tuple[str, ...] = ()
+    ambiguous: bool = False
+    forwards: bool = False
 
 
 class Finding(msgspec.Struct, frozen=True):

@@ -13,6 +13,19 @@ Read this once for ticket tests and cross-view exploration. Count the read as ov
 | Confirmed R1 via alias → wrapper → column | /catalog, detail open | Short label in the ready cell | C1 PLANNED |
 | R1 via dynamic lookup | Unknown route | Same if applicable | C2 BLOCKED |
 
+## Saved evidence
+
+Use the launcher forms in `${CLAUDE_PLUGIN_ROOT}/skills/map/SKILL.md` with the existing Context Packet's map.
+Count every lookup, failure and proof page toward the five above. Check cited source only for gaps,
+changes or disputed bindings within the same limits. Never grant approvals or write knowledge during a test.
+Keep reviewed requirements, code, declarations, observations and unverified leads separate. Cite each rule.
+Check current role, build, data and settings before relying on saved facts. An unknown value stays unknown.
+
+For a signal panel smoke request, follow prerequisites back to their editors. Use them for setup.
+Check selection, the required fields and switching records. Include failure or hidden states only if
+relevant and authorized. Keep unrelated configuration screens and exhaustive boundaries out of scope.
+A conflict blocks that expectation. An observed pass cannot settle it.
+
 ## Evidence
 
 - Context reads ticket text only. For media ask for the smallest approved local excerpt, still, timestamped description or confirmed rule. Use approved work-side tools only. Record the private source and gaps. Sampled frames cannot prove a sequence. Unseen required behavior stays BLOCKED. Only the supported claim can proceed.
