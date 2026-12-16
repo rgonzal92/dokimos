@@ -273,6 +273,9 @@ def test_ambiguous_bindings(tmp_path: Path) -> None:
         ("export * as cfg from './Badge'", "unknown"),
         ("export const {cfg}=value", "exported but unindexed"),
         ("function Other(){}", "no matching export"),
+        ("Object.assign(exports,{cfg:2})", "unknown"),
+        ('Object.defineProperty(exports,"cfg",{value:2})', "unknown"),
+        ("export const other=1; export {cfg", "unknown"),
         ("export * from './second'", "export cycle"),
     ],
 )

@@ -16,6 +16,7 @@ UNVERIFIED = "resolver binding unverified"
 
 class Links(msgspec.Struct, omit_defaults=True):
     issues: list[str] = []
+    failed_aliases: dict[str, set[str]] = {}
     tentative: set[int] = set()
     wrapped: dict[int, int] = {}
     # One group per root field, including rejected candidates for availability checks.

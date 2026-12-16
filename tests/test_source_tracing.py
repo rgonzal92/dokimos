@@ -571,7 +571,14 @@ query Orders{orders{...A ...B}} fragment A on Order{id} ${B}`
 export const B=gql`fragment B on Order{status}`""",
     )
     with closing(db.connect(tmp_path / "state.db")) as conn:
-        for body in ("useQuery(Doc)", "useQuery(ok ? Doc : Other)", "useQuery(Doc)"):
+        for body in (
+            "useQuery(Doc)",
+            "useQuery(ok ? Doc : Other)",
+            "useQuery((ok ? Doc : Other))",
+            "useQuery(Doc as Document)",
+            "useQuery(Doc!)",
+            "useQuery((Doc))",
+        ):
             write(
                 web,
                 "hooks.ts",
@@ -649,14 +656,21 @@ const r=<Route path='/orders' element={<Main/>}/>""",
     write(web, "src/ui/Leaf.tsx", "export function Leaf(){return null}")
     write(tmp_path, "api/Leaf.tsx", "export function Leaf(){return <Decoy/>} function Decoy(){}")
     write(web, "src/actions.ts", "export function openItem(){fetch('/clicked')}")
-    with closing(db.connect(tmp_path / "state.db")) as conn:
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
         for target in ("", "../../api/*", "missing/*"):
             mapping = ',"paths":{"ui/*":["' + target + '"]}' if target else ""
             write(web, "tsconfig.json", '{"compilerOptions":{"baseUrl":"src"' + mapping + "}}")
             assert sync_repos(conn, cfg.repos)["unresolved"] == 0
             out = query(conn, cfg, time.monotonic(), "/orders")
             if target:
-                assert "configured alias unresolved" in out and not compute_impact(conn, "Leaf").pages, out
+                warning = "configured alias unresolved"
+                assert warning in out, out
+                for full in (False, True):
+                    sync_repos(conn, cfg.repos, full)
+                    impact = compute_impact(conn, "Leaf")
+                    assert not impact.pages and impact.chain[0].startswith(warning)
+                    assert warning in command(tmp_path, "context", "Leaf")
+                    assert warning not in command(tmp_path, "context", "Decoy")
             else:
                 assert "if ready" in out and "requests /clicked" in out, out
             assert not compute_impact(conn, "Decoy").pages
@@ -753,6 +767,7 @@ const r=<Route path='/one' element={<Main/>}/>""",
     write(
         web,
         "slice.ts",
+        "export function pick(s:string):void;export function pick(s:any){}\n"
         "export const {increment}=actions;register({exportLabel:1});export * as ns from './Badge'",
     )
     write(web, "barrel.ts", "export * from 'slice'")

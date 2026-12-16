@@ -44,14 +44,29 @@ def client_argument(node: SgNode) -> str:
         r"(?:[\w$]+\.)?use(?:LazyQuery|SuspenseQuery|Query|Mutation|Subscription)", fn.text()
     ):
         args = arguments(node)
-        if args and args[0].kind() == "identifier":
-            return args[0].text()
-        if args and args[0].kind() in {
-            "ternary_expression",
-            "member_expression",
-            "subscript_expression",
-            "call_expression",
-            "binary_expression",
+        if not args:
+            return ""
+        arg = args[0]
+        while arg.kind() in {
+            "parenthesized_expression",
+            "non_null_expression",
+            "as_expression",
+            "satisfies_expression",
+        }:
+            child = next((c for c in arg.children() if c.is_named() and c.kind() != "comment"), None)
+            if not child:
+                return "?"
+            arg = child
+        if arg.kind() == "identifier":
+            return arg.text()
+        # Object and function forms are common in HTTP query libraries.
+        if arg.kind() not in {
+            "object",
+            "array",
+            "string",
+            "template_string",
+            "function_expression",
+            "arrow_function",
         }:
             return "?"
     return ""
@@ -96,6 +111,8 @@ def describe(source: str) -> Module:
     defaults = 0
     for stmt in root.children():
         decl = stmt
+        if stmt.text().lstrip().startswith("export") and (stmt.kind() == "ERROR" or stmt.find(kind="ERROR")):
+            info.incomplete = True
         if stmt.kind() == "import_statement":
             src = stmt.field("source")
             if not src or re.match(r"import\s+type\b", stmt.text()):
@@ -168,9 +185,7 @@ def describe(source: str) -> Module:
             if not (decl_node := stmt.field("declaration")):
                 continue
             decl = decl_node
-        if decl.kind() in ("expression_statement", "ERROR") and re.search(
-            r"\b(?:module\.exports|exports[.\[])", decl.text()
-        ):
+        if decl.kind() in ("expression_statement", "ERROR") and re.search(r"\bexports\b", decl.text()):
             info.incomplete = True
         for d in (
             decl.children() if decl.kind() in ("lexical_declaration", "variable_declaration") else [decl]
@@ -183,6 +198,7 @@ def describe(source: str) -> Module:
                 continue
             if not ident or d.kind() not in (
                 "function_declaration",
+                "function_signature",
                 "generator_function_declaration",
                 "abstract_class_declaration",
                 "class_declaration",
@@ -195,7 +211,8 @@ def describe(source: str) -> Module:
                     info.incomplete = True
                 continue
             name = ident.text()
-            locals_.append(name)
+            if d.kind() != "function_signature":
+                locals_.append(name)
             value = d.field("value")
             if (
                 d.kind() in {"function_declaration", "class_declaration"}
