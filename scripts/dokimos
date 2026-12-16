@@ -2,7 +2,7 @@
 # Claude supplies the plugin data directory and application root as separate arguments.
 set -eu
 fail() { echo "$1" >&2; exit 1; }
-root=$(CDPATH='' cd -P "$(dirname "$0")/.." && pwd)
+root=$(CDPATH='' cd -P "${0%/*}/.." && pwd)
 for path in "${1-}" "${2-}"; do
     case "$path" in
         /*) ;;
@@ -12,40 +12,65 @@ done
 data=$1
 project=$2
 shift 2
-lock=$(sha256sum < "$root/uv.lock")
-lock=${lock%% *}
-venv="$data/runtime-$lock"
-python="$venv/bin/python"
-[ ! -L "$data" ] && [ ! -L "$venv" ] || fail "Use a plugin data directory without symbolic links."
+umask 077
 export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
-
-case ${1-} in
-    --check|--install)
-        for tool in git python3 uv; do
-            command -v "$tool" >/dev/null || fail "Install $tool and retry /dokimos:setup."
-        done
-        cd "$root"
-        unset VIRTUAL_ENV
-        uv python find --offline --no-python-downloads --system '>=3.12' >/dev/null ||
-            fail "Install Python 3.12 or newer and retry /dokimos:setup."
-        if [ -f "$venv/.ready" ] && [ -x "$python" ]; then
-            echo READY
-            exit 0
-        fi
-        if [ "$1" = --check ]; then
-            echo "APPROVAL_REQUIRED $lock"
-            exit 0
-        fi
-        [ "${2-}" = "$lock" ] || fail "Packages changed. Repeat /dokimos:setup for approval."
-        umask 077
-        UV_PROJECT_ENVIRONMENT="$venv" uv sync --frozen --no-dev --no-install-project \
-            --no-build --no-python-downloads --system-certs
-        test -x "$python"
-        touch "$venv/.ready"
-        echo READY
-        exit 0 ;;
+cd "$root"
+unset VIRTUAL_ENV
+[ -d "$data" ] && [ "$(CDPATH='' cd -P "$data" && pwd)" = "$data" ] ||
+    fail "Use a plugin data directory without symbolic links."
+case "$data/" in "$project/"*) fail "Keep plugin data outside the application." ;; esac
+owner=$(id -u)
+case "$(stat -c %u:%a "$data")" in
+    "$owner":7[0145][0145]) ;;
+    *) fail "Use a private plugin data directory owned by you." ;;
 esac
 
-[ -f "$venv/.ready" ] && [ -x "$python" ] || fail "Run /dokimos:setup to prepare the plugin."
-cd "$project" 2>/dev/null || fail "Cannot enter the project directory. Reopen the project and run /dokimos:setup."
-exec "$python" -IB "$root/lib" "$@"
+# Read only the generated header. Cold starts validate the full installation.
+{
+    read -r opening
+    IFS='"' read -r _ _ _ key _
+    IFS='"' read -r _ _ _ lock _
+    IFS='"' read -r _ _ _ project_hash _
+} < lib/dokimos/runtime.json
+case "$key$lock$project_hash" in *[!a-f0-9]*) fail "Check the Dokimos release." ;; esac
+[ "${#key}" = 64 ] && printf '%s  uv.lock\n%s  pyproject.toml\n' "$lock" "$project_hash" |
+    sha256sum --check --status || fail "Inconsistent release files. Check the installed Dokimos plugin."
+
+case ${1-} in
+    --check|--install) mode=$1 ;;
+    *) mode=run ;;
+esac
+start() {
+    cd "$project" 2>/dev/null || fail "Cannot enter the project directory. Reopen the project and run /dokimos:setup."
+    exec "$venv/bin/python" -IB "$root/lib" "$@"
+}
+
+# A receipt contains data only. Compare stat identities including the interpreter
+# target before running anything from plugin storage. No uv or Python preflight.
+if [ "$mode" = run ]; then
+    for receipt in "$data/verified-$key-$(uname -m)-"cp3*; do
+        [ -f "$receipt" ] && [ ! -L "$receipt" ] || continue
+        [ "$(stat -c %u:%a:%h "$receipt")" = "$owner:600:1" ] || continue
+        { read -r name && read -r expected; } < "$receipt" || continue
+        case "$name" in runtime-*) ;; *) continue ;; esac
+        case "$name" in *[!a-z0-9_-]*) continue ;; esac
+        venv=$data/$name
+        [ ! -L "$venv" ] && [ ! -L "$venv/bin" ] && [ ! -L "$venv/.ready" ] || continue
+        stamp=$(LC_ALL=C stat -L --printf='%d:%i:%f:%u:%s:%.9Z/' "$venv" "$venv/bin" "$venv/bin/python" \
+            "$venv/.ready" "$venv/pyvenv.cfg" 2>/dev/null) || continue
+        [ "$stamp" = "$expected" ] && start "$@"
+    done
+fi
+for tool in git python3 uv; do
+    command -v "$tool" >/dev/null || fail "Make $tool available to Claude Code and retry /dokimos:setup."
+done
+verifier=$(uv python find --offline --no-python-downloads --system '>=3.12') ||
+    fail "Make Python 3.12 or newer available to Claude Code and retry /dokimos:setup."
+case "$verifier" in /*) ;; *) fail "Check the system Python installation." ;; esac
+result=$("$verifier" -ISB lib/dokimos/bootstrap.py "$data" "$project" "$mode" "${2-}" "$lock")
+if [ "$mode" != run ]; then
+    echo "$result"
+    exit 0
+fi
+venv=$data/$result
+start "$@"

@@ -190,8 +190,12 @@ expressions as gaps. Always compare reviewed intent against the actual code.
 
 An explicit sync hashes sources. It reuses unchanged parses and updates affected
 bindings. Shared indexes and page counts can still require a map-wide pass.
-After upgrading from 0.1.11, run `dokimos map sync` once to refresh application
-summaries and conditions. Existing unchanged approvals carry over. For a
+Maps saved by 0.1.9 through 0.1.11 need one `/dokimos:map` refresh (`map sync`).
+Older maps lack a reliable generation or use earlier extraction rules. Until
+refreshed, `find`, `trace` and direct `impact` stop without scanning source files.
+Context preparation can refresh an authorized workspace. If that fails, it labels
+compatible results as historical and withholds incompatible results.
+Existing unchanged approvals carry over. For a
 missing derived index use `dokimos map sync --full`. Keep a compatible settings
 backup for older clients. See [the storage decision](adr/0003-local-knowledge.md).
 

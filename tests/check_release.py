@@ -1,6 +1,7 @@
 """Compare two committed trees before merging. No checkout or plugin startup required."""
 
 import argparse
+import hashlib
 import json
 import re
 import shutil
@@ -12,6 +13,7 @@ MANIFEST = ".claude-plugin/plugin.json"
 PROJECT = "pyproject.toml"
 LOCK = "uv.lock"
 RUNTIME = "lib/dokimos/__init__.py"
+RECORD = "lib/dokimos/runtime.json"
 VERSION_FILES = (MANIFEST, PROJECT, LOCK, RUNTIME)
 
 # Cover build_info() and the installed copy in test_marketplace_setup, including new file types.
@@ -73,6 +75,78 @@ def read_version(files: dict[str, str], rev: str) -> tuple[int, ...]:
     return tuple(map(int, value.split(".")))
 
 
+def runtime_record(files: dict[str, str]) -> str:
+    """Fingerprint what frozen, no-dev sync installs. Never put registry URLs in the record."""
+    project = tomllib.loads(files[PROJECT])
+    lock = tomllib.loads(files[LOCK])
+    packages = {item["name"]: item for item in lock["package"]}
+    if len(packages) != len(lock["package"]):
+        raise ValueError("Ambiguous locked packages")
+    root = packages["dokimos"]
+    requires = project["project"].get("requires-python")
+    if (
+        set(lock) - {"version", "revision", "requires-python", "resolution-markers", "package"}
+        or lock.get("version", 1) != 1
+        or lock.get("revision", 5) != 5
+        or requires != lock.get("requires-python")
+        or project.get("tool", {}).get("uv")
+        or root.get("source", {"editable": "."}) != {"editable": "."}
+        or set(root) - {"name", "version", "source", "dependencies", "metadata", "dev-dependencies"}
+        or set(project.get("dependency-groups", {})) - {"dev"}
+    ):
+        raise ValueError("Review unsupported runtime installation rules")
+    direct = root.get("dependencies", [])
+    if sorted(p["name"] for p in direct) != sorted(
+        re.split(r"[<=>]", d)[0] for d in project["project"].get("dependencies", [])
+    ):
+        raise ValueError("Project dependencies disagree with lock")
+    pending = list(direct)
+    runtime = {}
+    while pending:
+        edge = pending.pop()
+        name = edge["name"]
+        if set(edge) - {"name", "marker"} or edge.get("marker", "") not in (
+            "",
+            "implementation_name != 'PyPy'",
+            "platform_python_implementation != 'PyPy'",
+        ):
+            raise ValueError("Unsupported dependency rule")
+        if name in runtime:
+            continue
+        item = packages.get(name)
+        if (
+            not item
+            or set(item) - {"name", "version", "source", "wheels", "sdist", "dependencies"}
+            or set(item["source"]) != {"registry"}
+            or not item.get("wheels")
+            or not re.fullmatch("[a-z0-9]+(-[a-z0-9]+)*", name)
+            or not re.fullmatch(r"[0-9][a-zA-Z0-9.+!-]*", item["version"])
+        ):
+            raise ValueError("Unsupported or missing runtime dependency")
+        runtime[name] = item
+        pending.extend(item.get("dependencies", []))
+    rules = [
+        requires,
+        sorted(direct, key=lambda dep: dep["name"]),
+        runtime,
+        "frozen-no-dev-no-project-no-build-v1",
+    ]
+    fingerprint = hashlib.sha256(json.dumps(rules, sort_keys=True).encode()).hexdigest()
+    data = {
+        "fingerprint": fingerprint,
+        "lock": hashlib.sha256(files[LOCK].encode()).hexdigest(),
+        "project": hashlib.sha256(files[PROJECT].encode()).hexdigest(),
+        "packages": {name: item["version"] for name, item in sorted(runtime.items())},
+    }
+    return json.dumps(data, indent=2) + "\n"
+
+
+def raw_file(rev: str, name: str) -> str:
+    return subprocess.check_output(  # noqa: S603 - resolved revision and fixed file
+        [shutil.which("git") or "git", "show", f"{rev}:{name}"], timeout=10, stderr=subprocess.PIPE
+    ).decode()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("base")
@@ -95,6 +169,12 @@ def main() -> None:
         )
         if changed and new == old:
             raise ValueError(f"increase the plugin version for changes to {changed.splitlines()[0]}")
+        expected = runtime_record({name: raw_file(candidate, name) for name in (PROJECT, LOCK)})
+        if (
+            not git("ls-tree", "--full-tree", candidate, "--", RECORD)
+            or raw_file(candidate, RECORD) != expected
+        ):
+            raise ValueError("Missing or stale runtime record. Regenerate with the version bump.")
         total = production_lines(candidate)
         print(f"Production lines {total:,} / {LINE_LIMIT:,} ({total - production_lines(base):+,})")
         if total > LINE_LIMIT:

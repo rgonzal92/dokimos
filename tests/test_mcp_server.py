@@ -85,9 +85,11 @@ async def test_conversation(tmp_path: Path) -> None:
                 "cursor": {"type": "string"},
                 "max_lines": {"type": "integer"},
                 "find": {"type": "string"},
+                "info_only": {"type": "boolean"},
             },
         }
         assert len(msgspec.json.encode(tools)) < 1200
+        assert "info_only" in check_usage(await client.tool("browser_snapshot", info_only=True))
         assert not descendants(client.proc.pid)
         assert not (tmp_path / ".dokimos/state.db").exists()
         assert "MISSING" in await client.tool("browser_reset", error=True)
@@ -103,6 +105,7 @@ async def test_conversation(tmp_path: Path) -> None:
         assert size == len(msgspec.json.encode(act)) and elapsed >= 0
         assert act["ok"] and act["steps_completed"] == 3
         assert act["evidence"] and not any(act["evidence"].values())
+        assert "build=" in check_usage(await client.tool("browser_snapshot", info_only=True))
         snapshot = check_usage(await client.tool("browser_snapshot"))
         assert "dialog" in snapshot and "Inside" in snapshot and "Submit" in snapshot
         assert "hidden" not in snapshot and "warm" not in snapshot
@@ -114,7 +117,9 @@ async def test_conversation(tmp_path: Path) -> None:
         reset = await client.tool("browser_reset", reload_auth=False)
         assert "selection" in reset and build_info() in reset
         advertised = reset.splitlines()[0].split("snapshot=")[1].split(",")
-        assert advertised == list(schema["properties"]) == ["scope", "cursor", "max_lines", "find"]
+        assert (
+            advertised == list(schema["properties"]) == ["scope", "cursor", "max_lines", "find", "info_only"]
+        )
         assert "Inside" not in await client.tool("browser_snapshot")
         await client.tool("browser_act", steps=steps[:1])
         assert "warm" not in await client.tool("browser_act", steps=read)
@@ -557,3 +562,26 @@ position=1
             assert "private" not in rejected and "field_state" in rejected
         await client.tool("browser_reset", reload_auth=False)
         assert "unknown" in await client.tool("browser_act", steps=[step], error=True)
+
+
+async def test_status_preserves_failed_connection(tmp_path: Path) -> None:
+    server = mcp_server.Server(tmp_path / "absent.db")
+    server.reset_error = "pending"
+    cases: list[dict[str, object]] = [
+        {"info_only": False},
+        {"info_only": 1},
+        {"info_only": "true"},
+        {"info_only": True, "max_lines": 55},
+        {"info_only": True},
+    ]
+    for args in cases:
+        params = {"name": "browser_snapshot", "arguments": args}
+        reply = await server.reply(
+            msgspec.json.encode({"jsonrpc": "2.0", "method": "tools/call", "id": 1, "params": params})
+        )
+        assert reply and server.reset_error == "pending"
+        if args.get("info_only") is True and len(args) == 1:
+            assert server.build in reply["result"]["content"][0]["text"]
+        else:
+            assert reply["error"]["code"] == -32602
+        assert server.session is None and server.shared is None and not server.database.exists()

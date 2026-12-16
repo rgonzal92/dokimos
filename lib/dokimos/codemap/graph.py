@@ -85,7 +85,10 @@ def check_workspace(conn: sqlite3.Connection, cfg: WorkspaceConfig) -> tuple[str
             r[2] for r in conn.execute("PRAGMA index_info(reverse_edges)")
         ] != ["dst", "src"]:
             raise ValueError("Missing edge index")
-    return evidence.meta(conn, evidence.GENERATION), roots
+    generation = evidence.meta(conn, evidence.GENERATION)
+    if not generation or evidence.meta(conn, "knowledge:revision") != str(evidence.REVISION):
+        raise ValueError("Refresh application extraction")
+    return generation, roots
 
 
 def ids(values: Iterable[int]) -> str:
@@ -100,8 +103,6 @@ class Graph:
         self.gaps = gaps
         if any(not p.is_dir() for p in roots.values()):
             gaps.add("Historical only. Source offline.")
-        if self.generation and evidence.meta(conn, "knowledge:revision") != str(evidence.REVISION):
-            raise ValueError("Refresh application extraction")
         self.stage = "lookup"
         self.kept: list[str] = []
         self.headers: set[int] = set()
@@ -117,8 +118,6 @@ class Graph:
         )
         self.compress = True
         self.jumps: dict[int, int] = {}
-        if not self.generation:
-            self.gaps.add("Legacy source map. Sync for conditions and current citations.")
         self.nodes: dict[int, Node] = {}
         self.out: dict[int, list[tuple[str, int]]] = defaultdict(list)
         self.parents: dict[int, list[tuple[str, int]]] = defaultdict(list)

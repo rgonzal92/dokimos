@@ -5,7 +5,7 @@ import sqlite3
 from pathlib import Path
 from urllib.parse import urljoin
 
-from dokimos.codemap.impact import compute_impact
+from dokimos.codemap.impact import Impact, compute_impact
 from dokimos.codemap.sync import MapChanged, git, sync_repos
 from dokimos.core.config import WorkspaceConfig
 from dokimos.core.sanitize import cap_lines, fence
@@ -75,10 +75,46 @@ def packet(conn: sqlite3.Connection, config: WorkspaceConfig, target: str, paste
     key = ticket_key(target, config.jira)
     ticket = read_ticket(key, config.jira, paste) if key or paste is not None else Ticket(target, "", "", "")
     touched = _touched(config, key) if key else []
-    targets = touched or (_matches(conn, ticket) if key and not ticket.failed else [])
+    if mapping != "fallback":
+        return _render(conn, config, ticket, target, key, paste, touched, mapping, warning, True)
+
+    from dokimos.codemap.graph import check_workspace
+
+    previous = conn.row_factory
+    conn.execute("BEGIN")
+    try:
+        conn.row_factory = None
+        try:
+            check_workspace(conn, config)
+        except (ValueError, OSError, sqlite3.Error):
+            warning = "[WARN] No compatible saved map. Run /dokimos:map."
+            usable = False
+        else:
+            warning += " Historical results only."
+            usable = True
+        conn.row_factory = sqlite3.Row
+        return _render(conn, config, ticket, target, key, paste, touched, mapping, warning, usable)
+    finally:
+        conn.row_factory = previous
+        conn.execute("ROLLBACK")
+
+
+def _render(
+    conn: sqlite3.Connection,
+    config: WorkspaceConfig,
+    ticket: Ticket,
+    target: str,
+    key: str,
+    paste: str | None,
+    touched: list[str],
+    mapping: str,
+    warning: str,
+    usable: bool,
+) -> str:
+    targets = touched or (_matches(conn, ticket) if usable and key and not ticket.failed else [])
     if not key:
         targets = [target]
-    impact = compute_impact(conn, targets)
+    impact = compute_impact(conn, targets) if usable else Impact([], [], [], {})
     brief = []
     if (key or paste is not None) and not ticket.failed:
         state = (

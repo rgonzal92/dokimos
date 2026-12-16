@@ -37,6 +37,7 @@ def test_scope() -> None:
     [
         ('allowed_hosts = ["STAGE.example.test"]', False),
         ('allowed_hosts = "stage.example.test"', True),
+        ('retired_hosts = ["stage.example.test"]', True),
         ('allowed_hosts = ["stage.example.test"', True),
         ('allowed_hosts = ["other.example.test"] # "stage.example.test"', True),
     ],

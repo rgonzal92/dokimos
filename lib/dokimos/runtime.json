@@ -1,0 +1,17 @@
+{
+  "fingerprint": "ccee0047b7b1a0dc0387d9e747e130c432227d1d93e95de0443c1ff0b3bcfa26",
+  "lock": "261ddae3f18a912e69772b634ca7028fd54aff2dd39218aba912b56d96c4b0a2",
+  "project": "d3d5c6ba8b786cdd99fdec3ac51dae425769890bd83600949a4836fb0760faaa",
+  "packages": {
+    "ast-grep-py": "0.51.4",
+    "blake3": "1.0.12",
+    "cffi": "2.1.1",
+    "cryptography": "51.0.1",
+    "graphql-core": "3.3.2",
+    "greenlet": "3.5.6",
+    "msgspec": "0.23.0",
+    "playwright": "1.66.0",
+    "pycparser": "3.12",
+    "truststore": "0.10.5"
+  }
+}

@@ -199,11 +199,30 @@ def regular_file(path: Path) -> Iterator[int]:
         os.close(fd)
 
 
+class SettingsError(ValueError):
+    """Safe to display without disclosing workspace data."""
+
+
+def _setting_hint(error: ValueError) -> str:
+    # Show only a known section, never a TOML fragment or an unknown key.
+    match = re.search(r" - at `\$\.([a-z_]+)(?:[.\[`])", str(error))
+    section = match[1] if match and match[1] in WorkspaceConfig.__struct_fields__ else ""
+    if str(error).startswith("Duplicate repository ID"):
+        return "Duplicate repository ID. Choose unique IDs in .dokimos/config.toml."
+    where = f" in {section}" if section else ""
+    return f"Check settings{where} in .dokimos/config.toml. Compare with the example in /dokimos:setup."
+
+
 def load_config(path: Path = Path(".dokimos/config.toml")) -> WorkspaceConfig:
     with regular_file(path) as fd, os.fdopen(fd, "rb", closefd=False) as stream:
-        cfg = msgspec.convert(tomllib.load(stream), type=WorkspaceConfig)
+        try:
+            cfg = msgspec.convert(tomllib.load(stream), type=WorkspaceConfig)
+        except ValueError as exc:
+            raise SettingsError(_setting_hint(exc)) from None
         if cfg.field_state:
             info = os.fstat(fd)
             if info.st_uid != os.getuid() or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600:
-                raise ValueError("Field checks require private settings (owner only, mode 0600, no links).")
+                raise SettingsError(
+                    "Field checks require private settings (owner only, mode 0600, no links)."
+                )
         return cfg

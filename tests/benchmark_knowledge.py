@@ -10,7 +10,6 @@ import sys
 import time
 from collections.abc import Callable
 from contextlib import closing
-from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -19,6 +18,7 @@ from dokimos.codemap.trace import query
 from dokimos.core.config import load_config
 from dokimos.core.models import Locator
 from dokimos.store import db, navigation
+from runtime_fixture import prepared_runtime
 from test_knowledge import QUESTION, signals
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -49,13 +49,7 @@ def noise(app: Path, files: int) -> None:
 
 
 def launcher(data: Path, app: Path) -> list[str]:
-    # Same offline runtime stand-in as test_marketplace_setup. Never install packages.
-    runtime = data / ("runtime-" + sha256((ROOT / "uv.lock").read_bytes()).hexdigest())
-    (runtime / "bin").mkdir(parents=True)
-    python = runtime / "bin/python"
-    python.write_text("#!/bin/sh\nexec " + shlex.quote(sys.executable) + ' "$@"\n')
-    python.chmod(0o700)
-    (runtime / ".ready").touch()
+    prepared_runtime(data, ROOT)
     return [str(ROOT / "scripts/dokimos"), str(data), str(app)]
 
 
@@ -188,7 +182,7 @@ def benchmark(app: Path, args: argparse.Namespace) -> None:
         )
 
     if args.launch:
-        launch = launcher(app / "data", app)
+        launch = launcher(app.parent / "data", app)
 
     if args.planning:
         question = "details panel for a selected item"
@@ -275,4 +269,6 @@ if __name__ == "__main__":
             parser.error("planning needs --files 2000 or 4400")
         if options.controls and not options.files:
             parser.error("controls require files")
-        benchmark(Path(temp), options)
+        app = Path(temp) / "app"
+        app.mkdir()
+        benchmark(app, options)

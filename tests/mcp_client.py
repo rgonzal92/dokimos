@@ -1,10 +1,7 @@
 """Exercise the installed MCP command with an isolated offline browser."""
 
 import asyncio
-import hashlib
 import os
-import shlex
-import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -13,6 +10,7 @@ from typing import Any
 
 import msgspec
 
+from runtime_fixture import prepared_runtime
 from synthetic_app import serve, system_browser
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,14 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def plugin_command(workspace: Path) -> list[str]:
     """Expand Claude's paths and reuse the test interpreter without installing anything."""
-    data = workspace / "plugin data"
-    lock = hashlib.sha256((ROOT / "uv.lock").read_bytes()).hexdigest()
-    runtime = data / f"runtime-{lock}"
-    (runtime / "bin").mkdir(parents=True, exist_ok=True)
-    python = runtime / "bin/python"
-    python.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n')
-    python.chmod(0o700)
-    (runtime / ".ready").touch()
+    data = workspace.with_name(workspace.name + "-plugin-data")
+    prepared_runtime(data, ROOT)
     paths = {"CLAUDE_PLUGIN_ROOT": ROOT, "CLAUDE_PLUGIN_DATA": data, "CLAUDE_PROJECT_DIR": workspace}
     spec = msgspec.json.decode((ROOT / ".mcp.json").read_bytes())["mcpServers"]["dokimos"]
     assert spec == {

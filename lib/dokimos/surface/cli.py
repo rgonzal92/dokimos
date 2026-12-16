@@ -106,6 +106,8 @@ def _audit() -> int:
 
 
 def _doctor(live: bool = False) -> int:
+    from dokimos.core.config import SettingsError, load_config
+
     print(build_info())
     timeout = 5
     checks = {
@@ -123,7 +125,6 @@ def _doctor(live: bool = False) -> int:
 
     try:
         from dokimos.browser.auth import private_dir
-        from dokimos.core.config import load_config
 
         try:
             private_dir()
@@ -145,6 +146,8 @@ def _doctor(live: bool = False) -> int:
             checks["Per-connection browser (default)"] = True
         for index, repo in enumerate(config.repos, 1):
             checks[f"Source folder {index}"] = Path(repo.root).expanduser().is_dir()
+    except SettingsError as exc:
+        checks[str(exc)] = False
     except (OSError, ValueError, ImportError):
         checks[f"Check {CONFIG}. Run /dokimos:setup or use the launcher with 'init'."] = False
     try:
@@ -191,56 +194,46 @@ def _map(args: argparse.Namespace) -> int:
     from dokimos.core.sanitize import fence
 
     with closing(db.connect(DATABASE)) as conn:
-        if args.command == "impact":
-            from dokimos.codemap.impact import compute_impact
+        import msgspec
 
-            impact = compute_impact(conn, args.target, args.top)
-            lines = [
-                f"{p['route_pattern']} (30-day changes {p['churn_30d']}) {impact.reasons[p['page_id']]}"
-                for p in impact.pages
-            ]
-            lines.extend(impact.chain + impact.rules)
-        else:
-            import msgspec
+        from dokimos.codemap.search import shown
+        from dokimos.codemap.sync import sync_repos
+        from dokimos.core.config import load_config
+        from dokimos.store import evidence
 
-            from dokimos.codemap.search import shown
-            from dokimos.codemap.sync import sync_repos
-            from dokimos.core.config import load_config
-            from dokimos.store import evidence
-
-            cfg = load_config()
-            stats = sync_repos(conn, cfg.repos, args.full, cfg.knowledge)
-            lines = [" ".join(f"{k}={v}" for k, v in stats.items())]
-            if stats.get("knowledge_gaps"):
-                gaps = msgspec.json.decode(evidence.meta(conn, "knowledge:gaps"))
-                for gap in gaps[:5]:
-                    key, reason = (gap, "check declaration") if isinstance(gap, str) else gap
-                    if reason not in {
-                        "missing file",
-                        "unsafe file",
-                        "stale line or digest",
-                        "invalid record",
-                        "unindexed source",
-                    }:
-                        reason = "check declaration"
-                    lines.append(f"Declaration {shown(key)} rejected ({reason})")
-                if len(gaps) > 5:
-                    lines.append(f"{len(gaps) - 5} additional declaration gaps.")
-            for index, repo in enumerate(cfg.repos[:20], 1):
-                files, nodes = conn.execute(
-                    """SELECT (SELECT count(*) FROM indexed_files WHERE repo_id=?),
-                    (SELECT count(*) FROM code_nodes WHERE repo_id=?)""",
-                    (repo.id, repo.id),
-                ).fetchone()
-                lines.append(f"Source {index} files={files} nodes={nodes}")
-            lines.append("Most changed routes in 30 days")
-            lines.extend(
-                f"{route} {count}"
-                for route, count in conn.execute(
-                    """SELECT DISTINCT route_pattern,churn_30d FROM pages JOIN page_nodes USING(page_id)
-                   ORDER BY churn_30d DESC,route_pattern LIMIT 10"""
-                )
+        cfg = load_config()
+        stats = sync_repos(conn, cfg.repos, args.full, cfg.knowledge)
+        lines = [" ".join(f"{k}={v}" for k, v in stats.items())]
+        if stats.get("knowledge_gaps"):
+            gaps = msgspec.json.decode(evidence.meta(conn, "knowledge:gaps"))
+            for gap in gaps[:5]:
+                key, reason = (gap, "check declaration") if isinstance(gap, str) else gap
+                if reason not in {
+                    "missing file",
+                    "unsafe file",
+                    "stale line or digest",
+                    "invalid record",
+                    "unindexed source",
+                }:
+                    reason = "check declaration"
+                lines.append(f"Declaration {shown(key)} rejected ({reason})")
+            if len(gaps) > 5:
+                lines.append(f"{len(gaps) - 5} additional declaration gaps.")
+        for index, repo in enumerate(cfg.repos[:20], 1):
+            files, nodes = conn.execute(
+                """SELECT (SELECT count(*) FROM indexed_files WHERE repo_id=?),
+                (SELECT count(*) FROM code_nodes WHERE repo_id=?)""",
+                (repo.id, repo.id),
+            ).fetchone()
+            lines.append(f"Source {index} files={files} nodes={nodes}")
+        lines.append("Most changed routes in 30 days")
+        lines.extend(
+            f"{route} {count}"
+            for route, count in conn.execute(
+                """SELECT DISTINCT route_pattern,churn_30d FROM pages JOIN page_nodes USING(page_id)
+               ORDER BY churn_30d DESC,route_pattern LIMIT 10"""
             )
+        )
         body = "\n".join(lines) or "No matches. Run /dokimos:map or use the launcher with 'map sync'."
         print(fence(body, max_lines=max(1, len(lines)), max_chars=30000))
     return 0
@@ -343,7 +336,7 @@ def main(prog: str = "dokimos") -> int:
             parser.error("Run /dokimos:setup or use the launcher with 'init' first.")
         if args.command == "audit":
             return _audit()
-        if args.command in ("find", "trace", "knowledge"):
+        if args.command in ("find", "trace", "knowledge", "impact"):
             from dokimos.core.config import load_config
 
             cfg = load_config()
@@ -353,6 +346,25 @@ def main(prog: str = "dokimos") -> int:
             if not DATABASE.is_file():
                 print("No saved map. Run /dokimos:map first.", file=sys.stderr)
                 return 1
+            if args.command == "impact":
+                from dokimos.codemap.graph import check_workspace
+                from dokimos.codemap.impact import compute_impact
+                from dokimos.core.sanitize import fence
+
+                with db.snapshot(DATABASE, seconds=1.0) as conn:
+                    check_workspace(conn, cfg)
+                    conn.row_factory = sqlite3.Row
+
+                    ranked = compute_impact(conn, args.target, args.top)
+                    lines = [
+                        f"{p['route_pattern']} (30-day changes {p['churn_30d']}) "
+                        f"{ranked.reasons[p['page_id']]}"
+                        for p in ranked.pages
+                    ]
+                    lines.extend(ranked.chain + ranked.rules)
+                body = "\n".join(lines) or "No matches. Run /dokimos:map or use the launcher with 'map sync'."
+                print(fence(body, max_lines=max(1, len(lines)), max_chars=30000))
+                return 0
             if args.command == "knowledge":
                 from dokimos.codemap.graph import check_workspace
                 from dokimos.store.evidence import load_entry, propose
@@ -390,7 +402,7 @@ def main(prog: str = "dokimos") -> int:
                     )
             print(result)
             return 0
-        if args.command in ("map", "impact"):
+        if args.command == "map":
             return _map(args)
         if args.command == "context":
             from dokimos.core.config import load_config
@@ -412,11 +424,20 @@ def main(prog: str = "dokimos") -> int:
             return auth_command(cfg, args.action, live)
         return _finding(args)
     except (OSError, sqlite3.Error, ValueError, subprocess.TimeoutExpired) as exc:
-        if args.command in {"find", "trace", "knowledge"}:
+        from dokimos.core.config import SettingsError
+
+        if isinstance(exc, SettingsError):
+            print(str(exc), file=sys.stderr)
+            return 1
+        if args.command == "impact" and getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT:
+            print("Impact analysis timed out. No results returned.", file=sys.stderr)
+            return 1
+        if args.command in {"find", "trace", "knowledge", "impact"}:
             if isinstance(exc, ValueError) and str(exc) == "Refresh application extraction":
-                print("Map extraction changed. Run map sync before lookup.", file=sys.stderr)
+                print("Map extraction changed. Run /dokimos:map (map sync) before lookup.", file=sys.stderr)
+                return 1
             print(
-                "Check map inputs, permissions and citations. Refresh changed sources with map sync. "
+                "Check map inputs, permissions and citations. Refresh with /dokimos:map (map sync). "
                 "Use map sync --full to rebuild missing indexes.",
                 file=sys.stderr,
             )

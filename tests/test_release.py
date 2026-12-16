@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from bump_version import bump
+from check_release import RECORD, runtime_record
 from sample_code import fixture_git
 
 CHECK = Path(__file__).with_name("check_release.py")
@@ -25,6 +26,7 @@ def version(root: Path, value: str) -> None:
     put(root, MANIFEST, json.dumps({"version": value}))
     put(root, "pyproject.toml", f'[project]\nversion = "{value}"\n')
     put(root, "uv.lock", f'[[package]]\nname = "dokimos"\nversion = "{value}"\n')
+    put(root, RECORD, runtime_record({n: (root / n).read_text() for n in ("uv.lock", "pyproject.toml")}))
     put(root, "lib/dokimos/__init__.py", f'__version__ = "{value}"\n')
 
 
@@ -165,3 +167,36 @@ def test_bump_rejects_drift_and_restores_on_error(
     with pytest.raises(OSError, match="interrupted"):
         bump("patch", dry_run=False)
     assert not fixture_git(tmp_path, "status", "--porcelain")
+
+
+def test_exact_runtime_record(tmp_path: Path, base: str) -> None:
+    version(tmp_path, "0.1.10")
+    (tmp_path / RECORD).unlink()
+    check(tmp_path, base, commit(tmp_path), error="runtime record")
+    version(tmp_path, "0.1.10")
+    with (tmp_path / "uv.lock").open("a") as f:
+        f.write("\n")
+    check(tmp_path, base, commit(tmp_path), error="runtime record")
+    version(tmp_path, "0.1.10")
+    put(tmp_path, RECORD, "{}")
+    check(tmp_path, base, commit(tmp_path), error="runtime record")
+
+
+def test_user_package_graph() -> None:
+    root = CHECK.parents[1]
+    files = {n: (root / n).read_text() for n in ("uv.lock", "pyproject.toml")}
+    lock = files["uv.lock"]
+
+    def key(data: str) -> str:
+        return str(json.loads(runtime_record(files | {"uv.lock": data}))["fingerprint"])
+
+    current = key(lock)
+    assert current == key(lock.replace('name = "ruff"\nversion = "', 'name = "ruff"\nversion = "99.'))
+    assert current != key(
+        lock.replace('name = "pycparser"\nversion = "', 'name = "pycparser"\nversion = "99.')
+    )
+    assert current != key(lock.replace("sha256:", "sha256:9", 1))
+    with pytest.raises(ValueError, match="Ambiguous"):
+        key(lock + '\n[[package]]\nname = "cffi"\n')
+    with pytest.raises(ValueError, match="missing"):
+        key(lock.replace('name = "pycparser"\nversion', 'name = "unknown"\nversion'))

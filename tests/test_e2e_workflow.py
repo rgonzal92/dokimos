@@ -51,6 +51,7 @@ def test_plugin_contract(tmp_path: Path) -> None:
         "scope and cursor (strings)",
         "max_lines (integer)",
         "find (string)",
+        "info_only (boolean)",
         "all optional",
         "permission to reconnect once",
         "/mcp` → Dokimos → View tools → `browser_snapshot",
@@ -170,6 +171,7 @@ def test_shared_browser_guidance(tmp_path: Path) -> None:
 def test_research_before_browser_use(skill: str) -> None:
     text = (ROOT / "skills" / skill / "SKILL.md").read_text()
     assert "disable-model-invocation: true" in text
+    assert text.index("info_only=true") < text.index("reload_auth=false")
     note = text.index("Before any browser call")
     assert text.index(' context "') < text.index("Trace each feature") < note
     first_tool = re.search(r"browser_(?:act|snapshot|reset)", text)
@@ -245,6 +247,7 @@ def test_research_before_browser_use(skill: str) -> None:
 
 def test_verification_reference() -> None:
     guide = (ROOT / "skills/test/verification.md").read_text()
+    assert "info_only=true" in guide
     for phrase in (
         "5 lookups and 50 unique locations",
         "5 binding checks",

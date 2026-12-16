@@ -6,7 +6,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from check_release import LOCK, MANIFEST, PROJECT, RUNTIME, read_version
+from check_release import LOCK, MANIFEST, PROJECT, RECORD, RUNTIME, read_version, runtime_record
 
 PREFIX = {
     MANIFEST: r'"version"\s*:\s*"',
@@ -35,6 +35,14 @@ def bump(target: str, dry_run: bool) -> None:
             raise ValueError(f"expected one Dokimos version in {name}")
     if read_version(proposed, "proposed files") <= current:
         raise ValueError("version must increase")
+    record = Path(RECORD)
+    if (
+        record.resolve() != Path.cwd() / record
+        or record.is_symlink()
+        or (record.exists() and not record.is_file())
+    ):
+        raise ValueError("Expected a regular runtime record")
+    proposed[RECORD] = runtime_record(proposed)
     if not dry_run:
         # Prepare every file before replacing any. Keep originals for rollback on a failed rename.
         with tempfile.TemporaryDirectory(dir=".") as folder:
@@ -42,18 +50,23 @@ def bump(target: str, dry_run: bool) -> None:
             try:
                 for name, content in proposed.items():
                     dest = Path(folder) / Path(name).name
-                    shutil.copy2(name, dest.with_suffix(".backup"))
+                    if Path(name).exists():
+                        shutil.copy2(name, dest.with_suffix(".backup"))
                     dest.write_bytes(content.encode())
-                    shutil.copymode(name, dest)
+                    if Path(name).exists():
+                        shutil.copymode(name, dest)
                 for name in proposed:
                     dest = Path(folder) / Path(name).name
                     dest.replace(name)
                     replaced.append((name, dest.with_suffix(".backup")))
             except BaseException:
                 for name, backup in replaced:
-                    backup.replace(name)
+                    if backup.exists():
+                        backup.replace(name)
+                    else:
+                        Path(name).unlink()
                 raise
-    print(f"{old} -> {target}" + (" (preview)" if dry_run else ""))
+    print(f"{old} -> {target} including {RECORD}" + (" (preview)" if dry_run else ""))
 
 
 if __name__ == "__main__":
