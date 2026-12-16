@@ -83,9 +83,14 @@ def test_connected_shelf(tmp_path: Path) -> None:
             "INSERT INTO code_edges VALUES(?,?,'render')",
             ((source if i == 0 else 9999 + i, 10000 + i) for i in range(9000)),
         )
+        c.execute("""INSERT INTO indexed_files(repo_id,rel_path,blake3_hash,lang,last_synced_ms)
+            VALUES('web','Unrelated.tsx','x','tsx',0)""")
+        c.execute("""INSERT INTO code_nodes(repo_id,rel_path,kind,name,terms,attrs)
+            VALUES('web','Unrelated.tsx','component','SidePanel','Side Panel',printf('%70000s',''))""")
         for name in (PANEL, "SidePanel", "component:" + PANEL):
             a = query(c, cfg, time.monotonic(), "/signals", name)
             assert "selected.label" in a and "partial:" not in a, a
+        c.execute("DELETE FROM indexed_files WHERE rel_path='Unrelated.tsx'")
         assert "selected.label" in query(c, cfg, time.monotonic(), QUESTION, phrase=True)
         miss = query(c, cfg, time.monotonic(), "/signals", "Wrong")
         assert "Choose one reachable" in miss and "Signals" in miss
@@ -421,6 +426,16 @@ def test_stops_and_retained_facts(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert "8001" in a and "lines omitted" in a and "gap groups omitted" in a and len(a) <= 1200
     body, footer = a.rsplit("\n", 1)
     assert f"bytes={len(body.encode())}" in footer
+    online = output(
+        [],
+        {
+            "Unsupported expression at web:HistoricalTrend.tsx:3",
+            "Unsupported expression at web:StaleBanner.tsx:5",
+        },
+        time.monotonic(),
+        True,
+    )
+    assert "Status" not in online
 
 
 def test_setting_and_link_bounds(tmp_path: Path) -> None:
@@ -490,3 +505,88 @@ def test_linked_local_declaration_and_saved_root(tmp_path: Path) -> None:
         c.execute("UPDATE code_nodes SET attrs='' WHERE kind='api'")
         a = query(c, cfg, time.monotonic(), "/signals", PANEL)
         assert "missing summary" in a and "handles Details" not in a and "selected.label" in a
+
+
+def test_unavailable_siblings_do_not_hide_inputs(tmp_path: Path) -> None:
+    signals(tmp_path)
+    cfg = load_config(tmp_path / ".dokimos/config.toml")
+    web = tmp_path / "web"
+    page = web / "Signals.tsx"
+    page.write_text(
+        "import {usePanelEnabled} from './Hooks'\nimport {useHugeBilling} from './Billing'\n"
+        + page.read_text().replace('readSetting("site.panels")', "usePanelEnabled(); useHugeBilling()")
+    )
+    (web / "Hooks.ts").write_text("export function usePanelEnabled(){return readSetting('site.panels')}")
+    (web / "Billing.tsx").write_text(huge("useHugeBilling"))
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as c:
+        sync_repos(c, cfg.repos)
+        for a in [
+            query(c, cfg, time.monotonic(), "/signals", PANEL),
+            query(c, cfg, time.monotonic(), QUESTION, phrase=True),
+        ]:
+            assert "reads site.panels" in a and "/settings" in a and "partial:" not in a, a
+            assert "Billing.tsx" not in a
+        assert "Billing.tsx" in query(c, cfg, time.monotonic(), "/signals")
+        # The two hooks can also share a module.
+        page.write_text(page.read_text().replace("./Billing", "./Hooks"))
+        (web / "Hooks.ts").write_text((web / "Hooks.ts").read_text() + "\n" + huge("useHugeBilling"))
+        panel = web / "Panel.tsx"
+        panel.write_text(panel.read_text().replace("fetch(", "fetch('/api/huge'); fetch("))
+        (tmp_path / "api/Large.cs").write_text(
+            '[Route("api")] class HugeController { [HttpGet("huge")] public string Huge() => "ok"; }'
+        )
+        sync_repos(c, cfg.repos)
+        c.execute("UPDATE code_nodes SET attrs=attrs||printf('%70000s','') WHERE name='/api/huge'")
+        a = query(c, cfg, time.monotonic(), "/signals", PANEL)
+        assert "reads site.panels" in a and "handles Details GET" in a and "oversized summary" in a, a
+        assert "api:Large.cs" in a and "handles Huge" not in a
+
+
+def test_click_handler_alternate_path(tmp_path: Path) -> None:
+    signals(tmp_path)
+    cfg = load_config(tmp_path / ".dokimos/config.toml")
+    web = tmp_path / "web"
+    page = web / "Signals.tsx"
+    page.write_text(
+        "import {refresh} from './Refresh'\nimport {audit} from '@/audit'\n"
+        + page.read_text().replace(
+            "setSelected(item)", "if(item.active)refresh(item);audit(item);setSelected(item)"
+        )
+    )
+    (web / "Refresh.ts").write_text("export function refresh(x){setData(x)}")
+    (web / "Panel.tsx").write_text(
+        "import {refresh} from './Refresh'\n"
+        "export function SidePanel(){if(ready)refresh(x);return <div>{selected.label}</div>}"
+    )
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as c:
+        sync_repos(c, cfg.repos)
+        for a in [
+            query(c, cfg, time.monotonic(), "/signals", PANEL),
+            query(c, cfg, time.monotonic(), QUESTION, phrase=True),
+        ]:
+            lines = [line for line in a.splitlines() if "Via caller refresh sets" in line]
+            assert any("ready" in line for line in lines)
+            assert any("item.active" in line and "onClick" in line for line in lines), a
+            assert "unverified module" in a
+
+
+def test_guard_slots_count_owners(tmp_path: Path) -> None:
+    signals(tmp_path)
+    cfg = load_config(tmp_path / ".dokimos/config.toml")
+    web = tmp_path / "web"
+    (web / "Panel.tsx").write_text(
+        "export function SidePanel(){if(!flags.showPanel)return null; return <div>"
+        + "{item.value}" * 7
+        + "<Chip/></div>}"
+    )
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as c:
+        sync_repos(c, cfg.repos)
+        a = query(c, cfg, time.monotonic(), setting="flags.showPanel")
+        assert a.count("Possible guard ") == 1 and "Multiple" not in a and "partial:" not in a, a
+        assert "renders Chip" in a
+        (web / "ZCard.tsx").write_text("function Other(){return flags.showPanel && <Chip/>}")
+        sync_repos(c, cfg.repos)
+        a = query(c, cfg, time.monotonic(), setting="flags.showPanel")
+        assert (
+            "Multiple possible guards" in a and "ZCard.tsx" in a and "Panel.tsx" in a and "partial:" not in a
+        )

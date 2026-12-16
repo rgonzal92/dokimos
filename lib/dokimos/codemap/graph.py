@@ -162,6 +162,11 @@ class Graph:
                 raise ValueError("Invalid node")
             if not data:
                 item = Symbol(kind, name, line or 1, ambiguous=True)
+                # These two extractor aliases are determined entirely by the header.
+                if kind in {"symbol", "store"} and name.startswith("use"):
+                    item.aliases.append(name[3:])
+                elif kind == "operation":
+                    item.aliases.append(name + "Document")
                 self.unavailable[idx] = (
                     f"oversized summary {size} > 65536 chars" if size else "missing summary"
                 )
@@ -230,21 +235,13 @@ class Graph:
                         self.parents[dst].append((kind, src))
                         self.tentative.add((src, kind, dst))
                 continue
-            unknown_aliases: set[str] = set()
+            unknown_aliases: dict[str, set[int]] = defaultdict(set)
             by_name: dict[tuple[str, str], set[int]] = defaultdict(set)
             for edge, targets in raw[src].items():
                 for dst in targets:
                     item = self.nodes[dst].item
-                    if dst in self.unavailable and item.kind in {
-                        "symbol",
-                        "store",
-                        "api",
-                        "operation",
-                        "resolver",
-                        "handler",
-                        "validator",
-                    }:
-                        unknown_aliases.add(edge)
+                    if dst in self.unavailable and item.kind in {"api", "resolver", "handler", "validator"}:
+                        unknown_aliases[edge].add(dst)
                     for alias in (item.name, *item.aliases):
                         by_name[edge, alias.lower()].add(dst)
             chosen: set[tuple[str, int]] = set()
@@ -252,12 +249,13 @@ class Graph:
                 if kind in EXCLUDED or kind in {"import", "inner"}:
                     continue
                 self.check()
-                if kind in unknown_aliases:
-                    if kind == "render":
-                        self.contested.add(src)
-                    self.alternatives[src].update(raw[src][kind])
-                    continue
                 candidates = self.resolve(owner, target, by_name[kind, target.rpartition("#")[2].lower()])
+                # Endpoint aliases are action names and cannot match URL paths.
+                if kind in unknown_aliases and not (kind == "api" and target.startswith("/")):
+                    uncertain = self.scoped(owner, target, unknown_aliases[kind] - candidates)
+                    if uncertain:
+                        self.alternatives[src].update(uncertain | candidates)
+                        continue
                 # Keep legacy workspace imports in the map. Unmatched library tags add no application gap.
                 if kind == "render" and not candidates and package_import(target):
                     continue
@@ -265,6 +263,10 @@ class Graph:
                     verbs = {
                         e.value for e in owner.item.effects if e.action == "requests" and e.subject == target
                     }
+                    if candidates & self.unavailable.keys():
+                        self.alternatives[src].update(candidates)
+                        self.unmatched[src].add("endpoint method ambiguous")
+                        continue
                     if "?" in verbs or not verbs:
                         self.unmatched[src].add("endpoint method ambiguous")
                     else:
@@ -306,7 +308,7 @@ class Graph:
         self.check()
 
     def resolve(self, owner: Node, ref: str, targets: set[int]) -> set[int]:
-        module, _, name = ref.rpartition("#")
+        name = ref.rpartition("#")[2]
         candidates = {
             idx
             for idx in targets
@@ -319,6 +321,10 @@ class Graph:
                 for alias in (self.nodes[idx].item.name, *self.nodes[idx].item.aliases)
             )
         }
+        return self.scoped(owner, ref, candidates)
+
+    def scoped(self, owner: Node, ref: str, candidates: set[int]) -> set[int]:
+        module = ref.rpartition("#")[0]
         if module.startswith("."):
             base = posixpath.normpath(posixpath.join(posixpath.dirname(owner.path), module))
             base = re.sub(r"\.[jt]sx?$", "", base)

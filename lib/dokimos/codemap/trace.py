@@ -259,7 +259,7 @@ class Explanation:
             for kind, n in g.out[src]:
                 item = g.nodes[n].item
                 if kind == "event" and any(e.action == "sets" and e.subject in setters for e in item.effects):
-                    self.nodes.add(n)
+                    feeds.add(n)
                 elif kind in {"call", "store", "api", "operation"} and n not in self.nodes:
                     if names.intersection([item.name, *item.aliases]):
                         feeds.add(n)
@@ -637,12 +637,12 @@ def lookup(g: Graph, target: str, focus: str | None = None, phrase: bool = False
             g.kept.extend("Possible " + lead for lead in leads)
             options = candidates_for(g, focus, probe)
             reachable = g.focus_paths(root, options, probe) if options else set()
-            if not options <= reachable:
-                note_unavailable(g, options | {n for src in reachable for n in g.alternatives[src]})
             options.intersection_update(reachable)
             if len(options) != 1:
-                note_unavailable(g, reachable | roots)
-                return ["Choose one reachable definition."] + (choices(g, options) or leads), True
+                note_unavailable(g, reachable | roots | {n for src in reachable for n in g.alternatives[src]})
+                return ["Choose one reachable definition. Check these possible matches."] + (
+                    choices(g, options) or leads
+                ), True
             report.include(root, next(iter(options)), reachable)
         else:
             g.kept.extend("Possible " + lead for lead in choices(g, g.raw(FORWARD, roots, 6)))
@@ -777,15 +777,15 @@ def output(lines: list[str], gaps: set[str], start: float, short: bool, stop: st
     limit = 2 if short else 6
     flags = [
         label
-        for term, label in (
-            ("Historical", "offline"),
-            ("stale", "stale"),
-            ("withheld", "withheld"),
-            ("ambiguous", "ambiguous"),
-            ("competing", "competing"),
-            ("Potential conflict", "conflict"),
+        for prefixes, label in (
+            (("Historical only.",), "offline"),
+            (("Missing or stale evidence input.",), "stale"),
+            (("Reviewed evidence withheld.", "Rules withheld for merged"), "withheld"),
+            (("ambiguous ", "Ambiguous ", "endpoint method ambiguous", "Endpoint "), "ambiguous"),
+            (("Multiple possible writers", "Multiple possible guards"), "competing"),
+            (("Potential conflict",), "conflict"),
         )
-        if any(term.lower() in warning.lower() for warning in gaps)
+        if any(warning.startswith(prefixes) for warning in gaps)
     ]
     entries = [stop] if stop else []
     if flags:
