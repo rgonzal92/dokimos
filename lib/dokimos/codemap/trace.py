@@ -183,6 +183,7 @@ class Explanation:
         self.refs: set[str] = set()
         self.contexts: dict[int, set[tuple[str, tuple[str, ...]]]] = {}
         self.focus: int | None = None
+        self.caller_events: dict[str, bool] = {}
         self.events = False
         self.expected = False
 
@@ -376,6 +377,7 @@ class Explanation:
         """Save cited local effects before further expansion can exhaust the shared budget."""
         g = self.g
         local = Explanation(g)
+        local.focus = self.focus
         local.nodes = self.nodes
         local.wrappers = self.wrappers
         local.contexts = paths(g, self.nodes)
@@ -388,7 +390,7 @@ class Explanation:
             g.check()
             local.explain_node(g.nodes[k])
 
-        facts = self.prioritize(local.facts)
+        facts = local.prioritize(local.facts)
         kept = self.head[:3]
         if len(facts) > 12 or omitted:
             kept.append(
@@ -397,10 +399,10 @@ class Explanation:
         g.kept = kept + facts[:12]
 
     def prioritize(self, facts: list[str]) -> list[str]:
-        """Keep one click, condition and field ahead of any long list or output cutoff."""
+        """Keep caller clicks ahead of panel actions such as closing the panel."""
         render = f" renders {title(self.g.nodes[self.focus])} if " if self.focus is not None else " renders "
-        first = []
-        for marker in (".onClick ", render, " displays ", " event ", " sets "):
+        first = sorted(self.caller_events, key=self.caller_events.__getitem__, reverse=True)[:4]
+        for marker in (render, " displays ", " sets ", ".onClick ", " event "):
             if match := next((line for line in facts if marker in line), ""):
                 first.append(match)
         return list(dict.fromkeys(first + facts))
@@ -528,6 +530,8 @@ class Explanation:
                     continue
             self.events |= effect.action == "event"
             line = f"{name} {describe(effect)} ({safe(node.repo + ':' + node.path)}:{effect.line})"
+            if effect.action == "event" and node.id in self.wrappers:
+                self.caller_events[line] = effect.subject.endswith(".onClick")
             self.proof.append(line)
             if "?" in line.replace("??", ""):
                 g.gaps.add("Unsupported expression at " + site)
