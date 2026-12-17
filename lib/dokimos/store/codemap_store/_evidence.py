@@ -21,6 +21,8 @@ LABEL = re.compile(r"[a-zA-Z_][a-zA-Z0-9_.-]{0,63}")
 REVISION = 7
 PUBLISHED = "knowledge:published"
 GENERATION = "knowledge:generation"
+CODE_LEAD = "Code Lead"
+OBSERVED = "observed"
 GAP_REASONS = frozenset(
     {"missing file", "unsafe file", "stale line or digest", "invalid record", "unindexed source"}
 )
@@ -334,12 +336,12 @@ def read_entries(
         if spec.purpose in {"setting", "contract"}:
             label = "declared, code confirmation missing"
         elif spec.purpose == "link":
-            label = "Code Lead"
+            label = CODE_LEAD
         elif entry.grant not in allowed:
             gaps[EvidenceGap("Reviewed evidence withheld. Check personal approvals.", "withheld")] = None
             continue
         else:
-            label = {"requirement": "expected", "observation": "observed"}[spec.purpose]
+            label = {"requirement": "expected", "observation": OBSERVED}[spec.purpose]
         result.append((entry, label))
     return result, list(gaps)
 

@@ -454,14 +454,14 @@ class _Explanation:
                 rendered = fmt.format_claim(entry, label)
                 tier: Literal[0, 1, 2] = (
                     0
-                    if label in {"expected", "observed"} or label.startswith("declared")
+                    if label in {"expected", store.OBSERVED} or label.startswith("declared")
                     else 1
                     if f.when
                     else 2
                 )
                 self.facts.append(Fact(rendered, tier=tier))
                 self.proof.append(rendered)
-                if label not in {"Code Lead", "observed"}:
+                if label not in {store.CODE_LEAD, store.OBSERVED}:
                     if f.when:
                         self.keys.update(f.when.keys())
                     if f.relation in {"requires", "depends", "precedes", "maps"}:
@@ -543,7 +543,7 @@ class _Explanation:
         conflicts: dict[tuple[str, ...], set[str]] = defaultdict(set)
         for entry, label in run.entries:
             f = entry.fact
-            if (f.subject not in self.keys and f.subject not in self.sites) or label == "Code Lead":
+            if (f.subject not in self.keys and f.subject not in self.sites) or label == store.CODE_LEAD:
                 continue
             family = "access" if f.relation in {"allows", "denies"} else f.relation
             if family not in {"access", "minimum", "maximum"}:
@@ -854,7 +854,7 @@ def subject(run: Run, g: store.SourceGraph, key: str, *, criterion: bool) -> lis
             more = {
                 e.fact.subject
                 for e, label in run.entries
-                if label not in {"observed", "Code Lead"}
+                if label not in {store.OBSERVED, store.CODE_LEAD}
                 and (
                     e.fact.relation in {"requires", "depends", "maps", "precedes"}
                     and e.fact.target in affected

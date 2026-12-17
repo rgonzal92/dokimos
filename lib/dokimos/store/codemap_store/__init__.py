@@ -19,7 +19,9 @@ from dokimos.core.sanitize import evidence_text, shown, shown_pattern
 from dokimos.store import db
 from dokimos.store import navigation as nav
 from dokimos.store.codemap_store import _evidence
+from dokimos.store.codemap_store._evidence import CODE_LEAD as CODE_LEAD
 from dokimos.store.codemap_store._evidence import DEFAULT_ENV as DEFAULT_ENV
+from dokimos.store.codemap_store._evidence import OBSERVED as OBSERVED
 from dokimos.store.codemap_store._evidence import Condition as Condition
 from dokimos.store.codemap_store._evidence import Entry as Entry
 from dokimos.store.codemap_store._evidence import Record as Record
