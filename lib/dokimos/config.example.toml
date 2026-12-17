@@ -44,6 +44,14 @@ auth_timeout_seconds = 5
 # route = "/items/:id"
 # intent = "pending"
 
+# Optional. Setup writes this only after you confirm the exact text. A shared browser ignores it.
+# Allows these Live Effects without asking in one staging Agency, for changes the Test Plan names.
+# Only save, create and edit are accepted. Deletes, messages and equipment commands always ask.
+# [standing_approval]
+# agency = "Staging"
+# role = "Dispatcher"  # Optional test role
+# allow = ["save", "create", "edit"]
+
 # Optional, one approved non-sensitive number input. See skills/test/verification.md.
 # Use exact data-testid values, one-based row position and a private 0600 settings file.
 # [field_state]

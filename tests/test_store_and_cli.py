@@ -406,6 +406,23 @@ def test_doctor_custom_browser(workspace: Path, monkeypatch: pytest.MonkeyPatch)
     assert "FAIL" in run("doctor", code=1)
 
 
+def test_doctor_standing_approval(workspace: Path) -> None:
+    run("init")
+    assert "Standing Approval" not in run("doctor")
+    local = cli.CONFIG.read_text()
+    section = '\n[standing_approval]\nagency="Staging North"\nrole="Dispatcher"\nallow=["save","edit"]\n'
+    cli.CONFIG.write_text(local + section)
+    line = next(text for text in run("doctor").splitlines() if "Standing Approval" in text)
+    assert line.startswith("OK ") and "Staging North" in line and "Dispatcher" in line
+    assert "save, edit" in line and "shared browser ignores" in line
+    cli.CONFIG.write_text(local + section.replace('role="Dispatcher"\n', ""))
+    line = next(text for text in run("doctor").splitlines() if "Standing Approval" in text)
+    assert "Staging North" in line and "role" not in line
+    cli.CONFIG.write_text(local + section.replace('"edit"', '"delete"'))
+    hint = run("doctor", code=1)
+    assert "standing_approval in .dokimos/config.toml" in hint and "delete" not in hint
+
+
 def test_init_refuses_links(workspace: Path) -> None:
     cli.WORK.symlink_to(workspace / "bin")
     assert "symbolic links" in run("init", code=2)

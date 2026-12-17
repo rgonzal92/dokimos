@@ -120,6 +120,21 @@ class FieldRule(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
             raise ValueError("Check the field rule and one-based position.")
 
 
+class StandingApproval(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    """Live Effects allowed in advance for one staging Agency. Shared mode ignores it (ADR-0005)."""
+
+    agency: str
+    allow: tuple[Literal["save", "create", "edit"], ...]
+    role: str = ""
+
+    def __post_init__(self) -> None:
+        names = (self.agency, *([self.role] if self.role else ()))
+        if any(not name.strip() or not name.isprintable() for name in names):
+            raise ValueError("Expected an Agency and optional role")
+        if not self.allow or len(set(self.allow)) != len(self.allow):
+            raise ValueError("Expected unique allowed kinds")
+
+
 class KnowledgeInput(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_defaults=True):
     id: str
     repo: str
@@ -137,6 +152,7 @@ class WorkspaceConfig(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     knowledge: tuple[KnowledgeInput, ...] = ()
     counted_controls: tuple[CountedControl, ...] = ()
     field_state: FieldRule | None = None
+    standing_approval: StandingApproval | None = None
 
     def __post_init__(self) -> None:
         if len({k.id for k in self.knowledge}) != len(self.knowledge) or len(self.knowledge) > 200:
