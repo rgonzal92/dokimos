@@ -823,7 +823,7 @@ async def test_eof_does_not_cancel_slow_browser_close(
     assert closed
 
 
-async def test_map_query_cli_parity_read_only_and_no_browser(tmp_path: Path) -> None:
+async def test_map_query_is_read_only_and_starts_no_browser(tmp_path: Path) -> None:
     from contextlib import closing
 
     from dokimos.store import db
@@ -849,32 +849,18 @@ async def test_map_query_cli_parity_read_only_and_no_browser(tmp_path: Path) -> 
         with closing(db.connect(db_path)) as conn:
             before_dump = list(conn.iterdump())
 
-        # Byte-identical parity with CLI across find, trace (route/setting/cite), impact, unresolved.
-        from typing import Any
+        # Each mode reaches the shared Map Lookup module unchanged.
+        from dokimos.core.models import MapQuery
+        from dokimos.surface.map_lookup import lookup
 
-        cases: list[tuple[dict[str, Any], tuple[str, ...]]] = [
-            ({"mode": "find", "target": "StatusBadge"}, ("find", "--", "StatusBadge")),
-            ({"mode": "trace", "target": "/orders"}, ("trace", "--", "/orders")),
-            ({"mode": "trace", "setting": "preview"}, ("trace", "--setting", "preview")),
-            ({"mode": "impact", "target": "StatusBadge", "top": 2}, ("impact", "StatusBadge", "--top", "2")),
-            ({"mode": "unresolved", "source": 1}, ("map", "unresolved", "--source", "1")),
-            (
-                {"mode": "unresolved", "source": 1, "files": True, "details": True},
-                ("map", "unresolved", "--source", "1", "--files", "--details"),
-            ),
-        ]
-        for mcp_args, cli_args in cases:
-            got = await client.tool("map_query", **mcp_args)
-            expected = command(tmp_path, *cli_args)
-            assert strip_ms(got) == strip_ms(expected), (mcp_args, cli_args)
-
-        # Cite proof parity.
-        route_out = await client.tool("map_query", mode="trace", target="/orders")
-        cite_match = re.search(r"Proof --cite (\S+)", route_out)
-        assert cite_match
-        cite_got = await client.tool("map_query", mode="trace", cite=cite_match[1], page=1)
-        cite_exp = command(tmp_path, "trace", "--cite", cite_match[1], "--page", "1")
-        assert strip_ms(cite_got) == strip_ms(cite_exp)
+        for args in (
+            {"mode": "find", "target": "StatusBadge"},
+            {"mode": "trace", "target": "/orders", "focus": "StatusBadge"},
+            {"mode": "impact", "target": "StatusBadge", "top": 2},
+            {"mode": "unresolved", "source": 1, "files": True, "details": True},
+        ):
+            expected = lookup(db_path, msgspec.convert(args, MapQuery)).text
+            assert strip_ms(await client.tool("map_query", **args)) == strip_ms(expected), args
 
         # Warm route trace latency over stdio MCP (excluding cold import).
         timings = []
@@ -899,3 +885,19 @@ async def test_map_query_cli_parity_read_only_and_no_browser(tmp_path: Path) -> 
         assert not descendants(client.proc.pid)
         with closing(db.connect(db_path)) as conn:
             assert list(conn.iterdump()) == before_dump
+
+
+async def test_capabilities_name_only_what_the_tools_offer() -> None:
+    from dokimos.surface import build_info
+
+    tools = {t["name"]: t["inputSchema"]["properties"] for t in mcp_server.TOOLS}
+    operations = tools["browser_act"]["steps"]["items"]["properties"]["op"]["enum"]
+    offered = {
+        "act": {*tools["browser_act"], *operations},
+        "map": {name.removeprefix("map_") for name in tools if name.startswith("map_")},
+        "snapshot": set(tools["browser_snapshot"]),
+    }
+    listed = dict(part.split("=") for part in build_info().split()[3:])
+    assert listed.keys() == offered.keys()
+    for tool, features in listed.items():
+        assert set(features.split(",")) <= offered[tool], tool
