@@ -44,9 +44,6 @@ class Snapshot:
         self._cancelled: str | None = None
         page.on("framenavigated", lambda _: self.clear())
 
-    def has_ref(self, target: str) -> bool:
-        return target in self._refs
-
     def describe_root(self, scope: str | None, target: str | None = None) -> str:
         if (target or "") in self._refs or ":" not in (target or ""):
             return "referenced or saved root"

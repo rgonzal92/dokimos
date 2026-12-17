@@ -6,22 +6,26 @@ import fcntl
 import os
 import re
 import stat
+import time
 from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, suppress
 from hashlib import sha256
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 
 import msgspec
 
-from dokimos.core.config import App, WorkspaceConfig, personal_storage, read_allowlist
+from dokimos.core.config import App, WorkspaceConfig, personal_storage
 
 if TYPE_CHECKING:
-    from playwright.async_api import BrowserContext, Page
+    from playwright.async_api import BrowserContext, CDPSession, Page
 
 LOGIN_TIMEOUT = 600
 LOGIN = "Run /dokimos:setup for personal auth login, then call browser_reset(reload_auth=true)."
+SAVED_WRITE_QUIET = 0.1
+SAVED_WRITE_DRAIN = 8.0
+SAVED_WRITE_GRACE = 0.3
 
 
 def _check(path: Path, mode: int) -> None:
@@ -35,18 +39,6 @@ def private_dir() -> Path:
     root.mkdir(mode=0o700, exist_ok=True)
     _check(root, stat.S_IFDIR | 0o700)
     return root
-
-
-def require_approval(identity: tuple[object, ...], description: str) -> None:
-    key = sha256(msgspec.json.encode((str(Path.cwd()), identity))).hexdigest()
-    try:
-        grants = read_allowlist("counted.allow", create_dir=True)
-    except FileNotFoundError:
-        grants = set()
-    except (PermissionError, OSError) as exc:
-        raise ValueError("Use an owner-only regular counted.allow file (chmod 0600).") from exc
-    if key not in grants:
-        raise ValueError(f"Personal approval required for {description}: {key}")
 
 
 def profile_id(cfg: WorkspaceConfig) -> str:
@@ -110,24 +102,89 @@ async def initial_page(
     return context.pages[0]
 
 
+def launch_options(cfg: WorkspaceConfig, *, headless: bool) -> dict[str, Any]:
+    exe = cfg.browser.executable_path
+    vp = cfg.browser.viewport
+    return {
+        "executable_path": os.path.expanduser(exe) if exe else None,
+        "channel": None if exe else cfg.browser.channel,
+        "headless": headless,
+        "viewport": {"width": vp.width, "height": vp.height},
+    }
+
+
+async def flush_saved_writes(context: BrowserContext) -> None:
+    import asyncio
+
+    from playwright.async_api import Error
+
+    async def drain(tabs: list[Page]) -> None:
+        # localStorage writes stream to Chromium after JS returns; wait until DOMStorage goes quiet.
+        sessions: list[CDPSession] = []
+        last = time.monotonic()
+
+        def touch(_: object) -> None:
+            nonlocal last
+            last = time.monotonic()
+
+        events = ("ItemAdded", "ItemUpdated", "ItemRemoved", "ItemsCleared")
+        try:
+            for tab in tabs:
+                if tab.is_closed():
+                    continue
+                for frame in tab.frames:
+                    if not frame.url.startswith(("http://", "https://")):
+                        continue
+                    with suppress(Error):
+                        cdp = await context.new_cdp_session(frame)
+                        sessions.append(cdp)
+                        for event in events:
+                            cdp.on("DOMStorage.domStorage" + event, touch)
+                        await cdp.send("DOMStorage.enable")
+            if not sessions:
+                return
+            last = time.monotonic()
+            while (gap := SAVED_WRITE_QUIET - (time.monotonic() - last)) > 0:
+                await asyncio.sleep(gap)
+        finally:
+            with suppress(Error, TimeoutError):
+                async with asyncio.timeout(1):
+                    for cdp in sessions:
+                        with suppress(Error):
+                            await cdp.detach()
+
+    tabs = list(context.pages)
+    if tabs:
+        with suppress(Error, TimeoutError):
+            async with asyncio.timeout(SAVED_WRITE_DRAIN):
+                await drain(tabs)
+        # Closing the last tab for an origin requests a commit. Keep Chrome alive for it.
+        with suppress(Error, TimeoutError):
+            async with asyncio.timeout(3):
+                await context.new_page()
+                for tab in tabs:
+                    await tab.close()
+    # shortcut: Chrome gives no disk-commit signal, use a flush if one becomes available.
+    await asyncio.sleep(SAVED_WRITE_GRACE)
+
+
 @asynccontextmanager
 async def browser_page(
     cfg: WorkspaceConfig, path: Path | str, headless: bool, interactive: bool = False
 ) -> AsyncIterator[Page]:
     from playwright.async_api import Error, async_playwright
 
-    browser = cfg.browser
-    exe = browser.executable_path
     try:
         async with async_playwright() as pw:
             async with await pw.chromium.launch_persistent_context(
-                path,
-                executable_path=os.path.expanduser(exe) if exe else None,
-                channel=None if exe else browser.channel,
-                headless=headless,
-                viewport={"width": browser.viewport.width, "height": browser.viewport.height},
+                path, **launch_options(cfg, headless=headless)
             ) as context:
-                yield await initial_page(context, interactive)
+                page = await initial_page(context, interactive)
+                try:
+                    yield page
+                finally:
+                    if path:
+                        await flush_saved_writes(context)
     except Error as exc:
         if "SingletonLock" in str(exc) or "Opening in existing browser session" in str(exc):
             raise ValueError("BUSY. Browser reported a launch conflict. Check /dokimos:setup.") from exc
@@ -159,7 +216,7 @@ async def verify_page(page: Page, app: App) -> str:
         monitor.close()
 
 
-async def _online(cfg: WorkspaceConfig, path: Path, login: bool) -> str:
+async def check_session(cfg: WorkspaceConfig, path: Path, *, login: bool = False) -> str:
     import asyncio
 
     if login:
@@ -175,24 +232,8 @@ async def _online(cfg: WorkspaceConfig, path: Path, login: bool) -> str:
         return await verify_page(page, cfg.app)
 
 
-def control(
-    action: Literal["login", "status", "release"],
-    cfg: WorkspaceConfig | None = None,
-    *,
-    live: bool = False,
-    build: str = "",
-) -> int:
-    if action == "release":
-        from dokimos.browser.shared import control as shared_control
-
-        return shared_control("release", cfg, build)
-    if cfg is None:
-        raise ValueError("Missing workspace settings.")
+def control(action: Literal["login", "status"], cfg: WorkspaceConfig, *, live: bool = False) -> int:
     login = action == "login"
-    if cfg.browser.shared and (login or live):
-        from dokimos.browser.shared import control as shared_control
-
-        return shared_control(action, cfg, build)
     try:
         with profile(cfg, login) as path:
             if login:
@@ -201,7 +242,7 @@ def control(
             if login or live:
                 import asyncio
 
-                status = asyncio.run(_online(cfg, path, login))
+                status = asyncio.run(check_session(cfg, path, login=login))
     except (ValueError, PermissionError) as exc:
         status = str(exc)
     except TimeoutError:

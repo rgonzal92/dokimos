@@ -92,6 +92,7 @@ class PlaywrightChrome:
     def __init__(self) -> None:
         self._attempted = False
         self._pw: Playwright | None = None
+        self._context: BrowserContext | None = None
         self._cdp: CDPSession | None = None
         self._context_open = False
         self._pinned = False
@@ -124,8 +125,6 @@ class PlaywrightChrome:
             on_disconnect()
 
         self._pw = await async_playwright().start()
-        browser = cfg.browser
-        exe = browser.executable_path
         if (
             stop.is_set()
             or not os.path.samestat(profile_info, profile.lstat())
@@ -135,15 +134,13 @@ class PlaywrightChrome:
         self._attempted = True
         context = await self._pw.chromium.launch_persistent_context(
             profile,
-            headless=False,
+            **auth.launch_options(cfg, headless=False),
             chromium_sandbox=True,
-            executable_path=os.path.expanduser(exe) if exe else None,
-            channel=None if exe else browser.channel,
-            viewport={"width": browser.viewport.width, "height": browser.viewport.height},
             handle_sigint=False,
             handle_sighup=False,
             handle_sigterm=False,
         )
+        self._context = context
         self._context_open = True
         chrome = context.browser
         if not chrome:
@@ -163,6 +160,8 @@ class PlaywrightChrome:
         return context
 
     async def close(self, *, on_unresolved: Callable[[], None]) -> bool:
+        if self._context and self._cdp and not self._exited.is_set() and not self._disconnected.is_set():
+            await auth.flush_saved_writes(self._context)
         if self._cdp and not self._exited.is_set() and not self._disconnected.is_set():
             with suppress(Error, TimeoutError):
                 async with asyncio.timeout(5):

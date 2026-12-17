@@ -1,7 +1,11 @@
-"""Resolve a live reference, explicit selector or remembered control."""
+"""Resolve, approve and persist a live reference, explicit selector or Intent Locator."""
 
 import re
+import sqlite3
+from collections.abc import Callable
 from functools import reduce
+from hashlib import sha256
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -9,13 +13,54 @@ import msgspec
 from playwright.async_api import FrameLocator, Page
 from playwright.async_api import Locator as Element
 
-from dokimos.browser.auth import require_approval
 from dokimos.browser.snapshot import Snapshot
-from dokimos.core.config import load_config
+from dokimos.core.config import WorkspaceConfig, load_config, read_allowlist
 from dokimos.core.models import Locator, MacroStep
 from dokimos.core.sanitize import fence, mask
+from dokimos.store import db
+from dokimos.store import navigation as nav
 
 NUMBER = re.compile(r"^[0-9]+\s+")
+
+
+def require_approval(identity: tuple[object, ...], description: str) -> None:
+    key = sha256(msgspec.json.encode((str(Path.cwd()), identity))).hexdigest()
+    try:
+        grants = read_allowlist("counted.allow", create_dir=True)
+    except FileNotFoundError:
+        grants = set()
+    except (PermissionError, OSError) as exc:
+        raise ValueError("Use an owner-only regular counted.allow file (chmod 0600).") from exc
+    if key not in grants:
+        raise ValueError(f"Personal approval required for {description}: {key}")
+
+
+class Control(msgspec.Struct, frozen=True):
+    element: Element
+    anchor: Locator | None = None
+    cached: Locator | None = None
+
+    def commit(self, conn: sqlite3.Connection) -> tuple[str | None, str | None]:
+        """Persist hit, heal or new anchor after a control action; return (outcome, healed_intent)."""
+        if not (self.anchor or self.cached):
+            return None, None
+        with db.write(conn):
+            if self.cached:
+                page_id, intent = self.cached.page_id, self.cached.intent
+                # A different connection may have changed the identity during the browser action.
+                if nav.get_locator(conn, page_id, intent) != self.cached or not nav.record_hit(
+                    conn, page_id, intent
+                ):
+                    return "unknown", None
+                outcome = "reused"
+            if self.anchor and self.cached and self.anchor != self.cached:
+                regressed = bool(self.cached.aria_name and not self.anchor.aria_name)
+                nav.record_heal(conn, self.anchor, a11y_regressed=regressed)
+                return "healed", self.anchor.intent
+            if self.anchor and not self.cached:
+                nav.upsert_locator(conn, self.anchor)
+                return "stored", None
+        return outcome, None
 
 
 def _role(root: Page | FrameLocator | Element, role: Any, name: str | None = None) -> Element:
@@ -24,39 +69,39 @@ def _role(root: Page | FrameLocator | Element, role: Any, name: str | None = Non
 
 def _frame(page: Page, chain: str) -> Page | FrameLocator:
     root: Page | FrameLocator = page
-    if chain:
-        for selector in chain.split(" >> "):
-            root = root.frame_locator(selector)
+    for selector in chain.split(" >> ") if chain else ():
+        root = root.frame_locator(selector)
     return root
 
 
-async def resolve(
-    view: Snapshot, step: MacroStep, cached: Locator | None
-) -> tuple[Element, bool | None, tuple[str, str] | None]:
+async def _resolve(
+    view: Snapshot, conn: sqlite3.Connection, step: MacroStep, page_id: int
+) -> tuple[Element, Locator | None, bool | None, tuple[str, str] | None]:
     target = step.target or ""
     if resolved := view.resolve_ref(target, step.scope):
         element, role, name = resolved
         if await element.count() != 1:
             raise ValueError("Stale reference (element unavailable). Take a new snapshot.")
-        return element, False, (role, name)
+        return element, None, False, (role, name)
     root = view.root(step.scope, allow_iframe_owner=False)
     prefix, _, value = target.partition(":")
     if value:
         if prefix == "testid":
-            return root.get_by_test_id(value), False, None
+            return root.get_by_test_id(value), None, False, None
         if prefix == "text":
-            return root.get_by_text(value, exact=True), False, None
+            return root.get_by_text(value, exact=True), None, False, None
         if prefix == "css":
-            return root.locator(value), False, None
+            return root.locator(value), None, False, None
         if prefix == "role":
             role, _, name = value.partition(":")
             if role.isalpha() and name.strip():
-                return _role(root, role, name), False, None
+                return _role(root, role, name), None, False, None
     if prefix in ("role", "text", "css", "testid"):
         raise ValueError(
             "Invalid selector. Use role:button:Details, text:Details, testid:search or css:#search."
         )
-    if not cached or step.scope:
+    cached = None if ":" in target or step.scope or not page_id else nav.get_locator(conn, page_id, target)
+    if not cached:
         raise ValueError("Unknown intent. Take a snapshot or use an explicit selector.")
 
     frame = _frame(view.page, cached.frame_chain)
@@ -73,7 +118,7 @@ async def resolve(
         raise ValueError("Missing saved identity.")
     exact = reduce(Element.and_, candidates)
     if await exact.count() == 1:
-        return exact, None, None
+        return exact, cached, None, None
     attached = reduce(Element.or_, candidates)
     if step.op == "wait":
         attached = attached.filter(visible=True)
@@ -90,22 +135,30 @@ async def resolve(
     element = reduce(Element.and_, surviving)
     if await element.count() != 1:
         raise ValueError("Ambiguous control. Take a new snapshot.")
-    return element, missing, None
+    return element, cached, missing, None
 
 
 async def control(
     view: Snapshot,
+    conn: sqlite3.Connection,
     step: MacroStep,
-    location: tuple[str, str | None, int],
-    cached: Locator | None,
-) -> tuple[Element, Locator | None]:
-    _, route, page_id = location
-    element, missing, ref_info = await resolve(view, step, cached)
+    route: str | None,
+    page_id: int,
+    *,
+    load_cfg: Callable[[], WorkspaceConfig] = load_config,
+) -> Control:
+    element, cached, missing, ref_info = await _resolve(view, conn, step, page_id)
+
+    def finish(el: Element, saved: Locator | None) -> Control:
+        if step.save_as and not saved:
+            raise ValueError("No stable anchor for this control.")
+        return Control(el, saved, cached)
+
     learning = ref_info is not None and step.op in {"click", "fill", "select"}
     if not page_id or not (cached or step.save_as or learning):
-        return element, None
+        return finish(element, None)
     try:
-        candidates = load_config().counted_controls
+        candidates = load_cfg().counted_controls
     except (OSError, ValueError) as exc:
         raise ValueError("Check counted controls in local settings.") from exc
     configured = any(
@@ -114,7 +167,7 @@ async def control(
     # A unique exact role-and-name match already proves an ordinary non-numbered label.
     if cached and missing is None and not configured and cached.aria_role and cached.aria_name:
         if not NUMBER.match(cached.aria_name.strip()):
-            return element, cached
+            return finish(element, cached)
     test_id, dom_id = await element.evaluate("el => [el.getAttribute('data-testid'), el.id]")
     selector = "#" + dom_id if re.fullmatch(r"[a-zA-Z_][\w-]*", dom_id) else None
     if cached:
@@ -144,7 +197,7 @@ async def control(
     numbered = await element.and_(frame_root.get_by_role("button", name=NUMBER)).count()
     counted = configured or numbered or (role == "button" and NUMBER.match(name or ""))
     if counted and not (cached or step.save_as):
-        return element, None
+        return finish(element, None)
     if counted or missing:
         label = await element.evaluate("""el=>el.getAttribute('aria-label') ||
             el.getAttribute('aria-labelledby')?.split(/ +/).map(id=>el.ownerDocument.getElementById(id)
@@ -161,10 +214,8 @@ async def control(
             raise ValueError("Cannot verify button name.")
         else:
             role = name = None
-    if not (cached or learning or step.save_as):
-        return element, None
     if not intent or not (test_id or selector or (role and name)):
-        return element, None
+        return finish(element, None)
     if any(mask(s) != s or len(s) > 300 for s in (intent, chain, test_id, selector, name) if s):
         raise ValueError("Unsafe control identity.")
     anchor = Locator(page_id, intent, chain, test_id, role or None, name or None, selector)
@@ -182,4 +233,4 @@ async def control(
         stable = msgspec.structs.replace(anchor, page_id=0, aria_name=NUMBER.sub("", name))
         require_approval((origin, route, stable), fence(f"{route} / {intent} ({name})"))
         element = exact
-    return element, anchor
+    return finish(element, anchor)
