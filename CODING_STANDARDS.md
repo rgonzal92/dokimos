@@ -37,6 +37,8 @@ Paths below are under `lib/dokimos/` unless they start with `tests/`. Use the te
 4. **Keep lookups read-only and startup light.**
    - A Map Lookup path never writes, never starts a browser and reads through `store/db.py` `snapshot()`.
    - Import heavy modules inside the function that needs them.
+   - Import Playwright only in the browser package. The MCP server may import it at startup but launches
+     nothing until a browser call.
    - The Guard must start fast under system Python (ADR-0008).
 
 5. **Rebuild derived data when extraction changes.**
@@ -107,4 +109,3 @@ Paths below are under `lib/dokimos/` unless they start with `tests/`. Use the te
 Code written before these standards that breaks them, to fix in later work:
 
 - `store/codemap_store/__init__.py` holds 1,581 lines of logic in a package interface (rule 1).
-- Several `browser/` modules import Playwright at the top level (rule 4).
