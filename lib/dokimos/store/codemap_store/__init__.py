@@ -28,6 +28,8 @@ from dokimos.store.codemap_store._evidence import check_label as check_label
 
 type Seeds = list[tuple[str, Locator]]
 type TsCache = dict[str, tuple[str, int, dict[str, bool]]]
+type FileStat = tuple[int, int, int, int]
+type RepoStatCache = tuple[int, dict[str, FileStat]]
 
 _MAX_SUMMARY = 65536
 _TENTATIVE = "[tentative: name-only binding]"
@@ -112,6 +114,7 @@ class SyncBatch(msgspec.Struct):
     changes: list[FileExtract] = []
     interfaces: dict[str, dict[str, Any]] = {}
     ts_cache: TsCache = {}
+    file_stats: dict[str, RepoStatCache] = {}
     aliases: dict[tuple[str, str], dict[str, list[AliasOrigin]]] = {}
     errors: dict[tuple[str, str], dict[str, str]] = {}
     test_files: dict[str, dict[str, int]] = {}
@@ -129,6 +132,7 @@ class SyncCursor(msgspec.Struct, frozen=True):
     seeded_controls: int
     prior_interfaces_raw: str
     ts_cache: TsCache
+    file_stats: dict[str, RepoStatCache] = {}
 
 
 class SyncPlan(msgspec.Struct, frozen=True):
@@ -328,6 +332,14 @@ def load_sync_cursor(conn: sqlite3.Connection, *, full: bool, extraction_revisio
     ts_cache: TsCache = (
         {} if upgrade or full else _read_meta_json(conn, "source:ts-cache", {}, schema=TsCache)
     )
+    file_stats: dict[str, RepoStatCache] = (
+        {}
+        if full
+        else {
+            k.removeprefix("source:stat:"): msgspec.json.decode(v, type=RepoStatCache)
+            for k, v in conn.execute("SELECT key,value FROM meta WHERE key GLOB 'source:stat:*'")
+        }
+    )
     tf = meta.get("files", {}) if ok else {}
     return SyncCursor(
         gen,
@@ -340,6 +352,7 @@ def load_sync_cursor(conn: sqlite3.Connection, *, full: bool, extraction_revisio
         int(meta.get("seeded_controls", 0)),
         prior_raw,
         ts_cache,
+        file_stats,
     )
 
 
@@ -1079,6 +1092,9 @@ def commit_sync(
                 _index_file(conn, change, saved)
             _write_meta_json(conn, "source:interfaces", batch.interfaces)
             _write_meta_json(conn, "source:ts-cache", batch.ts_cache)
+            conn.executemany("DELETE FROM meta WHERE key=?", (("source:stat:" + r,) for (r,) in stale))
+            for repo_id, stat_cache in batch.file_stats.items():
+                _write_meta_json(conn, "source:stat:" + repo_id, stat_cache)
             _link(conn, churn, {e.fact.subject for e in prepared.entries}, batch.aliases, batch.errors)
             if batch.full:
                 conn.execute("INSERT INTO code_fts(code_fts) VALUES('rebuild')")

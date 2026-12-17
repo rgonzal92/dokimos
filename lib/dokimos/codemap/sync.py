@@ -6,6 +6,7 @@ import shutil
 import sqlite3
 import stat
 import subprocess
+import time
 from collections import Counter
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -29,6 +30,7 @@ SKIP = {".git", ".dokimos", "node_modules", "dist", "build", "bin", "obj", ".ven
 SUFFIXES = {".ts", ".tsx", ".js", ".jsx", ".cs", ".graphql", ".gql"}
 _TS_SUFFIXES = frozenset({".ts", ".tsx", ".js", ".jsx"})
 ASSETS = {".json", ".svg", ".png"}
+_RACY_WINDOW_NS = 2_000_000_000
 
 
 def git(root: Path, *args: str) -> str | None:
@@ -45,18 +47,41 @@ def git(root: Path, *args: str) -> str | None:
     return None
 
 
-def _files(root: Path, run_git: GitRunner | None = None) -> Iterator[str]:
-    tracked = (run_git or git)(
-        root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "."
-    )
-    if tracked is not None:
-        yield from sorted(set(tracked.split("\0")) - {""})
-    else:
-        for folder, dirs, files in root.walk():
-            dirs[:] = sorted(set(dirs) - SKIP)
-            prefix = "" if folder == root else folder.relative_to(root).as_posix() + "/"
-            for name in sorted(files):
-                yield prefix + name
+def _walk_scandir(root_str: str) -> Iterator[tuple[str, str, os.stat_result]]:
+    root_real = os.path.realpath(root_str)
+    sep = os.sep
+    stack: list[tuple[str, str]] = [(root_str, "")]
+    while stack:
+        folder, prefix = stack.pop()
+        if prefix:
+            rel = prefix[:-1] if sep == "/" else prefix[:-1].replace("/", sep)
+            if os.path.realpath(folder) != root_real + sep + rel:
+                continue
+        try:
+            with os.scandir(folder) as it:
+                entries = sorted(it, key=lambda e: e.name)
+        except OSError:
+            continue
+        dirs: list[tuple[str, str]] = []
+        for entry in entries:
+            name = entry.name
+            if name in SKIP:
+                continue
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    dirs.append((entry.path, prefix + name + "/"))
+                    continue
+                ext = os.path.splitext(name)[1]
+                if ext not in SUFFIXES and ext not in ASSETS:
+                    continue
+                info = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            mode = info.st_mode
+            if stat.S_ISREG(mode) or (stat.S_ISLNK(mode) and config_file(name)):
+                yield prefix + name, entry.path, info
+        for item in reversed(dirs):
+            stack.append(item)
 
 
 def config_file(name: str) -> bool:
@@ -73,11 +98,17 @@ def _present(file: Path) -> bool:
 
 
 def _scan(root: Path, run_git: GitRunner | None = None) -> Iterator[tuple[str, str, os.stat_result]]:
+    tracked = (run_git or git)(
+        root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "."
+    )
+    root_str = str(root)
+    if tracked is None:
+        yield from _walk_scandir(root_str)
+        return
     # Recheck directories on the pre-commit scan, including replacements during parsing.
     direct: dict[tuple[str, int, int], bool] = {}
-    root_str = str(root)
     sep = os.sep
-    for path in _files(root, run_git):
+    for path in sorted(set(tracked.split("\0")) - {""}):
         if SKIP.intersection(path.split("/")):
             continue
         ext = os.path.splitext(path)[1]
@@ -150,7 +181,7 @@ def sync_repos(
         return prior_interfaces
 
     old = dict(cursor.old_files)
-    versions: dict[str, tuple[int, int, int]] = {}
+    versions: dict[str, store.FileStat] = {}
     probes: dict[Path, bool] = {}
     batch = store.SyncBatch(repos, knowledge, full)
     deferred_ts: list[
@@ -168,6 +199,16 @@ def sync_repos(
         repo_cached: dict[str, ts.Module] | None = None
         if cached_meta is None:
             repo_cached = get_prior_interfaces().get(repo.id, {})
+        scan_start_ns = time.time_ns()
+        prev_stat_entry = cursor.file_stats.get(repo.id) if not full and same_repo else None
+        prev_stats = prev_stat_entry[1] if prev_stat_entry else {}
+        prev_cutoff = (
+            prev_stat_entry[0] - _RACY_WINDOW_NS
+            if prev_stat_entry and prev_stat_entry[0] <= scan_start_ns
+            else None
+        )
+        prev_test_files = cursor.test_files.get(repo.id, {})
+        repo_stats: dict[str, store.FileStat] = {}
         settings: dict[str, bytes] = {}
         repo_configs: list[tuple[str, str]] = []
         assets: set[str] = set()
@@ -175,7 +216,8 @@ def sync_repos(
         ts_unchanged: list[str] = []
         ts_digests: dict[str, str] = {}
         for path, file, info in _scan(root, git_fn):
-            versions[file] = (info.st_ino, info.st_size, info.st_ctime_ns)
+            cur_stat = (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+            versions[file] = cur_stat
             ext = os.path.splitext(path)[1]
             if ext in ASSETS and not config_file(os.path.basename(path)):
                 assets.add(path)
@@ -192,34 +234,58 @@ def sync_repos(
                 repo_configs.append((path, cfg_digest))
                 settings[path] = data if len(data) <= 262144 else b""
                 continue
-            with open(file, "rb") as stream:
-                data = stream.read()
-            digest = blake3(data).hexdigest()
-            batch.manifest.append((repo.id, path, digest))
+            repo_stats[path] = cur_stat
             test = _test(path, repo.role)
-            same = (
-                not full and (test or not cursor.upgrade) and same_repo and old.get((repo.id, path)) == digest
+            can_reuse = (
+                not full
+                and (test or not cursor.upgrade)
+                and same_repo
+                and (not test or path in prev_test_files)
             )
+            file_data: bytes | None = None
+            if (
+                can_reuse
+                and prev_cutoff is not None
+                and prev_stats.get(path) == cur_stat
+                and max(info.st_mtime_ns, info.st_ctime_ns) <= prev_cutoff
+                and (repo.id, path) in old
+            ):
+                digest = old[repo.id, path]
+                same = True
+            else:
+                with open(file, "rb") as stream:
+                    file_data = stream.read()
+                digest = blake3(file_data).hexdigest()
+                same = can_reuse and old.get((repo.id, path)) == digest
+            batch.manifest.append((repo.id, path, digest))
             if test:
                 counts = batch.test_files.setdefault(repo.id, {})
-                same = same and path in cursor.test_files.get(repo.id, {})
                 if same:
-                    counts[path] = cursor.test_files[repo.id][path]
+                    counts[path] = prev_test_files[path]
             elif ext in _TS_SUFFIXES:
                 ts_digests[path] = digest
                 if same and (cached_meta is not None or (repo_cached is not None and path in repo_cached)):
                     ts_unchanged.append(path)
                 else:
-                    ts_changed[path] = data.decode("utf-8-sig", errors="replace")
+                    if file_data is None:
+                        with open(file, "rb") as stream:
+                            file_data = stream.read()
+                    ts_changed[path] = file_data.decode("utf-8-sig", errors="replace")
                 continue
             if same:
                 del old[repo.id, path]
                 batch.reused += 1
                 continue
-            symbols, seeds, skipped = parse_file(path, repo.role, data.decode("utf-8-sig", errors="replace"))
+            if file_data is None:
+                with open(file, "rb") as stream:
+                    file_data = stream.read()
+            symbols, seeds, skipped = parse_file(
+                path, repo.role, file_data.decode("utf-8-sig", errors="replace")
+            )
             if test:
                 batch.test_files[repo.id][path] = skipped
             batch.changes.append(store.FileExtract(repo.id, path, digest, ext[1:], symbols, seeds))
+        batch.file_stats[repo.id] = (scan_start_ns, repo_stats)
 
         repo_probes: dict[str, bool] = {}
 
@@ -320,7 +386,7 @@ def sync_repos(
             churn.update((key, p) for p in paths)
         # Check inputs after the slow parse/history pass and serialize competing publications.
         current = {
-            file: (info.st_ino, info.st_size, info.st_ctime_ns)
+            file: (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
             for state in batch.updated_repos.values()
             for _, file, info in _scan(Path(state.root), git_fn)
         }
