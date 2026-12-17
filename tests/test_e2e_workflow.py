@@ -28,7 +28,7 @@ def test_plugin_contract(tmp_path: Path) -> None:
     assert entry["source"] == "./"
     assert (ROOT / entry["source"]).resolve() == ROOT
     skills = {path.parent.name for path in (ROOT / "skills").glob("*/SKILL.md")}
-    assert skills == {"setup", "map", "explain", "impact", "test", "bug-hunt", "debrief", "audit"}
+    assert skills == {"setup", "map", "explain", "impact", "findings", "test", "bug-hunt", "debrief", "audit"}
     assert "/dokimos:audit" in (ROOT / "README.md").read_text()
     for name in skills:
         metadata = (ROOT / "skills" / name / "SKILL.md").read_text().split("---")[1]
@@ -114,7 +114,7 @@ def test_plugin_contract(tmp_path: Path) -> None:
             assert phrase in rules.lower() if phrase != "BLOCKED" else phrase in rules
     tools: set[str] = set()
     commands = set()
-    for name in ("map", "explain", "impact", "bug-hunt", "test"):
+    for name in ("map", "explain", "impact", "findings", "bug-hunt", "test"):
         text = (ROOT / "skills" / name / "SKILL.md").read_text()
         assert text.startswith(f"---\nname: {name}\ndescription: ") and len(text.splitlines()) < 60
         assert "Never write to Jira" in text and "repository-wide searches" in text
@@ -123,9 +123,12 @@ def test_plugin_contract(tmp_path: Path) -> None:
         if name == "map":
             assert all(key in text for key in ("test_files", "skipped_unbound", "seeded_controls"))
             assert "skills/explain/SKILL.md" in text and "browser_" not in text
-        if name in ("explain", "impact"):
+        if name in ("explain", "impact", "findings"):
             assert "browser_" not in text and "map sync" not in text and "finding add" not in text
+        if name in ("explain", "impact"):
             assert "/dokimos:map" in text and "map_query" in text
+        if name == "findings":
+            assert "Never treat an unreadable store as empty" in text and "Never open, copy or upload" in text
         if name == "test":
             assert "missing criteria" in text and "BLOCKED" in text
         if name in ("bug-hunt", "test"):
@@ -151,6 +154,8 @@ def test_plugin_contract(tmp_path: Path) -> None:
         "trace",
         "find",
         "impact",
+        "finding list",
+        "finding show",
     }
 
 

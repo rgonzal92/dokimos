@@ -49,6 +49,7 @@ Type these commands yourself in Claude Code and check the Dokimos tools in `/mcp
 - `/dokimos:impact src/Panel.tsx` lists the pages and rules a change can affect.
 - `/dokimos:bug-hunt /orders` hunts for defects on a route.
 - `/dokimos:test PROJ-123` verifies a ticket. Jira access is read-only.
+- `/dokimos:findings` lists saved defects. Add words to search or an ID for details.
 - `/dokimos:audit` reviews tool use, cache reuse and avoidable work in your latest run.
 - `/dokimos:debrief` prepares a redacted summary of Dokimos issues for you to review and copy.
 
