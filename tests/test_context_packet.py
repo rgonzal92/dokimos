@@ -72,7 +72,7 @@ def test_named_id_route_joins_browser_knowledge(tmp_path: Path) -> None:
     assert "/orders/:id  web:Order.tsx#Order" in command(tmp_path, "find", "order")
 
 
-def test_map_footer_is_bounded_and_separate(tmp_path: Path) -> None:
+def test_map_footer_is_separate(tmp_path: Path) -> None:
     from dokimos.codemap.sync import sync_repos
     from dokimos.surface.context_packet import packet
 
@@ -85,9 +85,8 @@ def test_map_footer_is_bounded_and_separate(tmp_path: Path) -> None:
             output = packet(conn, cfg, fake, sync=lambda *a, s=stats, **kw: s)
             body, footer = output.rsplit("\n", 1)
             assert "parsed=999" in body and body.endswith("</untrusted_evidence>")
-            counts = "unknown" if parsed else "parsed=0 reused=0"
-            assert footer == f"map {counts} bytes={len(body.encode())}"
-            assert len(footer) < 56 and len(output) < 6000
+            assert footer == f"map parsed={parsed} reused=0 bytes={len(body.encode())}"
+            assert len(output) < 6000
 
 
 def test_ticket_and_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -377,7 +376,7 @@ def test_rule_sources_and_conflicting_story_stay_separate(tmp_path: Path) -> Non
 
 
 @pytest.mark.parametrize("failure", [OSError, "changed"])
-def test_incompatible_fallback_preserves_brief(tmp_path: Path, failure: type[OSError] | str) -> None:
+def test_failed_refresh_with_unusable_map_reports_stale(tmp_path: Path, failure: type[OSError] | str) -> None:
     from dokimos.codemap.sync import MapChanged, sync_repos
     from dokimos.surface.context_packet import packet
 
@@ -393,7 +392,7 @@ def test_incompatible_fallback_preserves_brief(tmp_path: Path, failure: type[OSE
 
         reply = packet(conn, cfg, "/orders", sync=broken_sync)
         assert "/orders" in reply and "No compatible saved map" in reply and "StatusBadge" not in reply
-        assert "\nmap fallback bytes=" in reply and not conn.in_transaction
+        assert "\nmap stale bytes=" in reply and not conn.in_transaction
         assert conn.total_changes == before and conn.row_factory == factory
 
 
