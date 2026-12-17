@@ -10,7 +10,7 @@ import msgspec
 
 from dokimos.codemap.trace import _format as fmt
 from dokimos.codemap.trace._format import Budget, Fact, Gap
-from dokimos.core.endpoints import normalize_route
+from dokimos.core.endpoints import declared_page_route
 from dokimos.core.models import Effect
 from dokimos.core.sanitize import shown as safe
 from dokimos.store import codemap_store as store
@@ -498,7 +498,7 @@ class _Explanation:
                 if writers and not editors:
                     run.add_gap("No mapped editor for " + safe(key))
                 for idx, path in sorted(editors.items(), key=lambda pair: pair[1]):
-                    route = safe(normalize_route(path))
+                    route = safe(declared_page_route(path))
                     msg = f"Possible editor {route} for {safe(key)} ({safe(g.nodes[idx].site)})"
                     self.facts.append(Fact(msg, tier=2))
         try:
@@ -681,7 +681,7 @@ def _find_phrase(run: Run, g: store.SourceGraph, phrase: str) -> tuple[tuple[int
             if not primary and not hit:
                 score = 1
             tag = "name match" if hit else "path or alias lead"
-            reasons.append((-score, f"{safe(normalize_route(path))}  {safe(node.key)}  {tag}"))
+            reasons.append((-score, f"{safe(declared_page_route(path))}  {safe(node.key)}  {tag}"))
             if primary and terms <= covered:
                 qualified[candidate] = root
     # Only fold descendants that have no independent path to a route.
@@ -715,7 +715,7 @@ def _find_phrase(run: Run, g: store.SourceGraph, phrase: str) -> tuple[tuple[int
                 for path in routes.values():
                     hit_count = len(store.words(node.item.name) & terms)
                     reasons.append(
-                        (-hit_count, f"{safe(normalize_route(path))}  {safe(node.key)}  possible match")
+                        (-hit_count, f"{safe(declared_page_route(path))}  {safe(node.key)}  possible match")
                     )
     leads = g.control_leads(terms, run.add_gap) + [s for _, s in sorted(reasons)]
     if not leads:
@@ -876,7 +876,7 @@ def subject(run: Run, g: store.SourceGraph, key: str, *, criterion: bool) -> lis
     roots = report.consumers(starts)
     tag = "Possible Page " if report.nodes & g.unavailable.keys() else "Related Page "
     for root, path in sorted(roots.items(), key=lambda pair: pair[1]):
-        report.head.append(f"{tag}{safe(normalize_route(path))} ({safe(g.nodes[root].site)})")
+        report.head.append(f"{tag}{safe(declared_page_route(path))} ({safe(g.nodes[root].site)})")
     if starts:
         report.refs.add(report.citation(min((g.nodes[i] for i in starts), key=lambda n: n.key)))
     return report.render()

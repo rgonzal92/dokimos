@@ -12,8 +12,8 @@ from typing import Any, Literal
 import msgspec
 
 from dokimos.core.config import KnowledgeInput, Repo, WorkspaceConfig
+from dokimos.core.endpoints import declared_page_route, normalize_route
 from dokimos.core.endpoints import matches as endpoint_matches
-from dokimos.core.endpoints import normalize_route
 from dokimos.core.models import AliasOrigin, Locator, Symbol, package_import
 from dokimos.core.sanitize import evidence_text, shown, shown_pattern
 from dokimos.store import db
@@ -616,7 +616,10 @@ def _index_file(conn: sqlite3.Connection, entry: FileExtract, saved: int) -> Non
                 ((node_id, *rule) for rule in item.rules),
             )
         if item.kind == "route":
-            conn.execute("INSERT INTO page_nodes VALUES(?,?)", (nav.ensure_page(conn, item.name), node_id))
+            conn.execute(
+                "INSERT INTO page_nodes VALUES(?,?)",
+                (nav.ensure_page(conn, declared_page_route(item.name)), node_id),
+            )
 
 
 def _seed_navigation(conn: sqlite3.Connection, stamp: int) -> int:

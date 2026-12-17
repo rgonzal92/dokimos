@@ -7,8 +7,8 @@ from collections.abc import Callable
 import msgspec
 
 from dokimos.core.config import WorkspaceConfig
+from dokimos.core.endpoints import declared_page_route, normalize_route
 from dokimos.core.endpoints import matches as endpoint_matches
-from dokimos.core.endpoints import normalize_route
 from dokimos.core.sanitize import shown
 from dokimos.store import codemap_store as store
 from dokimos.store import db
@@ -65,6 +65,10 @@ _BACKWARD_SQL = {
         "AND (d.kind!='function' OR e.kind='inner')"
     ),
 }
+
+
+def _label(kind: str, name: str) -> str:
+    return declared_page_route(name) if kind == "route" else name
 
 
 class _ImpactRun:
@@ -130,7 +134,7 @@ class _ImpactRun:
             seen.add(node)
             if missing:
                 self.unavailable.add(node)
-            self.labels[node] = name
+            self.labels[node] = _label(kind, name)
             if kind == "function":
                 self.helpers.add(node)
                 continue
@@ -160,7 +164,7 @@ class _ImpactRun:
         ):
             if unavail:
                 self.unavailable.add(node)
-            self.labels[node] = name
+            self.labels[node] = _label(kind, name)
             if kind == "function":
                 self.helpers.add(node)
             elif kind == "component":
@@ -178,7 +182,7 @@ class _ImpactRun:
             if unavail:
                 self.unavailable.add(node)
             if node not in self.competing:
-                self.labels[node] = name
+                self.labels[node] = _label(kind, name)
             if kind == "function":
                 self.helpers.add(node)
             elif kind == "component":
@@ -198,7 +202,7 @@ class _ImpactRun:
             (included,),
         ):
             anchor = shown(f"{row['repo_id']}:{row['rel_path']}:{row['line']}")
-            label = f"{row['kind']} {row['name']} ({anchor})"
+            label = f"{row['kind']} {_label(row['kind'], row['name'])} ({anchor})"
             if row["kind"] == "api" and (endpoint := store._safe_symbol(row["attrs"])):
                 label = store._api_label(endpoint, anchor)
                 if row["node_id"] in self.endpoints:
@@ -260,7 +264,12 @@ def compute_impact(
         raise ValueError("Expected a positive page limit")
     store.check_workspace(conn, cfg)
     targets = [target] if isinstance(target, str) else target
-    names = {x for x in targets for x in ((x, normalize_route(x)) if x.startswith("/") else (x,))}
+    # A route target names its Page, never an old row filed under the route's written name.
+    names = {
+        x
+        for x in targets
+        for x in ((declared_page_route(x), normalize_route(x)) if x.startswith("/") else (x,))
+    }
     t = _ImpactRun(conn, targets, names)
     t.match_targets()
     pages = conn.execute(
@@ -286,10 +295,11 @@ def compute_impact(
         return Impact(chain=tuple(sorted(t.notes)))
 
     t.roots = {p["node_id"]: p["page_id"] for p in pages if p["route_pattern"] in names and p["node_id"]}
-    fwd_seeds = t.start | set(t.roots)
+    # A record URL reaches its declared route through the Page, not by the route's written name.
+    t.start.update(t.roots)
     edge_set: set[tuple[int, int, str]] = set()
-    touched: set[int] = set(fwd_seeds)
-    sources: set[int] = set(fwd_seeds)
+    touched: set[int] = set(t.start)
+    sources: set[int] = set(t.start)
 
     def fetch_forward(seeds: set[int], *, cap: int | None) -> list[tuple[int, int, str]] | None:
         visited = set(seeds)
@@ -342,7 +352,7 @@ def compute_impact(
             frontier = nxt
         return True
 
-    ok = fetch_forward(fwd_seeds, cap=_WIDE_LIMIT) is not None
+    ok = fetch_forward(t.start, cap=_WIDE_LIMIT) is not None
     if ok:
         biz_adj: dict[int, list[int]] = defaultdict(list)
         for s, d, k in edge_set:
@@ -550,7 +560,7 @@ def compute_impact(
             related.add(next((n for n in reversed(steps) if n in t.components), via))
         if len(chosen) == top:
             break
-    if not full_scan and (extra_related := related - fwd_seeds):
+    if not full_scan and (extra_related := related - t.start):
         added = fetch_forward(extra_related, cap=None)
         if added:
             t.hydrate({n for s, d, _ in added for n in (s, d)})

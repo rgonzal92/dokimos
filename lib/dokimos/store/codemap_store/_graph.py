@@ -13,8 +13,8 @@ from typing import Any, Literal
 import msgspec
 
 from dokimos.core.config import WorkspaceConfig
+from dokimos.core.endpoints import declared_page_route, normalize_route
 from dokimos.core.endpoints import matches as endpoint_matches
-from dokimos.core.endpoints import normalize_route
 from dokimos.core.models import Effect, Symbol, package_import
 from dokimos.core.sanitize import shown
 from dokimos.store import codemap_store as store
@@ -582,9 +582,8 @@ class SourceGraph:
             return {}
         return dict(
             self._conn.execute(
-                """SELECT n.node_id,p.route_pattern FROM code_nodes n JOIN pages p ON p.route_pattern=n.name
-                   JOIN page_nodes pn ON pn.page_id=p.page_id AND pn.node_id=n.node_id
-                   WHERE n.node_id IN (SELECT value FROM json_each(?))""",
+                """SELECT pn.node_id,p.route_pattern FROM page_nodes pn JOIN pages p USING(page_id)
+                   WHERE pn.node_id IN (SELECT value FROM json_each(?))""",
                 (store._ids(routes),),
             )
         )
@@ -654,9 +653,9 @@ class SourceGraph:
             if p == normalized:
                 notes.append("Saved Page without a source root. Effects unknown.")
             elif compatible_route(p, normalized):
-                notes.append("Possible parameter match " + shown(normalize_route(p)) + " (separate Page)")
+                notes.append("Possible parameter match " + shown(declared_page_route(p)) + " (separate Page)")
             elif path.endswith(p) and p != "/":
-                notes.append("Parent unknown " + shown(normalize_route(p)))
+                notes.append("Parent unknown " + shown(declared_page_route(p)))
         return set(), notes
 
     def search_ids(
@@ -733,14 +732,14 @@ class SourceGraph:
             if not all(any(n in hay for n in group) for group in needles):
                 continue
             if terms <= words(raw):
-                result.append(shown(normalize_route(path)) + " saved control, effects unknown")
+                result.append(shown(declared_page_route(path)) + " saved control, effects unknown")
                 if ":" in path:
                     if all_pages is None:
                         sql = "SELECT route_pattern FROM pages ORDER BY route_pattern LIMIT 2000"
                         all_pages = [r[0] for r in self._conn.execute(sql)]
                     for other in all_pages:
                         if other != path and compatible_route(path, other):
-                            result.append(shown(normalize_route(other)) + " parameter-compatible only")
+                            result.append(shown(declared_page_route(other)) + " parameter-compatible only")
             if len(result) >= 5:
                 break
         return result

@@ -8,7 +8,7 @@ from typing import Literal
 
 import msgspec
 
-from dokimos.core.endpoints import normalize_route
+from dokimos.core.endpoints import declared_page_route, normalize_route
 from dokimos.core.models import Effect, Symbol
 from dokimos.core.sanitize import PRIVATE, evidence_text, fence, shown_pattern
 from dokimos.core.sanitize import shown as safe
@@ -57,6 +57,8 @@ class Fact(msgspec.Struct, frozen=True):
 def title(item: Symbol) -> str:
     if item.kind not in {"api", "route"}:
         return safe(item.name)
+    if item.kind == "route":
+        return shown_pattern(declared_page_route(item.name))
     return shown_pattern(normalize_route(item.name.partition(" ")[0]))
 
 
