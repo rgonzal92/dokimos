@@ -190,9 +190,17 @@ class _ImpactRun:
             elif kind == "operation":
                 self.operations.add(node)
 
-    def format_chain(self, markers: Callable[..., str]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    def format_chain(
+        self, markers: Callable[..., str], pages: set[int]
+    ) -> tuple[tuple[str, ...], tuple[str, ...]]:
         included = store._ids(self.reachable)
-        chain, rules = sorted(self.notes), []
+        chain, rules, constraints = sorted(self.notes), list[tuple[tuple[bool, int], str]](), []
+        # Conditions nearest a shown Page come first, so a full rules section keeps them.
+        near = store._paths_from(self.graph, pages)
+
+        def distance(node: int) -> tuple[bool, int]:
+            return node not in near, len(near.get(node) or self.reachable[node])
+
         direct: list[tuple[int, str]] = []
         matches: list[tuple[str, str]] = []
         for row in self.conn.execute(
@@ -208,10 +216,11 @@ class _ImpactRun:
                 if row["node_id"] in self.endpoints:
                     chain.extend(store._api_callers(self.conn, row["node_id"], endpoint))
             if row["kind"] == "guard":
-                rules.append(f"{describe_rule('', 'guard', row['name'])} ({anchor})")
+                rule = describe_rule("", "guard", row["name"])
+                rules.append((distance(row["node_id"]), f"{rule} ({anchor})"))
                 continue
             if row["kind"] in {"flag", "query_param", "storage_key"}:
-                rules.append(label)
+                rules.append((distance(row["node_id"]), label))
                 continue
             node, conditions = row["node_id"], {}
             if node in self.roots:
@@ -256,8 +265,9 @@ class _ImpactRun:
             WHERE node_id IN (SELECT value FROM json_each(?)) ORDER BY repo_id,rel_path,line,field,rule""",
             (included,),
         ):
-            rules.append(f"{describe_rule(field, rule, value)} ({shown(f'{repo}:{path}:{line}')})")
-        return tuple(chain), tuple(rules)
+            constraints.append(f"{describe_rule(field, rule, value)} ({shown(f'{repo}:{path}:{line}')})")
+        # Field Constraints lead: they seed validation cases.
+        return tuple(chain), (*constraints, *(line for _, line in sorted(rules, key=lambda r: r[0])))
 
 
 def compute_impact(
@@ -586,7 +596,7 @@ def compute_impact(
         t.notes.add(f"partial: paths deeper than {_DIRECT_MAX_HOPS} links not checked. Check source.")
     if overflow:
         t.notes.add("partial: paths deeper than 6 links not checked. Check source.")
-    chain, rules = t.format_chain(markers)
+    chain, rules = t.format_chain(markers, {p["node_id"] for p in chosen if p["node_id"]})
     impacted = tuple(
         ImpactedPage(
             p["page_id"], p["route_pattern"], p["churn_30d"], p["frame_chain"] or "", t.reasons[p["page_id"]]

@@ -10,7 +10,7 @@ from urllib.parse import urljoin
 
 from dokimos.codemap.sync import GitRunner, MapChanged, git, sync_repos
 from dokimos.core.config import Repo, WorkspaceConfig
-from dokimos.core.sanitize import cap_lines, fence
+from dokimos.core.sanitize import cap_lines, evidence_text, fence
 from dokimos.jira.client import Ticket, read_ticket, ticket_key
 from dokimos.store import codemap_store as store
 from dokimos.store import db
@@ -26,6 +26,17 @@ SECTIONS = (
     ("Cached Locators (effects unknown)", 500),
     ("Known Open Findings", 350),
 )
+
+
+def _fit_rules(lines: list[str], size: int) -> list[str]:
+    """Keep whole leading lines within `size` and say how many rules were left out."""
+    lines = [x for x in lines if x]
+    # fence also stops at 55 lines, so leave room for the notice.
+    for keep in range(min(len(lines), 54), -1, -1):
+        notice = [f"{len(lines) - keep} more rules: run trace"] if keep < len(lines) else []
+        if len("\n".join(map(evidence_text, [*lines[:keep], *notice]))) <= size:
+            return [*lines[:keep], *notice]
+    return lines
 
 
 def _touched_args(key: str) -> tuple[str, ...]:
@@ -215,7 +226,8 @@ def _render(
     files = touched
     if key and targets and not touched:
         files = ["Keyword matches only. Impact is tentative.", *dict.fromkeys(targets)]
-    bodies = (brief, files, pages, impact.chain, [map_state.warning, *impact.rules], controls, bugs)
+    rules = _fit_rules([map_state.warning, *impact.rules], SECTIONS[4][1])
+    bodies = (brief, files, pages, impact.chain, rules, controls, bugs)
     body = "\n\n".join(
         f"## {title}\n"
         + fence(
