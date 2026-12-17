@@ -1,4 +1,4 @@
-"""One shared browser per project. A stale entry is never a reason to take over."""
+"""One Shared Browser per project. A stale entry is never a reason to take over."""
 
 import fcntl
 import os
