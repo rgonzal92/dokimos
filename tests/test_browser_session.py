@@ -2236,6 +2236,13 @@ async def test_short_refs_travel_with_snapshot_id(app: Harness) -> None:
     stale = await app.act([Step("click", "text:Count"), Step("click", button)], snapshot_id=snapshot_id)
     assert not stale.ok and stale.steps_completed == 0 and "Stale reference (" in str(stale.error)
     assert await app.page.evaluate("hits") == 2
+    # snapshot_id is checked only when it gave a short ref its ID, but its format is always checked.
+    assert (await app.act([Step("click", "text:Count")], snapshot_id=snapshot_id)).ok
+    assert await app.page.evaluate("hits") == 3
+    malformed = await app.act([Step("click", "text:Count")], snapshot_id="x")
+    assert not malformed.ok and "Copy snapshot_id" in str(malformed.error)
+    with pytest.raises(ValueError, match="Copy snapshot_id"):
+        await app.snapshot(snapshot_id="x")
     newer = snapshot_id_of(await app.snapshot())
     assert (await app.act([HOME])).ok
     for old in (snapshot_id, newer):
