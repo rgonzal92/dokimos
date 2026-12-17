@@ -14,6 +14,7 @@ from dokimos import __version__
 from dokimos.surface.mcp_server import TOOLS
 from mcp_client import launch
 from sample_code import command, workspace
+from synthetic_app import snapshot_id_of
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -557,7 +558,7 @@ def _ref(snapshot: str, label: str) -> str:
     """Return a full ref, the snapshot ID from the first line joined to the row's short ref."""
     match = re.search(r"(?m)^ *((?:f\d+)?e\d+) " + label, snapshot)
     assert match, snapshot
-    return snapshot.partition("\n")[0].removeprefix("snapshot=") + ":" + match[1]
+    return snapshot_id_of(snapshot) + ":" + match[1]
 
 
 @pytest.mark.asyncio

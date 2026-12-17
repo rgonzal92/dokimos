@@ -19,6 +19,11 @@ def system_browser() -> str:
     pytest.fail("Browser tests require system Chrome, Edge or Chromium. No browser was downloaded.")
 
 
+def snapshot_id_of(snapshot: str) -> str:
+    """Read the snapshot ID from a snapshot's first line, such as s12 from snapshot=s12."""
+    return snapshot.partition("\n")[0].removeprefix("snapshot=")
+
+
 def reply(path: str, port: int, frame_port: int) -> tuple[int, str, str]:
     html = "Content-Type: text/html; charset=utf-8"
     if path == "/owner-login":

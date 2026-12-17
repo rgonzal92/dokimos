@@ -31,7 +31,7 @@ from dokimos.core.models import Locator as SavedLocator
 from dokimos.core.models import MacroStep as Step
 from dokimos.store import db
 from dokimos.store import navigation as nav
-from synthetic_app import serve, system_browser
+from synthetic_app import serve, snapshot_id_of, system_browser
 
 pytestmark = pytest.mark.asyncio(loop_scope="module")
 HOME = Step("goto", "/items/1")
@@ -161,7 +161,7 @@ async def app(browser: Harness) -> Harness:
 
 def long_refs(tree: str) -> str:
     """Join each row's short refs to the snapshot ID on the first line, giving refs that work alone."""
-    sid = tree.partition("\n")[0].removeprefix("snapshot=")
+    sid = snapshot_id_of(tree)
     return re.sub(
         r"(?m)^( *)((?:f\d+)?e\d+)(?: (f\d+))?(?= )",
         lambda m: f"{m[1]}{sid}:{m[2]}" + (f" {sid}:{m[3]}" if m[3] else ""),
@@ -2089,7 +2089,7 @@ async def test_field_delivery(numbers: Harness) -> None:
             cursor = part.split("next=")[1].split()[0]
             part = await numbers.snapshot(max_lines=1, cursor=cursor)
             tree += "\n" + part
-        sid = tree.partition("\n")[0].removeprefix("snapshot=")
+        sid = snapshot_id_of(tree)
         target = re.findall(r"(?m)^ *(f\d+e\d+) spinbutton Amount", tree)[1]
         assert (await numbers.act([Step("field_state", target)], snapshot_id=sid)).ok
         await numbers.snapshot()
@@ -2178,7 +2178,7 @@ async def test_act_inline_snapshot_and_live_refs(app: Harness) -> None:
     inline = await app.act([Step("goto", "/items/1")], snapshot=True)
     assert inline.ok and isinstance(inline.snapshot, str)
     assert "textbox Note" in inline.snapshot and "button Open" in inline.snapshot
-    sid = inline.snapshot.partition("\n")[0].removeprefix("snapshot=")
+    sid = snapshot_id_of(inline.snapshot)
     note_ref = next(line.split()[0] for line in inline.snapshot.splitlines() if "textbox Note" in line)
     steps = [Step("fill", note_ref, "typed"), Step("eval", value="note.value")]
     used = await app.act(steps, snapshot_id=sid)
