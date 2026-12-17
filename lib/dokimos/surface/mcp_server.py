@@ -40,7 +40,11 @@ STEPS = {
 MAP_MODES = {"enum": get_args(msgspec.structs.fields(MapQuery)[0].type)}
 
 
-def tool(name: str, **properties: Any) -> dict[str, Any]:
+ASK = "Ask user to run /dokimos:test or /dokimos:bug-hunt."
+ASK_FIRST = ASK + " Record prerequisites first."
+
+
+def tool(name: str, description: str, **properties: Any) -> dict[str, Any]:
     required = (
         {"required": ["steps"]}
         if "steps" in properties
@@ -49,19 +53,22 @@ def tool(name: str, **properties: Any) -> dict[str, Any]:
         else {}
     )
     schema = {"type": "object", **required, "properties": properties}
-    hint = "Ask user to run /dokimos:test or /dokimos:bug-hunt."
-    if name != "browser_reset":
-        # The setup skill explains what reset closes and asks first.
-        hint += " Record prerequisites first."
-    if name == "browser_snapshot":
-        hint += " Literal role/label find. Use cursor or info_only=true alone."
-    return {"name": name, "description": hint, "inputSchema": schema}
+    return {"name": name, "description": description, "inputSchema": schema}
 
 
 TOOLS = [
-    tool("browser_act", steps=STEPS, run_id=STRING, screenshot=BOOL, snapshot=BOOL, snapshot_id=STRING),
+    tool(
+        "browser_act",
+        ASK_FIRST,
+        steps=STEPS,
+        run_id=STRING,
+        screenshot=BOOL,
+        snapshot=BOOL,
+        snapshot_id=STRING,
+    ),
     tool(
         "browser_snapshot",
+        ASK_FIRST + " Literal role/label find. Use cursor or info_only=true alone.",
         scope=STRING,
         cursor=STRING,
         max_lines=INT,
@@ -69,9 +76,11 @@ TOOLS = [
         info_only=BOOL,
         snapshot_id=STRING,
     ),
-    tool("browser_reset", reload_auth=BOOL),
+    # The setup skill explains what reset closes and asks first.
+    tool("browser_reset", ASK, reload_auth=BOOL),
     tool(
         "map_query",
+        ASK_FIRST,
         mode=MAP_MODES,
         target=STRING,
         focus=STRING,
