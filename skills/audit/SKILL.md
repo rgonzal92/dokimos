@@ -23,7 +23,7 @@ Accept only this project's visible launcher audit line with version, status=read
 4. Token efficiency — Flag repeated large outputs or context only if the earlier answer still sufficed. Allow clipping, paging and context loss.
 5. Tool choice — Check redundant ticket or findings calls and scripts duplicating visible answers. Allow focused find or subtree reads. Pictures and cached names alone cannot prove reuse.
 6. Browser efficiency — Count batches, requested and completed steps, scoped and whole snapshots and continuation pages separately.
-   Check one outstanding call, abandoned cursors, needless ref refreshes, short refs without their snapshot_id, inferred frame numbers and avoidable splits within 1–20 steps.
+   Check one outstanding call, abandoned cursors, needless ref refreshes, inferred frame numbers and avoidable splits within 1–20 steps.
    Require readiness waits. Preserve decisions, consent, navigation checks, frame changes and evidence boundaries. Outer panels may need a whole view.
 7. Source exploration — For test and explore check context first, citations and at most three targeted reads within 40 lines of cited locations.
    Flag broad agent scans. Allow bounded references in approved roots per chain (5 lookups, 50 locations, 5 binding checks of 2 lines, 200 characters per line). Missing scope or history is unknown.
