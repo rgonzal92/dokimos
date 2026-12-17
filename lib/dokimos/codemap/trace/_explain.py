@@ -635,13 +635,32 @@ def _find_phrase(run: Run, g: store.SourceGraph, phrase: str) -> tuple[tuple[int
     uncertain = run.has_partial_gap()
     g.get(matches, headers=True)
     run.kept = ["Possible match " + safe(g.nodes[i].key) for i in sorted(matches)[:5]]
+    all_reach = g.raw("render" if primary else "backward", matches) if matches else set()
+    batched = bool(matches) and len(all_reach) <= g.max_nodes
+    if batched:
+        g.neighbors(all_reach, False)
+        all_roots = g.roots(all_reach)
+        alt_union = set().union(*g.alternatives.values()) if g.alternatives else set()
+        tent_renders = [(src, dst) for src, kind, dst in g.tentative if kind == "render"]
+    else:
+        all_roots, alt_union, tent_renders = {}, set(), []
     for candidate in sorted(matches):
-        parents = g.walk({candidate}, reverse=True, render=bool(primary))
+        if batched:
+            parents = g.bound({candidate}, all_reach, reverse=True, render=bool(primary))
+            routes = {r: all_roots[r] for r in parents if r in all_roots}
+            is_alt = candidate in alt_union
+            has_tent = any(src in parents and dst in parents for src, dst in tent_renders)
+        else:
+            parents = g.walk({candidate}, reverse=True, render=bool(primary))
+            routes = g.roots(parents)
+            is_alt = any(candidate in group for group in g.alternatives.values())
+            has_tent = any(
+                kind == "render" and src in parents and dst in parents for src, kind, dst in g.tentative
+            )
         run.note_unavailable(g, parents)
         ancestors[candidate] = parents
         node = g.nodes[candidate]
-        routes = g.roots(parents)
-        if any(candidate in group for group in g.alternatives.values()):
+        if is_alt:
             run.add_gap("Ambiguous search binding. Check a qualified definition.", flag="ambiguous")
             uncertain = True
         if not routes:
@@ -651,11 +670,7 @@ def _find_phrase(run: Run, g: store.SourceGraph, phrase: str) -> tuple[tuple[int
                 run.add_gap("No mapped render for " + safe(node.key))
             reasons.append((0, "Unmapped lead " + safe(node.key)))
             continue
-        if (
-            len(routes) > 1
-            or parents & g.contested
-            or any(kind == "render" and src in parents and dst in parents for src, kind, dst in g.tentative)
-        ):
+        if len(routes) > 1 or parents & g.contested or has_tent:
             uncertain = True
             run.add_gap("Ambiguous route or binding. Check a qualified definition.", flag="ambiguous")
         for root, path in routes.items():
@@ -679,15 +694,29 @@ def _find_phrase(run: Run, g: store.SourceGraph, phrase: str) -> tuple[tuple[int
         focus = next(iter(choices))
         return (qualified[focus], focus), []
     if primary:
-        for candidate in sorted(g.search_ids(terms, False, run.add_gap) - primary):
-            parents = g.walk({candidate}, reverse=True)
-            node = g.nodes[candidate]
-            run.note_unavailable(g, parents)
-            for path in g.roots(parents).values():
-                hit_count = len(store.words(node.item.name) & terms)
-                reasons.append(
-                    (-hit_count, f"{safe(normalize_route(path))}  {safe(node.key)}  possible match")
-                )
+        extra = g.search_ids(terms, False, run.add_gap) - primary
+        if extra:
+            ex_reach = g.raw("backward", extra)
+            ex_batched = len(ex_reach) <= g.max_nodes
+            if ex_batched:
+                g.neighbors(ex_reach, False)
+                ex_roots = g.roots(ex_reach)
+            else:
+                ex_roots = {}
+            for candidate in sorted(extra):
+                if ex_batched:
+                    parents = g.bound({candidate}, ex_reach, reverse=True)
+                    routes = {r: ex_roots[r] for r in parents if r in ex_roots}
+                else:
+                    parents = g.walk({candidate}, reverse=True)
+                    routes = g.roots(parents)
+                node = g.nodes[candidate]
+                run.note_unavailable(g, parents)
+                for path in routes.values():
+                    hit_count = len(store.words(node.item.name) & terms)
+                    reasons.append(
+                        (-hit_count, f"{safe(normalize_route(path))}  {safe(node.key)}  possible match")
+                    )
     leads = g.control_leads(terms, run.add_gap) + [s for _, s in sorted(reasons)]
     if not leads:
         return None, ["No match in indexed vocabulary. Check a name or route."]

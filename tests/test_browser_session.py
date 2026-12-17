@@ -1981,6 +1981,9 @@ async def number_ref(app: Harness) -> str:
 
 
 async def test_field_observation(numbers: Harness) -> None:
+    from unittest.mock import patch
+
+    from dokimos.browser import snapshot as snap_mod
     from dokimos.core.models import FieldState
 
     target = await number_ref(numbers)
@@ -1990,7 +1993,9 @@ async def test_field_observation(numbers: Harness) -> None:
         console.error('hidden-sentinel');
         setTimeout(()=>slot.replaceChildren(),600)
     }""")
-    result = await numbers.act([Step("field_state", target)])
+    with patch.object(snap_mod, "_unique_frame", wraps=snap_mod._unique_frame) as unique_fn:
+        result = await numbers.act([Step("field_state", target)])
+    assert unique_fn.call_count <= 3
     assert result.ok and result.steps_completed == 1
     assert result.field_state == FieldState(
         "number", True, True, True, True, True, "false", "visible", "inactive"
@@ -2049,12 +2054,19 @@ async def test_field_pin_drift_and_ambiguity(numbers: Harness) -> None:
 
 
 async def test_field_delivery(numbers: Harness) -> None:
+    from unittest.mock import patch
+
+    from dokimos.browser.snapshot import _FieldPin
+
     await numbers.page.frames[-1].evaluate("slot.remove()")
     page_id = nav.ensure_page(numbers.conn, "/items/:id")
     nav.upsert_locator(numbers.conn, SavedLocator(page_id, "sample", test_id="sample"))
     known_raw = (await number_ref(numbers)).partition(":")[2]
     for query in (None, "Amount"):
-        first = await numbers.snapshot(max_lines=1, find=query)
+        with patch.object(_FieldPin, "valid", wraps=_FieldPin.valid, autospec=True) as valid_fn:
+            first = await numbers.snapshot(max_lines=1, find=query)
+        # First slice delivers no spinbutton ref, so Snapshot.capture skips pin.valid().
+        assert valid_fn.call_count == 0
         gen = first.split("next=")[1].split(":")[0]
         assert not (await numbers.act([Step("field_state", f"{gen}:{known_raw}")])).ok
         tree = await numbers.snapshot(max_lines=1, find=query)

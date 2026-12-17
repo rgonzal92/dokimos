@@ -1024,3 +1024,37 @@ export function Leaf(){useGenerated();useQuery(Hand)}""",
         out = command(tmp_path, "trace", "/orders")
         assert "lib/hand.ts" in out and "lib/fragments.ts" in out and "other/copy" not in out, out
         assert ("__generated__/graphql.ts" in out) != missing, out
+
+
+def test_phrase_search_bounded_queries_and_variant_controls(tmp_path: Path) -> None:
+    from dokimos.codemap.sync import sync_repos
+    from dokimos.core.models import Locator
+    from dokimos.store import navigation
+
+    cfg = workspace(tmp_path)
+    web = tmp_path / "web"
+    for i in range(25):
+        (web / f"LeafView{i}.tsx").write_text(
+            f"export function LeafView{i}(){{return <span/>}}\n"
+            f'const r{i}=<Route path="/leaf/{i}" element={{<LeafView{i}/>}}/>;\n'
+        )
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        page_id = navigation.ensure_page(conn, "/orders")
+        navigation.upsert_locator(conn, Locator(page_id, "saving order", test_id="saveOrderBtn"))
+        queries = 0
+
+        def trace_sql(_stmt: str) -> None:
+            nonlocal queries
+            queries += 1
+
+        conn.set_trace_callback(trace_sql)
+        try:
+            broad = explain(conn, cfg, "view leaf", kind="phrase")
+        finally:
+            conn.set_trace_callback(None)
+        assert "Choose a Page or definition." in broad and "/leaf/" in broad
+        # Batched reverse walk avoids per-candidate SQLite fan-out (~20 queries instead of 150+).
+        assert queries <= 45
+        variant_lead = explain(conn, cfg, "save order", kind="phrase")
+        assert "/orders saved control, effects unknown" in variant_lead

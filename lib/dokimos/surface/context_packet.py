@@ -3,11 +3,12 @@
 import re
 import sqlite3
 from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urljoin
 
 from dokimos.codemap.sync import GitRunner, MapChanged, git, sync_repos
-from dokimos.core.config import WorkspaceConfig
+from dokimos.core.config import Repo, WorkspaceConfig
 from dokimos.core.sanitize import cap_lines, fence
 from dokimos.jira.client import Ticket, read_ticket, ticket_key
 from dokimos.store import codemap_store as store
@@ -26,14 +27,22 @@ SECTIONS = (
 )
 
 
+def _touched_args(key: str) -> tuple[str, ...]:
+    grep = f"--grep=(^|[^[:alnum:]]){key}([^[:alnum:]]|$)"
+    return ("log", "--extended-regexp", grep, "--format=", "--name-only", "-z", "--relative")
+
+
+def _touched_repo(repo: Repo, args: tuple[str, ...], git_fn: GitRunner) -> set[str]:
+    log = git_fn(Path(repo.root).expanduser(), *args)
+    return {f"{repo.id}:{p}" for p in (log or "").split("\0") if p}
+
+
 def _touched(config: WorkspaceConfig, key: str, run_git: GitRunner | None = None) -> list[str]:
     git_fn = git if run_git is None else run_git
-    grep = f"--grep=(^|[^[:alnum:]]){key}([^[:alnum:]]|$)"
-    args = ("log", "--extended-regexp", grep, "--format=", "--name-only", "-z", "--relative", "--", ".")
+    args = _touched_args(key)
     paths: set[str] = set()
     for repo in config.repos:
-        log = git_fn(Path(repo.root).expanduser(), *args)
-        paths.update(f"{repo.id}:{p}" for p in (log or "").split("\0") if p)
+        paths.update(_touched_repo(repo, args, git_fn))
     return sorted(paths)
 
 
@@ -53,29 +62,52 @@ def packet(
     fetch_ticket: Callable[..., Ticket] = read_ticket,
     run_git: GitRunner | None = None,
 ) -> str:
+    key = ticket_key(target, config.jira)
+    need_ticket = bool(key or paste is not None)
+    git_fn = git if run_git is None else run_git
     sync_kwargs: dict[str, object] = {"knowledge": config.knowledge}
     if run_git is not None:
         sync_kwargs["run_git"] = run_git
-    try:
+
+    def run_sync() -> tuple[str, str]:
         try:
-            stats = sync(conn, config.repos, **sync_kwargs)
+            try:
+                stats = sync(conn, config.repos, **sync_kwargs)
+            except MapChanged:
+                stats = sync(conn, config.repos, **sync_kwargs)
+            mapping_str = f"parsed={stats.parsed} reused={stats.reused}"
+            warn_str = (
+                f"unresolved={stats.unresolved} alias={stats.alias} warnings={stats.warnings}"
+                if stats.warnings
+                else ""
+            )
+            return mapping_str, warn_str
         except MapChanged:
-            stats = sync(conn, config.repos, **sync_kwargs)
-        mapping = f"parsed={stats.parsed} reused={stats.reused}"
-        warning = (
-            f"unresolved={stats.unresolved} alias={stats.alias} warnings={stats.warnings}"
-            if stats.warnings
-            else ""
-        )
-    except MapChanged:
-        mapping = "fallback"
-        warning = "[WARN] Sources changed during refresh. Using the last saved map."
-    except OSError:
-        mapping = "fallback"
-        warning = "[WARN] Source folder unavailable. Using the last saved map."
-    key = ticket_key(target, config.jira)
-    ticket = fetch_ticket(key, config.jira, paste) if key or paste is not None else Ticket(target, "", "", "")
-    touched = _touched(config, key, run_git) if key else []
+            return "fallback", "[WARN] Sources changed during refresh. Using the last saved map."
+        except OSError:
+            return "fallback", "[WARN] Source folder unavailable. Using the last saved map."
+
+    workers = int(need_ticket) + (len(config.repos) if key else 0)
+    if workers:
+        args = _touched_args(key) if key else ()
+        with ThreadPoolExecutor(max_workers=min(8, workers)) as pool:
+            ticket_fut: Future[Ticket] | None = (
+                pool.submit(fetch_ticket, key, config.jira, paste) if need_ticket else None
+            )
+            git_futs = (
+                [pool.submit(_touched_repo, repo, args, git_fn) for repo in config.repos] if key else []
+            )
+            # SQLite connection stays strictly on the main thread while I/O overlaps in workers.
+            mapping, warning = run_sync()
+            ticket = ticket_fut.result() if ticket_fut is not None else Ticket(target, "", "", "")
+            paths: set[str] = set()
+            for fut in git_futs:
+                paths.update(fut.result())
+            touched = sorted(paths)
+    else:
+        mapping, warning = run_sync()
+        ticket = Ticket(target, "", "", "")
+        touched = []
     if mapping != "fallback":
         with db.read(conn):
             return _render(conn, config, ticket, target, key, paste, touched, mapping, warning, True)
