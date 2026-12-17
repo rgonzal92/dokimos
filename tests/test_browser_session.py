@@ -13,8 +13,9 @@ from contextlib import asynccontextmanager, closing
 from itertools import count
 from pathlib import Path
 from typing import Any, cast
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
+import msgspec
 import pytest
 import pytest_asyncio
 from playwright.async_api import BrowserContext, Locator, Page, Route, async_playwright
@@ -1307,6 +1308,27 @@ async def test_expiration_and_reset(app: Harness, verified_profile: None) -> Non
         await app.snapshot()
     with auth.profile(app.cfg):
         pass
+
+
+async def test_shared_mode_forgets_local_expiry(app: Harness) -> None:
+    from dokimos.browser.shared.protocol import Reply
+
+    cfg = app.cfg
+    transport = Mock(lost=False, call=AsyncMock(return_value=Reply("ok")))
+    browser = Browser(
+        app.browser.database, load_cfg=lambda: cfg, make_shared=lambda _c, _b: transport, driver=app.driver
+    )
+    try:
+        assert not (await browser.execute(Reset(False))).error
+        expired = (await browser.execute(Act([Step("goto", "/redirect")]))).result
+        assert expired and expired.auth_expired
+        cfg = msgspec.structs.replace(cfg, browser=msgspec.structs.replace(cfg.browser, shared=True))
+        assert (await browser.execute(Reset(True))).text == "ok"
+        invalid = (await browser.execute(Act([Step("field_state", "s1:e1")], screenshot=True))).result
+        assert invalid and invalid.error and "field_state alone" in invalid.error
+        assert not invalid.auth_expired
+    finally:
+        await browser.close()
 
 
 async def test_live_session(app: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
