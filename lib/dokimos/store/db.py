@@ -30,6 +30,7 @@ def snapshot(path: Path, *, seconds: float = 0.25) -> Iterator[sqlite3.Connectio
             raise PermissionError
     uri = path.absolute().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True, timeout=0.05)) as conn:
+        conn.row_factory = sqlite3.Row
         deadline = time.monotonic() + seconds
         conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
         conn.execute("PRAGMA trusted_schema = OFF")
@@ -63,7 +64,7 @@ def inventory(path: Path) -> tuple[int, int, int, int, int]:
         ).fetchone()
         if counts is None or any(type(count) is not int or count < 0 for count in counts):
             raise ValueError
-        return counts
+        return counts[0], counts[1], counts[2], counts[3], counts[4]
 
 
 @contextmanager

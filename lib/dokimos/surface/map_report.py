@@ -3,14 +3,16 @@
 import posixpath
 import re
 import sqlite3
+from collections import Counter
+from collections.abc import Iterable
 from datetime import UTC, datetime
 
 import msgspec
 
-from dokimos.codemap.search import shown
 from dokimos.core import SettingsError
-from dokimos.core.sanitize import evidence_text, fence
-from dokimos.store import bindings, evidence
+from dokimos.core.sanitize import evidence_text, fence, shown
+from dokimos.store import codemap_store as store
+from dokimos.store import evidence
 
 
 def target_label(path: str, ref: str) -> str:
@@ -40,7 +42,7 @@ def warning_page(
     details: bool = False,
 ) -> str:
     targets: dict[tuple[str, str, str], list[str]] = {}
-    groups = bindings.warning_groups(conn, repos, source, targets if details else None)
+    groups = store.warning_groups(conn, repos, source, targets if details else None)
     rows = []
     for (_, ext, kind, label), files in sorted(groups.items()):
         if reason is not None and reason != label:
@@ -64,7 +66,7 @@ def warning_page(
         heading += " and target"
         command += " --details"
     if reason:
-        heading += f"\n{reason} — {bindings.REASONS[reason]}"
+        heading += f"\n{reason} — {store.REASONS[reason]}"
         command += f' --reason "{reason}"'
     digest = evidence.fingerprint(generation, source, repos[source - 1], reason, details, rows)
 
@@ -108,8 +110,34 @@ def warning_page(
     return fence("\n".join(page), max_lines=55)
 
 
+def breakdown(conn: sqlite3.Connection, repos: Iterable[str], source: int | None = None) -> list[str]:
+    groups = sorted(store.warning_groups(conn, repos, source).items())
+    visible = groups[:20] if source is None and len(groups) > 21 else groups
+    rows = [
+        f"Source {n} {ext} {kind}={files.total()} ({reason})" for (n, ext, kind, reason), files in visible
+    ]
+    if len(visible) < len(groups):
+        hidden = groups[20:]
+        sources = sorted({key[0] for key, _ in hidden})
+        numbers = ", ".join(map(str, sources[:5]))
+        if len(sources) > 5:
+            numbers += f" and {len(sources) - 5} more"
+
+        def totals(items: list[tuple[store.WarningGroup, Counter[str]]]) -> str:
+            counts: Counter[str] = Counter()
+            for key, files in items:
+                counts[key[2]] += files.total()
+            return f"unresolved={counts['unresolved']} alias={counts['alias']}"
+
+        rows.append(
+            f"{len(hidden)} groups omitted. Visible {totals(visible)}. Omitted {totals(hidden)}. "
+            f"Sources {numbers}. Use map unresolved --source {sources[0]}."
+        )
+    return rows or ([] if source is None else [f"Source {source} has no unresolved references."])
+
+
 def history_line(conn: sqlite3.Connection, refreshed: int | None = None) -> str:
-    times = dict(conn.execute("SELECT repo_id,last_synced_ms FROM repos"))
+    times, saved = store.read_history(conn)
     if not times:
         return "Git history · no sources"
     latest = max((t for t in times.values() if t is not None and 0 <= t < 253_402_300_800_000), default=None)
@@ -120,9 +148,7 @@ def history_line(conn: sqlite3.Connection, refreshed: int | None = None) -> str:
     line = f"Git history{action} · {when} · "
     unknown = line + "history status not recorded"
     try:
-        stamp, outcomes = msgspec.json.decode(
-            evidence.meta(conn, "source:history"), type=tuple[int, dict[str, str]]
-        )
+        stamp, outcomes = msgspec.json.decode(saved, type=tuple[int, dict[str, str]])
     except (msgspec.DecodeError, RecursionError):
         return unknown
     # A previous build can replace the route counts without updating this metadata.

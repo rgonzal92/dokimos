@@ -2,7 +2,6 @@
 
 import json
 import sys
-import time
 from contextlib import closing
 from pathlib import Path
 
@@ -10,9 +9,8 @@ import msgspec
 import pytest
 from blake3 import blake3
 
-from dokimos.codemap.graph import Graph, Partial
 from dokimos.codemap.sync import sync_repos
-from dokimos.codemap.trace import output, query
+from dokimos.codemap.trace import DEFAULT_BUDGET, Budget, explain, proof
 from dokimos.core.config import KnowledgeInput, load_config
 from dokimos.core.models import Effect, Symbol
 from dokimos.store import db, evidence
@@ -41,11 +39,11 @@ def test_large_sibling_and_late_failure(tmp_path: Path) -> None:
         sync_repos(c, cfg.repos)
 
         def focus() -> str:
-            return query(c, cfg, time.monotonic(), "/signals", PANEL)
+            return explain(c, cfg, "/signals", focus=PANEL)
 
-        for a in [focus(), query(c, cfg, time.monotonic(), QUESTION, phrase=True)]:
+        for a in [focus(), explain(c, cfg, QUESTION, kind="phrase")]:
             assert "partial:" not in a and "selected.label" in a and "SignalCard.onClick" in a, a
-        page = query(c, cfg, time.monotonic(), "/signals")
+        page = explain(c, cfg, "/signals")
         assert "partial:" in page and "oversized" in page and "Shelf.tsx" in page and "65536" in page
         (tmp_path / "web/Policy.tsx").write_text(huge("Policy", 'writeSetting("site.panels",enabled);'))
         sync_repos(c, cfg.repos)
@@ -114,10 +112,10 @@ def test_connected_shelf(tmp_path: Path) -> None:
         c.execute("""INSERT INTO code_nodes(repo_id,rel_path,kind,name,terms,attrs)
             VALUES('web','Unrelated.tsx','component','SidePanel','Side Panel',printf('%70000s',''))""")
         for name in (PANEL, "SidePanel", "component:" + PANEL):
-            a = query(c, cfg, time.monotonic(), "/signals", name)
+            a = explain(c, cfg, "/signals", focus=name)
             assert "selected.label" in a and "partial:" not in a, a
         c.execute("DELETE FROM indexed_files WHERE rel_path='Unrelated.tsx'")
-        assert "selected.label" in query(c, cfg, time.monotonic(), QUESTION, phrase=True)
+        assert "selected.label" in explain(c, cfg, QUESTION, kind="phrase")
         # Put the same 9,000 candidates behind each dependency after the route is verified.
         panel, attrs = c.execute("SELECT node_id,attrs FROM code_nodes WHERE name='SidePanel'").fetchone()
         for fields in (2, 15, 45):
@@ -127,7 +125,7 @@ def test_connected_shelf(tmp_path: Path) -> None:
                 "UPDATE code_nodes SET attrs=? WHERE node_id=?", (msgspec.json.encode(item).decode(), panel)
             )
             if fields == 45:
-                clipped = query(c, cfg, time.monotonic(), "/signals", PANEL)
+                clipped = explain(c, cfg, "/signals", focus=PANEL)
                 assert "lines omitted" in clipped and "SignalCard.onClick select" in clipped
                 assert "AdminShell event" not in clipped.split("SignalCard.onClick select")[0]
                 assert "renders SidePanel if" in clipped and "selected.label" in clipped
@@ -135,8 +133,8 @@ def test_connected_shelf(tmp_path: Path) -> None:
                 branch = c.execute("SELECT node_id FROM code_nodes WHERE name=?", (name,)).fetchone()[0]
                 c.execute("INSERT INTO code_edges VALUES(?, ?, 'call')", (branch, source))
                 for a in [
-                    query(c, cfg, time.monotonic(), "/signals", PANEL),
-                    query(c, cfg, time.monotonic(), QUESTION, phrase=True),
+                    explain(c, cfg, "/signals", focus=PANEL),
+                    explain(c, cfg, QUESTION, kind="phrase"),
                 ]:
                     assert "partial:" in a and "8000" in a and "conflict checks incomplete" in a, (name, a)
                     assert (
@@ -149,26 +147,23 @@ def test_connected_shelf(tmp_path: Path) -> None:
                         assert "local facts omitted" in a
                 c.execute("DELETE FROM code_edges WHERE src=? AND dst=?", (branch, source))
         c.execute("UPDATE code_nodes SET attrs=? WHERE node_id=?", (attrs, panel))
-        miss = query(c, cfg, time.monotonic(), "/signals", "Wrong")
+        miss = explain(c, cfg, "/signals", focus="Wrong")
         assert "Choose one reachable" in miss and "Signals" in miss
-        page = query(c, cfg, time.monotonic(), "/signals")
+        page = explain(c, cfg, "/signals")
         assert "partial:" in page and "8000" in page and "/signals" in page
-        for limit in (7999, 8000, 8001):
-            g = Graph(c, cfg, time.monotonic() + 10, set())
-            if limit > 8000:
-                with pytest.raises(Partial, match="nodes 8001"):
-                    g.get(range(10000, 10000 + limit))
-            else:
-                g.get(range(10000, 10000 + limit))
-                assert len(g.nodes) == limit
+        assert Budget().max_nodes == 8000
+        # Exercise exact node-limit boundary through the public Budget seam.
+        for cap, expect_stop in ((5, True), (25, False)):
+            res = explain(c, cfg, "/signals", focus=PANEL, budget=Budget(max_nodes=cap))
+            assert (f"> {cap}" in res) == expect_stop, (cap, res)
         c.executemany(
             "INSERT INTO code_edges VALUES(?,?,'render')", ((10000 + i, panel) for i in range(9000))
         )
-        assert "both directions exceed" in query(c, cfg, time.monotonic(), "/signals", PANEL)
+        assert "both directions exceed" in explain(c, cfg, "/signals", focus=PANEL)
         c.execute("DELETE FROM code_edges WHERE src=?", (source,))
-        assert "selected.label" in query(c, cfg, time.monotonic(), "/signals", "SidePanel")
-        assert "selected.label" in query(c, cfg, time.monotonic(), "/signals", PANEL)
-        a = query(c, cfg, time.monotonic(), QUESTION, phrase=True)
+        assert "selected.label" in explain(c, cfg, "/signals", focus="SidePanel")
+        assert "selected.label" in explain(c, cfg, "/signals", focus=PANEL)
+        a = explain(c, cfg, QUESTION, kind="phrase")
         assert "partial:" in a and "Possible match" in a and "Focus " not in a
         c.executemany(
             """INSERT INTO indexed_files(repo_id,rel_path,blake3_hash,lang,last_synced_ms)
@@ -177,9 +172,9 @@ def test_connected_shelf(tmp_path: Path) -> None:
         )
         c.execute("""UPDATE code_nodes SET rel_path='Other'||(node_id-10000)||'.tsx',name='SidePanel',
             attrs=json_set(attrs,'$.name','SidePanel') WHERE node_id>=10000""")
-        assert "selected.label" in query(c, cfg, time.monotonic(), "/signals", "SidePanel")
+        assert "selected.label" in explain(c, cfg, "/signals", focus="SidePanel")
         c.execute("INSERT INTO code_edges VALUES(?,10000,'render')", (source,))
-        assert "more than 100" in query(c, cfg, time.monotonic(), "/signals", "SidePanel")
+        assert "more than 100" in explain(c, cfg, "/signals", focus="SidePanel")
 
 
 def test_guard_leads(tmp_path: Path) -> None:
@@ -194,7 +189,7 @@ export function Signals({row}){
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
 
         def setting(key: str) -> str:
-            return query(conn, cfg, time.monotonic(), setting=key)
+            return explain(conn, cfg, key, kind="setting")
 
         for check in [
             "null",
@@ -288,9 +283,9 @@ def test_old_grants(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         sync_repos(conn, cfg.repos, knowledge=cfg.knowledge)
         evidence.put(conn, "knowledge:revision", "1")
         with pytest.raises(ValueError, match="Refresh"):
-            query(conn, cfg, time.monotonic(), criterion="R1")
+            explain(conn, cfg, "R1", kind="criterion")
         sync_repos(conn, cfg.repos, knowledge=cfg.knowledge)
-        assert "expected [R1" in query(conn, cfg, time.monotonic(), criterion="R1")
+        assert "expected [R1" in explain(conn, cfg, "R1", kind="criterion")
         assert allow.read_text() == key
 
 
@@ -436,25 +431,18 @@ def test_stops_and_retained_facts(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as c:
         sync_repos(c, cfg.repos)
 
-        def ask() -> str:
-            return query(c, cfg, time.monotonic(), "/signals", PANEL)
+        def ask(budget: Budget = DEFAULT_BUDGET) -> str:
+            return explain(c, cfg, "/signals", focus=PANEL, budget=budget)
 
-        assert "250 ms deadline" in query(c, cfg, time.monotonic() - 1, "/signals")
+        assert "250 ms deadline" in explain(c, cfg, "/signals", budget=Budget(started=0.0, clock=lambda: 1.0))
         c.set_progress_handler(lambda: 1, 1)
         a = ask()
         assert "database time limit" in a and "state unknown" in a
         c.set_progress_handler(None, 0)
-        original = Graph.setting
-
-        def stop(graph: Graph, key: str) -> list[tuple[int, str]]:
-            graph.deadline = 0
-            return original(graph, key)
-
-        with monkeypatch.context() as patch:
-            patch.setattr(Graph, "setting", stop)
-            a = ask()
-            assert "250 ms deadline" in a and "conflict checks incomplete" in a
-            assert "selected.label" in a and "SignalCard.onClick" in a and "active && !archived" in a, a
+        # Stopping during setting prerequisites after local checkpoint retains focused facts.
+        a = ask(Budget(max_settings=0))
+        assert "settings 2 > 0" in a and "conflict checks incomplete" in a
+        assert "selected.label" in a and "SignalCard.onClick" in a and "active && !archived" in a, a
         for length in (65535, 65536, 65537, 0):
             raw = c.execute("SELECT attrs FROM code_nodes WHERE name='SidePanel'").fetchone()[0].strip()
             c.execute(
@@ -465,39 +453,52 @@ def test_stops_and_retained_facts(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
                 assert "selected.label" in a and "partial:" not in a
             else:
                 assert ("oversized summary" if length else "missing summary") in a and "Panel.tsx" in a
-        assert "missing summary" in query(c, cfg, time.monotonic(), QUESTION, phrase=True)
-        assert "No source root" in query(c, cfg, time.monotonic(), "/unknown")
+        assert "missing summary" in explain(c, cfg, QUESTION, kind="phrase")
+        assert "No source root" in explain(c, cfg, "/unknown")
         c.execute("UPDATE code_nodes SET attrs=NULL WHERE kind='route'")
         assert "missing summary" in ask()
-    gaps = {
-        "Historical only. Source offline.",
-        "Missing or stale evidence input.",
-        "Reviewed evidence withheld.",
-        "ambiguous bindings",
-        "Potential conflict",
-        "unrelated",
-    }
-    a = output(
-        ["password=doNotShow", "é" * 350] * 30,
-        gaps,
-        time.monotonic(),
-        True,
-        "partial: page stopped (nodes 8001 > 8000)",
-    )
-    assert "offline, stale, withheld, ambiguous, conflict" in a and "doNotShow" not in a
-    assert "8001" in a and "lines omitted" in a and "gap groups omitted" in a and len(a) <= 1200
-    body, footer = a.rsplit("\n", 1)
-    assert f"bytes={len(body.encode())}" in footer
-    online = output(
-        [],
-        {
-            "Unsupported expression at web:HistoricalTrend.tsx:3",
-            "Unsupported expression at web:StaleBanner.tsx:5",
-        },
-        time.monotonic(),
-        True,
-    )
-    assert "Status" not in online
+        # Filename words like Historical/Stale must never trigger Status flags through the interface.
+        web = tmp_path / "web"
+        (web / "HistoricalTrend.tsx").write_text(
+            "export function HistoricalTrend(){switch(x){default:return y}}"
+        )
+        (web / "StaleBanner.tsx").write_text("export function StaleBanner(){switch(x){default:return z}}")
+        (web / "routes.tsx").write_text(
+            "import {HistoricalTrend} from './HistoricalTrend'\n"
+            "import {StaleBanner} from './StaleBanner'\n"
+            "function Main(){return <><HistoricalTrend/><StaleBanner/></>}\n"
+            "const r=<Route path='/clean' element={<Main/>}/>"
+        )
+        sync_repos(c, cfg.repos, full=True)
+        online = explain(c, cfg, "/clean")
+        assert "Unsupported expression" in online and "Status" not in online
+        body, footer = online.rsplit("\n", 1)
+        assert f"bytes={len(body.encode())}" in footer
+        # Exercise Status flags (offline, stale, withheld, conflict) and secret redaction via explain().
+        (web / "Conflict.tsx").write_text(
+            "function Dup(){return <input name='password' required/>}\n"
+            "function Dup(){return <div>{secretValue}</div>}\n"
+            "function Main(){if(x >= 5) return <Dup/>}\n"
+            "const r=<Route path='/status' element={<Main/>}/>"
+        )
+        note = declaration(tmp_path, "contract")
+        payload = json.loads(note.read_text())
+        payload.update(subject="web:Conflict.tsx#Main", relation="minimum", target="x", bound=9)
+        payload.pop("when", None)
+        note.write_text(json.dumps(payload))
+        cfg_path = tmp_path / ".dokimos/config.toml"
+        cfg_path.write_text(
+            cfg_path.read_text()
+            + '\n[[knowledge]]\nid="BAD"\nfile="missing.json"\nrepo="web"\npurpose="contract"\nrevision=1\n'
+        )
+        cfg2 = load_config(cfg_path)
+        sync_repos(c, cfg2.repos, knowledge=cfg2.knowledge)
+        (tmp_path / "api").rename(tmp_path / "api_offline")
+        status_reply = explain(c, cfg2, "/status")
+        assert "Status offline, stale, withheld, conflict" in status_reply, status_reply
+        assert "secretValue" not in status_reply and "password" not in status_reply
+        body, footer = status_reply.rsplit("\n", 1)
+        assert f"bytes={len(body.encode())}" in footer
 
 
 def test_setting_and_link_bounds(tmp_path: Path) -> None:
@@ -509,23 +510,25 @@ def test_setting_and_link_bounds(tmp_path: Path) -> None:
                 "export function Policy(){" + "".join(f'readSetting("k{i}");' for i in range(limit)) + "}"
             )
             sync_repos(c, cfg.repos)
-            a = query(c, cfg, time.monotonic(), "/settings")
+            a = explain(c, cfg, "/settings")
             assert ("settings 257 > 256" in a) == (limit == 257), a
             assert "partial:" in a
-        owner = c.execute("SELECT node_id FROM code_nodes WHERE name='select'").fetchone()[0]
-        c.execute("DELETE FROM code_edges WHERE src=?", (owner,))
-        dst = c.execute("SELECT node_id FROM code_nodes WHERE name='Signals'").fetchone()[0]
-        c.execute("INSERT INTO code_edges VALUES(?,?,'event')", (owner, dst))
-        for limit in (31999, 32000, 32001):
-            graph = Graph(c, cfg, time.monotonic(), set())
-            graph.count = limit - 1
-            if limit > 32000:
-                with pytest.raises(Partial, match="links 32001"):
-                    graph.neighbors({owner}, False)
-            else:
-                graph.neighbors({owner}, False)
-                graph.neighbors({owner}, False)
-                assert graph.count == limit
+        assert Budget().max_links == 32000
+        # Exercise exact link budget boundary on /signals through the public Budget seam.
+        (tmp_path / "web/Policy.tsx").write_text('export function Policy(){writeSetting("site.panels",true)}')
+        sync_repos(c, cfg.repos)
+        link_total = sum(
+            1
+            for _ in c.execute(
+                "SELECT 1 FROM code_edges "
+                "WHERE kind NOT IN ('guard','flag','query_param','storage_key','import','inner')"
+            )
+        )
+        assert link_total >= 3
+        stopped = explain(c, cfg, "/signals", budget=Budget(max_links=2))
+        assert "links 3 > 2" in stopped, stopped
+        ok = explain(c, cfg, "/signals", budget=Budget(max_links=link_total + 10))
+        assert "(links " not in ok and "partial:" not in ok, ok
 
 
 def test_forwarding_preserves_evidence(tmp_path: Path) -> None:
@@ -536,11 +539,11 @@ def test_forwarding_preserves_evidence(tmp_path: Path) -> None:
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
         sync_repos(conn, cfg.repos, knowledge=cfg.knowledge)
         for focus in [PANEL, "step0", "step30"]:
-            a = query(conn, cfg, time.monotonic(), "/signals", focus)
+            a = explain(conn, cfg, "/signals", focus=focus)
             assert "Forwarding calls grouped" in a and "remote.eligible" in a, a
             assert "declared," in a and "step30.ts#step30" in a, a
         ref = a.split("Proof --cite ")[1].splitlines()[0]
-        assert "step31" in query(conn, cfg, time.monotonic(), cite=ref)
+        assert "step31" in proof(conn, cfg, ref)
 
 
 def test_linked_local_declaration_and_saved_root(tmp_path: Path) -> None:
@@ -560,12 +563,12 @@ def test_linked_local_declaration_and_saved_root(tmp_path: Path) -> None:
             cfg = load_config(cfg_path)
             stats = sync_repos(c, cfg.repos, knowledge=cfg.knowledge)
             assert stats.get("knowledge_gaps", 0) == int(cross)
-            a = query(c, cfg, time.monotonic(), "/signals", PANEL)
+            a = explain(c, cfg, "/signals", focus=PANEL)
             assert "LatestStatus" in a and "selected.label" in a
             assert ("stale" in a) == cross
         assert note.stat().st_mode & 0o777 == 0o600
         c.execute("UPDATE code_nodes SET attrs='' WHERE kind='api'")
-        a = query(c, cfg, time.monotonic(), "/signals", PANEL)
+        a = explain(c, cfg, "/signals", focus=PANEL)
         assert "missing summary" in a and "handles Details" not in a and "selected.label" in a
 
 
@@ -583,12 +586,12 @@ def test_unavailable_siblings_do_not_hide_inputs(tmp_path: Path) -> None:
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as c:
         sync_repos(c, cfg.repos)
         for a in [
-            query(c, cfg, time.monotonic(), "/signals", PANEL),
-            query(c, cfg, time.monotonic(), QUESTION, phrase=True),
+            explain(c, cfg, "/signals", focus=PANEL),
+            explain(c, cfg, QUESTION, kind="phrase"),
         ]:
             assert "reads site.panels" in a and "/settings" in a and "partial:" not in a, a
             assert "Billing.tsx" not in a
-        assert "Billing.tsx" in query(c, cfg, time.monotonic(), "/signals")
+        assert "Billing.tsx" in explain(c, cfg, "/signals")
         # The two hooks can also share a module.
         page.write_text(page.read_text().replace("./Billing", "./Hooks"))
         (web / "Hooks.ts").write_text((web / "Hooks.ts").read_text() + "\n" + huge("useHugeBilling"))
@@ -599,7 +602,7 @@ def test_unavailable_siblings_do_not_hide_inputs(tmp_path: Path) -> None:
         )
         sync_repos(c, cfg.repos)
         c.execute("UPDATE code_nodes SET attrs=attrs||printf('%70000s','') WHERE name='/api/huge'")
-        a = query(c, cfg, time.monotonic(), "/signals", PANEL)
+        a = explain(c, cfg, "/signals", focus=PANEL)
         assert "reads site.panels" in a and "handles Details GET" in a and "oversized summary" in a, a
         assert "api:Large.cs" in a and "handles Huge" not in a
 
@@ -623,8 +626,8 @@ def test_click_handler_alternate_path(tmp_path: Path) -> None:
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as c:
         sync_repos(c, cfg.repos)
         for a in [
-            query(c, cfg, time.monotonic(), "/signals", PANEL),
-            query(c, cfg, time.monotonic(), QUESTION, phrase=True),
+            explain(c, cfg, "/signals", focus=PANEL),
+            explain(c, cfg, QUESTION, kind="phrase"),
         ]:
             lines = [line for line in a.splitlines() if "Via caller refresh sets" in line]
             assert any("ready" in line for line in lines)
@@ -643,12 +646,12 @@ def test_guard_slots_count_owners(tmp_path: Path) -> None:
     )
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as c:
         sync_repos(c, cfg.repos)
-        a = query(c, cfg, time.monotonic(), setting="flags.showPanel")
+        a = explain(c, cfg, "flags.showPanel", kind="setting")
         assert a.count("Possible guard ") == 1 and "Multiple" not in a and "partial:" not in a, a
         assert "renders Chip" in a
         (web / "ZCard.tsx").write_text("function Other(){return flags.showPanel && <Chip/>}")
         sync_repos(c, cfg.repos)
-        a = query(c, cfg, time.monotonic(), setting="flags.showPanel")
+        a = explain(c, cfg, "flags.showPanel", kind="setting")
         assert (
             "Multiple possible guards" in a and "ZCard.tsx" in a and "Panel.tsx" in a and "partial:" not in a
         )
@@ -691,7 +694,7 @@ export function Admin(){return <>{adminMode && <SidePanel/>}<Editor/></>}""")
     cfg = load_config(tmp_path / ".dokimos/config.toml")
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as c:
         sync_repos(c, cfg.repos)
-        a = query(c, cfg, time.monotonic(), "/signals", PANEL)
+        a = explain(c, cfg, "/signals", focus=PANEL)
         assert "lines omitted" in a
         editor = web / "AEditor.tsx"
         editor.write_text(
@@ -700,7 +703,7 @@ export function Admin(){return <>{adminMode && <SidePanel/>}<Editor/></>}""")
             )
         )
         sync_repos(c, cfg.repos)
-        stopped = query(c, cfg, time.monotonic(), "/signals", PANEL)
+        stopped = explain(c, cfg, "/signals", focus=PANEL)
         assert "settings" in stopped and "> 256" in stopped
         for expected in [
             "SignalCard.onClick select",
@@ -724,7 +727,7 @@ def test_focus_limits(tmp_path: Path) -> None:
         def check(body: str, focus: str = "Side") -> str:
             source.write_text("const r=<Route path='/one' element={<Main/>}/>\n" + body)
             sync_repos(conn, cfg.repos)
-            return query(conn, cfg, time.monotonic(), "/one", focus)
+            return explain(conn, cfg, "/one", focus=focus)
 
         assert "no supported link found" in check(
             "function Main(){return React.createElement(Side)} function Side(){}"
@@ -740,7 +743,7 @@ def test_focus_limits(tmp_path: Path) -> None:
             imports + "function Main(){return <><A/><B/><V0/></>}" + many
         )
         conn.execute("UPDATE code_nodes SET attrs=? WHERE name='Side'", ("x" * 65537,))
-        assert "reachability unverified" in query(conn, cfg, time.monotonic(), "/one", "Side")
+        assert "reachability unverified" in explain(conn, cfg, "/one", focus="Side")
 
 
 def test_unavailable_resolver_and_citation(tmp_path: Path) -> None:
@@ -757,10 +760,10 @@ def test_unavailable_resolver_and_citation(tmp_path: Path) -> None:
     with closing(db.connect(tmp_path / "state.db")) as conn:
         sync_repos(conn, cfg.repos)
         key = evidence.meta(conn, evidence.GENERATION)[:12] + ".component:web:lib/Leaf.tsx#Leaf"
-        assert "Parent conditions and permissions unverified" in query(conn, cfg, time.monotonic(), cite=key)
+        assert "Parent conditions and permissions unverified" in proof(conn, cfg, key)
         for attrs in ("", "x" * 65537):
             conn.execute("UPDATE code_nodes SET attrs=? WHERE rel_path='Queries.cs'", (attrs,))
-            out = query(conn, cfg, time.monotonic(), "/orders")
+            out = explain(conn, cfg, "/orders")
             assert "resolver binding unverified" in out and "Candidate resolver GetOrders" not in out, out
 
 

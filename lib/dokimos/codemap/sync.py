@@ -9,11 +9,9 @@ from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
 
-import msgspec
 from blake3 import blake3
 
-from dokimos.codemap.modules import Bindings, Module, Resolver, describe
-from dokimos.codemap.projects import Projects
+from dokimos.codemap import ts
 from dokimos.core.config import KnowledgeInput, Repo, regular_file
 from dokimos.core.models import Symbol
 from dokimos.store import codemap_store as store
@@ -83,21 +81,18 @@ def _test(path: str, role: str) -> bool:
     return not path.endswith((".cs", ".graphql", ".gql")) and (role == "tests" or ".spec." in path)
 
 
-def parse_file(
-    path: str, role: str, source: str, bindings: Bindings | None = None
-) -> tuple[list[Symbol], store.Seeds, int]:
+def parse_file(path: str, role: str, source: str) -> tuple[list[Symbol], store.Seeds, int]:
     from ast_grep_py import SgRoot
 
-    from dokimos.codemap import csharp, graphql, pwtest, typescript
+    from dokimos.codemap import csharp, graphql, pwtest
 
     if path.endswith(".cs"):
         return csharp.extract(source), [], 0
     if path.endswith((".graphql", ".gql")):
         return graphql.extract(source), [], 0
-    root = SgRoot(source, "tsx").root()
     if _test(path, role):
-        return [], *pwtest.extract(root)
-    return typescript.extract(root, bindings), [], 0
+        return [], *pwtest.extract(SgRoot(source, "tsx").root())
+    return ts.extract_source(source), [], 0
 
 
 class MapChanged(ValueError):
@@ -120,17 +115,17 @@ def sync_repos(
         r: (root, role, head)
         for r, root, role, head in conn.execute("SELECT repo_id,root,role,head_sha FROM repos")
     }
-    row = conn.execute("SELECT value FROM meta WHERE key='test_extraction'").fetchone()
-    meta = msgspec.json.decode(row[0]) if row else {}
+    meta = store.read_meta_json(conn, "test_extraction", {})
     prior = meta.get("files", {}) if meta.get("revision") == EXTRACTION_REVISION else {}
     files: dict[str, dict[str, int]] = {}
     updated = {}
     changes = []
-    prior_modules = msgspec.json.decode(
-        (None if upgrade or full else evidence.meta(conn, "source:interfaces")) or "{}",
-        type=dict[str, dict[str, Module]],
+    prior_modules = (
+        {}
+        if upgrade or full
+        else store.read_meta_json(conn, "source:interfaces", {}, schema=dict[str, dict[str, ts.Module]])
     )
-    interfaces: dict[str, dict[str, Module]] = {}
+    interfaces: dict[str, dict[str, ts.Module]] = {}
     aliases: dict[tuple[str, str], dict[str, list[tuple[str, str]]]] = {}
     errors: dict[tuple[str, str], dict[str, str]] = {}
     configs = []
@@ -140,10 +135,12 @@ def sync_repos(
         if not root.is_dir():
             raise NotADirectoryError(root)
         updated[repo.id] = (str(root), repo.role, git(root, "rev-parse", "HEAD"))
-        modules = interfaces[repo.id] = {}
+        repo_cached = prior_modules.get(repo.id, {})
         settings: dict[str, bytes] = {}
         assets: set[str] = set()
-        pending: dict[str, tuple[str, bytes | None]] = {}
+        ts_changed: dict[str, str] = {}
+        ts_unchanged: list[str] = []
+        ts_digests: dict[str, str] = {}
         for path in _inputs(root):
             file = root / path
             info = file.lstat()
@@ -176,13 +173,20 @@ def sync_repos(
                 if same:
                     counts[path] = prior[repo.id][path]
             elif file.suffix in {".ts", ".tsx", ".js", ".jsx"}:
-                cached = prior_modules.get(repo.id, {}).get(path)
-                if same and cached is not None:
-                    modules[path] = cached
+                ts_digests[path] = digest
+                if same and path in repo_cached:
+                    ts_unchanged.append(path)
                 else:
-                    same = False
-                    modules[path] = describe(data.decode("utf-8-sig", errors="replace"))
-            pending[path] = (digest, None if same else data)
+                    ts_changed[path] = data.decode("utf-8-sig", errors="replace")
+                continue
+            if same:
+                del old[repo.id, path]
+                reused += 1
+                continue
+            symbols, seeds, skipped = parse_file(path, repo.role, data.decode("utf-8-sig", errors="replace"))
+            if test:
+                files[repo.id][path] = skipped
+            changes.append((repo.id, path, digest, file.suffix[1:], symbols, seeds))
 
         def excluded(candidate: str, base: Path = root) -> bool:
             path = Path(candidate)
@@ -193,43 +197,28 @@ def sync_repos(
                 probes[target] = _present(target)
             return probes[target]
 
-        resolver = Resolver(Projects(settings, modules, assets, excluded), modules)
-        for path, (digest, raw) in pending.items():
-            file = root / path
-            binding = None
-            if path in modules:
-                binding = resolver.bind(path)
-                aliases[repo.id, path] = binding.aliases
-                errors[repo.id, path] = binding.errors
-                signature = evidence.fingerprint(
-                    binding.imports,
-                    binding.lazy,
-                    binding.operations,
-                    binding.project_error,
-                    # Only hook extraction consumes errors. All other failures are relinked below.
-                    sorted(
-                        ref
-                        for name, ref in binding.imports.items()
-                        if name.startswith("use") and ref in binding.errors
-                    ),
-                    binding.wrapped,
-                    binding.routes,
-                    binding.bases,
-                    sorted(binding.documents),
-                )
-                if raw is None and signature != modules[path].signature:
-                    raw = file.read_bytes()
-                modules[path].signature = signature
-            if raw is None:
-                del old[repo.id, path]
-                reused += 1
-                continue
-            symbols, seeds, skipped = parse_file(
-                path, repo.role, raw.decode("utf-8-sig", errors="replace"), binding
-            )
-            if _test(path, repo.role):
-                files[repo.id][path] = skipped
-            changes.append((repo.id, path, digest, file.suffix[1:], symbols, seeds))
+        def read_source(p: str, base: Path = root) -> str:
+            return (base / p).read_bytes().decode("utf-8-sig", errors="replace")
+
+        extracted = ts.analyze_repo(
+            ts_changed,
+            ts_unchanged,
+            settings,
+            assets,
+            repo_cached,
+            read_source,
+            excluded,
+        )
+        interfaces[repo.id] = extracted.interfaces
+        for path, alias_map in extracted.aliases.items():
+            aliases[repo.id, path] = alias_map
+        for path, error_map in extracted.errors.items():
+            errors[repo.id, path] = error_map
+        for path in extracted.reused:
+            del old[repo.id, path]
+            reused += 1
+        for path, symbols in extracted.symbols.items():
+            changes.append((repo.id, path, ts_digests[path], Path(path).suffix[1:], symbols, []))
     roots = {name: Path(data[0]) for name, data in updated.items()}
     configured = {repo.id: Path(repo.root).expanduser() for repo in repos}
 
@@ -308,16 +297,19 @@ def sync_repos(
             for entry in entries:
                 if load(entry.spec) != entry:
                     raise MapChanged("Evidence changed")
-            evidence.put(conn, evidence.GENERATION, fingerprint)
-            evidence.put(conn, "knowledge:revision", str(evidence.REVISION))
-            evidence.put(conn, "knowledge:inputs", evidence.fingerprint(knowledge))
-            evidence.put(conn, evidence.PUBLISHED, published)
-            evidence.put(conn, "knowledge:gaps", msgspec.json.encode(gaps).decode())
+            saved = db.now_ms()
+            store.save_generation(
+                conn,
+                fingerprint,
+                evidence.fingerprint(knowledge),
+                published,
+                gaps,
+                saved,
+                history,
+            )
             conn.executemany(
                 "DELETE FROM repos WHERE repo_id=?", [(r,) for r in previous.keys() - updated.keys()]
             )
-            saved = db.now_ms()
-            evidence.put(conn, "source:history", msgspec.json.encode((saved, history)).decode())
             conn.executemany(
                 """INSERT INTO repos VALUES(?,?,?,?,?) ON CONFLICT(repo_id) DO UPDATE SET
                 root=excluded.root,role=excluded.role,head_sha=excluded.head_sha,
@@ -327,7 +319,7 @@ def sync_repos(
             conn.executemany("DELETE FROM indexed_files WHERE repo_id=? AND rel_path=?", old.keys())
             for change in changes:
                 store.index_file(conn, *change)
-            evidence.put(conn, "source:interfaces", msgspec.json.encode(interfaces).decode())
+            store.write_meta_json(conn, "source:interfaces", interfaces)
             store.link(
                 conn,
                 churn,
@@ -338,14 +330,8 @@ def sync_repos(
             meta = dict(
                 revision=EXTRACTION_REVISION, files=files, seeded_controls=store.seed_navigation(conn)
             )
-            conn.execute(
-                "INSERT OR REPLACE INTO meta VALUES('test_extraction',?)",
-                (msgspec.json.encode(meta).decode(),),
-            )
-    unresolved, failed = conn.execute(
-        """SELECT (SELECT count(*) FROM code_nodes WHERE kind='unresolved'),
-                  coalesce((SELECT json_array_length(value) FROM meta WHERE key='source:aliases'),0)"""
-    ).fetchone()
+            store.write_meta_json(conn, "test_extraction", meta)
+    unresolved, failed, indexed_files, page_count, locator_count = store.sync_counts(conn)
     return {
         **({"knowledge_gaps": len(gaps)} if gaps else {}),
         "parsed": len(changes),
@@ -354,9 +340,9 @@ def sync_repos(
         "test_files": sum(map(len, files.values())),
         "skipped_unbound": sum(sum(d.values()) for d in files.values()),
         "seeded_controls": meta.get("seeded_controls", 0),
-        "files": conn.execute("SELECT count(*) FROM indexed_files").fetchone()[0],
-        "pages": conn.execute("SELECT count(DISTINCT page_id) FROM page_nodes").fetchone()[0],
-        "locators": conn.execute("SELECT count(*) FROM locator_cache").fetchone()[0],
+        "files": indexed_files,
+        "pages": page_count,
+        "locators": locator_count,
         "unresolved": unresolved,
         "alias": failed,
         "warnings": unresolved + failed,

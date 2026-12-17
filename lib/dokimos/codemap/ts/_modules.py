@@ -1,15 +1,15 @@
-"""Small, cached module interfaces. Only literal, in-root bindings are followed."""
+"""Internal JS/TS module summaries and cross-file export binding resolution."""
 
 import posixpath as pp
 import re
 from collections.abc import Iterator
 
 import msgspec
-from ast_grep_py import SgNode, SgRoot
+from ast_grep_py import SgNode
 
-from dokimos.codemap.behavior import PRIVATE, arguments
-from dokimos.codemap.projects import Projects
-from dokimos.codemap.routes import forwarding
+from dokimos.codemap.ts._behavior import arguments, forwarding_route
+from dokimos.codemap.ts._projects import Projects
+from dokimos.core.sanitize import PRIVATE
 
 LITERAL_IMPORT = re.compile(r"""import\(\s*['"]([^'"]+)['"]\s*\)""")
 
@@ -159,8 +159,8 @@ def wrapped_default(node: SgNode) -> tuple[str, str] | None:
     return None
 
 
-def describe(source: str) -> Module:
-    root = SgRoot(source, "tsx").root()
+def describe_root(root: SgNode, source: str) -> Module:
+    """Summarize imports, exports, hooks, and wrappers from an already-parsed AST root."""
     info = Module()
     if "import(" in source:
         info.dynamic = [
@@ -294,7 +294,7 @@ def describe(source: str) -> Module:
             value = d.field("value")
             if value and decl.children()[0].kind() == "const" and (base := base_path(value)):
                 info.bases[name] = base
-            if name[:1].isupper() and (wrapper := forwarding(value or d)):
+            if name[:1].isupper() and (wrapper := forwarding_route(value or d)):
                 info.routes[name] = wrapper
             if (
                 d.kind() in {"function_declaration", "class_declaration"}

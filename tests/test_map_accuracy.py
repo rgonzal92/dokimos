@@ -375,34 +375,31 @@ export default new DbStore()""")
 
 
 def test_route_label_and_deadline_continuation(tmp_path: Path, command: Callable[..., str]) -> None:
-    import time
+    from contextlib import closing
 
-    from dokimos.codemap.trace import output
+    from dokimos.codemap.sync import sync_repos
+    from dokimos.codemap.trace import Budget, explain
+    from dokimos.store import db
 
-    workspace(tmp_path)
+    cfg = workspace(tmp_path)
     route = "/edit/:kind(red|blue)/:id"
+    missing = "".join(f'readSetting("missing.key{i}");' for i in range(12))
     (tmp_path / "web/routes.tsx").write_text(
-        "const r=<Route path='" + route + "' component={Main}/>\nfunction Main(){return <Missing/>}"
+        "const r=<Route path='" + route + "' component={Main}/>\n"
+        f"function Main(){{{missing}return <Missing/>}}"
     )
     command(tmp_path, "map", "sync")
     text = command(tmp_path, "trace", route)
     assert "Saved " + route in text and text.index("Saved") < text.index("Gap:"), text
-    scope = "a" * 64
-    gaps = {f"missing {i}" for i in range(12)}
-    first = output([], gaps, time.monotonic(), False, scope=scope)
-    cursor = first.split("--gaps ")[1].split()[0]
-    incomplete = output(
-        [],
-        {"one"},
-        time.monotonic(),
-        True,
-        stop="partial: page stopped (250 ms deadline)",
-        scope=scope,
-        cursor=cursor,
-        timed_out=True,
-    )
-    assert "deadline" in incomplete and "retry" in incomplete.lower() and "invalid" not in incomplete
-    assert "Restart" in output([], {"one"}, time.monotonic(), True, scope=scope, cursor=cursor)
+    cursor = text.split("--gaps ")[1].split()[0]
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        incomplete = explain(conn, cfg, route, cursor=cursor, budget=Budget(started=0.0, clock=lambda: 2.0))
+        assert "deadline" in incomplete and "retry" in incomplete.lower() and "invalid" not in incomplete
+        (tmp_path / "web/routes.tsx").write_text(
+            "const r=<Route path='" + route + "' component={Main}/>\nfunction Main(){return <Missing/>}"
+        )
+        sync_repos(conn, cfg.repos)
+        assert "Restart" in explain(conn, cfg, route, cursor=cursor)
 
 
 def test_dynamic_json_and_png_use_the_asset_inventory(tmp_path: Path, command: Callable[..., str]) -> None:
@@ -502,24 +499,23 @@ def test_warning_target_pages(tmp_path: Path, command: Callable[..., str]) -> No
 
 
 def test_deadline_restarts_gap_list_without_losing_earlier_groups(tmp_path: Path) -> None:
-    import time
     from contextlib import closing
 
     from dokimos.codemap.sync import sync_repos
-    from dokimos.codemap.trace import query
+    from dokimos.codemap.trace import Budget, explain
     from dokimos.store import db
 
     cfg = workspace(tmp_path)
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
         sync_repos(conn, cfg.repos)
-        expired = query(conn, cfg, time.monotonic() - 2, "/orders")
+        expired = explain(conn, cfg, "/orders", budget=Budget(started=0.0, clock=lambda: 2.0))
         assert "250 ms deadline" in expired and "--gaps " in expired, expired
         token = expired.split("--gaps ")[1].split()[0]
-        again = query(conn, cfg, time.monotonic() - 2, "/orders", cursor=token)
+        again = explain(conn, cfg, "/orders", cursor=token, budget=Budget(started=0.0, clock=lambda: 2.0))
         assert "1000 ms deadline" in again and "Retry" in again and "invalid" not in again
-        completed = query(conn, cfg, time.monotonic(), "/orders", cursor=token)
+        completed = explain(conn, cfg, "/orders", cursor=token)
         assert "Gap list restarted" in completed and "Gap:" in completed and "invalid" not in completed, (
             completed
         )
-        changed = query(conn, cfg, time.monotonic(), "/invoices", cursor=token)
+        changed = explain(conn, cfg, "/invoices", cursor=token)
         assert "Restart the original query" in changed

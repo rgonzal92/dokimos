@@ -6,11 +6,10 @@ from typing import NamedTuple
 
 import msgspec
 
-from dokimos.codemap.search import shown, shown_pattern
 from dokimos.core.endpoints import matches as endpoint_matches
 from dokimos.core.models import Symbol
-from dokimos.store import bindings
-from dokimos.store.codemap_store import paths_from
+from dokimos.core.sanitize import shown, shown_pattern
+from dokimos.store import codemap_store as store
 from dokimos.store.findings import normalize_route
 
 
@@ -29,9 +28,9 @@ def api_label(endpoint: Symbol, anchor: str) -> str:
 def api_callers(conn: sqlite3.Connection, node: int, endpoint: Symbol) -> list[str]:
     rows = conn.execute(
         """SELECT repo_id,rel_path,attrs FROM code_edges JOIN code_nodes ON src=node_id
-         WHERE dst=? AND code_edges.kind='api' AND length(attrs) BETWEEN 1 AND 65536
+         WHERE dst=? AND code_edges.kind='api' AND length(attrs) BETWEEN 1 AND ?
          ORDER BY repo_id,rel_path,line,node_id LIMIT 51""",
-        (node,),
+        (node, store.MAX_SUMMARY),
     )
     lines = []
     for index, (repo, path, data) in enumerate(rows):
@@ -64,9 +63,11 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
     anchors = {}
     for node, kind, name, repo, path, line_no, missing, prefix in conn.execute(
         """SELECT node_id,kind,name,repo_id,rel_path,line,
-        CASE WHEN kind='resolver' THEN coalesce(length(attrs),0) NOT BETWEEN 1 AND 65536 END,
-        CASE WHEN kind='api' AND length(attrs) BETWEEN 1 AND 65536 THEN json_extract(attrs,'$.owner') END
-        FROM code_nodes WHERE kind!='unresolved'"""
+        CASE WHEN kind='resolver' THEN coalesce(length(attrs),0) NOT BETWEEN 1 AND ? END,
+        CASE WHEN kind='api' AND length(attrs) BETWEEN 1 AND ?
+          THEN json_extract(attrs,'$.owner') END
+        FROM code_nodes WHERE kind!='unresolved'""",
+        (store.MAX_SUMMARY, store.MAX_SUMMARY),
     ):
         if missing:
             unavailable.add(node)
@@ -92,7 +93,7 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
     graph: dict[int, list[int]] = defaultdict(list)
     business: dict[int, list[int]] = defaultdict(list)
     renders: dict[int, list[int]] = defaultdict(list)
-    links = bindings.load(conn)
+    links = store.load_links(conn)
     selected: dict[int, set[int]] = {}
     rejected: set[int] = set()
     warnings: dict[int, set[str]] = defaultdict(set)
@@ -100,11 +101,11 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
     for key, fact in links.items():
         notes.update(note for note, keys in fact.failed_aliases.items() if not targets_lower.isdisjoint(keys))
         if fact.resolvers:
-            selected[key], leads, removed = bindings.selected(fact, unavailable)
+            selected[key], leads, removed = store.selected(fact, unavailable)
             fact.tentative.update(leads)
             rejected.update(removed & start)
             if removed and any(not selected[key].intersection(group) for group in fact.resolvers.values()):
-                warnings[key].add(bindings.UNVERIFIED)
+                warnings[key].add(store.UNVERIFIED)
         warnings[key].update(fact.issues)
 
     def markers(*paths: tuple[int, ...]) -> str:
@@ -113,10 +114,10 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
             for i, n in enumerate(path):
                 info = links.get(n)
                 if info and i + 1 < len(path) and path[i + 1] in info.wrapped:
-                    label = bindings.wrapper(info.wrapped[path[i + 1]][1])
+                    label = store.wrapper(info.wrapped[path[i + 1]][1])
                     notes.add(f"[tentative: {label}]" if "permission" in label else f"[{label}]")
                 if info and i + 1 < len(path) and path[i + 1] in info.tentative:
-                    notes.add(bindings.TENTATIVE)
+                    notes.add(store.TENTATIVE)
         prefix = "".join(label + " " for label in sorted(notes))
         if any(not competing.isdisjoint(path) for path in paths):
             prefix += "[tentative: multiple matching definitions] "
@@ -132,21 +133,21 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
             renders[src].append(dst)
         if kind in {"render", "store", "operation", "api", "inner"}:
             business[src].append(dst)
-    forward = paths_from(business, start)
+    forward = store.paths_from(business, start)
     pages = conn.execute(
         "SELECT p.*,pn.node_id FROM pages p LEFT JOIN page_nodes pn USING(page_id)"
     ).fetchall()
     roots = {p["node_id"]: p["page_id"] for p in pages if p["route_pattern"] in names and p["node_id"]}
-    primary = paths_from(renders, set(roots))
+    primary = store.paths_from(renders, set(roots))
     declarations = Counter(roots.values())
-    shared = {p["node_id"]: paths_from(business, {p["node_id"]}) for p in pages if p["node_id"]}
+    shared = {p["node_id"]: store.paths_from(business, {p["node_id"]}) for p in pages if p["node_id"]}
     consumers = Counter(
         node for _, node in {(p["page_id"], n) for p in pages for n in shared.get(p["node_id"], {})}
     )
     ranked = []
     for i, p in enumerate(pages):
         root = p["node_id"]
-        paths = paths_from(graph, {root}) if root else {}
+        paths = store.paths_from(graph, {root}) if root else {}
         choices = [(1, len(paths[t]) - 1, paths[t], t) for t in start & paths.keys()]
         if p["route_pattern"] in names:
             choices.append((0, 0, (root,) if root else (), root))
@@ -191,12 +192,12 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
             related.add(next((n for n in reversed(steps) if n in components), via))
         if len(chosen) == top:
             break
-    reachable = paths_from(graph, related)
+    reachable = store.paths_from(graph, related)
     relevant.update(reachable)
-    included = msgspec.json.encode(list(reachable)).decode()
+    included = store.ids(reachable)
     notes.update(note for n in relevant for note in warnings.get(n, set()))
     if rejected:
-        notes.add(bindings.UNVERIFIED)
+        notes.add(store.UNVERIFIED)
     chain, rules = sorted(notes), []
     direct: list[tuple[int, str]] = []
     matches: list[tuple[str, str]] = []
@@ -208,7 +209,7 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
     ):
         anchor = shown(f"{row['repo_id']}:{row['rel_path']}:{row['line']}")
         label = f"{row['kind']} {row['name']} ({anchor})"
-        if row["kind"] == "api" and row["attrs"] and len(row["attrs"]) <= 65536:
+        if row["kind"] == "api" and row["attrs"] and len(row["attrs"]) <= store.MAX_SUMMARY:
             endpoint = msgspec.json.decode(row["attrs"], type=Symbol)
             label = api_label(endpoint, anchor)
             if row["node_id"] in endpoints:
@@ -221,7 +222,7 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
             if node in roots:
                 page_id = roots[node]
                 attrs = row["attrs"]
-                if not attrs or len(attrs) > 65536:
+                if not attrs or len(attrs) > store.MAX_SUMMARY:
                     reasons[page_id] = "exact route (declaration unverified)"
                 elif declarations[page_id] > 1 or msgspec.json.decode(attrs, type=Symbol).ambiguous:
                     reasons[page_id] = "exact route (multiple declarations)"

@@ -82,12 +82,10 @@ def packet(conn: sqlite3.Connection, config: WorkspaceConfig, target: str, paste
     if mapping != "fallback":
         return _render(conn, config, ticket, target, key, paste, touched, mapping, warning, True)
 
-    from dokimos.codemap.graph import check_workspace
+    from dokimos.store.codemap_store import check_workspace
 
-    previous = conn.row_factory
     conn.execute("BEGIN")
     try:
-        conn.row_factory = None
         try:
             check_workspace(conn, config)
         except (ValueError, OSError, sqlite3.Error):
@@ -96,10 +94,8 @@ def packet(conn: sqlite3.Connection, config: WorkspaceConfig, target: str, paste
         else:
             warning += " Historical results only."
             usable = True
-        conn.row_factory = sqlite3.Row
         return _render(conn, config, ticket, target, key, paste, touched, mapping, warning, usable)
     finally:
-        conn.row_factory = previous
         if conn.in_transaction:
             conn.execute("ROLLBACK")
 

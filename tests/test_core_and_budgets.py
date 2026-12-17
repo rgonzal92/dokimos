@@ -14,7 +14,7 @@ import pytest
 
 from check_release import LINE_LIMIT, code_lines
 from dokimos.core.config import load_config
-from dokimos.core.sanitize import cap_lines, clean, fence, mask
+from dokimos.core.sanitize import cap_lines, clean, fence, mask, shown, shown_pattern
 
 ROOT = Path(__file__).resolve().parents[1]
 LIB = ROOT / "lib" / "dokimos"
@@ -139,6 +139,12 @@ def test_untrusted_evidence_and_limits() -> None:
     assert len(cap_lines("X" * 6001)) == 6000
     with pytest.raises(ValueError):
         cap_lines("x", 0)
+    assert shown("web:Orders.tsx#Orders") == "web:Orders.tsx#Orders"
+    assert shown("/orders/123456") == "[withheld]"
+    assert shown("my_token_field") == "[withheld]"
+    assert shown("../escape") == "[withheld]"
+    assert shown_pattern("/api/{id:int}/(open|closed)") == "/api/{id:int}/(open|closed)"
+    assert shown_pattern("/api/{secret}/items") == "[withheld]"
 
 
 HOST = re.compile(r"(?i)\b(?:https?|wss?)://(?:[^/\s@]+@)?([a-z0-9.-]+)")

@@ -14,9 +14,9 @@ import msgspec
 from blake3 import blake3
 
 from dokimos.core.config import KnowledgeInput, personal_storage, regular_file
+from dokimos.core.sanitize import PRIVATE
 from dokimos.store import db
 
-PRIVATE = re.compile("secret|password|passwd|credential|cookie|token|api.?key|session.?id|bearer", re.I)
 LABEL = re.compile(r"[a-zA-Z_][a-zA-Z0-9_.-]{0,63}")
 REVISION = 6
 PUBLISHED = "knowledge:published"
