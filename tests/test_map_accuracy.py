@@ -14,11 +14,9 @@ from sample_code import workspace
 def command(
     request: pytest.FixtureRequest,
     monkeypatch: pytest.MonkeyPatch,
-    tmp_path_factory: pytest.TempPathFactory,
     capsys: pytest.CaptureFixture[str],
 ) -> Callable[..., str]:
     """Check both isolated CLI launches and repeated lookups by a long-lived client."""
-    monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("owner")))
     if request.param == "fresh":
         return launch
 

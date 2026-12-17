@@ -360,13 +360,9 @@ class SaveValidator : AbstractValidator<SaveReport> {
     )
 
 
-def test_conflicting_roles_and_observation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
-) -> None:
+def test_conflicting_roles_and_observation(tmp_path: Path) -> None:
     signals(tmp_path)
-    home = tmp_path_factory.mktemp("owner") / "home"
-    monkeypatch.setenv("HOME", str(home))
-    allow = home / ".local/share/dokimos/knowledge.allow"
+    allow = Path.home() / ".local/share/dokimos/knowledge.allow"
     allow.parent.mkdir(parents=True, mode=0o700)
     first = declaration(tmp_path)
     data = json.loads(first.read_bytes())
@@ -906,8 +902,6 @@ def test_workspace_evidence_lifecycle(
     app = tmp_path / "app"
     signals(app)
     record = declaration(app)
-    home = tmp_path / "owner"
-    monkeypatch.setenv("HOME", str(home))
     monkeypatch.chdir(app)
 
     def invoke(*args: str, status: int = 0) -> str:
@@ -921,7 +915,7 @@ def test_workspace_evidence_lifecycle(
     assert "configured evidence file" in invoke("knowledge", "record", "web/Panel.tsx", status=1)
     digest = invoke("knowledge", "record", "--", str(record)).split()[-1]
     assert "No active" in invoke("trace", "--criterion", "R1")
-    allow = home / ".local/share/dokimos/knowledge.allow"
+    allow = Path.home() / ".local/share/dokimos/knowledge.allow"
     allow.parent.mkdir(parents=True, mode=0o700)
     allow.write_text(digest)
     allow.chmod(0o600)

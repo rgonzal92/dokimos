@@ -197,9 +197,6 @@ def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     assert git
     (tools / "git").symlink_to(git)
     (tools / "google-chrome").symlink_to(sys.executable)
-    home = tmp_path.with_name(tmp_path.name + "-home")
-    home.mkdir(mode=0o700)
-    monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("PATH", str(tools))
     monkeypatch.setenv("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1")
     monkeypatch.chdir(tmp_path)

@@ -26,7 +26,6 @@ def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     project = tmp_path / "project"
     project.mkdir()
     monkeypatch.chdir(project)
-    monkeypatch.setenv("HOME", str(tmp_path))
     Path(".dokimos").mkdir(mode=0o700)
     Path(".dokimos/config.toml").write_text('[app]\nbase_url = "https://app.example.test"')
 
@@ -229,17 +228,17 @@ def test_private_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert stat.S_IMODE(root.stat().st_mode) == 0o700
     link = tmp_path / "linked-home"
     link.symlink_to(tmp_path)
-    monkeypatch.setenv("HOME", str(link))
-    with pytest.raises(ValueError, match="linked-home"):
-        personal_storage(create=True)
     shared = tmp_path / "shared"
     home = shared / "home"
     home.mkdir(parents=True)
     shared.chmod(0o777)
-    monkeypatch.setenv("HOME", str(home))
-    with pytest.raises(ValueError, match="shared"):
-        personal_storage(create=True)
-    monkeypatch.setenv("HOME", str(tmp_path))
+    with monkeypatch.context() as unsafe:
+        unsafe.setenv("HOME", str(link))
+        with pytest.raises(ValueError, match="linked-home"):
+            personal_storage(create=True)
+        unsafe.setenv("HOME", str(home))
+        with pytest.raises(ValueError, match="shared"):
+            personal_storage(create=True)
     (root / "counted.allow").symlink_to(tmp_path / "unrelated")
     with pytest.raises(ValueError, match="0600"):
         locators.require_approval(("button",), "sample")
