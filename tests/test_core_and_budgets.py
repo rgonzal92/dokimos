@@ -69,6 +69,31 @@ def test_private_modules_stay_inside_their_package() -> None:
     assert not found, f"Import another package's exports, not its _private modules: {sorted(set(found))}"
 
 
+def load_time_nodes(node: ast.AST) -> Iterator[ast.AST]:
+    """Yield the nodes that run when a module loads, skipping function bodies."""
+    for child in ast.iter_child_nodes(node):
+        if not isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
+            yield child
+            yield from load_time_nodes(child)
+
+
+def test_playwright_loads_only_in_the_browser_package() -> None:
+    found = []
+    for path in [*LIB.rglob("*.py"), *HOOKS.rglob("*.py")]:
+        if path.is_relative_to(LIB / "browser"):
+            continue
+        for node in load_time_nodes(ast.parse(path.read_text())):
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and not node.level:
+                names = [node.module or ""]
+            else:
+                continue
+            if any(name.partition(".")[0] == "playwright" for name in names):
+                found.append(f"{path.relative_to(ROOT)}:{node.lineno}")
+    assert not found, f"Import Playwright inside the function that needs it: {found}"
+
+
 # Name Pages with declared_page_route or normalize_route. A route's written text splits a Page (#65).
 WRITTEN_ROUTE = re.compile(
     r"route_pattern\s*=\s*\w+\.name\b|\b\w+\.name\s*=\s*(?:\w+\.)?route_pattern\b"
