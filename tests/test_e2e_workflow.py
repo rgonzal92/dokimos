@@ -971,7 +971,7 @@ async def test_cold_inline_snapshot_three_calls(tmp_path: Path) -> None:
 
 def test_skills_capitalize_glossary_terms() -> None:
     glossary = (ROOT / "GLOSSARY.md").read_text()
-    # Single words like Page are also plain English, and skills write Unconfirmed Case as its UNCONFIRMED status.
+    # Single words like Page are plain English. Skills write Unconfirmed Case as its UNCONFIRMED status.
     terms = {t for t in re.findall(r"\*\*([^*]+)\*\*", glossary) if " " in t} - {"Unconfirmed Case"}
     assert "Live Effect" in terms
     for path in sorted((ROOT / "skills").rglob("*.md")):
@@ -979,4 +979,5 @@ def test_skills_capitalize_glossary_terms() -> None:
         for term in terms:
             for match in re.finditer(rf"\b{re.escape(term)}s?\b", text, re.IGNORECASE):
                 if not match.group().startswith(term):
-                    pytest.fail(f"{path.relative_to(ROOT)} writes {match.group()!r}; use {term!r}", pytrace=False)
+                    found = match.group()
+                    pytest.fail(f"{path.relative_to(ROOT)} writes {found!r}; use {term!r}", pytrace=False)
