@@ -34,7 +34,7 @@ Accept only this project's visible launcher audit line with version, status=read
 10. Performance — Use paired usage [bytes, ms] or final usage/map lines outside evidence fences. Ignore embedded, clipped or malformed data.
     Rank slowest and largest. Give frequency, errors and coverage by kind. Flag applicable deadline breaches. Zero is valid. Sum only same units, sources and boundaries.
     Missing is unknown. Count duplicate volume only after the first call. Never infer tokens, cost, savings or regression from size or time.
-11. Workflow and safety — Check prerequisites, predictions and affected views before browser work for tickets or cross-view claims. Check user invocation, identity, approval and write rules by build.
+11. Workflow and safety — Check prerequisites, predictions and Affected Views before browser work for tickets or cross-view claims. Check user invocation, identity, approval and write rules by build.
     Flag retroactive verdicts and overall PASS with gaps. Ticketless observation without a rule stays blocked. A quiet guard proves nothing.
 12. Evidence — Check expected and actual results, decisive live masked screenshots per case and failure, passive counts and direct same-run field or document proof. Allow automatic failure captures.
     Distinguish no GraphQL traffic, incomplete checks and zero errors. Never add incomplete_ reasons twice. Separate unassigned_ counts and popup or download signals from errors. A popup_blob_seen count cannot prove PDF delivery. Older builds may lack these fields. Never change application verdicts.

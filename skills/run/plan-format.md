@@ -8,7 +8,7 @@
 2. **Prerequisites.** Staging Agency, role, sign-in, flags, safe data, route, effects and a unique ready marker.
    Mark every unobserved value unknown.
 3. **Requirements.** Each cited rule with its source. Keep Code Leads, assumptions, conflicts and gaps in separate lists.
-4. **Affected views.** The table from `verification.md`. Regression plans only.
+4. **Affected Views.** The table from `verification.md`. Regression plans only.
 5. **Cases.** One row per case, at most 7 for smoke and 20 for regression. List the rest as gaps.
 
 | ID | Source | Prerequisites | Steps | Expected | Proof | Status |

@@ -1,4 +1,4 @@
-# Before checking affected views
+# Before checking Affected Views
 
 Read this once for ticket tests and cross-view exploration. Count the read as overhead.
 

@@ -18,7 +18,7 @@ Plan only. Never refresh the map, open the browser, run checks, write findings o
 2. Trace each feature to its source rule. Use only authorized local context or a supplied copy for linked stories.
    Write prerequisites. Define terms, cite requirements and source separately, and label assumptions and conflicts.
    Record missing links, stale sources, staging Agency, role, sign-in, flags, safe data, route, effects and a unique ready marker.
-   Follow the lookup limits and smoke guidance in `${CLAUDE_PLUGIN_ROOT}/skills/test/verification.md`. Skip the affected views table.
+   Follow the lookup limits and smoke guidance in `${CLAUDE_PLUGIN_ROOT}/skills/test/verification.md`. Skip the Affected Views table.
    Plan the core path for each criterion or page: it loads ready, the main action works and the key result shows.
    Leave negative inputs, exhaustive boundaries and unrelated screens out unless a criterion requires them.
    Record installed version and build from `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" doctor`. Record the application revision separately as unknown until observed.
