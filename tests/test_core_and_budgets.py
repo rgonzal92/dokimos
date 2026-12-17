@@ -204,6 +204,29 @@ def test_public_files() -> None:
                 pytest.fail(f"Review hostname in {name}", pytrace=False)
 
 
+CITED = re.compile(r"`([^`\s]+)`")
+CITED_NAME = re.compile(r"`(\w+)(?:\(\))?` in `([^`\s]+\.py)`")
+DOC_FILES = ("GLOSSARY.md", "CODING_STANDARDS.md", "docs/adr")
+
+
+def test_docs_cite_existing_code() -> None:
+    docs = [ROOT / name for name in DOC_FILES if (ROOT / name).is_file()]
+    docs += sorted((ROOT / "docs/adr").glob("*.md"))
+    assert len(docs) > 2
+    for doc in docs:
+        text = doc.read_text()
+        for cited in CITED.findall(text):
+            # Paths under the user's home or a project's .dokimos folder exist only at runtime.
+            if "/" not in cited or cited.startswith(("/", "~", "$", ".dokimos")):
+                continue
+            if not any((base / cited).exists() for base in (ROOT, LIB)):
+                pytest.fail(f"{doc.name} cites missing path {cited}", pytrace=False)
+        for name, cited in CITED_NAME.findall(text):
+            path = next(base / cited for base in (ROOT, LIB) if (base / cited).exists())
+            if not re.search(rf"\b{name}\b", path.read_text()):
+                pytest.fail(f"{doc.name} cites missing name {name} in {cited}", pytrace=False)
+
+
 @pytest.mark.parametrize(
     "setting",
     [
