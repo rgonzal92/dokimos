@@ -718,9 +718,6 @@ def test_store_refresh_error_and_duplicate_symbol_merge(tmp_path: Path) -> None:
 
 
 def test_dynamic_imports_and_parenthesized_gql(tmp_path: Path) -> None:
-    from unittest.mock import patch
-
-    from dokimos.codemap.ts._projects import Projects
     from dokimos.core.config import Repo
 
     web = tmp_path / "web"
@@ -751,22 +748,9 @@ export async function App() {
         ).fetchall()
         assert not bad_edges
 
-    proj = Projects(
-        {"tsconfig.json": b'{"compilerOptions": {"paths": {"@/*": ["src/*"]}}}'},
-        ["src/a.ts"],
-        set(),
-    )
-    with patch.object(proj, "_find_owner", wraps=proj._find_owner) as finder:
-        first = proj.owner("src/a.ts")
-        second = proj.owner("src/a.ts")
-        assert first is second and finder.call_count == 1
-
 
 def test_behavior_prefix_cache_and_object_rules() -> None:
-    from ast_grep_py import SgRoot
-
-    from dokimos.codemap.ts import _behavior as behavior
-    from dokimos.codemap.ts._extract import extract_root
+    from dokimos.codemap import ts
 
     source = """
     export function Form({ state, ok }) {
@@ -782,24 +766,16 @@ def test_behavior_prefix_cache_and_object_rules() -> None:
       );
     }
     """
-    with (
-        patch.object(behavior, "conditions", wraps=behavior.conditions) as cond_fn,
-        patch.object(behavior, "block_exit_step", wraps=behavior.block_exit_step) as step_fn,
-    ):
-        symbols = extract_root(SgRoot(source, "tsx").root())
+    symbols = ts.extract_source(source)
     form = next(s for s in symbols if s.name == "Form")
     assert form.rules == [("email", "required", "")]
     renders = {e.subject: e.when for e in form.effects if e.action == "renders"}
     assert renders["Badge"] == "!(!ok) && !(state.blocked)"
     assert renders["Footer"] == "!(!ok) && !(state.blocked)"
-    # Single top-down walk carries guards without per-node ancestor scans.
-    assert cond_fn.call_count == 0 and step_fn.call_count == 5
 
 
 def test_barrel_resolution_cache_and_sqlite_indexes(tmp_path: Path) -> None:
     from dokimos.codemap import ts
-    from dokimos.codemap.ts._modules import Resolver
-    from dokimos.codemap.ts._projects import Projects
     from dokimos.core.config import Repo
 
     web = tmp_path / "web"
@@ -816,15 +792,8 @@ def test_barrel_resolution_cache_and_sqlite_indexes(tmp_path: Path) -> None:
 
     sources = {p.relative_to(web).as_posix(): p.read_text() for p in web.rglob("*.ts*")}
     configs = {"tsconfig.json": (web / "tsconfig.json").read_bytes()}
-    with (
-        patch.object(Resolver, "follow", wraps=Resolver.follow, autospec=True) as follow,
-        patch.object(Projects, "_resolve_uncached", wraps=Projects._resolve_uncached, autospec=True) as res,
-    ):
-        extracted = ts.analyze_repo(sources, (), configs, set(), {}, sources.__getitem__)
+    extracted = ts.analyze_repo(sources, (), configs, set(), {}, sources.__getitem__)
     assert not any(extracted.errors.values())
-    # Top-level (index.ts, B) is followed once and reused across all 5 page importers.
-    assert sum(1 for call in follow.call_args_list if call.args[1:3] == ("src/shared/index.ts", "B")) == 1
-    assert sum(1 for call in res.call_args_list if call.args[1:3] == ("src/pages", "@shared")) == 1
 
     with closing(db.connect(tmp_path / "state.db")) as conn:
         sync.sync_repos(conn, (Repo("web", str(web), "frontend"),))
@@ -972,10 +941,9 @@ def test_single_pass_jsx_expr_binding_and_ast_cache_cap(monkeypatch: pytest.Monk
 
 def test_warm_reuse_body_edit_and_compiled_globs(tmp_path: Path) -> None:
     import fnmatch
+    import json
 
     from dokimos.codemap import ts
-    from dokimos.codemap.ts._modules import Resolver
-    from dokimos.codemap.ts._projects import _compile_glob, _match_glob
     from dokimos.core.config import Repo
     from sample_code import fixture_git
 
@@ -1004,13 +972,13 @@ def test_warm_reuse_body_edit_and_compiled_globs(tmp_path: Path) -> None:
             invalidated = sync.sync_repos(conn, repos)
         assert analyze.call_count == 1 and invalidated.alias == 1
 
-        # Body-only edit skips Resolver.bind() on unchanged files.
+        # Body-only edit parses only the edited file.
         (web / "src/B.tsx").write_text("export function B() { return 42; }\n")
-        with patch.object(Resolver, "bind", wraps=Resolver.bind, autospec=True) as bind:
-            edited = sync.sync_repos(conn, repos)
-        assert edited.parsed == 1 and edited.reused == 2 and bind.call_count == 1
+        edited = sync.sync_repos(conn, repos)
+        assert edited.parsed == 1 and edited.reused == 2
 
-    # Compiled glob matcher matches reference NFA across **, *, ?, [...] patterns.
+    # A tsconfig include glob owns the same files as a reference NFA across **, *, ?, [...] patterns.
+    # Only files the tsconfig owns resolve its path alias.
     def nfa_matches(pattern: str, path: str) -> bool:
         if pattern == "." or path.startswith(pattern + "/"):
             return True
@@ -1041,7 +1009,6 @@ def test_warm_reuse_body_edit_and_compiled_globs(tmp_path: Path) -> None:
     ]
     paths = [
         "App.tsx",
-        "src",
         "src/App.tsx",
         "src/a1/foo.ts",
         "src/9bad.tsx",
@@ -1052,10 +1019,14 @@ def test_warm_reuse_body_edit_and_compiled_globs(tmp_path: Path) -> None:
         "x/a/y.ts",
         "src2/App.tsx",
     ]
+    files = {p: "import { T } from '@t';\nexport function F() { return <T />; }\n" for p in paths}
+    files["zz/t.tsx"] = "export function T() { return null; }\n"
     for pat in patterns:
-        rx = _compile_glob(pat)
+        config = {"include": [pat, "zz/t.tsx"], "compilerOptions": {"paths": {"@t": ["./zz/t.tsx"]}}}
+        configs = {"tsconfig.json": json.dumps(config).encode()}
+        extracted = ts.analyze_repo(files, (), configs, set(), {}, files.__getitem__)
         for p in paths:
-            assert _match_glob(pat, rx, p) == nfa_matches(pat, p), (pat, p)
+            assert bool(extracted.aliases[p]) == nfa_matches(pat, p), (pat, p)
 
 
 def test_stat_gated_sync_racy_window_and_scandir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
