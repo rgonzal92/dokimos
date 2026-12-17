@@ -6,7 +6,6 @@ import asyncio
 import re
 import sqlite3
 import tempfile
-import time
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, AsyncExitStack, suppress
 from itertools import count
@@ -16,7 +15,7 @@ from typing import TYPE_CHECKING, Protocol
 from urllib.parse import urljoin, urlsplit
 
 import msgspec
-from playwright.async_api import BrowserContext, CDPSession, Error, Page
+from playwright.async_api import Error, Page
 from playwright.async_api import TimeoutError as BrowserTimeout
 
 from dokimos.browser import auth, locators
@@ -33,9 +32,6 @@ if TYPE_CHECKING:
     from dokimos.browser.shared import Reply, Request
 
 SAVED_EXPIRY = "Saved sign-in unverified. Check auth status --live with permission."
-SAVED_WRITE_QUIET = 0.1
-SAVED_WRITE_DRAIN = 8.0
-SAVED_WRITE_GRACE = 0.3
 RESET_FAILED = "Reset failed. Get approval before retrying browser_reset."
 TEMP_EXPIRY = "Temporary browser. Check saved sign-in."
 SETUP = "Run /dokimos:setup and check .dokimos/config.toml."
@@ -56,62 +52,6 @@ class SharedTransport(Protocol):
     def lost(self) -> bool: ...
     async def call(self, request: Request) -> Reply: ...
     def close(self) -> None: ...
-
-
-async def _drain_storage(context: BrowserContext, tabs: list[Page]) -> None:
-    # localStorage writes stream to Chromium's Storage Service after JS returns.
-    # Wait until DOMStorage observer events go quiet so closing tabs never cuts off in-flight writes.
-    sessions: list[CDPSession] = []
-    last = time.monotonic()
-
-    def touch(_: object) -> None:
-        nonlocal last
-        last = time.monotonic()
-
-    try:
-        for tab in tabs:
-            if tab.is_closed():
-                continue
-            for frame in tab.frames:
-                if not frame.url.startswith(("http://", "https://")):
-                    continue
-                with suppress(Error):
-                    cdp = await context.new_cdp_session(frame)
-                    sessions.append(cdp)
-                    for event in (
-                        "DOMStorage.domStorageItemAdded",
-                        "DOMStorage.domStorageItemUpdated",
-                        "DOMStorage.domStorageItemRemoved",
-                        "DOMStorage.domStorageItemsCleared",
-                    ):
-                        cdp.on(event, touch)
-                    await cdp.send("DOMStorage.enable")
-        if not sessions:
-            return
-        last = time.monotonic()
-        while (gap := SAVED_WRITE_QUIET - (time.monotonic() - last)) > 0:
-            await asyncio.sleep(gap)
-    finally:
-        with suppress(Error, TimeoutError):
-            async with asyncio.timeout(1):
-                for cdp in sessions:
-                    with suppress(Error):
-                        await cdp.detach()
-
-
-async def _finish_saved_writes(context: BrowserContext) -> None:
-    tabs = context.pages
-    with suppress(Error, TimeoutError):
-        async with asyncio.timeout(SAVED_WRITE_DRAIN):
-            await _drain_storage(context, tabs)
-    # Closing the last tab for an origin requests a commit. Keep Chrome alive for it.
-    with suppress(Error, TimeoutError):
-        async with asyncio.timeout(3):
-            await context.new_page()
-            for tab in tabs:
-                await tab.close()
-    # shortcut: Chrome gives no disk-commit signal, use a flush if one becomes available.
-    await asyncio.sleep(SAVED_WRITE_GRACE)
 
 
 def _save_png(run_id: str, prefix: str, png: bytes) -> str:
@@ -267,49 +207,26 @@ class LivePage:
         self._single_page()
         return text
 
-    async def _control(self, step: MacroStep, page_id: int) -> tuple[MacroStep, str | None]:
-        target = step.target or ""
-        ref = self._view.has_ref(target)
-        cached = None if ref or ":" in target else nav.get_locator(self.conn, page_id, target)
-        element, anchor = await locators.control(self._view, step, self._location, cached)
+    async def _control(
+        self, step: MacroStep, route: str | None, page_id: int
+    ) -> tuple[str | None, str | None]:
+        target = await locators.control(self._view, self.conn, step, route, page_id, load_cfg=self._load_cfg)
         self._single_page()
-        if step.save_as and not anchor:
-            raise ValueError("No stable anchor for this control.")
         if step.op == "wait":
-            await element.wait_for(state="visible")
+            await target.element.wait_for(state="visible")
         elif step.op == "click":
-            await element.click()
+            await target.element.click()
         elif step.value is None:
             raise ValueError("This step requires a value.")
         elif step.op == "fill":
-            await element.fill(step.value)
+            await target.element.fill(step.value)
         elif step.op == "select":
-            await element.select_option(step.value)
+            await target.element.select_option(step.value)
         elif step.op == "press":
-            await element.press(step.value)
+            await target.element.press(step.value)
         else:
             raise ValueError("Unknown operation.")
-        if not (anchor or cached):
-            return step, None
-        with db.write(self.conn):
-            if cached:
-                # A different connection may have changed the identity during the browser action.
-                if nav.get_locator(self.conn, page_id, target) != cached:
-                    return step, "unknown"
-                if not nav.record_hit(self.conn, page_id, target):
-                    return step, "unknown"
-                outcome = "reused"
-            if anchor and cached and anchor != cached:
-                nav.record_heal(
-                    self.conn, anchor, a11y_regressed=bool(cached.aria_name and not anchor.aria_name)
-                )
-                outcome = "healed"
-            elif anchor and not cached:
-                nav.upsert_locator(self.conn, anchor)
-                outcome = "stored"
-        if anchor:
-            step = msgspec.structs.replace(step, target=anchor.intent, save_as=None)
-        return step, outcome
+        return target.commit(self.conn)
 
     async def _observe(self, step: MacroStep) -> StepResult:
         async def check() -> None:
@@ -364,11 +281,11 @@ class LivePage:
                     await self.page.keyboard.press(step.value)
                 else:
                     async with asyncio.timeout(4 if step.op == "wait" else None):
-                        step, outcome = await self._control(step, page_id)
+                        outcome, healed_intent = await self._control(step, route, page_id)
                     if outcome:
                         cache.append((position, outcome))
-                        if outcome == "healed" and step.target:
-                            healed.append(step.target)
+                        if healed_intent:
+                            healed.append(healed_intent)
                 if step.op != "wait":
                     await self._monitor.settle()
                 await self._check_page()
@@ -512,8 +429,9 @@ class Browser:
         self._stopped_reason = None
         async with AsyncExitStack() as stack:
             path = stack.enter_context(auth.profile(self._cfg)) if reload_auth else ""
-            manager = auth.browser_page(self._cfg, path, self._cfg.browser.headless)
-            page = await stack.enter_async_context(manager)
+            page = await stack.enter_async_context(
+                auth.browser_page(self._cfg, path, self._cfg.browser.headless)
+            )
             live = LivePage(
                 self._cfg,
                 self._conn,
@@ -522,8 +440,6 @@ class Browser:
                 expiry_hint=SAVED_EXPIRY if reload_auth else TEMP_EXPIRY,
                 load_cfg=self._load_cfg,
             )
-            if reload_auth:
-                stack.push_async_callback(_finish_saved_writes, page.context)
             stack.push_async_callback(live.close)
             self._live = live
             self._resources = stack.pop_all()

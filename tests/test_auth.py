@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from playwright.async_api import BrowserType, Error
 
-from dokimos.browser import auth
+from dokimos.browser import auth, locators
 from dokimos.core.config import App, Browser, WorkspaceConfig
 
 APP = App("https://app.example.test", auth_hosts=("login.example.test",))
@@ -162,12 +162,12 @@ async def test_cancel_and_launch_failure(monkeypatch: pytest.MonkeyPatch) -> Non
     with auth.profile(CFG, True) as path:
         monkeypatch.setattr(auth, "LOGIN_TIMEOUT", 0)
         with pytest.raises(TimeoutError):
-            await auth._online(CFG, path, True)
+            await auth.check_session(CFG, path, login=True)
         for reason in ("SingletonLock", "Opening in existing browser session", "browser unavailable"):
             with patch.object(BrowserType, "launch_persistent_context", AsyncMock(side_effect=Error(reason))):
                 expected = "BUSY. Browser" if reason != "browser unavailable" else "unavailable"
                 with pytest.raises(ValueError, match=expected):
-                    await auth._online(CFG, path, False)
+                    await auth.check_session(CFG, path)
     with auth.profile(CFG) as again:
         assert again == path
 
@@ -190,7 +190,7 @@ def test_private_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
     (root / "counted.allow").symlink_to(tmp_path / "unrelated")
     with pytest.raises(ValueError, match="0600"):
-        auth.require_approval(("button",), "sample")
+        locators.require_approval(("button",), "sample")
     (root / "counted.allow").unlink()
     allow = root / "counted.allow"
     allow.write_text("a" * 64 + "\n")
@@ -198,8 +198,8 @@ def test_private_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     hard = tmp_path / "hard-allow"
     hard.hardlink_to(allow)
     with pytest.raises(ValueError, match="0600"):
-        auth.require_approval(("button",), "sample")
+        locators.require_approval(("button",), "sample")
     hard.unlink()
     allow.write_text(("a" * 64 + "\n") * 1100)
     with pytest.raises(ValueError, match="0600"):
-        auth.require_approval(("button",), "sample")
+        locators.require_approval(("button",), "sample")

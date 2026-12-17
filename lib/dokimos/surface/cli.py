@@ -481,9 +481,9 @@ def main(prog: str = "dokimos") -> int:
 
     try:
         if args.command == "browser":
-            from dokimos.browser.auth import control
+            from dokimos.browser.shared import control as shared_control
 
-            return control("release")
+            return shared_control("release")
         if WORK.is_symlink() or DATABASE.is_symlink() or CONFIG.is_symlink():
             parser.error("Use a local workspace without symbolic links")
         if args.command == "init":
@@ -532,15 +532,16 @@ def main(prog: str = "dokimos") -> int:
                 print(packet(conn, load_config(), args.target, args.paste))
             return 0
         if args.command == "auth":
-            from dokimos.browser.auth import control
             from dokimos.core.config import load_config
 
-            return control(
-                args.action,
-                load_config(),
-                live=getattr(args, "live", False),
-                build=build_info(),
-            )
+            cfg, live = load_config(), getattr(args, "live", False)
+            if cfg.browser.shared and (args.action == "login" or live):
+                from dokimos.browser.shared import control as shared_control
+
+                return shared_control(args.action, cfg, build_info())
+            from dokimos.browser.auth import control
+
+            return control(args.action, cfg, live=live)
         return _finding(args)
     except (OSError, sqlite3.Error, ValueError, subprocess.TimeoutExpired) as exc:
         return _handle_error(args, exc)

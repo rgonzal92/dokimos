@@ -21,9 +21,10 @@ from playwright.async_api import BrowserContext, BrowserType, Locator, Page, Rou
 
 from diagnostics import record
 from dokimos.browser import auth, locators
+from dokimos.browser.auth import SAVED_WRITE_GRACE, SAVED_WRITE_QUIET
 from dokimos.browser.monitors import Monitor
-from dokimos.browser.session import SAVED_WRITE_GRACE, SAVED_WRITE_QUIET, Browser, LivePage
-from dokimos.core.config import App, WorkspaceConfig, load_config
+from dokimos.browser.session import Browser, LivePage
+from dokimos.core.config import App, CountedControl, WorkspaceConfig, load_config
 from dokimos.core.models import Act, Reset, Snapshot, StepResult
 from dokimos.core.models import Locator as SavedLocator
 from dokimos.core.models import MacroStep as Step
@@ -877,10 +878,10 @@ async def test_popup_during_control_lookup_stops_click(app: Harness) -> None:
     page = app.page
     await page.set_content('<button onclick="edits++">Edit</button><script>let edits=0</script>')
 
-    async def find_edit(*_: object) -> tuple[Locator, None]:
+    async def find_edit(*_: object, **__: object) -> locators.Control:
         async with page.expect_popup():
             await page.evaluate("() => { window.open() }")
-        return page.get_by_text("Edit"), None
+        return locators.Control(page.get_by_text("Edit"))
 
     with patch.object(locators, "control", find_edit):
         result = await app.act([Step("click", "text:Edit")])
@@ -1082,7 +1083,7 @@ async def verified_profile(app: Harness, tmp_path: Path, monkeypatch: pytest.Mon
     # Mirror setup's live check without relying on another test having opened the profile.
     monkeypatch.setenv("HOME", str(tmp_path))
     with auth.profile(app.cfg, True) as path:
-        assert await auth._online(app.cfg, path, False) == "VALID"
+        assert await auth.check_session(app.cfg, path) == "VALID"
 
 
 async def reopen(app: Harness, page: Step, checkpoint: str) -> None:
@@ -1132,7 +1133,7 @@ async def test_expiration_and_reset(app: Harness, verified_profile: None) -> Non
     assert await app.page.evaluate("localStorage.sample") == "yes"
     await app.reset(False)
     with auth.profile(app.cfg) as path:
-        assert await auth._online(app.cfg, path, False) == "VALID"
+        assert await auth.check_session(app.cfg, path) == "VALID"
     assert (await app.act([HOME])).ok
     assert await app.page.evaluate("localStorage.sample") is None
     await app.page.evaluate("localStorage.sample='temporary'")
@@ -1193,18 +1194,19 @@ async def test_live_session(app: Harness, monkeypatch: pytest.MonkeyPatch) -> No
     with auth.profile(app.cfg, True) as path:
         async with asyncio.timeout(10), asyncio.TaskGroup() as group:
             group.create_task(sign_in())
-            assert await auth._online(app.cfg, path, True) == "VALID"
-        assert launches == [False, True] and len(opened) == 1 and opened[0].is_closed()
+            assert await auth.check_session(app.cfg, path, login=True) == "VALID"
+        assert launches == [False, True] and len(opened) == 2 and all(p.is_closed() for p in opened)
+        assert opened[1].url == "about:blank"
         exports.assert_not_called()
         assert old.read_bytes() == b"old state" and key.read_bytes() == b"old key"
         for suffix in ("/session", "/redirect", "/login"):
             cfg = WorkspaceConfig(
                 App(app.cfg.app.base_url + suffix, auth_hosts=("localhost",)), app.cfg.browser
             )
-            assert await auth._online(cfg, path, False) == "EXPIRED"
+            assert await auth.check_session(cfg, path) == "EXPIRED"
         with pytest.raises(ValueError, match="verify"):
-            await auth._online(
-                WorkspaceConfig(App(app.cfg.app.base_url + "/500"), app.cfg.browser), path, False
+            await auth.check_session(
+                WorkspaceConfig(App(app.cfg.app.base_url + "/500"), app.cfg.browser), path
             )
     await app.reset()
     await app.act([HOME])
@@ -1550,7 +1552,8 @@ async def test_generation_limit_and_filter_clipping() -> None:
     assert "hidden" not in await view.capture([], None, 55, cursor)
     with pytest.raises(ValueError, match="exhausted"):
         await view.capture([], None, 1, None)
-    assert not view.has_ref("s9999999999999:e1")
+    with pytest.raises(ValueError, match="exhausted"):
+        view.resolve_ref("s9999999999999:e1", None)
     with pytest.raises(ValueError, match="exhausted"):
         await view.capture([], None, 55, cursor)
 
@@ -1676,6 +1679,16 @@ async def test_counted_button(app: Harness, monkeypatch: pytest.MonkeyPatch) -> 
     assert row() == ("2 New (all)", 1, 3, 0)
 
     config.write_text(base)
+    # Injected load_cfg must govern counted_controls without mutating config.toml on disk.
+    await app.act([Step("goto", "/counts")])
+    injected = WorkspaceConfig(
+        app.cfg.app, app.cfg.browser, counted_controls=(CountedControl("/counts", "new"),)
+    )
+    live = LivePage(app.cfg, app.conn, app.page, count(1), load_cfg=lambda: injected)
+    try:
+        assert (await live.act(Act([click]))).ok
+    finally:
+        await live.close()
 
 
 async def test_counted_first_use_and_seeds(app: Harness) -> None:

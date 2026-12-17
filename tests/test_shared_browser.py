@@ -640,6 +640,45 @@ async def test_in_process_chrome_identity_and_graceful_exit(
 
 
 @pytest.mark.asyncio
+async def test_shared_shutdown_flushes_storage_burst(monkeypatch: pytest.MonkeyPatch) -> None:
+    """PlaywrightChrome.close must drain DOMStorage and close tabs before CDP Browser.close."""
+    from playwright.async_api import BrowserType
+
+    async with serve() as url:
+        SETTINGS.write_text(CONFIG.format(url))
+        cfg = load_config()
+        reg = Registry()
+        chrome = owner.PlaywrightChrome()
+        host = owner.Owner(reg, cfg, Hello(reg.project, Identity.current(cfg, "build")), 0, chrome=chrome)
+        launch = BrowserType.launch_persistent_context
+
+        async def headless(browser: BrowserType, path: Path, **options: object) -> object:
+            return await launch(browser, path, headless=True, chromium_sandbox=True, channel="chrome")
+
+        monkeypatch.setattr(BrowserType, "launch_persistent_context", headless)
+        with reg.gate(), host.resources:
+            reg.publish(host.record)
+            try:
+                await host.start_page(True, print)
+                assert host.live is not None
+                saved = host.live.page
+                assert (await host.live.act(Act([MacroStep("goto", "/spaces")]))).ok
+                await saved.evaluate("""() => {
+                    for (let i = 0; i < 10000; i++) localStorage.space = String(i)
+                    localStorage.space = 'Green'
+                    localStorage.recent = 'latest'
+                }""")
+            finally:
+                await host.shutdown()
+            assert saved.is_closed()
+            assert not reg.record.exists()
+        with auth.profile(cfg) as path:
+            async with auth.browser_page(cfg, path, True) as page:
+                await page.goto(url + "/spaces", wait_until="domcontentloaded")
+                assert await page.evaluate("[localStorage.space, localStorage.recent]") == ["Green", "latest"]
+
+
+@pytest.mark.asyncio
 async def test_client_lost_before_driver_ready_does_not_launch() -> None:
     cfg = load_config()
     reg = Registry()
