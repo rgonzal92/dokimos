@@ -49,7 +49,7 @@ def tool(name: str, **properties: Any) -> dict[str, Any]:
         else {}
     )
     schema = {"type": "object", **required, "properties": properties}
-    hint = "Ask user to run /dokimos:test or /dokimos:explore. Record prerequisites first."
+    hint = "Ask user to run /dokimos:test or /dokimos:bug-hunt. Record prerequisites first."
     if name == "browser_snapshot":
         hint += " Literal role/label find. Use cursor or info_only=true alone."
     return {"name": name, "description": hint, "inputSchema": schema}

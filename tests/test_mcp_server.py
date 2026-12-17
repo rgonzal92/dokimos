@@ -78,7 +78,7 @@ async def test_conversation(tmp_path: Path) -> None:
         for tool in tools:
             assert all(
                 term in tool["description"]
-                for term in ("user", "/dokimos:test", "/dokimos:explore", "prerequisites")
+                for term in ("user", "/dokimos:test", "/dokimos:bug-hunt", "prerequisites")
             )
         assert tools[0]["inputSchema"]["required"] == ["steps"]
         assert "required" not in tools[2]["inputSchema"]
