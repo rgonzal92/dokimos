@@ -26,8 +26,8 @@ Begin implementation only when the user asks to implement.
 1. Check the changed paths against `SHIPPED` in `tests/check_release.py`. If the build needs a
    patch increase, run `uv run --no-sync python tests/bump_version.py patch` from the repository root.
    Use `--dry-run` for a preview or replace `patch` with an agreed higher version.
-2. Review the four version changes and run `uv lock --check`. Keep dependency versions unchanged
-   unless the task requires a dependency change.
+2. Review and stage every file the script lists, then run `uv lock --check`. Keep dependency versions
+   unchanged unless the task requires a dependency change.
 3. Run the checks in `AGENTS.md`. The release check reports production Python lines and the change
    from the base commit. The 15,000-line limit covers Python files under `lib/` and `hooks/`.
    It excludes blank lines, comment-only lines and Python module, class and function docstrings.
