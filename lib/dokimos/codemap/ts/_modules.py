@@ -2,7 +2,7 @@
 
 import posixpath as pp
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 
 import msgspec
 from ast_grep_py import SgNode
@@ -356,7 +356,7 @@ def describe_root(root: SgNode, source: str) -> Module:
 
 
 class Resolver:
-    def __init__(self, projects: Projects, modules: dict[str, Module]):
+    def __init__(self, projects: Projects, modules: Mapping[str, Module]):
         self.projects = projects
         self.modules = modules
         self._follow_cache: dict[tuple[str, str], _FollowResult | ValueError] = {}
