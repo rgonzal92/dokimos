@@ -3,7 +3,7 @@
 import asyncio
 import time
 from collections import Counter, deque
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from fnmatch import fnmatchcase
 from typing import Any
@@ -36,6 +36,11 @@ def _graphql_errors(body: object) -> int | None:
             return None
         errors += len(item.get("errors", []))
     return errors if items else None
+
+
+def activity_summary(counts: Mapping[str, int]) -> str:
+    """Name each count of background activity in a stable order, as both browser hosts report it."""
+    return " ".join(f"{kind}={n}" for kind, n in sorted(counts.items()))
 
 
 class Monitor:
