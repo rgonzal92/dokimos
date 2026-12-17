@@ -15,6 +15,7 @@ from dokimos.browser.session import Browser
 from dokimos.core.models import Act, Command, MacroStep, Outcome, Snapshot, StepResult
 from dokimos.surface import mcp_server
 from mcp_client import launch
+from synthetic_app import snapshot_id_of
 
 pytestmark = pytest.mark.asyncio
 
@@ -439,7 +440,7 @@ async def test_tokens_stay_on_their_connection(tmp_path: Path) -> None:
                 tree = await client.tool("browser_snapshot")
                 (element,) = re.findall(r"(?m)^ *((?:f\d+)?e\d+) button Preview", tree)
                 (frame,) = re.findall(r" (f\d+) iframe", tree)
-                sid = tree.partition("\n")[0].removeprefix("snapshot=")
+                sid = snapshot_id_of(tree)
                 pairs.append((element, frame, tree.split("next=")[1].split()[0], sid))
             foreign, own = pairs
             assert foreign[3] != own[3]
@@ -476,7 +477,7 @@ async def test_scope_and_partial_grid_evidence(tmp_path: Path) -> None:
         )
         tree = await client.tool("browser_snapshot")
         (owner, shell), (_, inner) = re.findall(r"(?m)^ *((?:f\d+)?e\d+) (f\d+) iframe", tree)
-        sid = tree.partition("\n")[0].removeprefix("snapshot=")
+        sid = snapshot_id_of(tree)
         rows = "() => Array.from(document.querySelectorAll('[data-row]'), el => el.textContent)"
         query = {"op": "eval", "value": rows}
         ready = {"op": "wait", "target": "text:Details", "scope": inner}
@@ -653,7 +654,7 @@ position=1
         ref = re.search(r"(?m)^ *(e\d+) spinbutton", tree)
         assert ref
         step = {"op": "field_state", "target": ref[1]}
-        sid = tree.partition("\n")[0].removeprefix("snapshot=")
+        sid = snapshot_id_of(tree)
         reply = await client.tool("browser_act", steps=[step], snapshot_id=sid)
         body = msgspec.json.decode(reply)
         assert body["ok"] and body["field_state"]["group_start"] == "unknown"

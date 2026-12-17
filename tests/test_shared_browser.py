@@ -35,7 +35,7 @@ from dokimos.core.files import personal_storage
 from dokimos.core.models import Act, MacroStep, Reset, Snapshot
 from dokimos.surface import build_info, mcp_server
 from mcp_client import connect, plugin_command
-from synthetic_app import serve, system_browser
+from synthetic_app import serve, snapshot_id_of, system_browser
 
 SETTINGS = Path(".dokimos/config.toml")
 CONFIG = '[app]\nbase_url="{}"\n[browser]\nshared=true\nheadless=false\n'
@@ -804,7 +804,7 @@ async def test_owner_roundtrip_and_exclusion() -> None:
             page2 = (await a.call(Request.tool(Snapshot(cursor=cursor)))).text
             found_ref = re.search(r"(?m)^ *(e\d+)", page2)
             assert found_ref and page2.startswith("snapshot=s")
-            old = page2.partition("\n")[0].removeprefix("snapshot=") + ":" + found_ref[1]
+            old = snapshot_id_of(page2) + ":" + found_ref[1]
             live = await b.call(Request("status"))
             assert live.text == "VALID"
             stale = (await a.call(act(MacroStep("click", old)))).result
@@ -826,7 +826,7 @@ async def test_owner_roundtrip_and_exclusion() -> None:
             assert snap_text
             note_match = re.search(r"(?m)^ *(e\d+) textbox Note", snap_text)
             assert note_match
-            sid = snap_text.partition("\n")[0].removeprefix("snapshot=")
+            sid = snapshot_id_of(snap_text)
             fill = Act([MacroStep("fill", note_match[1], "changed")], snapshot_id=sid)
             revoked = (await b.call(Request.tool(fill))).result
             assert revoked and not revoked.ok and "counted controls" in str(revoked.error)
@@ -1159,7 +1159,7 @@ async def test_visible_shared_browser_on_hosted_linux(monkeypatch: pytest.Monkey
                 snap = await a.tool("browser_snapshot")
                 ref = re.search(r"(?m)^ *(e\d+) textbox Note", snap)
                 assert ref
-                sid = snap.partition("\n")[0].removeprefix("snapshot=")
+                sid = snapshot_id_of(snap)
                 waited = await a.tool(
                     "browser_act", steps=[{"op": "wait", "target": ref[1]}], snapshot_id=sid
                 )
