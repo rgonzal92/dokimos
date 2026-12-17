@@ -276,12 +276,11 @@ def test_old_grants(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         assert store.identity(entry.spec, entry.fact, Path("/project/web"), None) == entry.grant
     signals(tmp_path)
     declaration(tmp_path)
-    monkeypatch.setenv("HOME", str(tmp_path / "owner"))
     cfg = load_config(tmp_path / ".dokimos/config.toml")
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
         sync_repos(conn, cfg.repos, knowledge=cfg.knowledge)
         key = store.propose_evidence(conn, cfg, tmp_path / "web/R1.json")
-        allow = tmp_path / "owner/.local/share/dokimos/knowledge.allow"
+        allow = Path.home() / ".local/share/dokimos/knowledge.allow"
         allow.parent.mkdir(mode=0o700, parents=True)
         allow.write_text(key)
         allow.chmod(0o600)
@@ -297,13 +296,10 @@ def test_old_grants(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize("purpose", ["setting", "contract"])
 def test_cross_source(
     tmp_path: Path,
-    tmp_path_factory: pytest.TempPathFactory,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     purpose: str,
 ) -> None:
-    # The source-read assertion must be independent of the developer's personal grants.
-    monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("owner")))
     signals(tmp_path)
     monkeypatch.chdir(tmp_path)
     source = Path("api/Policy.cs")

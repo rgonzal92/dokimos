@@ -180,10 +180,7 @@ def frame_scopes(tree: str) -> list[str]:
 
 
 @pytest_asyncio.fixture(loop_scope="module")
-async def profile_launches(
-    app: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verified: bool
-) -> AsyncIterator[list[bool]]:
-    monkeypatch.setenv("HOME", str(tmp_path))
+async def profile_launches(app: Harness, verified: bool) -> AsyncIterator[list[bool]]:
     matches: list[bool] = []
     with auth.profile(app.cfg, True) as expected:
         app.on_launch = lambda path: matches.append(path == expected)
@@ -1237,9 +1234,8 @@ async def test_document_window_boundaries(app: Harness, monkeypatch: pytest.Monk
 
 
 @pytest_asyncio.fixture(loop_scope="module")
-async def verified_profile(app: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+async def verified_profile(app: Harness) -> None:
     # Mirror setup's live check without relying on another test having opened the profile.
-    monkeypatch.setenv("HOME", str(tmp_path))
     with auth.profile(app.cfg, True) as path:
         assert await auth.check_session(app.cfg, path) == "VALID"
 

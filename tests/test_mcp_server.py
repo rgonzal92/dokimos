@@ -696,7 +696,6 @@ async def test_mode_change_requires_new_connection(tmp_path: Path, monkeypatch: 
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     monkeypatch.chdir(workspace)
-    monkeypatch.setenv("HOME", str(tmp_path))
     cfg = WorkspaceConfig(App("https://app.example.test"), BrowserCfg(executable_path=system_browser()))
     with auth.profile(cfg, True):
         pass
