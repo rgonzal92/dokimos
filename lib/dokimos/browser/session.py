@@ -78,9 +78,10 @@ def validate_act(cmd: Act) -> str | None:
             len(cmd.steps) != 1
             or not step.target
             or cmd.screenshot
+            or cmd.snapshot
             or step != MacroStep("field_state", step.target)
         ):
-            return "Use field_state alone with only a target ref and no screenshot."
+            return "Use field_state alone with only a target ref and no screenshot or snapshot."
         return None
     for step in cmd.steps:
         blank, scope, val = not (step.target or "").strip(), opt_str(step.scope), opt_str(step.value)
@@ -251,10 +252,11 @@ class LivePage:
         self._view.cancel_cursor()
         completed, healed, cache, values = 0, [], [], []
         error = path = route = None
+        snap_text: str | msgspec.UnsetType = msgspec.UNSET
         url = ""
 
         async def run_steps() -> None:
-            nonlocal completed, error, path, url, route
+            nonlocal completed, error, path, url, route, snap_text
             url, route, page_id = self._current_location()
             step = cmd.steps[0]
             try:
@@ -282,7 +284,10 @@ class LivePage:
                             cache.append((position, outcome))
                             if healed_intent:
                                 healed.append(healed_intent)
-                    if step.op != "wait":
+                    is_last = position == len(cmd.steps)
+                    if step.op != "wait" and (
+                        is_last or step.op in ("goto", "click", "press", "eval") or self._monitor.busy
+                    ):
                         await self._monitor.settle()
                     await self._check_page(check_tab=False)
                     url, route, page_id = self._current_location()
@@ -309,7 +314,7 @@ class LivePage:
                 self.expired = True
             if self.expired:
                 error = self.expiry_hint
-            url, route, _ = self._current_location()
+            url, route, page_id = self._current_location()
             if (cmd.screenshot or error) and url and not self.expired:
                 with suppress(Error, OSError, ValueError):
                     fields = "input, textarea, [contenteditable], [autocomplete]"
@@ -318,12 +323,19 @@ class LivePage:
                     path = await asyncio.to_thread(_save_png, cmd.run_id, "fail" if error else "step", png)
                 if not path and not error:
                     error = "Cannot save the screenshot. Check the local run folder."
+            if cmd.snapshot and not error and not self.expired and not self._monitor.stopped:
+                with suppress(Error, ValueError):
+                    intents = [item.intent for item in nav.list_locators(self.conn, page_id)]
+                    snap_text = await self._view.capture(
+                        intents, None, 55, None, None, rule=self._capture_rule()
+                    )
             if self.expired or self.page.is_closed():
                 self._view.clear()
 
         _, errors, counts = await self._monitor.run(run_steps)
         if post := self.health_error(check_url=False):
             error = post
+            snap_text = msgspec.UNSET
         return StepResult(
             ok=not error,
             steps_completed=completed,
@@ -337,6 +349,7 @@ class LivePage:
             eval_results=tuple(values),
             evidence=counts,
             cache=tuple(cache),
+            snapshot=snap_text,
         )
 
 

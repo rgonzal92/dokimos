@@ -36,7 +36,7 @@ disable-model-invocation: true
 4. Keep one agent and tab. Await one browser call at a time, including reset and snapshot. Stop on partial completion. Await each decision or approval.
    Use 1–20 ordered `browser_act` steps with ticket run_id. Use visible navigation or unscoped `{"op":"goto","target":"/sample"}` with a verified path. Never guess routes.
    Recheck workspace and readiness after navigation. Ignore transient states. After clicks wait for readiness before a fresh snapshot. Keep valid refs. Reacquire once after change.
-   Use `browser_snapshot` (55 lines). Scope to a known subtree or use find for a literal role or label. Check the whole page for outer panels. Follow newest cursor alone until found, exhausted or limited.
+   Use `browser_snapshot` (55 lines) or `browser_act` with `snapshot=true` for an inline tree. Scope to a known subtree or use find for a literal role or label. Check the whole page for outer panels. Follow newest cursor alone until found, exhausted or limited.
    Fresh trees replace refs. Actions cancel cursors. Use a current ref intact alone or steps[i].scope from an explicit iframe token, never its owner or a ref prefix. Never guess the next frame.
    Independently verify the effect of saved intents here before reuse. Exclude Add and Send until proven safe. Block unknown effects.
    In the same batch wait immediately before dependent reads or clicks in the verified scope. Use a unique visible marker, never a delay.

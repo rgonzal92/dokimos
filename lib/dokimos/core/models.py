@@ -109,12 +109,14 @@ class StepResult(msgspec.Struct, frozen=True):
     cache: tuple[tuple[int, str], ...] = ()
     field_state: FieldState | msgspec.UnsetType = msgspec.UNSET
     prior_activity: str | msgspec.UnsetType = msgspec.UNSET
+    snapshot: str | msgspec.UnsetType = msgspec.UNSET
 
 
 class Act(msgspec.Struct, forbid_unknown_fields=True):
     steps: Annotated[list[MacroStep], msgspec.Meta(min_length=1, max_length=20)]
     run_id: str = "local"
     screenshot: bool = False
+    snapshot: bool = False
 
 
 class Snapshot(msgspec.Struct, forbid_unknown_fields=True):
