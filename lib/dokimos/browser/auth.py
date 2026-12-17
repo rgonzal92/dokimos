@@ -37,10 +37,7 @@ def _check(path: Path, mode: int) -> None:
 
 
 def private_dir() -> Path:
-    root = personal_storage(create=True)
-    root.mkdir(mode=0o700, exist_ok=True)
-    _check(root, stat.S_IFDIR | 0o700)
-    return root
+    return personal_storage(create=True)
 
 
 def profile_id(cfg: WorkspaceConfig) -> str:

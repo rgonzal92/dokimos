@@ -70,8 +70,7 @@ def _audit() -> int:
     except PermissionError:
         status = "denied"
     except sqlite3.Error as exc:
-        code = getattr(exc, "sqlite_errorcode", 0) & 255
-        status = "busy" if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) else "unreadable"
+        status = "busy" if db.busy(exc) else "unreadable"
     except (OSError, ValueError):
         status = "unsupported"
     else:
@@ -362,7 +361,8 @@ def main(prog: str = "dokimos", argv: Sequence[str] | None = None) -> int:
         print("BLOCKED. Use pdf-check alone. Enter private details only at the prompts.")
         return 1
     args = parser.parse_args(args_list)
-    if args.command == "map" and args.action == "unresolved":
+    reading_warnings = args.command == "map" and args.action == "unresolved"
+    if reading_warnings:
         from dokimos.store.codemap_store import REASONS
 
         if not args.files and (args.details or args.reason is not None or args.after is not None):
@@ -405,49 +405,38 @@ def main(prog: str = "dokimos", argv: Sequence[str] | None = None) -> int:
             parser.error("Run /dokimos:setup or use the launcher with 'init' first.")
         if args.command == "audit":
             return _audit()
-        if args.command in ("find", "trace", "knowledge", "impact") or (
-            args.command == "map" and args.action == "unresolved"
-        ):
-            from dokimos.core.config import load_config
+        if args.command == "finding":
+            return _finding(args)
+        from dokimos.core.config import load_config
 
-            cfg = load_config()
+        cfg = load_config()
+        if args.command in ("find", "trace", "knowledge", "impact") or reading_warnings:
             if not cfg.repos:
                 print("Configure source repositories before using the map.", file=sys.stderr)
                 return 1
-            if args.command == "map" and not 1 <= args.source <= len(cfg.repos):
+            if reading_warnings and not 1 <= args.source <= len(cfg.repos):
                 warnings.error(f"--source must be between 1 and {len(cfg.repos)}")
             if not DATABASE.is_file():
                 print("No saved map. Run /dokimos:map first.", file=sys.stderr)
                 return 1
-            if args.command == "map":
-                return _map(args, cfg)
-            if args.command == "impact":
-                return _impact(args, cfg)
-            if args.command == "knowledge":
-                return _knowledge(args, cfg)
+            if handler := {"map": _map, "impact": _impact, "knowledge": _knowledge}.get(args.command):
+                return handler(args, cfg)
             return _trace(args, cfg, start)
         if args.command == "map":
-            from dokimos.core.config import load_config
-
-            return _map(args, load_config())
+            return _map(args, cfg)
         if args.command == "context":
-            from dokimos.core.config import load_config
             from dokimos.surface.context_packet import packet
 
             with closing(db.connect(DATABASE)) as conn:
-                print(packet(conn, load_config(), args.target, args.paste))
+                print(packet(conn, cfg, args.target, args.paste))
             return 0
-        if args.command == "auth":
-            from dokimos.core.config import load_config
+        live = getattr(args, "live", False)
+        if cfg.browser.shared and (args.action == "login" or live):
+            from dokimos.browser.shared import control as shared_control
 
-            cfg, live = load_config(), getattr(args, "live", False)
-            if cfg.browser.shared and (args.action == "login" or live):
-                from dokimos.browser.shared import control as shared_control
+            return shared_control(args.action, cfg, build_info())
+        from dokimos.browser.auth import control
 
-                return shared_control(args.action, cfg, build_info())
-            from dokimos.browser.auth import control
-
-            return control(args.action, cfg, live=live)
-        return _finding(args)
+        return control(args.action, cfg, live=live)
     except (OSError, sqlite3.Error, ValueError, subprocess.TimeoutExpired) as exc:
         return _handle_error(args, exc)
