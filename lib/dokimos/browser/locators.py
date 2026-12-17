@@ -44,22 +44,27 @@ class Control(msgspec.Struct, frozen=True):
         """Persist hit, heal or new anchor after a control action; return (outcome, healed_intent)."""
         if not (self.anchor or self.cached):
             return None, None
-        with db.write(conn):
-            if self.cached:
-                page_id, intent = self.cached.page_id, self.cached.intent
-                # A different connection may have changed the identity during the browser action.
-                if nav.get_locator(conn, page_id, intent) != self.cached or not nav.record_hit(
-                    conn, page_id, intent
-                ):
-                    return "unknown", None
-                outcome = "reused"
-            if self.anchor and self.cached and self.anchor != self.cached:
-                regressed = bool(self.cached.aria_name and not self.anchor.aria_name)
-                nav.record_heal(conn, self.anchor, a11y_regressed=regressed)
-                return "healed", self.anchor.intent
-            if self.anchor and not self.cached:
-                nav.upsert_locator(conn, self.anchor)
-                return "stored", None
+        try:
+            with db.write(conn, busy_ms=100):
+                if self.cached:
+                    page_id, intent = self.cached.page_id, self.cached.intent
+                    # A different connection may have changed the identity during the browser action.
+                    if nav.get_locator(conn, page_id, intent) != self.cached or not nav.record_hit(
+                        conn, page_id, intent
+                    ):
+                        return "unknown", None
+                    outcome = "reused"
+                if self.anchor and self.cached and self.anchor != self.cached:
+                    regressed = bool(self.cached.aria_name and not self.anchor.aria_name)
+                    nav.record_heal(conn, self.anchor, a11y_regressed=regressed)
+                    return "healed", self.anchor.intent
+                if self.anchor and not self.cached:
+                    nav.upsert_locator(conn, self.anchor)
+                    return "stored", None
+        except sqlite3.Error as exc:
+            if not db.busy(exc):
+                raise
+            return None, None
         return outcome, None
 
 

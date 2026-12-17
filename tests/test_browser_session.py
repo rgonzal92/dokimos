@@ -12,7 +12,7 @@ from collections.abc import AsyncIterator
 from contextlib import closing
 from itertools import count
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -925,6 +925,43 @@ async def test_popup_reset_saved_profile(app: Harness) -> None:
     assert app.page.context.pages == [app.page] and app.page.url == "about:blank"
     assert not app.live.stopped
     assert (await app.act([HOME, Step("wait", "text:Sample")])).ok
+
+
+async def test_extra_page_does_not_wait_for_popup() -> None:
+    class Context:
+        pages = [object()]
+
+        def on(self, *_: object) -> None:
+            pass
+
+        def remove_listener(self, *_: object) -> None:
+            pass
+
+    class FakePage:
+        context = Context()
+
+        def on(self, *_: object) -> None:
+            pass
+
+    monitor = Monitor(cast(Any, FakePage()), App("https://app.example.test"), testing=True)
+    monitor._extra_page(None)
+    started = time.monotonic()
+    await monitor.settle()
+    assert time.monotonic() - started < 0.5
+    monitor._window_open(None)
+    assert monitor._popup_pending
+
+
+async def test_busy_route_memory_does_not_fail_action(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    with closing(db.connect(app.browser.database)) as other:
+        other.execute("BEGIN IMMEDIATE")
+        try:
+            started = time.monotonic()
+            result = await app.act([Step("goto", "/items/2")])
+            assert result.ok and time.monotonic() - started < 2
+        finally:
+            other.execute("ROLLBACK")
 
 
 async def test_between_batch_events(app: Harness) -> None:

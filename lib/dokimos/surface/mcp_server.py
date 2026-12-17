@@ -186,8 +186,19 @@ async def _serve(server: Server) -> None:
     output = sys.stdout.buffer
     try:
         with redirect_stdout(sys.stderr):
-            while line := await reader.readline():
-                response = await server.reply(line)
+            while True:
+                try:
+                    line = await reader.readline()
+                except ValueError:
+                    response: dict[str, Any] | None = {
+                        "jsonrpc": "2.0",
+                        "id": None,
+                        "error": {"code": -32600, "message": "Request exceeds size limit"},
+                    }
+                else:
+                    if not line:
+                        break
+                    response = await server.reply(line)
                 if response is not None:
                     output.write(msgspec.json.encode(response) + b"\n")
                     output.flush()

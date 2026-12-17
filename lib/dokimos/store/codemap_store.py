@@ -451,7 +451,9 @@ def seed_navigation(conn: sqlite3.Connection) -> int:
     return len(seeds)
 
 
-def paths_from(graph: Mapping[int, Iterable[int]], start: set[int]) -> dict[int, tuple[int, ...]]:
+def paths_from(
+    graph: Mapping[int, Iterable[int]], start: set[int], *, overflow: set[int] | None = None
+) -> dict[int, tuple[int, ...]]:
     paths: dict[int, tuple[int, ...]] = {n: (n,) for n in sorted(start)}
     frontier = list(paths)
     for _ in range(6):
@@ -462,6 +464,8 @@ def paths_from(graph: Mapping[int, Iterable[int]], start: set[int]) -> dict[int,
                     paths[dst] = (*paths[src], dst)
                     following.append(dst)
         frontier = following
+    if overflow is not None:
+        overflow.update(dst for src in frontier for dst in graph.get(src, ()) if dst not in paths)
     return paths
 
 

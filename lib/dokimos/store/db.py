@@ -97,16 +97,31 @@ def inventory(path: Path) -> tuple[int, int, int, int, int]:
         return counts[0], counts[1], counts[2], counts[3], counts[4]
 
 
+def busy(exc: sqlite3.Error) -> bool:
+    code = getattr(exc, "sqlite_errorcode", 0) or 0
+    return isinstance(exc, sqlite3.OperationalError) and code & 255 in (
+        sqlite3.SQLITE_BUSY,
+        sqlite3.SQLITE_LOCKED,
+    )
+
+
 @contextmanager
-def write(conn: sqlite3.Connection) -> Iterator[None]:
-    conn.execute("BEGIN IMMEDIATE")
+def write(conn: sqlite3.Connection, *, busy_ms: int | None = None) -> Iterator[None]:
+    previous = conn.execute("PRAGMA busy_timeout").fetchone()[0] if busy_ms is not None else None
+    if busy_ms is not None:
+        conn.execute(f"PRAGMA busy_timeout = {int(busy_ms)}")
     try:
-        yield
-        conn.execute("COMMIT")
-    except BaseException:
-        if conn.in_transaction:
-            conn.execute("ROLLBACK")
-        raise
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+            conn.execute("COMMIT")
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+    finally:
+        if previous is not None:
+            conn.execute(f"PRAGMA busy_timeout = {int(previous)}")
 
 
 def _enable_wal(conn: sqlite3.Connection) -> None:

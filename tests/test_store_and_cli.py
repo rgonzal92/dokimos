@@ -109,6 +109,26 @@ def test_two_writers_and_readers(tmp_path: Path, conn: sqlite3.Connection) -> No
     assert conn.execute("SELECT hit_count FROM locator_cache").fetchone()[0] == 2
 
 
+def test_busy_writes_degrade(tmp_path: Path, conn: sqlite3.Connection) -> None:
+    from typing import Any, cast
+
+    from dokimos.browser.locators import Control
+
+    page = navigation.ensure_page(conn, "/items")
+    locator = Locator(page, "save", test_id="save")
+    with closing(db.connect(tmp_path / "state.db")) as other:
+        with db.write(other):
+            started = time.monotonic()
+            with pytest.raises(sqlite3.OperationalError) as error, db.write(conn, busy_ms=50):
+                navigation.ensure_page(conn, "/blocked")
+            assert db.busy(error.value) and time.monotonic() - started < 1
+            assert conn.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
+            assert Control(cast(Any, None), locator, None).commit(conn) == (None, None)
+    with db.write(conn):
+        navigation.upsert_locator(conn, locator)
+    assert Control(cast(Any, None), locator, locator).commit(conn) == ("reused", None)
+
+
 def test_findings(conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch) -> None:
     first = Finding(
         "/items/1/?filter=test",
@@ -613,6 +633,20 @@ def test_warning_pages(
 
         with patch("dokimos.store.codemap_store.warning_groups", side_effect=interrupt):
             assert "timed out" in ask(status=1)
+
+
+def test_warning_breakdown_caps_twenty(conn: sqlite3.Connection) -> None:
+    from dokimos.store import codemap_store as store
+    from dokimos.surface.map_report import breakdown
+
+    reasons = sorted(store.REASONS)[:7]
+    rows = [
+        ("web", f"file{i}.{ext}", reason)
+        for i, (ext, reason) in enumerate((ext, reason) for ext in ("ts", "tsx", "js") for reason in reasons)
+    ]
+    db.put(conn, "source:aliases", msgspec.json.encode(rows).decode())
+    summary = breakdown(conn, ["web"])
+    assert len(summary) == 21 and summary[-1].startswith("1 groups omitted")
 
 
 def test_warning_validation(workspace: Path) -> None:

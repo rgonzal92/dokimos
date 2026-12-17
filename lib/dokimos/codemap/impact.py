@@ -103,21 +103,26 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
             renders[src].append(dst)
         if kind in {"render", "store", "operation", "api", "inner"}:
             business[src].append(dst)
-    forward = store.paths_from(business, start)
+    overflow: set[int] = set()
+    forward = store.paths_from(business, start, overflow=overflow)
     pages = conn.execute(
         "SELECT p.*,pn.node_id FROM pages p LEFT JOIN page_nodes pn USING(page_id)"
     ).fetchall()
     roots = {p["node_id"]: p["page_id"] for p in pages if p["route_pattern"] in names and p["node_id"]}
-    primary = store.paths_from(renders, set(roots))
+    primary = store.paths_from(renders, set(roots), overflow=overflow)
     declarations = Counter(roots.values())
-    shared = {p["node_id"]: store.paths_from(business, {p["node_id"]}) for p in pages if p["node_id"]}
+    shared = {
+        p["node_id"]: store.paths_from(business, {p["node_id"]}, overflow=overflow)
+        for p in pages
+        if p["node_id"]
+    }
     consumers = Counter(
         node for _, node in {(p["page_id"], n) for p in pages for n in shared.get(p["node_id"], {})}
     )
     ranked = []
     for i, p in enumerate(pages):
         root = p["node_id"]
-        paths = store.paths_from(graph, {root}) if root else {}
+        paths = store.paths_from(graph, {root}, overflow=overflow) if root else {}
         choices = [(1, len(paths[t]) - 1, paths[t], t) for t in start & paths.keys()]
         if p["route_pattern"] in names:
             choices.append((0, 0, (root,) if root else (), root))
@@ -162,12 +167,14 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
             related.add(next((n for n in reversed(steps) if n in components), via))
         if len(chosen) == top:
             break
-    reachable = store.paths_from(graph, related)
+    reachable = store.paths_from(graph, related, overflow=overflow)
     relevant.update(reachable)
     included = store.ids(reachable)
     notes.update(note for n in relevant for note in warnings.get(n, set()))
     if rejected:
         notes.add(store.UNVERIFIED)
+    if overflow:
+        notes.add("partial: paths deeper than 6 links not checked. Check source.")
     chain, rules = sorted(notes), []
     direct: list[tuple[int, str]] = []
     matches: list[tuple[str, str]] = []
