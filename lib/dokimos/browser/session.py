@@ -556,9 +556,11 @@ class Browser:
         try:
             self._reset_error = ""
             if isinstance(command, Act) and self._live is None:
-                reason = (self._local_blocked() if self._shared is None else None) or validate_act(command)
+                local = self._shared is None
+                reason = (self._local_blocked() if local else None) or validate_act(command)
                 if reason:
-                    return Outcome(result=StepResult(False, 0, "", auth_expired=self._expired, error=reason))
+                    expired = local and self._expired
+                    return Outcome(result=StepResult(False, 0, "", auth_expired=expired, error=reason))
             return await (self._execute_shared(command) if self._shared else self._execute_local(command))
         except ValueError as exc:
             return Outcome(error=str(exc))
