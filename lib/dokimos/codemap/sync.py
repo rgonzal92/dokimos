@@ -13,7 +13,8 @@ from pathlib import Path
 from blake3 import blake3
 
 from dokimos.codemap import ts
-from dokimos.core.config import KnowledgeInput, Repo, regular_file
+from dokimos.core.config import KnowledgeInput, Repo
+from dokimos.core.files import regular_file
 from dokimos.core.models import Symbol
 from dokimos.store import codemap_store as store
 from dokimos.store import db, evidence

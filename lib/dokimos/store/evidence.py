@@ -10,8 +10,9 @@ import msgspec
 from blake3 import blake3
 
 from dokimos.core import SettingsError
-from dokimos.core.config import KnowledgeInput, Repo, read_allowlist
-from dokimos.core.config import read_regular as _read
+from dokimos.core.config import KnowledgeInput, Repo
+from dokimos.core.files import read_allowlist
+from dokimos.core.files import read_regular as _read
 from dokimos.core.sanitize import PRIVATE
 from dokimos.store import db
 

@@ -5,6 +5,7 @@ import os
 import secrets
 import socket
 import sys
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Literal
 
@@ -29,18 +30,9 @@ STARTUP = 8
 LIMIT = 2 * 1024 * 1024
 LOST = "Shared connection lost. Outcome unknown. Never replay. Check /dokimos:setup."
 ENVIRONMENT = (
-    "HOME",
-    "PATH",
-    "LANG",
-    "LC_ALL",
-    "LC_CTYPE",
-    "DISPLAY",
-    "XAUTHORITY",
-    "WAYLAND_DISPLAY",
-    "XDG_RUNTIME_DIR",
-    "DBUS_SESSION_BUS_ADDRESS",
-    "TMPDIR",
-)
+    "HOME PATH LANG LC_ALL LC_CTYPE DISPLAY XAUTHORITY WAYLAND_DISPLAY"
+    " XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS TMPDIR"
+).split()
 
 
 class Hello(msgspec.Struct, forbid_unknown_fields=True):
@@ -92,13 +84,9 @@ async def _start(lock: int, hello: Hello, root: Path) -> None:
     with starter, child:
         starter.setblocking(False)
         loop = asyncio.get_running_loop()
+        cmd = [sys.executable, "-IB", str(root), "--shared-owner", str(lock), str(child.fileno())]
         proc = await asyncio.create_subprocess_exec(
-            sys.executable,
-            "-IB",
-            str(root),
-            "--shared-owner",
-            str(lock),
-            str(child.fileno()),
+            *cmd,
             env=env,
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.DEVNULL,
@@ -114,12 +102,28 @@ async def _start(lock: int, hello: Hello, root: Path) -> None:
             raise ValueError("Could not start the shared browser owner. Check /dokimos:setup.")
 
 
+class HostPort(msgspec.Struct, frozen=True):
+    start_owner: Callable[[int, Hello, Path], Awaitable[None]] = _start
+    startup_timeout: float = STARTUP
+    check_host: Callable[[WorkspaceConfig], None] = require_native
+    on_notice: Callable[[str], None] | None = None
+
+
+DEFAULT_HOST = HostPort()
+
+
 class Client:
     """Only an established browser client keeps this connection between calls."""
 
-    def __init__(self, cfg: WorkspaceConfig | None, build: str = "", *, plugin_root: Path | None = None):
-        self.cfg = cfg
-        self.build = build
+    def __init__(
+        self,
+        cfg: WorkspaceConfig | None,
+        build: str = "",
+        *,
+        plugin_root: Path | None = None,
+        host: HostPort = DEFAULT_HOST,
+    ):
+        self.cfg, self.build, self._host = cfg, build, host
         self._root = plugin_root or Path(__file__).resolve().parents[3]
         self.reader: asyncio.StreamReader
         self.writer: asyncio.StreamWriter | None = None
@@ -141,7 +145,7 @@ class Client:
                     with auth.profile(self.cfg):
                         pass
                 hello.challenge = secrets.token_hex(32)
-                await _start(lock, hello, self._root)
+                await self._host.start_owner(lock, hello, self._root)
             try:
                 info = reg.check_socket()
                 record = reg.read()
@@ -168,13 +172,13 @@ class Client:
         if self.lost:
             raise ValueError(LOST)
         if self.cfg:
-            require_native(self.cfg)
+            self._host.check_host(self.cfg)
         elif request.action != "release":
             raise ValueError(BLOCKED)
         reg = Registry()
         try:
             if not self.writer:
-                async with asyncio.timeout(STARTUP):
+                async with asyncio.timeout(self._host.startup_timeout):
                     if not await self._connect(reg, request):
                         return Reply("No registered shared owner. Profile safety unchecked.")
             if self.writer is None:
@@ -182,11 +186,12 @@ class Client:
             send(self.writer, request)
             async with asyncio.timeout(auth.LOGIN_TIMEOUT + 45):
                 while (reply := await receive(self.reader, Reply)).notice:
-                    print(reply.text, flush=True)
+                    if self._host.on_notice:
+                        self._host.on_notice(reply.text)
             if reply.detach or request.action in ("login", "status", "release"):
                 self.close()
             if request.action == "release" and not reply.error:
-                async with asyncio.timeout(STARTUP):
+                async with asyncio.timeout(self._host.startup_timeout):
                     while True:
                         with reg.gate() as fd:
                             if fd is not None:
@@ -202,9 +207,15 @@ class Client:
             raise
 
 
-def control(action: str, cfg: WorkspaceConfig | None = None, build: str = "") -> int:
+def control(
+    action: str,
+    cfg: WorkspaceConfig | None = None,
+    build: str = "",
+    *,
+    on_notice: Callable[[str], None] | None = None,
+) -> auth.ControlResult:
     async def run() -> Reply:
-        client = Client(cfg, build)
+        client = Client(cfg, build, host=HostPort(on_notice=on_notice))
         try:
             return await client.call(msgspec.convert({"action": action}, type=Request))
         finally:
@@ -213,7 +224,6 @@ def control(action: str, cfg: WorkspaceConfig | None = None, build: str = "") ->
     try:
         reply = asyncio.run(run())
     except (ValueError, OSError) as exc:
-        print(str(exc) if isinstance(exc, ValueError) else BLOCKED)
-        return 1
-    print(reply.error or reply.text)
-    return int(bool(reply.error) or (action != "release" and reply.text != "VALID"))
+        return auth.ControlResult(str(exc) if isinstance(exc, ValueError) else BLOCKED, False)
+    text = reply.error or reply.text
+    return auth.ControlResult(text, not reply.error and (action == "release" or reply.text == "VALID"))

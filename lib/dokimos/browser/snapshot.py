@@ -3,16 +3,140 @@
 import asyncio
 import re
 from collections.abc import Awaitable, Callable, Iterator
+from contextlib import suppress
+from time import monotonic
 from typing import Any, NamedTuple
+from urllib.parse import urlsplit
 
-from playwright.async_api import Error, Locator, Page
+import msgspec
+from playwright.async_api import Error, Frame, JSHandle, Locator, Page
 
-from dokimos.browser.fields import FieldPin
 from dokimos.core.config import FieldRule
 from dokimos.core.models import FieldState
 from dokimos.core.sanitize import evidence_text, fence, mask
 
 _REF_TOKEN = re.compile(r"(?:s\d+:)?(?:f\d+(?:e\d+)?|e\d+)")
+
+# The handle stays in the frame. Only booleans and fixed categories may cross back.
+_PIN = r"""
+rule => {
+    const all = (root, id) => Array.from(root.querySelectorAll('[data-testid="' + id + '"]'));
+    const unique = (root, id) => {
+        const matches = root && id ? all(root, id) : [];
+        return matches.length === 1 ? matches[0] : null;
+    };
+    const group = unique(document, rule.group);
+    if (!group) return null;
+    const rows = all(group, rule.row);
+    const row = rows[rule.position - 1];
+    const field = unique(row, rule.field);
+    if (!(field instanceof HTMLInputElement)) return null;
+    let slot = unique(group, rule.error_slot);
+    const tracked = [group, ...rows, field];
+    let intact = true;
+    const observer = new MutationObserver(changes => {
+        for (const change of changes) for (const node of change.removedNodes) {
+            if (tracked.some(item => node.contains(item))) intact = false;
+            if (slot && node.contains(slot)) slot = null;
+        }
+    });
+    observer.observe(document, {subtree:true, childList:true});
+    const rendered = node => node.checkVisibility({visibilityProperty:true, opacityProperty:true})
+        && node.getBoundingClientRect().width > 0 && node.getBoundingClientRect().height > 0;
+    const valid = () => {
+        const current = all(group, rule.row);
+        const hints = ['id','name','autocomplete','aria-label','data-testid','placeholder']
+            .map(k => field.getAttribute(k)).concat(Array.from(field.labels || [], l => l.textContent));
+        const sensitive = /password|secret|token|one.time|cc-|card|security.code|passcode|pin|otp|ssn/i;
+        return intact && field.type === 'number' && rendered(field) && !sensitive.test(hints.join(' '))
+            && unique(document, rule.group) === group && current.length === rows.length
+            && current.every((node,i) => node === rows[i]) && unique(row, rule.field) === field;
+    };
+    const sample = () => {
+        if (!valid()) return null;
+        if (slot !== unique(group, rule.error_slot)) slot = null;
+        const flag = field.getAttribute('aria-invalid');
+        return {
+            type:'number', editable:!field.matches(':disabled') && !field.readOnly,
+            required:field.required, focused:document.activeElement === field,
+            min_present:field.hasAttribute('min'), max_present:field.hasAttribute('max'),
+            aria_invalid:flag === null ? 'absent' : ['true','false'].includes(flag) ? flag : 'other',
+            group_end:!slot ? 'unknown' : rendered(slot) && !!slot.innerText.trim() ? 'visible' : 'inactive'
+        };
+    };
+    return {field, valid, sample, close: () => observer.disconnect()};
+}
+"""
+
+
+async def _unique_frame(page: Page, rule: FieldRule) -> Frame | None:
+    url = urlsplit(page.url)
+    if url.path != rule.route or url.query or url.fragment:
+        return None
+    matched: Frame | None = None
+    for frame in page.frames:
+        if await frame.evaluate("self.origin") != rule.frame_origin:
+            continue
+        count = await frame.get_by_test_id(rule.group).count()
+        if count:
+            if matched or count != 1:
+                return None
+            matched = frame
+    return matched
+
+
+_SAMPLE_RAF = (
+    "pin => new Promise(done => requestAnimationFrame(() => {"
+    " const a = pin.sample(); requestAnimationFrame(() => {"
+    " const b = pin.sample();"
+    " if (a && b && a.group_end !== b.group_end) b.group_end = 'unknown';"
+    " done(a && b); }); }))"
+)
+
+
+class _FieldPin:
+    def __init__(self, page: Page, rule: FieldRule, frame: Frame, handle: JSHandle):
+        self.page, self.rule, self.frame, self.handle = page, rule, frame, handle
+
+    @classmethod
+    async def capture(cls, page: Page, rule: FieldRule) -> "_FieldPin | None":
+        with suppress(Error, TimeoutError):
+            async with asyncio.timeout(1):
+                if frame := await _unique_frame(page, rule):
+                    handle = await frame.evaluate_handle(_PIN, msgspec.structs.asdict(rule))
+                    return cls(page, rule, frame, handle)
+        return None
+
+    async def dispose(self) -> None:
+        for op in (lambda: self.handle.evaluate("pin => pin?.close()"), self.handle.dispose):
+            with suppress(Error):
+                await op()
+
+    async def valid(self) -> bool:
+        return await _unique_frame(self.page, self.rule) is self.frame and bool(
+            await self.handle.evaluate("pin => pin && pin.valid()")
+        )
+
+    async def observe(self, raw_ref: str) -> FieldState:
+        if not await self.valid():
+            raise ValueError
+        control = self.page.get_by_ref(raw_ref)
+        if not await control.evaluate("(el,pin) => el === pin.field", self.handle, timeout=500):
+            raise ValueError
+        state = await self.handle.evaluate("pin => pin.sample()")
+        if not state:
+            raise ValueError
+        first = state["group_end"]
+        if first != "unknown":
+            deadline = monotonic() + 2
+            while True:
+                state = await self.handle.evaluate(_SAMPLE_RAF)
+                if not state or await _unique_frame(self.page, self.rule) is not self.frame:
+                    raise ValueError
+                if monotonic() >= deadline:
+                    break
+        state["group_start"] = first
+        return msgspec.convert(state, type=FieldState)
 
 
 class _Token(NamedTuple):
@@ -28,21 +152,22 @@ def _matches(query: str, label: str) -> bool:
 
 class Snapshot:
     def __init__(self, page: Page, generations: Iterator[int]):
-        self.page = page
-        self._generations = generations
-        self._pin: FieldPin | None = None
+        self.page, self._generations = page, generations
+        self._pin: _FieldPin | None = None
         self._numbers: dict[int, str] = {}
+        self._delivered: set[str] = set()
         self._cleanup: set[asyncio.Task[None]] = set()
         self._tokens: dict[int, _Token] = {}
         self._refs: dict[str, tuple[str, str]] = {}
         self._frames: dict[str, str] = {}
         self._rows: list[str] = []
         self._cursor: str | None = None
-        self._generation = ""
-        self._previous = ""
-        self._reason = "unknown"
         self._cancelled: str | None = None
-        page.on("framenavigated", lambda _: self.clear())
+        self._generation, self._previous, self._reason = "", "", "unknown"
+        page.on("framenavigated", self._on_navigate)
+
+    def _on_navigate(self, _: object) -> None:
+        self.clear()
 
     def describe_root(self, scope: str | None, target: str | None = None) -> str:
         if (target or "") in self._refs or ":" not in (target or ""):
@@ -56,15 +181,12 @@ class Snapshot:
 
     def clear(self, reason: str = "frame navigated") -> None:
         self.release_pin()
-        self._numbers.clear()
         if self._generation:
             self._previous, self._reason = self._generation, reason
             self._generation = ""
-        self._tokens.clear()
-        self._rows.clear()
+        for box in (self._numbers, self._delivered, self._tokens, self._rows, self._refs, self._frames):
+            box.clear()
         self._cursor = None
-        self._refs.clear()
-        self._frames.clear()
 
     def release_pin(self) -> None:
         if self._pin:
@@ -74,6 +196,8 @@ class Snapshot:
             self._pin = None
 
     async def close(self) -> None:
+        with suppress(AttributeError, Error):
+            self.page.remove_listener("framenavigated", self._on_navigate)
         self.clear()
         if self._cleanup:
             await asyncio.gather(*self._cleanup)
@@ -126,9 +250,9 @@ class Snapshot:
         pin = self._pin
         try:
             await check()
-            if pin and read_rule() == pin.rule:
+            if pin and target in self._delivered and read_rule() == pin.rule:
                 async with asyncio.timeout(3):
-                    observed = await pin.observe(target)
+                    observed = await pin.observe(target.partition(":")[2])
                 await check()
                 if pin is self._pin and read_rule() == pin.rule:
                     return observed
@@ -187,7 +311,7 @@ class Snapshot:
                     if not await pin.valid() or pin is not self._pin:
                         self.release_pin()
                     else:
-                        pin.delivered.update(
+                        self._delivered.update(
                             self._numbers[i] for i in range(start, end) if i in self._numbers
                         )
             except (Error, TimeoutError):
@@ -207,7 +331,7 @@ class Snapshot:
             self.clear("exhausted")
             raise ValueError("Snapshot generations exhausted. Reconnect.")
         root = self.root(scope)
-        pin = await FieldPin.capture(self.page, rule) if rule else None
+        pin = await _FieldPin.capture(self.page, rule) if rule else None
         try:
             tree = await root.aria_snapshot_json(mode="ai")
         except BaseException:

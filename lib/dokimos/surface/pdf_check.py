@@ -17,7 +17,7 @@ from time import monotonic
 from types import FrameType
 from typing import Literal
 
-from dokimos.core.config import regular_file
+from dokimos.core.files import regular_file
 
 type Worker = Callable[[bytes, int | None, int, float], bytes]
 type CommandBuilder = Callable[[Literal["pdfinfo", "pdftotext"], int, int, float], list[str]]

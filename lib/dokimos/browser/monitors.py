@@ -3,9 +3,10 @@
 import asyncio
 import time
 from collections import Counter, deque
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager, suppress
 from fnmatch import fnmatchcase
+from typing import Any
 from urllib.parse import urlsplit
 
 from playwright.async_api import (
@@ -39,9 +40,8 @@ def _graphql_errors(body: object) -> int | None:
 
 class Monitor:
     def __init__(self, page: Page, app: App, *, testing: bool = False):
-        self.app = app
-        self.expired = False
-        self.stopped = False
+        self.app, self._page = app, page
+        self.expired = self.stopped = self._listening = self._closed = self._popup_pending = False
         self._errors: deque[str] = deque(maxlen=30)
         self._pending: set[Request] = set()
         self._reading: set[Request] = set()
@@ -49,25 +49,30 @@ class Monitor:
         self._counts = self._empty()
         self._reasons: Counter[str] = Counter()
         self._unassigned: Counter[str] = Counter()
-        self._executing = not testing
+        self._executing, self._last = not testing, time.monotonic()
         self._context: BrowserContext | None = None
-        self._listening = False
-        self._closed = False
         self._windows: CDPSession | None = None
-        self._popup_pending = False
-        self._last = time.monotonic()
-        page.on("console", self._console)
-        page.on("pageerror", lambda error: self._report("page", f"pageerror {error.message}"))
-        page.on("request", self._start)
-        page.on("requestfinished", self._end)
-        page.on("requestfailed", self._end)
-        page.on("response", self._response)
+        self._listeners: list[tuple[Any, Any]] = [
+            ("console", self._console),
+            ("pageerror", self._on_pageerror),
+            ("request", self._start),
+            ("requestfinished", self._end),
+            ("requestfailed", self._end),
+            ("response", self._response),
+            *((("popup", self._popup), ("download", self._on_download)) if testing else ()),
+        ]
         if testing:
-            page.on("popup", self._popup)
-            page.on("download", lambda _: self._document("download"))
             self._context = page.context
             self._listen()
             self.stopped = len(page.context.pages) > 1
+        for event, handler in self._listeners:
+            page.on(event, handler)
+
+    def _on_pageerror(self, error: Any) -> None:
+        self._report("page", f"pageerror {error.message}")
+
+    def _on_download(self, _: object) -> None:
+        self._document("download")
 
     def _listen(self) -> None:
         if self._context is not None and not self._listening and not self._closed:
@@ -76,12 +81,16 @@ class Monitor:
 
     def close(self) -> None:
         self._closed = True
+        targets: list[tuple[Any, Any, Any]] = [(self._page, e, h) for e, h in self._listeners]
         if self._listening and self._context is not None:
-            self._context.remove_listener("page", self._extra_page)
+            targets.append((self._context, "page", self._extra_page))
             self._listening = False
         if self._windows is not None:
-            self._windows.remove_listener("Page.windowOpen", self._window_open)
+            targets.append((self._windows, "Page.windowOpen", self._window_open))
             self._windows = None
+        for source, event, handler in targets:
+            with suppress(AttributeError, Error):
+                source.remove_listener(event, handler)
 
     @contextmanager
     def paused(self) -> Iterator[None]:
@@ -95,14 +104,13 @@ class Monitor:
             if was_listening:
                 self._listen()
 
-    @contextmanager
-    def batch(self) -> Iterator[None]:
+    async def run[T](self, action: Callable[[], Awaitable[T]]) -> tuple[T, tuple[str, ...], dict[str, int]]:
         self._executing = True
         try:
-            yield
+            result = await action()
         finally:
-            if self._executing:
-                self.drain()
+            errors, counts = self.drain()
+        return result, errors, counts
 
     @staticmethod
     def _empty() -> dict[str, int]:

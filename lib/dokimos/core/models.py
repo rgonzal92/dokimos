@@ -18,9 +18,13 @@ class Locator(msgspec.Struct, frozen=True):
 class MacroStep(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     op: Literal["goto", "click", "fill", "select", "press", "wait", "eval", "field_state"]
     target: str | None = None
-    value: str | None = None
-    scope: str | None = None
-    save_as: str | None = None
+    value: str | None | msgspec.UnsetType = msgspec.UNSET
+    scope: str | None | msgspec.UnsetType = msgspec.UNSET
+    save_as: str | None | msgspec.UnsetType = msgspec.UNSET
+
+
+def opt_str(value: str | None | msgspec.UnsetType) -> str | None:
+    return None if value is msgspec.UNSET else value
 
 
 def package_import(ref: str) -> bool:

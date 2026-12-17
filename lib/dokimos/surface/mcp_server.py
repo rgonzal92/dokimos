@@ -149,11 +149,6 @@ class Server:
                         return error(-32602, "Use info_only=true alone.")
                     return response | {"result": _measured(self.build, start)}
                 args = msgspec.convert(arguments, type=ARGUMENTS[name])
-                if isinstance(args, Act) and any(step.op == "field_state" for step in args.steps):
-                    if len(args.steps) != 1 or set(arguments["steps"][0]) != {"op", "target"}:
-                        return response | {
-                            "result": content("Use field_state alone with one target ref.", True)
-                        }
             except msgspec.ValidationError as exc:
                 return error(-32602, _argument_error(name, arguments, exc))
             response["result"] = await self.call(args)
