@@ -91,6 +91,7 @@ async def connect(workspace: Path, home: Path) -> AsyncIterator[Client]:
         client.writer.close()
         await asyncio.wait_for(proc.wait(), 3)
         assert proc.stderr
-        assert not await proc.stderr.read()
+        stderr = await proc.stderr.read()
+        assert not stderr, stderr.decode(errors="replace")
         assert not await client.reader.read()
         assert proc.returncode == 0
