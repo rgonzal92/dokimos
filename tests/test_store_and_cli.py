@@ -500,7 +500,7 @@ def test_upgrade_all_map_readers(
             ("knowledge:revision", "999"),
             ("knowledge:revision", ""),
         ]:
-            evidence.put(conn, key, value)
+            db.put(conn, key, value)
             before = list(conn.iterdump())
             for args in queries:
                 assert "/dokimos:map" in ask(args, 1)
@@ -555,7 +555,7 @@ def test_warning_pages(
         paths = [f"a{i:03}.ts" for i in range(50)] + ["z" * 174 + f"{i:03}.ts" for i in range(62)]
         aliases = [("web", path, "no local target") for path in paths for _ in range(20)]
         aliases.extend([("web", "PasswordReset.ts", "no local target")] * 2)
-        evidence.put(conn, "source:aliases", msgspec.json.encode(aliases).decode())
+        db.put(conn, "source:aliases", msgspec.json.encode(aliases).decode())
         before = list(conn.iterdump())
         args = ["map", "unresolved", "--source", "1", "--files", "--reason", "no local target"]
 
@@ -600,11 +600,11 @@ def test_warning_pages(
         cli.CONFIG.write_text("[[repos]]".join([head, api, web, specs]))
         assert "Restart" in ask("--after", cursor, status=1)
         cli.CONFIG.write_text(config)
-        original = evidence.meta(conn, evidence.GENERATION)
-        evidence.put(conn, evidence.GENERATION, "another")
+        original = db.meta(conn, evidence.GENERATION)
+        db.put(conn, evidence.GENERATION, "another")
         assert "Restart" in ask("--after", cursor, status=1)
-        evidence.put(conn, evidence.GENERATION, original)
-        evidence.put(conn, "source:aliases", msgspec.json.encode(aliases[:-1]).decode())
+        db.put(conn, evidence.GENERATION, original)
+        db.put(conn, "source:aliases", msgspec.json.encode(aliases[:-1]).decode())
         assert "Restart" in ask("--after", cursor, status=1)
 
         def interrupt(saved: sqlite3.Connection, *unused: object) -> None:
@@ -651,10 +651,10 @@ def test_warning_validation(workspace: Path) -> None:
             r"a\..\private-marker",
             r"\\private-marker\share",
         ):
-            evidence.put(conn, "source:aliases", msgspec.json.encode([("web", path, "unknown")]).decode())
+            db.put(conn, "source:aliases", msgspec.json.encode([("web", path, "unknown")]).decode())
             rejected()
         for aliases in ('[["web","private-marker"]]', '[["wrong","private-marker","unknown"]]', "{"):
-            evidence.put(conn, "source:aliases", aliases)
+            db.put(conn, "source:aliases", aliases)
             rejected()
         paths = [
             "colon:name.ts",
@@ -667,9 +667,7 @@ def test_warning_validation(workspace: Path) -> None:
             "[withheld]",
             "PasswordReset",
         ]
-        evidence.put(
-            conn, "source:aliases", msgspec.json.encode([("web", p, "unknown") for p in paths]).decode()
-        )
+        db.put(conn, "source:aliases", msgspec.json.encode([("web", p, "unknown") for p in paths]).decode())
         out = run(*args, "--files")
         assert "ts alias=5 (unknown) [withheld] files=5" in out and "other alias=1 (unknown) ts" in out
         assert "prefix" not in out and "123456" not in out

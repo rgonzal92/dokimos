@@ -410,7 +410,7 @@ def test_rollback_and_reuse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     cfg = load_config(tmp_path / ".dokimos/config.toml")
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
         sync_repos(conn, cfg.repos)
-        before = evidence.meta(conn, evidence.GENERATION)
+        before = db.meta(conn, evidence.GENERATION)
         assert "grouped" in explain(conn, cfg, QUESTION, kind="phrase")
         path = tmp_path / "web/step32.ts"
         old = path.read_text()
@@ -423,13 +423,13 @@ def test_rollback_and_reuse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
             scoped.setattr(codemap_store, "seed_navigation", fail)
             with pytest.raises(ValueError, match="rollback"):
                 sync_repos(conn, cfg.repos)
-        assert evidence.meta(conn, evidence.GENERATION) == before
+        assert db.meta(conn, evidence.GENERATION) == before
         assert "lateVeto" not in explain(conn, cfg, QUESTION, kind="phrase")
         assert sync_repos(conn, cfg.repos)["parsed"] == 1
         answer = explain(conn, cfg, QUESTION, kind="phrase")
         assert "lateVeto" in answer and "remote.eligible" in answer
         assert sync_repos(conn, cfg.repos)["parsed"] == 0
-        evidence.put(conn, "knowledge:revision", "0")
+        db.put(conn, "knowledge:revision", "0")
         stats = sync_repos(conn, cfg.repos)
         assert stats["parsed"] == stats["files"] - stats["test_files"]
         path.write_text(old.replace("step33", "step31"))
@@ -987,7 +987,7 @@ def test_constraint_conflict_and_review_boundaries(tmp_path: Path, monkeypatch: 
         assert "Code max 6" in after and "maximum Code 8" in after and "Potential conflict" in after
         entry = evidence.load_entry(cfg.knowledge[0], tmp_path / "web")
         with pytest.raises(ValueError):
-            evidence.propose(path, entry, evidence.meta(conn, evidence.GENERATION))
+            evidence.propose(path, entry, db.meta(conn, evidence.GENERATION))
         with pytest.raises(ValueError, match="inputs changed"):
             explain(conn, initial, "/orders")
     for change in (

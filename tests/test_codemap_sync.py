@@ -302,7 +302,6 @@ def test_link_reasons(tmp_path: Path, source: str, reason: str) -> None:
 
 
 def test_alias_origin_and_config(tmp_path: Path) -> None:
-    from dokimos.store import evidence
 
     cfg = workspace(tmp_path)
     web = tmp_path / "web"
@@ -317,7 +316,7 @@ function View(){read();return <><Leaf/><Other/></>}""")
     with closing(db.connect(tmp_path / "state.db")) as conn:
         for full in (False, True):
             assert sync.sync_repos(conn, cfg.repos, full)["unresolved"] == 0
-            assert evidence.meta(conn, "source:aliases") == '[["web","barrel.ts","no local target"]]'
+            assert db.meta(conn, "source:aliases") == '[["web","barrel.ts","no local target"]]'
         (web / "app").mkdir()
         config = web / "app/tsconfig.json"
         config.symlink_to(web / "tsconfig.json")
@@ -338,7 +337,6 @@ function View(){read();return <><Leaf/><Other/></>}""")
 
 @pytest.mark.parametrize("use_git", [False, True])
 def test_dependency_boundary(tmp_path: Path, use_git: bool) -> None:
-    from dokimos.store import evidence
     from dokimos.surface.map_report import breakdown
     from sample_code import fixture_git
 
@@ -375,7 +373,7 @@ function View(){return [cfg,cfg,badge(),decorate(),<Button/>]}""")
                         conn.execute("""SELECT rel_path,name,json_extract(attrs,'$.reason')
                         FROM code_nodes WHERE kind='unresolved' ORDER BY 1,2""")
                     ),
-                    evidence.meta(conn, "source:aliases"),
+                    db.meta(conn, "source:aliases"),
                     list(
                         conn.execute("""SELECT a.rel_path,a.kind,a.name,e.kind,b.rel_path,b.kind,b.name
                         FROM code_edges e JOIN code_nodes a ON a.node_id=e.src
@@ -493,7 +491,6 @@ def test_history_reuse_and_failures(tmp_path: Path) -> None:
 
 
 def test_constructed_store_imports(tmp_path: Path) -> None:
-    from dokimos.store import evidence
     from dokimos.surface.map_report import breakdown
 
     cfg = workspace(tmp_path)
@@ -539,7 +536,7 @@ def test_constructed_store_imports(tmp_path: Path) -> None:
             assert not links()
         store.write_text(source)
         assert sync.sync_repos(conn, cfg.repos)["unresolved"] == 0
-        evidence.put(conn, "knowledge:revision", "3")
+        db.put(conn, "knowledge:revision", "3")
         stats = sync.sync_repos(conn, cfg.repos)
         assert stats["parsed"] == stats["files"] - stats["test_files"]
         assert stats["unresolved"] == 0 and len(links()) == 2
@@ -657,12 +654,11 @@ def test_store_refresh_error_and_duplicate_symbol_merge(tmp_path: Path) -> None:
 
     from dokimos.core.models import Symbol
     from dokimos.store import codemap_store as store
-    from dokimos.store import evidence
 
     cfg = workspace(tmp_path)
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
         sync.sync_repos(conn, cfg.repos)
-        evidence.put(conn, "knowledge:revision", "0")
+        db.put(conn, "knowledge:revision", "0")
         with pytest.raises(store.MapRefreshRequired) as exc_info:
             store.check_workspace(conn, cfg)
         assert isinstance(exc_info.value, ValueError)

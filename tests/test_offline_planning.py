@@ -227,8 +227,8 @@ export function Signals({row}){
         assert (
             a.count("Possible guard ") == 5 and "additional possible guards" in a and "work limit" not in a
         ), a
-        assert len(evidence.meta(conn, "knowledge:guard:row.enabled")) < 100
-        assert not evidence.meta(conn, "knowledge:guard:row.password")
+        assert len(db.meta(conn, "knowledge:guard:row.enabled")) < 100
+        assert not db.meta(conn, "knowledge:guard:row.password")
         more.rename(tmp_path / "removed.tsx")
         page.write_text(body.replace("CHECK", "row.allowed && <SidePanel/>"))
         sync_repos(conn, cfg.repos)
@@ -262,10 +262,7 @@ def test_old_grants(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     )
     entry = msgspec.json.decode(old, type=evidence.Entry)
     assert msgspec.json.encode(entry) == old
-    assert (
-        evidence.fingerprint((entry.spec,))
-        == "152bb7ec4df6ac354edc47418654d6732674fbe604acc45f816bfc21785cfe71"
-    )
+    assert db.fingerprint((entry.spec,)) == "152bb7ec4df6ac354edc47418654d6732674fbe604acc45f816bfc21785cfe71"
     with monkeypatch.context() as patch:
         patch.setattr(Path, "cwd", classmethod(lambda cls: Path("/project")))
         assert evidence.identity(entry.spec, entry.fact, Path("/project/web"), None) == entry.grant
@@ -279,9 +276,9 @@ def test_old_grants(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         allow.parent.mkdir(mode=0o700, parents=True)
         allow.write_text(key)
         allow.chmod(0o600)
-        evidence.put(conn, "knowledge:proposal:R1", key)
+        db.put(conn, "knowledge:proposal:R1", key)
         sync_repos(conn, cfg.repos, knowledge=cfg.knowledge)
-        evidence.put(conn, "knowledge:revision", "1")
+        db.put(conn, "knowledge:revision", "1")
         with pytest.raises(ValueError, match="Refresh"):
             explain(conn, cfg, "R1", kind="criterion")
         sync_repos(conn, cfg.repos, knowledge=cfg.knowledge)
@@ -336,12 +333,12 @@ def test_cross_source(
     assert "knowledge_gaps" not in invoke("map", "sync")
     with closing(db.connect(Path(".dokimos/state.db"))) as conn:
         assert not conn.execute("SELECT 1 FROM code_nodes WHERE rel_path='Policy.cs'").fetchone()
-        original = evidence.meta(conn, evidence.GENERATION)
-        entry = msgspec.json.decode(evidence.meta(conn, evidence.PUBLISHED), type=list[evidence.Entry])[0]
+        original = db.meta(conn, evidence.GENERATION)
+        entry = msgspec.json.decode(db.meta(conn, evidence.PUBLISHED), type=list[evidence.Entry])[0]
         assert entry.grant != evidence.identity(
             entry.spec, entry.fact, tmp_path / "specs", tmp_path / "other"
         )
-        evidence.put(conn, "knowledge:revision", "1")
+        db.put(conn, "knowledge:revision", "1")
     assert "Map extraction changed" in invoke("trace", "/signals", status=1)
     assert "knowledge_gaps" not in invoke("map", "sync")
     with monkeypatch.context() as patch:
@@ -365,7 +362,7 @@ def test_cross_source(
         assert "Cannot complete" in invoke("map", "sync", "--full", status=1)
         record.write_text(json.dumps(data))
     with db.snapshot(Path(".dokimos/state.db")) as reader:
-        assert evidence.meta(reader, evidence.GENERATION) == original
+        assert db.meta(reader, evidence.GENERATION) == original
     answer = invoke("trace", "--setting", "license.panel")
     assert "declared," in answer and "api:Policy.cs:1" in answer and "/signals" in answer, answer
     ref = answer.split("Proof --cite ")[1].splitlines()[0]
@@ -759,7 +756,7 @@ def test_unavailable_resolver_and_citation(tmp_path: Path) -> None:
     cfg = load_config(tmp_path / ".dokimos/config.toml")
     with closing(db.connect(tmp_path / "state.db")) as conn:
         sync_repos(conn, cfg.repos)
-        key = evidence.meta(conn, evidence.GENERATION)[:12] + ".component:web:lib/Leaf.tsx#Leaf"
+        key = db.meta(conn, evidence.GENERATION)[:12] + ".component:web:lib/Leaf.tsx#Leaf"
         assert "Parent conditions and permissions unverified" in proof(conn, cfg, key)
         for attrs in ("", "x" * 65537):
             conn.execute("UPDATE code_nodes SET attrs=? WHERE rel_path='Queries.cs'", (attrs,))

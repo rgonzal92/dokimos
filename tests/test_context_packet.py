@@ -341,13 +341,12 @@ def test_rule_sources_and_conflicting_story_stay_separate(tmp_path: Path) -> Non
 @pytest.mark.parametrize("failure", [OSError, "changed"])
 def test_incompatible_fallback_preserves_brief(tmp_path: Path, failure: type[OSError] | str) -> None:
     from dokimos.codemap.sync import MapChanged, sync_repos
-    from dokimos.store import evidence
     from dokimos.surface.context_packet import packet
 
     cfg = workspace(tmp_path)
     with closing(db.connect(tmp_path / "state.db")) as conn:
         sync_repos(conn, cfg.repos)
-        evidence.put(conn, "knowledge:revision", "1")
+        db.put(conn, "knowledge:revision", "1")
         before = conn.total_changes
         factory = conn.row_factory
         with patch(

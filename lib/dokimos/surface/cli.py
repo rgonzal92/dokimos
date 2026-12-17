@@ -155,8 +155,7 @@ def _doctor(live: bool = False) -> int:
     except (OSError, ValueError, ImportError):
         checks[f"Check {CONFIG}. Run /dokimos:setup or use the launcher with 'init'."] = False
     try:
-        with closing(db.connect(DATABASE)) as conn, db.write(conn):
-            conn.execute("SELECT 1 FROM findings_fts LIMIT 1")
+        db.check_search(DATABASE)
         checks["SQLite WAL and search"] = True
     except (sqlite3.Error, OSError):
         checks["SQLite WAL and search"] = False
@@ -220,39 +219,20 @@ def _map(args: argparse.Namespace, cfg: WorkspaceConfig) -> int:
         refreshed = stats.pop("history_refreshed")
         lines = [" ".join(f"{k}={v}" for k, v in stats.items())]
         if stats.get("knowledge_gaps"):
-            gaps = store.read_meta_json(conn, "knowledge:gaps", [])
-            for gap in gaps[:5]:
-                key, reason = (gap, "check declaration") if isinstance(gap, str) else gap
-                if reason not in {
-                    "missing file",
-                    "unsafe file",
-                    "stale line or digest",
-                    "invalid record",
-                    "unindexed source",
-                }:
-                    reason = "check declaration"
+            gaps = store.knowledge_gaps(conn)
+            for key, reason in gaps[:5]:
                 lines.append(f"Declaration {shown(key)} rejected ({reason})")
             if len(gaps) > 5:
                 lines.append(f"{len(gaps) - 5} additional declaration gaps.")
         for index, repo in enumerate(cfg.repos[:20], 1):
-            files, nodes = conn.execute(
-                """SELECT (SELECT count(*) FROM indexed_files WHERE repo_id=?),
-                (SELECT count(*) FROM code_nodes WHERE repo_id=?)""",
-                (repo.id, repo.id),
-            ).fetchone()
+            files, nodes = store.repo_counts(conn, repo.id)
             lines.append(f"Source {index} files={files} nodes={nodes}")
         if len(cfg.repos) > 20:
             lines.append(f"{len(cfg.repos) - 20} additional source summaries omitted.")
         lines.extend(breakdown(conn, repos))
         lines.append("Top routes by 30-day file changes")
         lines.append(history_line(conn, refreshed))
-        lines.extend(
-            f"{route} {count}"
-            for route, count in conn.execute(
-                """SELECT DISTINCT route_pattern,churn_30d FROM pages JOIN page_nodes USING(page_id)
-               ORDER BY churn_30d DESC,route_pattern LIMIT 10"""
-            )
-        )
+        lines.extend(f"{route} {count}" for route, count in store.top_churn_routes(conn))
         body = "\n".join(lines) or "No matches. Run /dokimos:map or use the launcher with 'map sync'."
         print(fence(body, max_lines=max(1, len(lines)), max_chars=30000))
     return 0

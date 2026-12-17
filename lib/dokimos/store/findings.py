@@ -86,3 +86,9 @@ def search_findings(conn: sqlite3.Connection, query: str) -> list[sqlite3.Row]:
         + " JOIN findings_fts ON findings_fts.rowid = f.id WHERE findings_fts MATCH ? ORDER BY rank",
         (" ".join(f'"{word}"' for word in terms),),
     ).fetchall()
+
+
+def open_findings_for_page(conn: sqlite3.Connection, page_id: int, limit: int = 5) -> list[tuple[str, str]]:
+    sql = """SELECT finding_id,title FROM findings WHERE page_id=? AND status='OPEN'
+             ORDER BY last_seen_ms DESC LIMIT ?"""
+    return [(ident, title) for ident, title in conn.execute(sql, (page_id, limit))]

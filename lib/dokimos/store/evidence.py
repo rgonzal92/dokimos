@@ -6,7 +6,6 @@ import re
 import sqlite3
 import stat
 from contextlib import closing
-from hashlib import sha256
 from pathlib import Path
 from typing import Any, Literal
 
@@ -21,6 +20,9 @@ LABEL = re.compile(r"[a-zA-Z_][a-zA-Z0-9_.-]{0,63}")
 REVISION = 6
 PUBLISHED = "knowledge:published"
 GENERATION = "knowledge:generation"
+GAP_REASONS = frozenset(
+    {"missing file", "unsafe file", "stale line or digest", "invalid record", "unindexed source"}
+)
 
 
 class Condition(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_defaults=True):
@@ -126,17 +128,9 @@ class Entry(msgspec.Struct, frozen=True):
     grant: str
 
 
-def meta(conn: sqlite3.Connection, key: str) -> str:
-    row = conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
-    return row[0] if row else ""
-
-
-def put(conn: sqlite3.Connection, key: str, value: str) -> None:
-    conn.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (key, value))
-
-
-def fingerprint(*parts: object) -> str:
-    return sha256(msgspec.json.encode(parts)).hexdigest()
+class EvidenceGap(msgspec.Struct, frozen=True):
+    text: str
+    flag: Literal["withheld", "stale"]
 
 
 class UnsafeEvidence(ValueError):
@@ -209,8 +203,8 @@ def citation_root(spec: KnowledgeInput, roots: dict[str, Path], configured: dict
 def identity(spec: KnowledgeInput, fact: Record, root: Path, source: Path | None) -> str:
     # Keep the original four-part grant byte-for-byte for existing approvals.
     if source is None:
-        return fingerprint(str(Path.cwd()), str(root), spec, fact)
-    return fingerprint(str(Path.cwd()), str(root), str(source), spec, fact)
+        return db.fingerprint(str(Path.cwd()), str(root), spec, fact)
+    return db.fingerprint(str(Path.cwd()), str(root), str(source), spec, fact)
 
 
 def load_entry(spec: KnowledgeInput, root: Path, source_root: Path | None = None) -> Entry:
@@ -242,7 +236,7 @@ def publish(conn: sqlite3.Connection, entries: list[Entry]) -> str:
     for entry in entries:
         if entry.spec.purpose in {"contract", "setting"}:
             active.append(entry)
-        elif meta(conn, "knowledge:proposal:" + entry.spec.id) == entry.grant and (
+        elif db.meta(conn, "knowledge:proposal:" + entry.spec.id) == entry.grant and (
             entry.spec.purpose == "link" or entry.grant in allowed
         ):
             active.append(entry)
@@ -253,12 +247,12 @@ def read_entries(
     conn: sqlite3.Connection,
     roots: dict[str, Path],
     inputs: tuple[KnowledgeInput, ...],
-    gaps: set[str],
     configured: dict[str, Path],
-) -> list[tuple[Entry, str]]:
-    published = msgspec.json.decode(meta(conn, PUBLISHED) or "[]", type=list[Entry])
+) -> tuple[list[tuple[Entry, str]], list[EvidenceGap]]:
+    published = msgspec.json.decode(db.meta(conn, PUBLISHED) or "[]", type=list[Entry])
     allowed = grants() if published else set()
-    result = []
+    result: list[tuple[Entry, str]] = []
+    gaps: dict[EvidenceGap, None] = {}
     for entry in published:
         spec = entry.spec
         if spec not in inputs or spec.repo not in roots:
@@ -266,7 +260,7 @@ def read_entries(
         try:
             source = citation_root(spec, roots, configured)
         except (OSError, ValueError):
-            gaps.add("Missing or stale evidence input. Check declarations.")
+            gaps[EvidenceGap("Missing or stale evidence input. Check declarations.", "stale")] = None
             continue
         if (
             source
@@ -275,7 +269,7 @@ def read_entries(
                 (spec.source_repo, entry.fact.source, entry.fact.digest),
             ).fetchone()
         ):
-            gaps.add("Missing or stale evidence input. Check declarations.")
+            gaps[EvidenceGap("Missing or stale evidence input. Check declarations.", "stale")] = None
             continue
         digest = identity(spec, entry.fact, roots[spec.repo], source)
         if digest != entry.grant:
@@ -285,12 +279,12 @@ def read_entries(
         elif spec.purpose == "link":
             label = "unverified lead"
         elif entry.grant not in allowed:
-            gaps.add("Reviewed evidence withheld. Check personal approvals.")
+            gaps[EvidenceGap("Reviewed evidence withheld. Check personal approvals.", "withheld")] = None
             continue
         else:
             label = {"requirement": "expected", "observation": "observed"}[spec.purpose]
         result.append((entry, label))
-    return result
+    return result, list(gaps)
 
 
 def propose(path: Path, entry: Entry, generation: str) -> str:
@@ -305,7 +299,7 @@ def propose(path: Path, entry: Entry, generation: str) -> str:
                 ).fetchone()
                 if not row or row[0] != entry.fact.digest:
                     raise ValueError("Refresh before recording a technical lead")
-            if generation != meta(conn, GENERATION):
+            if generation != db.meta(conn, GENERATION):
                 raise ValueError("Map changed")
-            put(conn, "knowledge:proposal:" + entry.spec.id, entry.grant)
+            db.put(conn, "knowledge:proposal:" + entry.spec.id, entry.grant)
     return entry.grant
