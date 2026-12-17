@@ -14,12 +14,14 @@ from dokimos.core.config import FieldRule
 from dokimos.core.models import FieldState
 from dokimos.core.sanitize import evidence_text, fence, mask
 
-_REF_TOKEN = re.compile(r"(?:s\d+:)?(?:f\d+(?:e\d+)?|e\d+)")
+# A snapshot ID is "s" and the generation number, as captures write it.
+_SNAPSHOT_ID = r"s\d+"
+_REF_TOKEN = re.compile(rf"(?:{_SNAPSHOT_ID}:)?(?:f\d+(?:e\d+)?|e\d+)")
 
 
 def qualify(token: str | None, snapshot_id: str | None) -> str | None:
     """Give a short ref its snapshot ID. Leave selectors, saved names and full refs as written."""
-    if snapshot_id is not None and not re.fullmatch(r"s\d+", snapshot_id):
+    if snapshot_id is not None and not re.fullmatch(_SNAPSHOT_ID, snapshot_id):
         raise ValueError("Copy snapshot_id from the first line of a snapshot, such as s12.")
     if token is None or not _REF_TOKEN.fullmatch(token):
         return token
