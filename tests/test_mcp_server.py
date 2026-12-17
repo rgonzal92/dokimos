@@ -153,9 +153,11 @@ async def test_conversation(tmp_path: Path) -> None:
                 "max_lines": {"type": "integer"},
                 "find": {"type": "string"},
                 "info_only": {"type": "boolean"},
+                "snapshot_id": {"type": "string"},
             },
         }
-        assert len(msgspec.json.encode(tools[:3])) < 1200
+        assert tools[0]["inputSchema"]["properties"]["snapshot_id"] == {"type": "string"}
+        assert len(msgspec.json.encode(tools[:3])) < 1250
         assert len(msgspec.json.encode(tools[3])) <= 600
         assert "info_only" in check_usage(await client.tool("browser_snapshot", info_only=True))
         assert not descendants(client.proc.pid)
@@ -184,10 +186,10 @@ async def test_conversation(tmp_path: Path) -> None:
 
         reset = await client.tool("browser_reset", reload_auth=False)
         assert "selection" in reset and build_info() in reset
-        advertised = reset.splitlines()[0].split("snapshot=")[1].split(",")
-        assert (
-            advertised == list(schema["properties"]) == ["scope", "cursor", "max_lines", "find", "info_only"]
-        )
+        advertised = reset.splitlines()[0].split(" snapshot=")[1].split(",")
+        expected = ["scope", "cursor", "max_lines", "find", "info_only", "snapshot_id"]
+        assert advertised == list(schema["properties"]) == expected
+        assert "act=field_state,snapshot,snapshot_id " in reset
         assert "Inside" not in await client.tool("browser_snapshot")
         await client.tool("browser_act", steps=steps[:1])
         assert "warm" not in await client.tool("browser_act", steps=read)
@@ -369,7 +371,7 @@ async def test_more(tmp_path: Path) -> None:
         await client.tool("browser_reset", reload_auth=False)
         await client.tool("browser_act", steps=[{"op": "goto", "target": "/long"}])
         tree = check_usage(await client.tool("browser_snapshot", max_lines=1))
-        assert len(tree.splitlines()) == 3
+        assert len(tree.splitlines()) == 4 and tree.startswith("snapshot=s")
         assert "main Choices" in tree and "pass scope=" not in tree
         cursor = tree.split("next=")[1].split()[0]
         assert "Choice 1" in await client.tool("browser_snapshot", cursor=cursor)
@@ -410,10 +412,13 @@ async def test_panel_after_two_pages(tmp_path: Path) -> None:
         assert "Side result" in third and "next=" not in third and "Painted only" not in third
         rows = re.findall(r"button Row (\d+)", first + second + third)
         assert list(map(int, rows)) == list(range(130))
-        assert set(re.findall(r"(s\d+):", first + second + third)) == {cursor.split(":")[0]}
+        sid = cursor.split(":")[0]
+        assert {page.splitlines()[0] for page in (first, second, third)} == {f"snapshot={sid}"}
+        assert not re.search(r"(?m)^ *s\d+:", first + second + third)
         full = client.received - before
-        (search,) = re.findall(r"(s\d+:(?:f\d+)?e\d+) button Search", first)
-        await client.tool("browser_act", steps=[{"op": "wait", "target": search}])
+        (search,) = re.findall(r"(?m)^ *((?:f\d+)?e\d+) button Search", first)
+        waited = await client.tool("browser_act", steps=[{"op": "wait", "target": search}], snapshot_id=sid)
+        assert msgspec.json.decode(waited)["ok"]
         before = client.received
         focused = check_usage(await client.tool("browser_snapshot", find="  sIdE rEsUlT "))
         assert "Side result" in focused and "next=" not in focused and "Cached" not in focused
@@ -433,11 +438,12 @@ async def test_tokens_stay_on_their_connection(tmp_path: Path) -> None:
             pairs = []
             for client in (a, b):
                 tree = await client.tool("browser_snapshot")
-                (element,) = re.findall(r"(s\d+:(?:f\d+)?e\d+) button Preview", tree)
-                (frame,) = re.findall(r"(s\d+:f\d+) iframe", tree)
-                pairs.append((element, frame, tree.split("next=")[1].split()[0]))
+                (element,) = re.findall(r"(?m)^ *((?:f\d+)?e\d+) button Preview", tree)
+                (frame,) = re.findall(r" (f\d+) iframe", tree)
+                sid = tree.partition("\n")[0].removeprefix("snapshot=")
+                pairs.append((element, frame, tree.split("next=")[1].split()[0], sid))
             foreign, own = pairs
-            assert foreign[0].partition(":")[0] != own[0].partition(":")[0]
+            assert foreign[3] != own[3]
             if kind == "cursor":
                 assert "Invalid cursor" in await b.tool("browser_snapshot", cursor=foreign[2], error=True)
                 assert "Row 80" in await b.tool("browser_snapshot", cursor=own[2])
@@ -449,7 +455,7 @@ async def test_tokens_stay_on_their_connection(tmp_path: Path) -> None:
                     else {"op": "wait", "target": "text:Details", "scope": tokens[1]}
                 )
                 result = msgspec.json.decode(
-                    await b.tool("browser_act", steps=[step], error=tokens == foreign)
+                    await b.tool("browser_act", steps=[step], snapshot_id=tokens[3], error=tokens == foreign)
                 )
                 assert result["steps_completed"] == int(tokens == own)
         count = await b.tool("browser_act", steps=[{"op": "eval", "value": "writes"}])
@@ -470,7 +476,8 @@ async def test_scope_and_partial_grid_evidence(tmp_path: Path) -> None:
             ],
         )
         tree = await client.tool("browser_snapshot")
-        (owner, shell), (_, inner) = re.findall(r"(s\d+:(?:f\d+)?e\d+) (s\d+:f\d+) iframe", tree)
+        (owner, shell), (_, inner) = re.findall(r"(?m)^ *((?:f\d+)?e\d+) (f\d+) iframe", tree)
+        sid = tree.partition("\n")[0].removeprefix("snapshot=")
         rows = "() => Array.from(document.querySelectorAll('[data-row]'), el => el.textContent)"
         query = {"op": "eval", "value": rows}
         ready = {"op": "wait", "target": "text:Details", "scope": inner}
@@ -487,6 +494,7 @@ async def test_scope_and_partial_grid_evidence(tmp_path: Path) -> None:
                         for expr in ("null", "false", "0")
                     ),
                 ],
+                snapshot_id=sid,
             )
         )
         assert results["ok"]
@@ -502,6 +510,7 @@ async def test_scope_and_partial_grid_evidence(tmp_path: Path) -> None:
                     ready,
                     {**query, "scope": inner},
                 ],
+                snapshot_id=sid,
             )
         )
         assert '["Item 50"]' in filtered["eval_results"][0]
@@ -514,11 +523,14 @@ async def test_scope_and_partial_grid_evidence(tmp_path: Path) -> None:
                     {**ready, "target": "text:No results"},
                     {**query, "scope": inner},
                 ],
+                snapshot_id=sid,
             )
         )
         assert empty["ok"] and empty["eval_results"][0].splitlines()[1] == "[]"
         await client.tool("browser_snapshot")
-        failure = await client.tool("browser_act", steps=[{**query, "scope": inner}], error=True)
+        failure = await client.tool(
+            "browser_act", steps=[{**query, "scope": inner}], snapshot_id=sid, error=True
+        )
         assert "Stale" in failure and "eval_results" not in msgspec.json.decode(failure)
 
 
@@ -624,7 +636,7 @@ position=1
         ops = tools[0]["inputSchema"]["properties"]["steps"]["items"]["properties"]["op"]["enum"]
         assert (
             "field_state" in ops
-            and len(msgspec.json.encode(tools[:3])) < 1200
+            and len(msgspec.json.encode(tools[:3])) < 1250
             and len(msgspec.json.encode(tools[3])) <= 600
         )
         await client.tool("browser_reset", reload_auth=False)
@@ -639,19 +651,20 @@ position=1
         assert "field_state" not in msgspec.json.decode(ordinary)
         tree = await client.tool("browser_snapshot", find="Quantity")
         assert "74128" not in tree
-        ref = re.search(r"(s\d+:e\d+) spinbutton", tree)
+        ref = re.search(r"(?m)^ *(e\d+) spinbutton", tree)
         assert ref
         step = {"op": "field_state", "target": ref[1]}
-        reply = await client.tool("browser_act", steps=[step])
+        sid = tree.partition("\n")[0].removeprefix("snapshot=")
+        reply = await client.tool("browser_act", steps=[step], snapshot_id=sid)
         body = msgspec.json.decode(reply)
         assert body["ok"] and body["field_state"]["group_start"] == "unknown"
         assert not body["current_url"] and not body["errors_observed"]
         assert "74128" not in reply and "Quantity" not in reply
         for extra in ({"value": None}, {"scope": "private"}, {"save_as": "private"}):
-            rejected = await client.tool("browser_act", steps=[step | extra], error=True)
+            rejected = await client.tool("browser_act", steps=[step | extra], snapshot_id=sid, error=True)
             assert "private" not in rejected and "field_state" in rejected
         await client.tool("browser_reset", reload_auth=False)
-        assert "unknown" in await client.tool("browser_act", steps=[step], error=True)
+        assert "unknown" in await client.tool("browser_act", steps=[step], snapshot_id=sid, error=True)
 
 
 async def test_mode_change_requires_new_connection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

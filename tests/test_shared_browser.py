@@ -802,9 +802,9 @@ async def test_owner_roundtrip_and_exclusion() -> None:
             cursor = snap.text.split("next=")[1].split()[0]
             assert (await b.call(Request("snapshot"))).error == BUSY
             page2 = (await a.call(Request.tool(Snapshot(cursor=cursor)))).text
-            found_ref = re.search(r"(s\d+:e\d+)", page2)
-            assert found_ref
-            old = found_ref[1]
+            found_ref = re.search(r"(?m)^ *(e\d+)", page2)
+            assert found_ref and page2.startswith("snapshot=s")
+            old = page2.partition("\n")[0].removeprefix("snapshot=") + ":" + found_ref[1]
             live = await b.call(Request("status"))
             assert live.text == "VALID"
             stale = (await a.call(act(MacroStep("click", old)))).result
@@ -824,9 +824,11 @@ async def test_owner_roundtrip_and_exclusion() -> None:
             SETTINGS.write_text("broken")
             snap_text = (await b.call(Request("snapshot"))).text
             assert snap_text
-            note_match = re.search(r"(s\d+:e\d+) textbox Note", snap_text)
+            note_match = re.search(r"(?m)^ *(e\d+) textbox Note", snap_text)
             assert note_match
-            revoked = (await b.call(act(MacroStep("fill", note_match[1], "changed")))).result
+            sid = snap_text.partition("\n")[0].removeprefix("snapshot=")
+            fill = Act([MacroStep("fill", note_match[1], "changed")], snapshot_id=sid)
+            revoked = (await b.call(Request.tool(fill))).result
             assert revoked and not revoked.ok and "counted controls" in str(revoked.error)
             assert await session.page.locator("#note").input_value() == "draft"
             assert (await b.call(Request("reset"))).error == auth.SETUP
@@ -1155,9 +1157,13 @@ async def test_visible_shared_browser_on_hosted_linux(monkeypatch: pytest.Monkey
                 ]
                 await a.tool("browser_act", steps=setup)
                 snap = await a.tool("browser_snapshot")
-                ref = re.search(r"(s\d+:e\d+) textbox Note", snap)
+                ref = re.search(r"(?m)^ *(e\d+) textbox Note", snap)
                 assert ref
-                await a.tool("browser_act", steps=[{"op": "wait", "target": ref[1]}])
+                sid = snap.partition("\n")[0].removeprefix("snapshot=")
+                waited = await a.tool(
+                    "browser_act", steps=[{"op": "wait", "target": ref[1]}], snapshot_id=sid
+                )
+                assert '"ok":true' in waited
                 partial = await a.tool("browser_snapshot", max_lines=1)
                 cursor = partial.split("next=")[1].split()[0]
                 async with connect(project, home) as b:
@@ -1168,7 +1174,7 @@ async def test_visible_shared_browser_on_hosted_linux(monkeypatch: pytest.Monkey
             async with connect(project, home) as b:
                 assert "cursor" in await b.tool("browser_snapshot", cursor=cursor, error=True)
                 stale = [{"op": "wait", "target": ref[1]}]
-                assert "Stale" in await b.tool("browser_act", steps=stale, error=True)
+                assert "Stale" in await b.tool("browser_act", steps=stale, snapshot_id=sid, error=True)
                 read = [{"op": "eval", "value": "[trialToken,note.value,document.cookie]"}]
                 values = await b.tool("browser_act", steps=read)
                 assert all(word in values for word in ("original", "draft", "trial=active"))

@@ -21,6 +21,7 @@ from playwright.async_api import TimeoutError as BrowserTimeout
 from dokimos.browser import auth, locators
 from dokimos.browser.monitors import Monitor
 from dokimos.browser.snapshot import Snapshot as View
+from dokimos.browser.snapshot import qualify
 from dokimos.core.config import FieldRule, WorkspaceConfig, load_config
 from dokimos.core.endpoints import normalize_route
 from dokimos.core.models import Act, Command, MacroStep, Outcome, Reset, Snapshot, StepResult, opt_str
@@ -93,6 +94,18 @@ def validate_act(cmd: Act) -> str | None:
             if step.op == "press" and scope is not None:
                 return "Scoped press needs a target and a key in value."
     return None
+
+
+def _qualified(cmd: Act) -> Act:
+    steps = [
+        msgspec.structs.replace(
+            step,
+            target=step.target if step.op in ("goto", "eval") else qualify(step.target, cmd.snapshot_id),
+            scope=qualify(scope, cmd.snapshot_id) if isinstance(scope := step.scope, str) else scope,
+        )
+        for step in cmd.steps
+    ]
+    return msgspec.structs.replace(cmd, steps=steps)
 
 
 class LivePage:
@@ -192,13 +205,20 @@ class LivePage:
             intents = []
             if cmd.cursor is None and cmd.find is None:
                 intents = [item.intent for item in nav.list_locators(self.conn, self._current_location()[2])]
+            scope = qualify(cmd.scope, cmd.snapshot_id)
             text = await self._view.capture(
-                intents, cmd.scope, cmd.max_lines, cmd.cursor, cmd.find, rule=self._capture_rule()
+                intents, scope, cmd.max_lines, cmd.cursor, cmd.find, rule=self._capture_rule()
             )
             if reason := self.health_error():
                 return Outcome(error=reason)
             return Outcome(text=text)
-        if reason := self.health_error(check_url=False) or validate_act(cmd):
+        reason = self.health_error(check_url=False) or validate_act(cmd)
+        if not reason:
+            try:
+                cmd = _qualified(cmd)
+            except ValueError as exc:
+                reason = str(exc)
+        if reason:
             return Outcome(
                 result=StepResult(
                     False,
