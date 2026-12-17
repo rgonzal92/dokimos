@@ -92,8 +92,8 @@ def test_offline_cli() -> None:
     with auth.profile(CFG, True) as path:
         check("BUSY. Dokimos profile is in use")
         with patch.object(BrowserType, "launch_persistent_context") as launch:
-            assert auth.auth_command(CFG, "login", False) == 1
-            assert auth.auth_command(CFG, "status", True) == 1
+            assert auth.control("login", CFG, live=False) == 1
+            assert auth.control("status", CFG, live=True) == 1
             launch.assert_not_called()
     check("UNCHECKED")
     lock = path / "SingletonLock"
@@ -117,7 +117,7 @@ def test_unverified_lock(target: str | None, capsys: pytest.CaptureFixture[str])
     try:
         with patch.object(BrowserType, "launch_persistent_context") as launch:
             for action in ("status", "login"):
-                assert auth.auth_command(CFG, action, True) == 1
+                assert auth.control(action, CFG, live=True) == 1
                 message = capsys.readouterr().out
                 assert message.startswith("LOCK_PRESENT. Owner unknown.")
                 assert "/dokimos:setup" in message
@@ -134,7 +134,7 @@ def test_unverified_lock(target: str | None, capsys: pytest.CaptureFixture[str])
 def test_status_rejects_unsafe_profile(capsys: pytest.CaptureFixture[str]) -> None:
     with auth.profile(CFG, True) as path:
         path.chmod(0o755)
-    assert auth.auth_command(CFG, "status", True) == 1
+    assert auth.control("status", CFG, live=True) == 1
     assert capsys.readouterr().out.startswith("Unsafe ownership")
 
 

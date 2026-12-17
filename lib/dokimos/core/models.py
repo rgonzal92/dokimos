@@ -1,6 +1,6 @@
 """Values shared across storage, browser and command-line tools."""
 
-from typing import Literal
+from typing import Annotated, Literal
 
 import msgspec
 
@@ -98,3 +98,30 @@ class StepResult(msgspec.Struct, frozen=True):
     cache: tuple[tuple[int, str], ...] = ()
     field_state: FieldState | msgspec.UnsetType = msgspec.UNSET
     prior_activity: str | msgspec.UnsetType = msgspec.UNSET
+
+
+class Act(msgspec.Struct, forbid_unknown_fields=True):
+    steps: Annotated[list[MacroStep], msgspec.Meta(min_length=1, max_length=20)]
+    run_id: str = "local"
+    screenshot: bool = False
+    save_macro: str | None = None
+
+
+class Snapshot(msgspec.Struct, forbid_unknown_fields=True):
+    scope: str | None = None
+    max_lines: int = 55
+    cursor: str | None = None
+    find: str | None = None
+
+
+class Reset(msgspec.Struct, forbid_unknown_fields=True):
+    reload_auth: bool = True
+
+
+type Command = Act | Snapshot | Reset
+
+
+class Outcome(msgspec.Struct, frozen=True):
+    text: str = ""
+    result: StepResult | None = None
+    error: str = ""

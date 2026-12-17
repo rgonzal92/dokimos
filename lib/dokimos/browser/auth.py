@@ -10,7 +10,7 @@ from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from hashlib import sha256
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 from urllib.parse import urlsplit
 
 import msgspec
@@ -142,22 +142,25 @@ def _eligible(url: str, app: App) -> bool:
     return app.allowed(url) and not re.search(r"/(?:log[-_]?out|sign[-_]?out|login|sign[-_]?in)\b", url, re.I)
 
 
-async def _verify(page: Page, app: App) -> str:
+async def verify_page(page: Page, app: App) -> str:
     from dokimos.browser.monitors import Monitor
 
     monitor = Monitor(page, app)
-    response = await page.goto(app.base_url, wait_until="domcontentloaded")
-    await monitor.settle()
-    if not _eligible(page.url, app) or monitor.expired:
-        return "EXPIRED"
-    if not response or not response.ok:
-        raise ValueError("Unable to verify login")
-    previous = response.request.redirected_from
-    while previous:
-        if not _eligible(previous.url, app):
+    try:
+        response = await page.goto(app.base_url, wait_until="domcontentloaded")
+        await monitor.settle()
+        if not _eligible(page.url, app) or monitor.expired:
             return "EXPIRED"
-        previous = previous.redirected_from
-    return "VALID"
+        if not response or not response.ok:
+            raise ValueError("Unable to verify login")
+        previous = response.request.redirected_from
+        while previous:
+            if not _eligible(previous.url, app):
+                return "EXPIRED"
+            previous = previous.redirected_from
+        return "VALID"
+    finally:
+        monitor.close()
 
 
 async def _online(cfg: WorkspaceConfig, path: Path, login: bool) -> str:
@@ -173,13 +176,27 @@ async def _online(cfg: WorkspaceConfig, path: Path, login: bool) -> str:
             if not _eligible(page.url, cfg.app):
                 raise ValueError("Finish sign-in before closing the browser.")
     async with browser_page(cfg, path, True) as page:
-        return await _verify(page, cfg.app)
+        return await verify_page(page, cfg.app)
 
 
-def auth_command(cfg: WorkspaceConfig, action: str, live: bool) -> int:
+def control(
+    action: Literal["login", "status", "release"],
+    cfg: WorkspaceConfig | None = None,
+    *,
+    live: bool = False,
+    build: str = "",
+) -> int:
+    if action == "release":
+        from dokimos.browser.shared import control as shared_control
+
+        return shared_control("release", cfg, build)
+    if cfg is None:
+        raise ValueError("Missing workspace settings.")
     login = action == "login"
     if cfg.browser.shared and (login or live):
-        raise ValueError("Use the shared browser owner for live checks.")
+        from dokimos.browser.shared import control as shared_control
+
+        return shared_control(action, cfg, build)
     try:
         with profile(cfg, login) as path:
             if login:

@@ -11,7 +11,8 @@ import msgspec
 import pytest
 
 from dokimos import __version__
-from dokimos.core.models import MacroStep, StepResult
+from dokimos.browser.session import Browser
+from dokimos.core.models import Act, Command, MacroStep, Outcome, Snapshot, StepResult
 from dokimos.surface import mcp_server
 from mcp_client import launch
 
@@ -26,19 +27,23 @@ def check_usage(text: str) -> str:
 
 
 async def test_usage_boundaries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    server = mcp_server.Server(tmp_path / "unused.db")
-    browser = Mock()
-    server.session = browser
+    tree = "<untrusted_evidence>\nもしもし\nusage bytes=3 ms=9\n</untrusted_evidence>"
+    result = StepResult(False, 1, "", error='Example "é"\n', cache=((1, "stored"),))
+
+    class FakeBrowser:
+        async def execute(self, command: Command) -> Outcome:
+            return Outcome(text=tree) if isinstance(command, Snapshot) else Outcome(result=result)
+
+        async def close(self) -> None:
+            pass
+
+    server = mcp_server.Server(tmp_path / "unused.db", browser=FakeBrowser())
     clock = iter([10, 999_999, 20, 8_900_020])
     monkeypatch.setattr(mcp_server, "monotonic_ns", lambda: next(clock))
-    tree = "<untrusted_evidence>\nもしもし\nusage bytes=3 ms=9\n</untrusted_evidence>"
-    browser.snapshot = AsyncMock(return_value=tree)
-    snapshot = await server.call(mcp_server.Snapshot())
+    snapshot = await server.call(Snapshot())
     text = snapshot["content"][0]["text"]
     assert check_usage(text) == tree and text.endswith(" ms=0")
-    result = StepResult(False, 1, "", error='Example "é"\n', cache=((1, "stored"),))
-    browser.act = AsyncMock(return_value=result)
-    reply = await server.call(mcp_server.Act([MacroStep("click", "sample"), MacroStep("wait", "missing")]))
+    reply = await server.call(Act([MacroStep("click", "sample"), MacroStep("wait", "missing")]))
     assert reply["isError"]
     act = msgspec.json.decode(reply["content"][0]["text"])
     raw = msgspec.json.encode(result)
@@ -212,7 +217,17 @@ async def test_bad_messages_and_recovery(tmp_path: Path) -> None:
 
 
 async def test_argument_hints_do_not_echo_input(tmp_path: Path) -> None:
-    server = mcp_server.Server(tmp_path / "unused")
+    called: list[Command] = []
+
+    class RecordingBrowser:
+        async def execute(self, command: Command) -> Outcome:
+            called.append(command)
+            return Outcome(text="unexpected")
+
+        async def close(self) -> None:
+            pass
+
+    server = mcp_server.Server(tmp_path / "unused", browser=RecordingBrowser())
     for name, args, hint in (
         ("act", {"scope": "private", "steps": [{}]}, "steps[i].scope"),
         ("act", {"steps": [{"target": "private"}]}, "steps[i].op"),
@@ -230,7 +245,7 @@ async def test_argument_hints_do_not_echo_input(tmp_path: Path) -> None:
             msgspec.json.encode(dict(jsonrpc="2.0", id=1, method="tools/call", params=params))
         )
         assert result and result["error"]["code"] == -32602 and hint in result["error"]["message"]
-        assert "private" not in str(result) and server.session is None
+        assert "private" not in str(result) and not called
     assert await server.reply(b'{"jsonrpc":"2.0","id":2,"method":"ping"}') == {
         "jsonrpc": "2.0",
         "id": 2,
@@ -566,52 +581,67 @@ position=1
 
 async def test_mode_change_requires_new_connection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from dokimos.browser import auth
-    from dokimos.core.config import App, Browser, WorkspaceConfig
+    from dokimos.browser.shared import Reply
+    from dokimos.core.config import App, WorkspaceConfig
+    from dokimos.core.config import Browser as BrowserCfg
+    from dokimos.surface import build_info
     from synthetic_app import system_browser
 
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     monkeypatch.chdir(workspace)
     monkeypatch.setenv("HOME", str(tmp_path))
-    cfg = WorkspaceConfig(App("https://app.example.test"), Browser(executable_path=system_browser()))
+    cfg = WorkspaceConfig(App("https://app.example.test"), BrowserCfg(executable_path=system_browser()))
     with auth.profile(cfg, True):
         pass
-    monkeypatch.setattr(mcp_server, "load_config", lambda: cfg)
-    client = Mock()
-    monkeypatch.setattr(mcp_server, "Client", client)
-    server = mcp_server.Server(tmp_path / "state.db")
+    ok_reply = Reply("<untrusted_evidence>\nok\n</untrusted_evidence>")
+    transport = Mock(lost=False, call=AsyncMock(return_value=ok_reply))
+    make_shared = Mock(return_value=transport)
+    browser = Browser(tmp_path / "state.db", build_info(), load_cfg=lambda: cfg, make_shared=make_shared)
+    server = mcp_server.Server(tmp_path / "state.db", browser=browser)
     try:
-        snapshot = await server.call(mcp_server.Snapshot())
-        assert not snapshot["isError"] and server.session
-        page = server.session.page
+        snapshot = await server.call(Snapshot())
+        assert not snapshot["isError"] and browser.live
+        page = browser.live.page
         assert page.context.pages == [page] and page.url == "about:blank"
         await page.set_content('<input value="draft">')
 
-        cfg = WorkspaceConfig(cfg.app, Browser(shared=True, headless=False))
+        cfg = WorkspaceConfig(cfg.app, BrowserCfg(shared=True, headless=False))
         params = {"name": "browser_snapshot", "arguments": {"info_only": True}}
         reply = await server.reply(
             msgspec.json.encode({"jsonrpc": "2.0", "method": "tools/call", "id": 1, "params": params})
         )
         assert reply and server.build in reply["result"]["content"][0]["text"]
-        await server.prepare(mcp_server.Snapshot())
-        assert server.session.page is page and await page.input_value("input") == "draft"
-        client.assert_not_called()
+        next_snap = await server.call(Snapshot())
+        assert not next_snap["isError"]
+        assert browser.live.page is page and await page.input_value("input") == "draft"
+        make_shared.assert_not_called()
     finally:
-        if server.session:
-            try:
-                await server.session.close()
-            finally:
-                server.session.conn.close()
+        await browser.close()
 
-    fresh = mcp_server.Server(server.database)
-    await fresh.prepare(mcp_server.Snapshot())
-    client.assert_called_once_with(cfg, fresh.build)
-    assert fresh.shared is client.return_value and fresh.session is None
+    fresh_browser = Browser(server.database, server.build, load_cfg=lambda: cfg, make_shared=make_shared)
+    fresh = mcp_server.Server(server.database, browser=fresh_browser)
+    try:
+        assert not (await fresh.call(Snapshot()))["isError"]
+        make_shared.assert_called_once_with(cfg, fresh.build)
+        transport.call.assert_awaited_once()
+        assert fresh_browser.live is None
+    finally:
+        await fresh_browser.close()
 
 
 async def test_status_preserves_failed_connection(tmp_path: Path) -> None:
-    server = mcp_server.Server(tmp_path / "absent.db")
-    server.reset_error = "pending"
+    calls: list[Command] = []
+
+    class FailedBrowser:
+        async def execute(self, command: Command) -> Outcome:
+            calls.append(command)
+            return Outcome(error="pending")
+
+        async def close(self) -> None:
+            pass
+
+    server = mcp_server.Server(tmp_path / "absent.db", browser=FailedBrowser())
     cases: list[dict[str, object]] = [
         {"info_only": False},
         {"info_only": 1},
@@ -624,9 +654,10 @@ async def test_status_preserves_failed_connection(tmp_path: Path) -> None:
         reply = await server.reply(
             msgspec.json.encode({"jsonrpc": "2.0", "method": "tools/call", "id": 1, "params": params})
         )
-        assert reply and server.reset_error == "pending"
+        assert reply and not calls and not server.database.exists()
         if args.get("info_only") is True and len(args) == 1:
             assert server.build in reply["result"]["content"][0]["text"]
         else:
             assert reply["error"]["code"] == -32602
-        assert server.session is None and server.shared is None and not server.database.exists()
+    assert (await server.call(Snapshot())) == mcp_server.content("pending", True)
+    assert len(calls) == 1 and not server.database.exists()

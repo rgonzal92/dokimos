@@ -11,22 +11,22 @@ import stat
 import subprocess
 import sys
 import time
-from collections.abc import AsyncIterator, Iterator
-from contextlib import asynccontextmanager, closing, contextmanager
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import msgspec
 import pytest
 import pytest_asyncio
+from playwright.async_api import BrowserContext
 
 from dokimos.browser import auth, owner, registry, shared
+from dokimos.browser.owner import LOGIN, PRIOR, RESET
 from dokimos.browser.registry import BUSY, Identity, Process, Record, Registry, require_native
 from dokimos.browser.shared import Client, Hello, Request
-from dokimos.browser.shared_page import LOGIN, PRIOR, RESET, SharedPage
 from dokimos.core.config import App, Browser, WorkspaceConfig, load_config
-from dokimos.core.models import MacroStep
-from dokimos.store import db
+from dokimos.core.models import Act, MacroStep, Reset, Snapshot
 from dokimos.surface import build_info, mcp_server
 from mcp_client import connect, plugin_command
 from synthetic_app import serve, system_browser
@@ -114,7 +114,7 @@ async def test_unsupported_host(monkeypatch: pytest.MonkeyPatch) -> None:
             with pytest.raises(ValueError, match=registry.WSL):
                 await Client(cfg).call(request)
         server = mcp_server.Server(owner.DATABASE)
-        reply = await server.call(shared.Reset())
+        reply = await server.call(Reset())
         assert reply["isError"] and registry.WSL in str(reply)
         assert not (auth.private_dir() / "profiles").exists() and not Registry().lock.exists()
         monkeypatch.delenv("WSL_INTEROP")
@@ -209,7 +209,8 @@ async def test_racing_starts_and_timeout(monkeypatch: pytest.MonkeyPatch) -> Non
 async def test_wire_refuses_incomplete_or_oversized_messages() -> None:
     cfg = load_config()
     reg = Registry()
-    host = owner.Owner(reg, cfg, Hello(reg.project, Identity.current(cfg, "build")), 0)
+    chrome = owner.PlaywrightChrome()
+    host = owner.Owner(reg, cfg, Hello(reg.project, Identity.current(cfg, "build")), 0, chrome=chrome)
     for data in (b'{"project":', b"x" * 500 + b"\n", b'{"extra":"hidden"}\n'):
         first, second = socket.socketpair()
         with first, second:
@@ -221,7 +222,7 @@ async def test_wire_refuses_incomplete_or_oversized_messages() -> None:
             await host.handle(reader, writer)
             writer.write.assert_not_called()
             writer.close.assert_called_once()
-            assert not host.session and not host.attempted
+            assert not host.live and not chrome.attempted
 
 
 def test_shared_config_and_doctor(
@@ -395,148 +396,210 @@ def test_browser_pin_requires_exact_descendant_and_profile(tmp_path: Path) -> No
                 child.communicate(input=b"\n", timeout=2)
 
 
+class InProcessChrome:
+    """In-process headless ChromePort for exercising Owner without detached Chrome."""
+
+    def __init__(self, context: BrowserContext) -> None:
+        self._context = context
+        self._attempted = False
+
+    @property
+    def attempted(self) -> bool:
+        return self._attempted
+
+    async def launch(
+        self,
+        cfg: WorkspaceConfig,
+        profile: Path,
+        profile_info: os.stat_result,
+        *,
+        stop: asyncio.Event,
+        on_pinned: Callable[[Process], None],
+        on_exit: Callable[[], None],
+        on_disconnect: Callable[[], None],
+    ) -> BrowserContext:
+        self._attempted = True
+        return self._context
+
+    async def close(self, *, on_unresolved: Callable[[], None]) -> bool:
+        return True
+
+
 @pytest_asyncio.fixture
-async def page() -> AsyncIterator[SharedPage]:
-    # Use an ordinary, in-process temporary browser to exercise the page logic, not a detached launch.
+async def host_page() -> AsyncIterator[owner.Owner]:
+    # Use an ordinary, in-process temporary browser to exercise Owner page logic, not a detached launch.
     async with serve() as url:
         SETTINGS.write_text(CONFIG.format(url))
         cfg = load_config()
         temporary = WorkspaceConfig(App(url), Browser(executable_path=system_browser()))
-        with closing(db.connect(owner.DATABASE)) as conn:
-            async with auth.browser_page(temporary, "", True) as tab:
-                session = SharedPage(cfg, conn, tab)
+        async with auth.browser_page(temporary, "", True) as tab:
+            reg = Registry()
+            host = owner.Owner(
+                reg,
+                cfg,
+                Hello(reg.project, Identity.current(cfg, build_info())),
+                0,
+                chrome=InProcessChrome(tab.context),
+            )
+            with host.resources:
+                await host.start_page(True, print)
                 try:
-                    yield session
+                    yield host
                 finally:
-                    await session.dispose()
+                    if host.live:
+                        await host.live.close()
 
 
 def act(*steps: MacroStep) -> Request:
-    return Request.tool(shared.Act(list(steps)))
+    return Request.tool(Act(list(steps)))
 
 
 @pytest.mark.asyncio
-async def test_swap_stops_and_prior_activity(page: SharedPage) -> None:
-    cfg = page.cfg
-    await page.tool(act(MacroStep("goto", "/items/1")), cfg)
-    await page.page.evaluate("console.error('synthetic')")
-    await page.page.evaluate("document.cookie='session=ok; path=/'")
-    async with page.page.expect_request("**/never"):
-        await page.page.evaluate("void fetch('/never')")
-    page.boundary()
-    snapshot = await page.tool(Request("snapshot"), cfg)
-    assert PRIOR in snapshot.text and "console=1" in snapshot.text and "synthetic" not in snapshot.text
-    assert "incomplete_requests=1" in snapshot.text
-    page.prior.clear()
-    await page.context.new_page()
-    assert "Popup" in (await page.tool(Request("snapshot"), cfg)).error
-    for _ in range(3):
-        await page.swap(cfg)
-        assert page.context.pages == [page.page] and page.page.url == "about:blank"
-        assert not page.monitor.stopped
-        assert len(page.context._impl_obj.listeners("page")) == 1
-    result = (await page.tool(act(MacroStep("goto", "/items/1")), cfg)).result
-    assert result and result.ok and result.evidence and not any(result.evidence.values())
-    assert await page.page.evaluate("document.cookie") == "session=ok"
-    await page.page.evaluate("fetch('/401').then(r=>r.status)")
-    assert (await page.tool(Request("snapshot"), cfg)).detach
-    with pytest.raises(ValueError, match="unverified"):
-        await page.swap(cfg)
-    assert await page.verify(False, print) == "VALID"
-    await page.swap(cfg)
-    assert not page.stopped()
+async def test_swap_stops_and_prior_activity() -> None:
+    async with attached_owner() as host:
+        assert host.live is not None
+        a = Client(host.cfg, build_info())
+        b = Client(host.cfg, build_info())
+        try:
+            await a.call(act(MacroStep("goto", "/items/1")))
+            await host.live.page.evaluate("console.error('synthetic')")
+            await host.live.page.evaluate("document.cookie='session=ok; path=/'")
+            async with host.live.page.expect_request("**/never"):
+                await host.live.page.evaluate("void fetch('/never')")
+            a.close()
+            await detached(host)
+            snapshot = await b.call(Request("snapshot"))
+            assert PRIOR in snapshot.text and "console=1" in snapshot.text
+            assert "synthetic" not in snapshot.text and "incomplete_requests=1" in snapshot.text
+            context = host.live.page.context
+            await context.new_page()
+            assert "Popup" in (await b.call(Request("snapshot"))).error
+            for _ in range(3):
+                assert not (await b.call(Request("reset"))).error
+                assert host.live is not None
+                assert context.pages == [host.live.page] and host.live.page.url == "about:blank"
+                assert not host.live.stopped
+                assert len(context._impl_obj.listeners("page")) == 1
+            result = (await b.call(act(MacroStep("goto", "/items/1")))).result
+            assert result and result.ok and result.evidence and not any(result.evidence.values())
+            assert await host.live.page.evaluate("document.cookie") == "session=ok"
+            await host.live.page.evaluate("fetch('/401').then(r=>r.status)")
+            assert (await b.call(Request("snapshot"))).detach
+            assert "unverified" in (await b.call(Request("reset"))).error
+            assert (await Client(host.cfg, build_info()).call(Request("status"))).text == "VALID"
+            assert not (await b.call(Request("reset"))).error
+            assert not host.stopped()
+        finally:
+            a.close()
+            b.close()
 
 
 @pytest.mark.asyncio
-async def test_login_keeps_draft_and_stops_on_verification_failure(page: SharedPage) -> None:
-    await page.page.goto(page.cfg.app.base_url + "/items/1")
-    await page.page.locator("#note").fill("draft")
-    original = page.page
+async def test_login_keeps_draft_and_stops_on_verification_failure(host_page: owner.Owner) -> None:
+    assert host_page.live is not None
+    original = host_page.live.page
+    context = original.context
+    await original.goto(host_page.cfg.app.base_url + "/items/1")
+    await original.locator("#note").fill("draft")
     messages: list[str] = []
     async with asyncio.timeout(6):
-        async with page.context.expect_page() as opened:
-            task = asyncio.create_task(page.verify(True, messages.append))
+        async with context.expect_page() as opened:
+            task = asyncio.create_task(host_page.verify(True, messages.append))
         login = await opened.value
-        await login.wait_for_url(page.cfg.app.base_url + "/")
-        popup = await page.context.new_page()
+        await login.wait_for_url(host_page.cfg.app.base_url + "/")
+        popup = await context.new_page()
         await login.close()
         while len(messages) < 2:
             await asyncio.sleep(0.01)
         assert not task.done()
         await popup.close()
         assert await task == "VALID"
-    assert original == page.page and await original.locator("#note").input_value() == "draft"
+    assert original == host_page.live.page and await original.locator("#note").input_value() == "draft"
     assert messages[0].startswith("Sign in personally") and "extra tabs" in messages[1]
-    assert page.stopped()
-    await page.swap(page.cfg)
-    with patch.object(auth, "_verify", AsyncMock(return_value="EXPIRED")):
-        assert await page.verify(False, messages.append) == "EXPIRED"
-    assert page.stopped() == LOGIN
+    assert host_page.stopped()
+    await host_page.swap(host_page.cfg)
+    with patch.object(auth, "verify_page", AsyncMock(return_value="EXPIRED")):
+        assert await host_page.verify(False, messages.append) == "EXPIRED"
+    assert host_page.stopped() == LOGIN
     with pytest.raises(ValueError, match="personal login"):
-        await page.swap(page.cfg)
+        await host_page.swap(host_page.cfg)
     with pytest.raises(ValueError, match="personal login"):
-        await page.verify(False, messages.append)
+        await host_page.verify(False, messages.append)
 
 
 @pytest.mark.asyncio
-async def test_failed_swap_requires_explicit_reset(page: SharedPage) -> None:
-    create = page.context.new_page
+async def test_failed_swap_requires_explicit_reset(host_page: owner.Owner) -> None:
+    assert host_page.live is not None
+    context = host_page.live.page.context
+    create = context.new_page
 
     async def two_pages() -> object:
         await create()
         return await create()
 
-    with patch.object(page.context, "new_page", two_pages):
+    with patch.object(context, "new_page", two_pages):
         with pytest.raises(ValueError, match="stopped"):
-            await page.swap(page.cfg)
-    assert page.stopped() == RESET
-    await page.swap(page.cfg)
-    assert not page.stopped() and len(page.context.pages) == 1
+            await host_page.swap(host_page.cfg)
+    assert host_page.stopped() == RESET
+    await host_page.swap(host_page.cfg)
+    assert not host_page.stopped() and len(context.pages) == 1
 
 
-async def simulate_login(page: SharedPage) -> None:
+async def simulate_login(host: owner.Owner) -> None:
+    assert host.live is not None
+    context = host.live.page.context
     messages: list[str] = []
     async with asyncio.timeout(8):
-        async with page.context.expect_page() as opened:
-            login = asyncio.create_task(page.verify(True, messages.append))
+        async with context.expect_page() as opened:
+            login = asyncio.create_task(host.verify(True, messages.append))
         tab = await opened.value
-        await tab.wait_for_url(page.cfg.app.base_url)
+        await tab.wait_for_url(host.cfg.app.base_url)
         await tab.wait_for_function("document.cookie.includes('trial=active')")
         # Chrome only lets scripts close script-opened tabs. Model the user's close, not a bypass.
         await tab.close()
         assert await login == "VALID"
     assert len(messages) == 2 and "extra tabs" in messages[-1]
-    await page.swap(page.cfg)
-    await page.page.goto(page.cfg.app.base_url)
-    assert await page.page.evaluate("document.cookie") == "trial=active"
+    await host.swap(host.cfg)
+    assert host.live is not None
+    await host.live.page.goto(host.cfg.app.base_url)
+    assert await host.live.page.evaluate("document.cookie") == "trial=active"
 
 
 @pytest.mark.asyncio
-async def test_provider_closes_after_personal_login_tab(page: SharedPage) -> None:
-    origin = page.cfg.app.base_url
-    page.cfg = WorkspaceConfig(App(origin + "/redirect"), page.cfg.browser)
-    assert await page.verify(False, print) == "EXPIRED"
-    assert page.stopped() == LOGIN
-    page.cfg = WorkspaceConfig(App(origin + "/owner-login"), page.cfg.browser)
-    await simulate_login(page)
-    assert not page.stopped()
+async def test_provider_closes_after_personal_login_tab(host_page: owner.Owner) -> None:
+    origin = host_page.cfg.app.base_url
+    host_page.cfg = WorkspaceConfig(App(origin + "/redirect"), host_page.cfg.browser)
+    assert await host_page.verify(False, print) == "EXPIRED"
+    assert host_page.stopped() == LOGIN
+    host_page.cfg = WorkspaceConfig(App(origin + "/owner-login"), host_page.cfg.browser)
+    await simulate_login(host_page)
+    assert not host_page.stopped()
 
 
 @pytest.mark.asyncio
-async def test_abandoned_login_stays_blocked(page: SharedPage) -> None:
-    async with asyncio.timeout(6):
-        async with page.context.expect_page() as opened:
-            login = asyncio.create_task(page.verify(True, print))
-        tab = await opened.value
-        await tab.wait_for_url(page.cfg.app.base_url + "/")
-        login.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await login
-    assert tab.is_closed() and page.context.pages == [page.page]
-    assert (await page.tool(Request("snapshot"), page.cfg)).error == LOGIN
-    with pytest.raises(ValueError, match="personal login"):
-        await page.swap(page.cfg)
-    assert len(page.context._impl_obj.listeners("page")) == 1
+async def test_abandoned_login_stays_blocked() -> None:
+    async with attached_owner() as host:
+        assert host.live is not None
+        context = host.live.page.context
+        caller = Client(host.cfg, build_info())
+        observer = Client(host.cfg, build_info())
+        try:
+            async with asyncio.timeout(6):
+                async with context.expect_page() as opened:
+                    login = asyncio.create_task(caller.call(Request("login")))
+                tab = await opened.value
+                await tab.wait_for_url(host.cfg.app.base_url + "/")
+                caller.close()
+                with pytest.raises(ValueError, match="Never replay"):
+                    await login
+                await detached(host)
+            assert tab.is_closed() and context.pages == [host.live.page]
+            assert (await observer.call(Request("snapshot"))).error == LOGIN
+            assert "personal login" in (await observer.call(Request("reset"))).error
+            assert len(context._impl_obj.listeners("page")) == 1
+        finally:
+            caller.close()
+            observer.close()
 
 
 @pytest.mark.asyncio
@@ -549,7 +612,8 @@ async def test_in_process_chrome_identity_and_graceful_exit(
 
     cfg = load_config()
     reg = Registry()
-    host = owner.Owner(reg, cfg, Hello(reg.project, Identity.current(cfg, "build")), 0)
+    chrome = owner.PlaywrightChrome()
+    host = owner.Owner(reg, cfg, Hello(reg.project, Identity.current(cfg, "build")), 0, chrome=chrome)
     launch = BrowserType.launch_persistent_context
 
     async def headless(browser: BrowserType, path: Path, **options: object) -> object:
@@ -562,17 +626,15 @@ async def test_in_process_chrome_identity_and_graceful_exit(
         reg.publish(host.record)
         try:
             await host.start_page(True, print)
-            assert host.session and host.record.chrome and reg.read() == host.record
+            assert host.live and host.record.chrome and reg.read() == host.record
             assert Process.read(host.record.chrome.pid) == host.record.chrome
-            assert not host.exited.is_set()
+            assert not host.stop.is_set()
             if independent_close:
-                assert host.cdp
-                await host.cdp.send("Browser.close")
-                await asyncio.wait_for(host.exited.wait(), 5)
-                assert host.stop.is_set()
+                await host.live.page.context.close()
+                await asyncio.wait_for(host.stop.wait(), 5)
         finally:
             await host.shutdown()
-        assert host.exited.is_set() and not reg.record.exists()
+        assert not reg.record.exists()
     with auth.profile(cfg):
         pass
 
@@ -581,7 +643,8 @@ async def test_in_process_chrome_identity_and_graceful_exit(
 async def test_client_lost_before_driver_ready_does_not_launch() -> None:
     cfg = load_config()
     reg = Registry()
-    host = owner.Owner(reg, cfg, Hello(reg.project, Identity.current(cfg, "build")), 0)
+    chrome = owner.PlaywrightChrome()
+    host = owner.Owner(reg, cfg, Hello(reg.project, Identity.current(cfg, "build")), 0, chrome=chrome)
     driver = MagicMock(stop=AsyncMock())
     entered = asyncio.Event()
 
@@ -600,39 +663,48 @@ async def test_client_lost_before_driver_ready_does_not_launch() -> None:
             await asyncio.wait_for(task, 2)
         await host.shutdown()
         driver.chromium.launch_persistent_context.assert_not_called()
-        assert not reg.record.exists() and not host.attempted
+        assert not reg.record.exists() and not chrome.attempted
 
 
 @asynccontextmanager
-async def attached_owner(page: SharedPage) -> AsyncIterator[owner.Owner]:
-    reg = Registry()
-    host = owner.Owner(reg, page.cfg, Hello(reg.project, Identity.current(page.cfg, build_info())), 0)
-    host.session = page
-    ready, starter = socket.socketpair()
-    ready.setblocking(False)
-    loop = asyncio.get_running_loop()
+async def attached_owner(extra_config: str = "") -> AsyncIterator[owner.Owner]:
+    async with serve() as url:
+        SETTINGS.write_text(CONFIG.format(url) + extra_config)
+        cfg = load_config()
+        temporary = WorkspaceConfig(App(url), Browser(executable_path=system_browser()))
+        async with auth.browser_page(temporary, "", True) as tab:
+            reg = Registry()
+            host = owner.Owner(
+                reg,
+                cfg,
+                Hello(reg.project, Identity.current(cfg, build_info())),
+                0,
+                chrome=InProcessChrome(tab.context),
+            )
+            ready, starter = socket.socketpair()
+            ready.setblocking(False)
+            loop = asyncio.get_running_loop()
 
-    async def run() -> None:
-        with reg.gate(), reg.listen() as listener, auth.profile(page.cfg, True) as path:
-            host.profile = path
-            host.profile_info = path.lstat()
-            with patch.object(loop, "add_signal_handler"):
-                await host.run(listener, starter)
+            async def run() -> None:
+                with reg.gate(), reg.listen() as listener:
+                    await host.start_page(True, print)
+                    with patch.object(loop, "add_signal_handler"):
+                        await host.run(listener, starter)
 
-    with (
-        ready,
-        starter,
-        patch.dict(os.environ, DISPLAY=":98"),
-        patch.object(shared, "_start", side_effect=AssertionError("unexpected launch")),
-    ):
-        task = asyncio.create_task(run())
-        try:
-            assert await asyncio.wait_for(loop.sock_recv(ready, 1), 3) == b"1"
-            yield host
-        finally:
-            host.stop.set()
-            await asyncio.wait_for(task, 5)
-    assert not reg.record.exists() and not reg.socket.exists()
+            with (
+                ready,
+                starter,
+                patch.dict(os.environ, DISPLAY=":98"),
+                patch.object(shared, "_start", side_effect=AssertionError("unexpected launch")),
+            ):
+                task = asyncio.create_task(run())
+                try:
+                    assert await asyncio.wait_for(loop.sock_recv(ready, 1), 3) == b"1"
+                    yield host
+                finally:
+                    host.stop.set()
+                    await asyncio.wait_for(task, 5)
+            assert not reg.record.exists() and not reg.socket.exists()
 
 
 async def detached(host: owner.Owner) -> None:
@@ -642,41 +714,43 @@ async def detached(host: owner.Owner) -> None:
 
 
 @pytest.mark.asyncio
-async def test_owner_roundtrip_and_exclusion(page: SharedPage) -> None:
-    async with attached_owner(page) as host:
-        a = Client(page.cfg, build_info())
-        b = Client(page.cfg, build_info())
+async def test_owner_roundtrip_and_exclusion() -> None:
+    async with attached_owner() as host:
+        assert host.live is not None
+        a = Client(host.cfg, build_info())
+        b = Client(host.cfg, build_info())
         try:
             result = await a.call(act(MacroStep("goto", "/items/1"), MacroStep("fill", "css:#note", "draft")))
             assert result.result and result.result.ok
             snap = await a.call(Request("snapshot", {"max_lines": 1}))
-            cursor = page.view.cursor
-            assert cursor and cursor in snap.text
+            cursor = snap.text.split("next=")[1].split()[0]
             assert (await b.call(Request("snapshot"))).error == BUSY
-            assert (await a.call(Request("snapshot", {"cursor": cursor}))).text
-            assert page.view.refs
-            old = next(iter(page.view.refs))
+            page2 = (await a.call(Request("snapshot", {"cursor": cursor}))).text
+            found_ref = re.search(r"(s\d+:e\d+)", page2)
+            assert found_ref
+            old = found_ref[1]
             live = await b.call(Request("status"))
-            assert live.text == "VALID" and not page.view.refs
+            assert live.text == "VALID"
             stale = (await a.call(act(MacroStep("click", old)))).result
             assert stale and not stale.ok and "Stale" in str(stale.error)
             a.close()
             await detached(host)
-            await page.page.evaluate("console.error('old message')")
-            await page.page.evaluate("void fetch('/400')")
-            await page.monitor.settle()
+            await host.live.page.evaluate("console.error('old message')")
+            await host.live.page.evaluate("fetch('/400').then(r=>r.status)")
             first = (await b.call(act(MacroStep("eval", value="note.value")))).result
             assert first and first.ok and "draft" in first.eval_results[0]
             assert "console=1" in str(first.prior_activity) and "http=1" in str(first.prior_activity)
             assert first.evidence and not any(first.evidence.values()) and not first.errors_observed
             assert PRIOR not in (await b.call(Request("snapshot"))).text
-            assert "release" in str(await value_error(Client(page.cfg, "other"), Request("status")))
+            assert "release" in str(await value_error(Client(host.cfg, "other"), Request("status")))
             SETTINGS.write_text("broken")
-            assert (await b.call(Request("snapshot"))).text
-            note = next(ref for ref, role in page.view.refs.items() if role == ("textbox", "Note"))
-            revoked = (await b.call(act(MacroStep("fill", note, "changed")))).result
+            snap_text = (await b.call(Request("snapshot"))).text
+            assert snap_text
+            note_match = re.search(r"(s\d+:e\d+) textbox Note", snap_text)
+            assert note_match
+            revoked = (await b.call(act(MacroStep("fill", note_match[1], "changed")))).result
             assert revoked and not revoked.ok and "counted controls" in str(revoked.error)
-            assert await page.page.locator("#note").input_value() == "draft"
+            assert await host.live.page.locator("#note").input_value() == "draft"
             assert (await b.call(Request("reset"))).error == shared.SETUP
             assert not (await Client(None).call(Request("release"))).error
         finally:
@@ -691,10 +765,10 @@ async def value_error(client: Client, request: Request) -> ValueError:
 
 
 @pytest.mark.asyncio
-async def test_disconnect_during_operation_and_reset(page: SharedPage) -> None:
-    async with attached_owner(page) as host:
-        a = Client(page.cfg, build_info())
-        b = Client(page.cfg, build_info())
+async def test_disconnect_during_operation_and_reset() -> None:
+    async with attached_owner() as host:
+        a = Client(host.cfg, build_info())
+        b = Client(host.cfg, build_info())
         try:
             await a.call(Request("snapshot"))
             call = asyncio.create_task(a.call(act(MacroStep("wait", "text:Not here"))))
@@ -716,14 +790,13 @@ async def test_disconnect_during_operation_and_reset(page: SharedPage) -> None:
 
 
 @pytest.mark.asyncio
-async def test_plugin_disconnect_during_shared_action(page: SharedPage) -> None:
+async def test_plugin_disconnect_during_shared_action() -> None:
     # Only the clients are subprocesses. A missing fixture executable forbids a real detached launch.
-    SETTINGS.write_text(SETTINGS.read_text() + 'executable_path="/missing/fixture-chrome"\n')
-    page.cfg = load_config()
-    async with attached_owner(page) as host:
+    async with attached_owner('executable_path="/missing/fixture-chrome"\n') as host:
+        assert host.live is not None
         async with connect(Path.cwd(), Path.home()) as client:
             await client.tool("browser_act", steps=[{"op": "goto", "target": "/items/1"}])
-            async with page.page.expect_request("**/never"):
+            async with host.live.page.expect_request("**/never"):
                 client.send(
                     id=1,
                     method="tools/call",
@@ -739,67 +812,101 @@ async def test_plugin_disconnect_during_shared_action(page: SharedPage) -> None:
         async with connect(Path.cwd(), Path.home()) as replacement:
             assert RESET in await replacement.tool("browser_snapshot", error=True)
             assert "Replaced" in await replacement.tool("browser_reset")
-            assert page.page.url == "about:blank"
+            assert host.live and host.live.page.url == "about:blank"
 
 
 @pytest.mark.asyncio
-async def test_control_lease_and_mcp_usage(page: SharedPage) -> None:
-    async with attached_owner(page) as host:
+async def test_control_lease_and_mcp_usage() -> None:
+    async with attached_owner() as host:
+        assert host.live is not None
         server = mcp_server.Server(owner.DATABASE)
-        client = Client(page.cfg, build_info())
-        before = page.page
-        await page.page.evaluate("console.error('not current')")
-        snap = await server.call(shared.Snapshot())
-        text = snap["content"][0]["text"]
-        body, usage = text.rsplit("\n", 1)
-        assert PRIOR in body and usage.startswith(f"usage bytes={len(body.encode())} ")
-        async with asyncio.timeout(6):
-            async with page.context.expect_page() as opened:
-                login = asyncio.create_task(client.call(Request("login")))
-            tab = await opened.value
-            await tab.wait_for_url(page.cfg.app.base_url + "/")
-            for req in (shared.Snapshot(), shared.Act([MacroStep("goto", "/")]), shared.Reset()):
-                reply = await server.call(req)
-                assert reply["isError"] and "BUSY" in str(reply)
-            assert host.attached is not None and before == page.page
-            await tab.close()
-            assert (await login).text == "VALID"
-        assert not (await server.call(shared.Reset()))["isError"]
-        result = await server.call(shared.Act([MacroStep("goto", "/items/1")]))
-        data = msgspec.json.decode(result["content"][0]["text"])
-        size = data.pop("usage")[0]
-        assert size == len(msgspec.json.encode(data)) and "prior_activity" not in data
-        assert server.shared
-        server.shared.close()
-        await detached(host)
-        await page.page.evaluate("console.error('background')")
-        first = await server.call(shared.Act([MacroStep("eval", value="1")]))
-        data = msgspec.json.decode(first["content"][0]["text"])
-        assert "console=1" in data["prior_activity"]
-        size = data.pop("usage")[0]
-        assert size == len(msgspec.json.encode(data))
-        server.shared.close()
+        client = Client(host.cfg, build_info())
+        before = host.live.page
+        context = before.context
+        try:
+            await before.evaluate("console.error('not current')")
+            snap = await server.call(Snapshot())
+            text = snap["content"][0]["text"]
+            body, usage = text.rsplit("\n", 1)
+            assert PRIOR in body and usage.startswith(f"usage bytes={len(body.encode())} ")
+            async with asyncio.timeout(6):
+                async with context.expect_page() as opened:
+                    login = asyncio.create_task(client.call(Request("login")))
+                tab = await opened.value
+                await tab.wait_for_url(host.cfg.app.base_url + "/")
+                for req in (Snapshot(), Act([MacroStep("goto", "/")]), Reset()):
+                    reply = await server.call(req)
+                    assert reply["isError"] and "BUSY" in str(reply)
+                assert host.attached is not None and before == host.live.page
+                await tab.close()
+                assert (await login).text == "VALID"
+            assert not (await server.call(Reset()))["isError"]
+            result = await server.call(Act([MacroStep("goto", "/items/1")]))
+            data = msgspec.json.decode(result["content"][0]["text"])
+            size = data.pop("usage")[0]
+            assert size == len(msgspec.json.encode(data)) and "prior_activity" not in data
+            await server.browser.close()
+            await detached(host)
+            assert host.live is not None
+            await host.live.page.evaluate("console.error('background')")
+            first = await server.call(Act([MacroStep("eval", value="1")]))
+            data = msgspec.json.decode(first["content"][0]["text"])
+            assert "console=1" in data["prior_activity"]
+            size = data.pop("usage")[0]
+            assert size == len(msgspec.json.encode(data))
+        finally:
+            await server.browser.close()
+            client.close()
 
 
 @pytest.mark.asyncio
 async def test_shutdown_requires_observed_exit_and_absent_marker() -> None:
     cfg = load_config()
     for observed, leftover in ((True, False), (True, True), (False, False)):
+
+        class FakeChrome:
+            def __init__(self, exited: bool) -> None:
+                self._exited = exited
+                self._attempted = False
+                self.closed = False
+                self.profile: Path | None = None
+
+            @property
+            def attempted(self) -> bool:
+                return self._attempted
+
+            async def launch(
+                self,
+                launch_cfg: WorkspaceConfig,
+                profile: Path,
+                profile_info: os.stat_result,
+                *,
+                stop: asyncio.Event,
+                on_pinned: Callable[[Process], None],
+                on_exit: Callable[[], None],
+                on_disconnect: Callable[[], None],
+            ) -> BrowserContext:
+                self._attempted = True
+                self.profile = profile
+                if self._exited:
+                    on_pinned(Process.read(os.getpid()))
+                page = MagicMock(url="about:blank")
+                ctx = MagicMock(pages=[page])
+                page.context = ctx
+                return ctx
+
+            async def close(self, *, on_unresolved: Callable[[], None]) -> bool:
+                self.closed = True
+                return self._exited
+
         reg = Registry()
-        host = owner.Owner(reg, cfg, Hello(reg.project, Identity.current(cfg, "build")), 0)
-        with reg.gate(), auth.profile(cfg, True) as path:
+        fake = FakeChrome(observed)
+        host = owner.Owner(reg, cfg, Hello(reg.project, Identity.current(cfg, "build")), 0, chrome=fake)
+        with reg.gate(), host.resources:
             reg.publish(host.record)
-            host.profile = path
-            host.profile_info = path.lstat()
-            host.attempted = True
-            host.cdp = MagicMock()
-            host.cdp.send = AsyncMock()
-            if observed:
-                host.record = msgspec.structs.replace(host.record, chrome=host.record.owner)
-                host.cdp.send.side_effect = lambda _, target=host: target._exit()
-            else:
-                host.disconnected.set()
-            marker = path / "SingletonLock"
+            await host.start_page(True, print)
+            assert fake.profile is not None
+            marker = fake.profile / "SingletonLock"
             if leftover:
                 marker.symlink_to("test-only")
             try:
@@ -813,8 +920,7 @@ async def test_shutdown_requires_observed_exit_and_absent_marker() -> None:
                     assert retained.chrome_exit_observed == observed
                     assert marker.is_symlink() == leftover
                     reg.forget()
-                if observed:
-                    host.cdp.send.assert_awaited_once_with("Browser.close")
+                assert fake.closed
             finally:
                 if leftover:
                     marker.unlink()
@@ -906,8 +1012,8 @@ async def test_visible_shared_browser_on_hosted_linux(monkeypatch: pytest.Monkey
                 reg.publish(host.record)
                 try:
                     await host.start_page(True, print)
-                    assert host.session
-                    await simulate_login(host.session)
+                    assert host.live
+                    await simulate_login(host)
                 finally:
                     await host.shutdown()
             reg = Registry()
