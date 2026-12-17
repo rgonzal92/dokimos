@@ -22,7 +22,7 @@ from playwright.async_api import BrowserContext, BrowserType, Locator, Page, Rou
 from diagnostics import record
 from dokimos.browser import auth, locators
 from dokimos.browser.monitors import Monitor
-from dokimos.browser.session import SAVED_WRITE_GRACE, Browser, LivePage
+from dokimos.browser.session import SAVED_WRITE_GRACE, SAVED_WRITE_QUIET, Browser, LivePage
 from dokimos.core.config import App, WorkspaceConfig, load_config
 from dokimos.core.models import Act, Reset, Snapshot, StepResult
 from dokimos.core.models import Locator as SavedLocator
@@ -204,6 +204,65 @@ async def test_cancel_during_saved_close(app: Harness, verified_profile: None) -
         with pytest.raises(asyncio.CancelledError):
             await app.reset(False)
     assert not saved.context.pages
+    with auth.profile(app.cfg):
+        assert app.browser.live is None
+    with pytest.raises(ValueError, match="Reset failed"):
+        await app.snapshot()
+
+
+async def test_saved_close_cross_site_burst_and_drain_cancel(app: Harness, verified_profile: None) -> None:
+    port = app.cfg.app.base_url.rsplit(":", 1)[1]
+    iframe_url = f"http://localhost:{port}/items/1"
+    await app.reset()
+    assert (await app.act([HOME])).ok
+    await app.page.evaluate(
+        """(src) => {
+            const f = document.createElement('iframe')
+            f.id = 'oopif'
+            f.src = src
+            document.body.appendChild(f)
+        }""",
+        iframe_url,
+    )
+    sub = app.page.frame_locator("#oopif").locator("body")
+    await sub.wait_for()
+    await sub.evaluate("""() => {
+        for (let i = 0; i < 10000; i++) localStorage.space = String(i)
+        localStorage.space = 'Green'
+        localStorage.recent = 'latest'
+    }""")
+    await app.close()
+    await app.reset()
+    assert (await app.act([HOME])).ok
+    await app.page.evaluate(
+        """(src) => {
+            const f = document.createElement('iframe')
+            f.id = 'oopif'
+            f.src = src
+            document.body.appendChild(f)
+        }""",
+        iframe_url,
+    )
+    sub2 = app.page.frame_locator("#oopif").locator("body")
+    await sub2.wait_for()
+    assert await sub2.evaluate("[localStorage.space, localStorage.recent]") == ["Green", "latest"]
+
+    sleep = asyncio.sleep
+    cancelled = False
+
+    async def cancel_drain(seconds: float) -> None:
+        nonlocal cancelled
+        if not cancelled and 0 < seconds <= SAVED_WRITE_QUIET:
+            cancelled = True
+            with pytest.raises(ValueError, match="BUSY"), auth.profile(app.cfg):
+                pytest.fail("profile unlocked before close")
+            raise asyncio.CancelledError
+        await sleep(seconds)
+
+    saved = app.page
+    with patch("asyncio.sleep", cancel_drain), pytest.raises(asyncio.CancelledError):
+        await app.reset(False)
+    assert cancelled and not saved.context.pages
     with auth.profile(app.cfg):
         assert app.browser.live is None
     with pytest.raises(ValueError, match="Reset failed"):
