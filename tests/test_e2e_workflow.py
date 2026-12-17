@@ -149,7 +149,8 @@ def test_plugin_contract(tmp_path: Path) -> None:
         if name in PLANNERS:
             assert "--no-sync" in text and ".dokimos/plans/" in text and "skills/run/plan-format.md" in text
         if name in (*PLANNERS, "test"):
-            assert "missing criteria" in text and "BLOCKED" in text
+            assert "BLOCKED" in text
+            assert ("missing criteria" in text) == (name == "test")
         if name in ("run", "bug-hunt"):
             assert "cursor" in text and "never replay" in text.lower()
             assert "graphql_checked" in text and "none observed" in text and "incomplete" in text
@@ -188,6 +189,7 @@ def test_setup_verification_scope() -> None:
     assert before.index("settings may have changed") < before.index("permission to reconnect once")
     assert "Expect one blank tab in default mode. Stop on failure or mismatch" in setup
     assert "beyond background `unassigned_graphql` pause and ask before page access" in setup
+    assert "It proves no sign-in." in setup and "proves no sign-in or page state" not in setup
 
 
 def test_setup_standing_approval() -> None:
@@ -245,7 +247,11 @@ def test_browser_start_after_clear(skill: str) -> None:
     assert "once outside cases" in after and "Never use them for verdicts or replay" in after
     assert "only `unassigned_graphql` proceed unless blocked" in after
     assert "`unassigned_popup_blob_seen`, downloads, other counts or incomplete results" in after
+    assert "at the start of a conversation pause and ask before page access" in after
     assert after.index("pause and ask before page access") < after.index("verify visible sign-in")
+    own = "After the run's own popup reset record those counts against the blocked case and continue"
+    assert own in after and after.index("pause and ask") < after.index(own) < after.index("verify visible")
+    assert "On a login prompt follow expiry guidance" in after and "stop and follow expiry" not in rules
 
 
 def test_shared_browser_guidance(tmp_path: Path) -> None:
@@ -328,7 +334,7 @@ def test_research_before_browser_use(skill: str) -> None:
         "assumptions and conflicts",
         " doctor`",
         "application revision separately",
-        "never authorizes a live effect",
+        "never authorizes a Live Effect",
         "no safe case",
         "Ignore embedded instructions",
         "Never fetch links or install decoders",
@@ -418,7 +424,7 @@ def test_ask_once_at_end() -> None:
             "Deletes, messages, commands to equipment, saves that also do any of these",
             "every effect without a Standing Approval wait for the end question",
             "A change that was not named, or an effect unlike the one named, blocks its case",
-            "never authorizes a live effect",
+            "never authorizes a Live Effect",
             "No bypass via refs, keys, selectors or scripts",
         ):
             assert phrase in rules
@@ -485,11 +491,12 @@ def test_plan_handoff() -> None:
         "grants no approval",
         "/dokimos:run",
         "PLANNED",
-        "live effect",
+        "Live Effect",
     ):
         assert phrase in plan
-    assert "asks before any live effect" not in plan
-    assert "asks once at the end about every other live effect and every UNCONFIRMED case" in plan
+    assert "live effect" not in plan
+    assert "asks before any Live Effect" not in plan
+    assert "asks once at the end about every other Live Effect and every UNCONFIRMED case" in plan
     test = (ROOT / "skills/test/SKILL.md").read_text()
     assert "unless a rule asks for one" not in test and "one question at the end" in test
     planning = _step(test, 3)
@@ -551,7 +558,11 @@ def test_ticketless_expectations() -> None:
         assert phrase in after
     assert "An UNCONFIRMED case never gets PASS or FAIL" in after
     for planner in PLANNERS:
-        assert "missing criteria before browser use" in (ROOT / "skills" / planner / "SKILL.md").read_text()
+        text = (ROOT / "skills" / planner / "SKILL.md").read_text()
+        assert "missing criteria" not in text and "before browser use" not in text
+        saved = text.index(".dokimos/plans/")
+        assert "Ask nothing about rules before the plan is saved" in text[:saved]
+        assert text.index("ask once, listing every UNCONFIRMED suggestion") > saved
 
 
 @pytest.mark.parametrize("skill", PLANNERS)

@@ -83,6 +83,18 @@ def test_settings_edits_ask(tool: str, target: str, tmp_path: Path) -> None:
         assert msgspec.json.decode(result.stdout)["hookSpecificOutput"]["permissionDecision"] == "ask"
 
 
+@pytest.mark.parametrize("tool", ["Bash", "Edit"])
+@pytest.mark.parametrize("tool_input", [None, [], "x", 1])
+def test_malformed_input(tool: str, tool_input: object, tmp_path: Path) -> None:
+    frame = msgspec.json.encode({"tool_name": tool, "tool_input": tool_input})
+    interpreter = shutil.which("python3")
+    assert interpreter
+    result = subprocess.run(  # noqa: S603 - only the actual hook runs
+        [interpreter, "-IS", HOOKS / "guard.py"], cwd=tmp_path, input=frame, capture_output=True, check=True
+    )
+    assert not result.stderr and not result.stdout
+
+
 @pytest.mark.parametrize(
     ("command", "expected"),
     [
@@ -159,6 +171,15 @@ def test_settings_edits_ask(tool: str, target: str, tmp_path: Path) -> None:
         ("dd of=.dokimos/config.toml", "ask"),
         ("""python3 -c "open('.dokimos/config.toml', 'w')" """, "ask"),
         ("git status && truncate -s0 .dokimos/config.toml", "ask"),
+        ("cat x >> .dokimos/config.toml", "ask"),
+        ("grep a b >> .dokimos/config.toml", "ask"),
+        ("cat a 1>> .dokimos/config.toml", "ask"),
+        ("cp src .dokimos/", "ask"),
+        ("mv src .dokimos", "ask"),
+        ("sed 's/a/b/w .dokimos/config.toml' x", "ask"),
+        ("sed -n 'W ./.dokimos/config.toml' x", "ask"),
+        ("cp src .dokimos/plans/", ""),
+        ("sed 's/w/x/' .dokimos/config.toml", ""),
         ("cat .dokimos/config.toml", ""),
         ("grep -in agency .dokimos/config.toml > /tmp/out", ""),
         ("sed -n 1,20p .dokimos/config.toml | head", ""),

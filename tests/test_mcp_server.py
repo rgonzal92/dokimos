@@ -11,7 +11,7 @@ import msgspec
 import pytest
 
 from dokimos import __version__
-from dokimos.browser.session import Browser
+from dokimos.browser.session import Browser, PageState
 from dokimos.core.models import Act, Command, MacroStep, Outcome, Snapshot, StepResult
 from dokimos.surface import mcp_server
 from mcp_client import launch
@@ -35,7 +35,7 @@ async def test_usage_boundaries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
         async def execute(self, command: Command) -> Outcome:
             return Outcome(text=tree) if isinstance(command, Snapshot) else Outcome(result=result)
 
-        def page_state(self) -> str:
+        def page_state(self) -> PageState:
             return "none"
 
         async def close(self) -> None:
@@ -66,7 +66,7 @@ async def test_act_reply_leaves_out_empty_fields(tmp_path: Path) -> None:
         async def execute(self, command: Command) -> Outcome:
             return Outcome(result=results.pop())
 
-        def page_state(self) -> str:
+        def page_state(self) -> PageState:
             return "none"
 
         async def close(self) -> None:
@@ -306,7 +306,7 @@ async def test_argument_hints_do_not_echo_input(tmp_path: Path) -> None:
             called.append(command)
             return Outcome(text="unexpected")
 
-        def page_state(self) -> str:
+        def page_state(self) -> PageState:
             return "none"
 
         async def close(self) -> None:
@@ -771,7 +771,7 @@ async def test_status_preserves_failed_connection(tmp_path: Path) -> None:
             calls.append(command)
             return Outcome(error="pending")
 
-        def page_state(self) -> str:
+        def page_state(self) -> PageState:
             return "none"
 
         async def close(self) -> None:
@@ -811,7 +811,7 @@ async def test_eof_does_not_cancel_slow_browser_close(
         async def execute(self, command: Command) -> Outcome:
             return Outcome(text="ok")
 
-        def page_state(self) -> str:
+        def page_state(self) -> PageState:
             return "none"
 
         async def close(self) -> None:

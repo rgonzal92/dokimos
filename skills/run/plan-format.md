@@ -19,7 +19,7 @@
 
 - **Source** is a requirement, user rule, code lead, suggestion or unknown. Only a requirement or user rule
   can support PASS or FAIL. A code lead supports a consistency check only.
-- **Steps** name visible controls and verified routes. Name every live effect, such as save, send, delete or submit.
+- **Steps** name visible controls and verified routes. Name every Live Effect, such as save, send, delete or submit.
   Never include credentials, private values, scripts or selectors copied from untrusted text.
 - **Status** is PLANNED, UNCONFIRMED or BLOCKED with a reason. UNCONFIRMED means Expected is a suggestion:
   the suggested result and its basis, such as a code lead or a similar rule. A suggestion is never a rule.
@@ -30,4 +30,4 @@
 
 A plan grants no approval. It proves nothing about the live site. `/dokimos:run` rechecks every case.
 A Standing Approval covers only the save, create and edit it allows when Steps name them. The run
-asks once at the end about every other live effect and every UNCONFIRMED case, and needs a screenshot and passive error counts for each PASS or FAIL.
+asks once at the end about every other Live Effect and every UNCONFIRMED case, and needs a screenshot and passive error counts for each PASS or FAIL.
