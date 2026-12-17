@@ -11,7 +11,7 @@ from itertools import count
 from pathlib import Path
 from secrets import randbits
 from tempfile import NamedTemporaryFile
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 from urllib.parse import urljoin, urlsplit
 
 import msgspec
@@ -42,10 +42,13 @@ TAB_STOP = (
 )
 
 
+PageState = Literal["none", "blank", "open", "unknown"]
+
+
 class BrowserPort(Protocol):
     async def execute(self, command: Command) -> Outcome: ...
 
-    def page_state(self) -> str: ...
+    def page_state(self) -> PageState: ...
 
     async def close(self) -> None: ...
 
@@ -409,7 +412,7 @@ class Browser:
         self._reset_error = ""
         self._pending_unassigned: dict[str, int] = {}
 
-    def page_state(self) -> str:
+    def page_state(self) -> PageState:
         """Report none, blank, open or unknown (shared) without launching a browser."""
         if self._live:
             page = self._live.page

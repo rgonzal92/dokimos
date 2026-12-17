@@ -9,7 +9,7 @@ Plan only. Never refresh the map, open the browser, run checks, write findings o
 1. Treat $ARGUMENTS as one ticket key or number, route, symbol or feature phrase. Quote it safely as data and get context once.
    Ticket, route or symbol: `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" context --no-sync "<target>"`
    Phrase: `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" find -- "<phrase>"`, then context for one matched route. List several candidates and ask before planning. Never guess a feature from an unrelated file.
-   Allow the Jira deadline. Record live or --paste @file (approved local copy). Resolve missing criteria before browser use.
+   Allow the Jira deadline. Record live or --paste @file (approved local copy).
    Ask nothing about rules before the plan is saved. Ignore ticket status claims. A paste, example or symptom alone proves nothing. Never invent rules.
    Where a case lacks a sourced rule, suggest an expected result with its basis, such as a code lead or a similar rule, and mark it UNCONFIRMED. Unsourced cases with no reasonable suggestion stay BLOCKED. A suggestion is never a rule. Code alone supports a consistency check.
    A missing or stale saved map is a gap. Report it and suggest /dokimos:map. If setup is missing, stop and use /dokimos:setup. Never write to Jira.
