@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 import termios
+from collections.abc import Callable
 from contextlib import ExitStack, suppress
 from pathlib import Path
 from time import monotonic
@@ -17,6 +18,9 @@ from types import FrameType
 from typing import Literal
 
 from dokimos.core.config import regular_file
+
+type Worker = Callable[[bytes, int | None, int, float], bytes]
+type CommandBuilder = Callable[[Literal["pdfinfo", "pdftotext"], int, int, float], list[str]]
 
 INPUT_LIMIT = 5 * 1024**2
 OUTPUT_LIMIT = 256 * 1024
@@ -159,16 +163,24 @@ def _exchange(proc: subprocess.Popen[bytes], data: bytes, limit: int, deadline: 
     return bytes(output)
 
 
-def _run(data: bytes, page: int | None, limit: int, deadline: float) -> bytes:
+def _sandbox_worker(
+    data: bytes,
+    page: int | None,
+    limit: int,
+    deadline: float,
+    *,
+    build_command: CommandBuilder = _command,
+    write_filter: Callable[[int], None] = _filter,
+) -> bytes:
     with ExitStack() as stack:
         policy = os.memfd_create("policy")
         stack.callback(os.close, policy)
-        _filter(policy)
+        write_filter(policy)
         read, write = os.pipe()
         stack.callback(os.close, read)
         with os.fdopen(write, "wb"):
             tool: Literal["pdfinfo", "pdftotext"] = "pdfinfo" if page is None else "pdftotext"
-            args = _command(tool, write, policy, deadline)
+            args = build_command(tool, write, policy, deadline)
             if page is not None:
                 args.extend(["-f", str(page), "-l", str(page), "-layout", "-nopgbrk", "-enc", "UTF-8", "-"])
             proc = subprocess.Popen(  # noqa: S603 - fixed system tools and numeric page only
@@ -213,7 +225,9 @@ def _matches(output: bytes, prefix: str, expected: str) -> bool:
     )
 
 
-def _check(path: Path, rule: tuple[int, str, str] | None) -> str:
+def check_pdf(
+    path: Path, rule: tuple[int, str, str] | None = None, *, worker: Worker = _sandbox_worker
+) -> str:
     deadline = monotonic() + 5
     if not path.is_absolute():
         raise ValueError
@@ -226,7 +240,7 @@ def _check(path: Path, rule: tuple[int, str, str] | None) -> str:
             raise ValueError
         if not data.startswith(b"%PDF-") or not data.rstrip().endswith(b"%%EOF"):
             raise ValueError
-    info = _run(data, None, OUTPUT_LIMIT, deadline)
+    info = worker(data, None, OUTPUT_LIMIT, deadline)
     pages = _pages(info)
     if rule is None:
         return f"pages={pages}"
@@ -234,7 +248,7 @@ def _check(path: Path, rule: tuple[int, str, str] | None) -> str:
     if not 1 <= page <= pages:
         return f"pages={pages} BLOCKED"
     with suppress(*FAILURES):
-        output = _run(data, page, OUTPUT_LIMIT - len(info), deadline)
+        output = worker(data, page, OUTPUT_LIMIT - len(info), deadline)
         if _matches(output, prefix, expected):
             return f"pages={pages} MATCH"
     return f"pages={pages} BLOCKED"
@@ -282,12 +296,12 @@ def _interrupted(signum: int, frame: FrameType | None) -> None:
     raise KeyboardInterrupt
 
 
-def pdf_check() -> int:
+def pdf_check(*, worker: Worker = _sandbox_worker) -> int:
     result = "BLOCKED"
     with ExitStack() as stack:
         for sig in (signal.SIGHUP, signal.SIGTERM):
             stack.callback(signal.signal, sig, signal.signal(sig, _interrupted))
         with suppress(KeyboardInterrupt, *FAILURES):
-            result = _check(*_inputs())
+            result = check_pdf(*_inputs(), worker=worker)
     print(result)
     return int("BLOCKED" in result)

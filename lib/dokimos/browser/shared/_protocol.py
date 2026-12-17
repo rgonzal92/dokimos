@@ -6,12 +6,12 @@ import secrets
 import socket
 import sys
 from pathlib import Path
-from typing import Any, Literal
+from typing import Literal
 
 import msgspec
 
 from dokimos.browser import auth
-from dokimos.browser.registry import (
+from dokimos.browser.shared._registry import (
     BLOCKED,
     BUSY,
     MISMATCH,
@@ -23,12 +23,11 @@ from dokimos.browser.registry import (
     require_native,
 )
 from dokimos.core.config import WorkspaceConfig
-from dokimos.core.models import Act, Command, Reset, StepResult
+from dokimos.core.models import Act, Command, Reset, Snapshot, StepResult
 
 STARTUP = 8
 LIMIT = 2 * 1024 * 1024
 LOST = "Shared connection lost. Outcome unknown. Never replay. Check /dokimos:setup."
-SETUP = "Run /dokimos:setup and check .dokimos/config.toml."
 ENVIRONMENT = (
     "HOME",
     "PATH",
@@ -51,17 +50,20 @@ class Hello(msgspec.Struct, forbid_unknown_fields=True):
     protocol: int = PROTOCOL
 
 
-class Request(msgspec.Struct, forbid_unknown_fields=True):
+class Request(msgspec.Struct, forbid_unknown_fields=True, omit_defaults=True):
     action: Literal["act", "snapshot", "reset", "status", "login", "release"]
-    args: dict[str, Any] = {}
+    act: Act | None = None
+    snapshot: Snapshot | None = None
 
     @classmethod
     def tool(cls, args: Command) -> "Request":
         if isinstance(args, Reset):
             if not args.reload_auth:
-                raise ValueError(SETUP)
+                raise ValueError(auth.SETUP)
             return cls("reset")
-        return cls("act" if isinstance(args, Act) else "snapshot", msgspec.structs.asdict(args))
+        if isinstance(args, Act):
+            return cls("act", act=args)
+        return cls("snapshot", snapshot=args)
 
 
 class Reply(msgspec.Struct, forbid_unknown_fields=True, omit_defaults=True):
@@ -79,15 +81,13 @@ def send(writer: asyncio.StreamWriter, message: Hello | Request | Reply) -> None
     writer.write(data + b"\n")
 
 
-async def receive(reader: asyncio.StreamReader) -> Reply:
-    line = await reader.readuntil(b"\n")
-    return msgspec.json.decode(line, type=Reply)
+async def receive[T](reader: asyncio.StreamReader, kind: type[T]) -> T:
+    return msgspec.json.decode(await reader.readuntil(b"\n"), type=kind)
 
 
-async def _start(lock: int, hello: Hello) -> None:
+async def _start(lock: int, hello: Hello, root: Path) -> None:
     env = {key: os.environ[key] for key in ENVIRONMENT if key in os.environ}
     env["PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD"] = "1"
-    root = Path(__file__).resolve().parents[2]
     starter, child = socket.socketpair()
     with starter, child:
         starter.setblocking(False)
@@ -117,9 +117,10 @@ async def _start(lock: int, hello: Hello) -> None:
 class Client:
     """Only an established browser client keeps this connection between calls."""
 
-    def __init__(self, cfg: WorkspaceConfig | None, build: str = ""):
+    def __init__(self, cfg: WorkspaceConfig | None, build: str = "", *, plugin_root: Path | None = None):
         self.cfg = cfg
         self.build = build
+        self._root = plugin_root or Path(__file__).resolve().parents[3]
         self.reader: asyncio.StreamReader
         self.writer: asyncio.StreamWriter | None = None
         self.lost = False
@@ -140,7 +141,7 @@ class Client:
                     with auth.profile(self.cfg):
                         pass
                 hello.challenge = secrets.token_hex(32)
-                await _start(lock, hello)
+                await _start(lock, hello, self._root)
             try:
                 info = reg.check_socket()
                 record = reg.read()
@@ -158,7 +159,7 @@ class Client:
             ):
                 raise ValueError(BLOCKED)
             send(self.writer, hello)
-            ack = await receive(self.reader)
+            ack = await receive(self.reader, Reply)
             if ack.error or ack.text != "ready":
                 raise ValueError(ack.error or BLOCKED)
         return True
@@ -180,7 +181,7 @@ class Client:
                 raise ValueError(LOST)
             send(self.writer, request)
             async with asyncio.timeout(auth.LOGIN_TIMEOUT + 45):
-                while (reply := await receive(self.reader)).notice:
+                while (reply := await receive(self.reader, Reply)).notice:
                     print(reply.text, flush=True)
             if reply.detach or request.action in ("login", "status", "release"):
                 self.close()

@@ -21,10 +21,14 @@ import pytest
 import pytest_asyncio
 from playwright.async_api import BrowserContext
 
-from dokimos.browser import auth, owner, registry, shared
-from dokimos.browser.owner import LOGIN, PRIOR, RESET
-from dokimos.browser.registry import BUSY, Identity, Process, Record, Registry, require_native
-from dokimos.browser.shared import Client, Hello, Request
+from dokimos.browser import auth
+from dokimos.browser.shared import Client, Request, require_native
+from dokimos.browser.shared import _owner as owner
+from dokimos.browser.shared import _protocol as shared
+from dokimos.browser.shared import _registry as registry
+from dokimos.browser.shared._owner import LOGIN, PRIOR, RESET
+from dokimos.browser.shared._protocol import Hello
+from dokimos.browser.shared._registry import BUSY, Identity, Process, Record, Registry
 from dokimos.core.config import App, Browser, WorkspaceConfig, load_config
 from dokimos.core.models import Act, MacroStep, Reset, Snapshot
 from dokimos.surface import build_info, mcp_server
@@ -184,7 +188,7 @@ async def test_racing_starts_and_timeout(monkeypatch: pytest.MonkeyPatch) -> Non
     cfg = load_config()
     claimed = asyncio.Event()
 
-    async def stall(lock: int, hello: Hello) -> None:
+    async def stall(lock: int, hello: Hello, _root: Path) -> None:
         assert lock >= 0 and hello.challenge
         claimed.set()
         await asyncio.Event().wait()
@@ -326,7 +330,7 @@ async def test_shipped_bootstrap_without_installed_project(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Authenticate once, then disconnect *before* sending any browser request."""
-    root = Path(shared.__file__).resolve().parents[3]
+    root = Path(__file__).resolve().parents[1]
     plugin = tmp_path / "plugin copy"
     for directory in ("lib", "scripts", ".claude-plugin", "skills", "hooks"):
         shutil.copytree(root / directory, plugin / directory, ignore=shutil.ignore_patterns("__pycache__"))
@@ -348,12 +352,11 @@ async def test_shipped_bootstrap_without_installed_project(
         [python, "-IB", "-c", "import importlib.util; assert not importlib.util.find_spec('dokimos')"],
         check=True,
     )
-    monkeypatch.setattr(shared, "__file__", str(plugin / "lib/dokimos/browser/shared.py"))
     monkeypatch.setattr(sys, "executable", str(python))
     monkeypatch.setenv("DISPLAY", ":98")
     monkeypatch.setenv("FAKE_CLIENT_SECRET", "fixture")
     reg = Registry()
-    client = Client(load_config(), build_info(plugin))
+    client = Client(load_config(), build_info(plugin), plugin_root=plugin / "lib")
     try:
         async with asyncio.timeout(8):
             assert await client._connect(reg, Request("login"))
@@ -760,10 +763,10 @@ async def test_owner_roundtrip_and_exclusion() -> None:
         try:
             result = await a.call(act(MacroStep("goto", "/items/1"), MacroStep("fill", "css:#note", "draft")))
             assert result.result and result.result.ok
-            snap = await a.call(Request("snapshot", {"max_lines": 1}))
+            snap = await a.call(Request.tool(Snapshot(max_lines=1)))
             cursor = snap.text.split("next=")[1].split()[0]
             assert (await b.call(Request("snapshot"))).error == BUSY
-            page2 = (await a.call(Request("snapshot", {"cursor": cursor}))).text
+            page2 = (await a.call(Request.tool(Snapshot(cursor=cursor)))).text
             found_ref = re.search(r"(s\d+:e\d+)", page2)
             assert found_ref
             old = found_ref[1]
@@ -789,7 +792,7 @@ async def test_owner_roundtrip_and_exclusion() -> None:
             revoked = (await b.call(act(MacroStep("fill", note_match[1], "changed")))).result
             assert revoked and not revoked.ok and "counted controls" in str(revoked.error)
             assert await host.live.page.locator("#note").input_value() == "draft"
-            assert (await b.call(Request("reset"))).error == shared.SETUP
+            assert (await b.call(Request("reset"))).error == auth.SETUP
             assert not (await Client(None).call(Request("release"))).error
         finally:
             a.close()

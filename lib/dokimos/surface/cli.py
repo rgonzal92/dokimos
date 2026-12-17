@@ -113,7 +113,7 @@ def _doctor(live: bool = False) -> int:
         checks[str(CONFIG)] = True
         checks["System browser"] = browser_available(config.browser.channel, config.browser.executable_path)
         if config.browser.shared:
-            from dokimos.browser.registry import require_native
+            from dokimos.browser.shared import require_native
 
             try:
                 require_native(config)

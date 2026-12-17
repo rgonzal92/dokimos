@@ -34,7 +34,6 @@ if TYPE_CHECKING:
 SAVED_EXPIRY = "Saved sign-in unverified. Check auth status --live with permission."
 RESET_FAILED = "Reset failed. Get approval before retrying browser_reset."
 TEMP_EXPIRY = "Temporary browser. Check saved sign-in."
-SETUP = "Run /dokimos:setup and check .dokimos/config.toml."
 CONNECTION_ERROR = "Run /dokimos:setup to check the browser connection."
 TAB_STOP = (
     "Popup request or extra page detected. Browser actions stopped. Document unverified. "
@@ -485,7 +484,7 @@ class Browser:
         if isinstance(command, Snapshot):
             return Outcome(text=reply.text)
         if reply.result is None:
-            return Outcome(error=SETUP)
+            return Outcome(error=auth.SETUP)
         return Outcome(result=reply.result)
 
     async def _finish_live_call(self) -> None:
@@ -546,14 +545,14 @@ class Browser:
             await self._prepare(command)
         except (OSError, sqlite3.Error, ValueError):
             if self._cfg is not None or self._shared is not None or self._pending_unassigned:
-                self._reset_error = SETUP
-            return Outcome(error=SETUP)
+                self._reset_error = auth.SETUP
+            return Outcome(error=auth.SETUP)
         try:
             self._reset_error = ""
             if self._shared is not None:
                 return await self._execute_shared(command)
             if self._cfg is None:
-                return Outcome(error=SETUP)
+                return Outcome(error=auth.SETUP)
             return await self._execute_local(command)
         except ValueError as exc:
             return Outcome(error=str(exc))
