@@ -556,32 +556,6 @@ def test_upgrade_all_map_readers(
             assert "/dokimos:map" in ask(args, 1)
 
 
-def test_impact_deadline(
-    workspace: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    from unittest.mock import patch
-
-    from dokimos.codemap.sync import sync_repos
-    from sample_code import workspace as populate
-
-    config = populate(workspace)
-    with closing(db.connect(cli.DATABASE)) as conn:
-        sync_repos(conn, config.repos)
-    with patch.object(db, "snapshot", wraps=db.snapshot) as opening:
-        assert cli.main(argv=["impact", "/orders"]) == 0
-        opening.assert_called_once_with(cli.DATABASE, seconds=1.0)
-        assert "/orders" in capsys.readouterr().out
-
-    def interrupt(conn: sqlite3.Connection, cfg: object, target: str, top: int) -> None:
-        conn.set_progress_handler(lambda: 1, 1)
-        conn.execute("SELECT 1")
-
-    with patch("dokimos.store.codemap_store.compute_impact", side_effect=interrupt):
-        assert cli.main(argv=["impact", "/orders"]) == 1
-        captured = capsys.readouterr()
-        assert not captured.out and captured.err == "Impact analysis timed out. No results returned.\n"
-
-
 def test_warning_pages(
     workspace: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -693,7 +667,7 @@ def test_warning_validation(workspace: Path) -> None:
             for flags in ((), ("--files",)):
                 error = run(*args, *flags, code=1)
                 assert (
-                    "Cannot complete" in error and "private-marker" not in error and "Source 1" not in error
+                    "Check map inputs" in error and "private-marker" not in error and "Source 1" not in error
                 )
 
         for path in (

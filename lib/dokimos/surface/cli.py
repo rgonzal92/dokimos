@@ -176,14 +176,7 @@ def _finding(args: argparse.Namespace) -> int:
 
 
 def _map(args: argparse.Namespace, cfg: WorkspaceConfig) -> int:
-    from dokimos.surface.map_report import sync_report, unresolved_report
-
-    if args.action == "unresolved":
-        with db.snapshot(DATABASE) as saved:
-            print(
-                unresolved_report(saved, cfg, args.source, args.files, args.reason, args.after, args.details)
-            )
-        return 0
+    from dokimos.surface.map_report import sync_report
 
     with closing(db.connect(DATABASE)) as conn:
         from dokimos.codemap.sync import sync_repos
@@ -193,44 +186,12 @@ def _map(args: argparse.Namespace, cfg: WorkspaceConfig) -> int:
     return 0
 
 
-def _impact(args: argparse.Namespace, cfg: WorkspaceConfig) -> int:
-    from dokimos.surface.map_report import impact_report
-
-    with db.snapshot(DATABASE, seconds=1.0) as conn:
-        print(impact_report(conn, cfg, args.target, args.top))
-    return 0
-
-
 def _knowledge(args: argparse.Namespace, cfg: WorkspaceConfig) -> int:
     from dokimos.store.codemap_store import propose_evidence
 
     with closing(db.connect(DATABASE)) as conn:
         digest = propose_evidence(conn, cfg, args.file)
     print("Unreviewed proposal. Review personally before granting this digest:", digest)
-    return 0
-
-
-def _trace(args: argparse.Namespace, cfg: WorkspaceConfig, started: float) -> int:
-    from dokimos.codemap.trace import Budget, explain, proof
-
-    budget = Budget(started=started)
-    with db.snapshot(DATABASE, seconds=1 if args.gaps else 0.25) as conn:
-        if args.command == "find":
-            result = explain(conn, cfg, args.target, kind="phrase", cursor=args.gaps, budget=budget)
-        elif args.cite:
-            result = proof(conn, cfg, args.cite, page=args.page or 1, budget=budget)
-        elif args.setting or args.criterion:
-            result = explain(
-                conn,
-                cfg,
-                args.criterion or args.setting,
-                kind="criterion" if args.criterion else "setting",
-                cursor=args.gaps,
-                budget=budget,
-            )
-        else:
-            result = explain(conn, cfg, args.target, focus=args.focus, cursor=args.gaps, budget=budget)
-    print(result)
     return 0
 
 
@@ -288,10 +249,9 @@ def _parser(prog: str) -> tuple[argparse.ArgumentParser, argparse.ArgumentParser
     trace.add_argument("target", nargs="?")
     trace.add_argument("--focus")
     trace.add_argument("--gaps")
-    choices = trace.add_mutually_exclusive_group()
-    choices.add_argument("--setting", help="Trace an application setting, such as a feature flag")
-    choices.add_argument("--criterion")
-    choices.add_argument("--cite")
+    trace.add_argument("--setting", help="Trace an application setting, such as a feature flag")
+    trace.add_argument("--criterion")
+    trace.add_argument("--cite")
     trace.add_argument("--page", type=int)
     record = group("knowledge", "Propose workspace evidence").add_parser("record")
     record.add_argument("file", type=Path)
@@ -339,14 +299,7 @@ def _handle_error(args: argparse.Namespace, exc: Exception) -> int:
     if isinstance(exc, SettingsError):
         print(str(exc), file=sys.stderr)
         return 1
-    reading_warnings = args.command == "map" and args.action == "unresolved"
-    if (reading_warnings or args.command == "impact") and getattr(
-        exc, "sqlite_errorcode", None
-    ) == sqlite3.SQLITE_INTERRUPT:
-        task = "Warning lookup" if reading_warnings else "Impact analysis"
-        print(f"{task} timed out. No results returned.", file=sys.stderr)
-        return 1
-    if args.command in {"find", "trace", "knowledge", "impact"} or reading_warnings:
+    if args.command == "knowledge":
         from dokimos.store.codemap_store import MapRefreshRequired
 
         if isinstance(exc, MapRefreshRequired):
@@ -374,21 +327,6 @@ def main(prog: str = "dokimos", argv: Sequence[str] | None = None) -> int:
         return 1
     args = parser.parse_args(args_list)
     reading_warnings = args.command == "map" and args.action == "unresolved"
-    if reading_warnings:
-        from dokimos.store.codemap_store import REASONS
-
-        if not args.files and (args.details or args.reason is not None or args.after is not None):
-            warnings.error("--reason, --details and --after require --files")
-        if args.reason is not None and args.reason not in REASONS:
-            warnings.error("Use an exact --reason label from the saved warning counts")
-    if args.command == "trace":
-        if (
-            sum(bool(v) for v in (args.target, args.setting, args.criterion, args.cite)) != 1
-            or (args.focus is not None and (not args.target or not args.focus))
-            or (args.gaps is not None and args.cite)
-            or (args.page is not None and (not args.cite or args.page < 1))
-        ):
-            parser.error("Select one trace target. Use --focus with a route or --page with --cite.")
     if args.command == "pdf-check":
         from dokimos.surface.pdf_check import pdf_check
 
@@ -418,6 +356,18 @@ def main(prog: str = "dokimos", argv: Sequence[str] | None = None) -> int:
             return run(DATABASE)
         if not CONFIG.is_file():
             parser.error("Run /dokimos:setup or use the launcher with 'init' first.")
+        if reading_warnings or args.command in ("find", "trace", "impact"):
+            from dokimos.core.models import MapQuery
+            from dokimos.surface.map_lookup import lookup
+
+            fields = {k: v for k, v in vars(args).items() if k in MapQuery.__struct_fields__}
+            answer = lookup(
+                DATABASE, MapQuery("unresolved" if reading_warnings else args.command, **fields), start
+            )
+            if answer.outcome == "invalid":
+                (warnings if reading_warnings else parser).error(answer.text)
+            print(answer.text, file=sys.stdout if answer.outcome == "ok" else sys.stderr)
+            return int(answer.outcome != "ok")
         if args.command == "audit":
             return _audit()
         if args.command == "finding":
@@ -425,18 +375,14 @@ def main(prog: str = "dokimos", argv: Sequence[str] | None = None) -> int:
         from dokimos.core.config import load_config
 
         cfg = load_config()
-        if args.command in ("find", "trace", "knowledge", "impact") or reading_warnings:
+        if args.command == "knowledge":
             if not cfg.repos:
                 print("Configure source repositories before using the map.", file=sys.stderr)
                 return 1
-            if reading_warnings and not 1 <= args.source <= len(cfg.repos):
-                warnings.error(f"--source must be between 1 and {len(cfg.repos)}")
             if not DATABASE.is_file():
                 print("No saved map. Run /dokimos:map first.", file=sys.stderr)
                 return 1
-            if handler := {"map": _map, "impact": _impact, "knowledge": _knowledge}.get(args.command):
-                return handler(args, cfg)
-            return _trace(args, cfg, start)
+            return _knowledge(args, cfg)
         if args.command == "map":
             return _map(args, cfg)
         if args.command == "context":
