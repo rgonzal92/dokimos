@@ -18,15 +18,12 @@ _SECRET = re.compile(
 )
 _TAG = re.compile(r"<(?=/?untrusted_evidence\b)", re.I)
 PRIVATE = re.compile(r"secret|password|passwd|credential|cookie|token|api.?key|session.?id|bearer", re.I)
+_SHOWN = re.compile(r"[\w.:#/-]{1,180}")
+LONG_NUM = re.compile(r"\d{6,}|[0-9a-fA-F]{16,}")
 
 
 def shown(text: str) -> str:
-    if (
-        not re.fullmatch(r"[\w.:#/-]{1,180}", text)
-        or PRIVATE.search(text)
-        or re.search(r"\d{6,}|[0-9a-fA-F]{16,}", text)
-        or ".." in text
-    ):
+    if not _SHOWN.fullmatch(text) or PRIVATE.search(text) or LONG_NUM.search(text) or ".." in text:
         return "[withheld]"
     return text
 

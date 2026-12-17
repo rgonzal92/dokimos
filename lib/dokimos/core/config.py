@@ -28,6 +28,11 @@ def personal_storage(*, create: bool = False) -> Path:
         unsafe = info.st_mode & 0o022 and not sticky
         if not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, os.getuid()) or unsafe:
             raise ValueError(f"Unsafe private directory component: {part.name}")
+    if create:
+        root.mkdir(mode=0o700, exist_ok=True)
+    info = root.lstat()
+    if info.st_uid != os.getuid() or info.st_mode != stat.S_IFDIR | 0o700:
+        raise PermissionError(f"Unsafe ownership, type or permissions on {root.name}")
     return root
 
 
@@ -159,9 +164,10 @@ class WorkspaceConfig(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     def __post_init__(self) -> None:
         if len({k.id for k in self.knowledge}) != len(self.knowledge) or len(self.knowledge) > 200:
             raise ValueError("Expected unique knowledge IDs (at most 200)")
+        repo_ids = {r.id for r in self.repos}
         for item in self.knowledge:
             if (
-                item.repo not in {r.id for r in self.repos}
+                item.repo not in repo_ids
                 or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]{0,47}", item.id)
                 or not re.fullmatch(r"(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]+[.]json", item.file)
                 or re.search(
@@ -201,27 +207,30 @@ def regular_file(path: Path) -> Iterator[int]:
         os.close(fd)
 
 
+def _safe_file(info: os.stat_result, *, private: bool = True, limit: int | None = None) -> bool:
+    bad_mode = stat.S_IMODE(info.st_mode) != 0o600 if private else bool(info.st_mode & 0o022)
+    return (
+        info.st_uid == os.getuid()
+        and info.st_nlink == 1
+        and not bad_mode
+        and (limit is None or info.st_size <= limit)
+    )
+
+
+def read_regular(path: Path, *, limit: int, private: bool = True) -> bytes:
+    """Read a bounded regular file after verifying ownership, hard-link count and mode."""
+    with regular_file(path) as fd, os.fdopen(fd, "rb", closefd=False) as stream:
+        if not _safe_file(os.fstat(fd), private=private, limit=limit):
+            raise PermissionError(f"Unsafe ownership, type or permissions on {path.name}")
+        data = stream.read(limit + 1)
+        if len(data) > limit:
+            raise PermissionError(f"Oversize {path.name}")
+        return data
+
+
 def read_allowlist(name: str, *, create_dir: bool = False) -> set[str]:
     """Read an owner-only 0600 SHA-256 allowlist under personal_storage()."""
-    root = personal_storage(create=create_dir)
-    if create_dir:
-        root.mkdir(mode=0o700, exist_ok=True)
-    parent = root.lstat()
-    if parent.st_uid != os.getuid() or parent.st_mode != stat.S_IFDIR | 0o700:
-        raise PermissionError(f"Unsafe ownership, type or permissions on {root.name}")
-    with regular_file(root / name) as fd:
-        info = os.fstat(fd)
-        if (
-            info.st_uid != os.getuid()
-            or info.st_nlink != 1
-            or stat.S_IMODE(info.st_mode) != 0o600
-            or info.st_size > 65536
-        ):
-            raise PermissionError(f"Unsafe ownership, type or permissions on {name}")
-        with os.fdopen(fd, "rb", closefd=False) as stream:
-            data = stream.read(65537)
-        if len(data) > 65536:
-            raise PermissionError(f"Oversize {name}")
+    data = read_regular(personal_storage(create=create_dir) / name, limit=65536)
     lines = data.decode("ascii").splitlines() if data.isascii() else None
     if lines is None or any(not re.fullmatch("[0-9a-f]{64}", line) for line in lines):
         raise ValueError(f"Invalid {name}. Use one SHA-256 per line.")
@@ -244,10 +253,6 @@ def load_config(path: Path = Path(".dokimos/config.toml")) -> WorkspaceConfig:
             cfg = msgspec.convert(tomllib.load(stream), type=WorkspaceConfig)
         except ValueError as exc:
             raise SettingsError(_setting_hint(exc)) from None
-        if cfg.field_state:
-            info = os.fstat(fd)
-            if info.st_uid != os.getuid() or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600:
-                raise SettingsError(
-                    "Field checks require private settings (owner only, mode 0600, no links)."
-                )
+        if cfg.field_state and not _safe_file(os.fstat(fd)):
+            raise SettingsError("Field checks require private settings (owner only, mode 0600, no links).")
         return cfg

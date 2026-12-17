@@ -1,10 +1,8 @@
 """Workspace-scoped evidence. Inputs are data and cannot confer approval."""
 
 import json
-import os
 import re
 import sqlite3
-import stat
 from pathlib import Path
 from typing import Any, Literal
 
@@ -12,7 +10,8 @@ import msgspec
 from blake3 import blake3
 
 from dokimos.core import SettingsError
-from dokimos.core.config import KnowledgeInput, Repo, read_allowlist, regular_file
+from dokimos.core.config import KnowledgeInput, Repo, read_allowlist
+from dokimos.core.config import read_regular as _read
 from dokimos.core.sanitize import PRIVATE
 from dokimos.store import db
 
@@ -137,23 +136,6 @@ class UnsafeEvidence(ValueError):
     pass
 
 
-def _read(path: Path, private: bool, limit: int = 16384) -> bytes:
-    with regular_file(path) as fd:
-        info = os.fstat(fd)
-        if (
-            info.st_uid != os.getuid()
-            or info.st_nlink != 1
-            or info.st_size > limit
-            or (stat.S_IMODE(info.st_mode) != 0o600 if private else info.st_mode & 0o022)
-        ):
-            raise UnsafeEvidence("Unsafe evidence file")
-        with os.fdopen(fd, "rb", closefd=False) as f:
-            data = f.read(limit + 1)
-            if len(data) > limit:
-                raise UnsafeEvidence("Oversize input")
-            return data
-
-
 def grants() -> set[str]:
     try:
         return read_allowlist("knowledge.allow")
@@ -211,7 +193,7 @@ def load_entry(spec: KnowledgeInput, root: Path, source_root: Path | None = None
     if bool(spec.source_repo) != (source_root is not None):
         raise ValueError("Missing citation root")
     try:
-        data = json.loads(_read(root / spec.file, True), object_pairs_hook=_unique)
+        data = json.loads(_read(root / spec.file, limit=16384), object_pairs_hook=_unique)
         _depth(data)
         fact = msgspec.convert(data, type=Record)
     except RecursionError as exc:
@@ -224,7 +206,7 @@ def load_entry(spec: KnowledgeInput, root: Path, source_root: Path | None = None
         raise ValueError("A technical lead needs a code anchor")
     if source_root and fact.source.endswith(".md"):
         raise ValueError("Cross-repository citations need code")
-    source = _read((source_root or root) / fact.source, False, 2_000_000)
+    source = _read((source_root or root) / fact.source, limit=2_000_000, private=False)
     if blake3(source).hexdigest() != fact.digest or fact.line > len(source.splitlines()):
         raise StaleSource("Stale evidence source")
     return Entry(spec, fact, identity(spec, fact, root, source_root))

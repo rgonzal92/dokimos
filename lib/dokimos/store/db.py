@@ -6,6 +6,7 @@ import stat
 import time
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
+from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
 
@@ -69,14 +70,19 @@ def snapshot(path: Path, *, seconds: float = 0.25) -> Iterator[sqlite3.Connectio
         yield conn
 
 
-def validate_map(conn: sqlite3.Connection) -> None:
+@lru_cache(maxsize=1)
+def _schema() -> tuple[str, tuple[str, ...]]:
     schema = Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
-    expected = re.findall(r"CREATE (?:VIRTUAL )?TABLE (\w+)[^;]+", schema)
+    if sha256(schema.encode()).hexdigest() != SCHEMA_SHA256:
+        raise sqlite3.DatabaseError("Unexpected schema. Check the Dokimos installation.")
+    return schema, tuple(re.findall(r"CREATE (?:VIRTUAL )?TABLE (\w+)[^;]+", schema))
+
+
+def validate_map(conn: sqlite3.Connection) -> None:
+    schema, expected = _schema()
     actual = dict(conn.execute("SELECT name,sql FROM sqlite_schema WHERE type='table'"))
-    if (
-        conn.execute("PRAGMA user_version").fetchone()[0] != 1
-        or sha256(schema.encode()).hexdigest() != SCHEMA_SHA256
-        or any(not actual.get(name) or actual[name] + ";" not in schema for name in expected)
+    if conn.execute("PRAGMA user_version").fetchone()[0] != 1 or any(
+        not actual.get(name) or actual[name] + ";" not in schema for name in expected
     ):
         raise ValueError("Incompatible map")
 
@@ -149,15 +155,10 @@ def connect(db_path: Path) -> sqlite3.Connection:
         _enable_wal(conn)
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         if version == 0:
-            from importlib.resources import files
-
             with write(conn):
                 # Another process may have initialized the database while we waited.
                 if conn.execute("PRAGMA user_version").fetchone()[0] == 0:
-                    schema = files("dokimos.store").joinpath("schema.sql").read_text(encoding="utf-8")
-                    if sha256(schema.encode()).hexdigest() != SCHEMA_SHA256:
-                        raise sqlite3.DatabaseError("Unexpected schema. Check the Dokimos installation.")
-                    conn.executescript(schema)
+                    conn.executescript(_schema()[0])
         elif version != 1:
             raise sqlite3.DatabaseError("Unsupported database version")
         return conn
