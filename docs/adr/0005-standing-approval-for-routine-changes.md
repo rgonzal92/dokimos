@@ -1,5 +1,7 @@
 # 5. Let a Standing Approval cover routine staging changes
 
+Status: Accepted
+
 ## Decision
 
 A user can allow save, create and edit in advance for one named staging Agency. The agent then makes those

@@ -1,5 +1,7 @@
 # 3. Keep code evidence in the source map
 
+Status: Accepted
+
 ## Decision
 
 Use the existing SQLite transaction and schema version 1. A declaration stores

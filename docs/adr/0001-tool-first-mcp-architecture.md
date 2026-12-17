@@ -1,6 +1,6 @@
 # 1. Keep browser state in the plugin connection
 
-Accepted
+Status: Accepted
 
 ## Context
 
@@ -8,7 +8,7 @@ Testing one page can require several actions across a dialog and nested frames. 
 
 ## Decision
 
-Claude Code starts `dokimos mcp` over standard input and output. It keeps one browser session for `browser_act`, `browser_snapshot` and `browser_reset`. Closing the connection closes the session. This removes the need for a separate socket service.
+Claude Code starts `dokimos mcp` over standard input and output. It keeps one browser session for `browser_act`, `browser_snapshot` and `browser_reset`. Closing the connection closes the session. This removes the need for a separate socket service. ADR-0002 adds an opt-in exception on native Linux.
 
 Direct commands read tickets, map code and store findings. They share a local SQLite database with the browser. A human signs in through the installed browser. Passive listeners let the browser handle redirects, cookies and network requests without a proxy.
 
@@ -21,3 +21,12 @@ Saved controls reduce repeated page inspection. Dynamic references may still req
 ## Amendment (2026-12-17)
 
 `dokimos mcp` also exposes one strictly read-only `map_query` tool (`find`, `trace`, `impact`, `unresolved`) over the existing stdio connection so warm lookup queries avoid repeated Python and launcher startup overhead. `map_query` reads saved map data exclusively through bounded `db.snapshot()` connections on a worker thread, never mutates `state.db`, and never launches Playwright (which remains lazy until a `browser_*` call arrives). Direct CLI commands remain the canonical offline and terminal interface with identical output.
+
+## Amendment: passive observation
+
+The browser is observed, never intercepted. The Passive Monitor listens to browser events and never routes or
+changes requests. After an action, the browser waits for a short quiet period on those events, with a fixed cap,
+instead of a fixed sleep. Requests still pending are counted as incomplete, not hidden.
+
+With the `map_query` amendment above, the connection serves four tools: `browser_act`, `browser_snapshot`,
+`browser_reset` and `map_query`.
