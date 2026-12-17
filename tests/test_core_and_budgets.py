@@ -64,6 +64,14 @@ def test_pages_never_match_written_route_text() -> None:
     assert not found, f"Join Pages through page_nodes and name them with declared_page_route: {found}"
 
 
+def test_tests_import_this_checkout() -> None:
+    # A shared environment installed from another worktree must not supply the code under test.
+    script = "import dokimos; print(dokimos.__file__)"
+    child = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True)  # noqa: S603
+    for path in (import_module("dokimos").__file__ or "", child.stdout.strip()):
+        assert Path(path).is_relative_to(LIB), path
+
+
 def test_production_line_budget() -> None:
     total = 0
     for root in (LIB.parent, HOOKS):

@@ -1,8 +1,11 @@
 """Partition the browser module only for explicit parallel worker invocations."""
 
+import os
 import re
 import signal
+import sys
 from collections import Counter
+from pathlib import Path
 from types import FrameType
 
 import pytest
@@ -10,6 +13,12 @@ import pytest
 from diagnostics import record
 
 OPTION = "--dokimos-browser-group"
+
+# Test this checkout's code, in process and in child processes, even when the shared
+# environment was installed from another worktree.
+LIB = str(Path(__file__).resolve().parents[1] / "lib")
+sys.path.insert(0, LIB)
+os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, (LIB, os.environ.get("PYTHONPATH"))))
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
