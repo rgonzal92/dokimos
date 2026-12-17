@@ -4,14 +4,18 @@ import stat
 import subprocess
 import sys
 import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from playwright.async_api import BrowserType, Error
+from playwright.async_api import BrowserContext, Error
 
 from dokimos.browser import auth, locators
 from dokimos.core.config import App, Browser, WorkspaceConfig
+from dokimos.core.files import personal_storage
 
 APP = App("https://app.example.test", auth_hosts=("login.example.test",))
 CFG = WorkspaceConfig(APP)
@@ -37,20 +41,32 @@ def test_application_origins() -> None:
     assert not APP.allowed("https://login.example.test/")
 
 
-def test_login_route_detection() -> None:
-    assert auth._eligible("https://app.example.test/dashboard", APP)
-    assert auth._eligible("https://app.example.test/?next=/login", APP)
-    assert auth._eligible("https://app.example.test/dashboard#/login", APP)
-    assert auth._eligible("https://app.example.test/settings/sign-in-methods", APP)
-    assert auth._eligible("https://app.example.test/login-page", APP)
-    assert not auth._eligible("https://app.example.test/login", APP)
-    assert not auth._eligible("https://app.example.test/logout/confirm", APP)
-    assert not auth._eligible("https://app.example.test/sign_in", APP)
+@pytest.mark.asyncio
+async def test_login_route_detection() -> None:
+    async def check(final_url: str) -> str:
+        page: Any = MagicMock(url=final_url)
+        page.goto = AsyncMock(return_value=MagicMock(ok=True, request=MagicMock(redirected_from=None)))
+        return await auth.verify_page(page, APP)
+
+    for valid in (
+        "https://app.example.test/dashboard",
+        "https://app.example.test/?next=/login",
+        "https://app.example.test/dashboard#/login",
+        "https://app.example.test/settings/sign-in-methods",
+        "https://app.example.test/login-page",
+    ):
+        assert await check(valid) == "VALID"
+    for expired in (
+        "https://app.example.test/login",
+        "https://app.example.test/logout/confirm",
+        "https://app.example.test/sign_in",
+    ):
+        assert await check(expired) == "EXPIRED"
 
 
 def test_profile_identity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     with auth.profile(CFG, True) as path:
-        assert path.parent == auth.private_dir() / "profiles" and len(path.name) == 64
+        assert path.parent == personal_storage(create=True) / "profiles" and len(path.name) == 64
         assert stat.S_IMODE(path.stat().st_mode) == stat.S_IMODE(path.parent.stat().st_mode) == 0o700
         with pytest.raises(ValueError, match="BUSY"), auth.profile(CFG):
             pytest.fail("a second owner entered")
@@ -75,7 +91,7 @@ def test_profile_identity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
 
 
 def test_profile_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    (auth.private_dir() / "profiles").symlink_to(tmp_path)
+    (personal_storage(create=True) / "profiles").symlink_to(tmp_path)
     with pytest.raises(PermissionError), auth.profile(CFG, True):
         pytest.fail("symlink accepted")
     monkeypatch.setenv("HOME", str(Path.cwd()))
@@ -83,10 +99,24 @@ def test_profile_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         pytest.fail("profile in application")
 
 
+def _fail_if_opened() -> tuple[list[Path | str], auth.BrowserDriver]:
+    opened: list[Path | str] = []
+
+    @asynccontextmanager
+    async def open_context(
+        _cfg: WorkspaceConfig, path: Path | str, _headless: bool
+    ) -> AsyncIterator[BrowserContext]:
+        opened.append(path)
+        raise AssertionError("browser launch should not be attempted")
+        yield MagicMock()
+
+    return opened, auth.BrowserDriver(open_context=open_context)
+
+
 def test_offline_cli() -> None:
     old = Path(".dokimos/auth/state.enc")
     old.parent.mkdir()
-    key = auth.private_dir() / "master.key"
+    key = personal_storage(create=True) / "master.key"
     old.write_bytes(b"old file")
     key.write_bytes(b"old key")
 
@@ -99,13 +129,13 @@ def test_offline_cli() -> None:
         assert old.read_bytes() == b"old file" and key.read_bytes() == b"old key"
 
     check("MISSING")
-    assert not (auth.private_dir() / "profiles").exists()
+    assert not (personal_storage(create=True) / "profiles").exists()
+    opened, driver = _fail_if_opened()
     with auth.profile(CFG, True) as path:
         check("BUSY. Dokimos profile is in use")
-        with patch.object(BrowserType, "launch_persistent_context") as launch:
-            assert auth.control("login", CFG, live=False) == 1
-            assert auth.control("status", CFG, live=True) == 1
-            launch.assert_not_called()
+        assert not auth.control("login", CFG, live=False, driver=driver).ok
+        assert not auth.control("status", CFG, live=True, driver=driver).ok
+        assert not opened
     check("UNCHECKED")
     lock = path / "SingletonLock"
     lock.symlink_to("external")
@@ -118,7 +148,7 @@ def test_offline_cli() -> None:
 
 
 @pytest.mark.parametrize("target", ["foreign-12345", "malformed", None])
-def test_unverified_lock(target: str | None, capsys: pytest.CaptureFixture[str]) -> None:
+def test_unverified_lock(target: str | None) -> None:
     with auth.profile(CFG, True) as path:
         lock = path / "SingletonLock"
     if target is None:
@@ -126,14 +156,14 @@ def test_unverified_lock(target: str | None, capsys: pytest.CaptureFixture[str])
     else:
         lock.symlink_to(target)
     try:
-        with patch.object(BrowserType, "launch_persistent_context") as launch:
-            for action in ("status", "login"):
-                assert auth.control(action, CFG, live=True) == 1
-                message = capsys.readouterr().out
-                assert message.startswith("LOCK_PRESENT. Owner unknown.")
-                assert "/dokimos:setup" in message
-                assert str(path) not in message and (target or "private") not in message
-            launch.assert_not_called()
+        opened, driver = _fail_if_opened()
+        for action in ("status", "login"):
+            result = auth.control(action, CFG, live=True, driver=driver)
+            assert not result.ok
+            assert result.text.startswith("LOCK_PRESENT. Owner unknown.")
+            assert "/dokimos:setup" in result.text
+            assert str(path) not in result.text and (target or "private") not in result.text
+        assert not opened
         if target is None:
             assert lock.read_text() == "private"
         else:
@@ -142,11 +172,11 @@ def test_unverified_lock(target: str | None, capsys: pytest.CaptureFixture[str])
         lock.unlink()
 
 
-def test_status_rejects_unsafe_profile(capsys: pytest.CaptureFixture[str]) -> None:
+def test_status_rejects_unsafe_profile() -> None:
     with auth.profile(CFG, True) as path:
         path.chmod(0o755)
-    assert auth.control("status", CFG, live=True) == 1
-    assert capsys.readouterr().out.startswith("Unsafe ownership")
+    result = auth.control("status", CFG, live=True)
+    assert not result.ok and result.text.startswith("Unsafe ownership")
 
 
 @pytest.mark.asyncio
@@ -159,8 +189,13 @@ async def test_restored_tabs_and_recovery() -> None:
     with pytest.raises(ValueError, match="restored"):
         await auth.initial_page(ctx, False)
     ctx.pages.append(second)
-    with patch("asyncio.sleep", AsyncMock(side_effect=lambda _: ctx.pages.pop(0))):
-        assert await auth.initial_page(ctx, True) is second
+    notices: list[str] = []
+
+    async def pop_first(_: float) -> None:
+        ctx.pages.pop(0)
+
+    assert await auth.initial_page(ctx, True, notices.append, sleep=pop_first) is second
+    assert notices and "restored" in notices[0]
     first.goto.assert_not_called()
     ctx.new_page.assert_not_called()
     ctx.pages = []
@@ -169,35 +204,41 @@ async def test_restored_tabs_and_recovery() -> None:
 
 
 @pytest.mark.asyncio
-async def test_cancel_and_launch_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_cancel_and_launch_failure() -> None:
     with auth.profile(CFG, True) as path:
-        monkeypatch.setattr(auth, "LOGIN_TIMEOUT", 0)
         with pytest.raises(TimeoutError):
-            await auth.check_session(CFG, path, login=True)
+            await auth.check_session(CFG, path, login=True, driver=auth.BrowserDriver(timeout=0))
         for reason in ("SingletonLock", "Opening in existing browser session", "browser unavailable"):
-            with patch.object(BrowserType, "launch_persistent_context", AsyncMock(side_effect=Error(reason))):
-                expected = "BUSY. Browser" if reason != "browser unavailable" else "unavailable"
-                with pytest.raises(ValueError, match=expected):
-                    await auth.check_session(CFG, path)
+
+            @asynccontextmanager
+            async def failing(
+                _cfg: WorkspaceConfig, _path: Path | str, _headless: bool, msg: str = reason
+            ) -> AsyncIterator[BrowserContext]:
+                raise Error(msg)
+                yield MagicMock()
+
+            expected = "BUSY. Browser" if reason != "browser unavailable" else "unavailable"
+            with pytest.raises(ValueError, match=expected):
+                await auth.check_session(CFG, path, driver=auth.BrowserDriver(open_context=failing))
     with auth.profile(CFG) as again:
         assert again == path
 
 
 def test_private_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    root = auth.private_dir()
+    root = personal_storage(create=True)
     assert stat.S_IMODE(root.stat().st_mode) == 0o700
     link = tmp_path / "linked-home"
     link.symlink_to(tmp_path)
     monkeypatch.setenv("HOME", str(link))
     with pytest.raises(ValueError, match="linked-home"):
-        auth.private_dir()
+        personal_storage(create=True)
     shared = tmp_path / "shared"
     home = shared / "home"
     home.mkdir(parents=True)
     shared.chmod(0o777)
     monkeypatch.setenv("HOME", str(home))
     with pytest.raises(ValueError, match="shared"):
-        auth.private_dir()
+        personal_storage(create=True)
     monkeypatch.setenv("HOME", str(tmp_path))
     (root / "counted.allow").symlink_to(tmp_path / "unrelated")
     with pytest.raises(ValueError, match="0600"):

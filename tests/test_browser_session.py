@@ -8,8 +8,8 @@ import stat
 import tempfile
 import threading
 import time
-from collections.abc import AsyncIterator
-from contextlib import closing
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager, closing
 from itertools import count
 from pathlib import Path
 from typing import Any, cast
@@ -17,7 +17,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 import pytest_asyncio
-from playwright.async_api import BrowserContext, BrowserType, Locator, Page, Route
+from playwright.async_api import BrowserContext, Locator, Page, Route, async_playwright
 
 from diagnostics import record
 from dokimos.browser import auth, locators
@@ -25,6 +25,7 @@ from dokimos.browser.auth import SAVED_WRITE_GRACE, SAVED_WRITE_QUIET
 from dokimos.browser.monitors import Monitor
 from dokimos.browser.session import Browser, LivePage
 from dokimos.core.config import App, CountedControl, WorkspaceConfig, load_config
+from dokimos.core.files import personal_storage
 from dokimos.core.models import Act, Reset, Snapshot, StepResult
 from dokimos.core.models import Locator as SavedLocator
 from dokimos.core.models import MacroStep as Step
@@ -39,22 +40,53 @@ HOME = Step("goto", "/items/1")
 class Harness:
     """Thin test driver over public Browser.execute(Act | Snapshot | Reset)."""
 
-    def __init__(self, browser: Browser, cfg: WorkspaceConfig) -> None:
-        self.browser = browser
+    def __init__(self, database: Path, cfg: WorkspaceConfig) -> None:
         self.cfg = cfg
+        self.context: BrowserContext | None = None
+        self._conn: sqlite3.Connection | None = None
+        self.on_launch: Callable[[Path | str], None] | None = None
+        self.sleep_hook: auth.Sleeper | None = None
+
+        @asynccontextmanager
+        async def open_context(
+            c: WorkspaceConfig, path: Path | str, headless: bool
+        ) -> AsyncIterator[BrowserContext]:
+            if self.on_launch:
+                self.on_launch(path)
+            async with async_playwright() as pw:
+                async with await pw.chromium.launch_persistent_context(
+                    path, **auth.launch_options(c, headless=headless)
+                ) as ctx:
+                    self.context = ctx
+                    try:
+                        yield ctx
+                    finally:
+                        if self.context is ctx:
+                            self.context = None
+
+        async def sleep(seconds: float) -> None:
+            if self.sleep_hook:
+                await self.sleep_hook(seconds)
+            else:
+                await asyncio.sleep(seconds)
+
+        self.driver = auth.BrowserDriver(open_context=open_context, sleep=sleep)
+        self.browser = Browser(database, driver=self.driver)
 
     @property
-    def live(self) -> LivePage:
-        assert self.browser.live is not None
-        return self.browser.live
+    def is_open(self) -> bool:
+        return self.context is not None
 
     @property
     def page(self) -> Page:
-        return self.live.page
+        assert self.context is not None and self.context.pages
+        return self.context.pages[0]
 
     @property
     def conn(self) -> sqlite3.Connection:
-        return self.live.conn
+        if self._conn is None:
+            self._conn = db.connect(self.browser.database)
+        return self._conn
 
     async def reset(self, reload_auth: bool = True) -> str:
         outcome = await self.browser.execute(Reset(reload_auth))
@@ -87,7 +119,12 @@ class Harness:
         return outcome.result
 
     async def close(self) -> None:
-        await self.browser.close()
+        try:
+            await self.browser.close()
+        finally:
+            if self._conn is not None:
+                self._conn.close()
+                self._conn = None
 
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
@@ -106,12 +143,11 @@ async def browser(tmp_path_factory: pytest.TempPathFactory) -> AsyncIterator[Har
                 f'[browser]\nexecutable_path="{system_browser()}"\n'
             )
             cfg = load_config()
-            driver = Browser(Path(".dokimos/state.db"))
-            harness = Harness(driver, cfg)
+            harness = Harness(Path(".dokimos/state.db"), cfg)
             try:
                 yield harness
             finally:
-                await driver.close()
+                await harness.close()
 
 
 @pytest_asyncio.fixture(loop_scope="module")
@@ -133,22 +169,19 @@ def frame_scopes(tree: str) -> list[str]:
 @pytest_asyncio.fixture(loop_scope="module")
 async def profile_launches(
     app: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verified: bool
-) -> list[bool]:
+) -> AsyncIterator[list[bool]]:
     monkeypatch.setenv("HOME", str(tmp_path))
     matches: list[bool] = []
-    launch = BrowserType.launch_persistent_context
-
-    async def observe(pw: BrowserType, path: Path | str, **kwargs: Any) -> BrowserContext:
-        matches.append(path == expected)
-        return await launch(pw, path, **kwargs)
-
     with auth.profile(app.cfg, True) as expected:
-        monkeypatch.setattr(BrowserType, "launch_persistent_context", observe)
+        app.on_launch = lambda path: matches.append(path == expected)
         if verified:
-            async with auth.browser_page(app.cfg, expected, True) as page:
+            async with auth.browser_page(app.cfg, expected, True, driver=app.driver) as page:
                 assert await auth.verify_page(page, app.cfg.app) == "VALID"
                 await page.evaluate("localStorage.earlier = 'set'")
-    return matches
+    try:
+        yield matches
+    finally:
+        app.on_launch = None
 
 
 @pytest.mark.parametrize("verified", [False, True])
@@ -178,15 +211,13 @@ async def test_reset_after_burst(
         await app.close()
         assert saved.is_closed()
         with auth.profile(app.cfg):
-            assert app.browser.live is None
+            assert not app.is_open
     await reopen(app, HOME, "burst_shutdown" if shutdown else "burst_reset")
     assert profile_launches == [True] * (3 if verified else 2)
     assert await app.page.evaluate("[localStorage.space, localStorage.recent]") == ["Green", "latest"]
 
 
 async def test_cancel_during_saved_close(app: Harness, verified_profile: None) -> None:
-    sleep = asyncio.sleep
-
     async def cancel_write_grace(seconds: float) -> None:
         if seconds == SAVED_WRITE_GRACE:
             assert saved.is_closed() and popup.is_closed()
@@ -195,18 +226,21 @@ async def test_cancel_during_saved_close(app: Harness, verified_profile: None) -
             with pytest.raises(ValueError, match="BUSY"), auth.profile(app.cfg):
                 pytest.fail("profile unlocked before close")
             raise asyncio.CancelledError
-        await sleep(seconds)
+        await asyncio.sleep(seconds)
 
-    with patch("asyncio.sleep", cancel_write_grace):
+    app.sleep_hook = cancel_write_grace
+    try:
         await app.reset(False)
         await app.reset()
         saved = app.page
         popup = await saved.context.new_page()
         with pytest.raises(asyncio.CancelledError):
             await app.reset(False)
+    finally:
+        app.sleep_hook = None
     assert not saved.context.pages
     with auth.profile(app.cfg):
-        assert app.browser.live is None
+        assert not app.is_open
     with pytest.raises(ValueError, match="Reset failed"):
         await app.snapshot()
 
@@ -248,7 +282,6 @@ async def test_saved_close_cross_site_burst_and_drain_cancel(app: Harness, verif
     await sub2.wait_for()
     assert await sub2.evaluate("[localStorage.space, localStorage.recent]") == ["Green", "latest"]
 
-    sleep = asyncio.sleep
     cancelled = False
 
     async def cancel_drain(seconds: float) -> None:
@@ -258,14 +291,18 @@ async def test_saved_close_cross_site_burst_and_drain_cancel(app: Harness, verif
             with pytest.raises(ValueError, match="BUSY"), auth.profile(app.cfg):
                 pytest.fail("profile unlocked before close")
             raise asyncio.CancelledError
-        await sleep(seconds)
+        await asyncio.sleep(seconds)
 
     saved = app.page
-    with patch("asyncio.sleep", cancel_drain), pytest.raises(asyncio.CancelledError):
-        await app.reset(False)
+    app.sleep_hook = cancel_drain
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await app.reset(False)
+    finally:
+        app.sleep_hook = None
     assert cancelled and not saved.context.pages
     with auth.profile(app.cfg):
-        assert app.browser.live is None
+        assert not app.is_open
     with pytest.raises(ValueError, match="Reset failed"):
         await app.snapshot()
 
@@ -409,10 +446,12 @@ async def test_failed_cache_commit(app: Harness, monkeypatch: pytest.MonkeyPatch
             sqlite3.SQLITE_DENY if op == sqlite3.SQLITE_TRANSACTION and arg == "COMMIT" else sqlite3.SQLITE_OK
         )
     )
+    direct = LivePage(app.cfg, app.conn, app.page, count(1))
     try:
         with pytest.raises(sqlite3.DatabaseError):
-            await app.live.act(Act([step]))
+            await direct.execute(Act([step]))
     finally:
+        await direct.close()
         app.conn.set_authorizer(None)
     assert not app.conn.in_transaction and nav.get_locator(app.conn, page, "rollback") == old
     row = app.conn.execute(
@@ -923,19 +962,35 @@ async def test_popup_reset_saved_profile(app: Harness) -> None:
     assert "private.pdf" not in str(result) and len(app.page.context.pages) == 2
     assert "unassigned_" not in await app.reset(True)
     assert app.page.context.pages == [app.page] and app.page.url == "about:blank"
-    assert not app.live.stopped
+    assert await app.snapshot()
     assert (await app.act([HOME, Step("wait", "text:Sample")])).ok
 
 
 async def test_extra_page_does_not_wait_for_popup() -> None:
-    class Context:
-        pages = [object()]
+    ctx_handlers: dict[str, Callable[..., Any]] = {}
+    cdp_handlers: dict[str, Callable[..., Any]] = {}
 
-        def on(self, *_: object) -> None:
+    class FakeCdp:
+        def on(self, event: str, fn: Callable[..., Any]) -> None:
+            cdp_handlers[event] = fn
+
+        async def send(self, *_: object) -> None:
             pass
 
         def remove_listener(self, *_: object) -> None:
             pass
+
+    class Context:
+        pages = [object()]
+
+        def on(self, event: str, fn: Callable[..., Any]) -> None:
+            ctx_handlers[event] = fn
+
+        def remove_listener(self, *_: object) -> None:
+            pass
+
+        async def new_cdp_session(self, *_: object) -> FakeCdp:
+            return FakeCdp()
 
     class FakePage:
         context = Context()
@@ -943,13 +998,27 @@ async def test_extra_page_does_not_wait_for_popup() -> None:
         def on(self, *_: object) -> None:
             pass
 
-    monitor = Monitor(cast(Any, FakePage()), App("https://app.example.test"), testing=True)
-    monitor._extra_page(None)
-    started = time.monotonic()
-    await monitor.settle()
-    assert time.monotonic() - started < 0.5
-    monitor._window_open(None)
-    assert monitor._popup_pending
+        def remove_listener(self, *_: object) -> None:
+            pass
+
+    page = cast(Any, FakePage())
+    monitor = Monitor(page, App("https://app.example.test"), testing=True)
+    try:
+        ctx_handlers["page"](None)
+        assert monitor.stopped
+        started = time.monotonic()
+        await monitor.settle()
+        assert time.monotonic() - started < 0.5
+        await monitor.watch_windows(page)
+        cdp_handlers["Page.windowOpen"](None)
+        waiting = asyncio.create_task(monitor.settle())
+        await asyncio.sleep(0.08)
+        assert not waiting.done()
+        waiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+    finally:
+        monitor.close()
 
 
 async def test_busy_route_memory_does_not_fail_action(app: Harness) -> None:
@@ -1001,13 +1070,34 @@ async def test_pending_reset_summary(app: Harness) -> None:
             raise ValueError("private")
         return app.cfg
 
-    driver = Browser(Path(".dokimos/state.db"), build_info(), load_cfg=read_cfg)
+    opened_ctx: list[BrowserContext] = []
+
+    @asynccontextmanager
+    async def track_ctx(
+        c: WorkspaceConfig, path: Path | str, headless: bool
+    ) -> AsyncIterator[BrowserContext]:
+        async with async_playwright() as pw:
+            async with await pw.chromium.launch_persistent_context(
+                path, **auth.launch_options(c, headless=headless)
+            ) as ctx:
+                opened_ctx.append(ctx)
+                try:
+                    yield ctx
+                finally:
+                    opened_ctx.clear()
+
+    driver = Browser(
+        Path(".dokimos/state.db"),
+        build_info(),
+        load_cfg=read_cfg,
+        driver=auth.BrowserDriver(open_context=track_ctx),
+    )
     server = mcp_server.Server(Path("unused"), browser=driver)
     try:
         assert not (await server.call(Reset(False)))["isError"]
         assert not (await server.call(Act([HOME])))["isError"]
-        assert driver.live is not None
-        page = driver.live.page
+        assert opened_ctx
+        page = opened_ctx[0].pages[0]
         await page.evaluate("fetch('/graphql').then(r=>r.json())")
         await page.set_content('<a download="hidden" href="data:text/plain,private">File</a>')
         async with page.expect_download():
@@ -1018,7 +1108,7 @@ async def test_pending_reset_summary(app: Harness) -> None:
         fail = True
         assert "config.toml" in str(await server.call(Reset(False)))
         assert "config.toml" in str(await server.call(Snapshot()))
-        assert driver.live is None
+        assert not opened_ctx
         fail = False
         assert "config.toml" in str(await server.call(Snapshot()))
         reply = await server.call(Reset(False))
@@ -1066,11 +1156,11 @@ async def test_popup_stop_survives_opener_close(app: Harness, monkeypatch: pytes
 
     monkeypatch.setattr(Monitor, "settle", close_opener)
     result = await app.act([Step("click", "text:Open"), HOME])
-    assert not result.ok and result.error and "Popup" in result.error and app.browser.live is None
+    assert not result.ok and result.error and "Popup" in result.error and not app.is_open
     assert result.evidence and result.evidence["popup"] == 1
     with pytest.raises(ValueError, match="Popup"):
         await app.snapshot()
-    assert not (await app.act([HOME])).ok and app.browser.live is None
+    assert not (await app.act([HOME])).ok and not app.is_open
     await app.reset(False)
     assert (await app.act([HOME])).ok
 
@@ -1085,7 +1175,7 @@ async def test_blob_pending_until_successful_reset(app: Harness) -> None:
         await app.reset()
     with pytest.raises(ValueError, match="Reset failed"):
         await app.snapshot()
-    assert app.browser.live is None
+    assert not app.is_open
     assert (await app.reset(False)).endswith("\nunassigned_popup=1 unassigned_popup_blob_seen=1")
     assert "unassigned_" not in await app.reset(False)
 
@@ -1124,7 +1214,7 @@ async def verified_profile(app: Harness, tmp_path: Path, monkeypatch: pytest.Mon
 
 
 async def reopen(app: Harness, page: Step, checkpoint: str) -> None:
-    before = app.browser.live.page if app.browser.live else None
+    before = app.page if app.is_open else None
     start = time.perf_counter()
     await app.reset()
     opened = time.perf_counter()
@@ -1141,7 +1231,7 @@ async def reopen(app: Harness, page: Step, checkpoint: str) -> None:
         pages=len(app.page.context.pages),
         navigation_ok=result.ok,
         expected_origin=expected_origin,
-        expired=app.live.expired,
+        expired=result.auth_expired,
     )
     assert result.ok
     assert expected_origin
@@ -1189,28 +1279,28 @@ async def test_expiration_and_reset(app: Harness, verified_profile: None) -> Non
 async def test_live_session(app: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
     old = Path(".dokimos/auth/state.enc")
     old.parent.mkdir(exist_ok=True)
-    key = auth.private_dir() / "master.key"
+    key = personal_storage(create=True) / "master.key"
     old.write_bytes(b"old state")
     key.write_bytes(b"old key")
     launches = []
     exports = AsyncMock(side_effect=AssertionError("no state export"))
     monkeypatch.setattr(BrowserContext, "storage_state", exports)
-    launch = BrowserType.launch_persistent_context
     contexts: list[BrowserContext] = []
     opened: list[Page] = []
 
-    async def simulate(pw: BrowserType, *args: Any, **kwargs: Any) -> BrowserContext:
-        launches.append(kwargs["headless"])
+    @asynccontextmanager
+    async def simulate(c: WorkspaceConfig, path: Path | str, headless: bool) -> AsyncIterator[BrowserContext]:
+        launches.append(headless)
         if contexts:
             assert not contexts[-1].pages
-        kwargs["headless"] = True
-        ctx = await launch(pw, *args, **kwargs)
-        assert len(ctx.pages) == 1
-        ctx.on("page", opened.append)
-        contexts.append(ctx)
-        return ctx
-
-    monkeypatch.setattr(BrowserType, "launch_persistent_context", simulate)
+        async with async_playwright() as pw:
+            async with await pw.chromium.launch_persistent_context(
+                path, **auth.launch_options(c, headless=True)
+            ) as ctx:
+                assert len(ctx.pages) == 1
+                ctx.on("page", opened.append)
+                contexts.append(ctx)
+                yield ctx
 
     async def sign_in() -> None:
         while not contexts:
@@ -1231,7 +1321,12 @@ async def test_live_session(app: Harness, monkeypatch: pytest.MonkeyPatch) -> No
     with auth.profile(app.cfg, True) as path:
         async with asyncio.timeout(10), asyncio.TaskGroup() as group:
             group.create_task(sign_in())
-            assert await auth.check_session(app.cfg, path, login=True) == "VALID"
+            assert (
+                await auth.check_session(
+                    app.cfg, path, login=True, driver=auth.BrowserDriver(open_context=simulate)
+                )
+                == "VALID"
+            )
         assert launches == [False, True] and len(opened) == 2 and all(p.is_closed() for p in opened)
         assert opened[1].url == "about:blank"
         exports.assert_not_called()
@@ -1359,13 +1454,16 @@ async def test_observation_batches() -> None:
         incomplete_unsupported_content=1,
     )
     between = response("/graphql", mixed)
-    with monitor.batch():
-        pending = response("/graphql", mixed)
+
+    async def first_batch() -> MagicMock:
+        item = response("/graphql", mixed)
         await listeners["response"](between)
         between.json.assert_not_awaited()
         finish.set()
         await task
-        following = monitor.drain()[1]
+        return item
+
+    pending, _, following = await monitor.run(first_batch)
     assert (
         following["unassigned_graphql"]
         == following["incomplete_pending"]
@@ -1373,11 +1471,11 @@ async def test_observation_batches() -> None:
         == 1
     )
     assert not following["graphql_checked"] and not following["graphql_errors"]
-    with monitor.batch():
-        await listeners["response"](pending)
-        assert not any(monitor.drain()[1].values()) and counts["graphql_errors"] == 3
+    _, _, empty = await monitor.run(lambda: listeners["response"](pending))
+    assert not any(empty.values()) and counts["graphql_errors"] == 3
     assert counts["graphql_incomplete"] == sum(v for k, v in counts.items() if k.startswith("incomplete_"))
     monitor.close()
+    assert page.remove_listener.call_count == len(listeners)
 
 
 async def test_panel_outside_frame(app: Harness) -> None:
@@ -1723,7 +1821,8 @@ async def test_counted_button(app: Harness, monkeypatch: pytest.MonkeyPatch) -> 
     )
     live = LivePage(app.cfg, app.conn, app.page, count(1), load_cfg=lambda: injected)
     try:
-        assert (await live.act(Act([click]))).ok
+        outcome = await live.execute(Act([click]))
+        assert outcome.result and outcome.result.ok
     finally:
         await live.close()
 
@@ -1885,7 +1984,7 @@ async def test_field_observation(numbers: Harness) -> None:
     from dokimos.core.models import FieldState
 
     target = await number_ref(numbers)
-    before = numbers.conn.total_changes
+    before = numbers.conn.execute("PRAGMA data_version").fetchone()[0]
     frame = numbers.page.frames[-1]
     await frame.evaluate("""() => {
         console.error('hidden-sentinel');
@@ -1900,7 +1999,7 @@ async def test_field_observation(numbers: Harness) -> None:
     assert not result.errors_observed and not result.current_url and not result.screenshot_path
     assert not any(s in str(result) for s in ["5273", "1734", "9817", "hidden-sentinel"])
     assert await frame.evaluate("edits") == 0
-    assert numbers.conn.total_changes == before
+    assert numbers.conn.execute("PRAGMA data_version").fetchone()[0] == before
     assert not list(Path(".dokimos").glob("runs/*"))
 
 
@@ -1970,7 +2069,7 @@ async def test_field_delivery(numbers: Harness) -> None:
         assert not (await numbers.act([Step("field_state", target)])).ok
     for _ in range(6):
         await numbers.snapshot()
-    await numbers.live.close()
+    await numbers.close()
 
 
 async def test_field_group_states(numbers: Harness) -> None:

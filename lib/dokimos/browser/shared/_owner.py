@@ -8,7 +8,7 @@ import socket
 import sqlite3
 import sys
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import ExitStack, closing, suppress
 from itertools import count
 from pathlib import Path
@@ -32,8 +32,8 @@ from dokimos.browser.shared._registry import (
     peer,
     require_native,
 )
-from dokimos.core.config import WorkspaceConfig, load_config
-from dokimos.core.models import Snapshot
+from dokimos.core.config import App, WorkspaceConfig, load_config
+from dokimos.core.models import Act, Snapshot
 from dokimos.store import db
 
 UNRESOLVED = "Shared browser cleanup unresolved. Do not remove locks. Use /dokimos:setup."
@@ -75,12 +75,9 @@ class ChromePort(Protocol):
         self,
         cfg: WorkspaceConfig,
         profile: Path,
-        profile_info: os.stat_result,
         *,
-        stop: asyncio.Event,
         on_pinned: Callable[[Process], None],
-        on_exit: Callable[[], None],
-        on_disconnect: Callable[[], None],
+        on_stop: Callable[[], None],
     ) -> BrowserContext: ...
 
     async def close(self, *, on_unresolved: Callable[[], None]) -> bool: ...
@@ -89,15 +86,18 @@ class ChromePort(Protocol):
 class PlaywrightChrome:
     """Default ChromePort launching native Linux Chrome via Playwright + pidfd pinning."""
 
-    def __init__(self) -> None:
-        self._attempted = False
+    def __init__(
+        self,
+        *,
+        start_playwright: Callable[[], Any] = async_playwright,
+        can_launch: Callable[[], bool] | None = None,
+    ) -> None:
+        self._start_playwright, self._can_launch = start_playwright, can_launch
+        self._attempted = self._context_open = self._pinned = False
         self._pw: Playwright | None = None
         self._context: BrowserContext | None = None
         self._cdp: CDPSession | None = None
-        self._context_open = False
-        self._pinned = False
-        self._exited = asyncio.Event()
-        self._disconnected = asyncio.Event()
+        self._exited, self._disconnected = asyncio.Event(), asyncio.Event()
         self._handle: int | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
 
@@ -109,39 +109,31 @@ class PlaywrightChrome:
         self,
         cfg: WorkspaceConfig,
         profile: Path,
-        profile_info: os.stat_result,
         *,
-        stop: asyncio.Event,
         on_pinned: Callable[[Process], None],
-        on_exit: Callable[[], None],
-        on_disconnect: Callable[[], None],
+        on_stop: Callable[[], None],
     ) -> BrowserContext:
         def mark_exit() -> None:
             self._exited.set()
-            on_exit()
+            on_stop()
 
         def mark_disconnect(_: object) -> None:
             self._disconnected.set()
-            on_disconnect()
+            on_stop()
 
-        self._pw = await async_playwright().start()
+        profile_info = profile.lstat()
+        self._pw = await self._start_playwright().start()
         if (
-            stop.is_set()
+            (self._can_launch is not None and not self._can_launch())
             or not os.path.samestat(profile_info, profile.lstat())
             or os.path.lexists(profile / "SingletonLock")
         ):
             raise ValueError(BLOCKED)
         self._attempted = True
-        context = await self._pw.chromium.launch_persistent_context(
-            profile,
-            **auth.launch_options(cfg, headless=False),
-            chromium_sandbox=True,
-            handle_sigint=False,
-            handle_sighup=False,
-            handle_sigterm=False,
-        )
-        self._context = context
-        self._context_open = True
+        opts = auth.launch_options(cfg, headless=False)
+        opts.update(chromium_sandbox=True, handle_sigint=False, handle_sighup=False, handle_sigterm=False)
+        context = await self._pw.chromium.launch_persistent_context(profile, **opts)
+        self._context, self._context_open = context, True
         chrome = context.browser
         if not chrome:
             context.on("close", mark_disconnect)
@@ -151,18 +143,15 @@ class PlaywrightChrome:
         processes = await self._cdp.send("SystemInfo.getProcessInfo")
         (pid,) = [p["id"] for p in processes["processInfo"] if p["type"] == "browser"]
         identity, handle = pin_browser(pid, profile)
-        loop = asyncio.get_running_loop()
-        self._loop = loop
-        self._handle = handle
-        loop.add_reader(handle, mark_exit)
-        self._pinned = True
+        self._loop, self._handle, self._pinned = asyncio.get_running_loop(), handle, True
+        self._loop.add_reader(handle, mark_exit)
         on_pinned(identity)
         return context
 
     async def close(self, *, on_unresolved: Callable[[], None]) -> bool:
-        if self._context and self._cdp and not self._exited.is_set() and not self._disconnected.is_set():
-            await auth.flush_saved_writes(self._context)
         if self._cdp and not self._exited.is_set() and not self._disconnected.is_set():
+            if self._context:
+                await auth.flush_saved_writes(self._context)
             with suppress(Error, TimeoutError):
                 async with asyncio.timeout(5):
                     await self._cdp.send("Browser.close")
@@ -192,9 +181,7 @@ class _Guard(ExitStack):
 
     def __init__(self, context: BrowserContext, *, swapping: bool):
         super().__init__()
-        self.context = context
-        self.swapping = swapping
-        self.unexpected = False
+        self.context, self.swapping, self.unexpected = context, swapping, False
         self.created: list[Page] = []
         self._on(context, "page", self._created)
         self._on(context, "dialog", self._stop)
@@ -225,6 +212,22 @@ class _Guard(ExitStack):
             raise ValueError(RESET if self.swapping else LOGIN)
 
 
+def _install_signals(loop: asyncio.AbstractEventLoop, handler: Callable[[], None]) -> None:
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        loop.add_signal_handler(sig, handler)
+
+
+class OwnerEnv(msgspec.Struct, frozen=True):
+    database: Path = DATABASE
+    load_cfg: Callable[[], WorkspaceConfig] = load_config
+    check_host: Callable[[WorkspaceConfig], None] = require_native
+    verify_page: Callable[[Page, App], Awaitable[str]] = auth.verify_page
+    install_signals: Callable[[asyncio.AbstractEventLoop, Callable[[], None]], None] = _install_signals
+
+
+DEFAULT_ENV = OwnerEnv()
+
+
 class Owner:
     def __init__(
         self,
@@ -234,36 +237,29 @@ class Owner:
         starter: int,
         *,
         chrome: ChromePort | None = None,
+        env: OwnerEnv = DEFAULT_ENV,
     ):
         if hello.identity is None:
             raise ValueError(BLOCKED)
-        self.reg = reg
-        self.cfg = cfg
+        self.reg, self.cfg, self.challenge, self.starter = reg, cfg, hello.challenge, starter
         self.record = Record(hello.identity, Process.read(os.getpid()))
-        self.challenge = hello.challenge
-        self.starter = starter
-        self._chrome: ChromePort = chrome or PlaywrightChrome()
+        self._env = env
         self._generations = count(secrets.randbits(40) + 1)
         self.attached: asyncio.StreamWriter | None = None
         self.releasing: asyncio.StreamWriter | None = None
         self.connections: set[asyncio.StreamWriter] = set()
-        self.stop = asyncio.Event()
-        self.idle = asyncio.Event()
+        self.stop, self.idle = asyncio.Event(), asyncio.Event()
         self.idle.set()
+        self._chrome: ChromePort = chrome or PlaywrightChrome(can_launch=lambda: not self.stop.is_set())
         self.resources = ExitStack()
         self._conn: sqlite3.Connection | None = None
         self._context: BrowserContext | None = None
         self._live: LivePage | None = None
         self._prior: Counter[str] = Counter()
-        self._login_required = False
-        self._verified_reset = False
+        self._login_required = self._verified_reset = False
         self._reset_error: str | None = None
         self._profile: Path
         self._profile_info: os.stat_result
-
-    @property
-    def live(self) -> LivePage | None:
-        return self._live
 
     def _pinned(self, identity: Process) -> None:
         self.record = msgspec.structs.replace(self.record, chrome=identity)
@@ -271,40 +267,30 @@ class Owner:
 
     def _boundary(self) -> None:
         if self._live:
-            self._prior.update(self._live.checkpoint("client or operation changed"))
+            self._prior.update(self._live.drain_background(clear_snapshot="client or operation changed"))
 
     def stopped(self) -> str | None:
         if self._login_required:
             return LOGIN
         if self._verified_reset:
             return RESET
-        if self._live is None:
+        if self._live is None or self._reset_error:
             return self._reset_error or RESET
-        if self._live.check_expiry():
-            return SAVED_EXPIRY
-        if self._live.stopped:
-            return TAB_STOP
-        if self._live.is_closed or self._live.outside_app:
-            self._reset_error = RESET
-        return self._reset_error
+        if reason := self._live.health_error():
+            if reason == RESET:
+                self._reset_error = RESET
+            return reason
+        return None
 
     async def start_page(self, login: bool, notice: Callable[[str], None]) -> None:
-        if DATABASE.is_symlink() or DATABASE.parent.is_symlink():
+        if self._env.database.is_symlink() or self._env.database.parent.is_symlink():
             raise ValueError(auth.SETUP)
         self._profile = self.resources.enter_context(auth.profile(self.cfg, login))
         self._profile_info = self._profile.lstat()
-        self._conn = self.resources.enter_context(closing(db.connect(DATABASE)))
+        self._conn = self.resources.enter_context(closing(db.connect(self._env.database)))
         # Never cancel Chrome halfway through launch: establish ownership before unwinding.
         opening = asyncio.create_task(
-            self._chrome.launch(
-                self.cfg,
-                self._profile,
-                self._profile_info,
-                stop=self.stop,
-                on_pinned=self._pinned,
-                on_exit=self.stop.set,
-                on_disconnect=self.stop.set,
-            )
+            self._chrome.launch(self.cfg, self._profile, on_pinned=self._pinned, on_stop=self.stop.set)
         )
         try:
             context = await asyncio.shield(opening)
@@ -314,7 +300,9 @@ class Owner:
             raise
         self._context = context
         page = await auth.initial_page(context, login, notice)
-        self._live = LivePage(self.cfg, self._conn, page, self._generations)
+        self._live = LivePage(
+            self.cfg, self._conn, page, self._generations, reset_hint=RESET, load_cfg=self._env.load_cfg
+        )
 
     async def swap(self, cfg: WorkspaceConfig) -> None:
         assert self._context is not None and self._live is not None and self._conn is not None  # noqa: S101
@@ -327,7 +315,7 @@ class Owner:
         old = self._context.pages
         async with asyncio.timeout(30):
             with _Guard(self._context, swapping=True) as guard:
-                with old_live.paused():
+                with old_live.suspend_tab_watch():
                     new = await self._context.new_page()
                     guard.check(new, [*old, new])
                     await old_live.close()
@@ -335,34 +323,40 @@ class Owner:
                     for page in old:
                         await page.close()
                         guard.check(new, [p for p in old if not p.is_closed()] + [new])
-                    self._prior.update(old_live.checkpoint("client or operation changed"))
+                    self._prior.update(
+                        old_live.drain_background(clear_snapshot="client or operation changed")
+                    )
                     if new.url != "about:blank" or not await new.evaluate("!opener && history.length === 1"):
                         raise ValueError(RESET)
                     self.cfg = cfg
-                    self._live = LivePage(cfg, self._conn, new, self._generations)
+                    self._live = LivePage(
+                        cfg, self._conn, new, self._generations, reset_hint=RESET, load_cfg=self._env.load_cfg
+                    )
                     guard.check(new, [new])
         self._reset_error = None
         self._verified_reset = False
 
     async def _personal_login(self, guard: _Guard, notice: Callable[[str], None]) -> None:
-        assert self._context is not None and self._live is not None  # noqa: S101
-        tab = await self._context.new_page()
+        context, live = self._context, self._live
+        assert context is not None and live is not None  # noqa: S101
+        tab = await context.new_page()
         try:
-            guard.check(tab, [self._live.page, tab])
+            guard.check(tab, [live.page, tab])
             notice("Sign in personally in the new tab, then close that tab when ready. Do not close Chrome.")
             response = await tab.goto(self.cfg.app.base_url, wait_until="domcontentloaded")
             if not response or not response.ok:
                 raise ValueError(LOGIN)
-            while not tab.is_closed():
-                if guard.unexpected:
-                    raise ValueError(LOGIN)
-                await asyncio.sleep(0.1)
-            if self._context.pages != [self._live.page]:
-                notice("Close the extra tabs to finish sign-in.")
-            while self._context.pages != [self._live.page]:
-                if guard.unexpected:
-                    raise ValueError(LOGIN)
-                await asyncio.sleep(0.1)
+            waits: tuple[tuple[Callable[[], bool], str], ...] = (
+                (lambda: not tab.is_closed(), ""),
+                (lambda: context.pages != [live.page], "Close the extra tabs to finish sign-in."),
+            )
+            for check, prompt in waits:
+                if prompt and check():
+                    notice(prompt)
+                while check():
+                    if guard.unexpected:
+                        raise ValueError(LOGIN)
+                    await asyncio.sleep(0.1)
         finally:
             if not tab.is_closed():
                 await tab.close()
@@ -376,7 +370,7 @@ class Owner:
         self._boundary()
         self._login_required = True
         with _Guard(self._context, swapping=False) as guard:
-            with self._live.paused():
+            with self._live.suspend_tab_watch():
                 try:
                     if login:
                         await self._personal_login(guard, notice)
@@ -384,7 +378,7 @@ class Owner:
                     tab = await self._context.new_page()
                     try:
                         guard.check(tab, [self._live.page, tab])
-                        status = await auth.verify_page(tab, self.cfg.app)
+                        status = await self._env.verify_page(tab, self.cfg.app)
                         guard.check(tab, [self._live.page, tab])
                     finally:
                         await tab.close()
@@ -403,21 +397,19 @@ class Owner:
             await self.swap(cfg)
             reply = Reply("Shared browser. Replaced managed tabs. Verify sign-in and workspace selection.")
         elif reason := self.stopped():
-            self._live.clear_snapshot()
             return Reply(error=reason, detach=self._live.expired)
-        elif request.action == "snapshot":
-            reply = Reply(await self._live.snapshot(request.snapshot or Snapshot()))
-            if reason := self.stopped():
-                self._live.clear_snapshot()
-                return Reply(error=reason, detach=self._live.expired)
-        elif request.action == "act" and request.act is not None:
-            result = await self._live.act(request.act)
-            if reason := self.stopped():
-                self._live.clear_snapshot()
-                result = msgspec.structs.replace(
-                    result, ok=False, error=reason, auth_expired=self._live.expired
-                )
-            reply = Reply(result=result, detach=self._live.expired)
+        elif request.action == "snapshot" or (request.action == "act" and request.act is not None):
+            cmd: Snapshot | Act = request.act if request.act is not None else (request.snapshot or Snapshot())
+            outcome = await self._live.execute(cmd)
+            if (outcome.error or (outcome.result and outcome.result.error)) == RESET:
+                self._reset_error = RESET
+            if outcome.error:
+                return Reply(error=outcome.error, detach=self._live.expired)
+            reply = (
+                Reply(result=outcome.result, detach=self._live.expired)
+                if outcome.result is not None
+                else Reply(outcome.text)
+            )
         else:
             raise ValueError(RESET)
         if self._prior:
@@ -430,22 +422,21 @@ class Owner:
 
     def settings(self, request: Request, attached: bool) -> WorkspaceConfig:
         try:
-            cfg = load_config()
+            cfg = self._env.load_cfg()
         except (OSError, ValueError) as exc:
             if attached and request.action in ("snapshot", "act"):
                 return self.cfg
             raise ValueError(auth.SETUP) from exc
         if Identity.current(cfg, self.record.identity.build) != self.record.identity:
             raise ValueError(MISMATCH)
-        require_native(cfg)
+        self._env.check_host(cfg)
         return cfg
 
     async def perform(self, request: Request, writer: asyncio.StreamWriter) -> Reply:
         def notice(text: str) -> None:
             send(writer, Reply(text, notice=True))
 
-        login = request.action == "login"
-        control = request.action in ("status", "login")
+        login, control = request.action == "login", request.action in ("status", "login")
         try:
             cfg = self.settings(request, self.attached is writer)
             async with asyncio.timeout(auth.LOGIN_TIMEOUT if login else auth.LOGIN_TIMEOUT + 30):
@@ -594,8 +585,7 @@ class Owner:
 
     async def run(self, listener: socket.socket, starter: socket.socket) -> None:
         loop = asyncio.get_running_loop()
-        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
-            loop.add_signal_handler(sig, self.stop.set)
+        self._env.install_signals(loop, self.stop.set)
         options: dict[str, Any] = {"cleanup_socket": False} if sys.version_info >= (3, 13) else {}
         self.reg.publish(self.record)
         with self.resources:

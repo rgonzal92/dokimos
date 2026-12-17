@@ -1,16 +1,16 @@
-"""Lifecycle-agnostic live page interaction and unified local/shared browser seam."""
+"""Keep one browser session per connection and route commands cleanly across local or shared modes."""
 
 from __future__ import annotations
 
 import asyncio
 import re
 import sqlite3
-import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, AsyncExitStack, suppress
 from itertools import count
 from pathlib import Path
 from secrets import randbits
+from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING, Protocol
 from urllib.parse import urljoin, urlsplit
 
@@ -23,7 +23,7 @@ from dokimos.browser.monitors import Monitor
 from dokimos.browser.snapshot import Snapshot as View
 from dokimos.core.config import FieldRule, WorkspaceConfig, load_config
 from dokimos.core.endpoints import normalize_route
-from dokimos.core.models import Act, Command, MacroStep, Outcome, Reset, Snapshot, StepResult
+from dokimos.core.models import Act, Command, MacroStep, Outcome, Reset, Snapshot, StepResult, opt_str
 from dokimos.core.sanitize import fence, mask
 from dokimos.store import db
 from dokimos.store import navigation as nav
@@ -43,13 +43,15 @@ TAB_STOP = (
 
 class BrowserPort(Protocol):
     async def execute(self, command: Command) -> Outcome: ...
+
     async def close(self) -> None: ...
 
 
 class SharedTransport(Protocol):
-    @property
-    def lost(self) -> bool: ...
+    lost: bool
+
     async def call(self, request: Request) -> Reply: ...
+
     def close(self) -> None: ...
 
 
@@ -60,14 +62,14 @@ def _save_png(run_id: str, prefix: str, png: bytes) -> str:
         directory.mkdir(mode=0o700, exist_ok=True)
         if directory.is_symlink():
             raise ValueError("Unsafe screenshot folder.")
-    with tempfile.NamedTemporaryFile(
+    with NamedTemporaryFile(
         dir=folder, prefix=f"{prefix}-{db.now_ms()}-", suffix=".png", delete=False
     ) as stream:
         stream.write(png)
         return str(folder / Path(stream.name).name)
 
 
-def _validate_batch(cmd: Act) -> str | None:
+def validate_act(cmd: Act) -> str | None:
     if not 1 <= len(cmd.steps) <= 20 or not re.fullmatch(r"[a-zA-Z0-9][\w.-]{0,79}", cmd.run_id):
         raise ValueError("Use 1 to 20 steps and a simple run ID.")
     if any(step.op == "field_state" for step in cmd.steps):
@@ -81,19 +83,19 @@ def _validate_batch(cmd: Act) -> str | None:
             return "Use field_state alone with only a target ref and no screenshot."
         return None
     for step in cmd.steps:
-        blank = not (step.target or "").strip()
-        if step.op == "goto" and (blank or step.scope is not None or step.value is not None):
+        blank, scope, val = not (step.target or "").strip(), opt_str(step.scope), opt_str(step.value)
+        if step.op == "goto" and (blank or scope is not None or val is not None):
             return "Put goto URL in target. Omit scope and value."
         if blank:
             if step.op == "wait":
                 return "Give wait a visible target like text:Details."
-            if step.op == "press" and step.scope is not None:
+            if step.op == "press" and scope is not None:
                 return "Scoped press needs a target and a key in value."
     return None
 
 
 class LivePage:
-    """Interact with one already-open Playwright page without owning browser lifecycle."""
+    """Interact with one already-open Playwright page, owning health, snapshots and passive monitoring."""
 
     def __init__(
         self,
@@ -103,51 +105,25 @@ class LivePage:
         generations: Iterator[int],
         *,
         expiry_hint: str = SAVED_EXPIRY,
+        reset_hint: str | None = None,
         load_cfg: Callable[[], WorkspaceConfig] = load_config,
     ) -> None:
-        self.cfg = cfg
-        self.conn = conn
-        self.page = page
-        self.expiry_hint = expiry_hint
-        self._load_cfg = load_cfg
-        self.expired = False
+        self.cfg, self.conn, self.page = cfg, conn, page
+        self.expiry_hint, self._reset_hint, self._load_cfg = expiry_hint, reset_hint, load_cfg
+        self.expired, self._sticky_reset = False, False
         self._location: tuple[str, str | None, int] = ("", None, 0)
         page.set_default_timeout(4000)
         page.set_default_navigation_timeout(30000)
         self._view = View(page, generations)
         self._monitor = Monitor(page, cfg.app, testing=True)
 
-    @property
-    def stopped(self) -> bool:
-        return self._monitor.stopped
-
-    @property
-    def is_closed(self) -> bool:
-        return self.page.is_closed()
-
-    @property
-    def outside_app(self) -> bool:
-        return self.page.url != "about:blank" and not self.cfg.app.allowed(self.page.url)
-
-    def check_expiry(self) -> bool:
-        if self._monitor.expired or self.cfg.app.signing_in(self.page.url):
-            self.expired = True
-        return self.expired
-
-    def clear_snapshot(self, reason: str = "frame navigated") -> None:
-        self._view.clear(reason)
-
-    def checkpoint(self, reason: str = "client or operation changed") -> dict[str, int]:
-        self._view.clear(reason)
-        return self._monitor.checkpoint()
-
-    def paused(self) -> AbstractContextManager[None]:
+    def suspend_tab_watch(self) -> AbstractContextManager[None]:
         return self._monitor.paused()
 
-    def take_documents(self) -> dict[str, int]:
-        return self._monitor.take_documents()
-
-    def take_unassigned(self) -> dict[str, int]:
+    def drain_background(self, *, clear_snapshot: str | None = None) -> dict[str, int]:
+        if clear_snapshot is not None:
+            self._view.clear(clear_snapshot)
+            return self._monitor.checkpoint()
         return self._monitor.take_unassigned()
 
     async def close(self) -> None:
@@ -156,21 +132,30 @@ class LivePage:
         finally:
             self._monitor.close()
 
-    def _blocked_reason(self) -> str | None:
-        if self.expired:
-            return self.expiry_hint
-        return TAB_STOP if self._monitor.stopped else None
-
-    def _single_page(self) -> None:
-        if self._monitor.stopped:
-            raise ValueError(TAB_STOP)
-
-    async def _check_page(self) -> None:
-        if self.check_expiry() or self.page.is_closed():
+    def health_error(self, *, check_url: bool = True, check_tab: bool = True) -> str | None:
+        if self._monitor.expired or self.cfg.app.signing_in(self.page.url):
+            self.expired = True
+        reason = (
+            self.expiry_hint if self.expired else TAB_STOP if (check_tab and self._monitor.stopped) else None
+        )
+        outside_msg = "Outside configured application. Call browser_reset."
+        if not reason and (check_url or self._reset_hint):
+            closed = self.page.is_closed()
+            outside = (
+                not closed and self.page.url != "about:blank" and not self.cfg.app.allowed(self.page.url)
+            )
+            if closed or outside:
+                self._sticky_reset = bool(self._reset_hint)
+                reason = self._reset_hint or ("Window closed. Call browser_reset." if closed else outside_msg)
+            elif self._sticky_reset:
+                reason = self._reset_hint
+        if reason and reason != outside_msg:
             self._view.clear()
-            raise ValueError(self.expiry_hint if self.expired else "Window closed. Call browser_reset.")
-        if self.outside_app:
-            raise ValueError("Outside configured application. Call browser_reset.")
+        return reason
+
+    async def _check_page(self, *, check_tab: bool = True) -> None:
+        if reason := self.health_error(check_tab=check_tab):
+            raise ValueError(reason)
         await self._monitor.watch_windows(self.page)
 
     def _current_location(self) -> tuple[str, str | None, int]:
@@ -200,135 +185,145 @@ class LivePage:
         except (OSError, ValueError):
             return None
 
-    async def snapshot(self, cmd: Snapshot) -> str:
-        if reason := self._blocked_reason():
-            raise ValueError(reason)
-        self._single_page()
-        await self._check_page()
-        intents = []
-        if cmd.cursor is None and cmd.find is None:
-            intents = [item.intent for item in nav.list_locators(self.conn, self._current_location()[2])]
-        text = await self._view.capture(
-            intents, cmd.scope, cmd.max_lines, cmd.cursor, cmd.find, rule=self._capture_rule()
-        )
-        self._single_page()
-        return text
+    async def execute(self, cmd: Snapshot | Act) -> Outcome:
+        if isinstance(cmd, Snapshot):
+            await self._check_page()
+            intents = []
+            if cmd.cursor is None and cmd.find is None:
+                intents = [item.intent for item in nav.list_locators(self.conn, self._current_location()[2])]
+            text = await self._view.capture(
+                intents, cmd.scope, cmd.max_lines, cmd.cursor, cmd.find, rule=self._capture_rule()
+            )
+            if reason := self.health_error():
+                return Outcome(error=reason)
+            return Outcome(text=text)
+        if reason := self.health_error(check_url=False) or validate_act(cmd):
+            return Outcome(
+                result=StepResult(
+                    False,
+                    0,
+                    "",
+                    auth_expired=self.expired,
+                    error=reason,
+                    evidence=self._monitor.take_documents() or None,
+                )
+            )
+        if cmd.steps[0].op == "field_state":
+            return Outcome(result=await self._observe(cmd.steps[0]))
+        return Outcome(result=await self._execute(cmd))
 
     async def _control(
         self, step: MacroStep, route: str | None, page_id: int
     ) -> tuple[str | None, str | None]:
         target = await locators.control(self._view, self.conn, step, route, page_id, load_cfg=self._load_cfg)
-        self._single_page()
+        if self._monitor.stopped:
+            raise ValueError(TAB_STOP)
+        val = opt_str(step.value)
         if step.op == "wait":
             await target.element.wait_for(state="visible")
         elif step.op == "click":
             await target.element.click()
-        elif step.value is None:
+        elif val is None:
             raise ValueError("This step requires a value.")
-        elif step.op == "fill":
-            await target.element.fill(step.value)
-        elif step.op == "select":
-            await target.element.select_option(step.value)
-        elif step.op == "press":
-            await target.element.press(step.value)
+        elif step.op in ("fill", "select", "press"):
+            await getattr(target.element, "select_option" if step.op == "select" else step.op)(val)
         else:
             raise ValueError("Unknown operation.")
         return target.commit(self.conn)
 
     async def _observe(self, step: MacroStep) -> StepResult:
-        async def check() -> None:
-            await self._check_page()
-            self._single_page()
-
-        with self._monitor.batch():
-            state = await self._view.observe_field(
-                step.target or "", lambda: self._load_cfg().field_state, check=check
+        state, _, counts = await self._monitor.run(
+            lambda: self._view.observe_field(
+                step.target or "", lambda: self._load_cfg().field_state, check=self._check_page
             )
-            _, counts = self._monitor.drain()
+        )
         if state is None:
-            reason = self._blocked_reason() or "Field state unknown. Check the private rule and fresh ref."
+            reason = (
+                self.health_error(check_url=False)
+                or "Field state unknown. Check the private rule and fresh ref."
+            )
             return StepResult(False, 0, "", auth_expired=self.expired, error=reason, evidence=counts)
+        if blocked := self.health_error(check_url=False):
+            return StepResult(False, 0, "", auth_expired=self.expired, error=blocked, evidence=counts)
         return StepResult(True, 1, "", field_state=state, evidence=counts)
-
-    async def act(self, cmd: Act) -> StepResult:
-        if reason := self._blocked_reason() or _validate_batch(cmd):
-            events = self._monitor.take_documents()
-            return StepResult(False, 0, "", auth_expired=self.expired, error=reason, evidence=events or None)
-        if cmd.steps[0].op == "field_state":
-            return await self._observe(cmd.steps[0])
-        with self._monitor.batch():
-            return await self._execute(cmd)
 
     async def _execute(self, cmd: Act) -> StepResult:
         self._view.cancel_cursor()
-        completed = 0
-        healed: list[str] = []
-        cache: list[tuple[int, str]] = []
-        values: list[str] = []
-        error = path = None
-        url, route, page_id = self._current_location()
-        step = cmd.steps[0]
-        try:
-            for position, step in enumerate(cmd.steps, 1):
-                await self._check_page()
-                self._single_page()
-                if step.op == "goto":
-                    dest = urljoin(url or self.cfg.app.base_url, step.target or "")
-                    if not step.target or not self.cfg.app.allowed(dest):
-                        raise ValueError("Navigation blocked. Use a configured application URL.")
-                    await self.page.goto(dest, wait_until="domcontentloaded")
-                elif step.op == "eval":
-                    script = step.value or step.target
-                    if not script:
-                        raise ValueError("Provide a script.")
-                    async with asyncio.timeout(5):
-                        result = await self._view.root(step.scope).evaluate(script)
-                    values.append(fence(msgspec.json.encode(result).decode(), 10, 1000))
-                elif step.op == "press" and not step.target and step.value:
-                    await self.page.keyboard.press(step.value)
+        completed, healed, cache, values = 0, [], [], []
+        error = path = route = None
+        url = ""
+
+        async def run_steps() -> None:
+            nonlocal completed, error, path, url, route
+            url, route, page_id = self._current_location()
+            step = cmd.steps[0]
+            try:
+                for position, step in enumerate(cmd.steps, 1):
+                    await self._check_page()
+                    val, scope = opt_str(step.value), opt_str(step.scope)
+                    if step.op == "goto":
+                        dest = urljoin(url or self.cfg.app.base_url, step.target or "")
+                        if not step.target or not self.cfg.app.allowed(dest):
+                            raise ValueError("Navigation blocked. Use a configured application URL.")
+                        await self.page.goto(dest, wait_until="domcontentloaded")
+                    elif step.op == "eval":
+                        script = val or step.target
+                        if not script:
+                            raise ValueError("Provide a script.")
+                        async with asyncio.timeout(5):
+                            result = await self._view.root(scope).evaluate(script)
+                        values.append(fence(msgspec.json.encode(result).decode(), 10, 1000))
+                    elif step.op == "press" and not step.target and val:
+                        await self.page.keyboard.press(val)
+                    else:
+                        async with asyncio.timeout(4 if step.op == "wait" else None):
+                            outcome, healed_intent = await self._control(step, route, page_id)
+                        if outcome:
+                            cache.append((position, outcome))
+                            if healed_intent:
+                                healed.append(healed_intent)
+                    if step.op != "wait":
+                        await self._monitor.settle()
+                    await self._check_page(check_tab=False)
+                    url, route, page_id = self._current_location()
+                    completed += 1
+                    if self._monitor.stopped:
+                        raise ValueError(TAB_STOP)
+            except ValueError as exc:
+                error = str(exc)
+            except (BrowserTimeout, TimeoutError):
+                if step.op in ("goto", "eval"):
+                    error = f"{step.op} timed out. Check readiness."
                 else:
-                    async with asyncio.timeout(4 if step.op == "wait" else None):
-                        outcome, healed_intent = await self._control(step, route, page_id)
-                    if outcome:
-                        cache.append((position, outcome))
-                        if healed_intent:
-                            healed.append(healed_intent)
-                if step.op != "wait":
-                    await self._monitor.settle()
-                await self._check_page()
-                url, route, page_id = self._current_location()
-                completed += 1
-                self._single_page()
-        except ValueError as exc:
-            error = str(exc)
-        except (BrowserTimeout, TimeoutError):
-            if step.op in ("goto", "eval"):
-                error = f"{step.op} timed out. Check readiness."
-            else:
-                root = self._view.describe_root(step.scope, step.target)
-                error = f"Locator timed out in {root}. Check frame, readiness, visibility and active filters."
-        except (Error, TypeError) as exc:
-            error = (
-                "Invalid selector."
-                if "selector" in str(exc).lower()
-                else "Browser step failed. Take a new snapshot."
-            )
-        expired = self.check_expiry()
-        if expired:
-            error = self.expiry_hint
-        url, route, _ = self._current_location()
-        if (cmd.screenshot or error) and url and not expired:
-            with suppress(Error, OSError, ValueError):
-                fields = "input, textarea, [contenteditable], [autocomplete]"
-                png = await self.page.screenshot(mask=[frame.locator(fields) for frame in self.page.frames])
-                path = await asyncio.to_thread(_save_png, cmd.run_id, "fail" if error else "step", png)
-            if not path and not error:
-                error = "Cannot save the screenshot. Check the local run folder."
-        if expired or self.page.is_closed():
-            self._view.clear()
-        errors, counts = self._monitor.drain()
-        if self._monitor.stopped and not expired:
-            error = TAB_STOP
+                    root = self._view.describe_root(opt_str(step.scope), step.target)
+                    error = (
+                        f"Locator timed out in {root}. Check frame, readiness, visibility and active filters."
+                    )
+            except (Error, TypeError) as exc:
+                error = (
+                    "Invalid selector."
+                    if "selector" in str(exc).lower()
+                    else "Browser step failed. Take a new snapshot."
+                )
+            if self._monitor.expired or self.cfg.app.signing_in(self.page.url):
+                self.expired = True
+            if self.expired:
+                error = self.expiry_hint
+            url, route, _ = self._current_location()
+            if (cmd.screenshot or error) and url and not self.expired:
+                with suppress(Error, OSError, ValueError):
+                    fields = "input, textarea, [contenteditable], [autocomplete]"
+                    masks = [frame.locator(fields) for frame in self.page.frames]
+                    png = await self.page.screenshot(mask=masks)
+                    path = await asyncio.to_thread(_save_png, cmd.run_id, "fail" if error else "step", png)
+                if not path and not error:
+                    error = "Cannot save the screenshot. Check the local run folder."
+            if self.expired or self.page.is_closed():
+                self._view.clear()
+
+        _, errors, counts = await self._monitor.run(run_steps)
+        if post := self.health_error(check_url=False):
+            error = post
         return StepResult(
             ok=not error,
             steps_completed=completed,
@@ -337,7 +332,7 @@ class LivePage:
             healed_locators=tuple(healed),
             errors_observed=errors,
             screenshot_path=path,
-            auth_expired=expired,
+            auth_expired=self.expired,
             error=error,
             eval_results=tuple(values),
             evidence=counts,
@@ -361,34 +356,27 @@ class Browser:
         *,
         load_cfg: Callable[[], WorkspaceConfig] = load_config,
         make_shared: Callable[[WorkspaceConfig, str], SharedTransport] = _default_shared,
+        driver: auth.BrowserDriver = auth.DEFAULT_DRIVER,
     ) -> None:
-        self.database = database
-        self.build = build
-        self._load_cfg = load_cfg
-        self._make_shared = make_shared
+        self.database, self.build = database, build
+        self._load_cfg, self._make_shared, self._driver = load_cfg, make_shared, driver
         self._generations = count(randbits(40) + 1)
         self._conn: sqlite3.Connection | None = None
         self._cfg: WorkspaceConfig | None = None
         self._resources: AsyncExitStack | None = None
         self._live: LivePage | None = None
         self._shared: SharedTransport | None = None
-        self._reload_auth = True
-        self._expired = False
+        self._reload_auth, self._expired = True, False
         self._stopped_reason: str | None = None
         self._reset_error = ""
         self._pending_unassigned: dict[str, int] = {}
 
-    @property
-    def live(self) -> LivePage | None:
-        return self._live
-
     async def _close_live(self, *, keep_unassigned: bool = False) -> None:
         if self._live:
+            taken = self._live.drain_background()
             if keep_unassigned:
-                for key, value in self._live.take_unassigned().items():
+                for key, value in taken.items():
                     self._pending_unassigned[key] = self._pending_unassigned.get(key, 0) + value
-            else:
-                self._live.take_unassigned()
             self._live = None
         if self._resources:
             stack, self._resources = self._resources, None
@@ -415,15 +403,13 @@ class Browser:
         if cfg.browser.shared and (not isinstance(command, Reset) or command.reload_auth):
             if self._conn:
                 self._conn.close()
-                self._conn = None
-            self._cfg = None
+            self._conn, self._cfg = None, None
             if not self._shared or self._shared.lost:
                 self._shared = self._make_shared(cfg, self.build)
         else:
             if self._shared:
                 self._shared.close()
-                self._shared = None
-            self._cfg = cfg
+            self._shared, self._cfg = None, cfg
             if self._conn is None:
                 self._conn = db.connect(self.database)
 
@@ -432,13 +418,11 @@ class Browser:
         self._reset_error = RESET_FAILED
         self._reload_auth = reload_auth
         await self._close_live(keep_unassigned=True)
-        self._expired = False
-        self._stopped_reason = None
+        self._expired, self._stopped_reason = False, None
         async with AsyncExitStack() as stack:
             path = stack.enter_context(auth.profile(self._cfg)) if reload_auth else ""
-            page = await stack.enter_async_context(
-                auth.browser_page(self._cfg, path, self._cfg.browser.headless)
-            )
+            ctx = auth.browser_page(self._cfg, path, self._cfg.browser.headless, driver=self._driver)
+            page = await stack.enter_async_context(ctx)
             live = LivePage(
                 self._cfg,
                 self._conn,
@@ -448,23 +432,20 @@ class Browser:
                 load_cfg=self._load_cfg,
             )
             stack.push_async_callback(live.close)
-            self._live = live
-            self._resources = stack.pop_all()
+            self._live, self._resources = live, stack.pop_all()
         self._reset_error = ""
-        pending = ""
-        if self._pending_unassigned:
-            pending = "\n" + " ".join(f"{k}={v}" for k, v in sorted(self._pending_unassigned.items()))
-            self._pending_unassigned.clear()
+        if not self._pending_unassigned:
+            return ""
+        pending = "\n" + " ".join(f"{k}={v}" for k, v in sorted(self._pending_unassigned.items()))
+        self._pending_unassigned.clear()
         return pending
 
     def _local_blocked(self) -> str | None:
         if self._expired:
             return self._stopped_reason or (SAVED_EXPIRY if self._reload_auth else TEMP_EXPIRY)
-        if self._reset_error:
-            return self._reset_error
-        if self._stopped_reason:
-            return self._stopped_reason
-        if self._live and self._live.stopped:
+        if self._reset_error or self._stopped_reason:
+            return self._reset_error or self._stopped_reason
+        if self._live and self._live.health_error(check_url=False) == TAB_STOP:
             return TAB_STOP
         return None
 
@@ -478,21 +459,16 @@ class Browser:
         if reply.error:
             return Outcome(error=reply.error)
         self._reset_error = ""
-        if isinstance(command, Reset):
-            text = f"{self.build}\n{reply.text}" if self.build else reply.text
+        if isinstance(command, (Reset, Snapshot)):
+            text = f"{self.build}\n{reply.text}" if isinstance(command, Reset) and self.build else reply.text
             return Outcome(text=text)
-        if isinstance(command, Snapshot):
-            return Outcome(text=reply.text)
-        if reply.result is None:
-            return Outcome(error=auth.SETUP)
-        return Outcome(result=reply.result)
+        return Outcome(error=auth.SETUP) if reply.result is None else Outcome(result=reply.result)
 
     async def _finish_live_call(self) -> None:
-        if self._live and (self._live.expired or self._live.is_closed):
+        if self._live and (self._live.expired or self._live.page.is_closed()):
             if self._live.expired:
-                self._expired = True
-                self._stopped_reason = self._live.expiry_hint
-            elif self._live.stopped:
+                self._expired, self._stopped_reason = True, self._live.expiry_hint
+            elif self._live.health_error(check_url=False) == TAB_STOP:
                 self._stopped_reason = TAB_STOP
             await self._close_live()
 
@@ -501,42 +477,28 @@ class Browser:
         if isinstance(command, Reset):
             pending = await self._open_local(command.reload_auth)
             mode = "Saved profile" if command.reload_auth else "Temporary browser without saved sign-in"
-            reset = (
-                f"Detached from shared mode. {mode} opened."
+            head = (
+                "Detached from shared mode."
                 if self._cfg.browser.shared
-                else f"Closed any prior session on this connection. {mode} opened."
+                else "Closed any prior session on this connection."
             )
-            check = "Verify sign-in and workspace selection before protected actions."
-            text = f"{reset} {check}{pending}"
+            text = (
+                f"{head} {mode} opened. Verify sign-in and workspace selection before protected actions."
+                f"{pending}"
+            )
             return Outcome(text=f"{self.build}\n{text}" if self.build else text)
         if isinstance(command, Snapshot):
             if reason := self._local_blocked():
                 return Outcome(error=reason)
-            if not self._live:
-                await self._open_local(self._reload_auth)
-            assert self._live is not None  # noqa: S101 - opened above
-            try:
-                return Outcome(text=await self._live.snapshot(command))
-            finally:
-                await self._finish_live_call()
-        # Act
-        if reason := self._local_blocked() or _validate_batch(command):
-            events = self._live.take_documents() if self._live else None
-            return Outcome(
-                result=StepResult(
-                    False, 0, "", auth_expired=self._expired, error=reason, evidence=events or None
-                )
-            )
+        elif not self._live and command.steps[0].op == "field_state":
+            return Outcome(result=StepResult(False, 0, "", error="Field state needs a current snapshot."))
         if not self._live:
-            if command.steps[0].op == "field_state":
-                return Outcome(result=StepResult(False, 0, "", error="Field state needs a current snapshot."))
             await self._open_local(self._reload_auth)
         assert self._live is not None  # noqa: S101 - opened above
         try:
-            result = await self._live.act(command)
+            return await self._live.execute(command)
         finally:
             await self._finish_live_call()
-        return Outcome(result=result)
 
     async def execute(self, command: Command) -> Outcome:
         if self._reset_error and not isinstance(command, Reset):
@@ -549,11 +511,11 @@ class Browser:
             return Outcome(error=auth.SETUP)
         try:
             self._reset_error = ""
-            if self._shared is not None:
-                return await self._execute_shared(command)
-            if self._cfg is None:
-                return Outcome(error=auth.SETUP)
-            return await self._execute_local(command)
+            if isinstance(command, Act) and self._live is None:
+                reason = (self._local_blocked() if self._shared is None else None) or validate_act(command)
+                if reason:
+                    return Outcome(result=StepResult(False, 0, "", auth_expired=self._expired, error=reason))
+            return await (self._execute_shared(command) if self._shared else self._execute_local(command))
         except ValueError as exc:
             return Outcome(error=str(exc))
         except (Error, OSError, sqlite3.Error):

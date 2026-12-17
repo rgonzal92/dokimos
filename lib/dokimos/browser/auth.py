@@ -8,19 +8,31 @@ import re
 import shutil
 import stat
 import time
-from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import asynccontextmanager, contextmanager, suppress
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import (
+    AbstractAsyncContextManager,
+    AsyncExitStack,
+    asynccontextmanager,
+    contextmanager,
+    suppress,
+)
 from hashlib import sha256
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 from urllib.parse import urlsplit
 
 import msgspec
 
-from dokimos.core.config import App, WorkspaceConfig, personal_storage
+from dokimos.core.config import App, WorkspaceConfig
+from dokimos.core.files import personal_storage
 
 if TYPE_CHECKING:
     from playwright.async_api import BrowserContext, CDPSession, Page
+
+type ContextOpener = Callable[
+    [WorkspaceConfig, Path | str, bool], AbstractAsyncContextManager[BrowserContext]
+]
+type Sleeper = Callable[[float], Awaitable[None]]
 
 LOGIN_TIMEOUT = 600
 LOGIN = "Run /dokimos:setup for personal auth login, then call browser_reset(reload_auth=true)."
@@ -30,20 +42,23 @@ SAVED_WRITE_DRAIN = 8.0
 SAVED_WRITE_GRACE = 0.3
 
 
-def _check(path: Path, mode: int) -> None:
-    info = path.lstat()
-    if info.st_uid != os.getuid() or info.st_mode != mode:
-        raise PermissionError(f"Unsafe ownership, type or permissions on {path.name}")
+class ControlResult(NamedTuple):
+    text: str
+    ok: bool
 
 
-def private_dir() -> Path:
-    return personal_storage(create=True)
+class BrowserDriver(msgspec.Struct, frozen=True):
+    open_context: ContextOpener | None = None
+    sleep: Sleeper | None = None
+    timeout: float = LOGIN_TIMEOUT
+    on_notice: Callable[[str], None] | None = None
+
+
+DEFAULT_DRIVER = BrowserDriver()
 
 
 def profile_id(cfg: WorkspaceConfig) -> str:
-    browser = cfg.browser
-    exe = browser.executable_path
-    origin = urlsplit(cfg.app.base_url)
+    browser, exe, origin = cfg.browser, cfg.browser.executable_path, urlsplit(cfg.app.base_url)
     identity = (
         str(Path.cwd()),
         origin.scheme,
@@ -57,15 +72,17 @@ def profile_id(cfg: WorkspaceConfig) -> str:
 
 @contextmanager
 def profile(cfg: WorkspaceConfig, create: bool = False) -> Iterator[Path]:
-    folder = private_dir() / "profiles"
+    folder = personal_storage(create=True) / "profiles"
     path = folder / profile_id(cfg)
     for part in (folder, path):
         if create:
             part.mkdir(mode=0o700, exist_ok=True)
         try:
-            _check(part, stat.S_IFDIR | 0o700)
+            info = part.lstat()
         except FileNotFoundError as exc:
             raise ValueError("MISSING. " + LOGIN) from exc
+        if info.st_uid != os.getuid() or info.st_mode != stat.S_IFDIR | 0o700:
+            raise PermissionError(f"Unsafe ownership, type or permissions on {part.name}")
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         try:
@@ -80,24 +97,26 @@ def profile(cfg: WorkspaceConfig, create: bool = False) -> Iterator[Path]:
 
 
 async def initial_page(
-    context: BrowserContext, interactive: bool, notify: Callable[[str], None] | None = None
+    context: BrowserContext,
+    interactive: bool,
+    notify: Callable[[str], None] | None = None,
+    *,
+    sleep: Sleeper | None = None,
 ) -> Page:
     import asyncio
 
+    wait = sleep or asyncio.sleep
     if not context.pages:
         return await context.new_page()
     if len(context.pages) != 1 or context.pages[0].url != "about:blank":
         if not interactive:
             raise ValueError("Unexpected restored tabs. Run auth login to recover.")
-        message = "Close restored tabs and confirm by leaving only one about:blank tab."
         if notify:
-            notify(message)
-        else:
-            print(message, flush=True)
+            notify("Close restored tabs and confirm by leaving only one about:blank tab.")
         while len(context.pages) != 1 or context.pages[0].url != "about:blank":
             if not context.pages:
                 raise ValueError("Login cancelled.")
-            await asyncio.sleep(0.25)
+            await wait(0.25)
     return context.pages[0]
 
 
@@ -112,8 +131,7 @@ def browser_available(channel: str, executable: str | None) -> bool:
 
 
 def launch_options(cfg: WorkspaceConfig, *, headless: bool) -> dict[str, Any]:
-    exe = cfg.browser.executable_path
-    vp = cfg.browser.viewport
+    exe, vp = cfg.browser.executable_path, cfg.browser.viewport
     return {
         "executable_path": os.path.expanduser(exe) if exe else None,
         "channel": None if exe else cfg.browser.channel,
@@ -122,10 +140,12 @@ def launch_options(cfg: WorkspaceConfig, *, headless: bool) -> dict[str, Any]:
     }
 
 
-async def flush_saved_writes(context: BrowserContext) -> None:
+async def flush_saved_writes(context: BrowserContext, *, sleep: Sleeper | None = None) -> None:
     import asyncio
 
     from playwright.async_api import Error
+
+    wait = sleep or asyncio.sleep
 
     async def drain(tabs: list[Page]) -> None:
         # localStorage writes stream to Chromium after JS returns; wait until DOMStorage goes quiet.
@@ -136,25 +156,21 @@ async def flush_saved_writes(context: BrowserContext) -> None:
             nonlocal last
             last = time.monotonic()
 
-        events = ("ItemAdded", "ItemUpdated", "ItemRemoved", "ItemsCleared")
         try:
             for tab in tabs:
-                if tab.is_closed():
-                    continue
-                for frame in tab.frames:
+                for frame in () if tab.is_closed() else tab.frames:
                     if not frame.url.startswith(("http://", "https://")):
                         continue
                     with suppress(Error):
                         cdp = await context.new_cdp_session(frame)
                         sessions.append(cdp)
-                        for event in events:
+                        for event in ("ItemAdded", "ItemUpdated", "ItemRemoved", "ItemsCleared"):
                             cdp.on("DOMStorage.domStorage" + event, touch)
                         await cdp.send("DOMStorage.enable")
-            if not sessions:
-                return
-            last = time.monotonic()
-            while (gap := SAVED_WRITE_QUIET - (time.monotonic() - last)) > 0:
-                await asyncio.sleep(gap)
+            if sessions:
+                last = time.monotonic()
+                while (gap := SAVED_WRITE_QUIET - (time.monotonic() - last)) > 0:
+                    await wait(gap)
         finally:
             with suppress(Error, TimeoutError):
                 async with asyncio.timeout(1):
@@ -174,26 +190,36 @@ async def flush_saved_writes(context: BrowserContext) -> None:
                 for tab in tabs:
                     await tab.close()
     # shortcut: Chrome gives no disk-commit signal, use a flush if one becomes available.
-    await asyncio.sleep(SAVED_WRITE_GRACE)
+    await wait(SAVED_WRITE_GRACE)
 
 
 @asynccontextmanager
 async def browser_page(
-    cfg: WorkspaceConfig, path: Path | str, headless: bool, interactive: bool = False
+    cfg: WorkspaceConfig,
+    path: Path | str,
+    headless: bool,
+    interactive: bool = False,
+    *,
+    driver: BrowserDriver = DEFAULT_DRIVER,
 ) -> AsyncIterator[Page]:
     from playwright.async_api import Error, async_playwright
 
     try:
-        async with async_playwright() as pw:
-            async with await pw.chromium.launch_persistent_context(
-                path, **launch_options(cfg, headless=headless)
-            ) as context:
-                page = await initial_page(context, interactive)
-                try:
-                    yield page
-                finally:
-                    if path:
-                        await flush_saved_writes(context)
+        async with AsyncExitStack() as stack:
+            if driver.open_context:
+                context = await stack.enter_async_context(driver.open_context(cfg, path, headless))
+            else:
+                pw = await stack.enter_async_context(async_playwright())
+                opts = launch_options(cfg, headless=headless)
+                context = await stack.enter_async_context(
+                    await pw.chromium.launch_persistent_context(path, **opts)
+                )
+            page = await initial_page(context, interactive, driver.on_notice, sleep=driver.sleep)
+            try:
+                yield page
+            finally:
+                if path:
+                    await flush_saved_writes(context, sleep=driver.sleep)
     except Error as exc:
         if "SingletonLock" in str(exc) or "Opening in existing browser session" in str(exc):
             raise ValueError("BUSY. Browser reported a launch conflict. Check /dokimos:setup.") from exc
@@ -227,36 +253,47 @@ async def verify_page(page: Page, app: App) -> str:
         monitor.close()
 
 
-async def check_session(cfg: WorkspaceConfig, path: Path, *, login: bool = False) -> str:
+async def check_session(
+    cfg: WorkspaceConfig, path: Path, *, login: bool = False, driver: BrowserDriver = DEFAULT_DRIVER
+) -> str:
     import asyncio
 
+    wait = driver.sleep or asyncio.sleep
     if login:
-        async with asyncio.timeout(LOGIN_TIMEOUT), browser_page(cfg, path, False, True) as page:
+        async with (
+            asyncio.timeout(driver.timeout),
+            browser_page(cfg, path, False, True, driver=driver) as page,
+        ):
             response = await page.goto(cfg.app.base_url, wait_until="domcontentloaded")
             if not response or not response.ok:
                 raise ValueError("Could not open the application.")
             while not page.is_closed():
-                await asyncio.sleep(0.25)
+                await wait(0.25)
             if not _eligible(page.url, cfg.app):
                 raise ValueError("Finish sign-in before closing the browser.")
-    async with browser_page(cfg, path, True) as page:
+    async with browser_page(cfg, path, True, driver=driver) as page:
         return await verify_page(page, cfg.app)
 
 
-def control(action: Literal["login", "status"], cfg: WorkspaceConfig, *, live: bool = False) -> int:
+def control(
+    action: Literal["login", "status"],
+    cfg: WorkspaceConfig,
+    *,
+    live: bool = False,
+    driver: BrowserDriver = DEFAULT_DRIVER,
+) -> ControlResult:
     login = action == "login"
     try:
         with profile(cfg, login) as path:
-            if login:
-                print("Sign in personally and close the browser when ready. You have 10 minutes.", flush=True)
+            if login and driver.on_notice:
+                driver.on_notice("Sign in personally and close the browser when ready. You have 10 minutes.")
             status = "UNCHECKED"
             if login or live:
                 import asyncio
 
-                status = asyncio.run(check_session(cfg, path, login=login))
+                status = asyncio.run(check_session(cfg, path, login=login, driver=driver))
     except (ValueError, PermissionError) as exc:
         status = str(exc)
     except TimeoutError:
         status = "Login timed out."
-    print(status)
-    return int(status != "VALID")
+    return ControlResult(status, status == "VALID")

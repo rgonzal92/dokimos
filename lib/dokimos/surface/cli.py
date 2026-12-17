@@ -11,6 +11,7 @@ import sys
 import time
 from collections.abc import Sequence
 from contextlib import closing
+from functools import partial
 from importlib import import_module
 from importlib.util import find_spec
 from pathlib import Path
@@ -100,11 +101,12 @@ def _doctor(live: bool = False) -> int:
             checks[name] = False
 
     try:
-        from dokimos.browser.auth import browser_available, private_dir
+        from dokimos.browser.auth import browser_available
         from dokimos.core.config import load_config
+        from dokimos.core.files import personal_storage
 
         try:
-            private_dir()
+            personal_storage(create=True)
         except (ValueError, PermissionError) as exc:
             checks[str(exc)] = False
         config = load_config(CONFIG)
@@ -386,10 +388,13 @@ def main(prog: str = "dokimos", argv: Sequence[str] | None = None) -> int:
             parser.error("--http-status must be between 100 and 599")
 
     try:
+        notice = partial(print, flush=True)
         if args.command == "browser":
             from dokimos.browser.shared import control as shared_control
 
-            return shared_control("release")
+            text, ok = shared_control("release", on_notice=notice)
+            print(text)
+            return int(not ok)
         if WORK.is_symlink() or DATABASE.is_symlink() or CONFIG.is_symlink():
             parser.error("Use a local workspace without symbolic links")
         if args.command == "init":
@@ -434,9 +439,12 @@ def main(prog: str = "dokimos", argv: Sequence[str] | None = None) -> int:
         if cfg.browser.shared and (args.action == "login" or live):
             from dokimos.browser.shared import control as shared_control
 
-            return shared_control(args.action, cfg, build_info())
-        from dokimos.browser.auth import control
+            result = shared_control(args.action, cfg, build_info(), on_notice=notice)
+        else:
+            from dokimos.browser.auth import BrowserDriver, control
 
-        return control(args.action, cfg, live=live)
+            result = control(args.action, cfg, live=live, driver=BrowserDriver(on_notice=notice))
+        print(result.text)
+        return int(not result.ok)
     except (OSError, sqlite3.Error, ValueError, subprocess.TimeoutExpired) as exc:
         return _handle_error(args, exc)

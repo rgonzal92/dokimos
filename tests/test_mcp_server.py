@@ -588,6 +588,12 @@ position=1
 
 
 async def test_mode_change_requires_new_connection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from collections.abc import AsyncIterator
+    from contextlib import asynccontextmanager
+    from typing import Any
+
+    from playwright.async_api import BrowserContext, async_playwright
+
     from dokimos.browser import auth
     from dokimos.browser.shared import Reply
     from dokimos.core.config import App, WorkspaceConfig
@@ -602,16 +608,33 @@ async def test_mode_change_requires_new_connection(tmp_path: Path, monkeypatch: 
     cfg = WorkspaceConfig(App("https://app.example.test"), BrowserCfg(executable_path=system_browser()))
     with auth.profile(cfg, True):
         pass
+    opened: list[object] = []
+
+    @asynccontextmanager
+    async def tracking_context(
+        c: WorkspaceConfig, path: Path | str, headless: bool
+    ) -> AsyncIterator[BrowserContext]:
+        async with async_playwright() as pw:
+            async with await pw.chromium.launch_persistent_context(
+                path, **auth.launch_options(c, headless=headless)
+            ) as context:
+                opened.append(context)
+                yield context
+
     ok_reply = Reply("<untrusted_evidence>\nok\n</untrusted_evidence>")
     transport = Mock(lost=False, call=AsyncMock(return_value=ok_reply))
     make_shared = Mock(return_value=transport)
-    browser = Browser(tmp_path / "state.db", build_info(), load_cfg=lambda: cfg, make_shared=make_shared)
+    driver = auth.BrowserDriver(open_context=tracking_context)
+    browser = Browser(
+        tmp_path / "state.db", build_info(), load_cfg=lambda: cfg, make_shared=make_shared, driver=driver
+    )
     server = mcp_server.Server(tmp_path / "state.db", browser=browser)
     try:
         snapshot = await server.call(Snapshot())
-        assert not snapshot["isError"] and browser.live
-        page = browser.live.page
-        assert page.context.pages == [page] and page.url == "about:blank"
+        assert not snapshot["isError"] and len(opened) == 1
+        context: Any = opened[0]
+        assert len(context.pages) == 1 and context.pages[0].url == "about:blank"
+        page = context.pages[0]
         await page.set_content('<input value="draft">')
 
         cfg = WorkspaceConfig(cfg.app, BrowserCfg(shared=True, headless=False))
@@ -622,18 +645,21 @@ async def test_mode_change_requires_new_connection(tmp_path: Path, monkeypatch: 
         assert reply and server.build in reply["result"]["content"][0]["text"]
         next_snap = await server.call(Snapshot())
         assert not next_snap["isError"]
-        assert browser.live.page is page and await page.input_value("input") == "draft"
+        assert context.pages == [page] and await page.input_value("input") == "draft"
         make_shared.assert_not_called()
     finally:
         await browser.close()
 
-    fresh_browser = Browser(server.database, server.build, load_cfg=lambda: cfg, make_shared=make_shared)
+    opened.clear()
+    fresh_browser = Browser(
+        server.database, server.build, load_cfg=lambda: cfg, make_shared=make_shared, driver=driver
+    )
     fresh = mcp_server.Server(server.database, browser=fresh_browser)
     try:
         assert not (await fresh.call(Snapshot()))["isError"]
         make_shared.assert_called_once_with(cfg, fresh.build)
         transport.call.assert_awaited_once()
-        assert fresh_browser.live is None
+        assert not opened
     finally:
         await fresh_browser.close()
 

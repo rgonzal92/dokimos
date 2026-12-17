@@ -8,7 +8,7 @@ import stat
 import struct
 import sys
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path
@@ -17,6 +17,7 @@ import msgspec
 
 from dokimos.browser import auth
 from dokimos.core.config import WorkspaceConfig
+from dokimos.core.files import personal_storage
 
 BUSY = "BUSY. Shared browser in use. Wait for the current client or operation to finish."
 BLOCKED = "LOCK_PRESENT. Shared owner or exit uncertain. Do not remove locks. Use /dokimos:setup."
@@ -27,14 +28,15 @@ DISPLAY = "Shared browser requires a display and headless=false. Check /dokimos:
 PROTOCOL = 1
 
 
-def require_native(cfg: WorkspaceConfig) -> None:
+def require_native(cfg: WorkspaceConfig, *, read_proc: Callable[[str], str] | None = None) -> None:
     if sys.platform != "linux" or not cfg.browser.shared:
         raise ValueError(UNAVAILABLE)
     if any(key in os.environ for key in ("WSL_INTEROP", "WSL_DISTRO_NAME", "WSLENV")):
         raise ValueError(WSL)
+    read_text = read_proc or (lambda path: Path(path).read_text())
     try:
-        kernel = Path("/proc/sys/kernel/osrelease").read_text() + Path("/proc/version").read_text()
-        boot = Path("/proc/cmdline").read_text()
+        kernel = read_text("/proc/sys/kernel/osrelease") + read_text("/proc/version")
+        boot = read_text("/proc/cmdline")
         if re.search(r"microsoft|wsl", kernel + boot, re.I) or any(
             os.path.lexists(p) for p in ("/run/WSL", "/proc/sys/fs/binfmt_misc/WSLInterop", "/mnt/wslg")
         ):
@@ -85,9 +87,9 @@ class Record(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     chrome_exit_observed: bool = False
 
 
-def peer(sock: socket.socket) -> int:
+def peer(sock: socket.socket, *, getuid: Callable[[], int] = os.getuid) -> int:
     pid, uid, _ = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-    if uid != os.getuid() or pid <= 0:
+    if uid != getuid() or pid <= 0:
         raise ValueError(BLOCKED)
     return int(pid)
 
@@ -103,7 +105,7 @@ def _file(path: Path, mode: int, fd: int | None = None) -> os.stat_result:
 
 class Registry:
     def __init__(self) -> None:
-        self.root = auth.private_dir()
+        self.root = personal_storage(create=True)
         self.project = str(Path.cwd())
         name = "shared-" + sha256(os.fsencode(self.project)).hexdigest()[:16]
         self.lock = self.root / (name + ".lock")

@@ -15,8 +15,9 @@ from playwright.async_api import ElementHandle, Error, FrameLocator, Page
 from playwright.async_api import Locator as Element
 
 from dokimos.browser.snapshot import Snapshot
-from dokimos.core.config import WorkspaceConfig, load_config, read_allowlist
-from dokimos.core.models import Locator, MacroStep
+from dokimos.core.config import WorkspaceConfig, load_config
+from dokimos.core.files import read_allowlist
+from dokimos.core.models import Locator, MacroStep, opt_str
 from dokimos.core.sanitize import fence, mask
 from dokimos.store import db
 from dokimos.store import navigation as nav
@@ -92,13 +93,13 @@ def _frame(page: Page, chain: str) -> Page | FrameLocator:
 async def _resolve(
     view: Snapshot, conn: sqlite3.Connection, step: MacroStep, page_id: int
 ) -> tuple[Element, Locator | None, bool | None, tuple[str, str] | None]:
-    target = step.target or ""
-    if resolved := view.resolve_ref(target, step.scope):
+    target, scope = step.target or "", opt_str(step.scope)
+    if resolved := view.resolve_ref(target, scope):
         element, role, name = resolved
         if await element.count() != 1:
             raise ValueError("Stale reference (element unavailable). Take a new snapshot.")
         return element, None, False, (role, name)
-    root = view.root(step.scope, allow_iframe_owner=False)
+    root = view.root(scope, allow_iframe_owner=False)
     prefix, _, value = target.partition(":")
     if value:
         if prefix == "testid":
@@ -115,7 +116,7 @@ async def _resolve(
         raise ValueError(
             "Invalid selector. Use role:button:Details, text:Details, testid:search or css:#search."
         )
-    cached = None if ":" in target or step.scope or not page_id else nav.get_locator(conn, page_id, target)
+    cached = None if ":" in target or scope or not page_id else nav.get_locator(conn, page_id, target)
     if not cached:
         raise ValueError("Unknown intent. Take a snapshot or use an explicit selector.")
 
@@ -164,20 +165,22 @@ async def control(
 ) -> Control:
     element, cached, missing, ref_info = await _resolve(view, conn, step, page_id)
 
+    save_as = opt_str(step.save_as)
+
     def finish(el: Element, saved: Locator | None) -> Control:
-        if step.save_as and not saved:
+        if save_as and not saved:
             raise ValueError("No stable anchor for this control.")
         return Control(el, saved, cached)
 
     learning = ref_info is not None and step.op in {"click", "fill", "select"}
-    if not page_id or not (cached or step.save_as or learning):
+    if not page_id or not (cached or save_as or learning):
         return finish(element, None)
     try:
         candidates = load_cfg().counted_controls
     except (OSError, ValueError) as exc:
         raise ValueError("Check counted controls in local settings.") from exc
     configured = any(
-        c.route == route and c.intent == (cached.intent if cached else step.save_as) for c in candidates
+        c.route == route and c.intent == (cached.intent if cached else save_as) for c in candidates
     )
     # A unique exact role-and-name match already proves an ordinary non-numbered label.
     if cached and missing is None and not configured and cached.aria_role and cached.aria_name:
@@ -191,7 +194,7 @@ async def control(
     else:
         role, name = ref_info or ("", "")
         label = f"{role}_{name}" if name else test_id or ""
-        intent = step.save_as or re.sub(r"\W+", "_", label.lower()).strip("_")
+        intent = save_as or re.sub(r"\W+", "_", label.lower()).strip("_")
         async with _disposed(await element.element_handle()) as handle:
             frame = await handle.owner_frame()
             selectors = []
@@ -211,7 +214,7 @@ async def control(
     frame_root = _frame(view.page, chain) if cached else view.page
     numbered = await element.and_(frame_root.get_by_role("button", name=NUMBER)).count()
     counted = configured or numbered or (role == "button" and NUMBER.match(name or ""))
-    if counted and not (cached or step.save_as):
+    if counted and not (cached or save_as):
         return finish(element, None)
     if counted or missing:
         label = await element.evaluate("""el=>el.getAttribute('aria-label') ||
@@ -219,7 +222,7 @@ async def control(
                 ?.textContent).join(' ') || el.innerText || ''""")
         live = " ".join(label.split())
         if counted:
-            eligible = configured and (cached or step.save_as) and (test_id or selector)
+            eligible = configured and (cached or save_as) and (test_id or selector)
             if not eligible or step.op != "click" or not numbered:
                 raise ValueError("Counted reuse requires a configured button and stable ID.")
             if not NUMBER.match(live) or (name and NUMBER.sub("", name) != NUMBER.sub("", live)):
