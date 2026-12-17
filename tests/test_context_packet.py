@@ -270,7 +270,10 @@ def test_no_criteria(tmp_path: Path) -> None:
         assert all(
             term not in text for term in ("BLOCKED", "--paste", "\nCriteria\n", "Keyword matches only")
         )
-    assert "Unsourced cases stay BLOCKED" in (Path(__file__).parents[1] / "skills/test/SKILL.md").read_text()
+    assert (
+        "Unsourced cases stay BLOCKED"
+        in (Path(__file__).parents[1] / "skills/generate-regression/SKILL.md").read_text()
+    )
     with patch("shutil.which", side_effect=AssertionError):
         for raw in ("", "{", '{"fields":[]}', "{}"):
             path.write_text(raw)

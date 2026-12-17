@@ -9,6 +9,7 @@
 | Frame Chain | The ordered selectors for the frames between the page and a control. |
 | Source Map | A local index of an application's pages, declarations, constraints and links across its source files. |
 | Context Packet | A short briefing that combines a ticket or route with local code, controls and findings. |
+| Test Plan | A private, editable list of planned cases saved by a generate command for a later run. It grants no approval and proves nothing until a run checks it. |
 | Constraint | A rule that limits valid inputs or determines when a user can take an action. |
 | Passive Monitor | A listener that records browser and request errors without changing traffic. |
 | Finding | A local record of a confirmed defect, its symptoms and available evidence. |
