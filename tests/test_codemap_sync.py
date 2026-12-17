@@ -113,6 +113,41 @@ def test_multilanguage_sync(tmp_path: Path) -> None:
         assert not conn.execute("PRAGMA foreign_key_check").fetchall()
 
 
+def test_repeated_render_lookups_stay_local(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    for name in ("First", "Second"):
+        (tmp_path / "web" / f"{name}.tsx").write_text(
+            "function Local(){return <span/>}\n"
+            "function Left(){return <Local/>}\n"
+            "function Right(){return <Local/>}"
+        )
+    with closing(db.connect(tmp_path / "index.db")) as conn:
+        with patch.object(store, "_candidates", wraps=store._candidates) as lookup:
+            sync.sync_repos(conn, cfg.repos)
+        assert sum(call.args[2:] == ("Local", "render") for call in lookup.call_args_list) == 2
+        rows = conn.execute(
+            """SELECT s.rel_path,d.rel_path FROM code_edges e
+            JOIN code_nodes s ON s.node_id=e.src JOIN code_nodes d ON d.node_id=e.dst
+            WHERE e.kind='render' AND d.name='Local'"""
+        ).fetchall()
+        assert len(rows) == 4 and all(src == dst for src, dst in rows)
+
+
+def test_scan_rechecks_replaced_parent(tmp_path: Path) -> None:
+    folder = tmp_path / "src"
+    folder.mkdir()
+    for name in ("a.ts", "b.ts", "c.ts"):
+        (folder / name).touch()
+    with patch.object(sync, "git", return_value="src/a.ts\0src/b.ts\0src/c.ts\0gone/x.ts\0"):
+        scan = sync._inputs(tmp_path)
+        assert next(scan) == "src/a.ts"
+        assert next(scan) == "src/b.ts"
+        folder.rename(tmp_path / "moved")
+        folder.symlink_to(tmp_path / "moved")
+        assert not list(scan)
+        assert not list(sync._inputs(tmp_path))
+
+
 def test_removal_exclusions_and_missing_repo(tmp_path: Path) -> None:
     cfg = workspace(tmp_path)
     for directory in sync.SKIP - {".git"}:

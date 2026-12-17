@@ -5,6 +5,7 @@ import re
 import sqlite3
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Set
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -267,15 +268,11 @@ def jumps_for(conn: sqlite3.Connection, keys: Iterable[int]) -> dict[int, int]:
     )
 
 
-def load_links(conn: sqlite3.Connection, keys: set[int] | None = None) -> dict[int, Links]:
-    if keys is not None:
-        sql = "SELECT key,value FROM meta WHERE key IN (SELECT 'source:links:'||value FROM json_each(?))"
-        return {
-            int(k.split(":")[-1]): msgspec.json.decode(v, type=Links)
-            for k, v in conn.execute(sql, (ids(keys),))
-        }
-    sql = "SELECT key,value FROM meta WHERE key GLOB 'source:links:*'"
-    return {int(k.split(":")[-1]): msgspec.json.decode(v, type=Links) for k, v in conn.execute(sql)}
+def load_links(conn: sqlite3.Connection, keys: set[int]) -> dict[int, Links]:
+    sql = "SELECT key,value FROM meta WHERE key IN (SELECT 'source:links:'||value FROM json_each(?))"
+    return {
+        int(k.split(":")[-1]): msgspec.json.decode(v, type=Links) for k, v in conn.execute(sql, (ids(keys),))
+    }
 
 
 def warning_groups(
@@ -583,9 +580,9 @@ def _load_symbols(
     return _LinkState(nodes, files, lookup, links, errors)
 
 
-def _candidates(state: _LinkState, idx: int, target: str, kind: str) -> set[int]:
+def _candidates(state: _LinkState, file: tuple[str, str], target: str, kind: str) -> set[int]:
     nodes, files, lookup = state.nodes, state.files, state.lookup
-    repo, path = files[idx]
+    repo, path = file
     source, _, name = target.rpartition("#")
     if target in state.errors.get((repo, path), {}):
         return set()
@@ -628,7 +625,7 @@ def _candidates(state: _LinkState, idx: int, target: str, kind: str) -> set[int]
         ):
             matches.add(n)
     if not source:
-        return {n for n in matches if files[n] == files[idx]} or matches
+        return {n for n in matches if files[n] == file} or matches
     return matches
 
 
@@ -641,7 +638,7 @@ def _link_fragments(state: _LinkState) -> set[tuple[int, int, str]]:
         for ref in item.fragments:
             bound = {
                 n
-                for n in _candidates(state, idx, ref, "fragment")
+                for n in _candidates(state, file, ref, "fragment")
                 if ref.startswith(".") or "#" not in ref and files[n] == file
             }
             if not bound:
@@ -693,9 +690,14 @@ def _link_references(
     inventory.update((r, posixpath.splitext(p)[0].removesuffix("/index")) for r, p in list(inventory))
     templates = {i for i, s in nodes.items() if s.kind == "api" and "{" in s.name}
     edges: set[tuple[int, int, str]] = set()
+
+    @lru_cache
+    def resolve(file: tuple[str, str], target: str, kind: str) -> set[int]:
+        return _candidates(state, file, target, kind)
+
     for idx, item in nodes.items():
-        repo, path = files[idx]
         file = files[idx]
+        repo, path = file
         references = set(item.refs)
         for kind, target in sorted(references):
             if kind == "import" and ("operation", target) in references:
@@ -729,17 +731,14 @@ def _link_references(
             ):
                 if name == "*" and not error:
                     continue
-                targets = _candidates(state, idx, target, kind)
+                targets = resolve(file, target, kind)
                 if error or (source.startswith(".") and len(targets) != 1):
                     alias = aliases.get(file, {}).get(target)
                     reason = error or ("multiple candidates" if targets else "unknown")
                     if not error and not targets:
                         # A value can have a known definition without a proven callable body.
                         # Trace retains the unresolved use. Don't report a second, failed import.
-                        if (
-                            kind in {"call", "event", "render"}
-                            and len(_candidates(state, idx, target, "import")) == 1
-                        ):
+                        if kind in {"call", "event", "render"} and len(resolve(file, target, "import")) == 1:
                             continue
                         base = (
                             path

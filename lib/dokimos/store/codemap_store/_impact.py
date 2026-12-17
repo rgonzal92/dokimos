@@ -10,6 +10,7 @@ from dokimos.core.endpoints import matches as endpoint_matches
 from dokimos.core.endpoints import normalize_route
 from dokimos.core.sanitize import shown
 from dokimos.store import codemap_store as store
+from dokimos.store import db
 
 
 class ImpactedPage(msgspec.Struct, frozen=True):
@@ -38,6 +39,7 @@ def compute_impact(
     labels = {}
     start = set()
     components = set()
+    operations = set()
     helpers = set()
     unavailable = set()
     endpoints = set()
@@ -59,6 +61,8 @@ def compute_impact(
             continue
         if kind == "component":
             components.add(node)
+        if kind == "operation":
+            operations.add(node)
         if kind == "api" and any(
             endpoint_matches(name, t) or prefix and endpoint_matches(prefix, t) for t in targets
         ):
@@ -75,7 +79,34 @@ def compute_impact(
     graph: dict[int, list[int]] = defaultdict(list)
     business: dict[int, list[int]] = defaultdict(list)
     renders: dict[int, list[int]] = defaultdict(list)
-    links = store.load_links(conn)
+    pages = conn.execute(
+        "SELECT p.*,pn.node_id FROM pages p LEFT JOIN page_nodes pn USING(page_id)"
+    ).fetchall()
+    matched = bool(start) or any(p["route_pattern"] in names for p in pages)
+    has_links = conn.execute("SELECT 1 FROM meta WHERE key GLOB 'source:links:*'").fetchone()
+    sources: set[int] = set()
+    edges: list[sqlite3.Row] = []
+    pending = (start | {p["node_id"] for p in pages if p["node_id"]}) if matched and has_links else set()
+    # Six hops to a matching component, six more from it, plus the boundary's outgoing edges.
+    for _ in range(13):
+        if not pending:
+            break
+        sources.update(pending)
+        batch = conn.execute(
+            """SELECT src,dst,kind FROM code_edges WHERE src IN (SELECT value FROM json_each(?))
+            AND kind NOT IN ('call','event') ORDER BY src,dst""",
+            (store.ids(pending),),
+        ).fetchall()
+        edges.extend(batch)
+        pending = {dst for _, dst, _ in batch} - sources
+    # Rejected resolvers and failed aliases can warn even outside the matched paths.
+    if db.meta(conn, "source:aliases") != "[]":
+        sql = """SELECT key FROM meta WHERE key GLOB 'source:links:*'
+                 AND json_type(value,'$.failed_aliases') IS NOT NULL"""
+        sources.update(int(k.split(":")[-1]) for (k,) in conn.execute(sql))
+    if matched:
+        sources.update(operations)
+    links = store.load_links(conn, sources) if has_links and sources else {}
     selected: dict[int, set[int]] = {}
     rejected: set[int] = set()
     warnings: dict[int, set[str]] = defaultdict(set)
@@ -89,6 +120,9 @@ def compute_impact(
             if unverified:
                 warnings[key].add(store.UNVERIFIED)
         warnings[key].update(fact.issues)
+
+    if not matched:
+        return Impact(chain=tuple(sorted(notes)))
 
     def markers(*paths: tuple[int, ...]) -> str:
         tags = set()
@@ -105,7 +139,9 @@ def compute_impact(
             prefix += "[tentative: multiple matching definitions] "
         return prefix
 
-    for src, dst, kind in conn.execute("SELECT src,dst,kind FROM code_edges ORDER BY src,dst"):
+    # Without link metadata, stream the edges once instead of collecting lookup keys.
+    rows = edges if has_links else conn.execute("SELECT src,dst,kind FROM code_edges ORDER BY src,dst")
+    for src, dst, kind in rows:
         if kind in {"call", "event"} or (dst in helpers and kind != "inner"):
             continue
         if kind == "resolver" and src in selected and dst not in selected[src]:
@@ -117,9 +153,6 @@ def compute_impact(
             business[src].append(dst)
     overflow: set[int] = set()
     forward = store._paths_from(business, start, overflow=overflow)
-    pages = conn.execute(
-        "SELECT p.*,pn.node_id FROM pages p LEFT JOIN page_nodes pn USING(page_id)"
-    ).fetchall()
     roots = {p["node_id"]: p["page_id"] for p in pages if p["route_pattern"] in names and p["node_id"]}
     primary = store._paths_from(renders, set(roots), overflow=overflow)
     declarations = Counter(roots.values())

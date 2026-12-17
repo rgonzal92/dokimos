@@ -46,8 +46,9 @@ def _files(root: Path) -> Iterator[str]:
     else:
         for folder, dirs, files in root.walk():
             dirs[:] = sorted(set(dirs) - SKIP)
+            prefix = "" if folder == root else folder.relative_to(root).as_posix() + "/"
             for name in sorted(files):
-                yield (folder / name).relative_to(root).as_posix()
+                yield prefix + name
 
 
 def config_file(name: str) -> bool:
@@ -64,13 +65,23 @@ def _present(file: Path) -> bool:
 
 
 def _inputs(root: Path) -> Iterator[str]:
+    # Recheck directories on the pre-commit scan, including replacements during parsing.
+    direct: dict[tuple[Path, int, int], bool] = {}
     for path in _files(root):
-        file = root / path
-        if SKIP.intersection(Path(path).parts):
+        if SKIP.intersection(path.split("/")):
             continue
+        file = root / path
         if file.suffix not in SUFFIXES and file.suffix not in ASSETS:
             continue
-        if file.parent.resolve() != file.parent:
+        parent = file.parent
+        try:
+            info = parent.lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        key = parent, info.st_dev, info.st_ino
+        if key not in direct:
+            direct[key] = parent.resolve() == parent
+        if not direct[key]:
             continue
         if file.is_symlink():
             if config_file(file.name):
