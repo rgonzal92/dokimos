@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from bump_version import bump
-from check_release import RECORD, runtime_record
+from check_release import RECORD, code_lines, runtime_record
 from sample_code import fixture_git
 
 CHECK = Path(__file__).with_name("check_release.py")
@@ -103,9 +103,31 @@ def test_requires_distinct_related_commits(tmp_path: Path, base: str) -> None:
     check(tmp_path, base, other, error="ancestor")
 
 
+def test_only_python_docstrings_are_free() -> None:
+    source = '''"""Module
+notes."""
+class Example:
+    "Class notes"
+    async def run(self):
+        """Run notes."""
+        def nested():
+            ("Nested "
+             "notes")
+            return 1
+        return nested()
+'''
+    assert code_lines(source) == 5
+    assert code_lines('def f(): "notes"') == 1
+    assert code_lines('"café"; run()') == 1
+    assert code_lines('"""notes\nend"""; run()') == 1
+    assert code_lines('"""notes"""  # comment') == 0
+    assert code_lines('sql = """SELECT 1\nFROM t"""\n"later string"') == 3
+    assert code_lines('f"hello {name}"\nb"bytes"') == 2
+
+
 def test_production_growth(tmp_path: Path, base: str) -> None:
     version(tmp_path, "0.1.10")
-    put(tmp_path, "hooks/extra.py", "   # comment\n\n" + "pass\n" * 9_998)
+    put(tmp_path, "hooks/extra.py", '   # comment\n\n"""Hook notes."""\n' + "pass\n" * 9_998)
     put(tmp_path, "tests/example.py", "pass\n")
     at_limit = commit(tmp_path)
     put(tmp_path, SERVER, "pass\npass\n")

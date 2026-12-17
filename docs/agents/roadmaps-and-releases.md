@@ -27,7 +27,9 @@ Begin implementation only when the user asks to implement.
 2. Review the four version changes and run `uv lock --check`. Keep dependency versions unchanged
    unless the task requires a dependency change.
 3. Run the checks in `AGENTS.md`. The release check reports production Python lines and the change
-   from the base commit. It excludes blank lines and comments. The limit is 10,000.
+   from the base commit. The 10,000-line limit covers Python files under `lib/` and `hooks/`.
+   It excludes blank lines, comment-only lines and Python module, class and function docstrings.
+   Lines shared with code still count, as do strings used for SQL, scripts and help text.
 
 ## When test times change
 
