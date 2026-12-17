@@ -1,44 +1,139 @@
-"""Read-only evidence for one behavior. Never derive intent from an implementation."""
+"""Read-only Source Map explanations and proofs. Never derive intent from an implementation."""
 
 import re
 import sqlite3
 import time
 from collections import defaultdict
+from collections.abc import Callable, Iterable
+from collections.abc import Set as AbstractSet
 from graphlib import CycleError, TopologicalSorter
+from pathlib import Path
+from typing import Literal
 
-from dokimos.codemap.graph import FOCUS, FORWARD, Graph, Node, Partial, ids
+import msgspec
+
+from dokimos.codemap.graph import ACTIONS, FILLER, FOCUS, GapTier, Graph, Node, Partial, StatusFlag, words
 from dokimos.codemap.impact import api_callers, api_label
-from dokimos.codemap.search import find, note_unavailable, route, shown_pattern
-from dokimos.codemap.search import shown as safe
 from dokimos.core.config import WorkspaceConfig
 from dokimos.core.endpoints import matches as endpoint_matches
 from dokimos.core.models import Effect
-from dokimos.core.sanitize import evidence_text, fence
-from dokimos.store.evidence import PRIVATE, Entry, check_label, fingerprint
+from dokimos.core.sanitize import PRIVATE, evidence_text, fence, shown_pattern
+from dokimos.core.sanitize import shown as safe
+from dokimos.store import codemap_store as store
+from dokimos.store import evidence
+from dokimos.store.evidence import Entry, check_label, fingerprint
 from dokimos.store.findings import normalize_route
 
+STATUS_ORDER: tuple[StatusFlag, ...] = ("offline", "stale", "withheld", "ambiguous", "competing", "conflict")
+_RULE_VALUES = {"", "true", "false", "String", "Int", "Boolean", "Float", "ID"}
+_EFFECT_ACTIONS = {
+    "event",
+    "transition",
+    "calls",
+    "sets",
+    "reads",
+    "writes",
+    "renders",
+    "binds",
+    "displays",
+    "requests",
+    "handles",
+    "throws",
+    "returns",
+}
 
-def title(node: Node) -> str:
+
+class Budget(msgspec.Struct, frozen=True):
+    timeout: float | None = None
+    max_nodes: int = 8000
+    max_links: int = 32000
+    max_settings: int = 256
+    started: float | None = None
+    clock: Callable[[], float] = time.monotonic
+
+    def __post_init__(self) -> None:
+        if (
+            (self.timeout is not None and self.timeout < 0)
+            or self.max_nodes < 1
+            or self.max_links < 0
+            or self.max_settings < 0
+        ):
+            raise ValueError("Budget limits must be non-negative")
+
+
+DEFAULT_BUDGET = Budget()
+
+
+class _Gap(msgspec.Struct, frozen=True):
+    text: str
+    tier: GapTier = 2
+    flag: StatusFlag | None = None
+
+
+class _Fact(msgspec.Struct, frozen=True):
+    text: str
+    tier: Literal[0, 1, 2, 3] = 2
+
+
+class _Collected(msgspec.Struct):
+    facts: list[_Fact]
+    proof: list[str]
+    caller_events: dict[str, bool]
+    highlights: dict[str, str]
+    has_events: bool
+    omitted: int
+
+
+class _Run:
+    """Mutable per-query execution state, kept strictly out of Graph."""
+
+    def __init__(self, budget: Budget, *, continuing: bool) -> None:
+        self.budget = budget
+        self.clock = budget.clock
+        self.started = self.clock() if budget.started is None else budget.started
+        self.timeout_s = budget.timeout if budget.timeout is not None else (1.0 if continuing else 0.25)
+        self.deadline = self.started + self.timeout_s
+        self.stage = "lookup"
+        self.kept: list[str] = []
+        self.gaps: dict[str, _Gap] = {}
+        self.entries: list[tuple[Entry, str]] = []
+
+    def check(self) -> None:
+        if self.clock() > self.deadline:
+            raise Partial(f"{int(round(self.timeout_s * 1000))} ms deadline")
+
+    def add_gap(self, text: str, tier: GapTier = 2, flag: StatusFlag | None = None) -> None:
+        prior = self.gaps.get(text)
+        if prior is None:
+            self.gaps[text] = _Gap(text, tier, flag)
+        elif tier < prior.tier or (flag is not None and prior.flag is None):
+            self.gaps[text] = _Gap(text, min(tier, prior.tier), prior.flag or flag)
+
+    def has_partial_gap(self) -> bool:
+        return any(gap.tier == 0 for gap in self.gaps.values())
+
+    def note_unavailable(self, g: Graph, keys: set[int]) -> None:
+        for idx in g.unavailable.keys() & keys:
+            node = g.nodes[idx]
+            self.add_gap(
+                f"partial: {g.unavailable[idx]} for {safe(node.item.kind)} at {safe(node.site)}. "
+                "Route and conditions unverified, conflict checks incomplete. Check source.",
+                tier=0,
+            )
+
+
+def _title(node: Node) -> str:
     if node.item.kind not in {"api", "route"}:
         return safe(node.item.name)
     return shown_pattern(normalize_route(node.item.name.partition(" ")[0]))
 
 
-def rules(node: Node) -> list[str]:
+def _rules(node: Node) -> list[str]:
     result = []
     for field, kind, value in node.item.rules:
         if kind in {"guard_branch", "authorize"}:
             result.append("guard present" if kind == "guard_branch" else "authorization required")
-        elif kind in {"required", "optional"} and value in {
-            "",
-            "true",
-            "false",
-            "String",
-            "Int",
-            "Boolean",
-            "Float",
-            "ID",
-        }:
+        elif kind in {"required", "optional"} and value in _RULE_VALUES:
             result.append(f"{safe(field)} {kind}")
         elif kind in {"min", "max"} and re.fullmatch(r"-?\d{1,4}", value):
             result.append(f"{safe(field)} {kind} {value}")
@@ -54,32 +149,22 @@ def rules(node: Node) -> list[str]:
     return result
 
 
-def describe(effect: Effect) -> str:
-    if effect.action not in {
-        "event",
-        "transition",
-        "calls",
-        "sets",
-        "reads",
-        "writes",
-        "renders",
-        "binds",
-        "displays",
-        "requests",
-        "handles",
-        "throws",
-        "returns",
-    }:
+def _describe(effect: Effect) -> tuple[str, bool]:
+    if effect.action not in _EFFECT_ACTIONS:
         raise ValueError("Invalid effect")
     detail = " ".join(filter(None, [effect.action, effect.subject, effect.value]))
     if effect.when:
         detail += " if " + effect.when
     if PRIVATE.search(detail) or not re.fullmatch(r"[\w .?!,()/&|<>=-]{1,520}", detail):
-        return "condition or effect withheld"
-    return detail
+        return "condition or effect withheld", True
+    return detail, False
 
 
-def claim(entry: Entry, label: str) -> str:
+def _has_unknown(effect: Effect) -> bool:
+    return any("?" in part.replace("??", "") for part in (effect.subject, effect.value, effect.when))
+
+
+def _claim(entry: Entry, label: str) -> str:
     f = entry.fact
     scope = "/".join(filter(None, [f.scope, f.role, f.build]))
     bound = f" {f.bound}" if f.bound is not None else ""
@@ -90,7 +175,7 @@ def claim(entry: Entry, label: str) -> str:
     )
 
 
-def memories(g: Graph, path: str) -> list[str]:
+def _memories(run: _Run, g: Graph, path: str) -> list[str]:
     row = g.conn.execute("SELECT page_id FROM pages WHERE route_pattern=?", (path,)).fetchone()
     if not row:
         return []
@@ -102,19 +187,19 @@ def memories(g: Graph, path: str) -> list[str]:
     ]
     macros = g.conn.execute("SELECT target_page_id,name FROM nav_macros ORDER BY name LIMIT 2001").fetchall()
     if len(macros) > 2000 or len(names) > 8:
-        g.gaps.add("Page hints truncated.")
+        run.add_gap("Page hints truncated.")
     names.extend(safe(name) for page, name in macros[:2000] if page == row[0])
     return ["Page memory, effects unknown: " + ", ".join(names[:8])] if names else []
 
 
-def substitute(text: str, args: dict[str, str]) -> str:
+def _substitute(text: str, args: dict[str, str]) -> str:
     if not args:
         return text
     # Never substitute a member name or a literal setting key.
     return re.sub(r"\w+\([\w.]*\)|(?<![\w.])\w+(?![\w(])", lambda m: args.get(m[0], m[0]), text)
 
 
-def paths(g: Graph, selected: set[int]) -> dict[int, set[tuple[str, tuple[str, ...]]]]:
+def _paths(run: _Run, g: Graph, selected: set[int]) -> dict[int, set[tuple[str, tuple[str, ...]]]]:
     """Carry alternative caller guards and positional inputs separately, without unrolling cycles."""
     contexts: dict[int, set[tuple[str, tuple[str, ...]]]] = defaultdict(set)
     sorter: TopologicalSorter[int] = TopologicalSorter()
@@ -147,7 +232,7 @@ def paths(g: Graph, selected: set[int]) -> dict[int, set[tuple[str, tuple[str, .
     try:
         sorter.prepare()
     except CycleError:
-        g.gaps.add("Cyclic dependencies. Check independent support.")
+        run.add_gap("Cyclic dependencies. Check independent support.")
     while sorter.is_active():
         for src in sorter.get_ready():
             sorter.done(src)
@@ -156,17 +241,18 @@ def paths(g: Graph, selected: set[int]) -> dict[int, set[tuple[str, tuple[str, .
                 args = dict(zip(owner.item.parameters, values, strict=False))
                 g.check()
                 for dst, e in calls[src]:
-                    when = substitute(e.when, args)
+                    when = _substitute(e.when, args)
                     event = e.subject if e.action == "event" else ""
                     chain = " && ".join(filter(None, (guard, when, event)))
                     actual = (
-                        tuple(substitute(v, args) for v in e.value.split(", "))
+                        tuple(_substitute(v, args) for v in e.value.split(", "))
                         if e.action == "calls" and e.value
                         else ()
                     )
                     if len(chain) > 300 or any(len(v) > 160 for v in actual) or len(contexts[dst]) >= 32:
-                        g.gaps.add(
-                            "partial: additional caller conditions unknown at " + safe(g.nodes[dst].site)
+                        run.add_gap(
+                            "partial: additional caller conditions unknown at " + safe(g.nodes[dst].site),
+                            tier=0,
                         )
                         continue
                     contexts[dst].add((chain, actual))
@@ -174,45 +260,202 @@ def paths(g: Graph, selected: set[int]) -> dict[int, set[tuple[str, tuple[str, .
     return contexts
 
 
-class Explanation:
-    def __init__(self, g: Graph):
+def _prioritize(facts: list[str], caller_events: dict[str, bool], highlights: dict[str, str]) -> list[str]:
+    """Keep caller clicks ahead of panel actions such as closing the panel."""
+    first = sorted(caller_events, key=caller_events.__getitem__, reverse=True)[:4]
+    first.extend(line for line in highlights.values() if line in facts)
+    return list(dict.fromkeys(first + facts))
+
+
+class _Explanation:
+    def __init__(self, run: _Run, g: Graph) -> None:
+        self.run = run
         self.g = g
         self.head: list[str] = []
-        self.facts: list[str] = []
+        self.facts: list[_Fact] = []
         self.proof: list[str] = []
         self.sites: set[str] = set()
         self.wrappers: set[int] = set()
         self.keys: set[str] = set()
         self.nodes: set[int] = set()
         self.refs: set[str] = set()
-        self.contexts: dict[int, set[tuple[str, tuple[str, ...]]]] = {}
         self.focus: int | None = None
         self.field_owner: int | None = None
         self.callers: set[int] = set()
-        self.caller_events: dict[str, bool] = {}
         self.selection_setters: set[tuple[int, str]] = set()
         self.highlights: dict[str, str] = {}
-        self.events = False
         self.expected = False
+        self.has_declared = False
+
+    def _collect(
+        self,
+        ordered: list[int],
+        contexts: dict[int, set[tuple[str, tuple[str, ...]]]],
+        *,
+        core: AbstractSet[int] = frozenset(),
+        non_core_limit: int | None = None,
+    ) -> _Collected:
+        """Read-only node collector shared by local checkpoints and final rendering."""
+        run, g = self.run, self.g
+        facts: list[_Fact] = []
+        proof_lines: list[str] = []
+        caller_events: dict[str, bool] = {}
+        highlights: dict[str, str] = {}
+        has_events = False
+        omitted = 0
+
+        for i, node_id in enumerate(ordered):
+            if non_core_limit is not None and len(facts) >= non_core_limit and node_id not in core:
+                omitted = len(ordered) - i
+                break
+            g.check()
+            node = g.nodes[node_id]
+            item = node.item
+            site = safe(node.site)
+            name = _title(node)
+            defn = f"{item.kind} {name} ({site})"
+            proof_lines.append(defn)
+            if node.id in g.unavailable:
+                continue
+            if item.kind == "api" and len([e for e in item.effects if e.action == "handles"]) != 1:
+                run.add_gap(f"Endpoint {name} method or action ambiguous. Check owner.", flag="ambiguous")
+            run.note_unavailable(g, g.alternatives[node.id])
+            for candidate in g.alternatives[node.id]:
+                run.add_gap("Possible definition " + safe(g.nodes[candidate].key))
+            for label, location in g.wrapped[node.id]:
+                run.add_gap(label + " at " + safe(location), tier=1)
+            for msg, tier, flag in g.unmatched[node.id]:
+                run.add_gap(f"{msg} at {site}", tier=tier, flag=flag)
+            for kind, idx in g.out[node.id]:
+                if idx in self.nodes:
+                    other = g.nodes[idx]
+                    proof_lines.append(f"  {safe(kind)} → {_title(other)} ({safe(other.site)})")
+            for kind, ref in item.refs:
+                if kind == "guard":
+                    facts.append(_Fact(f"Guard present ({site})", tier=3))
+                elif kind in {"storage_key", "query_param", "flag"}:
+                    facts.append(_Fact(f"{kind} {safe(ref)} ({site})", tier=2))
+            if item.ambiguous:
+                run.add_gap("Rules withheld for merged definitions at " + site, tier=1, flag="withheld")
+                continue
+            if node.id not in self.wrappers:
+                for line_no, called in item.clients:
+                    facts.append(
+                        _Fact(
+                            f"{name} calls {safe(called)} ({safe(node.repo + ':' + node.path)}:{line_no})",
+                            tier=2,
+                        )
+                    )
+            details = _rules(node)
+            for effect in item.effects:
+                if node.id in self.wrappers:
+                    if effect.action in {"requests", "calls", "displays", "writes"}:
+                        continue
+                    if effect.action == "renders" and not any(
+                        n in self.nodes and g.nodes[n].item.name == effect.subject for _, n in g.out[node.id]
+                    ):
+                        continue
+                has_events |= effect.action == "event"
+                detail, withheld = _describe(effect)
+                line = f"{name} {detail} ({safe(node.repo + ':' + node.path)}:{effect.line})"
+                base_tier: Literal[1, 2] = (
+                    1 if (not withheld and effect.when) or effect.action == "event" else 2
+                )
+                if effect.action == "event" and node.id in self.callers:
+                    caller_events[line] = effect.subject.endswith(".onClick")
+                proof_lines.append(line)
+                if not withheld and _has_unknown(effect):
+                    run.add_gap("Unsupported expression at " + site)
+                if effect.action in {"calls", "renders"} and not effect.when:
+                    continue
+                variants: list[_Fact] = []
+                variant_unknown = False
+                if effect.action in {"sets", "writes", "returns", "throws", "requests", "displays", "reads"}:
+                    for guard, values in sorted(contexts.get(node.id, ())):
+                        args = dict(zip(item.parameters, values, strict=False))
+                        when = " && ".join(filter(None, (guard, _substitute(effect.when, args))))
+                        value = (
+                            _substitute(effect.value, args)
+                            if effect.action in {"writes", "sets"}
+                            else effect.value
+                        )
+                        subject = (
+                            _substitute(effect.subject, args)
+                            if effect.action in {"returns", "displays"}
+                            else effect.subject
+                        )
+                        if (when, value, subject) == (effect.when, effect.value, effect.subject):
+                            variants.append(_Fact(line, tier=base_tier))
+                        else:
+                            bound = Effect(effect.line, effect.action, subject, value, when)
+                            bound_detail, bound_withheld = _describe(bound)
+                            at = safe(node.repo + ":" + node.path) + ":" + str(effect.line)
+                            bound_tier: Literal[1, 2] = (
+                                1 if (not bound_withheld and bound.when) or bound.action == "event" else 2
+                            )
+                            variants.append(
+                                _Fact(f"Via caller {name} {bound_detail} ({at})", tier=bound_tier)
+                            )
+                            if not bound_withheld and _has_unknown(bound):
+                                variant_unknown = True
+                if variants:
+                    facts.extend(variants)
+                    proof_lines.extend(v.text for v in variants if v.text != line)
+                else:
+                    facts.append(_Fact(line, tier=base_tier))
+                if (
+                    effect.action == "displays"
+                    and node.id == self.field_owner
+                    or node.id == self.focus
+                    and effect.action in {"returns", "throws"}
+                    and effect.when
+                    or effect.action == "renders"
+                    and node.id in self.callers
+                    and self.focus is not None
+                    and effect.subject == g.nodes[self.focus].item.name
+                    or effect.action == "sets"
+                    and (node.id, effect.subject) in self.selection_setters
+                ):
+                    highlights.setdefault(effect.action, variants[0].text if variants else line)
+                if variant_unknown:
+                    run.add_gap("Unsupported expression at " + site)
+            if (
+                node.id not in self.wrappers
+                and any(e.action == "requests" for e in item.effects)
+                and not any(e.action == "sets" and "===" in e.when and ".key" in e.when for e in item.effects)
+            ):
+                run.add_gap("Response ordering unverified at " + site)
+            if item.kind == "component" and not any(e.action == "renders" and e.when for e in item.effects):
+                facts.append(_Fact(f"Component {name} ({site})", tier=3))
+            for rule in details:
+                proof_lines.append("  " + rule)
+                facts.append(_Fact(f"{name} {rule} ({site})", tier=2))
+            if (
+                item.kind
+                in {"operation", "fragment", "handler", "resolver", "validator", "input", "api", "store"}
+                and not details
+            ):
+                facts.append(_Fact("Candidate " + defn, tier=3))
+
+        return _Collected(facts, proof_lines, caller_events, highlights, has_events, omitted)
 
     def include(self, root: int, focus: int | None = None, reachable: set[int] | None = None) -> None:
-        g = self.g
+        run, g = self.run, self.g
         origin = g.nodes[root]
-        self.head.append(f"Saved {title(origin)} ({safe(origin.site)}), parent coverage unchecked")
+        self.head.append(f"Saved {_title(origin)} ({safe(origin.site)}), parent coverage unchecked")
         if focus is not None:
             self.focus = self.field_owner = focus
             target = g.nodes[focus]
             self.head.append(f"Focus {safe(target.key)} ({safe(target.site)})")
-            # Keep all route-to-focus parents, never other consumers of a shared child.
             parents = {focus}
             pending = [focus]
             if reachable is None:
-                reachable = g.focus_paths(root, {focus}, g.raw(FORWARD, {root}, 65))
+                reachable = g.focus_paths(root, {focus}, g.raw("forward", {root}, 65))
             if focus not in reachable:
                 raise Partial("unverified route to focus")
-            g.kept = self.head.copy()
-            note_unavailable(g, reachable)
-            g.stage = "focus dependencies"
+            run.kept = self.head.copy()
+            run.note_unavailable(g, reachable)
+            run.stage = "focus dependencies"
             for k in pending:
                 for _, parent in g.parents[k]:
                     if parent in reachable and parent not in parents:
@@ -223,7 +466,7 @@ class Explanation:
             # Remote prerequisite editors add their own wrappers later. Keep them out of caller priority.
             self.callers = parents - {focus}
             self.wrappers = self.callers.copy()
-            self.keep_local()
+            self.checkpoint()
             descendants = g.walk({focus})
             self.nodes.update(descendants)
             self.wrappers.difference_update(descendants)
@@ -240,17 +483,17 @@ class Explanation:
                     default=None,
                 )
                 if self.field_owner is not None:
-                    self.keep_local()
-            g.stage = "parent inputs and handlers"
+                    self.checkpoint()
+            run.stage = "parent inputs and handlers"
             self.parent_inputs()
         else:
             self.nodes.update(g.walk({root}))
-            self.head.extend(memories(g, origin.item.name))
+            self.head.extend(_memories(run, g, origin.item.name))
         self.refs.add(self.citation(g.nodes[focus] if focus is not None else origin))
 
     def parent_inputs(self) -> None:
         """Only expand parent dependencies feeding a selected render, including props."""
-        g = self.g
+        run, g = self.run, self.g
         selected = {g.nodes[i].item.name for i in self.nodes}
         uses = set()
         for n in self.nodes:
@@ -273,7 +516,7 @@ class Explanation:
         setters = {"set" + v[:1].upper() + v[1:] for v in uses}
         handlers = {n for src in self.wrappers for kind, n in g.out[src] if kind == "event"}
         g.get(handlers)
-        note_unavailable(g, handlers)
+        run.note_unavailable(g, handlers)
         feeds = set()
         for src in self.wrappers:
             owners = g.nodes[src].item.effects
@@ -282,9 +525,14 @@ class Explanation:
                 if effect.binding in uses or effect.subject in uses:
                     names.add(effect.subject)
                     if effect.action in {"calls", "requests"} and effect.binding:
+                        detail, withheld = _describe(effect)
+                        tier: Literal[1, 2] = 1 if (not withheld and effect.when) else 2
                         self.facts.append(
-                            f"Possible input {safe(effect.binding)} from {describe(effect)} "
-                            f"({safe(g.nodes[src].repo + ':' + g.nodes[src].path)}:{effect.line})"
+                            _Fact(
+                                f"Possible input {safe(effect.binding)} from {detail} "
+                                f"({safe(g.nodes[src].repo + ':' + g.nodes[src].path)}:{effect.line})",
+                                tier=tier,
+                            )
                         )
             for kind, n in g.out[src]:
                 item = g.nodes[n].item
@@ -297,12 +545,12 @@ class Explanation:
                     if names.intersection([item.name, *item.aliases]):
                         feeds.add(n)
                     else:
-                        g.gaps.add("Other parent calls excluded. Check bindings if needed.")
+                        run.add_gap("Other parent calls excluded. Check bindings if needed.")
         self.nodes.update(g.walk(feeds))
 
     def consumers(self, starts: set[int]) -> dict[int, str]:
         """Keep behavior through the nearest component, then only its path to the page."""
-        g = self.g
+        run, g = self.run, self.g
         ancestors = g.walk(starts, reverse=True)
         owners = set(starts)
         pending = list(owners)
@@ -319,14 +567,14 @@ class Explanation:
         expanded = owners | g.walk(related)
         self.wrappers.difference_update(expanded)
         self.nodes.update(ancestors | expanded)
-        note_unavailable(g, ancestors | expanded)
+        run.note_unavailable(g, ancestors | expanded)
         return g.roots(ancestors)
 
     def citation(self, node: Node) -> str:
         return self.g.generation[:12] + "." + node.item.kind + ":" + safe(node.key)
 
     def expand(self) -> None:
-        g = self.g
+        run, g = self.run, self.g
         seen: set[int] = set()
         settings: set[str] = set()
         seen_records: set[str] = set()
@@ -342,15 +590,25 @@ class Explanation:
                     if e.action in {"reads", "writes"} and e.subject != "?"
                 )
             seen.update(self.nodes)
-            for entry, label in g.entries:
+            for entry, label in run.entries:
                 f = entry.fact
                 if entry.spec.id in seen_records or f.subject not in self.sites | self.keys:
                     continue
                 seen_records.add(entry.spec.id)
                 if label == "expected":
                     self.expected = True
-                self.facts.append(claim(entry, label))
-                self.proof.append(claim(entry, label))
+                if label.startswith("declared"):
+                    self.has_declared = True
+                rendered = _claim(entry, label)
+                tier: Literal[0, 1, 2] = (
+                    0
+                    if label in {"expected", "observed"} or label.startswith("declared")
+                    else 1
+                    if f.when
+                    else 2
+                )
+                self.facts.append(_Fact(rendered, tier=tier))
+                self.proof.append(rendered)
                 if label not in {"unverified lead", "observed"}:
                     if f.when:
                         self.keys.update(f.when.keys())
@@ -361,95 +619,81 @@ class Explanation:
             if not todo and seen == self.nodes:
                 break
             settings.update(todo)
-            g.stage = "setting prerequisites"
-            if len(settings) > 256:
-                raise Partial(f"settings {len(settings)} > 256")
+            run.stage = "setting prerequisites"
+            if len(settings) > run.budget.max_settings:
+                raise Partial(f"settings {len(settings)} > {run.budget.max_settings}")
             for key in sorted(todo):
-                g.stage = "prerequisite " + safe(key)
+                run.stage = "prerequisite " + safe(key)
                 g.check()
                 links = g.setting(key)
                 writers = {i for i, op in links if op == "writes"}
                 if len(writers) > 1:
-                    g.gaps.add("Multiple possible writers for " + safe(key))
+                    run.add_gap("Multiple possible writers for " + safe(key), flag="competing")
                 if not links:
-                    g.gaps.add(
+                    run.add_gap(
                         "No recognized setting access for "
                         + safe(key)
                         + ". Check a component or configured declaration."
                     )
                 elif not writers:
-                    g.gaps.add("No indexed writer for " + safe(key))
+                    run.add_gap("No indexed writer for " + safe(key))
                 elif not any(op == "reads" for _, op in links):
-                    g.gaps.add("No indexed reader for " + safe(key))
+                    run.add_gap("No indexed reader for " + safe(key))
                 if not writers:
                     continue
-                g.stage = "editor for " + safe(key)
+                run.stage = "editor for " + safe(key)
                 editors = self.consumers(writers)
                 if writers and not editors:
-                    g.gaps.add("No mapped editor for " + safe(key))
+                    run.add_gap("No mapped editor for " + safe(key))
                 for idx, path in sorted(editors.items(), key=lambda pair: pair[1]):
                     self.facts.append(
-                        f"Possible editor {safe(normalize_route(path))} for {safe(key)} "
-                        f"({safe(g.nodes[idx].site)})"
+                        _Fact(
+                            f"Possible editor {safe(normalize_route(path))} for {safe(key)} "
+                            f"({safe(g.nodes[idx].site)})",
+                            tier=2,
+                        )
                     )
         try:
             dependencies.prepare()
         except CycleError:
-            g.gaps.add("Circular prerequisite. Independent support missing.")
+            run.add_gap("Circular prerequisite. Independent support missing.")
         if not self.expected:
-            g.gaps.add("No reviewed expectation in scope.")
-        g.stage = "conflict checks"
+            run.add_gap("No reviewed expectation in scope.")
+        run.stage = "conflict checks"
 
-    def keep_local(self) -> None:
+    def checkpoint(self) -> None:
         """Save cited local effects before further expansion can exhaust the shared budget."""
-        g = self.g
-        local = Explanation(g)
-        local.focus = self.focus
-        local.field_owner = self.field_owner
-        local.callers = self.callers
-        local.selection_setters = self.selection_setters
-        local.nodes = self.nodes
-        local.wrappers = self.wrappers
-        local.contexts = paths(g, self.nodes)
+        run, g = self.run, self.g
+        contexts = _paths(run, g, self.nodes)
         core = self.callers | {n for n, _ in self.selection_setters}
         core.update(n for n in (self.focus, self.field_owner) if n is not None)
         ordered = sorted(self.nodes, key=lambda n: (n not in core, n != self.focus, g.nodes[n].key))
-        omitted = 0
-        for i, k in enumerate(ordered):
-            if len(local.facts) >= 40 and k not in core:
-                omitted = len(ordered) - i
-                break
-            g.check()
-            local.explain_node(g.nodes[k])
-
+        collected = self._collect(ordered, contexts, core=core, non_core_limit=40)
         # The editor may render the same panel under a different condition.
-        self.highlights.update(local.highlights)
-        facts = local.prioritize(local.facts)
+        self.highlights.update(collected.highlights)
+        fact_lines = _prioritize(
+            [f.text for f in collected.facts], collected.caller_events, collected.highlights
+        )
         kept = self.head[:3]
-        if len(facts) > 12 or omitted:
+        if len(fact_lines) > 12 or collected.omitted:
             kept.append(
-                f"partial: {max(0, len(facts) - 12)} local facts omitted. {omitted} definitions unchecked."
+                f"partial: {max(0, len(fact_lines) - 12)} local facts omitted. "
+                f"{collected.omitted} definitions unchecked."
             )
-        g.kept = kept + facts[:12]
-
-    def prioritize(self, facts: list[str]) -> list[str]:
-        """Keep caller clicks ahead of panel actions such as closing the panel."""
-        first = sorted(self.caller_events, key=self.caller_events.__getitem__, reverse=True)[:4]
-        first.extend(line for line in self.highlights.values() if line in facts)
-        return list(dict.fromkeys(first + facts))
+        run.kept = kept + fact_lines[:12]
 
     def render(self) -> list[str]:
-        g = self.g
-        note_unavailable(g, self.nodes)
+        run, g = self.run, self.g
+        run.note_unavailable(g, self.nodes)
         if self.nodes and (
             self.keys
-            or g.entries
+            or run.entries
             or any(e.action in {"reads", "writes"} for k in self.nodes for e in g.nodes[k].item.effects)
         ):
-            self.keep_local()
+            self.checkpoint()
         self.expand()
         conflicts: dict[tuple[str, ...], set[str]] = defaultdict(set)
-        for entry, label in g.entries:
+        for entry, label in run.entries:
             f = entry.fact
             if f.subject not in self.keys | self.sites or label == "unverified lead":
                 continue
@@ -479,30 +723,35 @@ class Explanation:
                         )
         for (subject, target, *_), values in conflicts.items():
             if len(values) > 1:
-                g.gaps.add(
-                    f"Potential conflict for {safe(subject)} {safe(target)}. Compare scope and conditions."
+                run.add_gap(
+                    f"Potential conflict for {safe(subject)} {safe(target)}. Compare scope and conditions.",
+                    tier=1,
+                    flag="conflict",
                 )
-        if any("declared," in line for line in self.facts):
-            g.gaps.add("Check declarations against implementation for conflicts.")
+        if self.has_declared:
+            run.add_gap("Check declarations against implementation for conflicts.")
         g.check()
         if self.nodes:
             for repo, path in g.conn.execute(
                 """SELECT DISTINCT w.repo_id,w.rel_path FROM code_nodes n
                 JOIN code_nodes w ON w.repo_id=n.repo_id AND w.rel_path=n.rel_path AND w.kind='unresolved'
                 WHERE n.node_id IN (SELECT value FROM json_each(?)) LIMIT 9""",
-                (ids(self.nodes),),
+                (store.ids(self.nodes),),
             ):
-                g.gaps.add("Unresolved file reference at " + safe(repo + ":" + path))
-        g.stage = "caller conditions"
-        self.contexts = paths(g, self.nodes)
-        g.stage = "evidence"
-        for k in sorted(self.nodes, key=lambda i: (g.nodes[i].key, g.nodes[i].item.kind)):
-            g.check()
-            self.explain_node(g.nodes[k])
+                run.add_gap("Unresolved file reference at " + safe(repo + ":" + path))
+        run.stage = "caller conditions"
+        contexts = _paths(run, g, self.nodes)
+        run.stage = "evidence"
+        ordered = sorted(self.nodes, key=lambda i: (g.nodes[i].key, g.nodes[i].item.kind))
+        collected = self._collect(ordered, contexts)
+        self.facts.extend(collected.facts)
+        self.proof.extend(collected.proof)
+        for action, line in collected.highlights.items():
+            self.highlights.setdefault(action, line)
         if any(src in self.nodes and dst in self.nodes for src, _, dst in g.tentative):
-            g.gaps.add("Name-only binding. Check before relying on it.")
-        if not self.events:
-            g.gaps.add("Event wiring unverified.")
+            run.add_gap("Name-only binding. Check before relying on it.")
+        if not collected.has_events:
+            run.add_gap("Event wiring unverified.")
         if g.jumps:
             self.head.append("Forwarding calls grouped. Expand proof for all definitions.")
         summary = [
@@ -512,140 +761,23 @@ class Explanation:
             summary.append("Proof --cite " + sorted(self.refs)[0])
         g.check()
 
-        def priority(line: str) -> int:
-            if line.startswith(("expected ", "declared", "observed ")):
-                return 0
-            if line.startswith(("Component ", "Candidate ", "Guard present")):
-                return 3
-            return 1 if " if " in line or "event " in line else 2
-
-        facts = sorted(dict.fromkeys(self.facts), key=priority)
-        return self.head + summary + (self.prioritize(facts) if self.focus is not None else facts)
-
-    def explain_node(self, node: Node) -> None:
-        g = self.g
-        item = node.item
-        site = safe(node.site)
-        name = title(node)
-        defn = f"{item.kind} {name} ({site})"
-        self.proof.append(defn)
-        if node.id in g.unavailable:
-            return
-        if item.kind == "api" and len([e for e in item.effects if e.action == "handles"]) != 1:
-            g.gaps.add(f"Endpoint {name} method or action ambiguous. Check owner.")
-        note_unavailable(g, g.alternatives[node.id])
-        for candidate in g.alternatives[node.id]:
-            g.gaps.add("Possible definition " + safe(g.nodes[candidate].key))
-        for label, location in g.wrapped[node.id]:
-            g.gaps.add(label + " at " + safe(location))
-        for msg in g.unmatched[node.id]:
-            g.gaps.add(f"{msg} at {site}")
-        for kind, idx in g.out[node.id]:
-            if idx in self.nodes:
-                other = g.nodes[idx]
-                self.proof.append(f"  {safe(kind)} → {title(other)} ({safe(other.site)})")
-        for kind, ref in item.refs:
-            if kind == "guard":
-                self.facts.append(f"Guard present ({site})")
-            elif kind in {"storage_key", "query_param", "flag"}:
-                self.facts.append(f"{kind} {safe(ref)} ({site})")
-        if item.ambiguous:
-            g.gaps.add("Rules withheld for merged definitions at " + site)
-            return
-        if node.id not in self.wrappers:
-            for line_no, called in item.clients:
-                self.facts.append(
-                    f"{name} calls {safe(called)} ({safe(node.repo + ':' + node.path)}:{line_no})"
-                )
-        details = rules(node)
-        for effect in item.effects:
-            if node.id in self.wrappers:
-                if effect.action in {"requests", "calls", "displays", "writes"}:
-                    continue
-                if effect.action == "renders" and not any(
-                    n in self.nodes and g.nodes[n].item.name == effect.subject for _, n in g.out[node.id]
-                ):
-                    continue
-            self.events |= effect.action == "event"
-            line = f"{name} {describe(effect)} ({safe(node.repo + ':' + node.path)}:{effect.line})"
-            if effect.action == "event" and node.id in self.callers:
-                self.caller_events[line] = effect.subject.endswith(".onClick")
-            self.proof.append(line)
-            if "?" in line.replace("??", ""):
-                g.gaps.add("Unsupported expression at " + site)
-            if effect.action == "calls" and not effect.when:
-                continue
-            if effect.action == "renders" and not effect.when:
-                continue
-            variants = []
-            if effect.action in {"sets", "writes", "returns", "throws", "requests", "displays", "reads"}:
-                for guard, values in sorted(self.contexts.get(node.id, ())):
-                    args = dict(zip(item.parameters, values, strict=False))
-                    when = " && ".join(filter(None, (guard, substitute(effect.when, args))))
-                    value = (
-                        substitute(effect.value, args)
-                        if effect.action in {"writes", "sets"}
-                        else effect.value
-                    )
-                    subject = (
-                        substitute(effect.subject, args)
-                        if effect.action in {"returns", "displays"}
-                        else effect.subject
-                    )
-                    if (when, value, subject) == (effect.when, effect.value, effect.subject):
-                        variants.append(line)
-                    else:
-                        bound = Effect(effect.line, effect.action, subject, value, when)
-                        at = safe(node.repo + ":" + node.path) + ":" + str(effect.line)
-                        variants.append(f"Via caller {name} {describe(bound)} ({at})")
-            if variants:
-                self.facts.extend(variants)
-                self.proof.extend(v for v in variants if v != line)
-            else:
-                self.facts.append(line)
-            if (
-                effect.action == "displays"
-                and node.id == self.field_owner
-                or node.id == self.focus
-                and effect.action in {"returns", "throws"}
-                and effect.when
-                or effect.action == "renders"
-                and node.id in self.callers
-                and self.focus is not None
-                and effect.subject == g.nodes[self.focus].item.name
-                or effect.action == "sets"
-                and (node.id, effect.subject) in self.selection_setters
-            ):
-                self.highlights.setdefault(effect.action, variants[0] if variants else line)
-            if any("?" in v.replace("??", "") for v in variants):
-                g.gaps.add("Unsupported expression at " + site)
-        if (
-            node.id not in self.wrappers
-            and any(e.action == "requests" for e in item.effects)
-            and not any(e.action == "sets" and "===" in e.when and ".key" in e.when for e in item.effects)
-        ):
-            g.gaps.add("Response ordering unverified at " + site)
-        if item.kind == "component" and not any(e.action == "renders" and e.when for e in item.effects):
-            self.facts.append(f"Component {name} ({site})")
-        for rule in details:
-            self.proof.append("  " + rule)
-            self.facts.append(f"{name} {rule} ({site})")
-        if (
-            item.kind
-            in {"operation", "fragment", "handler", "resolver", "validator", "input", "api", "store"}
-            and not details
-        ):
-            self.facts.append("Candidate " + defn)
+        deduped: dict[str, int] = {}
+        for fact in self.facts:
+            deduped.setdefault(fact.text, fact.tier)
+        ordered_facts = sorted(deduped, key=deduped.__getitem__)
+        if self.focus is not None:
+            ordered_facts = _prioritize(ordered_facts, collected.caller_events, self.highlights)
+        return self.head + summary + ordered_facts
 
 
-def choices(g: Graph, keys: set[int]) -> list[str]:
+def _choices(g: Graph, keys: set[int]) -> list[str]:
     g.get(keys, headers=True)
     return sorted(
         {g.nodes[i].item.kind + ":" + safe(g.nodes[i].key) for i in keys if g.nodes[i].item.kind in FOCUS}
     )[:5]
 
 
-def candidates_for(g: Graph, focus: str, probe: set[int]) -> set[int]:
+def _candidates_for(g: Graph, focus: str, probe: set[int]) -> set[int]:
     if len(probe) <= 64:
         g.get(probe, headers=True)
         options = probe
@@ -656,18 +788,16 @@ def candidates_for(g: Graph, focus: str, probe: set[int]) -> set[int]:
     else:
         if re.fullmatch(r"[A-Za-z0-9]+", focus):
             rows = g.conn.execute(
-                """
-                SELECT n.node_id FROM code_fts JOIN code_nodes n ON n.node_id=code_fts.rowid
-                WHERE code_fts MATCH ? AND n.name=? AND n.kind IN
-                ('component','store','operation','fragment','symbol','function') LIMIT 101""",
+                """SELECT n.node_id FROM code_fts JOIN code_nodes n ON n.node_id=code_fts.rowid
+                   WHERE code_fts MATCH ? AND n.name=? AND n.kind IN
+                   ('component','store','operation','fragment','symbol','function') LIMIT 101""",
                 (f'name:"{focus}"', focus),
             )
         else:
             # Punctuation and Unicode names may not produce a searchable token.
             rows = g.conn.execute(
-                """
-                SELECT node_id FROM code_nodes WHERE name=? AND kind IN
-                ('component','store','operation','fragment','symbol','function') LIMIT 101""",
+                """SELECT node_id FROM code_nodes WHERE name=? AND kind IN
+                   ('component','store','operation','fragment','symbol','function') LIMIT 101""",
                 (focus,),
             )
         options = {row[0] for row in rows}
@@ -682,11 +812,101 @@ def candidates_for(g: Graph, focus: str, probe: set[int]) -> set[int]:
     }
 
 
-def lookup(g: Graph, target: str, focus: str | None = None, phrase: bool = False) -> tuple[list[str], bool]:
-    report = Explanation(g)
+def _find_phrase(run: _Run, g: Graph, phrase: str) -> tuple[tuple[int, int] | None, list[str]]:
+    if len(phrase) > 160:
+        raise ValueError("Narrow the phrase")
+    phrase = re.sub(r"(?i)^(?:generate\s+)?smoke tests?\s+(?:for\s+)?", "", phrase.strip())
+    terms = words(phrase) - FILLER
+    if not terms or len(terms) > 8:
+        return None, ["Specify a component, feature or control."]
+    primary = g.search_ids(terms, True, run.add_gap) if len(terms) > 1 and not terms & ACTIONS else set()
+    matches = primary or g.search_ids(terms, False, run.add_gap)
+    reasons: list[tuple[int, str]] = []
+    qualified: dict[int, int] = {}
+    ancestors: dict[int, set[int]] = {}
+    uncertain = run.has_partial_gap()
+    g.get(matches, headers=True)
+    run.kept = ["Possible match " + safe(g.nodes[i].key) for i in sorted(matches)[:5]]
+    for candidate in sorted(matches):
+        parents = g.walk({candidate}, reverse=True, render=bool(primary))
+        run.note_unavailable(g, parents)
+        ancestors[candidate] = parents
+        node = g.nodes[candidate]
+        routes = g.roots(parents)
+        if any(candidate in group for group in g.alternatives.values()):
+            run.add_gap("Ambiguous search binding. Check a qualified definition.", flag="ambiguous")
+            uncertain = True
+        if not routes:
+            if len(parents) > 1:
+                uncertain = True
+            elif primary:
+                run.add_gap("No mapped render for " + safe(node.key))
+            reasons.append((0, "Unmapped lead " + safe(node.key)))
+            continue
+        if (
+            len(routes) > 1
+            or parents & g.contested
+            or any(kind == "render" and src in parents and dst in parents for src, kind, dst in g.tentative)
+        ):
+            uncertain = True
+            run.add_gap("Ambiguous route or binding. Check a qualified definition.", flag="ambiguous")
+        for root, path in routes.items():
+            branch = {root} | g.descend_render(root, parents)
+            covered = set().union(*(words(g.nodes[k].item.name) for k in branch))
+            hit = words(node.item.name) & terms
+            score = len(terms & covered) * 10 + len(hit)
+            if not primary and not hit:
+                score = 1
+            reasons.append(
+                (
+                    -score,
+                    f"{safe(normalize_route(path))}  {safe(node.key)}  "
+                    + ("name match" if hit else "path or alias lead"),
+                )
+            )
+            if primary and terms <= covered:
+                qualified[candidate] = root
+    # Only fold descendants that have no independent path to a route.
+    choices = set(qualified)
+    for child in qualified:
+        for parent in (ancestors[child] & qualified.keys()) - {child}:
+            reachable = set()
+            todo = [child]
+            for k in todo:
+                if k == parent or k in reachable:
+                    continue
+                reachable.add(k)
+                todo.extend(n for kind, n in g.parents[k] if kind == "render")
+            if parent in ancestors[child] and not g.roots(reachable):
+                choices.discard(child)
+    if len(choices) == 1 and not uncertain:
+        focus = next(iter(choices))
+        return (qualified[focus], focus), []
+    if primary:
+        for candidate in sorted(g.search_ids(terms, False, run.add_gap) - primary):
+            parents = g.walk({candidate}, reverse=True)
+            node = g.nodes[candidate]
+            run.note_unavailable(g, parents)
+            for path in g.roots(parents).values():
+                reasons.append(
+                    (
+                        -len(words(node.item.name) & terms),
+                        f"{safe(normalize_route(path))}  {safe(node.key)}  possible match",
+                    )
+                )
+    leads = g.control_leads(terms, run.add_gap) + [s for _, s in sorted(reasons)]
+    if not leads:
+        return None, ["No match in indexed vocabulary. Check a name or route."]
+    return None, ["Choose a Page or definition."] + list(dict.fromkeys(leads))[:5]
+
+
+def _lookup(
+    run: _Run, g: Graph, target: str, focus: str | None = None, *, phrase: bool = False
+) -> tuple[list[str], bool]:
+    report = _Explanation(run, g)
     if phrase:
-        g.stage = "phrase search"
-        match, candidates = find(g, target)
+        run.stage = "phrase search"
+        match, candidates = _find_phrase(run, g, target)
         if not match:
             return candidates, True
         report.include(*match)
@@ -697,7 +917,7 @@ def lookup(g: Graph, target: str, focus: str | None = None, phrase: bool = False
             "To follow a definition on a known route, use trace --focus NAME -- /route.",
         ], True
     else:
-        roots, notes = route(g, target)
+        roots, notes = g.find_route(target, run.add_gap)
         if not roots and not focus:
             lines: list[str] = []
             for idx, name in g.conn.execute(
@@ -707,17 +927,20 @@ def lookup(g: Graph, target: str, focus: str | None = None, phrase: bool = False
                 if not endpoint_matches(name, target):
                     continue
                 if len(lines) >= 50:
-                    g.gaps.add("partial: additional endpoint matches omitted")
+                    run.add_gap("partial: additional endpoint matches omitted", tier=0)
                     break
                 g.get([idx])
                 endpoint = g.nodes[idx]
                 if idx in g.unavailable:
-                    note_unavailable(g, {idx})
+                    run.note_unavailable(g, {idx})
                     continue
                 lines.append(api_label(endpoint.item, safe(endpoint.site)))
                 lines.extend(api_callers(g.conn, idx, endpoint.item))
             if lines:
-                return ["Saved HTTP actions and possible callers. Runtime routing unverified.", *lines], False
+                return [
+                    "Saved HTTP actions and possible callers. Runtime routing unverified.",
+                    *lines,
+                ], False
         if len(roots) != 1:
             g.get(roots, headers=True)
             leads = [safe(g.nodes[i].key) for i in roots]
@@ -727,26 +950,28 @@ def lookup(g: Graph, target: str, focus: str | None = None, phrase: bool = False
                 else ["No source root. Check nested routes or refresh."]
             ) + sorted(leads)[:5] + notes, True
         root = next(iter(roots))
-        g.stage = "page"
+        run.stage = "page"
         g.get(roots)
-        note_unavailable(g, roots)
-        g.kept = [f"Saved {title(g.nodes[root])} ({safe(g.nodes[root].site)})"]
+        run.note_unavailable(g, roots)
+        run.kept = [f"Saved {_title(g.nodes[root])} ({safe(g.nodes[root].site)})"]
         report.head.extend(notes)
         if focus:
-            g.stage = "focus selection"
-            probe = g.raw(FORWARD, roots, 65)
-            leads = choices(g, g.raw(FORWARD, roots, 6) if len(probe) > 6 else probe)
-            g.kept.extend("Possible " + lead for lead in leads)
-            options = candidates_for(g, focus, probe)
+            run.stage = "focus selection"
+            probe = g.raw("forward", roots, 65)
+            leads = _choices(g, g.raw("forward", roots, 6) if len(probe) > 6 else probe)
+            run.kept.extend("Possible " + lead for lead in leads)
+            options = _candidates_for(g, focus, probe)
             reachable = g.focus_paths(root, options, probe) if options else set()
             options.intersection_update(reachable)
             if len(options) != 1:
-                note_unavailable(g, reachable | roots | {n for src in reachable for n in g.alternatives[src]})
+                run.note_unavailable(
+                    g, reachable | roots | {n for src in reachable for n in g.alternatives[src]}
+                )
                 reason = "reachability unverified. Leads unverified."
                 if len(probe) <= 64:
                     g.neighbors(probe, False)
                     visited = g.bound(roots, probe)
-                    issues = sorted({issue for n in visited for issue in g.unmatched[n]})
+                    issues = sorted({msg for n in visited for msg, _, _ in g.unmatched[n]})
                     issues.extend(label for n in sorted(visited) for label, _ in sorted(g.wrapped[n]))
                     if not probe.intersection(g.unavailable):
                         if len(options) > 1:
@@ -756,48 +981,51 @@ def lookup(g: Graph, target: str, focus: str | None = None, phrase: bool = False
                             reason = issues[0] + "."
                         elif not any(g.alternatives[n] for n in visited):
                             reason = "no supported link found from this route in the saved map."
-                            leads = choices(g, visited)
-                return ["Choose one reachable definition. " + reason] + (choices(g, options) or leads), True
+                            leads = _choices(g, visited)
+                return ["Choose one reachable definition. " + reason] + (_choices(g, options) or leads), True
             report.include(root, next(iter(options)), reachable)
         else:
-            g.kept.extend("Possible " + lead for lead in choices(g, g.raw(FORWARD, roots, 6)))
+            run.kept.extend("Possible " + lead for lead in _choices(g, g.raw("forward", roots, 6)))
             report.include(root)
     return report.render(), False
 
 
-def possible_guards(report: Explanation, key: str) -> None:
-    g = report.g
+def _possible_guards(report: _Explanation, key: str) -> None:
+    run, g = report.run, report.g
     hits = g.guard_sites(key)
     if not hits:
         return
     if len(hits) > 5:
-        g.gaps.add("partial: additional possible guards omitted. Check a component.")
+        run.add_gap("partial: additional possible guards omitted. Check a component.", tier=0)
     elif len(hits) > 1:
-        g.gaps.add("Multiple possible guards. Check each owner separately.")
+        run.add_gap("Multiple possible guards. Check each owner separately.", flag="competing")
     g.get(i for i, _ in hits[:5])
     for idx, slot in hits[:5]:
         node = g.nodes[idx]
         if idx in g.unavailable:
-            g.gaps.add(f"partial: {g.unavailable[idx]} for guard at {safe(node.site)}. Check source.")
+            run.add_gap(
+                f"partial: {g.unavailable[idx]} for guard at {safe(node.site)}. Check source.", tier=0
+            )
             continue
         if node.item.ambiguous or not 0 <= slot < len(node.item.effects):
-            g.gaps.add("Ambiguous guard owner at " + safe(node.site))
+            run.add_gap("Ambiguous guard owner at " + safe(node.site), flag="ambiguous")
             continue
         effect = node.item.effects[slot]
         if key not in effect.guards:
             raise ValueError("Invalid guard index")
+        detail, _ = _describe(effect)
         report.head.append(
-            f"Possible guard {safe(node.item.name)} {describe(effect)} "
+            f"Possible guard {safe(node.item.name)} {detail} "
             f"({safe(node.repo + ':' + node.path)}:{effect.line})"
         )
-    g.kept = report.head.copy()
+    run.kept = report.head.copy()
 
 
-def subject(g: Graph, key: str, criterion: bool) -> list[str]:
-    report = Explanation(g)
+def _subject(run: _Run, g: Graph, key: str, *, criterion: bool) -> list[str]:
+    report = _Explanation(run, g)
     check_label(key)
     if criterion:
-        entries = [e for e, label in g.entries if label == "expected" and e.spec.id == key]
+        entries = [e for e, label in run.entries if label == "expected" and e.spec.id == key]
         if len(entries) != 1:
             return ["No active reviewed criterion."]
         key = entries[0].fact.subject
@@ -809,7 +1037,7 @@ def subject(g: Graph, key: str, criterion: bool) -> list[str]:
         report.keys.add(key)
         if not criterion:
             if "." in key:
-                possible_guards(report, key)
+                _possible_guards(report, key)
             elif not starts:
                 report.head.append(
                     "A display field or column may have no setting. Try a dotted name or component."
@@ -819,7 +1047,7 @@ def subject(g: Graph, key: str, criterion: bool) -> list[str]:
         while True:
             more = {
                 e.fact.subject
-                for e, label in g.entries
+                for e, label in run.entries
                 if label not in {"observed", "unverified lead"}
                 and (
                     e.fact.relation in {"requires", "depends", "maps", "precedes"}
@@ -853,7 +1081,7 @@ def subject(g: Graph, key: str, criterion: bool) -> list[str]:
     return report.render()
 
 
-def proof(g: Graph, reference: str, page: int) -> list[str]:
+def _proof_lines(run: _Run, g: Graph, reference: str, page: int) -> list[str]:
     generation, _, selector = reference.partition(".")
     kind, _, key = selector.partition(":")
     if not generation or generation != g.generation[:12] or page < 1:
@@ -863,8 +1091,8 @@ def proof(g: Graph, reference: str, page: int) -> list[str]:
     chosen = {i for i in found if g.nodes[i].item.kind == kind}
     if len(chosen) != 1:
         raise ValueError("Invalid citation")
-    report = Explanation(g)
-    g.gaps.add("Parent conditions and permissions unverified.")
+    report = _Explanation(run, g)
+    run.add_gap("Parent conditions and permissions unverified.")
     report.nodes = g.walk(chosen)
     report.render()
     if (page - 1) * 10 >= len(report.proof):
@@ -872,10 +1100,11 @@ def proof(g: Graph, reference: str, page: int) -> list[str]:
     return [f"Proof {page}/{(len(report.proof) + 9) // 10}"] + report.proof[(page - 1) * 10 : page * 10]
 
 
-def output(
+def _format_reply(
     lines: list[str],
-    gaps: set[str],
-    start: float,
+    gaps: Iterable[_Gap],
+    started: float,
+    clock: Callable[[], float],
     short: bool,
     stop: str = "",
     scope: str = "",
@@ -883,48 +1112,23 @@ def output(
     *,
     timed_out: bool = False,
 ) -> str:
+    """Pure bounded reply renderer over typed gaps. Zero English prefix checks."""
     cap = 1200 if short else 3000
     body: list[str] = []
-    grouped: dict[str, list[str]] = defaultdict(list)
-    for warning in sorted(gaps):
-        grouped[warning.partition(" at ")[0]].append(warning)
-    notices = []
+    gap_list = sorted(gaps, key=lambda g: g.text)
+    grouped: dict[str, list[_Gap]] = defaultdict(list)
+    for gap in gap_list:
+        grouped[gap.text.partition(" at ")[0]].append(gap)
+    ranked_notices: list[tuple[int, str]] = []
     for group in grouped.values():
-        notices.append("Gap: " + group[0] + (f" (+{len(group) - 1} more)" if len(group) > 1 else ""))
-    notices.sort(
-        key=lambda line: (
-            0
-            if line.startswith("Gap: partial:")
-            else 1
-            if line.startswith(
-                (
-                    "Gap: Rules withheld for merged",
-                    "Gap: Potential",
-                    "Gap: Historical",
-                    "Gap: Reviewed",
-                    "Gap: resolver binding",
-                    "Gap: wrapped component",
-                    "Gap: configured alias",
-                    "Gap: unsupported project",
-                    "Gap: ambiguous project",
-                )
-            )
-            else 2
-        )
-    )
+        tier = min(item.tier for item in group)
+        label = "Gap: " + group[0].text + (f" (+{len(group) - 1} more)" if len(group) > 1 else "")
+        ranked_notices.append((tier, label))
+    ranked_notices.sort(key=lambda pair: pair[0])
+    notices = [label for _, label in ranked_notices]
     limit = 2 if short else 6
-    flags = [
-        label
-        for prefixes, label in (
-            (("Historical only.",), "offline"),
-            (("Missing or stale evidence input.",), "stale"),
-            (("Reviewed evidence withheld.", "Rules withheld for merged"), "withheld"),
-            (("ambiguous ", "Ambiguous ", "endpoint method ambiguous", "Endpoint "), "ambiguous"),
-            (("Multiple possible writers", "Multiple possible guards"), "competing"),
-            (("Potential conflict",), "conflict"),
-        )
-        if any(warning.startswith(prefixes) for warning in gaps)
-    ]
+    present = {gap.flag for gap in gap_list if gap.flag is not None}
+    flags = [flag for flag in STATUS_ORDER if flag in present]
     entries = [stop] if stop else []
     if cursor is None and lines and lines[0].startswith("Saved "):
         entries.append(lines[0])
@@ -985,43 +1189,63 @@ def output(
         body.append(line)
         size += len(line.encode()) + 1
     wrapped = fence("\n".join(body))
-    elapsed = max(0, int((time.monotonic() - start) * 1000))
+    elapsed = max(0, int((clock() - started) * 1000))
     return f"{wrapped}\nmap saved freshness=unchecked bytes={len(wrapped.encode())} ms={elapsed}"
 
 
-def query(
+def _open_graph(conn: sqlite3.Connection, cfg: WorkspaceConfig, run: _Run) -> Graph:
+    generation, roots = store.check_workspace(conn, cfg)
+    if any(not p.is_dir() for p in roots.values()):
+        run.add_gap("Historical only. Source offline.", tier=1, flag="offline")
+    if store.has_knowledge_gaps(conn):
+        run.add_gap("Missing or stale evidence input. Check declarations.", flag="stale")
+    entry_gaps: set[str] = set()
+    run.entries = evidence.read_entries(
+        conn,
+        roots,
+        cfg.knowledge,
+        entry_gaps,
+        {repo.id: Path(repo.root).expanduser() for repo in cfg.repos},
+    )
+    for msg in entry_gaps:
+        if msg.startswith("Reviewed"):
+            run.add_gap(msg, tier=1, flag="withheld")
+        else:
+            run.add_gap(msg, flag="stale")
+    return Graph(
+        conn,
+        generation,
+        max_nodes=run.budget.max_nodes,
+        max_links=run.budget.max_links,
+        check=run.check,
+    )
+
+
+def _execute(
     conn: sqlite3.Connection,
     cfg: WorkspaceConfig,
-    start: float,
-    target: str = "",
-    focus: str | None = None,
-    phrase: bool = False,
-    setting: str | None = None,
-    criterion: str | None = None,
-    cite: str | None = None,
-    page: int = 1,
-    cursor: str | None = None,
+    *,
+    budget: Budget,
+    cursor: str | None,
+    scope_parts: tuple[object, ...] | None,
+    compress: bool,
+    action: Callable[[_Run, Graph], tuple[list[str], bool]],
 ) -> str:
+    run = _Run(budget, continuing=bool(cursor))
     g: Graph | None = None
-    gaps: set[str] = set()
     stop = ""
     scope = ""
     try:
-        g = Graph(conn, cfg, start, gaps, continuing=bool(cursor))
-        if not cite:
-            scope = g.generation[:12] + fingerprint(g.generation, target, focus, phrase, setting, criterion)
-        g.check()
-        short = False
-        if cite or setting or criterion:
-            g.compress = False
-        if cite:
-            lines = proof(g, cite, page)
-        elif setting or criterion:
-            lines = subject(g, setting or criterion or "", bool(criterion))
-        else:
-            lines, short = lookup(g, target, focus, phrase)
-        g.check()
-        return output(lines, gaps, start, short, scope=scope, cursor=cursor)
+        g = _open_graph(conn, cfg, run)
+        g.compress = compress
+        if scope_parts is not None:
+            scope = g.generation[:12] + fingerprint(g.generation, *scope_parts)
+        run.check()
+        lines, short = action(run, g)
+        run.check()
+        return _format_reply(
+            lines, run.gaps.values(), run.started, run.clock, short, scope=scope, cursor=cursor
+        )
     except Partial as exc:
         stop = str(exc)
     except sqlite3.OperationalError as exc:
@@ -1030,18 +1254,69 @@ def query(
         else:
             raise
     if g:
-        note_unavailable(g, set(g.nodes) - g.headers)
-    if g and (g.contested or any(g.alternatives.values())):
-        gaps.add("ambiguous bindings")
-    stage = g.stage if g else "workspace checks (state unknown)"
-    return output(
-        g.kept if g else [],
-        gaps,
-        start,
-        not g or len(g.kept) <= 1,
+        run.note_unavailable(g, set(g.nodes) - g.headers)
+        if g.contested or any(g.alternatives.values()):
+            run.add_gap("ambiguous bindings", flag="ambiguous")
+    stage = run.stage if g else "workspace checks (state unknown)"
+    return _format_reply(
+        run.kept if g else [],
+        run.gaps.values(),
+        run.started,
+        run.clock,
+        not g or len(run.kept) <= 1,
         f"partial: {stage} stopped ({stop}). Remaining dependencies and conflict checks incomplete. "
         "Check a cited location or specify a definition.",
         scope,
         cursor,
         timed_out=stop.endswith(("ms deadline", "database time limit")),
+    )
+
+
+def explain(
+    conn: sqlite3.Connection,
+    cfg: WorkspaceConfig,
+    target: str,
+    *,
+    kind: Literal["route", "phrase", "setting", "criterion"] = "route",
+    focus: str | None = None,
+    cursor: str | None = None,
+    budget: Budget = DEFAULT_BUDGET,
+) -> str:
+    """Explain a saved route, phrase, setting, or reviewed criterion."""
+    if focus is not None and (kind != "route" or not focus):
+        raise ValueError("Use --focus with a route")
+
+    def action(run: _Run, g: Graph) -> tuple[list[str], bool]:
+        if kind in {"route", "phrase"}:
+            return _lookup(run, g, target, focus, phrase=kind == "phrase")
+        return _subject(run, g, target, criterion=kind == "criterion"), False
+
+    return _execute(
+        conn,
+        cfg,
+        budget=budget,
+        cursor=cursor,
+        scope_parts=(kind, target, focus),
+        compress=kind in {"route", "phrase"},
+        action=action,
+    )
+
+
+def proof(
+    conn: sqlite3.Connection,
+    cfg: WorkspaceConfig,
+    citation: str,
+    *,
+    page: int = 1,
+    budget: Budget = DEFAULT_BUDGET,
+) -> str:
+    """Expand one cited proof page without forwarding-call compression."""
+    return _execute(
+        conn,
+        cfg,
+        budget=budget,
+        cursor=None,
+        scope_parts=None,
+        compress=False,
+        action=lambda run, g: (_proof_lines(run, g, citation, page), False),
     )

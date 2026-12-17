@@ -17,6 +17,24 @@ _SECRET = re.compile(
     """
 )
 _TAG = re.compile(r"<(?=/?untrusted_evidence\b)", re.I)
+PRIVATE = re.compile(r"secret|password|passwd|credential|cookie|token|api.?key|session.?id|bearer", re.I)
+
+
+def shown(text: str) -> str:
+    if (
+        not re.fullmatch(r"[\w.:#/-]{1,180}", text)
+        or PRIVATE.search(text)
+        or re.search(r"\d{6,}|[0-9a-fA-F]{16,}", text)
+        or ".." in text
+    ):
+        return "[withheld]"
+    return text
+
+
+def shown_pattern(path: str) -> str:
+    # Only admit literal alternatives and named route parameters through the same redaction checks.
+    plain = re.sub(r"\(\w+(?:\|\w+)+\)|\{\w+(?::\w+)?\}", lambda m: re.sub(r"[()|{}]", "_", m[0]), path)
+    return path if shown(plain) == plain else "[withheld]"
 
 
 def clean(text: str) -> str:

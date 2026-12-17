@@ -1,20 +1,20 @@
-"""Associate JSX, calls and validation rules with the enclosing declaration."""
+"""Internal JS/TS symbol, route, validation, and behavior extractor."""
 
 import re
 from collections import Counter
 
 from ast_grep_py import SgNode
 
-from dokimos.codemap import behavior, graphql
-from dokimos.codemap.modules import (
+from dokimos.codemap import graphql
+from dokimos.codemap.ts import _behavior as behavior
+from dokimos.codemap.ts._modules import (
     LITERAL_IMPORT,
     Bindings,
     client_argument,
-    describe,
+    describe_root,
     dynamic_name,
     expression_value,
 )
-from dokimos.codemap.routes import route as route_info
 from dokimos.core.models import Effect, Symbol
 
 READS = {
@@ -25,11 +25,11 @@ READS = {
 }
 
 
-def extract(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]:
+def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]:
     result: list[Symbol] = []
     owners: dict[int, Symbol] = {}
     if bindings is None:
-        info = describe(root.text())
+        info = describe_root(root, root.text())
         bindings = Bindings(
             imports={key: mod + "#" + name for key, (mod, name) in info.imports.items()},
             exports=info.local_exports(),
@@ -159,7 +159,7 @@ def extract(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]:
         kind = node.kind()
         text = node.text()
         if kind in ("jsx_opening_element", "jsx_self_closing_element", "object"):
-            if found := route_info(node, bindings.routes):
+            if found := behavior.route_info(node, bindings.routes):
                 path, branches, note = found
                 routes.add(node.range().start.index)
                 route = Symbol("route", path, line)

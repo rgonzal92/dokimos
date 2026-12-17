@@ -3,7 +3,6 @@
 import json
 import re
 import sqlite3
-import time
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -12,7 +11,7 @@ import pytest
 from blake3 import blake3
 
 from dokimos.codemap.sync import sync_repos
-from dokimos.codemap.trace import query
+from dokimos.codemap.trace import Budget, explain, proof
 from dokimos.core.config import load_config
 from dokimos.store import db, evidence
 from sample_code import command, workspace
@@ -115,7 +114,7 @@ def test_trace_follows_code_without_declarations(tmp_path: Path) -> None:
     assert "sets setSelected null" in after and "active || !archived" in after
     cfg = load_config(tmp_path / ".dokimos/config.toml")
     with db.snapshot(tmp_path / ".dokimos/state.db") as conn, pytest.raises(ValueError, match="Expired"):
-        query(conn, cfg, time.monotonic(), cite=ref)
+        proof(conn, cfg, ref)
     command(tmp_path, "map", "sync", "--full")
     assert (
         command(tmp_path, "trace", "--focus", "SidePanel", "--", "/signals").split(" ms=")[0]
@@ -144,10 +143,10 @@ def test_search_and_read_only(tmp_path: Path) -> None:
     with db.snapshot(saved) as conn:
         for text in ("https://example.test", "//example", "/example?x", "/example with space"):
             with pytest.raises(ValueError):
-                query(conn, cfg, time.monotonic(), text)
+                explain(conn, cfg, text)
         for phrase in ('" OR * NEAR(', "-1", "é", "unknown phrase"):
-            assert len(query(conn, cfg, time.monotonic(), phrase, phrase=True)) <= 1200
-        assert "partial" in query(conn, cfg, time.monotonic() - 1, "/signals")
+            assert len(explain(conn, cfg, phrase, kind="phrase")) <= 1200
+        assert "partial" in explain(conn, cfg, "/signals", budget=Budget(started=0.0, clock=lambda: 1.0))
         assert not conn.total_changes
     web.rename(tmp_path / "gone")
     assert "Historical only" in command(tmp_path, "trace", "/signals")
@@ -395,7 +394,7 @@ def test_rollback_and_reuse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
         sync_repos(conn, cfg.repos)
         before = evidence.meta(conn, evidence.GENERATION)
-        assert "grouped" in query(conn, cfg, time.monotonic(), QUESTION, phrase=True)
+        assert "grouped" in explain(conn, cfg, QUESTION, kind="phrase")
         path = tmp_path / "web/step32.ts"
         old = path.read_text()
         path.write_text(old.replace("return step", "if(lateVeto) return false; return step"))
@@ -408,9 +407,9 @@ def test_rollback_and_reuse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
             with pytest.raises(ValueError, match="rollback"):
                 sync_repos(conn, cfg.repos)
         assert evidence.meta(conn, evidence.GENERATION) == before
-        assert "lateVeto" not in query(conn, cfg, time.monotonic(), QUESTION, phrase=True)
+        assert "lateVeto" not in explain(conn, cfg, QUESTION, kind="phrase")
         assert sync_repos(conn, cfg.repos)["parsed"] == 1
-        answer = query(conn, cfg, time.monotonic(), QUESTION, phrase=True)
+        answer = explain(conn, cfg, QUESTION, kind="phrase")
         assert "lateVeto" in answer and "remote.eligible" in answer
         assert sync_repos(conn, cfg.repos)["parsed"] == 0
         evidence.put(conn, "knowledge:revision", "0")
@@ -418,7 +417,7 @@ def test_rollback_and_reuse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
         assert stats["parsed"] == stats["files"] - stats["test_files"]
         path.write_text(old.replace("step33", "step31"))
         sync_repos(conn, cfg.repos)
-        assert "Cyclic dependencies" in query(conn, cfg, time.monotonic(), QUESTION, phrase=True)
+        assert "Cyclic dependencies" in explain(conn, cfg, QUESTION, kind="phrase")
 
 
 def test_search_scope_and_limits(tmp_path: Path) -> None:
@@ -436,7 +435,7 @@ def test_search_scope_and_limits(tmp_path: Path) -> None:
         sync_repos(conn, cfg.repos)
 
         def ask(text: str) -> str:
-            return query(conn, cfg, time.monotonic(), text, phrase=True)
+            return explain(conn, cfg, text, kind="phrase")
 
         first = ask("Smoke test the side panel when clicking a signal")
         assert "No mapped render" in first and "Focus web:Panel.tsx" in first
@@ -449,7 +448,7 @@ def test_search_scope_and_limits(tmp_path: Path) -> None:
             assert "Focus" not in choices and "/signals" in choices and "work limit" not in choices
         assert "Focus" in ask("side panels")
         assert "Footer" in ask("footer")
-        assert "Focus" not in query(conn, cfg, time.monotonic(), "/signals", focus="PayInvoice")
+        assert "Focus" not in explain(conn, cfg, "/signals", focus="PayInvoice")
         page = navigation.ensure_page(conn, "/signals/:id")
         navigation.ensure_page(conn, "/signals/:signalId")
         with db.write(conn):
@@ -461,8 +460,8 @@ def test_search_scope_and_limits(tmp_path: Path) -> None:
         assert "parameter-compatible only" in ask("copy note")
         last = ask("flag entry")
         assert "partial control" in last and "saved control" not in last
-        assert "Possible parameter match" in query(conn, cfg, time.monotonic(), "/signals/1234")
-        assert "Fragment" in query(conn, cfg, time.monotonic(), "/signals#map")
+        assert "Possible parameter match" in explain(conn, cfg, "/signals/1234")
+        assert "Fragment" in explain(conn, cfg, "/signals#map")
         conn.execute("DROP INDEX reverse_edges")
         with pytest.raises(ValueError, match="edge index"):
             ask(QUESTION)
@@ -561,21 +560,19 @@ function Report{i}Detail(){{step0(row{i});return <div>{{row{i}.label}}</div>}}
             for i in range(20):
                 with db.snapshot(path) as reader:
                     if changed:
-                        out = query(reader, cfg, time.monotonic(), f"/batch/{i}")
+                        out = explain(reader, cfg, f"/batch/{i}")
                         assert f"row{i}.enabled" in out and f"row{i}.valid" not in out
                         probes += 1
                         continue
                     for text, phrase in [(f"/batch/{i}", False), (f"Report{i} Detail", True)]:
-                        out = query(reader, cfg, time.monotonic(), text, phrase=phrase)
+                        out = explain(reader, cfg, text, kind="phrase" if phrase else "route")
                         assert f"row{i}.valid" in out and f"row{i}.label" in out and "partial:" not in out, (
                             out
                         )
                         probes += 1
-                    wrong = query(
-                        reader, cfg, time.monotonic(), f"/batch/{i}", focus=f"Report{(i + 1) % 20}Detail"
-                    )
+                    wrong = explain(reader, cfg, f"/batch/{i}", focus=f"Report{(i + 1) % 20}Detail")
                     assert "Choose one reachable" in wrong and "row" not in wrong
-                    assert "No source root" in query(reader, cfg, time.monotonic(), f"/other/batch/{i}")
+                    assert "No source root" in explain(reader, cfg, f"/other/batch/{i}")
                     probes += 2
 
     replay(False)
@@ -962,7 +959,7 @@ def test_constraint_conflict_and_review_boundaries(tmp_path: Path, monkeypatch: 
 
         def refresh() -> str:
             sync_repos(conn, cfg.repos, knowledge=cfg.knowledge)
-            return query(conn, cfg, time.monotonic(), "/orders")
+            return explain(conn, cfg, "/orders")
 
         before = refresh()
         for expected in ("maximum Code 8", "Code max 8", "State enum", "authorization required"):
@@ -975,7 +972,7 @@ def test_constraint_conflict_and_review_boundaries(tmp_path: Path, monkeypatch: 
         with pytest.raises(ValueError):
             evidence.propose(path, entry, evidence.meta(conn, evidence.GENERATION))
         with pytest.raises(ValueError, match="inputs changed"):
-            query(conn, initial, time.monotonic(), "/orders")
+            explain(conn, initial, "/orders")
     for change in (
         {"bound": None},
         {"bound": 10000},

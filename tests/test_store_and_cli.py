@@ -623,7 +623,7 @@ def test_warning_pages(
             saved.set_progress_handler(lambda: 1, 1)
             saved.execute("SELECT 1")
 
-        with patch("dokimos.store.bindings.warning_groups", side_effect=interrupt):
+        with patch("dokimos.store.codemap_store.warning_groups", side_effect=interrupt):
             assert "timed out" in ask(status=1)
 
 

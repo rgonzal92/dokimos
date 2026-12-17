@@ -1,18 +1,18 @@
 """Synthetic app. Every route, document and service lives inside a temporary workspace."""
 
 import re
-import time
 from contextlib import closing
 from pathlib import Path
+from typing import Literal
 
 import pytest
 
-from dokimos.codemap.graph import check_workspace
 from dokimos.codemap.impact import compute_impact
 from dokimos.codemap.sync import sync_repos
-from dokimos.codemap.trace import query
+from dokimos.codemap.trace import explain
 from dokimos.core.config import load_config
 from dokimos.store import db, evidence
+from dokimos.store.codemap_store import check_workspace
 from sample_code import command, workspace
 
 
@@ -83,7 +83,7 @@ def test_upgrade_and_aliases(tmp_path: Path) -> None:
             return sync_repos(conn, cfg.repos)
 
         def ask() -> str:
-            return query(conn, cfg, time.monotonic(), "/orders", "Leaf")
+            return explain(conn, cfg, "/orders", focus="Leaf")
 
         first = sync()
         assert first["unresolved"] == 0
@@ -152,7 +152,7 @@ def test_exact_imports(tmp_path: Path, line: str, local: bool) -> None:
     )
     with closing(db.connect(tmp_path / "map.db")) as conn:
         assert sync_repos(conn, cfg.repos)["unresolved"] == 0
-        assert "Component Leaf" in query(conn, cfg, time.monotonic(), "/orders", "Leaf")
+        assert "Component Leaf" in explain(conn, cfg, "/orders", focus="Leaf")
         assert compute_impact(conn, "Leaf").pages[0]["route_pattern"] == "/orders"
 
 
@@ -220,7 +220,7 @@ def test_documents(tmp_path: Path) -> None:
     with closing(db.connect(tmp_path / "map.db")) as conn:
 
         def trace() -> str:
-            return query(conn, cfg, time.monotonic(), "/orders")
+            return explain(conn, cfg, "/orders")
 
         for name in (
             "useOrdersQuery",
@@ -302,7 +302,7 @@ def test_barrel_gap(tmp_path: Path, failure: str) -> None:
     with closing(db.connect(tmp_path / "state.db")) as conn:
         for full in (False, False, True):
             assert sync_repos(conn, cfg.repos, full)["unresolved"] == 0
-            answer = query(conn, cfg, time.monotonic(), "/orders")
+            answer = explain(conn, cfg, "/orders")
             assert "configured alias unresolved" in answer and "Component Leaf" not in answer, answer
             assert not compute_impact(conn, "Leaf").pages
             assert "no matching export" not in answer
@@ -370,9 +370,7 @@ export function Leaf(){ useOrdersQuery() }""",
         queries.write_text(original.replace("Names.Query", "Names.Mutation"))
         sync_repos(conn, cfg.repos)
         assert not compute_impact(conn, "api:Queries.cs").pages
-        assert "Candidate resolver GetOrders (api:Queries" not in query(
-            conn, cfg, time.monotonic(), "/orders"
-        )
+        assert "Candidate resolver GetOrders (api:Queries" not in explain(conn, cfg, "/orders")
 
 
 def test_same_operation_name(tmp_path: Path) -> None:
@@ -391,25 +389,42 @@ export function Leaf(){return useQuery(First)}
     assert "ambiguous document" in answer and "resolver" not in answer, answer
 
 
-def test_continuation_limits() -> None:
-    from dokimos.codemap.trace import output
-
-    for short, limit in ((True, 2), (False, 6)):
-        for count in (limit, limit + 1, 17):
-            gaps = {f"Notice{i:02}" + "x" * 180 for i in range(count)}
-            cursor = None
-            seen = []
-            for _ in range(20):
-                page = output(
-                    [], gaps, time.monotonic(), short, "partial: deadline", scope="a" * 24, cursor=cursor
+def test_continuation_limits(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    web = tmp_path / "web"
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        for short, count in ((False, 6), (False, 7), (False, 17), (True, 2), (True, 3), (True, 17)):
+            kind: Literal["route", "phrase"]
+            if short:
+                # Unmapped primary phrase components produce compact (1200B, 2-per-page) replies.
+                code = "\n".join(f"export function Notice{i:02}Panel(){{return null}}" for i in range(count))
+                write(web, "routes.tsx", code)
+                target, kind = "Notice Panel", "phrase"
+                pattern = r"No mapped render for \S+"
+                cap = 1200
+            else:
+                reads = "".join(f'readSetting("notice_{i:02}_{"x" * 40}");' for i in range(count))
+                write(
+                    web,
+                    "routes.tsx",
+                    f"const r=<Route path='/orders' element={{<Main/>}}/>\n"
+                    f"function Main(){{{reads}return null}}",
                 )
-                assert "deadline" in page and len(page.encode()) <= (1200 if short else 3000)
-                seen.extend(re.findall(r"Notice\d+", page))
-                match = re.search("--gaps (\\S+)", page)
+                target, kind = "/orders", "route"
+                pattern = r"No indexed writer for notice_\d+_\w+"
+                cap = 3000
+            sync_repos(conn, cfg.repos)
+            cursor = None
+            seen: list[str] = []
+            for _ in range(20):
+                page = explain(conn, cfg, target, kind=kind, cursor=cursor)
+                assert len(page.encode()) <= cap, (short, count, len(page.encode()), page)
+                seen.extend(re.findall(pattern, page))
+                match = re.search(r"--gaps (\S+)", page)
                 if not match:
                     break
                 cursor = match[1]
-            assert len(seen) == len(set(seen)) == count
+            assert len(seen) == len(set(seen)) == count, (short, count, seen)
 
 
 def test_project_selection(tmp_path: Path) -> None:
@@ -443,11 +458,11 @@ const route=<Route path="/view" element={<Card/>}/>""",
                 )
             for full in (False, True):
                 sync_repos(conn, cfg.repos, full)
-                result = query(conn, cfg, time.monotonic(), "/view")
+                result = explain(conn, cfg, "/view")
                 assert "web:" + expected in result and "configured alias" not in result, result
         write(web, "app/src/tsconfig.json", '{"extends":"./tsconfig.json"}')
         sync_repos(conn, cfg.repos)
-        assert "unsupported project config" in query(conn, cfg, time.monotonic(), "/view")
+        assert "unsupported project config" in explain(conn, cfg, "/view")
 
 
 def test_git_generated_eligibility(tmp_path: Path) -> None:
@@ -463,7 +478,7 @@ def test_git_generated_eligibility(tmp_path: Path) -> None:
         assert sync_repos(conn, cfg.repos)["files"] == initial["files"] - 1
         fixture_git(web, "add", "-f", str(generated.relative_to(web)))
         assert sync_repos(conn, cfg.repos)["files"] == initial["files"]
-        assert "No mapped render" not in query(conn, cfg, time.monotonic(), "Order Fragment", phrase=True)
+        assert "No mapped render" not in explain(conn, cfg, "Order Fragment", kind="phrase")
 
 
 def test_source_summary(tmp_path: Path) -> None:
@@ -506,7 +521,7 @@ export function useListQuery(){return Client.useQuery(ListDocument)}
     with closing(db.connect(tmp_path / "state.db")) as conn:
         sync_repos(conn, cfg.repos)
         assert sync_repos(conn, cfg.repos)["parsed"] == 0
-        out = query(conn, cfg, time.monotonic(), "/orders")
+        out = explain(conn, cfg, "/orders")
         assert "cyclic fragment" in out and "Candidate operation List" in out and "Fetch" not in out, out
 
 
@@ -525,7 +540,7 @@ def test_static_barrel_spelling(tmp_path: Path, specifier: str) -> None:
     )
     with closing(db.connect(tmp_path / "state.db")) as conn:
         assert sync_repos(conn, cfg.repos)["unresolved"] == 0
-        assert "Component Leaf" in query(conn, cfg, time.monotonic(), "/leaf", "Leaf")
+        assert "Component Leaf" in explain(conn, cfg, "/leaf", focus="Leaf")
         assert compute_impact(conn, "Leaf").pages
 
 
@@ -548,11 +563,11 @@ const routes=<><Route path='/guard' element={{<Main/>}}/><Route path='/plain' el
         )
         with closing(db.connect(tmp_path / "state.db")) as conn:
             sync_repos(conn, cfg.repos)
-            out = query(conn, cfg, time.monotonic(), "/guard", "Inner")
+            out = explain(conn, cfg, "/guard", focus="Inner")
             assert "permission unverified at web:Page.tsx:2" in out and "if ready" in out, out
-            assert "wrapped component" not in query(conn, cfg, time.monotonic(), "/plain", "Inner")
+            assert "wrapped component" not in explain(conn, cfg, "/plain", focus="Inner")
             conn.execute("UPDATE code_nodes SET attrs=? WHERE name='Inner'", ("x" * 65537,))
-            assert "oversized" in query(conn, cfg, time.monotonic(), "/guard")
+            assert "oversized" in explain(conn, cfg, "/guard")
             sync_repos(conn, cfg.repos, full=True)
 
 
@@ -589,7 +604,7 @@ export const B=gql`fragment B on Order{status}`""",
             )
             for full in (False, True):
                 assert sync_repos(conn, cfg.repos, full)["unresolved"] == 0
-                out = query(conn, cfg, time.monotonic(), "/orders")
+                out = explain(conn, cfg, "/orders")
                 if "?" in body:
                     assert "computed operation document" in out, out
                 else:
@@ -600,10 +615,10 @@ export const B=gql`fragment B on Order{status}`""",
                         "Candidate fragment B",
                     ):
                         assert fact in out, out
-                    assert "Focus" in query(conn, cfg, time.monotonic(), "/orders", "B")
+                    assert "Focus" in explain(conn, cfg, "/orders", focus="B")
         write(web, "docs.ts", "export const Doc=gql`query Orders{orders{id}} ${Missing}`")
         sync_repos(conn, cfg.repos)
-        assert "unresolved fragment interpolation" in query(conn, cfg, time.monotonic(), "/orders")
+        assert "unresolved fragment interpolation" in explain(conn, cfg, "/orders")
 
 
 @pytest.mark.parametrize("marker", ['("Query")', "(typeof(Query))", "<Query>", "(OperationTypeNames.Query)"])
@@ -664,7 +679,7 @@ const r=<Route path='/orders' element={<Main/>}/>""",
             mapping = ',"paths":{"ui/*":["' + target + '"]}' if target else ""
             write(web, "tsconfig.json", '{"compilerOptions":{"baseUrl":"src"' + mapping + "}}")
             assert sync_repos(conn, cfg.repos)["unresolved"] == 0
-            out = query(conn, cfg, time.monotonic(), "/orders")
+            out = explain(conn, cfg, "/orders")
             if target:
                 warning = "configured alias unresolved"
                 assert warning in out, out
@@ -719,7 +734,7 @@ function Main(){{return React.createElement(View)}}
 const routes=[{{path:'/shortcut',element:<Main/>}},{{path:'/lazy',element:<Lazy/>}}]""",
             )
             sync_repos(conn, cfg.repos)
-            out = query(conn, cfg, time.monotonic(), "/lazy", "Leaf")
+            out = explain(conn, cfg, "/lazy", focus="Leaf")
             assert "wrapped component, permission unverified at [withheld]" in out, out
             assert "123456" not in out and "PasswordReset" not in out and "[withheld] at" not in out, out
             assert "/shortcut [tentative: wrapped" in command(tmp_path, "context", "Leaf")
@@ -739,7 +754,7 @@ const r=<Route path='/one' element={<Main/>}/>""",
     )
     with closing(db.connect(tmp_path / "map.db")) as conn:
         sync_repos(conn, cfg.repos)
-        assert "computed operation" not in query(conn, cfg, time.monotonic(), "/one")
+        assert "computed operation" not in explain(conn, cfg, "/one")
         assert compute_impact(conn, "web:client.ts").pages
         file = web / "routes.tsx"
         file.write_text(
@@ -749,8 +764,8 @@ const r=<Route path='/one' element={<Main/>}/>""",
             )
         )
         sync_repos(conn, cfg.repos)
-        assert "Main calls useQuery" in query(conn, cfg, time.monotonic(), "/one")
-        assert "Main calls useQuery" not in query(conn, cfg, time.monotonic(), "/one", "Leaf")
+        assert "Main calls useQuery" in explain(conn, cfg, "/one")
+        assert "Main calls useQuery" not in explain(conn, cfg, "/one", focus="Leaf")
 
 
 def test_mapped_star_and_type_barrel(tmp_path: Path) -> None:
@@ -785,7 +800,7 @@ const r=<Route path='/one' element={<Main/>}/>""",
                 write(web, "barrel.ts", "export {Leaf} from 'conflict'")
             for full in (False, True):
                 assert sync_repos(conn, cfg.repos, full)["unresolved"] == 0
-                out = query(conn, cfg, time.monotonic(), "/one")
+                out = explain(conn, cfg, "/one")
                 assert ("configured alias unresolved" in out) == (state != "found"), out
                 assert ("Component Leaf" in out) == (state == "found"), out
                 meta = evidence.meta(conn, "source:aliases")
@@ -839,7 +854,7 @@ def test_warning_files(tmp_path: Path) -> None:
 def test_summary_boundaries(tmp_path: Path) -> None:
     import msgspec
 
-    from dokimos.store.bindings import breakdown
+    from dokimos.surface.map_report import breakdown
 
     cfg = workspace(tmp_path)
     with closing(db.connect(tmp_path / "state.db")) as conn:

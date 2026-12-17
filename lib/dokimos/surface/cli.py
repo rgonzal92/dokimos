@@ -196,15 +196,13 @@ def _finding(args: argparse.Namespace) -> int:
 
 def _map(args: argparse.Namespace, cfg: WorkspaceConfig) -> int:
     from dokimos.core.sanitize import fence
-    from dokimos.store.bindings import breakdown
-    from dokimos.surface.map_report import history_line, warning_page
+    from dokimos.store import codemap_store as store
+    from dokimos.surface.map_report import breakdown, history_line, warning_page
 
     repos = [r.id for r in cfg.repos]
     if args.action == "unresolved":
-        from dokimos.codemap.graph import check_workspace
-
         with db.snapshot(DATABASE) as saved:
-            generation, _ = check_workspace(saved, cfg)
+            generation, _ = store.check_workspace(saved, cfg)
             if args.files:
                 print(
                     warning_page(saved, repos, generation, args.source, args.reason, args.after, args.details)
@@ -215,17 +213,14 @@ def _map(args: argparse.Namespace, cfg: WorkspaceConfig) -> int:
         return 0
 
     with closing(db.connect(DATABASE)) as conn:
-        import msgspec
-
-        from dokimos.codemap.search import shown
         from dokimos.codemap.sync import sync_repos
-        from dokimos.store import evidence
+        from dokimos.core.sanitize import shown
 
         stats = sync_repos(conn, cfg.repos, args.full, cfg.knowledge)
         refreshed = stats.pop("history_refreshed")
         lines = [" ".join(f"{k}={v}" for k, v in stats.items())]
         if stats.get("knowledge_gaps"):
-            gaps = msgspec.json.decode(evidence.meta(conn, "knowledge:gaps"))
+            gaps = store.read_meta_json(conn, "knowledge:gaps", [])
             for gap in gaps[:5]:
                 key, reason = (gap, "check declaration") if isinstance(gap, str) else gap
                 if reason not in {
@@ -363,7 +358,7 @@ def main(prog: str = "dokimos") -> int:
         return 1
     args = parser.parse_args()
     if args.command == "map" and args.action == "unresolved":
-        from dokimos.store.bindings import REASONS
+        from dokimos.store.codemap_store import REASONS
 
         if not args.files and (args.details or args.reason is not None or args.after is not None):
             warnings.error("--reason, --details and --after require --files")
@@ -422,15 +417,13 @@ def main(prog: str = "dokimos") -> int:
             if args.command == "map":
                 return _map(args, cfg)
             if args.command == "impact":
-                from dokimos.codemap.graph import check_workspace
                 from dokimos.codemap.impact import compute_impact
                 from dokimos.core.sanitize import fence
+                from dokimos.store.codemap_store import check_workspace
                 from dokimos.surface.map_report import history_line
 
                 with db.snapshot(DATABASE, seconds=1.0) as conn:
                     check_workspace(conn, cfg)
-                    conn.row_factory = sqlite3.Row
-
                     ranked = compute_impact(conn, args.target, args.top)
                     lines = [
                         f"{p['route_pattern']} (30-day file changes {p['churn_30d']}) "
@@ -444,7 +437,7 @@ def main(prog: str = "dokimos") -> int:
                 print(fence(body, max_lines=max(1, len(lines)), max_chars=30000, whole_lines=True))
                 return 0
             if args.command == "knowledge":
-                from dokimos.codemap.graph import check_workspace
+                from dokimos.store.codemap_store import check_workspace
                 from dokimos.store.evidence import load_entry, propose
 
                 with db.snapshot(DATABASE) as conn:
@@ -461,23 +454,26 @@ def main(prog: str = "dokimos") -> int:
                 digest = propose(DATABASE, entry, generation)
                 print("Unreviewed proposal. Review personally before granting this digest:", digest)
                 return 0
-            from dokimos.codemap.trace import query
+            from dokimos.codemap.trace import Budget, explain, proof
 
+            budget = Budget(started=start)
             with db.snapshot(DATABASE, seconds=1 if args.gaps else 0.25) as conn:
                 if args.command == "find":
-                    result = query(conn, cfg, start, args.target, phrase=True, cursor=args.gaps)
-                else:
-                    result = query(
+                    result = explain(conn, cfg, args.target, kind="phrase", cursor=args.gaps, budget=budget)
+                elif args.cite:
+                    result = proof(conn, cfg, args.cite, page=args.page or 1, budget=budget)
+                elif args.setting or args.criterion:
+                    result = explain(
                         conn,
                         cfg,
-                        start,
-                        args.target,
-                        args.focus,
-                        setting=args.setting,
-                        criterion=args.criterion,
-                        cite=args.cite,
-                        page=args.page or 1,
+                        args.criterion or args.setting,
+                        kind="criterion" if args.criterion else "setting",
                         cursor=args.gaps,
+                        budget=budget,
+                    )
+                else:
+                    result = explain(
+                        conn, cfg, args.target, focus=args.focus, cursor=args.gaps, budget=budget
                     )
             print(result)
             return 0
@@ -516,7 +512,9 @@ def main(prog: str = "dokimos") -> int:
             print(f"{task} timed out. No results returned.", file=sys.stderr)
             return 1
         if args.command in {"find", "trace", "knowledge", "impact"} or reading_warnings:
-            if isinstance(exc, ValueError) and str(exc) == "Refresh application extraction":
+            from dokimos.store.codemap_store import MapRefreshRequired
+
+            if isinstance(exc, MapRefreshRequired):
                 print("Map extraction changed. Run /dokimos:map (map sync) before lookup.", file=sys.stderr)
                 return 1
             print(

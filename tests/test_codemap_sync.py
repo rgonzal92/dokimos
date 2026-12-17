@@ -99,14 +99,11 @@ def test_multilanguage_sync(tmp_path: Path) -> None:
         assert conn.execute("SELECT sample_path FROM route_samples").fetchone()[0] == "/orders"
         assert conn.execute("SELECT churn_30d FROM pages WHERE page_id=?", (page,)).fetchone()[0] == 1
         navigation.upsert_locator(conn, Locator(page, "note", test_id="newer"))
-        with patch.object(sync, "parse_file", wraps=sync.parse_file) as spy:
-            warm = sync.sync_repos(conn, cfg.repos)
-            assert (warm["parsed"], warm["reused"]) == (0, 8)
-            spy.assert_not_called()
-            (tmp_path / "web/Badge.tsx").write_text("export function StatusBadge(){return null}")
-            mixed = sync.sync_repos(conn, cfg.repos)
-            assert (mixed["parsed"], mixed["reused"]) == (1, 7)
-            assert spy.call_count == 1 and spy.call_args.args[0] == "Badge.tsx"
+        warm = sync.sync_repos(conn, cfg.repos)
+        assert (warm["parsed"], warm["reused"]) == (0, 8)
+        (tmp_path / "web/Badge.tsx").write_text("export function StatusBadge(){return null}")
+        mixed = sync.sync_repos(conn, cfg.repos)
+        assert (mixed["parsed"], mixed["reused"]) == (1, 7)
         assert not conn.execute("SELECT * FROM schema_constraints WHERE rule='regex'").fetchall()
         assert navigation.get_locator(conn, page, "note") == Locator(page, "note", test_id="newer")
         assert not conn.execute("SELECT * FROM code_fts WHERE code_fts MATCH 'preview'").fetchall()
@@ -289,7 +286,7 @@ def test_ambiguous_bindings(tmp_path: Path) -> None:
     ],
 )
 def test_link_reasons(tmp_path: Path, source: str, reason: str) -> None:
-    from dokimos.store.bindings import breakdown
+    from dokimos.surface.map_report import breakdown
 
     cfg = workspace(tmp_path)
     web = tmp_path / "web"
@@ -342,7 +339,7 @@ function View(){read();return <><Leaf/><Other/></>}""")
 @pytest.mark.parametrize("use_git", [False, True])
 def test_dependency_boundary(tmp_path: Path, use_git: bool) -> None:
     from dokimos.store import evidence
-    from dokimos.store.bindings import breakdown
+    from dokimos.surface.map_report import breakdown
     from sample_code import fixture_git
 
     cfg = workspace(tmp_path)
@@ -497,7 +494,7 @@ def test_history_reuse_and_failures(tmp_path: Path) -> None:
 
 def test_constructed_store_imports(tmp_path: Path) -> None:
     from dokimos.store import evidence
-    from dokimos.store.bindings import breakdown
+    from dokimos.surface.map_report import breakdown
 
     cfg = workspace(tmp_path)
     web = tmp_path / "web"
@@ -606,3 +603,77 @@ def test_generated_enum_alias_counts(tmp_path: Path) -> None:
                 JOIN code_nodes a ON a.node_id=e.src JOIN code_nodes b ON b.node_id=e.dst
                 WHERE a.name='View'""")
             ] == [("import", "ts_enum", "generated/types.ts")]
+
+
+def test_ts_analyze_repo_single_parse_and_warm_invalidation() -> None:
+    from ast_grep_py import SgRoot
+
+    from dokimos.codemap import ts
+
+    files = {
+        "src/app.tsx": (
+            "import { Panel } from '@ui/panel';\n"
+            "import { useOrdersQuery } from './hooks';\n"
+            "import { loop } from './a';\n"
+            "export function App() { useOrdersQuery(); return <Panel x={loop} />; }\n"
+        ),
+        "src/panel.tsx": "export function Panel() { return <div />; }\n",
+        "src/hooks.ts": "export function useOrdersQuery() { return 1; }\n",
+        "src/a.ts": "export { loop } from './b';\n",
+        "src/b.ts": "export { loop } from './a';\n",
+    }
+    configs = {"tsconfig.json": b'{"compilerOptions":{"paths":{"@ui/*":["./src/*"]}}}'}
+    with patch("dokimos.codemap.ts.SgRoot", wraps=SgRoot) as parse:
+        cold = ts.analyze_repo(files, (), configs, set(), {}, files.__getitem__)
+        assert parse.call_count == len(files)
+        assert not cold.reused and set(cold.symbols) == set(files)
+        app = next(s for s in cold.symbols["src/app.tsx"] if s.name == "App")
+        assert ("render", "./panel.tsx#Panel") in app.refs
+        assert cold.errors["src/app.tsx"].get("./a#loop") == "export cycle"
+
+        # Warm call with zero changed files reuses every file without reparsing.
+        parse.reset_mock()
+        warm = ts.analyze_repo({}, list(files), configs, set(), cold.interfaces, files.__getitem__)
+        assert parse.call_count == 0 and warm.reused == set(files) and not warm.symbols
+
+        # Breaking an imported use* hook re-extracts unchanged src/app.tsx via its binding signature.
+        parse.reset_mock()
+        updated = dict(files)
+        updated["src/hooks.ts"] = "export const other = 1;\n"
+        changed = ts.analyze_repo(
+            {"src/hooks.ts": updated["src/hooks.ts"]},
+            [p for p in files if p != "src/hooks.ts"],
+            configs,
+            set(),
+            warm.interfaces,
+            updated.__getitem__,
+        )
+        assert "src/app.tsx" in changed.symbols and "src/panel.tsx" in changed.reused
+        assert parse.call_count == 2  # src/hooks.ts (changed) + src/app.tsx (binding invalidated)
+
+
+def test_store_refresh_error_and_duplicate_symbol_merge(tmp_path: Path) -> None:
+    import msgspec
+
+    from dokimos.core.models import Symbol
+    from dokimos.store import codemap_store as store
+    from dokimos.store import evidence
+
+    cfg = workspace(tmp_path)
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        sync.sync_repos(conn, cfg.repos)
+        evidence.put(conn, "knowledge:revision", "0")
+        with pytest.raises(store.MapRefreshRequired) as exc_info:
+            store.check_workspace(conn, cfg)
+        assert isinstance(exc_info.value, ValueError)
+
+        first = Symbol("component", "Dup", 1, issues=["issue-a"], clients=[(1, "useA")])
+        second = Symbol("component", "Dup", 10, issues=["issue-a", "issue-b"], clients=[(10, "useB")])
+        with db.write(conn):
+            store.index_file(conn, "web", "dup.tsx", "h", "tsx", [first, second], [])
+        raw = conn.execute("SELECT attrs FROM code_nodes WHERE rel_path='dup.tsx' AND name='Dup'").fetchone()
+        assert raw is not None
+        merged = msgspec.json.decode(raw[0], type=Symbol)
+        assert merged.ambiguous
+        assert merged.issues == ["issue-a", "issue-b"]
+        assert merged.clients == [(1, "useA"), (10, "useB")]
