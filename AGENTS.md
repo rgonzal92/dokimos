@@ -39,8 +39,9 @@ Before merging a change to mapping, tracing, browser control or the skills, run 
 2. `python3 scenarios/check_source.py`, then `python3 scenarios/check_browser.py`.
 
 The scripts run `../dokimos/.venv/bin/dokimos`, the code checked out in the sibling `dokimos` folder. Confirm the
-revision they print is the one under test. Report missing or extra matches and failed expectations; a passing exit
-code can still hide missing matches. Skip these checks for unrelated changes.
+revision they print is the one under test. `check_source.py` fails when its gaps differ from
+`scenarios/source_baseline.json`. Use `--update-baseline` there only when your change explains every difference,
+and report each one. Skip these checks for unrelated changes.
 
 ## Before merging
 
