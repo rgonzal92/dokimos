@@ -5,14 +5,14 @@ import os
 import re
 import sqlite3
 import stat
-from contextlib import closing
 from pathlib import Path
 from typing import Any, Literal
 
 import msgspec
 from blake3 import blake3
 
-from dokimos.core.config import KnowledgeInput, read_allowlist, regular_file
+from dokimos.core import SettingsError
+from dokimos.core.config import KnowledgeInput, Repo, read_allowlist, regular_file
 from dokimos.core.sanitize import PRIVATE
 from dokimos.store import db
 
@@ -183,7 +183,7 @@ class StaleSource(ValueError):
     pass
 
 
-def citation_root(spec: KnowledgeInput, roots: dict[str, Path], configured: dict[str, Path]) -> Path | None:
+def _citation_root(spec: KnowledgeInput, roots: dict[str, Path], configured: dict[str, Path]) -> Path | None:
     if not spec.source_repo:
         return None
     if (
@@ -230,6 +230,61 @@ def load_entry(spec: KnowledgeInput, root: Path, source_root: Path | None = None
     return Entry(spec, fact, identity(spec, fact, root, source_root))
 
 
+class Prepared(msgspec.Struct, frozen=True):
+    entries: list[Entry]
+    gaps: list[tuple[str, str]]
+    published: str
+
+
+def prepare(
+    conn: sqlite3.Connection,
+    specs: tuple[KnowledgeInput, ...],
+    repos: tuple[Repo, ...],
+    updated: dict[str, tuple[str, str, str | None]],
+    manifest: list[tuple[str, str, str]],
+) -> Prepared:
+    roots = {name: Path(data[0]) for name, data in updated.items()}
+    configured = {repo.id: Path(repo.root).expanduser() for repo in repos}
+    hashes = {(repo, path): digest for repo, path, digest in manifest}
+    entries: list[Entry] = []
+    gaps: list[tuple[str, str]] = []
+    for spec in specs:
+        try:
+            entry = load_entry(spec, roots[spec.repo], _citation_root(spec, roots, configured))
+        except FileNotFoundError:
+            reason = "missing file"
+        except (OSError, UnsafeEvidence):
+            reason = "unsafe file"
+        except StaleSource:
+            reason = "stale line or digest"
+        except ValueError:
+            reason = "invalid record"
+        else:
+            if (spec.source_repo or spec.purpose == "link") and hashes.get(
+                (spec.source_repo or spec.repo, entry.fact.source)
+            ) != entry.fact.digest:
+                reason = "unindexed source"
+            else:
+                entries.append(entry)
+                continue
+        gaps.append((spec.id, reason))
+    return Prepared(entries, gaps, publish(conn, entries))
+
+
+def verify_entries(
+    entries: list[Entry], repos: tuple[Repo, ...], updated: dict[str, tuple[str, str, str | None]]
+) -> bool:
+    roots = {name: Path(data[0]) for name, data in updated.items()}
+    configured = {repo.id: Path(repo.root).expanduser() for repo in repos}
+    try:
+        return all(
+            load_entry(e.spec, roots[e.spec.repo], _citation_root(e.spec, roots, configured)) == e
+            for e in entries
+        )
+    except (OSError, ValueError):
+        return False
+
+
 def publish(conn: sqlite3.Connection, entries: list[Entry]) -> str:
     allowed = grants() if entries else set()
     active = []
@@ -258,7 +313,7 @@ def read_entries(
         if spec not in inputs or spec.repo not in roots:
             raise ValueError("Unconfigured evidence")
         try:
-            source = citation_root(spec, roots, configured)
+            source = _citation_root(spec, roots, configured)
         except (OSError, ValueError):
             gaps[EvidenceGap("Missing or stale evidence input. Check declarations.", "stale")] = None
             continue
@@ -287,19 +342,30 @@ def read_entries(
     return result, list(gaps)
 
 
-def propose(path: Path, entry: Entry, generation: str) -> str:
-    if not generation or entry.spec.purpose in {"setting", "contract"}:
-        raise ValueError("Expected a claim and an existing map")
-    with closing(db.connect(path)) as conn:
-        with db.write(conn):
-            if entry.spec.purpose == "link":
-                row = conn.execute(
-                    "SELECT blake3_hash FROM indexed_files WHERE repo_id=? AND rel_path=?",
-                    (entry.spec.repo, entry.fact.source),
-                ).fetchone()
-                if not row or row[0] != entry.fact.digest:
-                    raise ValueError("Refresh before recording a technical lead")
-            if generation != db.meta(conn, GENERATION):
-                raise ValueError("Map changed")
-            db.put(conn, "knowledge:proposal:" + entry.spec.id, entry.grant)
+def propose(
+    conn: sqlite3.Connection,
+    generation: str,
+    roots: dict[str, Path],
+    specs: tuple[KnowledgeInput, ...],
+    file: Path,
+) -> str:
+    requested = file.resolve(strict=True)
+    matched = [s for s in specs if roots[s.repo] / s.file == requested]
+    if len(matched) != 1:
+        raise SettingsError("Choose one configured evidence file.")
+    spec = matched[0]
+    if not generation or spec.purpose in {"setting", "contract"} or spec.source_repo:
+        raise ValueError("Expected a local review proposal")
+    entry = load_entry(spec, roots[spec.repo])
+    with db.write(conn):
+        if entry.spec.purpose == "link":
+            row = conn.execute(
+                "SELECT blake3_hash FROM indexed_files WHERE repo_id=? AND rel_path=?",
+                (entry.spec.repo, entry.fact.source),
+            ).fetchone()
+            if not row or row[0] != entry.fact.digest:
+                raise ValueError("Refresh before recording a technical lead")
+        if generation != db.meta(conn, GENERATION):
+            raise ValueError("Map changed")
+        db.put(conn, "knowledge:proposal:" + entry.spec.id, entry.grant)
     return entry.grant

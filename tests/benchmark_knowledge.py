@@ -13,7 +13,7 @@ from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from dokimos.codemap.sync import sync_repos
+from dokimos.codemap.sync import SyncResult, sync_repos
 from dokimos.codemap.trace import explain
 from dokimos.core.config import load_config
 from dokimos.core.models import Locator
@@ -132,7 +132,7 @@ def benchmark(app: Path, args: argparse.Namespace) -> None:
 
     with closing(db.connect(path)) as conn:
 
-        def sync() -> dict[str, int]:
+        def sync() -> SyncResult:
             return sync_repos(conn, cfg.repos)
 
         report("first sync", sync, 1)
@@ -158,7 +158,7 @@ def benchmark(app: Path, args: argparse.Namespace) -> None:
 
         def change() -> None:
             leaf.write_text(leaf.read_text() + "\n")
-            assert sync()["parsed"] == 1
+            assert sync().parsed == 1
 
         report("single", change, args.sync)
         if args.files:
@@ -167,7 +167,7 @@ def benchmark(app: Path, args: argparse.Namespace) -> None:
             def batch() -> None:
                 for file in group:
                     file.write_text(file.read_text() + "\n")
-                assert sync()["parsed"] == len(group)
+                assert sync().parsed == len(group)
 
             report("one percent", batch, args.sync)
         conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -211,7 +211,7 @@ def benchmark(app: Path, args: argparse.Namespace) -> None:
                 page = app / "web/Items.tsx"
                 page.write_text(page.read_text().replace("<Shelf/>", ""))
                 with closing(db.connect(path)) as changed:
-                    assert sync_repos(changed, cfg.repos)["parsed"] == 1
+                    assert sync_repos(changed, cfg.repos).parsed == 1
             print(state, "bytes", len(inspect(True).encode()))
             report("phrase", lambda: inspect(True), args.runs)
             report("focus", lambda: inspect(False), args.runs)

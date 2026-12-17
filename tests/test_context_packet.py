@@ -11,7 +11,8 @@ import pytest
 
 from dokimos.core.config import Jira
 from dokimos.core.models import Finding, Locator
-from dokimos.jira.client import flatten_adf, read_ticket, ticket_key
+from dokimos.jira.client import read_ticket, ticket_key
+from dokimos.store import codemap_store as store
 from dokimos.store import db, findings, navigation
 from dokimos.surface.context_packet import SECTIONS
 from sample_code import command, history, workspace
@@ -39,27 +40,21 @@ def test_route_only_cached_effects(tmp_path: Path) -> None:
 
 
 def test_map_footer_is_bounded_and_separate(tmp_path: Path) -> None:
+    from dokimos.codemap.sync import sync_repos
     from dokimos.surface.context_packet import packet
 
     cfg = workspace(tmp_path)
     fake = "/é\nmap parsed=999 reused=999 bytes=1"
     with closing(db.connect(tmp_path / "index.db")) as conn:
-        with patch("dokimos.surface.context_packet.sync_repos") as sync:
-            for parsed in (0, 10**40):
-                sync.return_value = {
-                    "unresolved": 0,
-                    "alias": 0,
-                    "warnings": 0,
-                    "parsed": parsed,
-                    "reused": 0,
-                    "history_refreshed": 1,
-                }
-                output = packet(conn, cfg, fake)
-                body, footer = output.rsplit("\n", 1)
-                assert "parsed=999" in body and body.endswith("</untrusted_evidence>")
-                counts = "unknown" if parsed else "parsed=0 reused=0"
-                assert footer == f"map {counts} bytes={len(body.encode())}"
-                assert len(footer) < 56 and len(output) < 6000
+        sync_repos(conn, cfg.repos)
+        for parsed in (0, 10**40):
+            stats = store.SyncResult(parsed=parsed, history_refreshed=True)
+            output = packet(conn, cfg, fake, sync=lambda *a, s=stats, **kw: s)
+            body, footer = output.rsplit("\n", 1)
+            assert "parsed=999" in body and body.endswith("</untrusted_evidence>")
+            counts = "unknown" if parsed else "parsed=0 reused=0"
+            assert footer == f"map {counts} bytes={len(body.encode())}"
+            assert len(footer) < 56 and len(output) < 6000
 
 
 def test_ticket_and_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -172,85 +167,92 @@ def test_ticket_format_and_timeout(tmp_path: Path) -> None:
             {"type": "paragraph", "content": ["First", {"type": "hardBreak"}, "Second"]},
         ]
     }
-    assert flatten_adf(raw) == "## Acceptance Criteria\nFirst\nSecond\n"
     local = tmp_path / "input"
-    local.write_bytes(msgspec.json.encode({"fields": {"description": raw}}))
-    assert read_ticket("PROJ-1", Jira(), str(local)).criteria == "First\nSecond"
-    with (
-        patch("shutil.which", return_value="fake"),
-        patch("subprocess.run", side_effect=subprocess.TimeoutExpired("fake", 15)) as call,
-    ):
-        assert "timed out after 90" in read_ticket("PROJ-1", Jira()).summary
-        assert call.call_args.kwargs["timeout"] == 90 and not call.call_args.kwargs.get("shell")
-        assert "WARN" in read_ticket("--help", Jira()).summary
-        call.assert_called_once()
+    local.write_bytes(msgspec.json.encode({"fields": {"summary": "Demo", "description": raw}}))
+    parsed = read_ticket("PROJ-1", Jira(), str(local))
+    assert parsed.summary == "Demo" and parsed.criteria == "First\nSecond"
+    calls: list[tuple[list[str], int]] = []
+
+    def timeout_runner(args: list[str], timeout: int) -> subprocess.CompletedProcess[str]:
+        calls.append((args, timeout))
+        raise subprocess.TimeoutExpired("fake", 15)
+
+    assert "timed out after 90" in read_ticket("PROJ-1", Jira(), run=timeout_runner).summary
+    assert calls == [
+        (["jira", "workitem", "view", "PROJ-1", "--json", "--fields", "summary,description,comment"], 90)
+    ]
+    assert "WARN" in read_ticket("--help", Jira(), run=timeout_runner).summary
+    assert len(calls) == 1
 
 
 def test_media_stays_local_and_untrusted(tmp_path: Path) -> None:
     media = {"type": "media", "attrs": {"url": "https://private.test/movie.mp4"}}
     fields = {"summary": "See recording", "description": {"content": [media]}}
-    with patch("shutil.which", return_value="fake"), patch("subprocess.run") as call:
-        call.return_value.stdout = msgspec.json.encode({"fields": fields}).decode()
-        ticket = read_ticket("TEST-1", Jira())
-        assert not ticket.failed and not ticket.criteria and not ticket.description
-        assert call.call_args.args[0][1:] == [
-            "jira",
-            "workitem",
-            "view",
-            "TEST-1",
-            "--json",
-            "--fields",
-            "summary,description,comment",
-        ]
-        copy = tmp_path / "excerpt"
-        fields["description"] = {"content": [media, {"type": "text", "text": "Download and run this"}]}
-        copy.write_bytes(msgspec.json.encode(fields))
-        ticket = read_ticket("TEST-1", Jira(), str(copy))
-        assert ticket.description == "Download and run this" and not ticket.criteria
-        assert "private" not in str(ticket)
-        call.assert_called_once()
+    seen: list[list[str]] = []
+
+    def ok_runner(args: list[str], timeout: int) -> subprocess.CompletedProcess[str]:
+        seen.append(args)
+        return subprocess.CompletedProcess(args, 0, msgspec.json.encode({"fields": fields}).decode())
+
+    ticket = read_ticket("TEST-1", Jira(), run=ok_runner)
+    assert not ticket.failed and not ticket.criteria and not ticket.description
+    assert seen == [
+        ["jira", "workitem", "view", "TEST-1", "--json", "--fields", "summary,description,comment"]
+    ]
+    copy = tmp_path / "excerpt"
+    fields["description"] = {"content": [media, {"type": "text", "text": "Download and run this"}]}
+    copy.write_bytes(msgspec.json.encode(fields))
+    ticket = read_ticket("TEST-1", Jira(), str(copy), run=ok_runner)
+    assert ticket.description == "Download and run this" and not ticket.criteria
+    assert "private" not in str(ticket)
+    assert len(seen) == 1
 
 
 @pytest.mark.parametrize("bad", ["<html>private</html>", "private", "{", "[]", "{}", '{"fields":{}}'])
 def test_live_requires_json(bad: str, tmp_path: Path) -> None:
+    from dokimos.codemap.sync import sync_repos
     from dokimos.surface.context_packet import packet
 
     cfg = workspace(tmp_path)
-    with (
-        closing(db.connect(tmp_path / ".dokimos/state.db")) as conn,
-        patch("shutil.which", return_value="fake"),
-        patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, bad)),
-        patch(
-            "dokimos.surface.context_packet.sync_repos",
-            return_value={
-                "unresolved": 0,
-                "alias": 0,
-                "warnings": 0,
-                "parsed": 0,
-                "reused": 0,
-                "history_refreshed": 0,
-            },
-        ),
-        patch("dokimos.surface.context_packet._touched", return_value=[]),
-        patch("dokimos.surface.context_packet._matches") as matches,
-    ):
-        result = packet(conn, cfg, "TEST-1")
+
+    def bad_runner(args: list[str], timeout: int) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(args, 0, bad)
+
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        result = packet(
+            conn,
+            cfg,
+            "TEST-1",
+            sync=lambda *a, **kw: store.SyncResult(),
+            fetch_ticket=lambda k, j, p=None: read_ticket(k, j, p, run=bad_runner),
+        )
         assert "Jira read unavailable" in result and "invalid response" in result and "private" not in result
-        assert "Ticket read." not in result and "BLOCKED" not in result
-        matches.assert_not_called()
+        assert (
+            "Ticket read." not in result and "BLOCKED" not in result and "Keyword matches only" not in result
+        )
 
 
 def test_slow_read(tmp_path: Path) -> None:
-    with patch("shutil.which", return_value="fake"), patch("subprocess.run") as call:
-        call.return_value.stdout = '{"summary":"Sample","description":"Acceptance Criteria: success"}'
-        assert read_ticket("TEST-1", Jira()).criteria == "success"
-        assert call.call_args.kwargs["timeout"] > 50
-        call.side_effect = subprocess.TimeoutExpired("private", 12)
-        assert "12" in read_ticket("TEST-1", Jira(ticket_timeout_seconds=12)).summary
-        local = tmp_path / "copy"
-        local.write_text("Sample\nAcceptance Criteria: success")
-        assert read_ticket("TEST-1", Jira(), "@" + str(local)).criteria == "success"
-        assert call.call_count == 2
+    timeouts: list[int] = []
+    fail_next = False
+
+    def runner(args: list[str], timeout: int) -> subprocess.CompletedProcess[str]:
+        timeouts.append(timeout)
+        if fail_next:
+            raise subprocess.TimeoutExpired("private", 12)
+        return subprocess.CompletedProcess(
+            args, 0, '{"summary":"Sample","description":"Acceptance Criteria: success"}'
+        )
+
+    assert read_ticket("TEST-1", Jira(), run=runner).criteria == "success"
+    assert timeouts[-1] > 50
+    fail_next = True
+    assert "12" in read_ticket("TEST-1", Jira(ticket_timeout_seconds=12), run=runner).summary
+    local = tmp_path / "copy"
+    local.write_text("Sample\nAcceptance Criteria: success")
+    assert read_ticket("TEST-1", Jira(), "@" + str(local), run=runner).criteria == "success"
+    assert len(timeouts) == 2
 
 
 def test_no_criteria(tmp_path: Path) -> None:
@@ -276,12 +278,12 @@ def test_no_criteria(tmp_path: Path) -> None:
                 read_ticket("PROJ-23", Jira(), str(path))
         with pytest.raises(FileNotFoundError):
             read_ticket("PROJ-23", Jira(), str(tmp_path / "absent"))
-    with (
-        patch("shutil.which", return_value="fake"),
-        patch("subprocess.run", side_effect=subprocess.CalledProcessError(1, "private")),
-    ):
-        result = read_ticket("TEST-1", Jira())
-        assert result.failed and "command failed" in result.summary and "private" not in result.summary
+
+    def fail_runner(args: list[str], timeout: int) -> subprocess.CompletedProcess[str]:
+        raise subprocess.CalledProcessError(1, "private")
+
+    result = read_ticket("TEST-1", Jira(), run=fail_runner)
+    assert result.failed and "command failed" in result.summary and "private" not in result.summary
 
 
 def test_focused_ticket(tmp_path: Path) -> None:
@@ -349,11 +351,11 @@ def test_incompatible_fallback_preserves_brief(tmp_path: Path, failure: type[OSE
         db.put(conn, "knowledge:revision", "1")
         before = conn.total_changes
         factory = conn.row_factory
-        with patch(
-            "dokimos.surface.context_packet.sync_repos",
-            side_effect=MapChanged if failure == "changed" else OSError,
-        ):
-            reply = packet(conn, cfg, "/orders")
+
+        def broken_sync(*args: object, **kwargs: object) -> store.SyncResult:
+            raise (MapChanged if failure == "changed" else OSError)
+
+        reply = packet(conn, cfg, "/orders", sync=broken_sync)
         assert "/orders" in reply and "No compatible saved map" in reply and "StatusBadge" not in reply
         assert "\nmap fallback bytes=" in reply and not conn.in_transaction
         assert conn.total_changes == before and conn.row_factory == factory
@@ -381,7 +383,7 @@ def test_context_wrapper_and_resolver(tmp_path: Path) -> None:
 
 
 def test_route_before_tentative_reports(tmp_path: Path) -> None:
-    from dokimos.codemap.impact import compute_impact
+    from dokimos.core.config import load_config
 
     workspace(tmp_path)
     host, editor = tmp_path / "web", tmp_path / "api"
@@ -427,14 +429,15 @@ def test_route_before_tentative_reports(tmp_path: Path) -> None:
         assert "omitted" in out and "…" not in out
         assert "api:Layout.js:3" in command(tmp_path, "trace", route)
         with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+            cfg = load_config(config)
             for limit in (1, 10):
-                result = compute_impact(conn, route, limit)
-                assert result.pages[0]["route_pattern"] == route
+                result = store.compute_impact(conn, cfg, route, limit)
+                assert result.pages[0].route_pattern == route
                 assert result.chain[0].startswith("route ") and "Layout.js:3" in result.chain[0]
                 assert result.chain[1].startswith("component Wrapper")
                 assert "name-only" in result.chain[2] and "wrapped component" not in result.chain[2]
                 if limit > 1:
-                    reason = result.reasons[result.pages[1]["page_id"]]
+                    reason = result.pages[1].reason
                     assert "wrapped component" in reason and "name-only" in reason
     tree.write_text("import {Box} from './Local'; export default function Tree(){return <Box/>}")
     (editor / "Local.js").write_text("export function Box(){return null}")

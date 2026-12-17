@@ -1,6 +1,5 @@
 """Static map regressions using disposable synthetic source trees."""
 
-import sys
 from collections.abc import Callable
 from pathlib import Path
 
@@ -25,8 +24,7 @@ def command(
 
     def invoke(root: Path, *args: str) -> str:
         monkeypatch.chdir(root)
-        monkeypatch.setattr(sys, "argv", ["dokimos", *args])
-        status = cli.main()
+        status = cli.main(argv=args)
         captured = capsys.readouterr()
         assert status == 0, captured.err
         return captured.out

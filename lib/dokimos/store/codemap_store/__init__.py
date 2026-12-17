@@ -1,4 +1,4 @@
-"""Deep read/write store for the saved Source Map, bindings, and metadata."""
+"""Deep Source Map store: atomic sync commit, typed Page impact, and read-only queries."""
 
 import posixpath
 import re
@@ -10,20 +10,21 @@ from typing import Any
 
 import msgspec
 
-from dokimos.core.config import WorkspaceConfig
+from dokimos.core.config import KnowledgeInput, Repo, WorkspaceConfig
 from dokimos.core.endpoints import matches as endpoint_matches
+from dokimos.core.endpoints import normalize_route
 from dokimos.core.models import Locator, Symbol, package_import
 from dokimos.core.sanitize import shown, shown_pattern
 from dokimos.store import db, evidence
 from dokimos.store import navigation as nav
 from dokimos.store.db import now_ms
-from dokimos.store.findings import normalize_route
 
 type Seeds = list[tuple[str, Locator]]
 type WarningGroup = tuple[int, str, str, str]
+type FileChange = tuple[str, str, str, str, list[Symbol], Seeds]
 
 MAX_SUMMARY = 65536
-TENTATIVE = "[tentative: name-only binding]"
+_TENTATIVE = "[tentative: name-only binding]"
 UNVERIFIED = "resolver binding unverified"
 
 REASONS = {
@@ -51,6 +52,38 @@ class MapRefreshRequired(ValueError):
     """Saved map extraction revision or generation needs a sync."""
 
 
+class MapChanged(ValueError):
+    """Transient conflict while assembling a generation."""
+
+
+class SyncCursor(msgspec.Struct, frozen=True):
+    generation: str
+    upgrade: bool
+    old_files: dict[tuple[str, str], str]
+    previous_repos: dict[str, tuple[str, str, str | None]]
+    test_files: dict[str, dict[str, int]]
+    test_revision_ok: bool
+    extraction_revision: int
+    seeded_controls: int
+    prior_interfaces: dict[str, dict[str, Any]]
+
+
+class SyncResult(msgspec.Struct, frozen=True):
+    knowledge_gaps: int = 0
+    parsed: int = 0
+    history_refreshed: bool = False
+    reused: int = 0
+    test_files: int = 0
+    skipped_unbound: int = 0
+    seeded_controls: int = 0
+    files: int = 0
+    pages: int = 0
+    locators: int = 0
+    unresolved: int = 0
+    alias: int = 0
+    warnings: int = 0
+
+
 def wrapper(name: str) -> str:
     if name in {"memo", "React.memo", "observer"}:
         return f"wrapped component ({name})"
@@ -70,7 +103,7 @@ def ids(values: Iterable[int]) -> str:
     return msgspec.json.encode(list(values)).decode()
 
 
-def safe_symbol(attrs: str | None) -> Symbol | None:
+def _safe_symbol(attrs: str | None) -> Symbol | None:
     return msgspec.json.decode(attrs, type=Symbol) if attrs and len(attrs) <= MAX_SUMMARY else None
 
 
@@ -142,14 +175,19 @@ def check_workspace(conn: sqlite3.Connection, cfg: WorkspaceConfig) -> tuple[str
     return generation, roots
 
 
-def read_meta_json(conn: sqlite3.Connection, key: str, default: Any = None, *, schema: Any = Any) -> Any:
+def propose_evidence(conn: sqlite3.Connection, cfg: WorkspaceConfig, file: Path) -> str:
+    generation, roots = check_workspace(conn, cfg)
+    return evidence.propose(conn, generation, roots, cfg.knowledge, file)
+
+
+def _read_meta_json(conn: sqlite3.Connection, key: str, default: Any = None, *, schema: Any = Any) -> Any:
     raw = db.meta(conn, key)
     if not raw:
         return default
     return msgspec.json.decode(raw, type=schema) if schema is not Any else msgspec.json.decode(raw)
 
 
-def write_meta_json(conn: sqlite3.Connection, key: str, value: object) -> None:
+def _write_meta_json(conn: sqlite3.Connection, key: str, value: object) -> None:
     db.put(conn, key, msgspec.json.encode(value).decode())
 
 
@@ -159,7 +197,7 @@ def has_knowledge_gaps(conn: sqlite3.Connection) -> bool:
 
 def knowledge_gaps(conn: sqlite3.Connection) -> list[tuple[str, str]]:
     result = []
-    for gap in read_meta_json(conn, "knowledge:gaps", []):
+    for gap in _read_meta_json(conn, "knowledge:gaps", []):
         key, reason = (gap, "check declaration") if isinstance(gap, str) else gap
         result.append((key, reason if reason in evidence.GAP_REASONS else "check declaration"))
     return result
@@ -170,53 +208,23 @@ def read_history(conn: sqlite3.Connection) -> tuple[dict[str, int | None], str]:
     return times, db.meta(conn, "source:history")
 
 
-def sync_state(
-    conn: sqlite3.Connection,
-) -> tuple[str, bool, dict[tuple[str, str], str], dict[str, tuple[str, str, str | None]]]:
-    generation = db.meta(conn, evidence.GENERATION)
+def load_sync_cursor(
+    conn: sqlite3.Connection, *, full: bool, extraction_revision: int, interface_schema: Any
+) -> SyncCursor:
+    gen = db.meta(conn, evidence.GENERATION)
     upgrade = db.meta(conn, "knowledge:revision") != str(evidence.REVISION)
     old = {(r, p): h for r, p, h in conn.execute("SELECT repo_id,rel_path,blake3_hash FROM indexed_files")}
-    previous = {
+    prev = {
         r: (root, role, head)
         for r, root, role, head in conn.execute("SELECT repo_id,root,role,head_sha FROM repos")
     }
-    return generation, upgrade, old, previous
-
-
-def save_generation(
-    conn: sqlite3.Connection,
-    fingerprint: str,
-    knowledge_fingerprint: str,
-    published: str,
-    gaps: list[tuple[str, str]],
-    saved_ms: int,
-    history: dict[str, str],
-) -> None:
-    db.put(conn, evidence.GENERATION, fingerprint)
-    db.put(conn, "knowledge:revision", str(evidence.REVISION))
-    db.put(conn, "knowledge:inputs", knowledge_fingerprint)
-    db.put(conn, evidence.PUBLISHED, published)
-    write_meta_json(conn, "knowledge:gaps", gaps)
-    write_meta_json(conn, "source:history", (saved_ms, history))
-
-
-def replace_repos(
-    conn: sqlite3.Connection,
-    previous: Iterable[str],
-    updated: Mapping[str, tuple[str, str, str | None]],
-    saved_ms: int,
-) -> None:
-    conn.executemany("DELETE FROM repos WHERE repo_id=?", [(r,) for r in set(previous) - updated.keys()])
-    conn.executemany(
-        """INSERT INTO repos VALUES(?,?,?,?,?) ON CONFLICT(repo_id) DO UPDATE SET
-        root=excluded.root,role=excluded.role,head_sha=excluded.head_sha,
-        last_synced_ms=excluded.last_synced_ms""",
-        [(key, *value, saved_ms) for key, value in updated.items()],
+    meta = _read_meta_json(conn, "test_extraction", {})
+    ok = meta.get("revision") == extraction_revision
+    prior = {} if upgrade or full else _read_meta_json(conn, "source:interfaces", {}, schema=interface_schema)
+    tf = meta.get("files", {}) if ok else {}
+    return SyncCursor(
+        gen, upgrade, old, prev, tf, ok, extraction_revision, int(meta.get("seeded_controls", 0)), prior
     )
-
-
-def delete_files(conn: sqlite3.Connection, files: Iterable[tuple[str, str]]) -> None:
-    conn.executemany("DELETE FROM indexed_files WHERE repo_id=? AND rel_path=?", files)
 
 
 def repo_counts(conn: sqlite3.Connection, repo_id: str) -> tuple[int, int]:
@@ -236,18 +244,6 @@ def keyword_matches(conn: sqlite3.Connection, query: str, limit: int = 12) -> li
     sql = """SELECT repo_id||':'||rel_path FROM code_fts JOIN code_nodes ON node_id=code_fts.rowid
              WHERE code_fts MATCH ? AND kind NOT IN ('unresolved','function') ORDER BY rank LIMIT ?"""
     return [r[0] for r in conn.execute(sql, (query, limit))]
-
-
-def sync_counts(conn: sqlite3.Connection) -> tuple[int, int, int, int, int]:
-    return tuple(
-        conn.execute(
-            """SELECT (SELECT count(*) FROM code_nodes WHERE kind='unresolved'),
-                      coalesce((SELECT json_array_length(value) FROM meta WHERE key='source:aliases'),0),
-                      (SELECT count(*) FROM indexed_files),
-                      (SELECT count(DISTINCT page_id) FROM page_nodes),
-                      (SELECT count(*) FROM locator_cache)"""
-        ).fetchone()
-    )
 
 
 def setting_sites(conn: sqlite3.Connection, key: str) -> list[tuple[int, str]]:
@@ -323,7 +319,7 @@ def warning_groups(
                 raise ValueError("Invalid warning")
             ref = item.name.removeprefix("link:") if item and item.name.startswith("link:") else ""
             add(repo, path, "unresolved", item.reason if item else "unknown", ref)
-        aliases = read_meta_json(conn, "source:aliases", [], schema=list[tuple[str, str, str]])
+        aliases = _read_meta_json(conn, "source:aliases", [], schema=list[tuple[str, str, str]])
         refs: list[str] = []
         if details is not None and (saved := db.meta(conn, "source:alias-targets")):
             digest, refs = msgspec.json.decode(saved, type=tuple[str, list[str]])
@@ -357,7 +353,7 @@ def _save_resolvers(
                     group[dest] = "fallback"
 
 
-def index_file(
+def _index_file(
     conn: sqlite3.Connection,
     repo: str,
     path: str,
@@ -420,9 +416,9 @@ def index_file(
             conn.execute("INSERT INTO page_nodes VALUES(?,?)", (nav.ensure_page(conn, item.name), node_id))
 
 
-def seed_navigation(conn: sqlite3.Connection) -> int:
+def _seed_navigation(conn: sqlite3.Connection) -> int:
     # Retire only untouched seeds. Browser hits and healed locators belong to the user.
-    for seed in read_meta_json(conn, "spec_seeds", [], schema=list[Locator]):
+    for seed in _read_meta_json(conn, "spec_seeds", [], schema=list[Locator]):
         if nav.get_locator(conn, seed.page_id, seed.intent) == seed:
             conn.execute(
                 "DELETE FROM locator_cache WHERE page_id=? AND intent=? AND hit_count=0 AND heal_count=0",
@@ -447,11 +443,11 @@ def seed_navigation(conn: sqlite3.Connection) -> int:
             saved = options.pop()
             nav.upsert_locator(conn, saved)
             seeds.append(saved)
-    write_meta_json(conn, "spec_seeds", seeds)
+    _write_meta_json(conn, "spec_seeds", seeds)
     return len(seeds)
 
 
-def paths_from(
+def _paths_from(
     graph: Mapping[int, Iterable[int]], start: set[int], *, overflow: set[int] | None = None
 ) -> dict[int, tuple[int, ...]]:
     paths: dict[int, tuple[int, ...]] = {n: (n,) for n in sorted(start)}
@@ -469,7 +465,7 @@ def paths_from(
     return paths
 
 
-def forwarding(conn: sqlite3.Connection, nodes: dict[int, Symbol], outgoing: dict[int, set[int]]) -> None:
+def _forwarding(conn: sqlite3.Connection, nodes: dict[int, Symbol], outgoing: dict[int, set[int]]) -> None:
     """Shortcut only pure pass-through summaries. Proof reads use the original edges."""
     steps = {}
     for src, targets in outgoing.items():
@@ -558,7 +554,7 @@ def _load_symbols(
         files[idx] = repo, path
         for name in (item.name, *item.aliases):
             lookup[item.kind, name.lower()].add(idx)
-            if item.kind in (
+            if item.kind in {
                 "component",
                 "store",
                 "symbol",
@@ -567,7 +563,7 @@ def _load_symbols(
                 "function",
                 "ts_enum",
                 "value",
-            ):
+            }:
                 if item.kind not in {"ts_enum", "value"}:
                     lookup["import", name.lower()].add(idx)
                 module = repo + ":" + posixpath.splitext(path)[0]
@@ -791,20 +787,7 @@ def _link_references(
     return edges, failures
 
 
-def _update_churn(
-    conn: sqlite3.Connection,
-    outgoing: dict[int, set[int]],
-    files: dict[int, tuple[str, str]],
-    churn: dict[tuple[str, str], int],
-) -> None:
-    conn.execute("UPDATE pages SET churn_30d=0")
-    for page, start in conn.execute("SELECT page_id,node_id FROM page_nodes"):
-        seen = paths_from(outgoing, {start})
-        count = sum(churn.get(file, 0) for file in {files[n] for n in seen})
-        conn.execute("UPDATE pages SET churn_30d=max(churn_30d,?) WHERE page_id=?", (count, page))
-
-
-def link(
+def _link(
     conn: sqlite3.Connection,
     churn: dict[tuple[str, str], int],
     anchors: set[str],
@@ -824,8 +807,8 @@ def link(
         (("source:links:" + str(i), msgspec.json.encode(v).decode()) for i, v in state.links.items()),
     )
     alias_rows = [(r, p, v) for (r, p, _), v in failures.items()]
-    write_meta_json(conn, "source:aliases", alias_rows)
-    write_meta_json(
+    _write_meta_json(conn, "source:aliases", alias_rows)
+    _write_meta_json(
         conn, "source:alias-targets", (db.fingerprint(alias_rows), [ref for _, _, ref in failures])
     )
     existing = {(i, j, k) for i, j, k in conn.execute("SELECT src,dst,kind FROM code_edges")}
@@ -834,5 +817,85 @@ def link(
     outgoing: dict[int, set[int]] = defaultdict(set)
     for src, dst, _ in edges:
         outgoing[src].add(dst)
-    forwarding(conn, state.nodes, outgoing)
-    _update_churn(conn, outgoing, state.files, churn)
+    _forwarding(conn, state.nodes, outgoing)
+    conn.execute("UPDATE pages SET churn_30d=0")
+    for page, start in conn.execute("SELECT page_id,node_id FROM page_nodes"):
+        count = sum(churn.get(file, 0) for file in {state.files[n] for n in _paths_from(outgoing, {start})})
+        conn.execute("UPDATE pages SET churn_30d=max(churn_30d,?) WHERE page_id=?", (count, page))
+
+
+def commit_sync(
+    conn: sqlite3.Connection,
+    cursor: SyncCursor,
+    *,
+    refresh: bool,
+    fingerprint: str,
+    repos: tuple[Repo, ...],
+    knowledge: tuple[KnowledgeInput, ...],
+    prepared: evidence.Prepared,
+    updated_repos: dict[str, tuple[str, str, str | None]],
+    deleted_files: Iterable[tuple[str, str]],
+    changes: list[FileChange],
+    interfaces: dict[str, dict[str, Any]],
+    churn: dict[tuple[str, str], int],
+    history: dict[str, str],
+    aliases: dict[tuple[str, str], dict[str, list[tuple[str, str]]]],
+    errors: dict[tuple[str, str], dict[str, str]],
+    test_files: dict[str, dict[str, int]],
+    reused: int,
+) -> SyncResult:
+    seeded = cursor.seeded_controls
+    if refresh:
+        with db.write(conn):
+            if (
+                db.meta(conn, evidence.GENERATION) != cursor.generation
+                or evidence.publish(conn, prepared.entries) != prepared.published
+            ):
+                raise MapChanged("Concurrent map update")
+            if not evidence.verify_entries(prepared.entries, repos, updated_repos):
+                raise MapChanged("Evidence changed")
+            saved = db.now_ms()
+            db.put(conn, evidence.GENERATION, fingerprint)
+            db.put(conn, "knowledge:revision", str(evidence.REVISION))
+            db.put(conn, "knowledge:inputs", db.fingerprint(knowledge))
+            db.put(conn, evidence.PUBLISHED, prepared.published)
+            _write_meta_json(conn, "knowledge:gaps", prepared.gaps)
+            _write_meta_json(conn, "source:history", (saved, history))
+            conn.executemany(
+                "DELETE FROM repos WHERE repo_id=?",
+                [(r,) for r in set(cursor.previous_repos) - updated_repos.keys()],
+            )
+            conn.executemany(
+                """INSERT INTO repos VALUES(?,?,?,?,?) ON CONFLICT(repo_id) DO UPDATE SET
+                root=excluded.root,role=excluded.role,head_sha=excluded.head_sha,
+                last_synced_ms=excluded.last_synced_ms""",
+                [(k, *v, saved) for k, v in updated_repos.items()],
+            )
+            conn.executemany("DELETE FROM indexed_files WHERE repo_id=? AND rel_path=?", deleted_files)
+            for change in changes:
+                _index_file(conn, *change)
+            _write_meta_json(conn, "source:interfaces", interfaces)
+            _link(conn, churn, {e.fact.subject for e in prepared.entries}, aliases, errors)
+            seeded = _seed_navigation(conn)
+            _write_meta_json(
+                conn,
+                "test_extraction",
+                {"revision": cursor.extraction_revision, "files": test_files, "seeded_controls": seeded},
+            )
+    u, a, f, p, loc = conn.execute(
+        """SELECT (SELECT count(*) FROM code_nodes WHERE kind='unresolved'),
+                  coalesce((SELECT json_array_length(value) FROM meta WHERE key='source:aliases'),0),
+                  (SELECT count(*) FROM indexed_files),
+                  (SELECT count(DISTINCT page_id) FROM page_nodes),
+                  (SELECT count(*) FROM locator_cache)"""
+    ).fetchone()
+    nt = sum(map(len, test_files.values()))
+    ns = sum(sum(d.values()) for d in test_files.values())
+    return SyncResult(
+        len(prepared.gaps), len(changes), refresh, reused, nt, ns, seeded, f, p, loc, u, a, u + a
+    )
+
+
+from dokimos.store.codemap_store._impact import Impact as Impact  # noqa: E402
+from dokimos.store.codemap_store._impact import ImpactedPage as ImpactedPage  # noqa: E402
+from dokimos.store.codemap_store._impact import compute_impact as compute_impact  # noqa: E402

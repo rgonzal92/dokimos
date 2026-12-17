@@ -7,12 +7,11 @@ from typing import Literal
 
 import pytest
 
-from dokimos.codemap.impact import compute_impact
 from dokimos.codemap.sync import sync_repos
 from dokimos.codemap.trace import explain
 from dokimos.core.config import load_config
 from dokimos.store import db, evidence
-from dokimos.store.codemap_store import check_workspace
+from dokimos.store.codemap_store import SyncResult, check_workspace, compute_impact
 from sample_code import command, workspace
 
 
@@ -79,19 +78,19 @@ def test_upgrade_and_aliases(tmp_path: Path) -> None:
     cfg = load_config(tmp_path / ".dokimos/config.toml")
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
 
-        def sync() -> dict[str, int]:
+        def sync() -> SyncResult:
             return sync_repos(conn, cfg.repos)
 
         def ask() -> str:
             return explain(conn, cfg, "/orders", focus="Leaf")
 
         first = sync()
-        assert first["unresolved"] == 0
+        assert first.unresolved == 0
         db.put(conn, "knowledge:revision", "2")
         with pytest.raises(ValueError, match="Refresh"):
             check_workspace(conn, cfg)
-        assert sync()["parsed"] == first["files"] - first["test_files"]
-        assert sync()["parsed"] == 0
+        assert sync().parsed == first.files - first.test_files
+        assert sync().parsed == 0
         trace = ask()
         for fact in (
             "wrapped component, permission unverified",
@@ -109,7 +108,7 @@ def test_upgrade_and_aliases(tmp_path: Path) -> None:
         )
         before = db.meta(conn, evidence.GENERATION)
         write(web, "manual.md", "ignored")
-        assert sync()["parsed"] == 0 and db.meta(conn, evidence.GENERATION) == before
+        assert sync().parsed == 0 and db.meta(conn, evidence.GENERATION) == before
         config = web / "tsconfig.base.json"
         original = config.read_text()
         config.write_text(original.replace("lib/*", "outside/*"))
@@ -151,9 +150,9 @@ def test_exact_imports(tmp_path: Path, line: str, local: bool) -> None:
         + "\nconst r=<Route path='/orders' element={<Orders/>}/>",
     )
     with closing(db.connect(tmp_path / "map.db")) as conn:
-        assert sync_repos(conn, cfg.repos)["unresolved"] == 0
+        assert sync_repos(conn, cfg.repos).unresolved == 0
         assert "Component Leaf" in explain(conn, cfg, "/orders", focus="Leaf")
-        assert compute_impact(conn, "Leaf").pages[0]["route_pattern"] == "/orders"
+        assert compute_impact(conn, cfg, "Leaf").pages[0].route_pattern == "/orders"
 
 
 def test_default_swap_and_reexport(tmp_path: Path) -> None:
@@ -243,14 +242,14 @@ def test_documents(tmp_path: Path) -> None:
             ):
                 assert fact in out, out
             assert ("web:lib/fragments.ts:1" in out) == hand
-            assert not compute_impact(conn, "api:Decoy.cs").pages
-            assert compute_impact(conn, "api:Queries.cs").pages
+            assert not compute_impact(conn, cfg, "api:Decoy.cs").pages
+            assert compute_impact(conn, cfg, "api:Queries.cs").pages
         conn.execute("UPDATE code_nodes SET attrs='' WHERE rel_path='Queries.cs'")
         assert "resolver binding unverified" in trace()
-        assert not compute_impact(conn, "api:Decoy.cs").pages
+        assert not compute_impact(conn, cfg, "api:Decoy.cs").pages
         sync_repos(conn, cfg.repos, full=True)
         generated.write_text(generated.read_text().replace("id status", "id price"))
-        assert sync_repos(conn, cfg.repos)["parsed"] == 1
+        assert sync_repos(conn, cfg.repos).parsed == 1
         assert "web:lib/fragments.ts:1" in trace()
 
 
@@ -301,10 +300,10 @@ def test_barrel_gap(tmp_path: Path, failure: str) -> None:
     cfg = load_config(tmp_path / ".dokimos/config.toml")
     with closing(db.connect(tmp_path / "state.db")) as conn:
         for full in (False, False, True):
-            assert sync_repos(conn, cfg.repos, full)["unresolved"] == 0
+            assert sync_repos(conn, cfg.repos, full).unresolved == 0
             answer = explain(conn, cfg, "/orders")
             assert "configured alias unresolved" in answer and "Component Leaf" not in answer, answer
-            assert not compute_impact(conn, "Leaf").pages
+            assert not compute_impact(conn, cfg, "Leaf").pages
             assert "no matching export" not in answer
 
 
@@ -366,10 +365,10 @@ export function Leaf(){ useOrdersQuery() }""",
             for full in (False, True):
                 sync_repos(conn, cfg.repos, full)
                 for target in ("Queries", "Decoy"):
-                    assert bool(compute_impact(conn, f"api:{target}.cs").pages) == (expected == target)
+                    assert bool(compute_impact(conn, cfg, f"api:{target}.cs").pages) == (expected == target)
         queries.write_text(original.replace("Names.Query", "Names.Mutation"))
         sync_repos(conn, cfg.repos)
-        assert not compute_impact(conn, "api:Queries.cs").pages
+        assert not compute_impact(conn, cfg, "api:Queries.cs").pages
         assert "Candidate resolver GetOrders (api:Queries" not in explain(conn, cfg, "/orders")
 
 
@@ -475,9 +474,9 @@ def test_git_generated_eligibility(tmp_path: Path) -> None:
     with closing(db.connect(tmp_path / "state.db")) as conn:
         initial = sync_repos(conn, cfg.repos)
         write(web, ".gitignore", "__generated__/\n")
-        assert sync_repos(conn, cfg.repos)["files"] == initial["files"] - 1
+        assert sync_repos(conn, cfg.repos).files == initial.files - 1
         fixture_git(web, "add", "-f", str(generated.relative_to(web)))
-        assert sync_repos(conn, cfg.repos)["files"] == initial["files"]
+        assert sync_repos(conn, cfg.repos).files == initial.files
         assert "No mapped render" not in explain(conn, cfg, "Order Fragment", kind="phrase")
 
 
@@ -520,7 +519,7 @@ export function useListQuery(){return Client.useQuery(ListDocument)}
     )
     with closing(db.connect(tmp_path / "state.db")) as conn:
         sync_repos(conn, cfg.repos)
-        assert sync_repos(conn, cfg.repos)["parsed"] == 0
+        assert sync_repos(conn, cfg.repos).parsed == 0
         out = explain(conn, cfg, "/orders")
         assert "cyclic fragment" in out and "Candidate operation List" in out and "Fetch" not in out, out
 
@@ -539,9 +538,9 @@ def test_static_barrel_spelling(tmp_path: Path, specifier: str) -> None:
         f"import {{Leaf}} from '{specifier}';const r=<Route path='/leaf' element={{<Leaf/>}}/>",
     )
     with closing(db.connect(tmp_path / "state.db")) as conn:
-        assert sync_repos(conn, cfg.repos)["unresolved"] == 0
+        assert sync_repos(conn, cfg.repos).unresolved == 0
         assert "Component Leaf" in explain(conn, cfg, "/leaf", focus="Leaf")
-        assert compute_impact(conn, "Leaf").pages
+        assert compute_impact(conn, cfg, "Leaf").pages
 
 
 def test_lazy_guard_and_named_path(tmp_path: Path) -> None:
@@ -603,7 +602,7 @@ export const B=gql`fragment B on Order{status}`""",
                 f"import {{Doc}} from './docs';export function useOrdersQuery(){{return {body}}}",
             )
             for full in (False, True):
-                assert sync_repos(conn, cfg.repos, full)["unresolved"] == 0
+                assert sync_repos(conn, cfg.repos, full).unresolved == 0
                 out = explain(conn, cfg, "/orders")
                 if "?" in body:
                     assert "computed operation document" in out, out
@@ -652,7 +651,7 @@ def test_warm_hook_errors(tmp_path: Path) -> None:
                 stats = sync_repos(conn, cfg.repos, full)
                 states.append(
                     (
-                        stats["unresolved"],
+                        stats.unresolved,
                         conn.execute("SELECT attrs FROM code_nodes WHERE name='Main'").fetchone()[0],
                     )
                 )
@@ -678,20 +677,20 @@ const r=<Route path='/orders' element={<Main/>}/>""",
         for target in ("", "../../api/*", "missing/*"):
             mapping = ',"paths":{"ui/*":["' + target + '"]}' if target else ""
             write(web, "tsconfig.json", '{"compilerOptions":{"baseUrl":"src"' + mapping + "}}")
-            assert sync_repos(conn, cfg.repos)["unresolved"] == 0
+            assert sync_repos(conn, cfg.repos).unresolved == 0
             out = explain(conn, cfg, "/orders")
             if target:
                 warning = "configured alias unresolved"
                 assert warning in out, out
                 for full in (False, True):
                     sync_repos(conn, cfg.repos, full)
-                    impact = compute_impact(conn, "Leaf")
+                    impact = compute_impact(conn, cfg, "Leaf")
                     assert not impact.pages and impact.chain[0].startswith(warning)
                     assert warning in command(tmp_path, "context", "Leaf")
                     assert warning not in command(tmp_path, "context", "Decoy")
             else:
                 assert "if ready" in out and "requests /clicked" in out, out
-            assert not compute_impact(conn, "Decoy").pages
+            assert not compute_impact(conn, cfg, "Decoy").pages
 
 
 def test_trace_gap_redaction(tmp_path: Path) -> None:
@@ -755,7 +754,7 @@ const r=<Route path='/one' element={<Main/>}/>""",
     with closing(db.connect(tmp_path / "map.db")) as conn:
         sync_repos(conn, cfg.repos)
         assert "computed operation" not in explain(conn, cfg, "/one")
-        assert compute_impact(conn, "web:client.ts").pages
+        assert compute_impact(conn, cfg, "web:client.ts").pages
         file = web / "routes.tsx"
         file.write_text(
             "const Doc=gql`query MainQuery{orders}`\n"
@@ -799,7 +798,7 @@ const r=<Route path='/one' element={<Main/>}/>""",
                 write(web, "conflict.ts", "export * from './card'; export * from './twin'")
                 write(web, "barrel.ts", "export {Leaf} from 'conflict'")
             for full in (False, True):
-                assert sync_repos(conn, cfg.repos, full)["unresolved"] == 0
+                assert sync_repos(conn, cfg.repos, full).unresolved == 0
                 out = explain(conn, cfg, "/one")
                 assert ("configured alias unresolved" in out) == (state != "found"), out
                 assert ("Component Leaf" in out) == (state == "found"), out

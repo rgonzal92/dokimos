@@ -12,11 +12,11 @@ import msgspec
 
 from dokimos.codemap.trace._format import GapTier, IssueTag, StatusFlag
 from dokimos.core.endpoints import matches as endpoint_matches
+from dokimos.core.endpoints import normalize_route
 from dokimos.core.models import Effect, Symbol, package_import
 from dokimos.core.sanitize import shown
 from dokimos.store import codemap_store as store
 from dokimos.store import navigation as nav
-from dokimos.store.findings import normalize_route
 
 FOCUS = {"fragment", "component", "store", "operation", "symbol", "function"}
 EXCLUDED = {"guard", "query_param", "storage_key", "flag", "unresolved"}

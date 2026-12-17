@@ -420,18 +420,18 @@ def test_rollback_and_reuse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
             def fail(_: sqlite3.Connection) -> int:
                 raise ValueError("rollback")
 
-            scoped.setattr(codemap_store, "seed_navigation", fail)
+            scoped.setattr(codemap_store, "_seed_navigation", fail)
             with pytest.raises(ValueError, match="rollback"):
                 sync_repos(conn, cfg.repos)
         assert db.meta(conn, evidence.GENERATION) == before
         assert "lateVeto" not in explain(conn, cfg, QUESTION, kind="phrase")
-        assert sync_repos(conn, cfg.repos)["parsed"] == 1
+        assert sync_repos(conn, cfg.repos).parsed == 1
         answer = explain(conn, cfg, QUESTION, kind="phrase")
         assert "lateVeto" in answer and "remote.eligible" in answer
-        assert sync_repos(conn, cfg.repos)["parsed"] == 0
+        assert sync_repos(conn, cfg.repos).parsed == 0
         db.put(conn, "knowledge:revision", "0")
         stats = sync_repos(conn, cfg.repos)
-        assert stats["parsed"] == stats["files"] - stats["test_files"]
+        assert stats.parsed == stats.files - stats.test_files
         path.write_text(old.replace("step33", "step31"))
         sync_repos(conn, cfg.repos)
         assert "Cyclic dependencies" in explain(conn, cfg, QUESTION, kind="phrase")
@@ -595,7 +595,7 @@ function Report{i}Detail(){{step0(row{i});return <div>{{row{i}.label}}</div>}}
     replay(False)
     (web / "step63.ts").write_text("export function step63(a){if(a.enabled) setVisible(true)}")
     with closing(db.connect(path)) as conn:
-        assert sync_repos(conn, cfg.repos)["parsed"] == 1
+        assert sync_repos(conn, cfg.repos).parsed == 1
     replay(True)
     assert probes == 100
 
@@ -696,7 +696,7 @@ def test_package_names_and_context_overflow(tmp_path: Path) -> None:
 
 
 def test_context_handles_repeated_map_race(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from dokimos.codemap.sync import MapChanged
+    from dokimos.codemap.sync import MapChanged, SyncResult
     from dokimos.surface import context_packet
 
     cfg = workspace(tmp_path)
@@ -704,13 +704,12 @@ def test_context_handles_repeated_map_race(tmp_path: Path, monkeypatch: pytest.M
         sync_repos(conn, cfg.repos)
         attempts = 0
 
-        def race(*args: object, **kwargs: object) -> None:
+        def race(*args: object, **kwargs: object) -> SyncResult:
             nonlocal attempts
             attempts += 1
             raise MapChanged("busy")
 
-        monkeypatch.setattr(context_packet, "sync_repos", race)
-        out = context_packet.packet(conn, cfg, "/orders")
+        out = context_packet.packet(conn, cfg, "/orders", sync=race)
         assert attempts == 2 and "last saved map" in out and "StatusBadge" in out
 
 
@@ -904,7 +903,6 @@ def test_workspace_evidence_lifecycle(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """A long-lived client must not retain a revoked criterion or reuse a proof from another generation."""
-    import sys
 
     from dokimos.surface import cli
 
@@ -916,8 +914,7 @@ def test_workspace_evidence_lifecycle(
     monkeypatch.chdir(app)
 
     def invoke(*args: str, status: int = 0) -> str:
-        monkeypatch.setattr(sys, "argv", ["dokimos", *args])
-        assert cli.main() == status
+        assert cli.main(argv=args) == status
         captured = capsys.readouterr()
         return captured.err if status else captured.out
 
@@ -985,9 +982,10 @@ def test_constraint_conflict_and_review_boundaries(tmp_path: Path, monkeypatch: 
         source.write_text(source.read_text().replace("MaximumLength(8)", "MaximumLength(6)"))
         after = refresh()
         assert "Code max 6" in after and "maximum Code 8" in after and "Potential conflict" in after
-        entry = evidence.load_entry(cfg.knowledge[0], tmp_path / "web")
+        from dokimos.store import codemap_store
+
         with pytest.raises(ValueError):
-            evidence.propose(path, entry, db.meta(conn, evidence.GENERATION))
+            codemap_store.propose_evidence(conn, cfg, tmp_path / "web" / cfg.knowledge[0].file)
         with pytest.raises(ValueError, match="inputs changed"):
             explain(conn, initial, "/orders")
     for change in (

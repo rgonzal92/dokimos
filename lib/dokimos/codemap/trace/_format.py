@@ -8,12 +8,12 @@ from typing import Literal
 
 import msgspec
 
+from dokimos.core.endpoints import normalize_route
 from dokimos.core.models import Effect, Symbol
 from dokimos.core.sanitize import PRIVATE, evidence_text, fence, shown_pattern
 from dokimos.core.sanitize import shown as safe
 from dokimos.store.db import fingerprint
 from dokimos.store.evidence import Entry
-from dokimos.store.findings import normalize_route
 
 type StatusFlag = Literal["offline", "stale", "withheld", "ambiguous", "competing", "conflict"]
 type GapTier = Literal[0, 1, 2]

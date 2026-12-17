@@ -315,7 +315,7 @@ def test_inventory_denied(
         raise PermissionError("private")
 
     monkeypatch.setattr(sqlite3, "connect", deny)
-    assert cli._audit() == 1
+    assert cli.main(argv=["audit"]) == 1
     result = capsys.readouterr()
     assert result.out.endswith(" status=denied\n") and "private" not in result.out and not result.err
 
@@ -442,23 +442,33 @@ def test_invalid_database_is_preserved(workspace: Path) -> None:
 def test_optional_jira(workspace: Path, capsys: pytest.CaptureFixture[str]) -> None:
     from unittest.mock import patch
 
+    from dokimos.jira.client import auth_status
+
     run("init")
     (workspace / "bin/acli").symlink_to(sys.executable)
     cli.CONFIG.write_text(
         cli.CONFIG.read_text().replace("auth_timeout_seconds = 5", "auth_timeout_seconds=8")
     )
     with patch("subprocess.run") as call:
-        assert cli._doctor(False) == 0
+        assert cli.main(argv=["doctor"]) == 0
         call.assert_not_called()
-        call.return_value.returncode = 0
-        assert cli._doctor(True) == 0
+        call.return_value = subprocess.CompletedProcess([], 0, "")
+        assert cli.main(argv=["doctor", "--jira"]) == 0
         assert call.call_args.kwargs["timeout"] == 8
         cli.CONFIG.write_text("broken")
         call.side_effect = subprocess.TimeoutExpired("private", 0.7)
-        assert cli._doctor(True) == 1
+        assert cli.main(argv=["doctor", "--jira"]) == 1
         assert call.call_args.kwargs["timeout"] == 5
         output = capsys.readouterr().out
         assert "timed out" in output and "private" not in output
+    assert (
+        auth_status(True, 5, run=lambda a, t: subprocess.CompletedProcess(a, 0, ""))
+        == "OK  acli authentication"
+    )
+    assert (
+        auth_status(True, 5, run=lambda a, t: subprocess.CompletedProcess(a, 1, ""))
+        == "WARN  Jira status command failed"
+    )
 
 
 def test_settings_update_preserves_choices_and_hides_errors(workspace: Path) -> None:
@@ -504,8 +514,7 @@ def test_upgrade_all_map_readers(
     )
 
     def ask(args: tuple[str, ...], status: int = 0) -> str:
-        monkeypatch.setattr(sys, "argv", ["dokimos", *args])
-        assert cli.main() == status
+        assert cli.main(argv=args) == status
         output = capsys.readouterr()
         return output.err if status else output.out
 
@@ -544,18 +553,17 @@ def test_impact_deadline(
     config = populate(workspace)
     with closing(db.connect(cli.DATABASE)) as conn:
         sync_repos(conn, config.repos)
-    monkeypatch.setattr(sys, "argv", ["dokimos", "impact", "/orders"])
     with patch.object(db, "snapshot", wraps=db.snapshot) as opening:
-        assert cli.main() == 0
+        assert cli.main(argv=["impact", "/orders"]) == 0
         opening.assert_called_once_with(cli.DATABASE, seconds=1.0)
         assert "/orders" in capsys.readouterr().out
 
-    def interrupt(conn: sqlite3.Connection, target: str, top: int) -> None:
+    def interrupt(conn: sqlite3.Connection, cfg: object, target: str, top: int) -> None:
         conn.set_progress_handler(lambda: 1, 1)
         conn.execute("SELECT 1")
 
-    with patch("dokimos.codemap.impact.compute_impact", side_effect=interrupt):
-        assert cli.main() == 1
+    with patch("dokimos.store.codemap_store.compute_impact", side_effect=interrupt):
+        assert cli.main(argv=["impact", "/orders"]) == 1
         captured = capsys.readouterr()
         assert not captured.out and captured.err == "Impact analysis timed out. No results returned.\n"
 
@@ -580,8 +588,7 @@ def test_warning_pages(
         args = ["map", "unresolved", "--source", "1", "--files", "--reason", "no local target"]
 
         def ask(*extra: str, status: int = 0) -> str:
-            monkeypatch.setattr(sys, "argv", ["dokimos", *args, *extra])
-            assert cli.main() == status
+            assert cli.main(argv=[*args, *extra]) == status
             out = capsys.readouterr()
             assert "PasswordReset" not in out.out and "map sync --full" not in out.err
             if status:

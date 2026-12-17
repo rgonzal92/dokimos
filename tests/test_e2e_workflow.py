@@ -589,7 +589,6 @@ async def test_mapped_and_learned_across_connections(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_ticket_to_reuse(tmp_path: Path) -> None:
     from contextlib import closing
-    from unittest.mock import patch
 
     from dokimos.store import db
     from dokimos.surface.context_packet import packet
@@ -599,21 +598,28 @@ async def test_ticket_to_reuse(tmp_path: Path) -> None:
     config = tmp_path / ".dokimos/config.toml"
     with config.open("a") as stream:
         stream.write('\n[[counted_controls]]\nroute="/counts"\nintent="pending"\n')
-    with (
-        closing(db.connect(tmp_path / ".dokimos/state.db")) as conn,
-        patch("dokimos.jira.client.shutil") as finder,
-        patch("dokimos.jira.client.subprocess") as cli,
-    ):
-        finder.which.return_value = "fake"
-        cli.run.return_value.stdout = (
-            '{"summary":"StatusBadge","description":"Acceptance Criteria: verify count"}'
-        )
-        brief = packet(conn, cfg, "DEMO-101")
-        assert cli.run.call_args.kwargs["timeout"] > 50
+    import subprocess
+
+    from dokimos.core.config import Jira
+    from dokimos.jira.client import Ticket, read_ticket
+
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        timeouts: list[int] = []
+        payload = '{"summary":"StatusBadge","description":"Acceptance Criteria: verify count"}'
+
+        def fake_run(args: list[str], timeout: int) -> subprocess.CompletedProcess[str]:
+            timeouts.append(timeout)
+            return subprocess.CompletedProcess(args, 0, payload)
+
+        def fetch(k: str, j: Jira, p: str | None = None) -> Ticket:
+            return read_ticket(k, j, p, run=fake_run)
+
+        brief = packet(conn, cfg, "DEMO-101", fetch_ticket=fetch)
+        assert timeouts[-1] > 50
         assert "verify count" in brief and "/orders" in brief and "/invoices" in brief
         assert "/extra" not in brief and "StatusValidator" in brief
-        cli.run.return_value.stdout = '{"summary":"No criteria"}'
-        assert "No formal criteria" in packet(conn, cfg, "DEMO-102")
+        payload = '{"summary":"No criteria"}'
+        assert "No formal criteria" in packet(conn, cfg, "DEMO-102", fetch_ticket=fetch)
         assert "Unsourced cases stay BLOCKED" in (ROOT / "skills/test/SKILL.md").read_text()
     async with launch(tmp_path) as client:
         await client.tool("browser_reset", reload_auth=False)

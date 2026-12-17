@@ -11,10 +11,10 @@ import msgspec
 from dokimos.codemap.trace import _format as fmt
 from dokimos.codemap.trace._format import Budget, Fact, Gap, GapTier, StatusFlag
 from dokimos.codemap.trace._graph import ACTIONS, FILLER, FOCUS, Graph, Node, Partial, words
+from dokimos.core.endpoints import normalize_route
 from dokimos.core.models import Effect
 from dokimos.core.sanitize import shown as safe
 from dokimos.store.evidence import Entry, check_label
-from dokimos.store.findings import normalize_route
 
 
 class _Collected(msgspec.Struct):
