@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 
 import msgspec
 
-from dokimos.core.config import App, WorkspaceConfig, personal_storage
+from dokimos.core.config import App, WorkspaceConfig, personal_storage, read_allowlist
 
 if TYPE_CHECKING:
     from playwright.async_api import BrowserContext, Page
@@ -39,16 +39,12 @@ def private_dir() -> Path:
 
 def require_approval(identity: tuple[object, ...], description: str) -> None:
     key = sha256(msgspec.json.encode((str(Path.cwd()), identity))).hexdigest()
-    path = private_dir() / "counted.allow"
     try:
-        _check(path, stat.S_IFREG | 0o600)
-        grants = path.read_text().splitlines()
+        grants = read_allowlist("counted.allow", create_dir=True)
     except FileNotFoundError:
-        grants = []
-    except PermissionError as exc:
+        grants = set()
+    except (PermissionError, OSError) as exc:
         raise ValueError("Use an owner-only regular counted.allow file (chmod 0600).") from exc
-    if any(not re.fullmatch("[a-f0-9]{64}", k) for k in grants):
-        raise ValueError("Invalid counted.allow. Use one SHA-256 per line.")
     if key not in grants:
         raise ValueError(f"Personal approval required for {description}: {key}")
 

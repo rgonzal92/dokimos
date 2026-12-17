@@ -191,3 +191,15 @@ def test_private_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (root / "counted.allow").symlink_to(tmp_path / "unrelated")
     with pytest.raises(ValueError, match="0600"):
         auth.require_approval(("button",), "sample")
+    (root / "counted.allow").unlink()
+    allow = root / "counted.allow"
+    allow.write_text("a" * 64 + "\n")
+    allow.chmod(0o600)
+    hard = tmp_path / "hard-allow"
+    hard.hardlink_to(allow)
+    with pytest.raises(ValueError, match="0600"):
+        auth.require_approval(("button",), "sample")
+    hard.unlink()
+    allow.write_text(("a" * 64 + "\n") * 1100)
+    with pytest.raises(ValueError, match="0600"):
+        auth.require_approval(("button",), "sample")
