@@ -277,3 +277,27 @@ def test_impact_skips_unrelated_page_walks(tmp_path: Path) -> None:
         assert [p.route_pattern for p in result.pages] == ["/p/0"]
         # Reverse-graph pruning walks only the 1 matching page instead of all 12+ pages.
         assert walk.call_count <= 8
+
+
+def test_impact_non_ascii_and_wide_hub_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from dokimos.store.codemap_store import _impact as impact_mod
+
+    cfg = workspace(tmp_path)
+    web = tmp_path / "web"
+    (web / "Cafe.tsx").write_text(
+        "export function CaféPanel(){return <span/>}\n"
+        "export function Menu(){return <CaféPanel/>}\n"
+        'const r=<Route path="/cafe" element={<Menu/>}/>;\n'
+    )
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        unicode_hit = compute_impact(conn, cfg, "cafépanel")
+        assert [p.route_pattern for p in unicode_hit.pages] == ["/cafe"]
+        bounded = compute_impact(conn, cfg, "StatusBadge")
+        monkeypatch.setattr(impact_mod, "_WIDE_LIMIT", 2)
+        with patch.object(
+            impact_mod._ImpactRun, "hydrate_all", wraps=impact_mod._ImpactRun.hydrate_all, autospec=True
+        ) as full:
+            fallback = compute_impact(conn, cfg, "StatusBadge")
+        assert full.call_count == 1
+        assert fallback == bounded

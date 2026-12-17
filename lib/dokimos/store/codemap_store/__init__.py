@@ -33,6 +33,22 @@ _TENTATIVE = "[tentative: name-only binding]"
 _UNVERIFIED = "resolver binding unverified"
 _TERMS = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[A-Za-z])(?=\d)|[_/.-]")
 _MOD_KINDS = frozenset("component store symbol operation fragment function ts_enum value".split())
+_LOCAL_KINDS = frozenset("guard flag storage_key query_param".split())
+_FILE_ONLY_KINDS = frozenset("component function store symbol ts_enum value".split())
+_VALUE_KINDS = frozenset({"ts_enum", "value"})
+_CODE_NODE_TRIGGERS = (
+    "DROP TRIGGER IF EXISTS code_nodes_insert",
+    "DROP TRIGGER IF EXISTS code_nodes_delete",
+    "DROP TRIGGER IF EXISTS code_nodes_update",
+)
+_FULL_CLEAR_SQL = (
+    "DELETE FROM code_edges",
+    "DELETE FROM schema_constraints",
+    "DELETE FROM page_nodes",
+    "DELETE FROM code_nodes",
+    "DELETE FROM indexed_files",
+)
+_SYM_DECODER = msgspec.json.Decoder(Symbol)
 
 
 def _rel_module(path: str, source: str) -> str:
@@ -182,7 +198,7 @@ def _ids(values: Iterable[int]) -> str:
 
 
 def _safe_symbol(attrs: str | None) -> Symbol | None:
-    return msgspec.json.decode(attrs, type=Symbol) if attrs and len(attrs) <= _MAX_SUMMARY else None
+    return _SYM_DECODER.decode(attrs) if attrs and len(attrs) <= _MAX_SUMMARY else None
 
 
 def _api_label(endpoint: Symbol, anchor: str) -> str:
@@ -201,7 +217,7 @@ def _api_callers(conn: sqlite3.Connection, node: int, endpoint: Symbol) -> list[
         if index == 50:
             lines.append("partial: additional callers omitted")
             break
-        for e in msgspec.json.decode(data, type=Symbol).effects:
+        for e in _SYM_DECODER.decode(data).effects:
             if (
                 e.action == "requests"
                 and e.value == endpoint.category
@@ -404,7 +420,7 @@ def warnings(
         params = (_MAX_SUMMARY, next(repo for repo, n in order.items() if n == source))
     try:
         for repo, path, attrs in conn.execute(sql, params):
-            item = msgspec.json.decode(attrs, type=Symbol) if attrs else None
+            item = _SYM_DECODER.decode(attrs) if attrs else None
             if item and item.kind != "unresolved":
                 raise ValueError("Invalid warning")
             ref = item.name.removeprefix("link:") if item and item.name.startswith("link:") else ""
@@ -507,10 +523,11 @@ def _index_file(conn: sqlite3.Connection, entry: FileExtract, saved: int) -> Non
             "INSERT INTO code_nodes(repo_id,rel_path,kind,name,terms,line,attrs) VALUES(?,?,?,?,?,?,?)",
             (repo, path, item.kind, item.name, terms, item.line, msgspec.json.encode(item).decode()),
         ).lastrowid
-        conn.executemany(
-            "INSERT OR IGNORE INTO schema_constraints(node_id,field,rule,value) VALUES(?,?,?,?)",
-            ((node_id, *rule) for rule in item.rules),
-        )
+        if item.rules:
+            conn.executemany(
+                "INSERT OR IGNORE INTO schema_constraints(node_id,field,rule,value) VALUES(?,?,?,?)",
+                ((node_id, *rule) for rule in item.rules),
+            )
         if item.kind == "route":
             conn.execute("INSERT INTO page_nodes VALUES(?,?)", (nav.ensure_page(conn, item.name), node_id))
 
@@ -550,7 +567,11 @@ def _seed_navigation(conn: sqlite3.Connection, stamp: int) -> int:
 
 
 def _paths_from(
-    graph: Mapping[int, Iterable[int]], start: set[int], *, overflow: set[int] | None = None
+    graph: Mapping[int, Iterable[int]],
+    start: set[int],
+    *,
+    allowed: Set[int] | None = None,
+    overflow: set[int] | None = None,
 ) -> dict[int, tuple[int, ...]]:
     paths: dict[int, tuple[int, ...]] = {n: (n,) for n in sorted(start)}
     frontier = list(paths)
@@ -558,12 +579,17 @@ def _paths_from(
         following = []
         for src in frontier:
             for dst in graph.get(src, ()):
-                if dst not in paths:
+                if dst not in paths and (allowed is None or dst in allowed):
                     paths[dst] = (*paths[src], dst)
                     following.append(dst)
         frontier = following
     if overflow is not None:
-        overflow.update(dst for src in frontier for dst in graph.get(src, ()) if dst not in paths)
+        overflow.update(
+            dst
+            for src in frontier
+            for dst in graph.get(src, ())
+            if dst not in paths and (allowed is None or dst in allowed)
+        )
     return paths
 
 
@@ -619,6 +645,9 @@ class _LinkState(msgspec.Struct):
     nodes: dict[int, Symbol]
     files: dict[int, tuple[str, str]]
     lookup: dict[tuple[str, str], set[int]]
+    by_repo_import: dict[tuple[str, str], set[int]]
+    by_file: dict[str, dict[str, list[int]]]
+    local_lookup: dict[tuple[tuple[str, str], str, str], set[int]]
     links: dict[int, _Links]
     errors: dict[tuple[str, str], dict[str, str]]
 
@@ -630,14 +659,21 @@ def _load_symbols(
     guards: dict[str, list[tuple[int, int]]] = defaultdict(list)
     nodes, files = dict[int, Symbol](), dict[int, tuple[str, str]]()
     lookup: dict[tuple[str, str], set[int]] = defaultdict(set)
+    by_repo_import: dict[tuple[str, str], set[int]] = defaultdict(set)
+    by_file: dict[str, dict[str, list[int]]] = {}
+    local_lookup: dict[tuple[tuple[str, str], str, str], set[int]] = defaultdict(set)
     links: dict[int, _Links] = defaultdict(_Links)
     prev_file: tuple[str, str] | None = None
-    file_keys = ("", "", "")
-    for idx, repo, path, data in conn.execute(
+    cur_file_map: dict[str, list[int]] = {}
+    cur = conn.cursor()
+    cur.row_factory = None
+    decode = _SYM_DECODER.decode
+    for idx, repo, path, data in cur.execute(
         "SELECT node_id,repo_id,rel_path,attrs FROM code_nodes ORDER BY repo_id,rel_path,kind,name"
     ):
-        item = msgspec.json.decode(data, type=Symbol)
-        if item.kind == "unresolved":
+        item = decode(data)
+        kind = item.kind
+        if kind == "unresolved":
             continue
         # Never group a forwarding call that has evidence attached to its own definition.
         if item.forwards and f"{repo}:{path}#{item.name}" in anchors:
@@ -656,57 +692,51 @@ def _load_symbols(
         files[idx] = file
         if file != prev_file:
             prev_file = file
+            cur_file_map = defaultdict(list)
             module = repo + ":" + posixpath.splitext(path)[0]
-            file_keys = (repo + ":" + path, module, module.removesuffix("/index"))
-        in_mod = item.kind in _MOD_KINDS
+            by_file[repo + ":" + path] = cur_file_map
+            by_file[module] = cur_file_map
+            if module.endswith("/index"):
+                by_file[module[:-6]] = cur_file_map
+        in_mod = kind in _MOD_KINDS
+        is_local = kind in _LOCAL_KINDS
+        in_lookup = not is_local and kind not in _FILE_ONLY_KINDS
         for name in (item.name, *item.aliases):
             low = name.lower()
-            lookup[item.kind, low].add(idx)
+            if in_lookup:
+                lookup[kind, low].add(idx)
+            elif is_local:
+                local_lookup[file, kind, low].add(idx)
             if in_mod:
-                if item.kind not in {"ts_enum", "value"}:
-                    lookup["import", low].add(idx)
-                for fk in file_keys:
-                    lookup[fk, low].add(idx)
+                if kind not in _VALUE_KINDS:
+                    by_repo_import[repo, low].add(idx)
+                cur_file_map[low].append(idx)
     for prefix, data_map in (("knowledge:setting:", settings), ("knowledge:guard:", guards)):
         conn.execute("DELETE FROM meta WHERE key GLOB ?", (prefix + "*",))
         conn.executemany(
             "INSERT INTO meta VALUES(?,?)",
             ((prefix + k, msgspec.json.encode(v).decode()) for k, v in data_map.items()),
         )
-    return _LinkState(nodes, files, lookup, links, errors)
+    return _LinkState(nodes, files, lookup, by_repo_import, by_file, local_lookup, links, errors)
 
 
-def _candidates(state: _LinkState, file: tuple[str, str], target: str, kind: str) -> set[int]:
-    nodes, files, lookup = state.nodes, state.files, state.lookup
-    repo, path = file
-    source, _, name = target.rpartition("#")
-    if target in state.errors.get((repo, path), {}):
-        return set()
-    instance = name.startswith("new ")
-    if instance:
-        if not source.startswith("."):
-            return set()
-        name = name.removeprefix("new ")
-    low = name.lower()
-    if source.startswith("."):
-        pool = lookup.get((repo + ":" + _rel_module(path, source), low), set())
-    else:
-        if source and "/" not in source and (source != "member" or kind != "call"):
-            return set()
-        pool = {n for n in lookup.get(("import", low), set()) if files[n][0] == repo}
-        if source and source != "member":
-            # Configured paths already resolved above. Legacy package-like workspace
-            # leads require an exported peer module, never private or distant UI names.
-            pool = {n for n in pool if nodes[n].exported and not nodes[n].ambiguous}
-            if package_import(target):
-                peer = posixpath.join(posixpath.dirname(path), name)
-                pool = {n for n in pool if posixpath.splitext(files[n][1])[0] == peer}
+def _match_pool(
+    nodes: dict[int, Symbol],
+    pool: Iterable[int],
+    name: str,
+    kind: str,
+    instance: bool,
+    *,
+    allow_values: bool,
+) -> set[int]:
     matches = set()
     for n in pool:
         dest = nodes[n]
         if instance and dest.kind not in {"component", "store"}:
             continue
-        if instance or dest.kind in {"ts_enum", "value"}:
+        if dest.kind in _VALUE_KINDS and not allow_values:
+            continue
+        if instance or dest.kind in _VALUE_KINDS:
             if kind == "import" and name == dest.name and not dest.ambiguous:
                 matches.add(n)
         elif dest.kind in ("operation", "fragment"):
@@ -718,9 +748,44 @@ def _candidates(state: _LinkState, file: tuple[str, str], target: str, kind: str
             and (kind != "render" or dest.kind == "component")
         ):
             matches.add(n)
-    if not source:
-        return {n for n in matches if files[n] == file} or matches
     return matches
+
+
+def _candidates(state: _LinkState, file: tuple[str, str], target: str, kind: str) -> set[int]:
+    nodes, files = state.nodes, state.files
+    repo, path = file
+    source, _, name = target.rpartition("#")
+    if target in state.errors.get((repo, path), {}):
+        return set()
+    instance = name.startswith("new ")
+    if instance:
+        if not source.startswith("."):
+            return set()
+        name = name.removeprefix("new ")
+    low = name.lower()
+    if source.startswith("."):
+        fmap = state.by_file.get(repo + ":" + _rel_module(path, source))
+        return _match_pool(nodes, fmap.get(low, ()) if fmap else (), name, kind, instance, allow_values=True)
+    if not source:
+        fmap = state.by_file.get(repo + ":" + path)
+        if fmap and (local_pool := fmap.get(low)):
+            local_matches = _match_pool(nodes, local_pool, name, kind, False, allow_values=False)
+            if local_matches:
+                return local_matches
+        return _match_pool(
+            nodes, state.by_repo_import.get((repo, low), ()), name, kind, False, allow_values=False
+        )
+    if "/" not in source and (source != "member" or kind != "call"):
+        return set()
+    pool: Iterable[int] = state.by_repo_import.get((repo, low), ())
+    if source != "member":
+        # Configured paths already resolved above. Legacy package-like workspace
+        # leads require an exported peer module, never private or distant UI names.
+        pool = [n for n in pool if nodes[n].exported and not nodes[n].ambiguous]
+        if package_import(target):
+            peer = posixpath.join(posixpath.dirname(path), name)
+            pool = [n for n in pool if posixpath.splitext(files[n][1])[0] == peer]
+    return _match_pool(nodes, pool, name, kind, False, allow_values=False)
 
 
 def _link_fragments(state: _LinkState) -> set[tuple[int, int, str]]:
@@ -779,10 +844,16 @@ def _link_references(
                 failures[file[0], origin] = reason
     inventory = {(r, p) for r, p in conn.execute("SELECT repo_id,rel_path FROM indexed_files")}
     inventory.update((r, posixpath.splitext(p)[0].removesuffix("/index")) for r, p in list(inventory))
-    templates = {i for i, s in nodes.items() if s.kind == "api" and "{" in s.name}
+    tmpl_buckets: dict[tuple[int, str | None], list[int]] = defaultdict(list)
+    for i, s in nodes.items():
+        if s.kind == "api" and "{" in s.name:
+            segs = s.name.partition(" ")[0].casefold().split("/")
+            first = segs[1] if len(segs) > 1 and "{" not in segs[1] else None
+            tmpl_buckets[len(segs), first].append(i)
+    tmpl_cache: dict[str, set[int]] = {}
     edges: set[tuple[int, int, str]] = set()
 
-    @lru_cache
+    @lru_cache(maxsize=4096)
     def resolve(file: tuple[str, str], target: str, kind: str) -> set[int]:
         return _candidates(state, file, target, kind)
 
@@ -798,9 +869,16 @@ def _link_references(
             if kind == "api":
                 targets = set()
                 if target.startswith("/"):
-                    pool = lookup.get(("api", target.lower()), set()) or {
-                        i for i in templates if endpoint_matches(nodes[i].name, target)
-                    }
+                    pool = lookup.get(("api", target.lower()))
+                    if not pool:
+                        folded = target.casefold()
+                        pool = tmpl_cache.get(folded)
+                        if pool is None:
+                            segs = folded.split("/")
+                            cand = tmpl_buckets.get((len(segs), segs[1] if len(segs) > 1 else None), ())
+                            wild = tmpl_buckets.get((len(segs), None), ())
+                            pool = {i for i in (*cand, *wild) if endpoint_matches(nodes[i].name, target)}
+                            tmpl_cache[folded] = pool
                     for verb in {
                         e.value for e in item.effects if e.action == "requests" and e.subject == target
                     }:
@@ -810,8 +888,11 @@ def _link_references(
                         elif actions:
                             links[idx].issues.append("endpoint method ambiguous")
             elif kind == "inner":
+                fmap = state.by_file.get(repo + ":" + path)
                 targets = {
-                    n for n in lookup["function", name.lower()] if files[n] == file and nodes[n].name == name
+                    n
+                    for n in (fmap.get(name.lower(), ()) if fmap else ())
+                    if nodes[n].kind == "function" and nodes[n].name == name
                 }
             elif (
                 source.startswith(".")
@@ -856,6 +937,13 @@ def _link_references(
                             (repo, path, warning.name, item.line, msgspec.json.encode(warning).decode()),
                         )
                     continue
+            elif kind in _LOCAL_KINDS:
+                targets = state.local_lookup.get((file, kind, name.lower()), set())
+            elif kind == "store" and not source:
+                fmap = state.by_file.get(repo + ":" + path)
+                targets = {
+                    n for n in (fmap.get(name.lower(), ()) if fmap else ()) if nodes[n].kind == "store"
+                }
             else:
                 targets = lookup.get((kind, name.lower()), set())
             if kind in {"render", "event", "call", "import", "operation"}:
@@ -864,8 +952,6 @@ def _link_references(
                         links[idx].wrapped[dst] = item.wrapped[target]
                     if not source.startswith(".") and (source or files[dst] != file):
                         links[idx].tentative.add(dst)
-            if kind in {"guard", "flag", "storage_key", "query_param"} or kind == "store" and not source:
-                targets = {n for n in targets if files[n] == file}
             if kind == "resolver":
                 links[idx].resolvers[target] = dict.fromkeys(targets, "")
             for dst in targets - {idx}:
@@ -884,6 +970,8 @@ def _link(
     state = _load_symbols(conn, anchors, errors)
     conn.execute("CREATE INDEX IF NOT EXISTS reverse_edges ON code_edges(dst,src)")
     conn.execute("CREATE INDEX IF NOT EXISTS nodes_kind ON code_nodes(kind,repo_id,rel_path)")
+    conn.execute("CREATE INDEX IF NOT EXISTS nodes_name_ci ON code_nodes(name COLLATE NOCASE)")
+    conn.execute("CREATE INDEX IF NOT EXISTS nodes_rel_path ON code_nodes(rel_path)")
     conn.execute("CREATE INDEX IF NOT EXISTS page_nodes_node ON page_nodes(node_id)")
     # Re-evaluate cross-file evidence but write only the edge delta.
     edges, failures = _link_references(conn, state, aliases)
@@ -941,6 +1029,20 @@ def commit_sync(
             _write_meta_json(conn, "knowledge:gaps", prepared.gaps)
             _write_meta_json(conn, "source:history", (saved, history))
             stale = [(r,) for r in set(cursor.previous_repos) - batch.updated_repos.keys()]
+            saved_triggers: list[tuple[str, str]] = []
+            if batch.full:
+                # Pause FTS5 triggers on full rebuilds to avoid per-row delete tombstones and merges.
+                saved_triggers = [
+                    (name, sql)
+                    for name, sql in conn.execute(
+                        "SELECT name,sql FROM sqlite_schema "
+                        "WHERE type='trigger' AND tbl_name='code_nodes' AND sql IS NOT NULL ORDER BY name"
+                    )
+                ]
+                for drop_sql in _CODE_NODE_TRIGGERS:
+                    conn.execute(drop_sql)
+                for clear_sql in _FULL_CLEAR_SQL:
+                    conn.execute(clear_sql)
             conn.executemany("DELETE FROM repos WHERE repo_id=?", stale)
             rows = [(k, v.root, v.role, v.head_sha, saved) for k, v in batch.updated_repos.items()]
             upsert = (
@@ -948,11 +1050,18 @@ def commit_sync(
                 "root=excluded.root,role=excluded.role,head_sha=excluded.head_sha,last_synced_ms=excluded.last_synced_ms"
             )
             conn.executemany(upsert, rows)
-            conn.executemany("DELETE FROM indexed_files WHERE repo_id=? AND rel_path=?", batch.deleted_files)
+            if not batch.full:
+                conn.executemany(
+                    "DELETE FROM indexed_files WHERE repo_id=? AND rel_path=?", batch.deleted_files
+                )
             for change in batch.changes:
                 _index_file(conn, change, saved)
             _write_meta_json(conn, "source:interfaces", batch.interfaces)
             _link(conn, churn, {e.fact.subject for e in prepared.entries}, batch.aliases, batch.errors)
+            if batch.full:
+                conn.execute("INSERT INTO code_fts(code_fts) VALUES('rebuild')")
+                for _, sql in saved_triggers:
+                    conn.execute(sql)
             seeded = _seed_navigation(conn, saved)
             meta = {
                 "revision": cursor.extraction_revision,

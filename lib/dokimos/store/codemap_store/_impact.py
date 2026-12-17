@@ -28,9 +28,48 @@ class Impact(msgspec.Struct, frozen=True):
     rules: tuple[str, ...] = ()
 
 
+_WIDE_LIMIT = 1000
+_BIZ_KINDS = frozenset({"render", "store", "operation", "api", "inner"})
+_MATCH_ALL_SQL = (
+    "SELECT node_id,kind,name,repo_id,rel_path,line,"
+    "CASE WHEN kind='resolver' THEN coalesce(length(attrs),0) NOT BETWEEN 1 AND ? END "
+    "FROM code_nodes WHERE kind!='unresolved'"
+)
+_MATCH_NAME_SQL = (
+    "SELECT node_id,kind,name,repo_id,rel_path,line,"
+    "CASE WHEN kind='resolver' THEN coalesce(length(attrs),0) NOT BETWEEN 1 AND ? END "
+    "FROM code_nodes WHERE kind!='unresolved' AND name COLLATE NOCASE IN (SELECT value FROM json_each(?))"
+)
+_MATCH_PATH_SQL = (
+    "SELECT node_id,kind,name,repo_id,rel_path,line,"
+    "CASE WHEN kind='resolver' THEN coalesce(length(attrs),0) NOT BETWEEN 1 AND ? END "
+    "FROM code_nodes WHERE kind!='unresolved' AND rel_path IN (SELECT value FROM json_each(?))"
+)
+_MATCH_REPO_PATH_SQL = (
+    "SELECT node_id,kind,name,repo_id,rel_path,line,"
+    "CASE WHEN kind='resolver' THEN coalesce(length(attrs),0) NOT BETWEEN 1 AND ? END "
+    "FROM code_nodes WHERE kind!='unresolved' AND repo_id=? AND rel_path=?"
+)
+_BACKWARD_SQL = {
+    False: (
+        "SELECT e.src,e.dst,e.kind FROM code_edges e JOIN code_nodes d ON d.node_id=e.dst "
+        "WHERE e.dst IN (SELECT value FROM json_each(?)) AND e.kind NOT IN ('call','event') "
+        "AND (d.kind!='function' OR e.kind='inner')"
+    ),
+    True: (
+        "SELECT e.src,e.dst,e.kind FROM code_edges e JOIN code_nodes d ON d.node_id=e.dst "
+        "WHERE e.dst IN (SELECT value FROM json_each(?)) "
+        "AND e.kind IN ('render','store','operation','api','inner') "
+        "AND (d.kind!='function' OR e.kind='inner')"
+    ),
+}
+
+
 class _ImpactRun:
     def __init__(self, conn: sqlite3.Connection, targets: list[str], names: set[str]) -> None:
         self.conn, self.targets, self.names = conn, targets, names
+        self.cur = conn.cursor()
+        self.cur.row_factory = None
         self.targets_lower = {s.lower() for s in names}
         self.labels, self.anchors, self.reasons, self.annotated = (dict[int, str]() for _ in range(4))
         self.roots: dict[int, int] = {}
@@ -43,14 +82,50 @@ class _ImpactRun:
 
     def match_targets(self) -> None:
         definitions: dict[str, set[int]] = defaultdict(set)
-        for node, kind, name, repo, path, line_no, missing, prefix in self.conn.execute(
-            """SELECT node_id,kind,name,repo_id,rel_path,line,
-            CASE WHEN kind='resolver' THEN coalesce(length(attrs),0) NOT BETWEEN 1 AND ? END,
-            CASE WHEN kind='api' AND length(attrs) BETWEEN 1 AND ?
-              THEN json_extract(attrs,'$.owner') END
-            FROM code_nodes WHERE kind!='unresolved'""",
-            (store._MAX_SUMMARY, store._MAX_SUMMARY),
-        ):
+        slash_targets = [x for x in self.targets if x.startswith("/")]
+        path_names = [x for x in self.names if not x.startswith("/")]
+        repo_paths = [x.split(":", 1) for x in path_names if ":" in x]
+        plain_paths = [x for x in path_names if ":" not in x]
+        matched_rows: list[tuple[int, str, str, str, str, int, int | None]] = []
+        if self.targets_lower:
+            if all(s.isascii() for s in self.targets_lower):
+                matched_rows.extend(
+                    self.cur.execute(
+                        _MATCH_NAME_SQL,
+                        (store._MAX_SUMMARY, msgspec.json.encode(sorted(self.targets_lower)).decode()),
+                    )
+                )
+            else:
+                for row in self.cur.execute(_MATCH_ALL_SQL, (store._MAX_SUMMARY,)):
+                    if row[2].lower() in self.targets_lower:
+                        matched_rows.append(row)
+        if plain_paths:
+            matched_rows.extend(
+                self.cur.execute(
+                    _MATCH_PATH_SQL,
+                    (store._MAX_SUMMARY, msgspec.json.encode(plain_paths).decode()),
+                )
+            )
+        for repo, rel in repo_paths:
+            matched_rows.extend(self.cur.execute(_MATCH_REPO_PATH_SQL, (store._MAX_SUMMARY, repo, rel)))
+        if slash_targets:
+            for node, name, prefix in self.cur.execute(
+                """SELECT node_id,name,
+                   CASE WHEN length(attrs) BETWEEN 1 AND ? THEN json_extract(attrs,'$.owner') END
+                   FROM code_nodes WHERE kind='api'""",
+                (store._MAX_SUMMARY,),
+            ):
+                if any(
+                    endpoint_matches(name, x) or prefix and endpoint_matches(prefix, x) for x in slash_targets
+                ):
+                    self.endpoints.add(node)
+                    self.start.add(node)
+                    self.labels[node] = name
+        seen: set[int] = set()
+        for node, kind, name, repo, path, line_no, missing in matched_rows:
+            if node in seen:
+                continue
+            seen.add(node)
             if missing:
                 self.unavailable.add(node)
             self.labels[node] = name
@@ -61,11 +136,6 @@ class _ImpactRun:
                 self.components.add(node)
             elif kind == "operation":
                 self.operations.add(node)
-            elif kind == "api" and any(
-                endpoint_matches(name, x) or prefix and endpoint_matches(prefix, x) for x in self.targets
-            ):
-                self.endpoints.add(node)
-                self.start.add(node)
             low = name.lower()
             if low in self.targets_lower and kind in {"store", "value", "symbol", "component"}:
                 definitions[low].add(node)
@@ -75,6 +145,44 @@ class _ImpactRun:
         self.competing = {i for group in definitions.values() if len(group) > 1 for i in group}
         for node in self.competing:
             self.labels[node] += f" ({self.anchors[node]})"
+
+    def hydrate(self, node_ids: set[int]) -> None:
+        missing = node_ids - self.labels.keys()
+        if not missing:
+            return
+        for node, kind, name, unavail in self.cur.execute(
+            """SELECT node_id,kind,name,
+               CASE WHEN kind='resolver' THEN coalesce(length(attrs),0) NOT BETWEEN 1 AND ? END
+               FROM code_nodes WHERE node_id IN (SELECT value FROM json_each(?))""",
+            (store._MAX_SUMMARY, store._ids(missing)),
+        ):
+            if unavail:
+                self.unavailable.add(node)
+            self.labels[node] = name
+            if kind == "function":
+                self.helpers.add(node)
+            elif kind == "component":
+                self.components.add(node)
+            elif kind == "operation":
+                self.operations.add(node)
+
+    def hydrate_all(self) -> None:
+        for node, kind, name, unavail in self.cur.execute(
+            """SELECT node_id,kind,name,
+               CASE WHEN kind='resolver' THEN coalesce(length(attrs),0) NOT BETWEEN 1 AND ? END
+               FROM code_nodes WHERE kind!='unresolved'""",
+            (store._MAX_SUMMARY,),
+        ):
+            if unavail:
+                self.unavailable.add(node)
+            if node not in self.competing:
+                self.labels[node] = name
+            if kind == "function":
+                self.helpers.add(node)
+            elif kind == "component":
+                self.components.add(node)
+            elif kind == "operation":
+                self.operations.add(node)
 
     def format_chain(self, markers: Callable[..., str]) -> tuple[tuple[str, ...], tuple[str, ...]]:
         included = store._ids(self.reachable)
@@ -158,21 +266,6 @@ def compute_impact(
     ).fetchall()
     matched = bool(t.start) or any(p["route_pattern"] in names for p in pages)
     has_links = conn.execute("SELECT 1 FROM meta WHERE key GLOB 'source:links:*'").fetchone()
-    sources: set[int] = set()
-    edges: list[sqlite3.Row] = []
-    pending = (t.start | {p["node_id"] for p in pages if p["node_id"]}) if matched and has_links else set()
-    # Six hops to a matching component, six more from it, plus the boundary's outgoing edges.
-    for _ in range(13):
-        if not pending:
-            break
-        sources.update(pending)
-        batch = conn.execute(
-            """SELECT src,dst,kind FROM code_edges WHERE src IN (SELECT value FROM json_each(?))
-            AND kind NOT IN ('call','event') ORDER BY src,dst""",
-            (store._ids(pending),),
-        ).fetchall()
-        edges.extend(batch)
-        pending = {dst for _, dst, _ in batch} - sources
     # Rejected resolvers and failed aliases can warn even outside the matched paths.
     alias_links: dict[int, store._Links] = {}
     if has_links and db.meta(conn, "source:aliases") not in ("", "[]"):
@@ -183,26 +276,162 @@ def compute_impact(
         alias_links = {
             int(k.split(":")[-1]): msgspec.json.decode(v, type=store._Links) for k, v in conn.execute(sql)
         }
-    if matched:
-        sources.update(t.operations)
-    sources.difference_update(alias_links)
-    links = alias_links | (store._load_links(conn, sources) if has_links and sources else {})
+    if not matched:
+        for fact in alias_links.values():
+            t.notes.update(
+                note for note, keys in fact.failed_aliases.items() if not t.targets_lower.isdisjoint(keys)
+            )
+        return Impact(chain=tuple(sorted(t.notes)))
+
+    t.roots = {p["node_id"]: p["page_id"] for p in pages if p["route_pattern"] in names and p["node_id"]}
+    fwd_seeds = t.start | set(t.roots)
+    edge_set: set[tuple[int, int, str]] = set()
+    touched: set[int] = set(fwd_seeds)
+    sources: set[int] = set(fwd_seeds)
+
+    def fetch_forward(seeds: set[int], *, cap: int | None) -> list[tuple[int, int, str]] | None:
+        visited = set(seeds)
+        frontier = set(seeds)
+        added: list[tuple[int, int, str]] = []
+        for _ in range(7):
+            if not frontier:
+                break
+            sources.update(frontier)
+            nxt: set[int] = set()
+            for src, dst, kind in t.cur.execute(
+                """SELECT e.src,e.dst,e.kind FROM code_edges e
+                   JOIN code_nodes d ON d.node_id=e.dst
+                   WHERE e.src IN (SELECT value FROM json_each(?))
+                     AND e.kind NOT IN ('call','event')
+                     AND (d.kind!='function' OR e.kind='inner')""",
+                (store._ids(frontier),),
+            ):
+                key = (src, dst, kind)
+                if key not in edge_set:
+                    edge_set.add(key)
+                    added.append(key)
+                touched.add(src)
+                touched.add(dst)
+                if dst not in visited:
+                    visited.add(dst)
+                    nxt.add(dst)
+                if cap is not None and len(touched) > cap:
+                    return None
+            frontier = nxt
+        return added
+
+    def fetch_backward(seeds: set[int], *, business_only: bool) -> bool:
+        visited = set(seeds)
+        frontier = set(seeds)
+        sql = _BACKWARD_SQL[business_only]
+        for _ in range(7):
+            if not frontier:
+                break
+            nxt: set[int] = set()
+            for src, dst, kind in t.cur.execute(sql, (store._ids(frontier),)):
+                edge_set.add((src, dst, kind))
+                touched.add(src)
+                touched.add(dst)
+                if src not in visited:
+                    visited.add(src)
+                    nxt.add(src)
+                if len(touched) > _WIDE_LIMIT:
+                    return False
+            frontier = nxt
+        return True
+
+    ok = fetch_forward(fwd_seeds, cap=_WIDE_LIMIT) is not None
+    if ok:
+        biz_adj: dict[int, list[int]] = defaultdict(list)
+        for s, d, k in edge_set:
+            if k in _BIZ_KINDS:
+                biz_adj[s].append(d)
+        fwd_biz = set(store._paths_from(biz_adj, t.start))
+        ok = fetch_backward(t.start, business_only=False)
+        if ok:
+            ok = fetch_backward(fwd_biz, business_only=True)
+
+    full_scan = not ok
+    raw_edges: list[tuple[int, int, str]]
+    if full_scan:
+        t.hydrate_all()
+        raw_edges = [
+            (src, dst, kind)
+            for src, dst, kind in t.cur.execute("SELECT src,dst,kind FROM code_edges ORDER BY src,dst")
+            if kind not in {"call", "event"} and (dst not in t.helpers or kind == "inner")
+        ]
+        if has_links:
+            adj: dict[int, list[int]] = defaultdict(list)
+            for src, dst, _ in raw_edges:
+                adj[src].append(dst)
+            sources = set()
+            pending = t.start | {p["node_id"] for p in pages if p["node_id"]}
+            for _ in range(13):
+                if not pending:
+                    break
+                sources.update(pending)
+                pending = {dst for src in pending for dst in adj.get(src, ())} - sources
+            sources.update(t.operations)
+    else:
+        if has_links:
+            page_roots = {p["node_id"] for p in pages if p["node_id"]} & touched
+            if page_roots:
+                raw_adj: dict[int, list[int]] = defaultdict(list)
+                for src, dst, _ in edge_set:
+                    raw_adj[src].append(dst)
+                pending = set(page_roots)
+                seen_pages = set(page_roots)
+                for _ in range(13):
+                    if not pending:
+                        break
+                    sources.update(pending)
+                    nxt_p = {dst for src in pending for dst in raw_adj.get(src, ())} - seen_pages
+                    seen_pages.update(nxt_p)
+                    pending = nxt_p
+            if t.start:
+                op_srcs = {
+                    r[0]
+                    for r in t.cur.execute(
+                        """SELECT DISTINCT src FROM code_edges
+                           WHERE dst IN (SELECT value FROM json_each(?)) AND kind='resolver'""",
+                        (store._ids(t.start),),
+                    )
+                }
+                sources.update(op_srcs)
+                touched.update(op_srcs)
+        t.hydrate(touched)
+        raw_edges = sorted(edge_set)
+
+    links: dict[int, store._Links] = dict(alias_links)
     selected: dict[int, set[int]] = {}
     rejected: set[int] = set()
     warnings: dict[int, set[str]] = defaultdict(set)
-    for key, fact in links.items():
-        t.notes.update(
-            note for note, keys in fact.failed_aliases.items() if not t.targets_lower.isdisjoint(keys)
-        )
-        if fact.resolvers:
-            selected[key], leads, removed, unverified = store._selected(fact, t.unavailable)
-            fact.tentative.update(leads)
-            rejected.update(removed & t.start)
-            if unverified:
-                warnings[key].add(store._UNVERIFIED)
-        warnings[key].update(fact.issues)
-    if not matched:
-        return Impact(chain=tuple(sorted(t.notes)))
+
+    def apply_links(items: dict[int, store._Links]) -> None:
+        if not full_scan:
+            res_targets = {dst for fact in items.values() for g in fact.resolvers.values() for dst in g}
+            if res_targets:
+                t.hydrate(res_targets)
+        for key, fact in items.items():
+            t.notes.update(
+                note for note, keys in fact.failed_aliases.items() if not t.targets_lower.isdisjoint(keys)
+            )
+            if fact.resolvers:
+                selected[key], leads, removed, unverified = store._selected(fact, t.unavailable)
+                fact.tentative.update(leads)
+                rejected.update(removed & t.start)
+                if unverified:
+                    warnings[key].add(store._UNVERIFIED)
+            warnings[key].update(fact.issues)
+
+    if alias_links:
+        apply_links(alias_links)
+    if has_links:
+        todo = sources - links.keys()
+        if todo:
+            fetched = store._load_links(conn, todo)
+            links.update(fetched)
+            apply_links(fetched)
 
     has_markers = bool(t.competing or any(f.wrapped or f.tentative for f in links.values()))
 
@@ -224,28 +453,37 @@ def compute_impact(
         return prefix
 
     business, rev_graph, rev_business = (defaultdict[int, list[int]](list) for _ in range(3))
-    rows = edges if has_links else conn.execute("SELECT src,dst,kind FROM code_edges ORDER BY src,dst")
-    for src, dst, kind in rows:
-        if kind in {"call", "event"} or (dst in t.helpers and kind != "inner"):
-            continue
-        if kind == "resolver" and src in selected and dst not in selected[src]:
-            continue
-        t.graph[src].append(dst)
-        rev_graph[dst].append(src)
-        if kind == "render" and (src not in links or dst not in links[src].tentative):
-            t.renders[src].append(dst)
-        if kind in {"render", "store", "operation", "api", "inner"}:
-            business[src].append(dst)
-            rev_business[dst].append(src)
+
+    def index_edges(rows: list[tuple[int, int, str]], *, resort: bool = False) -> None:
+        dirty: set[int] = set()
+        for src, dst, kind in rows:
+            if kind in {"call", "event"} or (dst in t.helpers and kind != "inner"):
+                continue
+            if kind == "resolver" and src in selected and dst not in selected[src]:
+                continue
+            t.graph[src].append(dst)
+            rev_graph[dst].append(src)
+            if resort:
+                dirty.add(src)
+            if kind == "render" and (src not in links or dst not in links[src].tentative):
+                t.renders[src].append(dst)
+            if kind in _BIZ_KINDS:
+                business[src].append(dst)
+                rev_business[dst].append(src)
+        for src in dirty:
+            t.graph[src].sort()
+
+    index_edges(raw_edges)
     overflow: set[int] = set()
     forward = store._paths_from(business, t.start, overflow=overflow)
-    t.roots = {p["node_id"]: p["page_id"] for p in pages if p["route_pattern"] in names and p["node_id"]}
     t.primary = store._paths_from(t.renders, set(t.roots), overflow=overflow)
     t.declarations = Counter(t.roots.values())
     rev_start = store._paths_from(rev_graph, t.start, overflow=overflow)
     rev_forward = store._paths_from(rev_business, set(forward), overflow=overflow)
+    rev_start_keys = set(rev_start)
+    rev_forward_keys = set(rev_forward)
     shared = {
-        p["node_id"]: store._paths_from(business, {p["node_id"]}, overflow=overflow)
+        p["node_id"]: store._paths_from(business, {p["node_id"]}, allowed=rev_forward_keys, overflow=overflow)
         for p in pages
         if p["node_id"] in rev_forward
     }
@@ -255,7 +493,11 @@ def compute_impact(
     ranked = []
     for i, p in enumerate(pages):
         root = p["node_id"]
-        paths = store._paths_from(t.graph, {root}, overflow=overflow) if root in rev_start else {}
+        paths = (
+            store._paths_from(t.graph, {root}, allowed=rev_start_keys, overflow=overflow)
+            if root in rev_start
+            else {}
+        )
         choices = [(1, len(paths[hit]) - 1, paths[hit], hit) for hit in t.start & paths.keys()]
         if p["route_pattern"] in names:
             choices.append((0, 0, (root,) if root else (), root))
@@ -291,6 +533,18 @@ def compute_impact(
             related.add(next((n for n in reversed(steps) if n in t.components), via))
         if len(chosen) == top:
             break
+    if not full_scan and (extra_related := related - fwd_seeds):
+        added = fetch_forward(extra_related, cap=None)
+        if added:
+            t.hydrate({n for s, d, _ in added for n in (s, d)})
+            if has_links:
+                todo = sources - links.keys()
+                if todo:
+                    fetched = store._load_links(conn, todo)
+                    links.update(fetched)
+                    apply_links(fetched)
+                    has_markers = bool(t.competing or any(f.wrapped or f.tentative for f in links.values()))
+            index_edges(sorted(added), resort=True)
     t.reachable = store._paths_from(t.graph, related, overflow=overflow)
     relevant.update(t.reachable)
     t.notes.update(note for n in relevant for note in warnings.get(n, set()))
