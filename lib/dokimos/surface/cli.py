@@ -389,7 +389,7 @@ def main(prog: str = "dokimos", argv: Sequence[str] | None = None) -> int:
             from dokimos.surface.context_packet import packet
 
             if args.no_sync:
-                print(packet(None, cfg, args.target, args.paste, sync_map=False, db_path=DATABASE))
+                print(packet(DATABASE, cfg, args.target, args.paste))
             else:
                 with closing(db.connect(DATABASE)) as conn:
                     print(packet(conn, cfg, args.target, args.paste))

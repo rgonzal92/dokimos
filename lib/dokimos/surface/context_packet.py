@@ -5,6 +5,7 @@ import sqlite3
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
+from typing import Literal, NamedTuple
 from urllib.parse import urljoin
 
 from dokimos.codemap.sync import GitRunner, MapChanged, git, sync_repos
@@ -52,8 +53,54 @@ def _matches(conn: sqlite3.Connection, ticket: Ticket) -> list[str]:
     return store.keyword_matches(conn, query) if query else []
 
 
+class _MapState(NamedTuple):
+    """Which Source Map a packet used. The footer shows the kind, or the counts of a synced map."""
+
+    kind: Literal["synced", "saved", "fallback", "stale", "missing"]
+    warning: str = ""
+    counts: str = ""
+
+
+_MISSING = _MapState("missing", "[WARN] No saved map. Run /dokimos:map.")
+
+
+def _sync(
+    conn: sqlite3.Connection, config: WorkspaceConfig, sync: Callable[..., store.SyncResult], **kwargs: object
+) -> _MapState:
+    """Refresh the map, or return the failure warning as an unchecked fallback."""
+    try:
+        try:
+            stats = sync(conn, config.repos, **kwargs)
+        except MapChanged:
+            stats = sync(conn, config.repos, **kwargs)
+    except MapChanged:
+        return _MapState("fallback", "[WARN] Sources changed during refresh. Using the last saved map.")
+    except OSError:
+        return _MapState("fallback", "[WARN] Source folder unavailable. Using the last saved map.")
+    counts = f"unresolved={stats.unresolved} alias={stats.alias} warnings={stats.warnings}"
+    warning = counts if stats.warnings else ""
+    return _MapState("synced", warning, f"parsed={stats.parsed} reused={stats.reused}")
+
+
+def _check_saved(
+    conn: sqlite3.Connection, config: WorkspaceConfig, fallback: _MapState | None = None
+) -> _MapState:
+    """Decide whether the saved Source Map can be read: saved, the failed refresh's fallback, or stale."""
+    incompatible = "[WARN] No compatible saved map. Run /dokimos:map."
+    try:
+        store.check_workspace(conn, config)
+    except store.MapRefreshRequired:
+        refresh = "[WARN] Saved map needs refresh. Run /dokimos:map."
+        return _MapState("stale", incompatible if fallback else refresh)
+    except (ValueError, OSError, sqlite3.Error):
+        return _MapState("stale", incompatible)
+    if fallback is None:
+        return _MapState("saved")
+    return fallback._replace(warning=fallback.warning + " Historical results only.")
+
+
 def packet(
-    conn: sqlite3.Connection | None,
+    source: sqlite3.Connection | Path,
     config: WorkspaceConfig,
     target: str,
     paste: str | None = None,
@@ -61,9 +108,8 @@ def packet(
     sync: Callable[..., store.SyncResult] = sync_repos,
     fetch_ticket: Callable[..., Ticket] = read_ticket,
     run_git: GitRunner | None = None,
-    sync_map: bool = True,
-    db_path: Path | None = None,
 ) -> str:
+    """Brief `target`; a connection is synced first, a database file is only read."""
     key = ticket_key(target, config.jira)
     need_ticket = bool(key or paste is not None)
     git_fn = git if run_git is None else run_git
@@ -71,27 +117,8 @@ def packet(
     if run_git is not None:
         sync_kwargs["run_git"] = run_git
 
-    def run_sync() -> tuple[str, str]:
-        if not sync_map:
-            return "saved", ""
-        if conn is None:
-            return "missing", "[WARN] No saved map. Run /dokimos:map."
-        try:
-            try:
-                stats = sync(conn, config.repos, **sync_kwargs)
-            except MapChanged:
-                stats = sync(conn, config.repos, **sync_kwargs)
-            mapping_str = f"parsed={stats.parsed} reused={stats.reused}"
-            warn_str = (
-                f"unresolved={stats.unresolved} alias={stats.alias} warnings={stats.warnings}"
-                if stats.warnings
-                else ""
-            )
-            return mapping_str, warn_str
-        except MapChanged:
-            return "fallback", "[WARN] Sources changed during refresh. Using the last saved map."
-        except OSError:
-            return "fallback", "[WARN] Source folder unavailable. Using the last saved map."
+    def run_sync() -> _MapState | None:
+        return _sync(source, config, sync, **sync_kwargs) if isinstance(source, sqlite3.Connection) else None
 
     workers = int(need_ticket) + (len(config.repos) if key else 0)
     if workers:
@@ -105,7 +132,7 @@ def packet(
             )
             try:
                 # SQLite connection stays strictly on the main thread while I/O overlaps in workers.
-                mapping, warning = run_sync()
+                synced = run_sync()
                 ticket = ticket_fut.result() if ticket_fut is not None else Ticket(target, "", "", "")
                 paths: set[str] = set()
                 for fut in git_futs:
@@ -118,94 +145,20 @@ def packet(
                     fut.cancel()
                 raise
     else:
-        mapping, warning = run_sync()
+        synced = run_sync()
         ticket = Ticket(target, "", "", "")
         touched = []
 
-    if not sync_map:
-        if db_path is not None:
-            if not db_path.is_file():
-                return _render(
-                    None,
-                    config,
-                    ticket,
-                    target,
-                    key,
-                    paste,
-                    touched,
-                    "missing",
-                    "[WARN] No saved map. Run /dokimos:map.",
-                    False,
-                )
-            with db.snapshot(db_path, seconds=1.0) as snap:
-                return _render_saved(snap, config, ticket, target, key, paste, touched, "saved", "")
-        if conn is None:
-            return _render(
-                None,
-                config,
-                ticket,
-                target,
-                key,
-                paste,
-                touched,
-                "missing",
-                "[WARN] No saved map. Run /dokimos:map.",
-                False,
-            )
-        with db.read(conn):
-            return _render_saved(conn, config, ticket, target, key, paste, touched, "saved", "")
-
-    if conn is None:
-        return _render(
-            None,
-            config,
-            ticket,
-            target,
-            key,
-            paste,
-            touched,
-            "missing",
-            "[WARN] No saved map. Run /dokimos:map.",
-            False,
-        )
-    if mapping != "fallback":
-        with db.read(conn):
-            return _render(conn, config, ticket, target, key, paste, touched, mapping, warning, True)
-
-    with db.read(conn):
-        return _render_saved(conn, config, ticket, target, key, paste, touched, mapping, warning)
-
-
-def _render_saved(
-    conn: sqlite3.Connection,
-    config: WorkspaceConfig,
-    ticket: Ticket,
-    target: str,
-    key: str,
-    paste: str | None,
-    touched: list[str],
-    mapping: str,
-    warning: str,
-) -> str:
-    try:
-        store.check_workspace(conn, config)
-    except store.MapRefreshRequired:
-        warn = (
-            "[WARN] No compatible saved map. Run /dokimos:map."
-            if warning
-            else "[WARN] Saved map needs refresh. Run /dokimos:map."
-        )
-        return _render(
-            conn, config, ticket, target, key, paste, touched, mapping if warning else "stale", warn, False
-        )
-    except (ValueError, OSError, sqlite3.Error):
-        warn = "[WARN] No compatible saved map. Run /dokimos:map."
-        return _render(
-            conn, config, ticket, target, key, paste, touched, mapping if warning else "stale", warn, False
-        )
-    if warning:
-        warning += " Historical results only."
-    return _render(conn, config, ticket, target, key, paste, touched, mapping, warning, True)
+    if isinstance(source, Path):
+        if not source.is_file():
+            return _render(None, config, ticket, target, key, paste, touched, _MISSING)
+        with db.snapshot(source, seconds=1.0) as snap:
+            state = _check_saved(snap, config)
+            return _render(snap, config, ticket, target, key, paste, touched, state)
+    with db.read(source):
+        if synced is None or synced.kind == "fallback":
+            synced = _check_saved(source, config, synced)
+        return _render(source, config, ticket, target, key, paste, touched, synced)
 
 
 def _render(
@@ -216,11 +169,9 @@ def _render(
     key: str,
     paste: str | None,
     touched: list[str],
-    mapping: str,
-    warning: str,
-    usable: bool,
+    map_state: _MapState,
 ) -> str:
-    has_map = usable and conn is not None and bool(config.repos)
+    has_map = map_state.kind in ("synced", "saved", "fallback") and conn is not None and bool(config.repos)
     targets = touched or (
         _matches(conn, ticket) if has_map and conn is not None and key and not ticket.failed else []
     )
@@ -264,7 +215,7 @@ def _render(
     files = touched
     if key and targets and not touched:
         files = ["Keyword matches only. Impact is tentative.", *dict.fromkeys(targets)]
-    bodies = (brief, files, pages, impact.chain, [warning, *impact.rules], controls, bugs)
+    bodies = (brief, files, pages, impact.chain, [map_state.warning, *impact.rules], controls, bugs)
     body = "\n\n".join(
         f"## {title}\n"
         + fence(
@@ -275,5 +226,4 @@ def _render(
         for (title, size), lines in zip(SECTIONS, bodies, strict=True)
     )
     size = len(body.encode())
-    footer = f"\nmap {mapping} bytes={size}"
-    return body + (footer if len(footer) <= 56 else f"\nmap unknown bytes={size}")
+    return f"{body}\nmap {map_state.counts or map_state.kind} bytes={size}"
