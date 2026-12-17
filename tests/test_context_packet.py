@@ -521,3 +521,35 @@ def test_packet_overlaps_sync_ticket_and_git_and_propagates_paste_error(tmp_path
                 paste=str(tmp_path / "missing.txt"),
                 sync=lambda *a, **kw: store.SyncResult(),
             )
+
+
+def test_context_no_sync_read_only_missing_and_stale(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    db_path = tmp_path / ".dokimos/state.db"
+    assert not db_path.exists()
+
+    # 1. Missing map: --no-sync does not create state.db and warns cleanly.
+    missing = command(tmp_path, "context", "--no-sync", "/orders")
+    assert not db_path.exists()
+    assert "No saved map. Run /dokimos:map." in missing
+    assert "\nmap missing bytes=" in missing
+
+    # 2. Saved map: --no-sync skips syncing edits and performs zero DB writes.
+    command(tmp_path, "map", "sync")
+    with closing(db.connect(db_path)) as conn:
+        before_dump = list(conn.iterdump())
+    (tmp_path / "web/Badge.tsx").write_text(
+        'export function StatusBadge(){return <input name="unsynced" required/>}'
+    )
+    saved = command(tmp_path, "context", "--no-sync", "/orders")
+    assert "/orders" in saved and "StatusBadge" in saved and "unsynced required" not in saved
+    assert "\nmap saved bytes=" in saved
+    with closing(db.connect(db_path)) as conn:
+        assert list(conn.iterdump()) == before_dump
+
+    # 3. Stale map revision: --no-sync reports refresh needed without syncing.
+    with closing(db.connect(db_path)) as conn:
+        db.put(conn, "knowledge:revision", "1")
+    stale = command(tmp_path, "context", "--no-sync", "/orders")
+    assert "Saved map needs refresh. Run /dokimos:map." in stale
+    assert "\nmap stale bytes=" in stale

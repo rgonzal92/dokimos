@@ -303,6 +303,11 @@ def _parser(prog: str) -> tuple[argparse.ArgumentParser, argparse.ArgumentParser
     context = commands.add_parser("context", help="Summarize a ticket, route or symbol")
     context.add_argument("target")
     context.add_argument("--paste", metavar="@FILE", help="Use a local ticket instead of Jira")
+    context.add_argument(
+        "--no-sync",
+        action="store_true",
+        help="Read the saved map read-only without syncing sources",
+    )
     auth = group("auth", "Manage local browser sign-in")
     auth.add_parser("login", help="Sign in personally. Close the login tab only in shared mode.")
     auth.add_parser("status", help="Check sign-in. LOCK_PRESENT means owner unknown.").add_argument(
@@ -432,8 +437,11 @@ def main(prog: str = "dokimos", argv: Sequence[str] | None = None) -> int:
         if args.command == "context":
             from dokimos.surface.context_packet import packet
 
-            with closing(db.connect(DATABASE)) as conn:
-                print(packet(conn, cfg, args.target, args.paste))
+            if args.no_sync:
+                print(packet(None, cfg, args.target, args.paste, sync_map=False, db_path=DATABASE))
+            else:
+                with closing(db.connect(DATABASE)) as conn:
+                    print(packet(conn, cfg, args.target, args.paste))
             return 0
         live = getattr(args, "live", False)
         if cfg.browser.shared and (args.action == "login" or live):
