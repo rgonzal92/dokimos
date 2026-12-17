@@ -76,3 +76,18 @@ def record_heal(conn: sqlite3.Connection, locator: Locator, *, a11y_regressed: b
            WHERE page_id = ? AND intent = ?""",
         (a11y_regressed, locator.page_id, locator.intent),
     )
+
+
+def list_route_samples(conn: sqlite3.Connection, route: str, limit: int = 2) -> list[str]:
+    sql = """SELECT sample_path FROM route_samples WHERE route_pattern=?
+             ORDER BY updated_ms DESC,sample_path LIMIT ?"""
+    return [r[0] for r in conn.execute(sql, (route, limit))]
+
+
+def list_locator_intents(conn: sqlite3.Connection, route: str, limit: int = 8) -> tuple[list[str], bool]:
+    row = conn.execute("SELECT page_id FROM pages WHERE route_pattern=?", (route,)).fetchone()
+    if not row:
+        return [], False
+    sql = "SELECT intent FROM locator_cache WHERE page_id=? ORDER BY intent LIMIT ?"
+    names = [r[0] for r in conn.execute(sql, (row[0], limit + 1))]
+    return names[:limit], len(names) > limit

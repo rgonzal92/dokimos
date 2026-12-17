@@ -105,16 +105,10 @@ def sync_repos(
     full: bool = False,
     knowledge: tuple[KnowledgeInput, ...] = (),
 ) -> dict[str, int]:
-    generation = evidence.meta(conn, evidence.GENERATION)
-    upgrade = evidence.meta(conn, "knowledge:revision") != str(evidence.REVISION)
+    generation, upgrade, old, previous = store.sync_state(conn)
     manifest: list[tuple[str, str, str]] = []
     versions: dict[Path, tuple[int, int, int]] = {}
     probes: dict[Path, bool] = {}
-    old = {(r, p): h for r, p, h in conn.execute("SELECT repo_id,rel_path,blake3_hash FROM indexed_files")}
-    previous = {
-        r: (root, role, head)
-        for r, root, role, head in conn.execute("SELECT repo_id,root,role,head_sha FROM repos")
-    }
     meta = store.read_meta_json(conn, "test_extraction", {})
     prior = meta.get("files", {}) if meta.get("revision") == EXTRACTION_REVISION else {}
     files: dict[str, dict[str, int]] = {}
@@ -250,7 +244,7 @@ def sync_repos(
                 continue
         gaps.append((spec.id, reason))
     published = evidence.publish(conn, entries)
-    fingerprint = evidence.fingerprint(
+    fingerprint = db.fingerprint(
         evidence.REVISION,
         updated,
         manifest,
@@ -290,7 +284,7 @@ def sync_repos(
                 raise MapChanged("Map inputs changed")
         with db.write(conn):
             if (
-                evidence.meta(conn, evidence.GENERATION) != generation
+                db.meta(conn, evidence.GENERATION) != generation
                 or evidence.publish(conn, entries) != published
             ):
                 raise MapChanged("Concurrent map update")
@@ -299,34 +293,14 @@ def sync_repos(
                     raise MapChanged("Evidence changed")
             saved = db.now_ms()
             store.save_generation(
-                conn,
-                fingerprint,
-                evidence.fingerprint(knowledge),
-                published,
-                gaps,
-                saved,
-                history,
+                conn, fingerprint, db.fingerprint(knowledge), published, gaps, saved, history
             )
-            conn.executemany(
-                "DELETE FROM repos WHERE repo_id=?", [(r,) for r in previous.keys() - updated.keys()]
-            )
-            conn.executemany(
-                """INSERT INTO repos VALUES(?,?,?,?,?) ON CONFLICT(repo_id) DO UPDATE SET
-                root=excluded.root,role=excluded.role,head_sha=excluded.head_sha,
-                last_synced_ms=excluded.last_synced_ms""",
-                [(key, *value, saved) for key, value in updated.items()],
-            )
-            conn.executemany("DELETE FROM indexed_files WHERE repo_id=? AND rel_path=?", old.keys())
+            store.replace_repos(conn, previous, updated, saved)
+            store.delete_files(conn, old.keys())
             for change in changes:
                 store.index_file(conn, *change)
             store.write_meta_json(conn, "source:interfaces", interfaces)
-            store.link(
-                conn,
-                churn,
-                {e.fact.subject for e in entries},
-                aliases,
-                errors,
-            )
+            store.link(conn, churn, {e.fact.subject for e in entries}, aliases, errors)
             meta = dict(
                 revision=EXTRACTION_REVISION, files=files, seeded_controls=store.seed_navigation(conn)
             )

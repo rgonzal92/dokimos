@@ -12,7 +12,7 @@ import msgspec
 from dokimos.core import SettingsError
 from dokimos.core.sanitize import evidence_text, fence, shown
 from dokimos.store import codemap_store as store
-from dokimos.store import evidence
+from dokimos.store import db
 
 
 def target_label(path: str, ref: str) -> str:
@@ -68,10 +68,10 @@ def warning_page(
     if reason:
         heading += f"\n{reason} — {store.REASONS[reason]}"
         command += f' --reason "{reason}"'
-    digest = evidence.fingerprint(generation, source, repos[source - 1], reason, details, rows)
+    digest = db.fingerprint(generation, source, repos[source - 1], reason, details, rows)
 
     def cursor(index: int) -> str:
-        return f"{evidence.fingerprint(digest, index)}.{index}"
+        return f"{db.fingerprint(digest, index)}.{index}"
 
     offset = 0
     if after is not None:

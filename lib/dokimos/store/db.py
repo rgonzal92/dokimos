@@ -9,11 +9,41 @@ from contextlib import closing, contextmanager
 from hashlib import sha256
 from pathlib import Path
 
+import msgspec
+
 SCHEMA_SHA256 = "8e6aa9c01ee6f6fba1d715696cadff6463979e3fd3e46f5fef1c479b9c5c7804"
 
 
 def now_ms() -> int:
     return time.time_ns() // 1_000_000
+
+
+def meta(conn: sqlite3.Connection, key: str) -> str:
+    row = conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+    return row[0] if row else ""
+
+
+def put(conn: sqlite3.Connection, key: str, value: str) -> None:
+    conn.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (key, value))
+
+
+def fingerprint(*parts: object) -> str:
+    return sha256(msgspec.json.encode(parts)).hexdigest()
+
+
+@contextmanager
+def read(conn: sqlite3.Connection) -> Iterator[None]:
+    conn.execute("BEGIN")
+    try:
+        yield
+    finally:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+
+
+def check_search(path: Path) -> None:
+    with closing(connect(path)) as conn, write(conn):
+        conn.execute("SELECT 1 FROM findings_fts LIMIT 1")
 
 
 @contextmanager

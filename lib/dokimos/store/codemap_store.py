@@ -13,6 +13,7 @@ import msgspec
 from dokimos.core.config import WorkspaceConfig
 from dokimos.core.endpoints import matches as endpoint_matches
 from dokimos.core.models import Locator, Symbol, package_import
+from dokimos.core.sanitize import shown, shown_pattern
 from dokimos.store import db, evidence
 from dokimos.store import navigation as nav
 from dokimos.store.db import now_ms
@@ -69,7 +70,37 @@ def ids(values: Iterable[int]) -> str:
     return msgspec.json.encode(list(values)).decode()
 
 
-def selected(groups: Links, unavailable: Set[int]) -> tuple[set[int], set[int], set[int]]:
+def safe_symbol(attrs: str | None) -> Symbol | None:
+    return msgspec.json.decode(attrs, type=Symbol) if attrs and len(attrs) <= MAX_SUMMARY else None
+
+
+def api_label(endpoint: Symbol, anchor: str) -> str:
+    return f"api {shown_pattern(endpoint.name.partition(' ')[0])} {endpoint.category} ({anchor})"
+
+
+def api_callers(conn: sqlite3.Connection, node: int, endpoint: Symbol) -> list[str]:
+    rows = conn.execute(
+        """SELECT repo_id,rel_path,attrs FROM code_edges JOIN code_nodes ON src=node_id
+         WHERE dst=? AND code_edges.kind='api' AND length(attrs) BETWEEN 1 AND ?
+         ORDER BY repo_id,rel_path,line,node_id LIMIT 51""",
+        (node, MAX_SUMMARY),
+    )
+    lines = []
+    for index, (repo, path, data) in enumerate(rows):
+        if index == 50:
+            lines.append("partial: additional callers omitted")
+            break
+        for e in msgspec.json.decode(data, type=Symbol).effects:
+            if (
+                e.action == "requests"
+                and e.value == endpoint.category
+                and endpoint_matches(endpoint.name, e.subject)
+            ):
+                lines.append(f"caller {e.value} {shown(e.subject)} ({shown(f'{repo}:{path}:{e.line}')})")
+    return lines
+
+
+def selected(groups: Links, unavailable: Set[int]) -> tuple[set[int], set[int], set[int], bool]:
     accepted: set[int] = set()
     leads: set[int] = set()
     rejected: set[int] = set()
@@ -82,7 +113,11 @@ def selected(groups: Links, unavailable: Set[int]) -> tuple[set[int], set[int], 
         if not marked:
             leads.update(possible)
         rejected.update(group.keys() - possible)
-    return accepted, leads, rejected - accepted
+    removed = rejected - accepted
+    unverified = bool(
+        removed and any(not accepted.intersection(group) for group in groups.resolvers.values())
+    )
+    return accepted, leads, removed, unverified
 
 
 def check_workspace(conn: sqlite3.Connection, cfg: WorkspaceConfig) -> tuple[str, dict[str, Path]]:
@@ -93,7 +128,7 @@ def check_workspace(conn: sqlite3.Connection, cfg: WorkspaceConfig) -> tuple[str
     rows = {tuple(row) for row in conn.execute("SELECT repo_id,root,role FROM repos")}
     if {(repo.id, str(roots[repo.id]), repo.role) for repo in cfg.repos} != rows:
         raise ValueError("Repository drift")
-    if evidence.meta(conn, "knowledge:inputs") not in ("", evidence.fingerprint(cfg.knowledge)):
+    if db.meta(conn, "knowledge:inputs") not in ("", db.fingerprint(cfg.knowledge)):
         raise ValueError("Knowledge inputs changed")
     if conn.execute("SELECT 1 FROM code_edges LIMIT 1").fetchone():
         indexes = {row[1] for row in conn.execute("PRAGMA index_list(code_edges)")}
@@ -101,30 +136,51 @@ def check_workspace(conn: sqlite3.Connection, cfg: WorkspaceConfig) -> tuple[str
             r[2] for r in conn.execute("PRAGMA index_info(reverse_edges)")
         ] != ["dst", "src"]:
             raise ValueError("Missing edge index")
-    generation = evidence.meta(conn, evidence.GENERATION)
-    if not generation or evidence.meta(conn, "knowledge:revision") != str(evidence.REVISION):
+    generation = db.meta(conn, evidence.GENERATION)
+    if not generation or db.meta(conn, "knowledge:revision") != str(evidence.REVISION):
         raise MapRefreshRequired("Refresh application extraction")
     return generation, roots
 
 
 def read_meta_json(conn: sqlite3.Connection, key: str, default: Any = None, *, schema: Any = Any) -> Any:
-    raw = evidence.meta(conn, key)
+    raw = db.meta(conn, key)
     if not raw:
         return default
     return msgspec.json.decode(raw, type=schema) if schema is not Any else msgspec.json.decode(raw)
 
 
 def write_meta_json(conn: sqlite3.Connection, key: str, value: object) -> None:
-    evidence.put(conn, key, msgspec.json.encode(value).decode())
+    db.put(conn, key, msgspec.json.encode(value).decode())
 
 
 def has_knowledge_gaps(conn: sqlite3.Connection) -> bool:
-    return evidence.meta(conn, "knowledge:gaps") not in ("", "[]")
+    return db.meta(conn, "knowledge:gaps") not in ("", "[]")
+
+
+def knowledge_gaps(conn: sqlite3.Connection) -> list[tuple[str, str]]:
+    result = []
+    for gap in read_meta_json(conn, "knowledge:gaps", []):
+        key, reason = (gap, "check declaration") if isinstance(gap, str) else gap
+        result.append((key, reason if reason in evidence.GAP_REASONS else "check declaration"))
+    return result
 
 
 def read_history(conn: sqlite3.Connection) -> tuple[dict[str, int | None], str]:
     times = dict(conn.execute("SELECT repo_id,last_synced_ms FROM repos"))
-    return times, evidence.meta(conn, "source:history")
+    return times, db.meta(conn, "source:history")
+
+
+def sync_state(
+    conn: sqlite3.Connection,
+) -> tuple[str, bool, dict[tuple[str, str], str], dict[str, tuple[str, str, str | None]]]:
+    generation = db.meta(conn, evidence.GENERATION)
+    upgrade = db.meta(conn, "knowledge:revision") != str(evidence.REVISION)
+    old = {(r, p): h for r, p, h in conn.execute("SELECT repo_id,rel_path,blake3_hash FROM indexed_files")}
+    previous = {
+        r: (root, role, head)
+        for r, root, role, head in conn.execute("SELECT repo_id,root,role,head_sha FROM repos")
+    }
+    return generation, upgrade, old, previous
 
 
 def save_generation(
@@ -136,12 +192,50 @@ def save_generation(
     saved_ms: int,
     history: dict[str, str],
 ) -> None:
-    evidence.put(conn, evidence.GENERATION, fingerprint)
-    evidence.put(conn, "knowledge:revision", str(evidence.REVISION))
-    evidence.put(conn, "knowledge:inputs", knowledge_fingerprint)
-    evidence.put(conn, evidence.PUBLISHED, published)
+    db.put(conn, evidence.GENERATION, fingerprint)
+    db.put(conn, "knowledge:revision", str(evidence.REVISION))
+    db.put(conn, "knowledge:inputs", knowledge_fingerprint)
+    db.put(conn, evidence.PUBLISHED, published)
     write_meta_json(conn, "knowledge:gaps", gaps)
     write_meta_json(conn, "source:history", (saved_ms, history))
+
+
+def replace_repos(
+    conn: sqlite3.Connection,
+    previous: Iterable[str],
+    updated: Mapping[str, tuple[str, str, str | None]],
+    saved_ms: int,
+) -> None:
+    conn.executemany("DELETE FROM repos WHERE repo_id=?", [(r,) for r in set(previous) - updated.keys()])
+    conn.executemany(
+        """INSERT INTO repos VALUES(?,?,?,?,?) ON CONFLICT(repo_id) DO UPDATE SET
+        root=excluded.root,role=excluded.role,head_sha=excluded.head_sha,
+        last_synced_ms=excluded.last_synced_ms""",
+        [(key, *value, saved_ms) for key, value in updated.items()],
+    )
+
+
+def delete_files(conn: sqlite3.Connection, files: Iterable[tuple[str, str]]) -> None:
+    conn.executemany("DELETE FROM indexed_files WHERE repo_id=? AND rel_path=?", files)
+
+
+def repo_counts(conn: sqlite3.Connection, repo_id: str) -> tuple[int, int]:
+    sql = """SELECT (SELECT count(*) FROM indexed_files WHERE repo_id=?),
+                    (SELECT count(*) FROM code_nodes WHERE repo_id=?)"""
+    files, nodes = conn.execute(sql, (repo_id, repo_id)).fetchone()
+    return int(files), int(nodes)
+
+
+def top_churn_routes(conn: sqlite3.Connection, limit: int = 10) -> list[tuple[str, int]]:
+    sql = """SELECT DISTINCT route_pattern,churn_30d FROM pages JOIN page_nodes USING(page_id)
+             ORDER BY churn_30d DESC,route_pattern LIMIT ?"""
+    return [(route, int(count)) for route, count in conn.execute(sql, (limit,))]
+
+
+def keyword_matches(conn: sqlite3.Connection, query: str, limit: int = 12) -> list[str]:
+    sql = """SELECT repo_id||':'||rel_path FROM code_fts JOIN code_nodes ON node_id=code_fts.rowid
+             WHERE code_fts MATCH ? AND kind NOT IN ('unresolved','function') ORDER BY rank LIMIT ?"""
+    return [r[0] for r in conn.execute(sql, (query, limit))]
 
 
 def sync_counts(conn: sqlite3.Connection) -> tuple[int, int, int, int, int]:
@@ -157,12 +251,12 @@ def sync_counts(conn: sqlite3.Connection) -> tuple[int, int, int, int, int]:
 
 
 def setting_sites(conn: sqlite3.Connection, key: str) -> list[tuple[int, str]]:
-    raw = evidence.meta(conn, "knowledge:setting:" + key)
+    raw = db.meta(conn, "knowledge:setting:" + key)
     return msgspec.json.decode(raw, type=list[tuple[int, str]]) if raw else []
 
 
 def guard_sites(conn: sqlite3.Connection, key: str) -> list[tuple[int, int]]:
-    raw = evidence.meta(conn, "knowledge:guard:" + key)
+    raw = db.meta(conn, "knowledge:guard:" + key)
     return msgspec.json.decode(raw, type=list[tuple[int, int]]) if raw else []
 
 
@@ -231,9 +325,9 @@ def warning_groups(
             add(repo, path, "unresolved", item.reason if item else "unknown", ref)
         aliases = read_meta_json(conn, "source:aliases", [], schema=list[tuple[str, str, str]])
         refs: list[str] = []
-        if details is not None and (saved := evidence.meta(conn, "source:alias-targets")):
+        if details is not None and (saved := db.meta(conn, "source:alias-targets")):
             digest, refs = msgspec.json.decode(saved, type=tuple[str, list[str]])
-            if digest != evidence.fingerprint(aliases) or len(refs) != len(aliases):
+            if digest != db.fingerprint(aliases) or len(refs) != len(aliases):
                 refs = []
         for i, (repo, path, reason) in enumerate(aliases):
             add(repo, path, "alias", reason, refs[i].rpartition(":")[0] if refs else "")
@@ -728,7 +822,7 @@ def link(
     alias_rows = [(r, p, v) for (r, p, _), v in failures.items()]
     write_meta_json(conn, "source:aliases", alias_rows)
     write_meta_json(
-        conn, "source:alias-targets", (evidence.fingerprint(alias_rows), [ref for _, _, ref in failures])
+        conn, "source:alias-targets", (db.fingerprint(alias_rows), [ref for _, _, ref in failures])
     )
     existing = {(i, j, k) for i, j, k in conn.execute("SELECT src,dst,kind FROM code_edges")}
     conn.executemany("DELETE FROM code_edges WHERE src=? AND dst=? AND kind=?", existing - edges)

@@ -87,7 +87,7 @@ def test_upgrade_and_aliases(tmp_path: Path) -> None:
 
         first = sync()
         assert first["unresolved"] == 0
-        evidence.put(conn, "knowledge:revision", "2")
+        db.put(conn, "knowledge:revision", "2")
         with pytest.raises(ValueError, match="Refresh"):
             check_workspace(conn, cfg)
         assert sync()["parsed"] == first["files"] - first["test_files"]
@@ -107,9 +107,9 @@ def test_upgrade_and_aliases(tmp_path: Path) -> None:
         assert "wrapped component" in command(
             tmp_path, "trace", "--focus", "component:web:lib/Leaf.tsx#Leaf", "/orders"
         )
-        before = evidence.meta(conn, evidence.GENERATION)
+        before = db.meta(conn, evidence.GENERATION)
         write(web, "manual.md", "ignored")
-        assert sync()["parsed"] == 0 and evidence.meta(conn, evidence.GENERATION) == before
+        assert sync()["parsed"] == 0 and db.meta(conn, evidence.GENERATION) == before
         config = web / "tsconfig.base.json"
         original = config.read_text()
         config.write_text(original.replace("lib/*", "outside/*"))
@@ -803,7 +803,7 @@ const r=<Route path='/one' element={<Main/>}/>""",
                 out = explain(conn, cfg, "/one")
                 assert ("configured alias unresolved" in out) == (state != "found"), out
                 assert ("Component Leaf" in out) == (state == "found"), out
-                meta = evidence.meta(conn, "source:aliases")
+                meta = db.meta(conn, "source:aliases")
                 assert meta.count("barrel.ts") == int(state != "found") and "routes.tsx" not in meta, meta
 
 
@@ -823,7 +823,7 @@ def test_warning_files(tmp_path: Path) -> None:
     args = ("map", "unresolved", "--source", "1")
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
         sync_repos(conn, cfg.repos)
-        evidence.put(
+        db.put(
             conn,
             "source:aliases",
             msgspec.json.encode(
@@ -863,7 +863,7 @@ def test_summary_boundaries(tmp_path: Path) -> None:
 
         def summary(n: int) -> list[str]:
             aliases = [(f"src{i}", "file.ts", "no local target") for i in range(n)]
-            evidence.put(conn, "source:aliases", msgspec.json.encode(aliases).decode())
+            db.put(conn, "source:aliases", msgspec.json.encode(aliases).decode())
             return breakdown(conn, repos)
 
         for n in (19, 20):

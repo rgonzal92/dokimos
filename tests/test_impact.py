@@ -178,7 +178,6 @@ def test_shared_wrapper_legs(tmp_path: Path, left: bool, right: bool) -> None:
 
 
 def test_history_across_builds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from dokimos.store import evidence
 
     workspace(tmp_path)
     monkeypatch.setenv("TZ", "EST5")
@@ -188,9 +187,9 @@ def test_history_across_builds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         # An older writer updates the route counts and timestamps but leaves unknown metadata alone.
         conn.execute("UPDATE pages SET churn_30d=0")
         conn.execute("UPDATE repos SET last_synced_ms=1700000000123")
-        for record in (evidence.meta(conn, "source:history"), "", "[1700000000123,{}]", "invalid"):
+        for record in (db.meta(conn, "source:history"), "", "[1700000000123,{}]", "invalid"):
             if record:
-                evidence.put(conn, "source:history", record)
+                db.put(conn, "source:history", record)
             else:
                 conn.execute("DELETE FROM meta WHERE key='source:history'")
             before = list(conn.iterdump())

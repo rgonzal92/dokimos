@@ -10,7 +10,10 @@ from dokimos.codemap.sync import MapChanged, git, sync_repos
 from dokimos.core.config import WorkspaceConfig
 from dokimos.core.sanitize import cap_lines, fence
 from dokimos.jira.client import Ticket, read_ticket, ticket_key
-from dokimos.store.navigation import list_locators
+from dokimos.store import codemap_store as store
+from dokimos.store import db
+from dokimos.store.findings import open_findings_for_page
+from dokimos.store.navigation import list_locators, list_route_samples
 
 SECTIONS = (
     ("Ticket & Acceptance Criteria", 1500),
@@ -45,17 +48,7 @@ def _touched(config: WorkspaceConfig, key: str) -> list[str]:
 def _matches(conn: sqlite3.Connection, ticket: Ticket) -> list[str]:
     keywords = re.findall(r"[a-zA-Z]\w{2,}", ticket.summary + " " + ticket.criteria)
     query = " OR ".join(f'"{word}"' for word in dict.fromkeys(keywords[:40]))
-    if not query:
-        return []
-    return [
-        r[0]
-        for r in conn.execute(
-            """SELECT repo_id||':'||rel_path FROM code_fts
-        JOIN code_nodes ON node_id=code_fts.rowid
-        WHERE code_fts MATCH ? AND kind NOT IN ('unresolved','function') ORDER BY rank LIMIT 12""",
-            (query,),
-        )
-    ]
+    return store.keyword_matches(conn, query) if query else []
 
 
 def packet(conn: sqlite3.Connection, config: WorkspaceConfig, target: str, paste: str | None = None) -> str:
@@ -82,12 +75,9 @@ def packet(conn: sqlite3.Connection, config: WorkspaceConfig, target: str, paste
     if mapping != "fallback":
         return _render(conn, config, ticket, target, key, paste, touched, mapping, warning, True)
 
-    from dokimos.store.codemap_store import check_workspace
-
-    conn.execute("BEGIN")
-    try:
+    with db.read(conn):
         try:
-            check_workspace(conn, config)
+            store.check_workspace(conn, config)
         except (ValueError, OSError, sqlite3.Error):
             warning = "[WARN] No compatible saved map. Run /dokimos:map."
             usable = False
@@ -95,9 +85,6 @@ def packet(conn: sqlite3.Connection, config: WorkspaceConfig, target: str, paste
             warning += " Historical results only."
             usable = True
         return _render(conn, config, ticket, target, key, paste, touched, mapping, warning, usable)
-    finally:
-        if conn.in_transaction:
-            conn.execute("ROLLBACK")
 
 
 def _render(
@@ -139,12 +126,8 @@ def _render(
         locators = list_locators(conn, page_id)
         frames = sorted({f for f in [page["frame_chain"], *(x.frame_chain for x in locators)] if f})
         samples = [
-            urljoin(config.app.base_url, "/" + r[0].lstrip("/"))
-            for r in conn.execute(
-                """SELECT sample_path FROM route_samples WHERE route_pattern=?
-                   ORDER BY updated_ms DESC,sample_path LIMIT 2""",
-                (route,),
-            )
+            urljoin(config.app.base_url, "/" + sample.lstrip("/"))
+            for sample in list_route_samples(conn, route)
         ]
         pages.append(f"{route} {impact.reasons[page_id]}")
         if samples or frames:
@@ -152,14 +135,7 @@ def _render(
         if locators:
             names = ", ".join(x.intent for x in locators[:25])
             controls.append(f"{route}  intents [{names}]")
-        bugs.extend(
-            f"{route} {ident} {title}"
-            for ident, title in conn.execute(
-                """SELECT finding_id,title FROM findings WHERE page_id=? AND status='OPEN'
-                   ORDER BY last_seen_ms DESC LIMIT 5""",
-                (page_id,),
-            )
-        )
+        bugs.extend(f"{route} {ident} {title}" for ident, title in open_findings_for_page(conn, page_id))
     files = touched
     if key and targets and not touched:
         files = ["Keyword matches only. Impact is tentative.", *dict.fromkeys(targets)]

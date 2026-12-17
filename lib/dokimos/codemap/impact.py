@@ -4,11 +4,8 @@ import sqlite3
 from collections import Counter, defaultdict
 from typing import NamedTuple
 
-import msgspec
-
 from dokimos.core.endpoints import matches as endpoint_matches
-from dokimos.core.models import Symbol
-from dokimos.core.sanitize import shown, shown_pattern
+from dokimos.core.sanitize import shown
 from dokimos.store import codemap_store as store
 from dokimos.store.findings import normalize_route
 
@@ -18,33 +15,6 @@ class Impact(NamedTuple):
     chain: list[str]
     rules: list[str]
     reasons: dict[int, str]
-
-
-def api_label(endpoint: Symbol, anchor: str) -> str:
-    path = shown_pattern(endpoint.name.partition(" ")[0])
-    return f"api {path} {endpoint.category} ({anchor})"
-
-
-def api_callers(conn: sqlite3.Connection, node: int, endpoint: Symbol) -> list[str]:
-    rows = conn.execute(
-        """SELECT repo_id,rel_path,attrs FROM code_edges JOIN code_nodes ON src=node_id
-         WHERE dst=? AND code_edges.kind='api' AND length(attrs) BETWEEN 1 AND ?
-         ORDER BY repo_id,rel_path,line,node_id LIMIT 51""",
-        (node, store.MAX_SUMMARY),
-    )
-    lines = []
-    for index, (repo, path, data) in enumerate(rows):
-        if index == 50:
-            lines.append("partial: additional callers omitted")
-            break
-        for e in msgspec.json.decode(data, type=Symbol).effects:
-            if (
-                e.action == "requests"
-                and e.value == endpoint.category
-                and endpoint_matches(endpoint.name, e.subject)
-            ):
-                lines.append(f"caller {e.value} {shown(e.subject)} ({shown(f'{repo}:{path}:{e.line}')})")
-    return lines
 
 
 def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int = 10) -> Impact:
@@ -101,10 +71,10 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
     for key, fact in links.items():
         notes.update(note for note, keys in fact.failed_aliases.items() if not targets_lower.isdisjoint(keys))
         if fact.resolvers:
-            selected[key], leads, removed = store.selected(fact, unavailable)
+            selected[key], leads, removed, unverified = store.selected(fact, unavailable)
             fact.tentative.update(leads)
             rejected.update(removed & start)
-            if removed and any(not selected[key].intersection(group) for group in fact.resolvers.values()):
+            if unverified:
                 warnings[key].add(store.UNVERIFIED)
         warnings[key].update(fact.issues)
 
@@ -209,11 +179,10 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
     ):
         anchor = shown(f"{row['repo_id']}:{row['rel_path']}:{row['line']}")
         label = f"{row['kind']} {row['name']} ({anchor})"
-        if row["kind"] == "api" and row["attrs"] and len(row["attrs"]) <= store.MAX_SUMMARY:
-            endpoint = msgspec.json.decode(row["attrs"], type=Symbol)
-            label = api_label(endpoint, anchor)
+        if row["kind"] == "api" and (endpoint := store.safe_symbol(row["attrs"])):
+            label = store.api_label(endpoint, anchor)
             if row["node_id"] in endpoints:
-                chain.extend(api_callers(conn, row["node_id"], endpoint))
+                chain.extend(store.api_callers(conn, row["node_id"], endpoint))
         if row["kind"] in {"flag", "query_param", "storage_key", "guard"}:
             rules.append(label)
         else:
@@ -221,14 +190,14 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
             conditions: dict[str, str] = {}
             if node in roots:
                 page_id = roots[node]
-                attrs = row["attrs"]
-                if not attrs or len(attrs) > store.MAX_SUMMARY:
+                symbol = store.safe_symbol(row["attrs"])
+                if not symbol:
                     reasons[page_id] = "exact route (declaration unverified)"
-                elif declarations[page_id] > 1 or msgspec.json.decode(attrs, type=Symbol).ambiguous:
+                elif declarations[page_id] > 1 or symbol.ambiguous:
                     reasons[page_id] = "exact route (multiple declarations)"
                 else:
                     reasons[page_id] = f"exact route ({anchor})"
-                    for effect in msgspec.json.decode(attrs, type=Symbol).effects:
+                    for effect in symbol.effects:
                         if effect.action == "renders" and effect.when:
                             conditions[effect.subject] = " if " + effect.when
                     if not renders.get(node):
