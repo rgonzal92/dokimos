@@ -10,6 +10,7 @@ from collections import Counter
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
+import msgspec
 from blake3 import blake3
 
 from dokimos.codemap import ts
@@ -17,6 +18,7 @@ from dokimos.core.config import KnowledgeInput, Repo
 from dokimos.core.files import regular_file
 from dokimos.core.models import Symbol
 from dokimos.store import codemap_store as store
+from dokimos.store import db
 from dokimos.store.codemap_store import MapChanged as MapChanged
 from dokimos.store.codemap_store import SyncResult as SyncResult
 
@@ -25,6 +27,7 @@ type GitRunner = Callable[..., str | None]
 EXTRACTION_REVISION = 1
 SKIP = {".git", ".dokimos", "node_modules", "dist", "build", "bin", "obj", ".venv"}
 SUFFIXES = {".ts", ".tsx", ".js", ".jsx", ".cs", ".graphql", ".gql"}
+_TS_SUFFIXES = frozenset({".ts", ".tsx", ".js", ".jsx"})
 ASSETS = {".json", ".svg", ".png"}
 
 
@@ -69,32 +72,34 @@ def _present(file: Path) -> bool:
         return False
 
 
-def _scan(root: Path, run_git: GitRunner | None = None) -> Iterator[tuple[str, Path, os.stat_result]]:
+def _scan(root: Path, run_git: GitRunner | None = None) -> Iterator[tuple[str, str, os.stat_result]]:
     # Recheck directories on the pre-commit scan, including replacements during parsing.
-    direct: dict[tuple[Path, int, int], bool] = {}
+    direct: dict[tuple[str, int, int], bool] = {}
+    root_str = str(root)
+    sep = os.sep
     for path in _files(root, run_git):
         if SKIP.intersection(path.split("/")):
             continue
         ext = os.path.splitext(path)[1]
         if ext not in SUFFIXES and ext not in ASSETS:
             continue
-        file = root / path
-        parent = file.parent
+        file = root_str + sep + (path if sep == "/" else path.replace("/", sep))
+        parent = os.path.dirname(file)
         try:
-            pinfo = parent.lstat()
+            pinfo = os.lstat(parent)
         except (FileNotFoundError, NotADirectoryError):
             continue
-        key = parent, pinfo.st_dev, pinfo.st_ino
+        key = (parent, pinfo.st_dev, pinfo.st_ino)
         if key not in direct:
-            direct[key] = parent.resolve() == parent
+            direct[key] = os.path.realpath(parent) == parent
         if not direct[key]:
             continue
         try:
-            info = file.lstat()
+            info = os.lstat(file)
         except FileNotFoundError:
             continue
         mode = info.st_mode
-        if stat.S_ISREG(mode) or (stat.S_ISLNK(mode) and config_file(file.name)):
+        if stat.S_ISREG(mode) or (stat.S_ISLNK(mode) and config_file(os.path.basename(file))):
             yield path, file, info
 
 
@@ -131,16 +136,26 @@ def sync_repos(
     env: store.WorkspaceEnv = store.DEFAULT_ENV,
 ) -> SyncResult:
     git_fn = git if run_git is None else run_git
-    cursor = store.load_sync_cursor(
-        conn,
-        full=full,
-        extraction_revision=EXTRACTION_REVISION,
-        interface_schema=dict[str, dict[str, ts.Module]],
-    )
+    cursor = store.load_sync_cursor(conn, full=full, extraction_revision=EXTRACTION_REVISION)
+    prior_interfaces: dict[str, dict[str, ts.Module]] | None = None
+
+    def get_prior_interfaces() -> dict[str, dict[str, ts.Module]]:
+        nonlocal prior_interfaces
+        if prior_interfaces is None:
+            prior_interfaces = (
+                msgspec.json.decode(cursor.prior_interfaces_raw, type=dict[str, dict[str, ts.Module]])
+                if cursor.prior_interfaces_raw
+                else {}
+            )
+        return prior_interfaces
+
     old = dict(cursor.old_files)
-    versions: dict[Path, tuple[int, int, int]] = {}
+    versions: dict[str, tuple[int, int, int]] = {}
     probes: dict[Path, bool] = {}
     batch = store.SyncBatch(repos, knowledge, full)
+    deferred_ts: list[
+        tuple[str, list[str], dict[str, bytes], set[str], Callable[[str], str], Callable[[str], bool]]
+    ] = []
     for repo in repos:
         root = Path(repo.root).expanduser().resolve(strict=True)
         if not root.is_dir():
@@ -149,27 +164,36 @@ def sync_repos(
         batch.updated_repos[repo.id] = state
         prior = cursor.previous_repos.get(repo.id)
         same_repo = prior is not None and (prior.root, prior.role) == (state.root, state.role)
-        repo_cached: dict[str, ts.Module] = cursor.prior_interfaces.get(repo.id, {})
+        cached_meta = cursor.ts_cache.get(repo.id) if not full and not cursor.upgrade and same_repo else None
+        repo_cached: dict[str, ts.Module] | None = None
+        if cached_meta is None:
+            repo_cached = get_prior_interfaces().get(repo.id, {})
         settings: dict[str, bytes] = {}
+        repo_configs: list[tuple[str, str]] = []
         assets: set[str] = set()
         ts_changed: dict[str, str] = {}
         ts_unchanged: list[str] = []
         ts_digests: dict[str, str] = {}
         for path, file, info in _scan(root, git_fn):
             versions[file] = (info.st_ino, info.st_size, info.st_ctime_ns)
-            if file.suffix in ASSETS and not config_file(file.name):
+            ext = os.path.splitext(path)[1]
+            if ext in ASSETS and not config_file(os.path.basename(path)):
                 assets.add(path)
                 batch.configs.append((repo.id, path, "asset"))
+                repo_configs.append((path, "asset"))
                 continue
-            if path.endswith(".json"):
+            if ext == ".json":
                 data = b""
                 if not stat.S_ISLNK(info.st_mode):
-                    with regular_file(file) as fd, os.fdopen(fd, "rb", closefd=False) as stream:
+                    with regular_file(Path(file)) as fd, os.fdopen(fd, "rb", closefd=False) as stream:
                         data = stream.read(262145)
-                batch.configs.append((repo.id, path, blake3(data).hexdigest()))
+                cfg_digest = blake3(data).hexdigest()
+                batch.configs.append((repo.id, path, cfg_digest))
+                repo_configs.append((path, cfg_digest))
                 settings[path] = data if len(data) <= 262144 else b""
                 continue
-            data = file.read_bytes()
+            with open(file, "rb") as stream:
+                data = stream.read()
             digest = blake3(data).hexdigest()
             batch.manifest.append((repo.id, path, digest))
             test = _test(path, repo.role)
@@ -181,9 +205,9 @@ def sync_repos(
                 same = same and path in cursor.test_files.get(repo.id, {})
                 if same:
                     counts[path] = cursor.test_files[repo.id][path]
-            elif file.suffix in {".ts", ".tsx", ".js", ".jsx"}:
+            elif ext in _TS_SUFFIXES:
                 ts_digests[path] = digest
-                if same and path in repo_cached:
+                if same and (cached_meta is not None or (repo_cached is not None and path in repo_cached)):
                     ts_unchanged.append(path)
                 else:
                     ts_changed[path] = data.decode("utf-8-sig", errors="replace")
@@ -195,24 +219,62 @@ def sync_repos(
             symbols, seeds, skipped = parse_file(path, repo.role, data.decode("utf-8-sig", errors="replace"))
             if test:
                 batch.test_files[repo.id][path] = skipped
-            batch.changes.append(store.FileExtract(repo.id, path, digest, file.suffix[1:], symbols, seeds))
+            batch.changes.append(store.FileExtract(repo.id, path, digest, ext[1:], symbols, seeds))
 
-        def excluded(candidate: str, base: Path = root) -> bool:
-            path = Path(candidate)
-            if path.suffix not in {".ts", ".tsx", ".js", ".jsx"} or SKIP.intersection(path.parts):
+        repo_probes: dict[str, bool] = {}
+
+        def excluded(candidate: str, base: Path = root, recorded: dict[str, bool] = repo_probes) -> bool:
+            path_obj = Path(candidate)
+            if path_obj.suffix not in _TS_SUFFIXES or SKIP.intersection(path_obj.parts):
                 return False
-            target = base / path
+            target = base / path_obj
             if target not in probes:
                 probes[target] = _present(target)
+            recorded[candidate] = probes[target]
             return probes[target]
 
         def read_source(p: str, base: Path = root) -> str:
             return (base / p).read_bytes().decode("utf-8-sig", errors="replace")
 
+        cfg_fp = db.fingerprint(repo_configs)
+        same_env = False
+        if cached_meta is not None:
+            saved_fp, saved_ts_count, saved_probes = cached_meta
+            if cfg_fp == saved_fp and len(ts_digests) == saved_ts_count:
+                probes_ok = True
+                for cand, was_present in saved_probes.items():
+                    target = root / cand
+                    now_present = _present(target)
+                    probes[target] = now_present
+                    repo_probes[cand] = now_present
+                    if now_present != was_present:
+                        probes_ok = False
+                same_env = probes_ok
+
+        if same_env and not ts_changed:
+            for path in ts_unchanged:
+                del old[repo.id, path]
+                batch.reused += 1
+            batch.ts_cache[repo.id] = (cfg_fp, len(ts_digests), repo_probes)
+            deferred_ts.append((repo.id, ts_unchanged, settings, assets, read_source, excluded))
+            continue
+
+        if repo_cached is None:
+            repo_cached = get_prior_interfaces().get(repo.id, {})
+            still_unchanged: list[str] = []
+            for path in ts_unchanged:
+                if path in repo_cached:
+                    still_unchanged.append(path)
+                else:
+                    ts_changed[path] = read_source(path)
+                    same_env = False
+            ts_unchanged = still_unchanged
+
         extracted = ts.analyze_repo(
-            ts_changed, ts_unchanged, settings, assets, repo_cached, read_source, excluded
+            ts_changed, ts_unchanged, settings, assets, repo_cached, read_source, excluded, same_env=same_env
         )
         batch.interfaces[repo.id] = extracted.interfaces
+        batch.ts_cache[repo.id] = (cfg_fp, len(ts_digests), repo_probes)
         for path, alias_map in extracted.aliases.items():
             batch.aliases[repo.id, path] = alias_map
         for path, error_map in extracted.errors.items():
@@ -222,7 +284,7 @@ def sync_repos(
             batch.reused += 1
         for path, symbols in extracted.symbols.items():
             batch.changes.append(
-                store.FileExtract(repo.id, path, ts_digests[path], Path(path).suffix[1:], symbols)
+                store.FileExtract(repo.id, path, ts_digests[path], os.path.splitext(path)[1][1:], symbols)
             )
     batch.probes = sorted(str(file) for file, present in probes.items() if present)
     batch.deleted_files = tuple(old)
@@ -230,6 +292,23 @@ def sync_repos(
     churn: Counter[tuple[str, str]] = Counter()
     history: dict[str, str] = {}
     if plan.refresh:
+        for repo_id, def_unchanged, def_settings, def_assets, def_read, def_excluded in deferred_ts:
+            repo_cached = get_prior_interfaces().get(repo_id, {})
+            extracted = ts.analyze_repo(
+                {},
+                def_unchanged,
+                def_settings,
+                def_assets,
+                repo_cached,
+                def_read,
+                def_excluded,
+                same_env=True,
+            )
+            batch.interfaces[repo_id] = extracted.interfaces
+            for path, alias_map in extracted.aliases.items():
+                batch.aliases[repo_id, path] = alias_map
+            for path, error_map in extracted.errors.items():
+                batch.errors[repo_id, path] = error_map
         log_args = ("log", "--since=30 days ago", "--format=", "--name-only", "-z", "--relative", "--", ".")
         for key, state in batch.updated_repos.items():
             log = git_fn(Path(state.root), *log_args)

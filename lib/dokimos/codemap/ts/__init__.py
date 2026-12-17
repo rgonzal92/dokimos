@@ -48,6 +48,9 @@ def extract_source(source: str) -> list[Symbol]:
     return extract_root(root)
 
 
+_MAX_AST_CACHE_BYTES = 2 * 1024 * 1024
+
+
 def analyze_repo(
     changed_sources: Mapping[str, str],
     unchanged_paths: Iterable[str],
@@ -56,33 +59,65 @@ def analyze_repo(
     cached_interfaces: Mapping[str, Module],
     read_source: Callable[[str], str],
     excluded: Callable[[str], bool] | None = None,
+    *,
+    same_env: bool = False,
 ) -> RepoExtraction:
     """Analyze one JS/TS repository in memory, reusing unchanged files when bindings hold."""
     modules: dict[str, Module] = {}
     roots: dict[str, SgNode] = {}
+    cached_bytes = 0
+    interfaces_unchanged = same_env and len(changed_sources) > 0
     for path, source in changed_sources.items():
         root = SgRoot(source, "tsx").root()
-        roots[path] = root
-        modules[path] = describe_root(root, source)
-    for path in unchanged_paths:
+        mod = describe_root(root, source)
+        modules[path] = mod
+        if interfaces_unchanged:
+            prior = cached_interfaces.get(path)
+            if prior is None or not mod.same_interface(prior):
+                interfaces_unchanged = False
+        if cached_bytes + len(source) <= _MAX_AST_CACHE_BYTES:
+            roots[path] = root
+            cached_bytes += len(source)
+    unchanged_list = list(unchanged_paths)
+    for path in unchanged_list:
         modules[path] = cached_interfaces[path]
+    same_set = (
+        same_env
+        and len(modules) == len(cached_interfaces)
+        and all(path in cached_interfaces for path in modules)
+    )
+    skip_unchanged_bind = same_set and (not changed_sources or interfaces_unchanged)
 
-    resolver = Resolver(Projects(configs, modules, assets, excluded), modules)
+    resolver = (
+        Resolver(Projects(configs, modules, assets, excluded), modules)
+        if (not skip_unchanged_bind or changed_sources)
+        else None
+    )
     symbols: dict[str, list[Symbol]] = {}
     reused: set[str] = set()
     aliases: dict[str, dict[str, list[AliasOrigin]]] = {}
     errors: dict[str, dict[str, str]] = {}
     for path in modules:
+        is_changed = path in changed_sources
+        if (skip_unchanged_bind and not is_changed) or resolver is None:
+            mod = modules[path]
+            aliases[path] = mod.aliases
+            errors[path] = mod.errors
+            reused.add(path)
+            continue
         binding = resolver.bind(path)
         aliases[path] = binding.aliases
         errors[path] = binding.errors
+        mod = modules[path]
+        mod.aliases = binding.aliases
+        mod.errors = binding.errors
         digest = _binding_signature(binding)
-        parsed = roots.get(path)
-        if parsed is None and digest == modules[path].signature:
+        parsed = roots.pop(path, None)
+        if not is_changed and digest == mod.signature:
             reused.add(path)
             continue
-        modules[path].signature = digest
+        mod.signature = digest
         if parsed is None:
-            parsed = SgRoot(read_source(path), "tsx").root()
+            parsed = SgRoot(changed_sources[path] if is_changed else read_source(path), "tsx").root()
         symbols[path] = extract_root(parsed, binding)
     return RepoExtraction(symbols, reused, modules, aliases, errors)

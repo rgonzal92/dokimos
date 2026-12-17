@@ -1,13 +1,91 @@
 """Resolve local TS project options only from the sync inventory."""
 
-import fnmatch
 import json
 import posixpath as pp
 import re
 from collections.abc import Callable, Iterable
+from functools import lru_cache
 from typing import Any
 
 import msgspec
+
+
+def _seg_regex(seg: str) -> str:
+    out: list[str] = []
+    i, n = 0, len(seg)
+    while i < n:
+        c = seg[i]
+        i += 1
+        if c == "*":
+            out.append("[^/]*")
+        elif c == "?":
+            out.append("[^/]")
+        elif c == "[":
+            j = i
+            if j < n and seg[j] in ("!", "^"):
+                j += 1
+            if j < n and seg[j] == "]":
+                j += 1
+            while j < n and seg[j] != "]":
+                j += 1
+            if j >= n:
+                out.append(r"\[")
+            else:
+                stuff = seg[i:j]
+                neg = stuff.startswith("!")
+                if neg:
+                    stuff = stuff[1:]
+                stuff = stuff.replace("\\", r"\\").replace("[", r"\[").replace("--", r"\-\-")
+                if stuff.startswith("^"):
+                    stuff = "\\" + stuff
+                out.append(f"(?!/)[^{stuff}]" if neg else f"(?!/)[{stuff}]")
+                i = j + 1
+        else:
+            out.append(re.escape(c))
+    return "".join(out)
+
+
+@lru_cache(maxsize=512)
+def _compile_glob(pattern: str) -> re.Pattern[str]:
+    parts: list[str] = []
+    for part in pattern.split("/"):
+        if part == "**" and parts and parts[-1] == "**":
+            continue
+        parts.append(part)
+    if parts == ["**"]:
+        return re.compile(r"\A.*\Z", re.S)
+    chunks: list[str] = [r"\A"]
+    i = 0
+    if parts[0] == "**":
+        chunks.append("(?:.+/)?")
+        i = 1
+    while i < len(parts):
+        chunks.append(_seg_regex(parts[i]))
+        if i + 1 < len(parts):
+            if parts[i + 1] == "**":
+                if i + 2 == len(parts):
+                    chunks.append("(?:/.*)?")
+                    break
+                chunks.append("(?:/|/.+/)")
+                i += 2
+                continue
+            chunks.append("/")
+        i += 1
+    chunks.append(r"\Z")
+    return re.compile("".join(chunks), re.S)
+
+
+def _match_glob(pattern: str, compiled: re.Pattern[str], path: str) -> bool:
+    return pattern == "." or path.startswith(pattern + "/") or bool(compiled.match(path))
+
+
+type _CompiledNode = tuple[
+    Options,
+    str,
+    tuple[tuple[str, re.Pattern[str]], ...] | None,
+    tuple[tuple[str, re.Pattern[str]], ...],
+    frozenset[str] | None,
+]
 
 
 class Options(msgspec.Struct):
@@ -62,6 +140,7 @@ class Projects:
         self.files = set(files)
         self.cache: dict[str, Options] = {}
         self._owners: dict[str, Options] = {}
+        self._dag_cache: dict[str, tuple[_CompiledNode, ...] | Options] = {}
         self._resolved: dict[tuple[str, str, int], tuple[str, str, bool]] = {}
         self.references: dict[str, list[str]] = {}
         self.modules: dict[str, list[str]] = {}
@@ -116,6 +195,37 @@ class Projects:
             self._owners[path] = self._find_owner(path)
         return self._owners[path]
 
+    def _dag(self, config: str) -> tuple[_CompiledNode, ...] | Options:
+        if config in self._dag_cache:
+            return self._dag_cache[config]
+        try:
+            pending = [(config, frozenset[str]())]
+            visited: set[str] = set()
+            nodes: list[_CompiledNode] = []
+            while pending:
+                current, ancestors = pending.pop()
+                if current in ancestors:
+                    raise ValueError
+                if current in visited:
+                    continue
+                visited.add(current)
+                if len(visited) > 64:
+                    raise ValueError
+                opts = self.options(current)
+                pending.extend((r, ancestors | {current}) for r in self.references[current])
+                inc = opts.includes
+                folder = pp.dirname(current)
+                prefix = folder + "/" if folder else ""
+                inc_globs = tuple((p, _compile_glob(p)) for p in inc["include"]) if "include" in inc else None
+                exc_globs = tuple((p, _compile_glob(p)) for p in inc.get("exclude", ()))
+                files = frozenset(inc["files"]) if "files" in inc else None
+                nodes.append((opts, prefix, inc_globs, exc_globs, files))
+            result: tuple[_CompiledNode, ...] | Options = tuple(nodes)
+        except (KeyError, TypeError, ValueError, AttributeError, RecursionError):
+            result = Options(error="unsupported project config")
+        self._dag_cache[config] = result
+        return result
+
     def _find_owner(self, path: str) -> Options:
         folder = pp.dirname(path)
         while True:
@@ -123,57 +233,24 @@ class Projects:
                 config = pp.join(folder, name)
                 if config not in self.configs:
                     continue
-                try:
-                    pending = [(config, frozenset[str]())]
-                    visited = set()
-                    owners = []
-                    while pending:
-                        current, ancestors = pending.pop()
-                        if current in ancestors:
-                            raise ValueError
-                        if current in visited:
-                            continue
-                        visited.add(current)
-                        if len(visited) > 64:
-                            raise ValueError
-                        opts = self.options(current)
-                        pending.extend((r, ancestors | {current}) for r in self.references[current])
-                        inc = opts.includes
-
-                        def matches(pattern: str) -> bool:
-                            if pattern == "." or path.startswith(pattern + "/"):
-                                return True
-                            parts = path.split("/")
-                            positions = {0}
-                            for part in pattern.split("/"):
-                                if not positions:
-                                    return False
-                                if part == "**":
-                                    positions = set(range(min(positions), len(parts) + 1))
-                                else:
-                                    positions = {
-                                        i + 1
-                                        for i in positions
-                                        if i < len(parts) and fnmatch.fnmatchcase(parts[i], part)
-                                    }
-                            return len(parts) in positions
-
-                        default_owner = not pp.dirname(current) or path.startswith(pp.dirname(current) + "/")
-                        included = (
-                            any(map(matches, inc["include"]))
-                            if "include" in inc
-                            else ("files" not in inc and default_owner)
-                        )
-                        if path in inc.get("files", []) or (
-                            included and not any(map(matches, inc.get("exclude", [])))
-                        ):
-                            owners.append(opts)
-                    if len(owners) == 1:
-                        return owners[0]
-                    if len(owners) > 1:
-                        return Options(error="ambiguous project")
-                except (KeyError, TypeError, ValueError, AttributeError, RecursionError):
-                    return Options(error="unsupported project config")
+                dag = self._dag(config)
+                if isinstance(dag, Options):
+                    return dag
+                owners: list[Options] = []
+                for opts, prefix, inc_globs, exc_globs, files in dag:
+                    if files is not None and path in files:
+                        owners.append(opts)
+                        continue
+                    if inc_globs is not None:
+                        included = any(_match_glob(p, rx, path) for p, rx in inc_globs)
+                    else:
+                        included = files is None and (not prefix or path.startswith(prefix))
+                    if included and not any(_match_glob(p, rx, path) for p, rx in exc_globs):
+                        owners.append(opts)
+                if len(owners) == 1:
+                    return owners[0]
+                if len(owners) > 1:
+                    return Options(error="ambiguous project")
             if not folder:
                 return _DEFAULT_OPTIONS
             folder = pp.dirname(folder)

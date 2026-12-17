@@ -782,15 +782,18 @@ def test_behavior_prefix_cache_and_object_rules() -> None:
       );
     }
     """
-    with patch.object(behavior, "_block_prefixes", wraps=behavior._block_prefixes) as prefix_fn:
+    with (
+        patch.object(behavior, "conditions", wraps=behavior.conditions) as cond_fn,
+        patch.object(behavior, "block_exit_step", wraps=behavior.block_exit_step) as step_fn,
+    ):
         symbols = extract_root(SgRoot(source, "tsx").root())
     form = next(s for s in symbols if s.name == "Form")
     assert form.rules == [("email", "required", "")]
     renders = {e.subject: e.when for e in form.effects if e.action == "renders"}
     assert renders["Badge"] == "!(!ok) && !(state.blocked)"
     assert renders["Footer"] == "!(!ok) && !(state.blocked)"
-    # Once per distinct statement_block (function body + if-block), not once per JSX node.
-    assert prefix_fn.call_count == 2
+    # Single top-down walk carries guards without per-node ancestor scans.
+    assert cond_fn.call_count == 0 and step_fn.call_count == 5
 
 
 def test_barrel_resolution_cache_and_sqlite_indexes(tmp_path: Path) -> None:
@@ -938,3 +941,119 @@ def test_local_kinds_and_full_fts_rebuild_integrity(tmp_path: Path) -> None:
             )
         )
         assert "nodes_name_ci" in plan_name and "nodes_rel_path" in plan_path
+
+
+def test_single_pass_jsx_expr_binding_and_ast_cache_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ast_grep_py import SgRoot
+
+    from dokimos.codemap import ts
+    from dokimos.codemap.ts._extract import extract_root
+
+    source = (
+        "export function Items({ flags, selected }) {\n"
+        "  return <div>{flags.show && selected && <DetailsPanel />}</div>;\n"
+        "}\n"
+    )
+    symbols = extract_root(SgRoot(source, "tsx").root())
+    items = next(s for s in symbols if s.name == "Items")
+    render = next(e for e in items.effects if e.action == "renders" and e.subject == "DetailsPanel")
+    assert render.binding == "DetailsPanel" and render.when == "(flags.show && selected)"
+
+    files = {
+        "src/a.tsx": "import { B } from './b';\nexport function A() { return <B />; }\n",
+        "src/b.tsx": "export function B() { return <span />; }\n",
+    }
+    full_cached = ts.analyze_repo(files, (), {}, set(), {}, files.__getitem__)
+    monkeypatch.setattr(ts, "_MAX_AST_CACHE_BYTES", 1)
+    with patch("dokimos.codemap.ts.SgRoot", wraps=SgRoot) as parse:
+        capped = ts.analyze_repo(files, (), {}, set(), {}, files.__getitem__)
+    assert parse.call_count == len(files) * 2
+    assert capped == full_cached
+
+
+def test_warm_reuse_body_edit_and_compiled_globs(tmp_path: Path) -> None:
+    import fnmatch
+
+    from dokimos.codemap import ts
+    from dokimos.codemap.ts._modules import Resolver
+    from dokimos.codemap.ts._projects import _compile_glob, _match_glob
+    from dokimos.core.config import Repo
+    from sample_code import fixture_git
+
+    web = tmp_path / "web"
+    (web / "src").mkdir(parents=True)
+    (web / "generated").mkdir()
+    (web / ".gitignore").write_text("generated/\n")
+    (web / "tsconfig.json").write_text('{"compilerOptions":{"paths":{"@gen/x":["./generated/x.ts"]}}}')
+    (web / "src/A.tsx").write_text("import { X } from '@gen/x';\nexport function A() { return X; }\n")
+    (web / "src/B.tsx").write_text("export function B() { return 1; }\n")
+    (web / "src/C.tsx").write_text("export function C() { return 2; }\n")
+    fixture_git(web, "init")
+    fixture_git(web, "add", ".gitignore", "tsconfig.json", "src")
+
+    repos = (Repo("web", str(web), "frontend"),)
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync.sync_repos(conn, repos)
+        # Unchanged reuse sync skips analyze_repo completely.
+        with patch.object(ts, "analyze_repo", wraps=ts.analyze_repo) as analyze:
+            reused = sync.sync_repos(conn, repos)
+        assert reused.parsed == 0 and reused.reused == 3 and analyze.call_count == 0
+
+        # Excluded file appearing on an otherwise 0-change sync triggers probe invalidation.
+        (web / "generated/x.ts").write_text("export const X = 1;\n")
+        with patch.object(ts, "analyze_repo", wraps=ts.analyze_repo) as analyze:
+            invalidated = sync.sync_repos(conn, repos)
+        assert analyze.call_count == 1 and invalidated.alias == 1
+
+        # Body-only edit skips Resolver.bind() on unchanged files.
+        (web / "src/B.tsx").write_text("export function B() { return 42; }\n")
+        with patch.object(Resolver, "bind", wraps=Resolver.bind, autospec=True) as bind:
+            edited = sync.sync_repos(conn, repos)
+        assert edited.parsed == 1 and edited.reused == 2 and bind.call_count == 1
+
+    # Compiled glob matcher matches reference NFA across **, *, ?, [...] patterns.
+    def nfa_matches(pattern: str, path: str) -> bool:
+        if pattern == "." or path.startswith(pattern + "/"):
+            return True
+        parts = path.split("/")
+        positions = {0}
+        for part in pattern.split("/"):
+            if not positions:
+                return False
+            if part == "**":
+                positions = set(range(min(positions), len(parts) + 1))
+            else:
+                positions = {
+                    i + 1 for i in positions if i < len(parts) and fnmatch.fnmatchcase(parts[i], part)
+                }
+        return len(parts) in positions
+
+    patterns = [
+        ".",
+        "src",
+        "**",
+        "**/*.tsx",
+        "src/**",
+        "src/**/*.ts",
+        "a/**/b/**/c.ts",
+        "src/[a-z]?/*.ts",
+        "src/[!0-9]*.tsx",
+        "**/[ab]/**",
+    ]
+    paths = [
+        "App.tsx",
+        "src",
+        "src/App.tsx",
+        "src/a1/foo.ts",
+        "src/9bad.tsx",
+        "src/x/y/z.ts",
+        "a/b/c.ts",
+        "a/x/b/y/z/c.ts",
+        "a/b/d.ts",
+        "x/a/y.ts",
+        "src2/App.tsx",
+    ]
+    for pat in patterns:
+        rx = _compile_glob(pat)
+        for p in paths:
+            assert _match_glob(pat, rx, p) == nfa_matches(pat, p), (pat, p)
