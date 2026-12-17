@@ -21,6 +21,12 @@ sys.path.insert(0, LIB)
 os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, (LIB, os.environ.get("PYTHONPATH"))))
 
 
+@pytest.fixture(autouse=True)
+def temporary_home(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep every test, and every child process it starts, away from real personal storage."""
+    monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("home")))
+
+
 def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption(OPTION, action="append", help="Internal group for tests/run_parallel.py")
 

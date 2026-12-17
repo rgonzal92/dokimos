@@ -119,6 +119,15 @@ def test_tests_import_this_checkout() -> None:
         assert Path(path).is_relative_to(LIB), path
 
 
+def test_tests_use_a_temporary_home(tmp_path_factory: pytest.TempPathFactory) -> None:
+    # No test may read or write the real personal storage, in process or in child processes.
+    root = tmp_path_factory.getbasetemp()
+    script = "from pathlib import Path; print(Path.home())"
+    child = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True)  # noqa: S603
+    for home in (Path.home(), Path(child.stdout.strip())):
+        assert home.is_relative_to(root), home
+
+
 def test_production_line_budget() -> None:
     total = 0
     for root in (LIB.parent, HOOKS):
