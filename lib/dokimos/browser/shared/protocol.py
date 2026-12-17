@@ -12,7 +12,7 @@ from typing import Literal
 import msgspec
 
 from dokimos.browser import auth
-from dokimos.browser.shared._registry import (
+from dokimos.browser.shared.registry import (
     BLOCKED,
     BUSY,
     MISMATCH,

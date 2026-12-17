@@ -23,13 +23,11 @@ import pytest_asyncio
 from playwright.async_api import BrowserContext
 
 from dokimos.browser import auth
-from dokimos.browser.shared import Client, Request, require_native
-from dokimos.browser.shared import _owner as owner
-from dokimos.browser.shared import _protocol as shared
-from dokimos.browser.shared import _registry as registry
-from dokimos.browser.shared._owner import LOGIN, PRIOR, RESET
-from dokimos.browser.shared._protocol import Hello
-from dokimos.browser.shared._registry import BUSY, Identity, Process, Record, Registry
+from dokimos.browser.shared import Client, Request, owner, registry, require_native
+from dokimos.browser.shared import protocol as shared
+from dokimos.browser.shared.owner import LOGIN, PRIOR, RESET
+from dokimos.browser.shared.protocol import Hello
+from dokimos.browser.shared.registry import BUSY, Identity, Process, Record, Registry
 from dokimos.core.config import App, Browser, WorkspaceConfig, load_config
 from dokimos.core.files import personal_storage
 from dokimos.core.models import Act, MacroStep, Reset, Snapshot

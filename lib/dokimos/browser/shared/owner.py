@@ -19,8 +19,8 @@ from playwright.async_api import BrowserContext, CDPSession, Error, Page, Playwr
 
 from dokimos.browser import auth
 from dokimos.browser.session import SAVED_EXPIRY, TAB_STOP, LivePage
-from dokimos.browser.shared._protocol import LIMIT, LOST, STARTUP, Hello, Reply, Request, receive, send
-from dokimos.browser.shared._registry import (
+from dokimos.browser.shared.protocol import LIMIT, LOST, STARTUP, Hello, Reply, Request, receive, send
+from dokimos.browser.shared.registry import (
     BLOCKED,
     BUSY,
     MISMATCH,
