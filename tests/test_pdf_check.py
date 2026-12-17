@@ -136,6 +136,21 @@ def _reply(master: int, *answers: str) -> bytes:
     return prompt
 
 
+def _drain(master: int) -> bytes:
+    chunks: list[bytes] = []
+    timeout = 1.0
+    deadline = monotonic() + 2.0
+    while (remaining := deadline - monotonic()) > 0 and select.select(
+        [master], [], [], min(timeout, remaining)
+    )[0]:
+        chunk = os.read(master, 4096)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        timeout = 0.05
+    return b"".join(chunks)
+
+
 def test_hidden_prompts(sample: Path) -> None:
     def worker(_data: bytes, page: int | None, _limit: int, _deadline: float) -> bytes:
         return b"Pages: 2\nEncrypted: no" if page is None else b"Code: PRIVATE"
@@ -145,7 +160,7 @@ def test_hidden_prompts(sample: Path) -> None:
         future = pool.submit(_reply, master, str(sample), "2", "yes", "Code:", "PRIVATE")
         assert pdf.pdf_check(worker=worker) == 0
         sys.stdout.flush()
-        output = future.result() + os.read(master, 4096)
+        output = future.result() + _drain(master)
         assert b"pages=2 MATCH" in output
         assert not any(x in output for x in (b"PRIVATE", b"Code:", os.fsencode(sample)))
         assert before == termios.tcgetattr(slave)
@@ -265,7 +280,7 @@ def test_missing_tool_is_blocked(sample: Path) -> None:
         future = pool.submit(_reply, master, str(sample), "")
         assert pdf.pdf_check(worker=missing) == 1
         sys.stdout.flush()
-        output = future.result() + os.read(master, 4096)
+        output = future.result() + _drain(master)
         assert b"BLOCKED\r\n" in output and b"private" not in output
 
 
@@ -321,7 +336,7 @@ def test_page_count_prompt(reply: tuple[str, ...], sample: Path) -> None:
         future = pool.submit(_reply, master, str(sample), *reply)
         assert pdf.pdf_check(worker=worker) == 0
         sys.stdout.flush()
-        output = future.result() + os.read(master, 4096)
+        output = future.result() + _drain(master)
         assert b"pages=2\r\n" in output and calls == [None]
 
 
