@@ -26,8 +26,13 @@ The identifier of the saved Source Map inputs a lookup reads. Each sync makes a 
 only for its Generation.
 
 **Constraint**:
-A rule that limits valid inputs or determines when a user can take an action. A Constraint alone never proves
-a defect.
+A rule that limits valid inputs or determines when a user can take an action, such as a required field, a
+disabled control or a role check. A Constraint alone never proves a defect.
+_Avoid_: guard (that is the hook), blocker
+
+**UI Text**:
+A visible label or message indexed from source, used to match ticket words to Pages.
+_Avoid_: copy, string
 
 **Evidence Declaration**:
 A Workspace-scoped local record anchored to a source file and digest in the Source Map. Its kind is a Setting,
@@ -80,6 +85,16 @@ nothing until a run checks it.
 One planned check with a source, steps, an expected result and a status of PLANNED, UNCONFIRMED or BLOCKED.
 A run ends it as PASS, FAIL (the verdict) or BLOCKED.
 _Avoid_: scenario, test (for a single row)
+
+**Prerequisite**:
+A condition that must hold before a Test Case can run, such as a role, Agency, flag, data or earlier state.
+Unobserved values stay unknown.
+_Avoid_: precondition, setup step
+
+**Candidate Rule**:
+A Constraint from the Source Map on a matched Page, offered in the Context Packet as a possible acceptance
+criterion. It becomes an Unconfirmed Case only when a plan uses it, and never counts as a Requirement.
+_Avoid_: suggested criterion, derived requirement
 
 **Unconfirmed Case**:
 A Test Case whose expected result is only a suggestion with a stated basis. It gets no verdict until the
