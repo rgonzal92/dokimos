@@ -329,3 +329,27 @@ def test_impact_non_ascii_and_wide_hub_fallback(tmp_path: Path) -> None:
         wide = compute_impact(conn, cfg, "Wide")
         assert [p.route_pattern for p in wide.pages] == ["/wide"]
         assert wide.chain[0].startswith("component Wide (web:Wide.tsx:1002)")
+
+
+def test_wide_fallback_matches_the_bounded_walk(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    web = tmp_path / "web"
+    (web / "Leaf.tsx").write_text(
+        "export function Leaf(){return <span/>}\n"
+        "export function Panel(){return <Leaf/>}\n"
+        "export function Home(){return <Panel/>}\n"
+        "const r=<Route path='/home' element={<Home/>}/>\n"
+    )
+    results = []
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        # Past 1,000 linked nodes, impact scans the whole map instead of walking from Leaf.
+        for users in (990, 1001):
+            (web / "Users.tsx").write_text(
+                "import {Leaf} from './Leaf'\n"
+                + "".join(f"export function U{i}(){{return <Leaf/>}}\n" for i in range(users))
+            )
+            sync_repos(conn, cfg.repos)
+            results.append(compute_impact(conn, cfg, "Leaf"))
+    bounded, wide = results
+    assert [(p.route_pattern, p.reason) for p in bounded.pages] == [("/home", "Home → Panel → Leaf")]
+    assert wide == bounded
