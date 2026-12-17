@@ -1,5 +1,6 @@
 """Private SQLite graph, bounded traversal, and candidate discovery inside the Source Map store."""
 
+import heapq
 import posixpath
 import re
 import sqlite3
@@ -7,7 +8,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable
 from collections.abc import Set as AbstractSet
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import msgspec
 
@@ -52,6 +53,27 @@ VARIANTS = {
     "deleting": "delete",
     "submitting": "submit",
 }
+_REV_VARIANTS: dict[str, tuple[str, ...]] = {}
+for _variant, _stem in VARIANTS.items():
+    _REV_VARIANTS[_stem] = (*_REV_VARIANTS.get(_stem, ()), _variant)
+_STR_LIST_DECODER = msgspec.json.Decoder(list[str])
+
+
+class _MaxKey:
+    __slots__ = ("key",)
+
+    def __init__(self, key: tuple[Any, ...]) -> None:
+        self.key = key
+
+    def __lt__(self, other: "_MaxKey") -> bool:
+        return self.key > other.key
+
+
+def _push_top(heap: list[_MaxKey], key: tuple[Any, ...], limit: int = 101) -> None:
+    if len(heap) < limit:
+        heapq.heappush(heap, _MaxKey(key))
+    elif key < heap[0].key:
+        heapq.heapreplace(heap, _MaxKey(key))
 
 
 class Partial(Exception):
@@ -643,29 +665,53 @@ class SourceGraph:
         primary: bool,
         add_gap: Callable[[str, GapTier, StatusFlag | None], None],
     ) -> set[int]:
-        # Split names occur in FTS terms along with paths. Check the actual name before LIMIT.
-        self._conn.create_function("coverage", 1, lambda name: len(words(name) & terms), deterministic=True)
+        # Split names occur in FTS terms along with paths. Score in Python with a bounded 101-item heap.
         query = " OR ".join(f'"{term}"' for term in sorted(terms))
+        cur = self._conn.cursor()
+        cur.row_factory = None
         if primary:
-            rows = self._conn.execute(
-                """SELECT n.node_id FROM code_fts JOIN code_nodes n ON code_fts.rowid=n.node_id
-                   WHERE code_fts MATCH ? AND n.kind='component' AND coverage(n.name)>=2
-                   ORDER BY n.repo_id,n.rel_path,n.name LIMIT 101""",
-                (query,),
-            ).fetchall()
+            heap: list[_MaxKey] = []
+            sql = """SELECT n.node_id, n.repo_id, n.rel_path, n.name
+                     FROM code_fts JOIN code_nodes n ON code_fts.rowid=n.node_id
+                     WHERE code_fts MATCH ? AND n.kind='component'"""
+            for idx, (nid, repo, rel, name) in enumerate(cur.execute(sql, (query,))):
+                if idx & 127 == 0:
+                    self.check()
+                if len(words(name) & terms) >= 2:
+                    _push_top(heap, (repo, rel, name, nid))
+            top = sorted(item.key for item in heap)
+            found = [row[3] for row in top]
         else:
-            sql = """SELECT n.node_id FROM code_fts JOIN code_nodes n ON code_fts.rowid=n.node_id
-                WHERE code_fts MATCH ?
-                AND n.kind NOT IN ('unresolved','guard','storage_key','flag','query_param')
-                AND (? OR coverage(n.name)>0 OR EXISTS(
-                  SELECT 1 FROM json_each(CASE WHEN length(n.attrs) BETWEEN 1 AND ?
-                  THEN n.attrs END,'$.aliases') WHERE coverage(value)>0))
-                ORDER BY coverage(n.name) DESC,n.repo_id,n.rel_path,n.kind,n.name LIMIT 101"""
-            rows = (
-                self._conn.execute(sql, (query, False, store._MAX_SUMMARY)).fetchall()
-                or self._conn.execute(sql, (query, True, store._MAX_SUMMARY)).fetchall()
-            )
-        found = [r[0] for r in rows]
+            matched: list[_MaxKey] = []
+            fallback: list[_MaxKey] = []
+            decode_aliases = _STR_LIST_DECODER.decode
+            sql = """SELECT n.node_id, n.repo_id, n.rel_path, n.kind, n.name,
+                            CASE WHEN instr(n.attrs,'"aliases"')>0 AND length(n.attrs) BETWEEN 1 AND ?
+                                 THEN json_extract(n.attrs,'$.aliases') END
+                     FROM code_fts JOIN code_nodes n ON code_fts.rowid=n.node_id
+                     WHERE code_fts MATCH ?
+                       AND n.kind NOT IN ('unresolved','guard','storage_key','flag','query_param')"""
+            for idx, (nid, repo, rel, kind, name, aliases_json) in enumerate(
+                cur.execute(sql, (store._MAX_SUMMARY, query))
+            ):
+                if idx & 127 == 0:
+                    self.check()
+                cov = len(words(name) & terms)
+                alias_hit = False
+                if cov == 0 and aliases_json:
+                    for alias in decode_aliases(aliases_json):
+                        if words(alias) & terms:
+                            alias_hit = True
+                            break
+                key = (-cov, repo, rel, kind, name, nid)
+                if cov > 0 or alias_hit:
+                    if not matched and fallback:
+                        fallback.clear()
+                    _push_top(matched, key)
+                elif not matched:
+                    _push_top(fallback, key)
+            top = sorted(item.key for item in (matched or fallback))
+            found = [row[5] for row in top]
         if len(found) > 100:
             add_gap("partial: additional search hits omitted", 0, None)
         return set(found[:100])
@@ -673,6 +719,7 @@ class SourceGraph:
     def control_leads(
         self, terms: set[str], add_gap: Callable[[str, GapTier, StatusFlag | None], None]
     ) -> list[str]:
+        needles = [tuple({t, *_REV_VARIANTS.get(t, ())}) for t in terms]
         rows = self._conn.execute("""SELECT route_pattern,intent,test_id,aria_name FROM pages p
             CROSS JOIN locator_cache l ON l.page_id=p.page_id ORDER BY route_pattern,intent LIMIT 5001""")
         result = []
@@ -681,7 +728,11 @@ class SourceGraph:
             if i == 5000:
                 add_gap("partial control scan", 2, None)
                 break
-            if terms <= words(" ".join([intent, test_id or "", label or ""])):
+            raw = f"{intent} {test_id or ''} {label or ''}"
+            hay = raw.casefold()
+            if not all(any(n in hay for n in group) for group in needles):
+                continue
+            if terms <= words(raw):
                 result.append(shown(normalize_route(path)) + " saved control, effects unknown")
                 if ":" in path:
                     if all_pages is None:

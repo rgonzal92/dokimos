@@ -4,7 +4,6 @@ import asyncio
 import re
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import suppress
-from time import monotonic
 from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
@@ -69,20 +68,37 @@ rule => {
 """
 
 
+def _frame_may_match(frame: Frame, origin: str) -> bool:
+    parsed = urlsplit(frame.url)
+    if parsed.scheme in {"http", "https"} and parsed.netloc:
+        host = parsed.netloc
+        if (parsed.scheme == "http" and host.endswith(":80")) or (
+            parsed.scheme == "https" and host.endswith(":443")
+        ):
+            host = host.rsplit(":", 1)[0]
+        return f"{parsed.scheme}://{host}" == origin
+    # about:blank, srcdoc, and blob frames inherit origin dynamically; verify via JS.
+    return True
+
+
 async def _unique_frame(page: Page, rule: FieldRule) -> Frame | None:
     url = urlsplit(page.url)
     if url.path != rule.route or url.query or url.fragment:
         return None
-    matched: Frame | None = None
-    for frame in page.frames:
+    candidates = [frame for frame in page.frames if _frame_may_match(frame, rule.frame_origin)]
+    if not candidates:
+        return None
+
+    async def count_in(frame: Frame) -> int:
         if await frame.evaluate("self.origin") != rule.frame_origin:
-            continue
-        count = await frame.get_by_test_id(rule.group).count()
-        if count:
-            if matched or count != 1:
-                return None
-            matched = frame
-    return matched
+            return 0
+        return await frame.get_by_test_id(rule.group).count()
+
+    counts = await asyncio.gather(*(count_in(frame) for frame in candidates))
+    matched = [frame for frame, count in zip(candidates, counts, strict=True) if count == 1]
+    if len(matched) != 1 or any(count > 1 for count in counts):
+        return None
+    return matched[0]
 
 
 _SAMPLE_RAF = (
@@ -128,13 +144,10 @@ class _FieldPin:
             raise ValueError
         first = state["group_end"]
         if first != "unknown":
-            deadline = monotonic() + 2
-            while True:
-                state = await self.handle.evaluate(_SAMPLE_RAF)
-                if not state or await _unique_frame(self.page, self.rule) is not self.frame:
-                    raise ValueError
-                if monotonic() >= deadline:
-                    break
+            await asyncio.sleep(2)
+            state = await self.handle.evaluate(_SAMPLE_RAF)
+            if not state or await _unique_frame(self.page, self.rule) is not self.frame:
+                raise ValueError
         state["group_start"] = first
         return msgspec.convert(state, type=FieldState)
 
@@ -306,16 +319,16 @@ class Snapshot:
                 self._register(token)
         result = fence("\n".join(body), max_lines)
         if pin := self._pin:
-            try:
-                async with asyncio.timeout(1):
-                    if not await pin.valid() or pin is not self._pin:
-                        self.release_pin()
-                    else:
-                        self._delivered.update(
-                            self._numbers[i] for i in range(start, end) if i in self._numbers
-                        )
-            except (Error, TimeoutError):
-                self.release_pin()
+            delivered = [self._numbers[i] for i in range(start, end) if i in self._numbers]
+            if delivered:
+                try:
+                    async with asyncio.timeout(1):
+                        if not await pin.valid() or pin is not self._pin:
+                            self.release_pin()
+                        else:
+                            self._delivered.update(delivered)
+                except (Error, TimeoutError):
+                    self.release_pin()
         return result
 
     def _register(self, token: _Token) -> None:

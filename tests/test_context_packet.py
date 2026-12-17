@@ -474,3 +474,50 @@ def test_packet_injects_run_git(tmp_path: Path) -> None:
     assert any(c[1] == "rev-parse" for c in calls) and any(
         c[1:3] == ("log", "--extended-regexp") for c in calls
     )
+
+
+def test_packet_overlaps_sync_ticket_and_git_and_propagates_paste_error(tmp_path: Path) -> None:
+    import threading
+    import time
+
+    from dokimos.jira.client import Ticket
+    from dokimos.surface.context_packet import packet
+
+    cfg = workspace(tmp_path)
+    sync_on_main = False
+    git_args_seen: list[tuple[str, ...]] = []
+
+    def slow_sync(conn: object, repos: object, **kwargs: object) -> store.SyncResult:
+        nonlocal sync_on_main
+        sync_on_main = threading.current_thread() is threading.main_thread()
+        time.sleep(0.15)
+        return store.SyncResult(reused=8)
+
+    def slow_ticket(*_args: object) -> Ticket:
+        time.sleep(0.15)
+        return Ticket("Order screen", "Show orders", "", "")
+
+    def slow_git(root: Path, *args: str) -> str | None:
+        git_args_seen.append(args)
+        time.sleep(0.15)
+        return "Orders.tsx\0" if root.name == "web" else ""
+
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        from dokimos.codemap.sync import sync_repos
+
+        sync_repos(conn, cfg.repos)
+        started = time.monotonic()
+        body = packet(conn, cfg, "PROJ-42", sync=slow_sync, fetch_ticket=slow_ticket, run_git=slow_git)
+        elapsed = time.monotonic() - started
+        assert sync_on_main and "web:Orders.tsx" in body and "/orders" in body
+        # Sync, Jira fetch, and per-repo git grep run concurrently (~0.15s instead of ~0.60s).
+        assert elapsed < 0.35
+        assert git_args_seen and all("--" not in args and "." not in args for args in git_args_seen)
+        with pytest.raises(FileNotFoundError):
+            packet(
+                conn,
+                cfg,
+                "PROJ-42",
+                paste=str(tmp_path / "missing.txt"),
+                sync=lambda *a, **kw: store.SyncResult(),
+            )
