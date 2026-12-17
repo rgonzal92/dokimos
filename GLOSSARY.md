@@ -62,7 +62,8 @@ _Avoid_: churn
 
 **Map Lookup**:
 A read-only query of the saved Source Map: Find (search by phrase), Trace (one Page or setting to its
-conditions) or Impact (Pages a change can reach).
+conditions), Impact (Pages a change can reach) or Unresolved (saved warning counts for one source). The CLI
+and the MCP `map_query` tool answer each the same way.
 
 **Context Packet**:
 A short briefing that combines a ticket or route with touched files, impacted Pages, the code chain,
