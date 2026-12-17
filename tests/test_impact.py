@@ -255,3 +255,25 @@ def test_exact_numeric_routes(tmp_path: Path) -> None:
         sync_repos(conn, cfg.repos)
         assert [p.route_pattern for p in compute_impact(conn, cfg, "/404").pages] == ["/404"]
         assert [p.route_pattern for p in compute_impact(conn, cfg, "/step/1").pages] == ["/step/1"]
+
+
+def test_impact_skips_unrelated_page_walks(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    web = tmp_path / "web"
+    (web / "Shared.tsx").write_text("export function Shared(){return <span/>}\n")
+    (web / "OnlyOne.tsx").write_text("export function OnlyOne(){return <div/>}\n")
+    for i in range(12):
+        extra = "<OnlyOne/>" if i == 0 else ""
+        imp = "import {OnlyOne} from './OnlyOne';\n" if i == 0 else ""
+        (web / f"P{i}.tsx").write_text(
+            f"import {{Shared}} from './Shared';\n{imp}"
+            f"export function P{i}(){{return <><Shared/>{extra}</>}}\n"
+            f'const r=<Route path="/p/{i}" element={{<P{i}/>}}/>;\n'
+        )
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        with patch.object(codemap_store, "_paths_from", wraps=codemap_store._paths_from) as walk:
+            result = compute_impact(conn, cfg, "OnlyOne")
+        assert [p.route_pattern for p in result.pages] == ["/p/0"]
+        # Reverse-graph pruning walks only the 1 matching page instead of all 12+ pages.
+        assert walk.call_count <= 8

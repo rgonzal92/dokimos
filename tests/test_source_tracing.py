@@ -897,3 +897,26 @@ def test_mixed_warning_pages(tmp_path: Path) -> None:
     assert first.count("ts alias=1") == 1 and first.count("ts unresolved=1") == 49
     second = command(tmp_path, *args, "--after", first.split("--after ")[1].split()[0])
     assert "tsx alias=1 (no local target) last.tsx" in second and "--after" not in second
+
+
+def test_endpoint_lines_batched_get(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    from dokimos.codemap.trace._graph import Graph
+
+    cfg = workspace(tmp_path)
+    write(
+        tmp_path / "api",
+        "Orders.cs",
+        """[Route("api/orders")]
+class OrdersController {
+  [HttpGet] public string List() => "ok";
+  [HttpPost] public string Create() => "ok";
+}""",
+    )
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        with patch.object(Graph, "get", wraps=Graph.get, autospec=True) as getter:
+            out = explain(conn, cfg, "/api/orders")
+        assert "GET" in out and "POST" in out
+        assert getter.call_count == 1

@@ -2,7 +2,8 @@
 
 import re
 import sqlite3
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager, suppress
 from functools import reduce
 from hashlib import sha256
 from pathlib import Path
@@ -10,7 +11,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import msgspec
-from playwright.async_api import FrameLocator, Page
+from playwright.async_api import ElementHandle, Error, FrameLocator, Page
 from playwright.async_api import Locator as Element
 
 from dokimos.browser.snapshot import Snapshot
@@ -66,6 +67,15 @@ class Control(msgspec.Struct, frozen=True):
                 raise
             return None, None
         return outcome, None
+
+
+@asynccontextmanager
+async def _disposed(handle: ElementHandle) -> AsyncIterator[ElementHandle]:
+    try:
+        yield handle
+    finally:
+        with suppress(Error):
+            await handle.dispose()
 
 
 def _role(root: Page | FrameLocator | Element, role: Any, name: str | None = None) -> Element:
@@ -182,22 +192,22 @@ async def control(
         role, name = ref_info or ("", "")
         label = f"{role}_{name}" if name else test_id or ""
         intent = step.save_as or re.sub(r"\W+", "_", label.lower()).strip("_")
-        handle = await element.element_handle()
-        frame = await handle.owner_frame()
-        selectors = []
-        while frame and frame.parent_frame:
-            owner = await frame.frame_element()
-            css = await owner.evaluate("""el => {
-                if (el.id) return '#' + CSS.escape(el.id);
-                for (const key of ['data-testid','name','title']) {
-                    const value = el.getAttribute(key);
-                    if (value) return 'iframe[' + key + '=' + CSS.escape(value) + ']';
-                }
-                return 'iframe';
-            }""")
-            selectors.append(css)
-            frame = frame.parent_frame
-        chain = " >> ".join(reversed(selectors))
+        async with _disposed(await element.element_handle()) as handle:
+            frame = await handle.owner_frame()
+            selectors = []
+            while frame and frame.parent_frame:
+                async with _disposed(await frame.frame_element()) as owner:
+                    css = await owner.evaluate("""el => {
+                        if (el.id) return '#' + CSS.escape(el.id);
+                        for (const key of ['data-testid','name','title']) {
+                            const value = el.getAttribute(key);
+                            if (value) return 'iframe[' + key + '=' + CSS.escape(value) + ']';
+                        }
+                        return 'iframe';
+                    }""")
+                selectors.append(css)
+                frame = frame.parent_frame
+            chain = " >> ".join(reversed(selectors))
     frame_root = _frame(view.page, chain) if cached else view.page
     numbered = await element.and_(frame_root.get_by_role("button", name=NUMBER)).count()
     counted = configured or numbered or (role == "button" and NUMBER.match(name or ""))
@@ -231,9 +241,9 @@ async def control(
             exact = exact.and_(frame_root.get_by_test_id(test_id))
         if selector:
             exact = exact.and_(frame_root.locator(selector))
-        node = await element.element_handle()
-        if await exact.count() != 1 or not await exact.evaluate("(el,ref)=>el===ref", node):
-            raise ValueError("Ambiguous control.")
+        async with _disposed(await element.element_handle()) as node:
+            if await exact.count() != 1 or not await exact.evaluate("(el,ref)=>el===ref", node):
+                raise ValueError("Ambiguous control.")
         origin = urlsplit(view.page.url)[:2]
         stable = msgspec.structs.replace(anchor, page_id=0, aria_name=NUMBER.sub("", name))
         require_approval((origin, route, stable), fence(f"{route} / {intent} ({name})"))

@@ -16,6 +16,8 @@ from dokimos.core.models import Effect
 from dokimos.core.sanitize import shown as safe
 from dokimos.store.evidence import Entry, check_label
 
+_CANDIDATES = frozenset("operation fragment handler resolver validator input api store".split())
+
 
 class _Collected(msgspec.Struct):
     facts: list[Fact]
@@ -307,11 +309,7 @@ class _Explanation:
             for rule in details:
                 proof_lines.append("  " + rule)
                 facts.append(Fact(f"{name} {rule} ({site})", tier=2))
-            if (
-                item.kind
-                in {"operation", "fragment", "handler", "resolver", "validator", "input", "api", "store"}
-                and not details
-            ):
+            if item.kind in _CANDIDATES and not details:
                 facts.append(Fact("Candidate " + defn, tier=3))
 
         return _Collected(facts, proof_lines, caller_events, highlights, has_events, omitted)
@@ -455,7 +453,11 @@ class _Explanation:
             seen.update(self.nodes)
             for entry, label in run.entries:
                 f = entry.fact
-                if entry.spec.id in seen_records or f.subject not in self.sites | self.keys:
+                if (
+                    entry.spec.id in seen_records
+                    or f.subject not in self.sites
+                    and f.subject not in self.keys
+                ):
                     continue
                 seen_records.add(entry.spec.id)
                 if label == "expected":
@@ -558,7 +560,7 @@ class _Explanation:
         conflicts: dict[tuple[str, ...], set[str]] = defaultdict(set)
         for entry, label in run.entries:
             f = entry.fact
-            if f.subject not in self.keys | self.sites or label == "unverified lead":
+            if (f.subject not in self.keys and f.subject not in self.sites) or label == "unverified lead":
                 continue
             family = "access" if f.relation in {"allows", "denies"} else f.relation
             if family not in {"access", "minimum", "maximum"}:
