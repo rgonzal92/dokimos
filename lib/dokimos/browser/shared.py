@@ -6,7 +6,7 @@ import secrets
 import socket
 import sys
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Any, Literal
 
 import msgspec
 
@@ -23,7 +23,7 @@ from dokimos.browser.registry import (
     require_native,
 )
 from dokimos.core.config import WorkspaceConfig
-from dokimos.core.models import MacroStep, StepResult
+from dokimos.core.models import Act, Command, Reset, StepResult
 
 STARTUP = 8
 LIMIT = 2 * 1024 * 1024
@@ -44,24 +44,6 @@ ENVIRONMENT = (
 )
 
 
-class Act(msgspec.Struct, forbid_unknown_fields=True):
-    steps: Annotated[list[MacroStep], msgspec.Meta(min_length=1, max_length=20)]
-    run_id: str = "local"
-    screenshot: bool = False
-    save_macro: str | None = None
-
-
-class Snapshot(msgspec.Struct, forbid_unknown_fields=True):
-    scope: str | None = None
-    max_lines: int = 55
-    cursor: str | None = None
-    find: str | None = None
-
-
-class Reset(msgspec.Struct, forbid_unknown_fields=True):
-    reload_auth: bool = True
-
-
 class Hello(msgspec.Struct, forbid_unknown_fields=True):
     project: str
     identity: Identity | None
@@ -74,7 +56,7 @@ class Request(msgspec.Struct, forbid_unknown_fields=True):
     args: dict[str, Any] = {}
 
     @classmethod
-    def tool(cls, args: Act | Snapshot | Reset) -> "Request":
+    def tool(cls, args: Command) -> "Request":
         if isinstance(args, Reset):
             if not args.reload_auth:
                 raise ValueError(SETUP)

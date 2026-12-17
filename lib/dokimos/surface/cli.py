@@ -382,7 +382,7 @@ def main(prog: str = "dokimos") -> int:
 
     try:
         if args.command == "browser":
-            from dokimos.browser.shared import control
+            from dokimos.browser.auth import control
 
             return control("release")
         if WORK.is_symlink() or DATABASE.is_symlink() or CONFIG.is_symlink():
@@ -489,16 +489,15 @@ def main(prog: str = "dokimos") -> int:
                 print(packet(conn, load_config(), args.target, args.paste))
             return 0
         if args.command == "auth":
-            from dokimos.browser.auth import auth_command
+            from dokimos.browser.auth import control
             from dokimos.core.config import load_config
 
-            cfg = load_config()
-            live = getattr(args, "live", False)
-            if cfg.browser.shared and (args.action == "login" or live):
-                from dokimos.browser.shared import control
-
-                return control(args.action, cfg, build_info())
-            return auth_command(cfg, args.action, live)
+            return control(
+                args.action,
+                load_config(),
+                live=getattr(args, "live", False),
+                build=build_info(),
+            )
         return _finding(args)
     except (OSError, sqlite3.Error, ValueError, subprocess.TimeoutExpired) as exc:
         if isinstance(exc, SettingsError):

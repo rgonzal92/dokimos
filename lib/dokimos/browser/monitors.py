@@ -3,10 +3,21 @@
 import asyncio
 import time
 from collections import Counter, deque
+from collections.abc import Iterator
+from contextlib import contextmanager
 from fnmatch import fnmatchcase
 from urllib.parse import urlsplit
 
-from playwright.async_api import CDPSession, ConsoleMessage, Error, Frame, Page, Request, Response
+from playwright.async_api import (
+    BrowserContext,
+    CDPSession,
+    ConsoleMessage,
+    Error,
+    Frame,
+    Page,
+    Request,
+    Response,
+)
 
 from dokimos.core.config import App
 from dokimos.core.sanitize import fence
@@ -30,17 +41,20 @@ class Monitor:
     def __init__(self, page: Page, app: App, *, testing: bool = False):
         self.app = app
         self.expired = False
-        self.errors: deque[str] = deque(maxlen=30)
-        self.pending: set[Request] = set()
-        self.reading: set[Request] = set()
-        self.active: dict[Request, bool] = {}
-        self.counts = self._empty()
-        self.reasons: Counter[str] = Counter()
-        self.unassigned: Counter[str] = Counter()
-        self.executing = not testing
         self.stopped = False
-        self.windows: CDPSession | None = None
-        self.last = time.monotonic()
+        self._errors: deque[str] = deque(maxlen=30)
+        self._pending: set[Request] = set()
+        self._reading: set[Request] = set()
+        self._active: dict[Request, bool] = {}
+        self._counts = self._empty()
+        self._reasons: Counter[str] = Counter()
+        self._unassigned: Counter[str] = Counter()
+        self._executing = not testing
+        self._context: BrowserContext | None = None
+        self._listening = False
+        self._closed = False
+        self._windows: CDPSession | None = None
+        self._last = time.monotonic()
         page.on("console", self._console)
         page.on("pageerror", lambda error: self._report("page", f"pageerror {error.message}"))
         page.on("request", self._start)
@@ -50,30 +64,56 @@ class Monitor:
         if testing:
             page.on("popup", self._popup)
             page.on("download", lambda _: self._document("download"))
-            self.context = page.context
-            self.listen()
+            self._context = page.context
+            self._listen()
             self.stopped = len(page.context.pages) > 1
 
-    def listen(self) -> None:
-        self.context.on("page", self._extra_page)
-        self.listening = True
+    def _listen(self) -> None:
+        if self._context is not None and not self._listening and not self._closed:
+            self._context.on("page", self._extra_page)
+            self._listening = True
 
     def close(self) -> None:
-        if self.listening:
-            self.context.remove_listener("page", self._extra_page)
-            self.listening = False
+        self._closed = True
+        if self._listening and self._context is not None:
+            self._context.remove_listener("page", self._extra_page)
+            self._listening = False
+        if self._windows is not None:
+            self._windows.remove_listener("Page.windowOpen", self._extra_page)
+            self._windows = None
+
+    @contextmanager
+    def paused(self) -> Iterator[None]:
+        was_listening = self._listening
+        if was_listening and self._context is not None:
+            self._context.remove_listener("page", self._extra_page)
+            self._listening = False
+        try:
+            yield
+        finally:
+            if was_listening:
+                self._listen()
+
+    @contextmanager
+    def batch(self) -> Iterator[None]:
+        self._executing = True
+        try:
+            yield
+        finally:
+            if self._executing:
+                self.drain()
 
     @staticmethod
     def _empty() -> dict[str, int]:
         return dict(console=0, page=0, http=0, graphql_checked=0, graphql_errors=0, graphql_incomplete=0)
 
     async def watch_windows(self, page: Page) -> None:
-        if self.windows is None:
+        if self._windows is None:
             # Chrome signals the request before Playwright can confirm the popup's first response.
             windows = await page.context.new_cdp_session(page)
             windows.on("Page.windowOpen", self._extra_page)
             await windows.send("Page.enable")
-            self.windows = windows
+            self._windows = windows
 
     def _extra_page(self, _: object) -> None:
         self.stopped = True
@@ -97,18 +137,31 @@ class Monitor:
         observe(child.main_frame)
 
     def _document(self, event: str) -> None:
-        if self.executing:
-            self.counts[event] = self.counts.get(event, 0) + 1
+        if self._executing:
+            self._counts[event] = self._counts.get(event, 0) + 1
         else:
-            self.unassigned["unassigned_" + event] += 1
+            self._unassigned["unassigned_" + event] += 1
 
     def take_documents(self) -> dict[str, int]:
         keys = ("unassigned_popup", "unassigned_download", "unassigned_popup_blob_seen")
-        return {k: self.unassigned.pop(k) for k in keys if k in self.unassigned}
+        return {k: self._unassigned.pop(k) for k in keys if k in self._unassigned}
+
+    def take_unassigned(self) -> dict[str, int]:
+        taken = dict(self._unassigned)
+        self._unassigned.clear()
+        return taken
+
+    def checkpoint(self) -> dict[str, int]:
+        pending = len(self._pending | self._reading)
+        _, counts = self.drain()
+        summary = {k: v for k, v in counts.items() if v}
+        if pending:
+            summary["incomplete_requests"] = summary.get("incomplete_requests", 0) + pending
+        return summary
 
     def _report(self, kind: str, text: str, n: int = 1) -> None:
-        self.counts[kind] += n
-        self.errors.append(fence(text, 3, 300))
+        self._counts[kind] += n
+        self._errors.append(fence(text, 3, 300))
 
     def _console(self, message: ConsoleMessage) -> None:
         # Chrome also logs HTTP failures, including ignored ones, without a URL.
@@ -126,28 +179,28 @@ class Monitor:
             and self.app.allowed(request.url)
             and ("graphql" in path.lower() or path in self.app.graphql_paths)
         )
-        if graph and not self.executing:
-            self.unassigned["unassigned_graphql"] += 1
+        if graph and not self._executing:
+            self._unassigned["unassigned_graphql"] += 1
             graph = False
-        self.active[request] = graph
-        self.counts["graphql_incomplete"] += int(graph)
+        self._active[request] = graph
+        self._counts["graphql_incomplete"] += int(graph)
         if fetch:
-            self.pending.add(request)
-            self.last = time.monotonic()
+            self._pending.add(request)
+            self._last = time.monotonic()
 
     def _end(self, request: Request) -> None:
-        if self.active.pop(request, None):
-            self.reasons["failed"] += 1
-        if request in self.pending:
-            self.pending.remove(request)
-            self.last = time.monotonic()
+        if self._active.pop(request, None):
+            self._reasons["failed"] += 1
+        if request in self._pending:
+            self._pending.remove(request)
+            self._last = time.monotonic()
 
     async def _response(self, response: Response) -> None:
         request = response.request
         first_party = self.app.allowed(response.url)
         if first_party and response.status == 401:
             self.expired = True
-        graph = self.active.pop(request, None)
+        graph = self._active.pop(request, None)
         if graph is None:
             return
         mime = response.headers.get("content-type", "").lower()
@@ -159,23 +212,23 @@ class Monitor:
         if not graph:
             return
         if not mime.partition(";")[0].strip().endswith(("/json", "+json")):
-            self.reasons["unsupported_content"] += 1
+            self._reasons["unsupported_content"] += 1
             return
-        counts = self.counts
-        self.reading.add(request)
+        counts = self._counts
+        self._reading.add(request)
         try:
             body = await response.json()
         except (Error, ValueError):
-            if counts is self.counts:
-                self.reasons["unreadable_json"] += 1
+            if counts is self._counts:
+                self._reasons["unreadable_json"] += 1
             return
         finally:
-            self.reading.discard(request)
-        if counts is not self.counts:
+            self._reading.discard(request)
+        if counts is not self._counts:
             return
         errors = _graphql_errors(body)
         if errors is None:
-            self.reasons["unexpected_shape"] += 1
+            self._reasons["unexpected_shape"] += 1
             return
         counts["graphql_incomplete"] -= 1
         counts["graphql_checked"] += 1
@@ -185,25 +238,25 @@ class Monitor:
     async def settle(self) -> None:
         start = time.monotonic()
         while time.monotonic() - start < 2:
-            quiet = time.monotonic() - max(start, self.last)
-            awaiting_popup = self.stopped and "popup" not in self.counts
-            if not awaiting_popup and not self.pending and not self.reading and quiet >= 0.05:
+            quiet = time.monotonic() - max(start, self._last)
+            awaiting_popup = self.stopped and "popup" not in self._counts
+            if not awaiting_popup and not self._pending and not self._reading and quiet >= 0.05:
                 return
             await asyncio.sleep(0.01)
 
     def drain(self) -> tuple[tuple[str, ...], dict[str, int]]:
-        self.executing = False
-        self.reasons["pending"] = sum(self.active.values())
-        self.reasons["reading"] = len(self.reading)
-        self.reasons["unknown"] = self.counts["graphql_incomplete"] - self.reasons.total()
-        self.counts.update({f"incomplete_{key}": n for key, n in self.reasons.items() if n > 0})
-        self.counts.update(self.unassigned)
-        result = tuple(self.errors), self.counts
-        self.counts = self._empty()
-        self.unassigned.clear()
-        self.reasons.clear()
-        self.active.clear()
-        self.pending.clear()
-        self.reading.clear()
-        self.errors.clear()
+        self._executing = False
+        self._reasons["pending"] = sum(self._active.values())
+        self._reasons["reading"] = len(self._reading)
+        self._reasons["unknown"] = self._counts["graphql_incomplete"] - self._reasons.total()
+        self._counts.update({f"incomplete_{key}": n for key, n in self._reasons.items() if n > 0})
+        self._counts.update(self._unassigned)
+        result = tuple(self._errors), self._counts
+        self._counts = self._empty()
+        self._unassigned.clear()
+        self._reasons.clear()
+        self._active.clear()
+        self._pending.clear()
+        self._reading.clear()
+        self._errors.clear()
         return result

@@ -30,34 +30,28 @@ def _frame(page: Page, chain: str) -> Page | FrameLocator:
     return root
 
 
-async def resolve(view: Snapshot, step: MacroStep, cached: Locator | None) -> tuple[Element, bool | None]:
+async def resolve(
+    view: Snapshot, step: MacroStep, cached: Locator | None
+) -> tuple[Element, bool | None, tuple[str, str] | None]:
     target = step.target or ""
-    if target in view.refs:
-        if step.scope is not None:
-            raise ValueError("Use the reference alone. It already includes its scope.")
-        element = view.page.get_by_ref(target.split(":")[1])
+    if resolved := view.resolve_ref(target, step.scope):
+        element, role, name = resolved
         if await element.count() != 1:
             raise ValueError("Stale reference (element unavailable). Take a new snapshot.")
-        return element, False
-    if re.fullmatch(r"(?:s\d+:)?(?:f\d+(?:e\d+)?|e\d+)", target):
-        if target in view.frames:
-            raise ValueError("Put the frame in steps[i].scope and use an explicit selector.")
-        raise view.invalid(target)
-    if step.scope in view.refs and view.refs[step.scope][0] == "iframe":
-        raise ValueError("Iframe owner. Use the separate frame scope beside iframe.")
-    root = view.root(step.scope)
+        return element, False, (role, name)
+    root = view.root(step.scope, allow_iframe_owner=False)
     prefix, _, value = target.partition(":")
     if value:
         if prefix == "testid":
-            return root.get_by_test_id(value), False
+            return root.get_by_test_id(value), False, None
         if prefix == "text":
-            return root.get_by_text(value, exact=True), False
+            return root.get_by_text(value, exact=True), False, None
         if prefix == "css":
-            return root.locator(value), False
+            return root.locator(value), False, None
         if prefix == "role":
             role, _, name = value.partition(":")
             if role.isalpha() and name.strip():
-                return _role(root, role, name), False
+                return _role(root, role, name), False, None
     if prefix in ("role", "text", "css", "testid"):
         raise ValueError(
             "Invalid selector. Use role:button:Details, text:Details, testid:search or css:#search."
@@ -79,7 +73,7 @@ async def resolve(view: Snapshot, step: MacroStep, cached: Locator | None) -> tu
         raise ValueError("Missing saved identity.")
     exact = reduce(Element.and_, candidates)
     if await exact.count() == 1:
-        return exact, None
+        return exact, None, None
     attached = reduce(Element.or_, candidates)
     if step.op == "wait":
         attached = attached.filter(visible=True)
@@ -96,7 +90,7 @@ async def resolve(view: Snapshot, step: MacroStep, cached: Locator | None) -> tu
     element = reduce(Element.and_, surviving)
     if await element.count() != 1:
         raise ValueError("Ambiguous control. Take a new snapshot.")
-    return element, missing
+    return element, missing, None
 
 
 async def control(
@@ -107,9 +101,8 @@ async def control(
     saving: bool,
 ) -> tuple[Element, Locator | None]:
     _, route, page_id = location
-    element, missing = await resolve(view, step, cached)
-    ref = step.target in view.refs
-    learning = ref and step.op in {"click", "fill", "select"}
+    element, missing, ref_info = await resolve(view, step, cached)
+    learning = ref_info is not None and step.op in {"click", "fill", "select"}
     if not page_id or not (cached or saving or step.save_as or learning):
         return element, None
     try:
@@ -129,7 +122,7 @@ async def control(
         intent, chain = cached.intent, cached.frame_chain
         role, name = cached.aria_role, cached.aria_name
     else:
-        role, name = view.refs.get(step.target or "", ("", ""))
+        role, name = ref_info or ("", "")
         label = f"{role}_{name}" if name else test_id or ""
         intent = step.save_as or re.sub(r"\W+", "_", label.lower()).strip("_")
         handle = await element.element_handle()
