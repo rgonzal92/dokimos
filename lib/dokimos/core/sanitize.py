@@ -20,12 +20,41 @@ _TAG = re.compile(r"<(?=/?untrusted_evidence\b)", re.I)
 PRIVATE = re.compile(r"secret|password|passwd|credential|cookie|token|api.?key|session.?id|bearer", re.I)
 _SHOWN = re.compile(r"[\w.:#/-]{1,180}")
 LONG_NUM = re.compile(r"\d{6,}|[0-9a-fA-F]{16,}")
+_READABLE = re.compile(r"[\w .?!,()/&|<>=-]{1,520}")
+# Quoted values stay hidden as `?`, the same as in effect conditions.
+_QUOTED = re.compile(r""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`]*`""")
+_PLAIN_TYPES = {"", "true", "false", "String", "Int", "Boolean", "Float", "ID"}
 
 
 def shown(text: str) -> str:
     if not _SHOWN.fullmatch(text) or PRIVATE.search(text) or LONG_NUM.search(text) or ".." in text:
         return "[withheld]"
     return text
+
+
+def readable(text: str) -> str | None:
+    """The privacy filter for conditions and effects: the text, or None when it must be withheld."""
+    text = " ".join(text.split())
+    return None if PRIVATE.search(text) or LONG_NUM.search(text) or not _READABLE.fullmatch(text) else text
+
+
+def describe_rule(field: str, kind: str, value: str) -> str:
+    """One Constraint as Trace and the Context Packet both print it."""
+    value = _QUOTED.sub("?", value)
+    if kind in {"guard", "guard_branch"}:
+        # A TypeScript `if` condition is saved with the parentheses that wrap all of it.
+        text = value.strip()
+        condition = readable(text[1:-1] if kind == "guard" and text[:1] + text[-1:] == "()" else text)
+        verb = "checks" if kind == "guard" else "blocks if"
+        return f"{verb} {condition}" if condition else "condition withheld"
+    if kind == "authorize":
+        detail = readable(value)
+        return "authorization required" + (
+            "" if value == "required" else f": {detail or 'condition withheld'}"
+        )
+    if kind in {"required", "optional"} and value in _PLAIN_TYPES:
+        return f"{shown(field)} {kind}"
+    return f"{shown(field)} {shown(kind)} {readable(value) or 'condition withheld'}"
 
 
 def shown_pattern(path: str) -> str:

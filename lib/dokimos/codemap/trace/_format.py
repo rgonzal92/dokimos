@@ -10,13 +10,12 @@ import msgspec
 
 from dokimos.core.endpoints import declared_page_route, normalize_route
 from dokimos.core.models import Effect, Symbol
-from dokimos.core.sanitize import PRIVATE, evidence_text, fence, shown_pattern
+from dokimos.core.sanitize import PRIVATE, describe_rule, evidence_text, fence, readable, shown_pattern
 from dokimos.core.sanitize import shown as safe
 from dokimos.store.codemap_store import Entry, GapTier, StatusFlag
 from dokimos.store.db import fingerprint
 
 STATUS_ORDER: tuple[StatusFlag, ...] = ("offline", "stale", "withheld", "ambiguous", "competing", "conflict")
-_RULE_VALUES = {"", "true", "false", "String", "Int", "Boolean", "Float", "ID"}
 _EFFECT_ACTIONS = frozenset(
     "event transition calls sets reads writes renders binds displays requests handles throws returns".split()
 )
@@ -63,24 +62,7 @@ def title(item: Symbol) -> str:
 
 
 def format_rules(item: Symbol) -> list[str]:
-    result = []
-    for field, kind, value in item.rules:
-        if kind in {"guard_branch", "authorize"}:
-            result.append("guard present" if kind == "guard_branch" else "authorization required")
-        elif kind in {"required", "optional"} and value in _RULE_VALUES:
-            result.append(f"{safe(field)} {kind}")
-        elif kind in {"min", "max"} and re.fullmatch(r"-?\d{1,4}", value):
-            result.append(f"{safe(field)} {kind} {value}")
-        elif (
-            kind == "enum"
-            and len(value) <= 120
-            and re.fullmatch(r"[A-Za-z_]\w*(?:\|[A-Za-z_]\w*)*", value, re.ASCII)
-            and not PRIVATE.search(value)
-        ):
-            result.append(f"{safe(field)} enum {value}")
-        else:
-            result.append(f"{safe(field)} constraint, check owner")
-    return result
+    return [describe_rule(field, kind, value) for field, kind, value in item.rules]
 
 
 def describe_effect(effect: Effect) -> tuple[str, bool]:
@@ -89,9 +71,8 @@ def describe_effect(effect: Effect) -> tuple[str, bool]:
     detail = " ".join(filter(None, [effect.action, effect.subject, effect.value]))
     if effect.when:
         detail += " if " + effect.when
-    if PRIVATE.search(detail) or not re.fullmatch(r"[\w .?!,()/&|<>=-]{1,520}", detail):
-        return "condition or effect withheld", True
-    return detail, False
+    shown_detail = readable(detail)
+    return (shown_detail, False) if shown_detail else ("condition or effect withheld", True)
 
 
 def has_unknown(effect: Effect) -> bool:

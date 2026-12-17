@@ -412,6 +412,12 @@ class SourceGraph:
             }
         return (same(owner.path) or candidates) if not module else candidates
 
+    def guard_lines(self, node_id: int) -> dict[str, int]:
+        """Saved condition text and source line of each `if` inside one definition."""
+        sql = """SELECT n.name, min(n.line) FROM code_edges e JOIN code_nodes n ON n.node_id=e.dst
+            WHERE e.src=? AND e.kind='guard' GROUP BY n.name"""
+        return dict(self._conn.execute(sql, (node_id,)))
+
     def raw(
         self,
         direction: Literal["forward", "compressed", "backward", "render"],

@@ -8,6 +8,7 @@ from unittest.mock import patch
 import pytest
 
 from dokimos.codemap.sync import sync_repos
+from dokimos.codemap.trace import explain
 from dokimos.store import codemap_store, db
 from dokimos.store.codemap_store import compute_impact
 from sample_code import command, history, noisy_workspace, workspace
@@ -69,7 +70,8 @@ def test_shared_impact(tmp_path: Path) -> None:
             assert "StatusHandler" in chain and "operation Status" in chain
             for expected in (
                 "Code max 8",
-                "guard_branch",
+                "blocks if filter == null (api:Status.cs:3)",
+                "checks active (web:Badge.tsx:9)",
                 "flag preview",
                 "query_param tab",
                 "storage_key last",
@@ -79,6 +81,35 @@ def test_shared_impact(tmp_path: Path) -> None:
         assert not compute_impact(conn, config, "absent").pages
         with pytest.raises(ValueError):
             compute_impact(conn, config, "/orders", 0)
+
+
+def test_constraint_conditions_read_the_same_in_trace_and_impact(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    (tmp_path / "web/Badge.tsx").write_text(
+        (tmp_path / "web/Badge.tsx")
+        .read_text()
+        .replace(
+            " return <span>",
+            " if (user.role !== 'admin') return null\n"
+            " if (user.authToken === 'abc123') return null\n return <span>",
+        )
+    )
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        trace = explain(conn, cfg, "/orders")
+        rules = "\n".join(compute_impact(conn, cfg, "/orders").rules)
+    for expected in (
+        "checks user.role !== ? (web:Badge.tsx:10)",
+        "condition withheld (web:Badge.tsx:11)",
+        "blocks if filter == null (api:Status.cs:3)",
+        "authorization required (api:Status.cs:3)",
+        "note regex /abc/ (web:Badge.tsx:2)",
+    ):
+        assert expected in trace, trace
+        assert expected in rules, rules
+    for output in (trace, rules):
+        assert "abc123" not in output and "authToken" not in output
+        assert "guard present" not in output.lower() and "check owner" not in output
 
 
 def test_impact_skips_unrelated_links(tmp_path: Path) -> None:
