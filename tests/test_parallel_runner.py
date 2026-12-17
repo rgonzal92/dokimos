@@ -34,25 +34,27 @@ def test_failed_measurement_omits_paths_and_parameters(
 def test_selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     tests = tmp_path / "tests"
     tests.mkdir()
-    for name in (runner.BROWSER, runner.MCP, *runner.B, "tests/test_new.py"):
+    extra = tuple(path for files in runner.GROUPS.values() for path in files)
+    for name in (runner.BROWSER, runner.MCP, *extra, "tests/test_new.py"):
         (tmp_path / name).touch()
     parallel, serial = runner.selections(tmp_path)
     assert parallel == {
         **{name: (runner.BROWSER, f"--dokimos-browser-group={name}") for name in runner.BROWSER_GROUPS},
         "M": (runner.MCP,),
-        "B": runner.B,
+        **runner.GROUPS,
     }
-    files = (runner.BROWSER, runner.MCP, *runner.B)
+    files = (runner.BROWSER, runner.MCP, *extra)
     assert serial == {"C": tuple(f"--ignore={p}" for p in files)}
     hosted = runner.selections(tmp_path, hosted=True)
     assert runner.batches_for(tmp_path, None) == (parallel, serial)
     assert runner.batches_for(tmp_path, "coverage") == hosted
     browser = runner.batches_for(tmp_path, "browser")
+    mcp = runner.batches_for(tmp_path, "mcp")
     remaining = runner.batches_for(tmp_path, "remaining")
-    assert "A1" in browser[0] and "A3" in browser[1]
-    assert browser[-1] == {"M": (runner.MCP,)}
-    assert set(remaining[0]) == {"A4", "A5"} and remaining[-1] == serial
-    assert sorted(item for batch in browser + remaining for item in batch.items()) == sorted(
+    assert set(browser[0]) == {"B", "A1"} and set(browser[1]) == {"A2", "A3"}
+    assert set(mcp[0]) == {"D", "A4"} and mcp[-1] == {"M": (runner.MCP,)}
+    assert set(remaining[0]) == {"E", "A5"} and remaining[-1] == serial
+    assert sorted(item for batch in browser + mcp + remaining for item in batch.items()) == sorted(
         item for batch in hosted for item in batch.items()
     )
     assert "B" in hosted[0] and len(hosted[0]) == 2
@@ -62,18 +64,23 @@ def test_selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (tmp_path / "outside.py").touch()
     (tests / "link.py").symlink_to(tmp_path / "outside.py")
     for bad in (
-        (),
-        (runner.BROWSER,),
-        (runner.MCP,),
-        runner.B * 2,
-        ("tests/missing.py",),
-        ("outside.py",),
-        ("tests/link.py",),
+        {},
+        {"B": ()},
+        {"C": runner.GROUPS["B"]},
+        {"M": runner.GROUPS["B"]},
+        {"A9": runner.GROUPS["B"]},
+        {"B": (runner.BROWSER,)},
+        {"B": (runner.MCP,)},
+        {"B": runner.GROUPS["B"] * 2},
+        {"B": runner.GROUPS["B"], "D": (runner.GROUPS["B"][0],)},
+        {"B": ("tests/missing.py",)},
+        {"B": ("outside.py",)},
+        {"B": ("tests/link.py",)},
     ):
         with pytest.raises(ValueError):
             runner.selections(tmp_path, bad)
     with pytest.raises(ValueError):
-        runner.selections(tmp_path, (*runner.B, "tests/test_new.py"))
+        runner.selections(tmp_path, {**runner.GROUPS, "Z": ("tests/test_new.py",)})
     for invalid in ((), ("B",), ("../outside",), ("A1", "A1")):
         monkeypatch.setattr(runner, "BROWSER_GROUPS", invalid)
         with pytest.raises(ValueError):
@@ -186,7 +193,8 @@ def test_browser_interrupt(monkeypatch: pytest.MonkeyPatch) -> None:
     install.assert_called_with(signal.SIGINT, signal.default_int_handler)
 
 
-PARALLEL = (*runner.BROWSER_GROUPS, "M", "B")
+PARALLEL = (*runner.BROWSER_GROUPS, "M", *runner.GROUPS)
+LAST = PARALLEL[-1]
 
 WORKER = r"""
 import os, signal, subprocess, sys, time
@@ -222,10 +230,10 @@ if name == "C":
     sys.exit(4 if mode == "usage" else 0)
 for other in workers:
     ready(other)
-if mode == "signal" and name == "B":
+if mode == "signal" and name == workers[-1]:
     os.kill(os.getpid(), signal.SIGTERM)
 if mode == "exit":
-    if name != "B":
+    if name != workers[-1]:
         signal.pause()
     print("trace from failed worker")
     sys.exit(5)
@@ -297,7 +305,8 @@ sys.exit(r.main())
 
 
 def exercise(root: Path, mode: str) -> str:
-    for name in (runner.BROWSER, runner.MCP, *runner.B, "tests/test_new.py"):
+    extra = tuple(path for files in runner.GROUPS.values() for path in files)
+    for name in (runner.BROWSER, runner.MCP, *extra, "tests/test_new.py"):
         file = root / name
         file.parent.mkdir(exist_ok=True)
         file.touch()
@@ -336,7 +345,7 @@ def test_parallel_then_serial(tmp_path: Path) -> None:
     ("case", "reason"),
     [
         ("exit", "trace from failed worker"),
-        ("signal", "B exit -15"),
+        ("signal", f"{LAST} exit -15"),
         ("usage", "C exit 4"),
         ("startup", "second launch failed"),
         ("later", "later launch failed"),
@@ -352,7 +361,7 @@ def test_failure(tmp_path: Path, case: str, reason: str) -> None:
         assert all(f"{name} not run" in output for name in PARALLEL[1:])
     if case in ("exit", "later"):
         assert all(f"{name} exit -2" in output for name in PARALLEL[:-1])
-        assert ("B exit 5" if case == "exit" else "B not run") in output
+        assert (f"{LAST} exit 5" if case == "exit" else f"{LAST} not run") in output
 
 
 def test_interrupted_group(tmp_path: Path) -> None:
