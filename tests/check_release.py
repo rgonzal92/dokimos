@@ -1,6 +1,7 @@
 """Compare two committed trees before merging. No checkout or plugin startup required."""
 
 import argparse
+import ast
 import hashlib
 import json
 import re
@@ -48,12 +49,27 @@ def commit(ref: str) -> str:
 
 
 def code_lines(text: str) -> int:
-    return sum(bool(line.strip()) and not line.lstrip().startswith("#") for line in text.splitlines())
+    # Python reports column offsets in UTF-8 bytes. Keep code sharing a line with a docstring.
+    lines = text.encode().split(b"\n")
+    for scope in ast.walk(ast.parse(text)):
+        if not isinstance(scope, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if ast.get_docstring(scope, clean=False) is None:
+            continue
+        doc = scope.body[0]
+        first = doc.lineno - 1
+        last = (doc.end_lineno or doc.lineno) - 1
+        before = lines[first][: doc.col_offset]
+        after = lines[last][doc.end_col_offset :].lstrip(b" \t;")
+        lines[first : last + 1] = [b""] * (last - first + 1)
+        lines[first] = before
+        lines[last] += after
+    return sum(bool(line.strip()) and not line.lstrip().startswith(b"#") for line in lines)
 
 
 def production_lines(rev: str) -> int:
     files = git("ls-tree", "-r", "-z", "--full-tree", "--name-only", rev, "lib", "hooks")
-    return sum(code_lines(git("show", f"{rev}:{name}")) for name in files.split("\0") if name.endswith(".py"))
+    return sum(code_lines(raw_file(rev, name)) for name in files.split("\0") if name.endswith(".py"))
 
 
 def version(rev: str) -> tuple[int, ...]:
@@ -179,7 +195,7 @@ def main() -> None:
         print(f"Production lines {total:,} / {LINE_LIMIT:,} ({total - production_lines(base):+,})")
         if total > LINE_LIMIT:
             raise ValueError("production line limit exceeded")
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, SyntaxError) as exc:
         parser.error(str(exc))
     print(f"{base} -> {candidate}: " + ("version increased" if changed else "no shipped changes"))
 
