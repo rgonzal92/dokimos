@@ -48,7 +48,7 @@ def extract_source(source: str) -> list[Symbol]:
     return extract_root(root)
 
 
-_MAX_AST_CACHE_BYTES = 2 * 1024 * 1024
+_MAX_AST_CACHE_BYTES = 256 * 1024
 
 
 def analyze_repo(

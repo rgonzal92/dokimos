@@ -1057,3 +1057,65 @@ def test_warm_reuse_body_edit_and_compiled_globs(tmp_path: Path) -> None:
         rx = _compile_glob(pat)
         for p in paths:
             assert _match_glob(pat, rx, p) == nfa_matches(pat, p), (pat, p)
+
+
+def test_stat_gated_sync_racy_window_and_scandir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+    import time
+
+    from blake3 import blake3
+
+    from dokimos.core.config import Repo
+
+    web = tmp_path / "web"
+    (web / "src").mkdir(parents=True)
+    (web / "node_modules").mkdir()
+    (web / "node_modules/ignored.ts").write_text("export const Ignored = 1;\n")
+    (web / "src/A.tsx").write_text("export function A() { return 1; }\n")
+    (web / "src/B.tsx").write_text("export function B() { return 2; }\n")
+    (web / "src/link.ts").symlink_to(web / "src/A.tsx")
+    ext_dir = tmp_path / "ext"
+    ext_dir.mkdir()
+    (ext_dir / "Outside.ts").write_text("export const Outside = 1;\n")
+    (web / "linked_dir").symlink_to(ext_dir)
+    repos = (Repo("web", str(web), "frontend"),)
+
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        # 1. Racy same-second same-size edit within the 2s safety window is still hashed and detected.
+        first = sync.sync_repos(conn, repos, run_git=lambda *_: None)
+        assert first.files == 2 and first.parsed == 2
+        b_file = web / "src/B.tsx"
+        old_stat = b_file.stat()
+        b_file.write_text("export function B() { return 9; }\n")  # Exact same byte length as "return 2".
+        os.utime(b_file, ns=(old_stat.st_atime_ns, old_stat.st_mtime_ns))
+        racy = sync.sync_repos(conn, repos, run_git=lambda *_: None)
+        assert racy.parsed == 1 and racy.reused == 1
+
+        # 2. Files strictly older than the 2s racy window skip blake3 hashing and DB writes on reuse.
+        future_ns = time.time_ns() + 10_000_000_000
+        monkeypatch.setattr(time, "time_ns", lambda: future_ns)
+        sync.sync_repos(conn, repos, full=True, run_git=lambda *_: None)
+        before_changes = conn.total_changes
+        with patch("dokimos.codemap.sync.blake3", wraps=blake3) as hasher:
+            warm = sync.sync_repos(conn, repos, run_git=lambda *_: None)
+        assert warm.parsed == 0 and warm.reused == 2
+        assert hasher.call_count == 0
+        assert conn.total_changes == before_changes
+
+        # 3. Full sync hashes every source file regardless of stat cache.
+        with patch("dokimos.codemap.sync.blake3", wraps=blake3) as hasher:
+            full = sync.sync_repos(conn, repos, full=True, run_git=lambda *_: None)
+        assert full.parsed == 2 and hasher.call_count == 2
+
+    # 4. Non-Git scandir rechecks directories replaced with symlinks mid-scan.
+    sub = web / "sub"
+    sub.mkdir()
+    (sub / "Z.ts").write_text("export const Z = 1;\n")
+    with patch.object(sync, "git", return_value=None):
+        it = sync._inputs(web)
+        first_seen = next(it)
+        assert first_seen == "src/A.tsx"
+        sub.rename(tmp_path / "moved_sub")
+        sub.symlink_to(tmp_path / "moved_sub")
+        rest = list(it)
+        assert "sub/Z.ts" not in rest and "linked_dir/Outside.ts" not in rest
