@@ -29,10 +29,7 @@ def imports(source: str, package: str) -> Iterator[str]:
             yield from (name.name for name in node.names)
         if isinstance(node, ast.ImportFrom):
             module = resolve_name("." * node.level + (node.module or ""), package)
-            if module == "dokimos":
-                yield from (module + "." + name.name for name in node.names)
-            else:
-                yield module
+            yield from (module + "." + name.name for name in node.names)
 
 
 def test_layer_boundaries() -> None:
@@ -46,6 +43,30 @@ def test_layer_boundaries() -> None:
                 assert target == layer or LEVEL[target] < LEVEL[layer], (path, module)
             elif layer == "core":
                 assert top in sys.stdlib_module_names | {"msgspec", "blake3"}, (path, module)
+
+
+def private_module(name: str) -> tuple[str, str] | None:
+    """Return the package and the `_private` module that a Dokimos import names, if any."""
+    parts = name.split(".")
+    for index, part in enumerate(parts[1:], 1):
+        if part.startswith("_") and not part.startswith("__"):
+            target = LIB.parent.joinpath(*parts[: index + 1])
+            if target.with_suffix(".py").is_file() or target.is_dir():
+                return ".".join(parts[:index]), ".".join(parts[: index + 1])
+            return None
+    return None
+
+
+def test_private_modules_stay_inside_their_package() -> None:
+    found = []
+    for path in [*LIB.rglob("*.py"), *(ROOT / "tests").rglob("*.py")]:
+        base = ROOT if path.is_relative_to(ROOT / "tests") else LIB.parent
+        package = ".".join(path.parent.relative_to(base).parts)
+        for module in imports(path.read_text(), package):
+            owner = private_module(module) if module.startswith("dokimos.") else None
+            if owner and package != owner[0] and not package.startswith(owner[0] + "."):
+                found.append(f"{path.relative_to(ROOT)}: {owner[1]}")
+    assert not found, f"Import another package's exports, not its _private modules: {sorted(set(found))}"
 
 
 # Name Pages with declared_page_route or normalize_route. A route's written text splits a Page (#65).

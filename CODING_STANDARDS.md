@@ -105,5 +105,4 @@ Paths below are under `lib/dokimos/` unless they start with `tests/`. Use the te
 Code written before these standards that breaks them, to fix in later work:
 
 - `store/codemap_store/__init__.py` holds 1,581 lines of logic in a package interface (rule 1).
-- `tests/test_codemap_sync.py` and `tests/test_shared_browser.py` import `_private` modules (rule 15).
 - Several `browser/` modules import Playwright at the top level (rule 4).
