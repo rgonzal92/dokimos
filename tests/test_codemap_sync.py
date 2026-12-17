@@ -947,14 +947,13 @@ def test_single_pass_jsx_expr_binding_and_ast_cache_cap(monkeypatch: pytest.Monk
     from ast_grep_py import SgRoot
 
     from dokimos.codemap import ts
-    from dokimos.codemap.ts._extract import extract_root
 
     source = (
         "export function Items({ flags, selected }) {\n"
         "  return <div>{flags.show && selected && <DetailsPanel />}</div>;\n"
         "}\n"
     )
-    symbols = extract_root(SgRoot(source, "tsx").root())
+    symbols = ts.extract_source(source)
     items = next(s for s in symbols if s.name == "Items")
     render = next(e for e in items.effects if e.action == "renders" and e.subject == "DetailsPanel")
     assert render.binding == "DetailsPanel" and render.when == "(flags.show && selected)"
