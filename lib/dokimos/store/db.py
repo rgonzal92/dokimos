@@ -34,6 +34,9 @@ def fingerprint(*parts: object) -> str:
 
 @contextmanager
 def read(conn: sqlite3.Connection) -> Iterator[None]:
+    if conn.in_transaction:
+        yield
+        return
     conn.execute("BEGIN")
     try:
         yield

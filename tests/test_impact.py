@@ -87,7 +87,7 @@ def test_impact_skips_unrelated_links(tmp_path: Path) -> None:
     with closing(db.connect(tmp_path / "index.db")) as conn:
         sync_repos(conn, cfg.repos)
         unused = conn.execute("SELECT node_id FROM code_nodes WHERE name='Unused'").fetchone()[0]
-        with patch.object(codemap_store, "load_links", wraps=codemap_store.load_links) as load:
+        with patch.object(codemap_store, "_load_links", wraps=codemap_store._load_links) as load:
             assert compute_impact(conn, cfg, "absent") == codemap_store.Impact()
             assert all(not call.args[1] for call in load.call_args_list)
             assert compute_impact(conn, cfg, "/orders").pages

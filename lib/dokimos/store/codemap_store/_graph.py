@@ -1,4 +1,4 @@
-"""Private SQLite graph, bounded traversal, and candidate discovery for codemap.trace."""
+"""Private SQLite graph, bounded traversal, and candidate discovery inside the Source Map store."""
 
 import posixpath
 import re
@@ -6,66 +6,52 @@ import sqlite3
 from collections import defaultdict
 from collections.abc import Callable, Iterable
 from collections.abc import Set as AbstractSet
+from pathlib import Path
 from typing import Literal
 
 import msgspec
 
-from dokimos.codemap.trace._format import GapTier, IssueTag, StatusFlag
+from dokimos.core.config import WorkspaceConfig
 from dokimos.core.endpoints import matches as endpoint_matches
 from dokimos.core.endpoints import normalize_route
 from dokimos.core.models import Effect, Symbol, package_import
 from dokimos.core.sanitize import shown
 from dokimos.store import codemap_store as store
+from dokimos.store import db
 from dokimos.store import navigation as nav
+from dokimos.store.codemap_store import _evidence
+
+type StatusFlag = Literal["offline", "stale", "withheld", "ambiguous", "competing", "conflict"]
+type GapTier = Literal[0, 1, 2]
+type IssueTag = tuple[str, GapTier, StatusFlag | None]
 
 FOCUS = {"fragment", "component", "store", "operation", "symbol", "function"}
 EXCLUDED = {"guard", "query_param", "storage_key", "flag", "unresolved"}
-FORWARD = """
-WITH RECURSIVE walk(id) AS (
- SELECT value FROM json_each(?)
- UNION SELECT e.dst FROM walk JOIN code_edges e ON e.src=walk.id
- WHERE e.kind NOT IN ('guard','flag','storage_key','query_param','import','inner')
- LIMIT ?
+_NON_EDGE = "e.kind NOT IN ('guard','flag','storage_key','query_param','import','inner')"
+_WALK = (
+    "WITH RECURSIVE walk(id) AS (SELECT value FROM json_each(?) "
+    "UNION SELECT {} FROM walk JOIN code_edges e ON {}=walk.id WHERE {} LIMIT ?) SELECT id FROM walk"
 )
-SELECT id FROM walk
-"""
-COMPRESSED = FORWARD.replace(
-    "SELECT e.dst",
-    """SELECT coalesce(
- (SELECT CAST(value AS INTEGER) FROM meta WHERE key='knowledge:jump:' || e.src
- AND e.src NOT IN (SELECT value FROM json_each(?))), e.dst)""",
+_JUMP = (
+    "coalesce((SELECT CAST(value AS INTEGER) FROM meta WHERE key='knowledge:jump:' || e.src "
+    "AND e.src NOT IN (SELECT value FROM json_each(?))), e.dst)"
 )
-BACKWARD = """
-WITH RECURSIVE walk(id) AS (
- SELECT value FROM json_each(?)
- UNION SELECT e.src FROM walk JOIN code_edges e ON e.dst=walk.id
- WHERE e.kind NOT IN ('guard','flag','storage_key','query_param','import','inner')
- LIMIT ?
-)
-SELECT id FROM walk
-"""
-RENDER = """
-WITH RECURSIVE walk(id) AS (
- SELECT value FROM json_each(?)
- UNION SELECT e.src FROM walk JOIN code_edges e ON e.dst=walk.id WHERE e.kind='render'
- LIMIT ?
-)
-SELECT id FROM walk
-"""
-_WALK_SQL = {"forward": FORWARD, "compressed": COMPRESSED, "backward": BACKWARD, "render": RENDER}
-
-FILLER = frozenset("a an the for to in on of when and with click open view select".split())
-ACTIONS = {"save", "submit", "export", "delete", "cancel"}
-VARIANTS = dict(
-    clicking="click",
-    opening="open",
-    selecting="select",
-    viewing="view",
-    signals="signal",
-    saving="save",
-    deleting="delete",
-    submitting="submit",
-)
+_WALK_SQL = {
+    "forward": _WALK.format("e.dst", "e.src", _NON_EDGE),
+    "compressed": _WALK.format(_JUMP, "e.src", _NON_EDGE),
+    "backward": _WALK.format("e.src", "e.dst", _NON_EDGE),
+    "render": _WALK.format("e.src", "e.dst", "e.kind='render'"),
+}
+VARIANTS = {
+    "clicking": "click",
+    "opening": "open",
+    "selecting": "select",
+    "viewing": "view",
+    "signals": "signal",
+    "saving": "save",
+    "deleting": "delete",
+    "submitting": "submit",
+}
 
 
 class Partial(Exception):
@@ -132,8 +118,8 @@ def compatible_route(a: str, b: str) -> bool:
     )
 
 
-class Graph:
-    """Read-only bounded view of one committed Source Map. Sole SQLite owner inside codemap.trace."""
+class SourceGraph:
+    """Read-only bounded view of one committed Source Map."""
 
     def __init__(
         self,
@@ -151,15 +137,12 @@ class Graph:
         self.max_links = max_links
         self.check = check
         self.compress = compress
-        self.headers: set[int] = set()
+        self.headers, self.loaded, self.contested = (set[int]() for _ in range(3))
         self.unavailable: dict[int, str] = {}
         self.jumps: dict[int, int] = {}
         self.nodes: dict[int, Node] = {}
-        self.out: dict[int, list[tuple[str, int]]] = defaultdict(list)
-        self.parents: dict[int, list[tuple[str, int]]] = defaultdict(list)
-        self.loaded: set[int] = set()
+        self.out, self.parents = (defaultdict[int, list[tuple[str, int]]](list) for _ in range(2))
         self.link_count = 0
-        self.contested: set[int] = set()
         self.tentative: set[tuple[int, str, int]] = set()
         self.alternatives: dict[int, set[int]] = defaultdict(set)
         self.wrapped: dict[int, set[tuple[str, str]]] = defaultdict(set)
@@ -188,7 +171,7 @@ class Graph:
                  WHERE json_extract(value,'$.action')='handles')
               END
             FROM code_nodes WHERE node_id IN (SELECT value FROM json_each(?))""",
-            (store.MAX_SUMMARY, headers, headers, store.MAX_SUMMARY, store.ids(missing)),
+            (store._MAX_SUMMARY, headers, headers, store._MAX_SUMMARY, store._ids(missing)),
         ):
             if kind in EXCLUDED:
                 raise ValueError("Invalid node")
@@ -200,7 +183,7 @@ class Graph:
                 elif kind == "operation":
                     item.aliases.append(name + "Document")
                 self.unavailable[idx] = (
-                    f"oversized summary {size} > {store.MAX_SUMMARY} chars" if size else "missing summary"
+                    f"oversized summary {size} > {store._MAX_SUMMARY} chars" if size else "missing summary"
                 )
             elif headers:
                 item = Symbol(kind, name, line or 1, aliases=msgspec.json.decode(data, type=list[str]))
@@ -227,13 +210,20 @@ class Graph:
             return
         self.get(sources)
         if fast:
-            self.jumps.update(store.jumps_for(self._conn, sources))
+            self.jumps.update(
+                self._conn.execute(
+                    """SELECT value.key_id, CAST(m.value AS INTEGER)
+                       FROM (SELECT value AS key_id FROM json_each(?)) value
+                       JOIN meta m ON m.key='knowledge:jump:' || value.key_id""",
+                    (store._ids(sources),),
+                )
+            )
         raw: dict[int, dict[str, set[int]]] = defaultdict(lambda: defaultdict(set))
         remaining = max(0, self.max_links + 1 - self.link_count)
         for src, dst, kind in self._conn.execute(
             """SELECT src,dst,kind FROM code_edges WHERE src IN (SELECT value FROM json_each(?))
                AND kind NOT IN ('guard','flag','storage_key','query_param','import','inner') LIMIT ?""",
-            (store.ids(sources), remaining),
+            (store._ids(sources), remaining),
         ):
             self.link_count += 1
             if self.link_count % 128 == 0:
@@ -242,7 +232,7 @@ class Graph:
                 raise Partial(f"links {self.link_count} > {self.max_links}")
             raw[src][kind].add(self.jumps.get(src, dst))
         self.get((d for group in raw.values() for dests in group.values() for d in dests), headers=True)
-        metadata = store.load_links(self._conn, sources)
+        metadata = store._load_links(self._conn, sources)
         for src in sources:
             self.check()
             owner = self.nodes[src]
@@ -267,18 +257,14 @@ class Graph:
                     self.unmatched[src].add(classify_saved_issue(issue, facts.failed_aliases))
                 for dst, (line, wrapper_name) in facts.wrapped.items():
                     if dst in raw[src].get("render", ()):
-                        self.wrapped[src].add(
-                            (
-                                store.wrapper(wrapper_name),
-                                f"{self.nodes[dst].repo}:{self.nodes[dst].path}:{line}",
-                            )
-                        )
+                        loc = f"{self.nodes[dst].repo}:{self.nodes[dst].path}:{line}"
+                        self.wrapped[src].add((store._wrapper(wrapper_name), loc))
                 if facts.resolvers:
-                    accepted, leads, rejected, unverified = store.selected(facts, self.unavailable.keys())
+                    accepted, leads, rejected, unverified = store._selected(facts, self.unavailable.keys())
                     chosen.update(("resolver", i) for i in accepted & raw[src]["resolver"])
                     self.tentative.update((src, "resolver", i) for i in leads)
                     if unverified:
-                        self.unmatched[src].add((store.UNVERIFIED, 1, None))
+                        self.unmatched[src].add((store._UNVERIFIED, 1, None))
                         self.alternatives[src].update(rejected & raw[src]["resolver"])
                     if any(not group for group in facts.resolvers.values()):
                         self.unmatched[src].add(("unresolved resolver", 2, None))
@@ -290,11 +276,12 @@ class Graph:
                     item = self.nodes[dst].item
                     if dst in self.unavailable and item.kind in _ALIASED_KINDS:
                         unknown_aliases[edge].add(dst)
-                    for alias in (
+                    names = (
                         (item.name,)
                         if item.kind in {"component", "function", "symbol"}
                         else (item.name, *item.aliases)
-                    ):
+                    )
+                    for alias in names:
                         by_name[edge, alias.lower()].add(dst)
             for kind, target in set(owner.item.refs):
                 if kind == "resolver" and facts and facts.resolvers:
@@ -384,19 +371,16 @@ class Graph:
         return self.scoped(owner, ref, candidates)
 
     def scoped(self, owner: Node, ref: str, candidates: set[int]) -> set[int]:
+        def same(p: str) -> set[int]:
+            return {i for i in candidates if self.nodes[i].repo == owner.repo and self.nodes[i].path == p}
+
         module = ref.rpartition("#")[0]
         if module == "./":
-            return {
-                i for i in candidates if self.nodes[i].repo == owner.repo and self.nodes[i].path == owner.path
-            }
+            return same(owner.path)
         if module.startswith("."):
             base = posixpath.normpath(posixpath.join(posixpath.dirname(owner.path), module))
-            if re.search(r"\.[jt]sx?$", base):
-                exact = {
-                    i for i in candidates if self.nodes[i].repo == owner.repo and self.nodes[i].path == base
-                }
-                if exact:
-                    return exact
+            if re.search(r"\.[jt]sx?$", base) and (exact := same(base)):
+                return exact
             base = re.sub(r"\.[jt]sx?$", "", base)
             return {
                 i
@@ -404,13 +388,7 @@ class Graph:
                 if self.nodes[i].repo == owner.repo
                 and posixpath.splitext(self.nodes[i].path)[0] in {base, base + "/index"}
             }
-        if not module:
-            local = {
-                i for i in candidates if self.nodes[i].repo == owner.repo and self.nodes[i].path == owner.path
-            }
-            if local:
-                return local
-        return candidates
+        return (same(owner.path) or candidates) if not module else candidates
 
     def raw(
         self,
@@ -421,10 +399,10 @@ class Graph:
     ) -> set[int]:
         self.check()
         sql = _WALK_SQL[direction]
-        params: list[str | int] = [store.ids(seeds)]
+        params: list[str | int] = [store._ids(seeds)]
         if direction == "compressed":
             # A previously resolved parent still points at its immediate child.
-            params.append(store.ids(self.loaded - self.jumps.keys()))
+            params.append(store._ids(self.loaded - self.jumps.keys()))
         if within is not None:
             constraint = (
                 " AND e.src IN (SELECT value FROM json_each(?)) LIMIT ?"
@@ -432,7 +410,7 @@ class Graph:
                 else " AND e.dst IN (SELECT value FROM json_each(?)) LIMIT ?"
             )
             sql = sql.replace(" LIMIT ?", constraint)
-            params.append(store.ids(within))
+            params.append(store._ids(within))
         cap = self.max_nodes + 1 if limit is None else limit
         return {r[0] for r in self._conn.execute(sql, (*params, cap))}
 
@@ -514,19 +492,19 @@ class Graph:
             self.get(options, headers=True)
         else:
             if re.fullmatch(r"[A-Za-z0-9]+", focus):
-                rows = self._conn.execute(
-                    """SELECT n.node_id FROM code_fts JOIN code_nodes n ON n.node_id=code_fts.rowid
-                       WHERE code_fts MATCH ? AND n.name=? AND n.kind IN
-                       ('component','store','operation','fragment','symbol','function') LIMIT 101""",
-                    (f'name:"{focus}"', focus),
+                sql = (
+                    "SELECT n.node_id FROM code_fts JOIN code_nodes n ON n.node_id=code_fts.rowid "
+                    "WHERE code_fts MATCH ? AND n.name=? AND n.kind IN "
+                    "('component','store','operation','fragment','symbol','function') LIMIT 101"
                 )
+                rows = self._conn.execute(sql, (f'name:"{focus}"', focus))
             else:
                 # Punctuation and Unicode names may not produce a searchable token.
-                rows = self._conn.execute(
-                    """SELECT node_id FROM code_nodes WHERE name=? AND kind IN
-                       ('component','store','operation','fragment','symbol','function') LIMIT 101""",
-                    (focus,),
+                sql = (
+                    "SELECT node_id FROM code_nodes WHERE name=? AND kind IN "
+                    "('component','store','operation','fragment','symbol','function') LIMIT 101"
                 )
+                rows = self._conn.execute(sql, (focus,))
             options = {row[0] for row in rows}
             if len(options) > 100:
                 raise Partial("more than 100 names. Qualify the definition")
@@ -534,9 +512,8 @@ class Graph:
         return {
             i
             for i in options
-            if self.nodes[i].item.kind in FOCUS
-            and focus
-            in {self.nodes[i].item.name, self.nodes[i].key, self.nodes[i].item.kind + ":" + self.nodes[i].key}
+            if (n := self.nodes[i]).item.kind in FOCUS
+            and focus in {n.item.name, n.key, f"{n.item.kind}:{n.key}"}
         }
 
     def unresolved_files(self, keys: set[int]) -> list[tuple[str, str]]:
@@ -545,7 +522,7 @@ class Graph:
         sql = """SELECT DISTINCT w.repo_id,w.rel_path FROM code_nodes n
             JOIN code_nodes w ON w.repo_id=n.repo_id AND w.rel_path=n.rel_path AND w.kind='unresolved'
             WHERE n.node_id IN (SELECT value FROM json_each(?)) LIMIT 9"""
-        return [(r, p) for r, p in self._conn.execute(sql, (store.ids(keys),))]
+        return [(r, p) for r, p in self._conn.execute(sql, (store._ids(keys),))]
 
     def page_memories(self, path: str) -> tuple[list[str], bool]:
         return nav.list_locator_intents(self._conn, path)
@@ -573,8 +550,8 @@ class Graph:
             if idx in self.unavailable:
                 note_unavailable({idx})
                 continue
-            lines.append(store.api_label(endpoint.item, shown(endpoint.site)))
-            lines.extend(store.api_callers(self._conn, idx, endpoint.item))
+            lines.append(store._api_label(endpoint.item, shown(endpoint.site)))
+            lines.extend(store._api_callers(self._conn, idx, endpoint.item))
         return lines
 
     def roots(self, keys: set[int]) -> dict[int, str]:
@@ -586,15 +563,17 @@ class Graph:
                 """SELECT n.node_id,p.route_pattern FROM code_nodes n JOIN pages p ON p.route_pattern=n.name
                    JOIN page_nodes pn ON pn.page_id=p.page_id AND pn.node_id=n.node_id
                    WHERE n.node_id IN (SELECT value FROM json_each(?))""",
-                (store.ids(routes),),
+                (store._ids(routes),),
             )
         )
 
     def setting(self, key: str) -> list[tuple[int, str]]:
-        return store.setting_sites(self._conn, key)
+        raw = db.meta(self._conn, "knowledge:setting:" + key)
+        return msgspec.json.decode(raw, type=list[tuple[int, str]]) if raw else []
 
     def guard_sites(self, key: str) -> list[tuple[int, int]]:
-        return store.guard_sites(self._conn, key)
+        raw = db.meta(self._conn, "knowledge:guard:" + key)
+        return msgspec.json.decode(raw, type=list[tuple[int, int]]) if raw else []
 
     def named(self, key: str) -> set[int]:
         file, _, name = key.partition("#")
@@ -683,8 +662,8 @@ class Graph:
                   THEN n.attrs END,'$.aliases') WHERE coverage(value)>0))
                 ORDER BY coverage(n.name) DESC,n.repo_id,n.rel_path,n.kind,n.name LIMIT 101"""
             rows = (
-                self._conn.execute(sql, (query, False, store.MAX_SUMMARY)).fetchall()
-                or self._conn.execute(sql, (query, True, store.MAX_SUMMARY)).fetchall()
+                self._conn.execute(sql, (query, False, store._MAX_SUMMARY)).fetchall()
+                or self._conn.execute(sql, (query, True, store._MAX_SUMMARY)).fetchall()
             )
         found = [r[0] for r in rows]
         if len(found) > 100:
@@ -724,3 +703,34 @@ class Graph:
                     seen.add(target)
                     todo.append(target)
         return seen
+
+
+class WorkspaceView(msgspec.Struct, frozen=True):
+    graph: SourceGraph
+    entries: list[tuple[_evidence.Entry, str]]
+    gaps: tuple[IssueTag, ...]
+
+
+def open_workspace(
+    conn: sqlite3.Connection,
+    cfg: WorkspaceConfig,
+    *,
+    max_nodes: int,
+    max_links: int,
+    check: Callable[[], None],
+    compress: bool = True,
+    env: _evidence.WorkspaceEnv = _evidence.DEFAULT_ENV,
+) -> WorkspaceView:
+    generation, roots = store.check_workspace(conn, cfg)
+    gaps: list[IssueTag] = []
+    if any(not p.is_dir() for p in roots.values()):
+        gaps.append(("Historical only. Source offline.", 1, "offline"))
+    if db.meta(conn, "knowledge:gaps") not in ("", "[]"):
+        gaps.append(("Missing or stale evidence input. Check declarations.", 2, "stale"))
+    configured = {repo.id: Path(repo.root).expanduser() for repo in cfg.repos}
+    entries, entry_gaps = _evidence.read_entries(conn, roots, cfg.knowledge, configured, env)
+    gaps.extend((g.text, 1 if g.flag == "withheld" else 2, g.flag) for g in entry_gaps)
+    graph = SourceGraph(
+        conn, generation, max_nodes=max_nodes, max_links=max_links, check=check, compress=compress
+    )
+    return WorkspaceView(graph, entries, tuple(gaps))

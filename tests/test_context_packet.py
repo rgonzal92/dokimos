@@ -447,3 +447,30 @@ def test_route_before_tentative_reports(tmp_path: Path) -> None:
     assert "exact route ([withheld])" in redacted and "PrivateToken.js" not in redacted
     (editor / "Other.js").write_text((editor / "PrivateToken.js").read_text())
     assert "multiple declarations" in command(tmp_path, "context", route)
+
+
+def test_packet_injects_run_git(tmp_path: Path) -> None:
+    from dokimos.jira.client import Ticket
+    from dokimos.surface.context_packet import packet
+
+    cfg = workspace(tmp_path)
+    calls: list[tuple[str, ...]] = []
+
+    def fake_git(root: Path, *args: str) -> str | None:
+        calls.append((root.name, *args[:2]))
+        if args[0] == "log" and "--extended-regexp" in args and root.name == "web":
+            return "Orders.tsx\0"
+        return None
+
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        body = packet(
+            conn,
+            cfg,
+            "PROJ-9",
+            fetch_ticket=lambda *_: Ticket("Order screen", "Show orders", "", ""),
+            run_git=fake_git,
+        )
+    assert "web:Orders.tsx" in body and "/orders" in body
+    assert any(c[1] == "rev-parse" for c in calls) and any(
+        c[1:3] == ("log", "--extended-regexp") for c in calls
+    )

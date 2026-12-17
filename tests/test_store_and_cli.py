@@ -17,7 +17,8 @@ import pytest
 
 from diagnostics import record
 from dokimos.core.models import Finding, Locator
-from dokimos.store import db, evidence, findings, navigation
+from dokimos.store import db, findings, navigation
+from dokimos.store.codemap_store import _evidence as evidence
 from dokimos.surface import cli
 
 
@@ -634,17 +635,17 @@ def test_warning_pages(
         db.put(conn, "source:aliases", msgspec.json.encode(aliases[:-1]).decode())
         assert "Restart" in ask("--after", cursor, status=1)
 
-        def interrupt(saved: sqlite3.Connection, *unused: object) -> None:
+        def interrupt(saved: sqlite3.Connection, *unused: object, **kw: object) -> None:
             saved.set_progress_handler(lambda: 1, 1)
             saved.execute("SELECT 1")
 
-        with patch("dokimos.store.codemap_store.warning_groups", side_effect=interrupt):
+        with patch("dokimos.store.codemap_store.warnings", side_effect=interrupt):
             assert "timed out" in ask(status=1)
 
 
 def test_warning_breakdown_caps_twenty(conn: sqlite3.Connection) -> None:
     from dokimos.store import codemap_store as store
-    from dokimos.surface.map_report import breakdown
+    from dokimos.surface.map_report import _breakdown
 
     reasons = sorted(store.REASONS)[:7]
     rows = [
@@ -652,7 +653,7 @@ def test_warning_breakdown_caps_twenty(conn: sqlite3.Connection) -> None:
         for i, (ext, reason) in enumerate((ext, reason) for ext in ("ts", "tsx", "js") for reason in reasons)
     ]
     db.put(conn, "source:aliases", msgspec.json.encode(rows).decode())
-    summary = breakdown(conn, ["web"])
+    summary = _breakdown(store.warnings(conn, ["web"]))
     assert len(summary) == 21 and summary[-1].startswith("1 groups omitted")
 
 

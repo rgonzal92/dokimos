@@ -49,7 +49,7 @@ class _ImpactRun:
             CASE WHEN kind='api' AND length(attrs) BETWEEN 1 AND ?
               THEN json_extract(attrs,'$.owner') END
             FROM code_nodes WHERE kind!='unresolved'""",
-            (store.MAX_SUMMARY, store.MAX_SUMMARY),
+            (store._MAX_SUMMARY, store._MAX_SUMMARY),
         ):
             if missing:
                 self.unavailable.add(node)
@@ -77,7 +77,7 @@ class _ImpactRun:
             self.labels[node] += f" ({self.anchors[node]})"
 
     def format_chain(self, markers: Callable[..., str]) -> tuple[tuple[str, ...], tuple[str, ...]]:
-        included = store.ids(self.reachable)
+        included = store._ids(self.reachable)
         chain, rules = sorted(self.notes), []
         direct: list[tuple[int, str]] = []
         matches: list[tuple[str, str]] = []
@@ -90,9 +90,9 @@ class _ImpactRun:
             anchor = shown(f"{row['repo_id']}:{row['rel_path']}:{row['line']}")
             label = f"{row['kind']} {row['name']} ({anchor})"
             if row["kind"] == "api" and (endpoint := store._safe_symbol(row["attrs"])):
-                label = store.api_label(endpoint, anchor)
+                label = store._api_label(endpoint, anchor)
                 if row["node_id"] in self.endpoints:
-                    chain.extend(store.api_callers(self.conn, row["node_id"], endpoint))
+                    chain.extend(store._api_callers(self.conn, row["node_id"], endpoint))
             if row["kind"] in {"flag", "query_param", "storage_key", "guard"}:
                 rules.append(label)
                 continue
@@ -169,24 +169,24 @@ def compute_impact(
         batch = conn.execute(
             """SELECT src,dst,kind FROM code_edges WHERE src IN (SELECT value FROM json_each(?))
             AND kind NOT IN ('call','event') ORDER BY src,dst""",
-            (store.ids(pending),),
+            (store._ids(pending),),
         ).fetchall()
         edges.extend(batch)
         pending = {dst for _, dst, _ in batch} - sources
     # Rejected resolvers and failed aliases can warn even outside the matched paths.
-    alias_links: dict[int, store.Links] = {}
+    alias_links: dict[int, store._Links] = {}
     if has_links and db.meta(conn, "source:aliases") not in ("", "[]"):
         sql = (
             "SELECT key,value FROM meta WHERE key GLOB 'source:links:*' "
             "AND json_type(value,'$.failed_aliases') IS NOT NULL"
         )
         alias_links = {
-            int(k.split(":")[-1]): msgspec.json.decode(v, type=store.Links) for k, v in conn.execute(sql)
+            int(k.split(":")[-1]): msgspec.json.decode(v, type=store._Links) for k, v in conn.execute(sql)
         }
     if matched:
         sources.update(t.operations)
     sources.difference_update(alias_links)
-    links = alias_links | (store.load_links(conn, sources) if has_links and sources else {})
+    links = alias_links | (store._load_links(conn, sources) if has_links and sources else {})
     selected: dict[int, set[int]] = {}
     rejected: set[int] = set()
     warnings: dict[int, set[str]] = defaultdict(set)
@@ -195,11 +195,11 @@ def compute_impact(
             note for note, keys in fact.failed_aliases.items() if not t.targets_lower.isdisjoint(keys)
         )
         if fact.resolvers:
-            selected[key], leads, removed, unverified = store.selected(fact, t.unavailable)
+            selected[key], leads, removed, unverified = store._selected(fact, t.unavailable)
             fact.tentative.update(leads)
             rejected.update(removed & t.start)
             if unverified:
-                warnings[key].add(store.UNVERIFIED)
+                warnings[key].add(store._UNVERIFIED)
         warnings[key].update(fact.issues)
     if not matched:
         return Impact(chain=tuple(sorted(t.notes)))
@@ -214,7 +214,7 @@ def compute_impact(
             for i, n in enumerate(path):
                 info = links.get(n)
                 if info and i + 1 < len(path) and path[i + 1] in info.wrapped:
-                    label = store.wrapper(info.wrapped[path[i + 1]][1])
+                    label = store._wrapper(info.wrapped[path[i + 1]][1])
                     tags.add(f"[tentative: {label}]" if "permission" in label else f"[{label}]")
                 if info and i + 1 < len(path) and path[i + 1] in info.tentative:
                     tags.add(store._TENTATIVE)
@@ -295,7 +295,7 @@ def compute_impact(
     relevant.update(t.reachable)
     t.notes.update(note for n in relevant for note in warnings.get(n, set()))
     if rejected:
-        t.notes.add(store.UNVERIFIED)
+        t.notes.add(store._UNVERIFIED)
     if overflow:
         t.notes.add("partial: paths deeper than 6 links not checked. Check source.")
     chain, rules = t.format_chain(markers)

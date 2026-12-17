@@ -9,6 +9,7 @@ from ast_grep_py import SgNode
 
 from dokimos.codemap.ts._behavior import arguments, forwarding_route
 from dokimos.codemap.ts._projects import Projects
+from dokimos.core.models import AliasOrigin
 from dokimos.core.sanitize import PRIVATE
 
 LITERAL_IMPORT = re.compile(r"""import\(\s*['"]([^'"]+)['"]\s*\)""")
@@ -50,7 +51,7 @@ class Bindings(msgspec.Struct, omit_defaults=True):
     operations: dict[str, str] = {}
     lazy: dict[str, str] = {}
     dynamic: dict[str, str] = {}
-    aliases: dict[str, list[tuple[str, str]]] = {}
+    aliases: dict[str, list[AliasOrigin]] = {}
     errors: dict[str, str] = {}
     wrapped: dict[str, tuple[int, str]] = {}
     bases: dict[str, str] = {}
@@ -65,7 +66,7 @@ _DECL_NODE = frozenset(
     "function_declaration function_signature generator_function_declaration "
     "abstract_class_declaration class_declaration variable_declarator enum_declaration".split()
 )
-type _FollowResult = tuple[frozenset[tuple[str, str, int]], tuple[tuple[str, str], ...]]
+type _FollowResult = tuple[frozenset[tuple[str, str, int]], tuple[AliasOrigin, ...]]
 
 
 def expression_value(node: SgNode) -> SgNode:
@@ -341,7 +342,7 @@ class Resolver:
             if isinstance(cached, ValueError):
                 raise cached
             return cached
-        origins: list[tuple[str, str]] = []
+        origins: list[AliasOrigin] = []
         try:
             result = (frozenset(self.follow(dest, key, {}, origins)), tuple(origins))
         except ValueError as exc:
@@ -355,7 +356,7 @@ class Resolver:
         path: str,
         name: str,
         seen: dict[tuple[str, str], set[tuple[str, str, int]] | None],
-        origins: list[tuple[str, str]],
+        origins: list[AliasOrigin],
         depth: int = 0,
     ) -> set[tuple[str, str, int]]:
         if depth > 8 or len(seen) >= 64:
@@ -400,11 +401,11 @@ class Resolver:
                     raise ValueError(error or "external re-export")
                 matches = self.follow(dest, key, seen, origins, depth + 1)
                 if alias:
-                    origins.append((path, module + "#" + key + ":" + name))
+                    origins.append(AliasOrigin(path, module, key, name))
                 results.update(matches)
             except ValueError as exc:
                 if alias and not exc.args[1:]:
-                    raise ValueError(exc.args[0], (path, module + "#" + key + ":" + name)) from exc
+                    raise ValueError(exc.args[0], AliasOrigin(path, module, key, name)) from exc
                 raise
         runtime = {item for item in results if item[1] != "*"}
         results = runtime or set(sorted(results)[:1])
@@ -459,7 +460,7 @@ class Resolver:
 
         def resolve(module: str, key: str, handle: str) -> str:
             dest, error, alias = self.projects.resolve(path, module, opts)
-            origin = (path, module + "#" + key + ":" + handle)
+            origin = AliasOrigin(path, module, key, handle)
             raw = module + "#" + (handle if key in ("default", "*") else key)
             if not dest and not alias and not module.startswith(".") and not error:
                 return raw

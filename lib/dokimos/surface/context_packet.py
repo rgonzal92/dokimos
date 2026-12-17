@@ -6,7 +6,7 @@ from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import urljoin
 
-from dokimos.codemap.sync import MapChanged, git, sync_repos
+from dokimos.codemap.sync import GitRunner, MapChanged, git, sync_repos
 from dokimos.core.config import WorkspaceConfig
 from dokimos.core.sanitize import cap_lines, fence
 from dokimos.jira.client import Ticket, read_ticket, ticket_key
@@ -26,21 +26,13 @@ SECTIONS = (
 )
 
 
-def _touched(config: WorkspaceConfig, key: str) -> list[str]:
+def _touched(config: WorkspaceConfig, key: str, run_git: GitRunner | None = None) -> list[str]:
+    git_fn = git if run_git is None else run_git
+    grep = f"--grep=(^|[^[:alnum:]]){key}([^[:alnum:]]|$)"
+    args = ("log", "--extended-regexp", grep, "--format=", "--name-only", "-z", "--relative", "--", ".")
     paths: set[str] = set()
     for repo in config.repos:
-        log = git(
-            Path(repo.root).expanduser(),
-            "log",
-            "--extended-regexp",
-            f"--grep=(^|[^[:alnum:]]){key}([^[:alnum:]]|$)",
-            "--format=",
-            "--name-only",
-            "-z",
-            "--relative",
-            "--",
-            ".",
-        )
+        log = git_fn(Path(repo.root).expanduser(), *args)
         paths.update(f"{repo.id}:{p}" for p in (log or "").split("\0") if p)
     return sorted(paths)
 
@@ -59,12 +51,16 @@ def packet(
     *,
     sync: Callable[..., store.SyncResult] = sync_repos,
     fetch_ticket: Callable[..., Ticket] = read_ticket,
+    run_git: GitRunner | None = None,
 ) -> str:
+    sync_kwargs: dict[str, object] = {"knowledge": config.knowledge}
+    if run_git is not None:
+        sync_kwargs["run_git"] = run_git
     try:
         try:
-            stats = sync(conn, config.repos, knowledge=config.knowledge)
+            stats = sync(conn, config.repos, **sync_kwargs)
         except MapChanged:
-            stats = sync(conn, config.repos, knowledge=config.knowledge)
+            stats = sync(conn, config.repos, **sync_kwargs)
         mapping = f"parsed={stats.parsed} reused={stats.reused}"
         warning = (
             f"unresolved={stats.unresolved} alias={stats.alias} warnings={stats.warnings}"
@@ -79,9 +75,10 @@ def packet(
         warning = "[WARN] Source folder unavailable. Using the last saved map."
     key = ticket_key(target, config.jira)
     ticket = fetch_ticket(key, config.jira, paste) if key or paste is not None else Ticket(target, "", "", "")
-    touched = _touched(config, key) if key else []
+    touched = _touched(config, key, run_git) if key else []
     if mapping != "fallback":
-        return _render(conn, config, ticket, target, key, paste, touched, mapping, warning, True)
+        with db.read(conn):
+            return _render(conn, config, ticket, target, key, paste, touched, mapping, warning, True)
 
     with db.read(conn):
         try:

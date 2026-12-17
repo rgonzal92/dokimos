@@ -7,7 +7,7 @@ import sqlite3
 import stat
 import subprocess
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from blake3 import blake3
@@ -17,9 +17,10 @@ from dokimos.core.config import KnowledgeInput, Repo
 from dokimos.core.files import regular_file
 from dokimos.core.models import Symbol
 from dokimos.store import codemap_store as store
-from dokimos.store import db, evidence
 from dokimos.store.codemap_store import MapChanged as MapChanged
 from dokimos.store.codemap_store import SyncResult as SyncResult
+
+type GitRunner = Callable[..., str | None]
 
 EXTRACTION_REVISION = 1
 SKIP = {".git", ".dokimos", "node_modules", "dist", "build", "bin", "obj", ".venv"}
@@ -41,8 +42,10 @@ def git(root: Path, *args: str) -> str | None:
     return None
 
 
-def _files(root: Path) -> Iterator[str]:
-    tracked = git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ".")
+def _files(root: Path, run_git: GitRunner | None = None) -> Iterator[str]:
+    tracked = (run_git or git)(
+        root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "."
+    )
     if tracked is not None:
         yield from sorted(set(tracked.split("\0")) - {""})
     else:
@@ -66,10 +69,10 @@ def _present(file: Path) -> bool:
         return False
 
 
-def _scan(root: Path) -> Iterator[tuple[str, Path, os.stat_result]]:
+def _scan(root: Path, run_git: GitRunner | None = None) -> Iterator[tuple[str, Path, os.stat_result]]:
     # Recheck directories on the pre-commit scan, including replacements during parsing.
     direct: dict[tuple[Path, int, int], bool] = {}
-    for path in _files(root):
+    for path in _files(root, run_git):
         if SKIP.intersection(path.split("/")):
             continue
         ext = os.path.splitext(path)[1]
@@ -95,8 +98,8 @@ def _scan(root: Path) -> Iterator[tuple[str, Path, os.stat_result]]:
             yield path, file, info
 
 
-def _inputs(root: Path) -> Iterator[str]:
-    return (path for path, _, _ in _scan(root))
+def _inputs(root: Path, run_git: GitRunner | None = None) -> Iterator[str]:
+    return (path for path, _, _ in _scan(root, run_git))
 
 
 def _test(path: str, role: str) -> bool:
@@ -122,7 +125,12 @@ def sync_repos(
     repos: tuple[Repo, ...],
     full: bool = False,
     knowledge: tuple[KnowledgeInput, ...] = (),
+    *,
+    run_git: GitRunner | None = None,
+    now: Callable[[], int] | None = None,
+    env: store.WorkspaceEnv = store.DEFAULT_ENV,
 ) -> SyncResult:
+    git_fn = git if run_git is None else run_git
     cursor = store.load_sync_cursor(
         conn,
         full=full,
@@ -130,54 +138,46 @@ def sync_repos(
         interface_schema=dict[str, dict[str, ts.Module]],
     )
     old = dict(cursor.old_files)
-    manifest: list[tuple[str, str, str]] = []
     versions: dict[Path, tuple[int, int, int]] = {}
     probes: dict[Path, bool] = {}
-    files: dict[str, dict[str, int]] = {}
-    updated: dict[str, tuple[str, str, str | None]] = {}
-    changes: list[store.FileChange] = []
-    interfaces: dict[str, dict[str, ts.Module]] = {}
-    aliases: dict[tuple[str, str], dict[str, list[tuple[str, str]]]] = {}
-    errors: dict[tuple[str, str], dict[str, str]] = {}
-    configs = []
-    reused = 0
+    batch = store.SyncBatch(repos, knowledge, full)
     for repo in repos:
         root = Path(repo.root).expanduser().resolve(strict=True)
         if not root.is_dir():
             raise NotADirectoryError(root)
-        updated[repo.id] = (str(root), repo.role, git(root, "rev-parse", "HEAD"))
+        state = store.RepoState(str(root), repo.role, git_fn(root, "rev-parse", "HEAD"))
+        batch.updated_repos[repo.id] = state
+        prior = cursor.previous_repos.get(repo.id)
+        same_repo = prior is not None and (prior.root, prior.role) == (state.root, state.role)
         repo_cached: dict[str, ts.Module] = cursor.prior_interfaces.get(repo.id, {})
         settings: dict[str, bytes] = {}
         assets: set[str] = set()
         ts_changed: dict[str, str] = {}
         ts_unchanged: list[str] = []
         ts_digests: dict[str, str] = {}
-        for path, file, info in _scan(root):
+        for path, file, info in _scan(root, git_fn):
             versions[file] = (info.st_ino, info.st_size, info.st_ctime_ns)
             if file.suffix in ASSETS and not config_file(file.name):
                 assets.add(path)
-                configs.append((repo.id, path, "asset"))
+                batch.configs.append((repo.id, path, "asset"))
                 continue
             if path.endswith(".json"):
                 data = b""
                 if not stat.S_ISLNK(info.st_mode):
                     with regular_file(file) as fd, os.fdopen(fd, "rb", closefd=False) as stream:
                         data = stream.read(262145)
-                configs.append((repo.id, path, blake3(data).hexdigest()))
+                batch.configs.append((repo.id, path, blake3(data).hexdigest()))
                 settings[path] = data if len(data) <= 262144 else b""
                 continue
             data = file.read_bytes()
             digest = blake3(data).hexdigest()
-            manifest.append((repo.id, path, digest))
+            batch.manifest.append((repo.id, path, digest))
             test = _test(path, repo.role)
             same = (
-                not full
-                and (test or not cursor.upgrade)
-                and cursor.previous_repos.get(repo.id, ())[:2] == updated[repo.id][:2]
-                and old.get((repo.id, path)) == digest
+                not full and (test or not cursor.upgrade) and same_repo and old.get((repo.id, path)) == digest
             )
             if test:
-                counts = files.setdefault(repo.id, {})
+                counts = batch.test_files.setdefault(repo.id, {})
                 same = same and path in cursor.test_files.get(repo.id, {})
                 if same:
                     counts[path] = cursor.test_files[repo.id][path]
@@ -190,12 +190,12 @@ def sync_repos(
                 continue
             if same:
                 del old[repo.id, path]
-                reused += 1
+                batch.reused += 1
                 continue
             symbols, seeds, skipped = parse_file(path, repo.role, data.decode("utf-8-sig", errors="replace"))
             if test:
-                files[repo.id][path] = skipped
-            changes.append((repo.id, path, digest, file.suffix[1:], symbols, seeds))
+                batch.test_files[repo.id][path] = skipped
+            batch.changes.append(store.FileExtract(repo.id, path, digest, file.suffix[1:], symbols, seeds))
 
         def excluded(candidate: str, base: Path = root) -> bool:
             path = Path(candidate)
@@ -212,35 +212,27 @@ def sync_repos(
         extracted = ts.analyze_repo(
             ts_changed, ts_unchanged, settings, assets, repo_cached, read_source, excluded
         )
-        interfaces[repo.id] = extracted.interfaces
+        batch.interfaces[repo.id] = extracted.interfaces
         for path, alias_map in extracted.aliases.items():
-            aliases[repo.id, path] = alias_map
+            batch.aliases[repo.id, path] = alias_map
         for path, error_map in extracted.errors.items():
-            errors[repo.id, path] = error_map
+            batch.errors[repo.id, path] = error_map
         for path in extracted.reused:
             del old[repo.id, path]
-            reused += 1
+            batch.reused += 1
         for path, symbols in extracted.symbols.items():
-            changes.append((repo.id, path, ts_digests[path], Path(path).suffix[1:], symbols, []))
-    prepared = evidence.prepare(conn, knowledge, repos, updated, manifest)
-    probes_ok = sorted(str(file) for file, present in probes.items() if present)
-    fingerprint = db.fingerprint(
-        evidence.REVISION, updated, manifest, configs, knowledge, prepared.published, prepared.gaps, probes_ok
-    )
-    refresh = (
-        bool(changes)
-        or bool(old)
-        or updated != cursor.previous_repos
-        or full
-        or not cursor.test_revision_ok
-        or fingerprint != cursor.generation
-    )
+            batch.changes.append(
+                store.FileExtract(repo.id, path, ts_digests[path], Path(path).suffix[1:], symbols)
+            )
+    batch.probes = sorted(str(file) for file, present in probes.items() if present)
+    batch.deleted_files = tuple(old)
+    plan = store.prepare_sync(conn, cursor, batch, env=env)
     churn: Counter[tuple[str, str]] = Counter()
     history: dict[str, str] = {}
-    if refresh:
+    if plan.refresh:
         log_args = ("log", "--since=30 days ago", "--format=", "--name-only", "-z", "--relative", "--", ".")
-        for key, (folder, _, _) in updated.items():
-            log = git(Path(folder), *log_args)
+        for key, state in batch.updated_repos.items():
+            log = git_fn(Path(state.root), *log_args)
             if log is None:
                 history[key] = "unavailable"
                 continue
@@ -250,27 +242,9 @@ def sync_repos(
         # Check inputs after the slow parse/history pass and serialize competing publications.
         current = {
             file: (info.st_ino, info.st_size, info.st_ctime_ns)
-            for folder, _, _ in updated.values()
-            for _, file, info in _scan(Path(folder))
+            for state in batch.updated_repos.values()
+            for _, file, info in _scan(Path(state.root), git_fn)
         }
         if current != versions or any(_present(p) != present for p, present in probes.items()):
             raise MapChanged("Map inputs changed")
-    return store.commit_sync(
-        conn,
-        cursor,
-        refresh=refresh,
-        fingerprint=fingerprint,
-        repos=repos,
-        knowledge=knowledge,
-        prepared=prepared,
-        updated_repos=updated,
-        deleted_files=old.keys(),
-        changes=changes,
-        interfaces=interfaces,
-        churn=churn,
-        history=history,
-        aliases=aliases,
-        errors=errors,
-        test_files=files,
-        reused=reused,
-    )
+    return store.commit_sync(conn, plan, churn=churn, history=history, now=now, env=env)
