@@ -30,6 +30,7 @@ Use a direct plugin data path without symbolic links. Keep the data folder, its 
 - If packages changed or the installation cannot be verified, run `/dokimos:setup`. Installing a separate copy requires your approval. Declining leaves the old copy intact.
 - If your saved map comes from 0.1.9 through 0.1.18, run `/dokimos:map` once. A normal sync refreshes the saved definitions and links.
 - `/dokimos:explore` is now `/dokimos:bug-hunt`. Old reports in `.dokimos/runs/` stay readable.
+- `/dokimos:map <phrase>` still works for this release. Use `/dokimos:explain <phrase>` instead.
 - If browser tools still show an older release, save drafts before reconnecting through `/mcp`. Checking the version alone never needs a browser reset or sign-in.
 
 When comparing an external wrapper with the plugin, run both from the same
@@ -43,7 +44,9 @@ you change folders. Keep local paths private. Old cached copies need no cleanup.
 
 Type these commands yourself in Claude Code and check the Dokimos tools in `/mcp` when prompted.
 
-- `/dokimos:map` refreshes the source map. Add a phrase or route to [explain saved behavior](docs/knowledge.md) without refreshing.
+- `/dokimos:map` refreshes the source map.
+- `/dokimos:explain side panel` [explains saved behavior](docs/knowledge.md) without refreshing the map.
+- `/dokimos:impact src/Panel.tsx` lists the pages and rules a change can affect.
 - `/dokimos:bug-hunt /orders` hunts for defects on a route.
 - `/dokimos:test PROJ-123` verifies a ticket. Jira access is read-only.
 - `/dokimos:audit` reviews tool use, cache reuse and avoidable work in your latest run.

@@ -1,11 +1,11 @@
 # Explain a feature from the saved map
 
 Run `/dokimos:map` to index the configured repositories. Then try
-`/dokimos:map side panel when clicking a signal`. This plans checks offline.
+`/dokimos:explain side panel when clicking a signal`. This explains saved behavior offline.
 It can return several candidates or a gap. To review a particular screen use its route.
 
 The direct commands below start in the application workspace. Use the launcher
-prefix in the [map skill](../skills/map/SKILL.md) in an installed plugin.
+prefix in the [explain skill](../skills/explain/SKILL.md) in an installed plugin.
 For manual use, see the [terminal shortcut](../skills/map/terminal.md)
 and [how to compare builds](../README.md#updates).
 
