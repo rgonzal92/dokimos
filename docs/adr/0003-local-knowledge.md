@@ -26,3 +26,11 @@ measured quality or cost problem. Compare exact indexed traversal with richer
 analysis using the same evidence and budgets. A future change to the schema
 needs a separate migration decision, exclusive maintenance, backup and restore
 testing including audit and browser clients.
+
+## Amendment (2026-12-17)
+
+Consistent with the ADR-0001 amendment, read-only saved-map queries (`find`,
+`trace`, `impact`, `unresolved`) may also be served over the existing stdio MCP
+connection via `map_query`. It reuses the exact same `db.snapshot()` read
+queries, budgets, and fenced output formatters as the direct CLI commands
+without introducing a separate background service, schema change, or write path.

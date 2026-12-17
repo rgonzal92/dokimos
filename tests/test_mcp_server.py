@@ -74,7 +74,7 @@ async def test_conversation(tmp_path: Path) -> None:
         client.send(method="notifications/initialized")
         assert (await client.request("ping", "alive"))["result"] == {}
         tools = (await client.request("tools/list", 1))["result"]["tools"]
-        assert [t["name"] for t in tools] == ["browser_act", "browser_snapshot", "browser_reset"]
+        assert [t["name"] for t in tools] == ["browser_act", "browser_snapshot", "browser_reset", "map_query"]
         for tool in tools:
             assert all(
                 term in tool["description"]
@@ -82,6 +82,7 @@ async def test_conversation(tmp_path: Path) -> None:
             )
         assert tools[0]["inputSchema"]["required"] == ["steps"]
         assert "required" not in tools[2]["inputSchema"]
+        assert tools[3]["inputSchema"]["required"] == ["mode"]
         schema = tools[1]["inputSchema"]
         assert schema == {
             "type": "object",
@@ -93,7 +94,8 @@ async def test_conversation(tmp_path: Path) -> None:
                 "info_only": {"type": "boolean"},
             },
         }
-        assert len(msgspec.json.encode(tools)) < 1200
+        assert len(msgspec.json.encode(tools[:3])) < 1200
+        assert len(msgspec.json.encode(tools[3])) <= 600
         assert "info_only" in check_usage(await client.tool("browser_snapshot", info_only=True))
         assert not descendants(client.proc.pid)
         assert not (tmp_path / ".dokimos/state.db").exists()
@@ -559,7 +561,11 @@ position=1
     async with launch(tmp_path) as client:
         tools = (await client.request("tools/list"))["result"]["tools"]
         ops = tools[0]["inputSchema"]["properties"]["steps"]["items"]["properties"]["op"]["enum"]
-        assert "field_state" in ops and len(msgspec.json.encode(tools)) < 1200
+        assert (
+            "field_state" in ops
+            and len(msgspec.json.encode(tools[:3])) < 1200
+            and len(msgspec.json.encode(tools[3])) <= 600
+        )
         await client.tool("browser_reset", reload_auth=False)
         populate = """() => {
             document.body.innerHTML = `<section data-testid="dialog"><div data-testid="line">
@@ -720,3 +726,81 @@ async def test_eof_does_not_cancel_slow_browser_close(
         monkeypatch.setattr(sys, "stdin", type("Stdin", (), {"buffer": fake_stdin})())
         await mcp_server._serve(mcp_server.Server(tmp_path / "unused.db", browser=SlowCloseBrowser()))
     assert closed
+
+
+async def test_map_query_cli_parity_read_only_and_no_browser(tmp_path: Path) -> None:
+    from contextlib import closing
+
+    from dokimos.store import db
+    from sample_code import command, workspace
+
+    def strip_ms(text: str) -> str:
+        return re.sub(r" ms=\d+$", "", text.rstrip("\n"))
+
+    workspace(tmp_path)
+    async with launch(tmp_path) as client:
+        await client.request("initialize", protocolVersion="2024-11-05", capabilities={})
+        client.send(method="notifications/initialized")
+
+        # Missing map: fails cleanly without creating state.db or spawning Playwright.
+        missing = await client.tool("map_query", mode="trace", target="/orders", error=True)
+        assert "No saved map" in missing
+        assert not (tmp_path / ".dokimos/state.db").exists()
+        assert not descendants(client.proc.pid)
+
+        # Sync via CLI, then snapshot DB state.
+        command(tmp_path, "map", "sync")
+        db_path = tmp_path / ".dokimos/state.db"
+        with closing(db.connect(db_path)) as conn:
+            before_dump = list(conn.iterdump())
+
+        # Byte-identical parity with CLI across find, trace (route/setting/cite), impact, unresolved.
+        from typing import Any
+
+        cases: list[tuple[dict[str, Any], tuple[str, ...]]] = [
+            ({"mode": "find", "target": "StatusBadge"}, ("find", "--", "StatusBadge")),
+            ({"mode": "trace", "target": "/orders"}, ("trace", "--", "/orders")),
+            ({"mode": "trace", "setting": "preview"}, ("trace", "--setting", "preview")),
+            ({"mode": "impact", "target": "StatusBadge", "top": 2}, ("impact", "StatusBadge", "--top", "2")),
+            ({"mode": "unresolved", "source": 1}, ("map", "unresolved", "--source", "1")),
+            (
+                {"mode": "unresolved", "source": 1, "files": True, "details": True},
+                ("map", "unresolved", "--source", "1", "--files", "--details"),
+            ),
+        ]
+        for mcp_args, cli_args in cases:
+            got = await client.tool("map_query", **mcp_args)
+            expected = command(tmp_path, *cli_args)
+            assert strip_ms(got) == strip_ms(expected), (mcp_args, cli_args)
+
+        # Cite proof parity.
+        route_out = await client.tool("map_query", mode="trace", target="/orders")
+        cite_match = re.search(r"Proof --cite (\S+)", route_out)
+        assert cite_match
+        cite_got = await client.tool("map_query", mode="trace", cite=cite_match[1], page=1)
+        cite_exp = command(tmp_path, "trace", "--cite", cite_match[1], "--page", "1")
+        assert strip_ms(cite_got) == strip_ms(cite_exp)
+
+        # Warm route trace latency over stdio MCP (excluding cold import).
+        timings = []
+        for _ in range(10):
+            t0 = time.perf_counter()
+            await client.tool("map_query", mode="trace", target="/orders")
+            timings.append((time.perf_counter() - t0) * 1000)
+        timings.sort()
+        assert timings[len(timings) // 2] < 50.0
+
+        # Invalid arguments stay sanitized (never echoing untrusted strings).
+        bad_mode = await client.request(
+            "tools/call", 99, name="map_query", arguments={"mode": "secret_bad_mode"}
+        )
+        assert bad_mode["error"]["code"] == -32602 and "secret_bad_mode" not in bad_mode["error"]["message"]
+        bad_combo = await client.tool(
+            "map_query", mode="trace", target="/orders", setting="secret_val", error=True
+        )
+        assert "secret_val" not in bad_combo
+
+        # Zero Playwright processes spawned and zero SQLite writes performed.
+        assert not descendants(client.proc.pid)
+        with closing(db.connect(db_path)) as conn:
+            assert list(conn.iterdump()) == before_dump
