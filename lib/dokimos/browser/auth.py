@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 
 LOGIN_TIMEOUT = 600
 LOGIN = "Run /dokimos:setup for personal auth login, then call browser_reset(reload_auth=true)."
+SETUP = "Run /dokimos:setup and check .dokimos/config.toml."
 SAVED_WRITE_QUIET = 0.1
 SAVED_WRITE_DRAIN = 8.0
 SAVED_WRITE_GRACE = 0.3

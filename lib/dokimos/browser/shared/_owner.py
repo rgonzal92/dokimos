@@ -18,7 +18,9 @@ import msgspec
 from playwright.async_api import BrowserContext, CDPSession, Error, Page, Playwright, async_playwright
 
 from dokimos.browser import auth
-from dokimos.browser.registry import (
+from dokimos.browser.session import SAVED_EXPIRY, TAB_STOP, LivePage
+from dokimos.browser.shared._protocol import LIMIT, LOST, STARTUP, Hello, Reply, Request, receive, send
+from dokimos.browser.shared._registry import (
     BLOCKED,
     BUSY,
     MISMATCH,
@@ -30,10 +32,8 @@ from dokimos.browser.registry import (
     peer,
     require_native,
 )
-from dokimos.browser.session import SAVED_EXPIRY, TAB_STOP, LivePage
-from dokimos.browser.shared import LIMIT, LOST, SETUP, STARTUP, Hello, Reply, Request, send
 from dokimos.core.config import WorkspaceConfig, load_config
-from dokimos.core.models import Act, Snapshot
+from dokimos.core.models import Snapshot
 from dokimos.store import db
 
 UNRESOLVED = "Shared browser cleanup unresolved. Do not remove locks. Use /dokimos:setup."
@@ -290,7 +290,7 @@ class Owner:
 
     async def start_page(self, login: bool, notice: Callable[[str], None]) -> None:
         if DATABASE.is_symlink() or DATABASE.parent.is_symlink():
-            raise ValueError(SETUP)
+            raise ValueError(auth.SETUP)
         self._profile = self.resources.enter_context(auth.profile(self.cfg, login))
         self._profile_info = self._profile.lstat()
         self._conn = self.resources.enter_context(closing(db.connect(DATABASE)))
@@ -406,14 +406,12 @@ class Owner:
             self._live.clear_snapshot()
             return Reply(error=reason, detach=self._live.expired)
         elif request.action == "snapshot":
-            args = msgspec.convert(request.args, type=Snapshot)
-            reply = Reply(await self._live.snapshot(args))
+            reply = Reply(await self._live.snapshot(request.snapshot or Snapshot()))
             if reason := self.stopped():
                 self._live.clear_snapshot()
                 return Reply(error=reason, detach=self._live.expired)
-        elif request.action == "act":
-            act = msgspec.convert(request.args, type=Act)
-            result = await self._live.act(act)
+        elif request.action == "act" and request.act is not None:
+            result = await self._live.act(request.act)
             if reason := self.stopped():
                 self._live.clear_snapshot()
                 result = msgspec.structs.replace(
@@ -436,7 +434,7 @@ class Owner:
         except (OSError, ValueError) as exc:
             if attached and request.action in ("snapshot", "act"):
                 return self.cfg
-            raise ValueError(SETUP) from exc
+            raise ValueError(auth.SETUP) from exc
         if Identity.current(cfg, self.record.identity.build) != self.record.identity:
             raise ValueError(MISMATCH)
         require_native(cfg)
@@ -471,7 +469,7 @@ class Owner:
                 return Reply(error="Login timed out.")
             return Reply(error=LOGIN if control else RESET)
         except msgspec.ValidationError:
-            return Reply(error=SETUP)
+            return Reply(error=auth.SETUP)
         except ValueError as exc:
             return Reply(error=str(exc))
         finally:
@@ -540,15 +538,16 @@ class Owner:
                 return
             async with asyncio.timeout(STARTUP):
                 pid = peer(writer.get_extra_info("socket"))
-                hello = msgspec.json.decode(await reader.readuntil(), type=Hello)
+                hello = await receive(reader, Hello)
                 first = bool(self.challenge)
                 self.authenticate(pid, hello)
                 send(writer, Reply("ready"))
-                line = await reader.readuntil()
+                request = await receive(reader, Request)
             while True:
-                request = msgspec.json.decode(line, type=Request)
-                if (request.action == "release") != (hello.identity is None) or (
-                    request.args and request.action not in ("snapshot", "act")
+                if (
+                    (request.action == "release") != (hello.identity is None)
+                    or (request.act is not None) != (request.action == "act")
+                    or (request.snapshot is not None and request.action != "snapshot")
                 ):
                     raise ValueError(BLOCKED)
                 if not self._live and not first:
@@ -556,7 +555,7 @@ class Owner:
                 first = False
                 if not await self.dispatch(reader, writer, request):
                     break
-                line = await reader.readuntil()
+                request = await receive(reader, Request)
         except (OSError, EOFError, asyncio.LimitOverrunError, msgspec.DecodeError):
             pass
         except ValueError as exc:
