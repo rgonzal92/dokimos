@@ -11,7 +11,7 @@ import msgspec
 from playwright.async_api import Error, Frame, JSHandle, Locator, Page
 
 from dokimos.core.config import FieldRule
-from dokimos.core.models import FieldState
+from dokimos.core.models import Act, FieldState
 from dokimos.core.sanitize import evidence_text, fence, mask
 
 # A snapshot ID is "s" and the generation number, as captures write it.
@@ -19,18 +19,23 @@ _SNAPSHOT_ID = r"s\d+"
 _REF_TOKEN = re.compile(rf"(?:{_SNAPSHOT_ID}:)?(?:f\d+(?:e\d+)?|e\d+)")
 
 
-def qualify(token: str | None, snapshot_id: str | None) -> str | None:
+def _split(token: str) -> tuple[str, str]:
+    """Split a full ref, cursor or scope into its snapshot ID and the part after the first colon."""
+    generation, _, rest = token.partition(":")
+    return generation, rest
+
+
+def _qualify(token: str | None, snapshot_id: str | None) -> str | None:
     """Give a short ref its snapshot ID. Leave selectors, saved names and full refs as written."""
     if snapshot_id is not None and not re.fullmatch(_SNAPSHOT_ID, snapshot_id):
         raise ValueError("Copy snapshot_id from the first line of a snapshot, such as s12.")
     if token is None or not _REF_TOKEN.fullmatch(token):
         return token
-    generation, _, short = token.rpartition(":")
-    if not generation:
+    if ":" not in token:
         if snapshot_id is None:
             raise ValueError("Add snapshot_id from the snapshot's first line to use short refs.")
-        return f"{snapshot_id}:{short}"
-    if snapshot_id not in (None, generation):
+        return f"{snapshot_id}:{token}"
+    if snapshot_id not in (None, _split(token)[0]):
         raise ValueError("Ref is from a different snapshot than snapshot_id. Use one snapshot per call.")
     return token
 
@@ -235,7 +240,7 @@ class Snapshot:
             await asyncio.gather(*self._cleanup)
 
     def _invalid(self, token: str, *, cursor: bool = False) -> ValueError:
-        generation = token.partition(":")[0]
+        generation = _split(token)[0]
         current = generation == self._generation and bool(generation)
         reason = self._reason if generation and generation == self._previous else "unknown"
         if cursor:
@@ -246,16 +251,27 @@ class Snapshot:
             return ValueError("Unlisted token. Use an emitted ref or the separate scope beside iframe.")
         return ValueError(f"Stale reference ({reason}). Take a new snapshot.")
 
-    def require_current(self, snapshot_id: str) -> None:
-        if snapshot_id != self._generation:
-            raise self._invalid(snapshot_id)
+    def qualify(self, cmd: Act) -> Act:
+        """Give short refs in the steps the call's snapshot ID, which must then be the current snapshot."""
+        steps = [
+            msgspec.structs.replace(
+                step,
+                target=step.target if step.op in ("goto", "eval") else _qualify(step.target, cmd.snapshot_id),
+                scope=_qualify(scope, cmd.snapshot_id) if isinstance(scope := step.scope, str) else scope,
+            )
+            for step in cmd.steps
+        ]
+        # snapshot_id is checked only when it gave a short ref its ID.
+        if steps != cmd.steps and cmd.snapshot_id and cmd.snapshot_id != self._generation:
+            raise self._invalid(cmd.snapshot_id)
+        return msgspec.structs.replace(cmd, steps=steps)
 
     def resolve_ref(self, target: str, scope: str | None) -> tuple[Locator, str, str] | None:
         if target in self._refs:
             if scope is not None:
                 raise ValueError("Use the reference alone. It already includes its scope.")
             role, name = self._refs[target]
-            return self.page.get_by_ref(target.partition(":")[2]), role, name
+            return self.page.get_by_ref(_split(target)[1]), role, name
         if _REF_TOKEN.fullmatch(target):
             if target in self._frames:
                 raise ValueError("Put the frame in steps[i].scope and use an explicit selector.")
@@ -273,7 +289,7 @@ class Snapshot:
             raise self._invalid(scope)
         if not allow_iframe_owner and self._refs[scope][0] == "iframe":
             raise ValueError("Iframe owner. Use the separate frame scope beside iframe.")
-        return self.page.get_by_ref(scope.partition(":")[2])
+        return self.page.get_by_ref(_split(scope)[1])
 
     async def observe_field(
         self,
@@ -288,7 +304,7 @@ class Snapshot:
             await check()
             if pin and target in self._delivered and read_rule() == pin.rule:
                 async with asyncio.timeout(3):
-                    observed = await pin.observe(target.partition(":")[2])
+                    observed = await pin.observe(_split(target)[1])
                 await check()
                 if pin is self._pin and read_rule() == pin.rule:
                     return observed
@@ -306,7 +322,11 @@ class Snapshot:
         find: str | None = None,
         *,
         rule: FieldRule | None = None,
+        snapshot_id: str | None = None,
     ) -> str:
+        # A cursor already names its snapshot, so snapshot_id is ignored and the cursor rules apply.
+        if cursor is None:
+            scope = _qualify(scope, snapshot_id)
         if not 1 <= max_lines <= 200:
             raise ValueError("Use 1 to 200 snapshot lines.")
         if find is not None and not 1 <= len(find.strip()) <= 80:
@@ -317,7 +337,7 @@ class Snapshot:
             raise ValueError("Invalid cursor combination. Use cursor alone.")
         elif cursor != self._cursor:
             raise self._invalid(cursor, cursor=True)
-        start = int(cursor.split(":")[1]) if cursor else 0
+        start = int(_split(cursor)[1]) if cursor else 0
         end = start
         size = 0
         while end < len(self._rows) and end - start < max_lines:
@@ -357,7 +377,7 @@ class Snapshot:
     def _register(self, token: _Token) -> None:
         self._refs[token.ref] = token.role, token.name
         if token.frame:
-            self._frames[token.frame] = token.ref.partition(":")[2]
+            self._frames[token.frame] = _split(token.ref)[1]
 
     async def _render(
         self, intents: list[str], scope: str | None, query: str, rule: FieldRule | None
