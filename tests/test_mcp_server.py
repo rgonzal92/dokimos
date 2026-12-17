@@ -137,10 +137,9 @@ async def test_conversation(tmp_path: Path) -> None:
         tools = (await client.request("tools/list", 1))["result"]["tools"]
         assert [t["name"] for t in tools] == ["browser_act", "browser_snapshot", "browser_reset", "map_query"]
         for tool in tools:
-            assert all(
-                term in tool["description"]
-                for term in ("user", "/dokimos:test", "/dokimos:bug-hunt", "prerequisites")
-            )
+            assert all(term in tool["description"] for term in ("user", "/dokimos:test", "/dokimos:bug-hunt"))
+            # The setup skill covers what reset closes, which keeps the browser tools within budget.
+            assert ("prerequisites" in tool["description"]) == (tool["name"] != "browser_reset")
         assert tools[0]["inputSchema"]["required"] == ["steps"]
         assert "required" not in tools[2]["inputSchema"]
         assert tools[3]["inputSchema"]["required"] == ["mode"]
@@ -157,7 +156,7 @@ async def test_conversation(tmp_path: Path) -> None:
             },
         }
         assert tools[0]["inputSchema"]["properties"]["snapshot_id"] == {"type": "string"}
-        assert len(msgspec.json.encode(tools[:3])) < 1250
+        assert len(msgspec.json.encode(tools[:3])) < 1200
         assert len(msgspec.json.encode(tools[3])) <= 600
         assert "info_only" in check_usage(await client.tool("browser_snapshot", info_only=True))
         assert not descendants(client.proc.pid)
@@ -636,7 +635,7 @@ position=1
         ops = tools[0]["inputSchema"]["properties"]["steps"]["items"]["properties"]["op"]["enum"]
         assert (
             "field_state" in ops
-            and len(msgspec.json.encode(tools[:3])) < 1250
+            and len(msgspec.json.encode(tools[:3])) < 1200
             and len(msgspec.json.encode(tools[3])) <= 600
         )
         await client.tool("browser_reset", reload_auth=False)
