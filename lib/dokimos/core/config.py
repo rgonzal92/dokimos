@@ -201,6 +201,33 @@ def regular_file(path: Path) -> Iterator[int]:
         os.close(fd)
 
 
+def read_allowlist(name: str, *, create_dir: bool = False) -> set[str]:
+    """Read an owner-only 0600 SHA-256 allowlist under personal_storage()."""
+    root = personal_storage(create=create_dir)
+    if create_dir:
+        root.mkdir(mode=0o700, exist_ok=True)
+    parent = root.lstat()
+    if parent.st_uid != os.getuid() or parent.st_mode != stat.S_IFDIR | 0o700:
+        raise PermissionError(f"Unsafe ownership, type or permissions on {root.name}")
+    with regular_file(root / name) as fd:
+        info = os.fstat(fd)
+        if (
+            info.st_uid != os.getuid()
+            or info.st_nlink != 1
+            or stat.S_IMODE(info.st_mode) != 0o600
+            or info.st_size > 65536
+        ):
+            raise PermissionError(f"Unsafe ownership, type or permissions on {name}")
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            data = stream.read(65537)
+        if len(data) > 65536:
+            raise PermissionError(f"Oversize {name}")
+    lines = data.decode("ascii").splitlines() if data.isascii() else None
+    if lines is None or any(not re.fullmatch("[0-9a-f]{64}", line) for line in lines):
+        raise ValueError(f"Invalid {name}. Use one SHA-256 per line.")
+    return set(lines)
+
+
 def _setting_hint(error: ValueError) -> str:
     # Show only a known section, never a TOML fragment or an unknown key.
     match = re.search(r" - at `\$\.([a-z_]+)(?:[.\[`])", str(error))

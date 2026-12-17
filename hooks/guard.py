@@ -7,8 +7,7 @@ try:
     event = json.load(sys.stdin)
 except ValueError:
     sys.exit()
-tool = event.get("tool_name", "") if isinstance(event, dict) else ""
-decision = ""
+tool, decision = event.get("tool_name", "") if isinstance(event, dict) else "", ""
 if re.match(r"mcp__.*(jira|atlassian)", tool, re.I):
     if not re.match(r"^(get|search|list)(?:_|[A-Z]|$)", tool.split("__")[-1]):
         decision = "deny"
@@ -21,12 +20,13 @@ if tool == "Bash":
         if token[0] not in ";&|\n":
             if not args and re.match(r"^(sudo|env|command|exec|--)$|^\w+=", token):
                 continue
-            args.append(token.strip("'\""))
+            args.append(token)
             continue
         if not args:
             continue
-        cmd, rest, args = os.path.basename(args[0]), " ".join(args[1:]), []
-        if cmd == "acli" and not re.search(r"^version$|(^| )(-h|--help|--version)( |$)", rest):
+        cmd, raw, args = os.path.basename(args[0].strip("'\"")), args[1:], []
+        rest = " ".join(t.strip("'\"") for t in raw)
+        if cmd == "acli" and rest != "version" and not ({"-h", "--help", "--version"} & set(raw)):
             read = r"jira (workitem (view|search|(comment|link|attachment) list)|project (view|list))"
             if not re.match(rf"({read}|(jira )?auth status)( |$)", rest):
                 decision = "deny"
@@ -37,9 +37,10 @@ if tool == "Bash":
         git = r"(push .*?(-f\b|--force)|clean .*?-\w*f|reset .*?--hard)"
         sql = re.search(r"\b(drop\s+(database|table)|truncate)\b", rest, re.I)
         sql_tool = cmd in {"psql", "sqlite3", "mysql", "sqlcmd", "echo"}
-        if (cmd == "git" and re.match(git, rest)) or (sql_tool and sql):
+        if (cmd == "git" and re.search(rf"(^| ){git}", rest)) or (sql_tool and sql):
             decision = decision or "ask"
-        write = r"(^| )((-X|--(request|method)[ =])?\s*(?i:POST|PATCH|PUT|DELETE)\b|-d|--(data|json|post-))"
+        verb = r"(-X|--(request|method)[ =])?\s*(?i:POST|PATCH|PUT|DELETE)\b"
+        write = rf"(^| )({verb}|-[dFT]|--(data|json|post-|form|upload-file))"
         if cmd in {"curl", "wget", "xh"} and re.search(write, rest):
             import tomllib
 

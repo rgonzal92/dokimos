@@ -41,7 +41,12 @@ def _trusted(name: str) -> str:
 
 def _filter(fd: int) -> None:
     # Deny process creation in the parser alone. A UID-wide process cap would count other apps.
-    paths = [Path("/usr/lib/libseccomp.so.2"), Path("/usr/lib/x86_64-linux-gnu/libseccomp.so.2")]
+    arch = os.uname().machine
+    paths = [
+        Path("/usr/lib/libseccomp.so.2"),
+        Path("/usr/lib64/libseccomp.so.2"),
+        Path(f"/usr/lib/{arch}-linux-gnu/libseccomp.so.2"),
+    ]
     library = next((path for path in paths if path.exists()), None)
     if not library:
         raise ValueError
@@ -52,9 +57,13 @@ def _filter(fd: int) -> None:
     if not ctx:
         raise ValueError
     try:
-        for name in (b"fork", b"vfork", b"clone", b"clone3"):
+        for name, required in ((b"fork", False), (b"vfork", False), (b"clone", True), (b"clone3", True)):
             number = lib.seccomp_syscall_resolve_name(name)
-            if number < 0 or lib.seccomp_rule_add(ctx, 0, number, 0):  # SCMP_ACT_KILL
+            if number < 0:
+                if required:
+                    raise ValueError
+                continue
+            if lib.seccomp_rule_add(ctx, 0, number, 0):  # SCMP_ACT_KILL
                 raise ValueError
         if lib.seccomp_export_bpf(ctx, fd) or not os.lseek(fd, 0, os.SEEK_END):
             raise ValueError

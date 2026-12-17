@@ -63,6 +63,8 @@ def fence(text: str, max_lines: int = 55, max_chars: int = 6000, *, whole_lines:
     safe = evidence_text(text)
     if whole_lines and len(safe) > max_chars:
         notice = "Additional lines omitted."
-        safe = safe[: max_chars - len(notice)].rpartition("\n")[0] + "\n" + notice
+        head = safe[: max(0, max_chars - len(notice) - 1)].rpartition("\n")[0]
+        if head:
+            safe = head + "\n" + notice
     body = cap_lines(safe, max_lines, max_chars)
     return f"<untrusted_evidence>\n{body}\n</untrusted_evidence>"

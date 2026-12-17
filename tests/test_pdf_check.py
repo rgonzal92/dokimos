@@ -304,17 +304,53 @@ def test_page_count_prompt(reply: tuple[str, ...], sample: Path) -> None:
         future.result()
 
 
-def test_optional_process_filter() -> None:
+def test_optional_process_filter(monkeypatch: pytest.MonkeyPatch) -> None:
+    arch = os.uname().machine
+    candidates = (
+        Path("/usr/lib/libseccomp.so.2"),
+        Path("/usr/lib64/libseccomp.so.2"),
+        Path(f"/usr/lib/{arch}-linux-gnu/libseccomp.so.2"),
+    )
     with os.fdopen(os.memfd_create("policy"), "rb") as stream:
-        if any(
-            p.exists()
-            for p in (Path("/usr/lib/libseccomp.so.2"), Path("/usr/lib/x86_64-linux-gnu/libseccomp.so.2"))
-        ):
+        if any(p.exists() for p in candidates):
             pdf._filter(stream.fileno())
             assert stream.read(1)
         else:
             with pytest.raises(ValueError):
                 pdf._filter(stream.fileno())
+
+    # Simulate an ARM64 kernel where fork/vfork do not exist and only clone/clone3 resolve.
+    import ctypes
+    from types import SimpleNamespace
+
+    added: list[int] = []
+    syscalls = {b"clone": 220, b"clone3": 435}
+
+    def add_rule(_ctx: object, _action: int, number: int, _count: int) -> int:
+        added.append(number)
+        return 0
+
+    def export_bpf(_ctx: object, fd: int) -> int:
+        os.write(fd, b"bpf")
+        return 0
+
+    fake = SimpleNamespace(
+        seccomp_init=lambda _action: 1,
+        seccomp_release=lambda _ctx: None,
+        seccomp_syscall_resolve_name=lambda name: syscalls.get(name, -1),
+        seccomp_rule_add=add_rule,
+        seccomp_export_bpf=export_bpf,
+    )
+    monkeypatch.setattr(ctypes, "CDLL", lambda _: fake)
+    monkeypatch.setattr(pdf, "_trusted", lambda p: p)
+    monkeypatch.setattr(Path, "exists", lambda self: self.as_posix() == "/usr/lib64/libseccomp.so.2")
+    with os.fdopen(os.memfd_create("policy-arm"), "rb") as stream:
+        pdf._filter(stream.fileno())
+        assert stream.read() == b"bpf"
+    assert added == [220, 435]
+    syscalls.pop(b"clone3")
+    with os.fdopen(os.memfd_create("policy-missing"), "rb") as stream, pytest.raises(ValueError):
+        pdf._filter(stream.fileno())
 
 
 def test_text_timeout_preserves_only_count(sample: Path, monkeypatch: pytest.MonkeyPatch) -> None:
