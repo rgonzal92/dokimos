@@ -225,11 +225,9 @@ def test_user_package_graph() -> None:
 
     current = key(lock)
     assert current == key(lock.replace('name = "ruff"\nversion = "', 'name = "ruff"\nversion = "99.'))
-    assert current != key(
-        lock.replace('name = "pycparser"\nversion = "', 'name = "pycparser"\nversion = "99.')
-    )
+    assert current != key(lock.replace('name = "greenlet"\nversion = "', 'name = "greenlet"\nversion = "99.'))
     assert current != key(lock.replace("sha256:", "sha256:9", 1))
     with pytest.raises(ValueError, match="Ambiguous"):
-        key(lock + '\n[[package]]\nname = "cffi"\n')
+        key(lock + '\n[[package]]\nname = "greenlet"\n')
     with pytest.raises(ValueError, match="missing"):
-        key(lock.replace('name = "pycparser"\nversion', 'name = "unknown"\nversion'))
+        key(lock.replace('name = "greenlet"\nversion', 'name = "unknown"\nversion'))

@@ -1,17 +1,13 @@
 {
-  "fingerprint": "ccee0047b7b1a0dc0387d9e747e130c432227d1d93e95de0443c1ff0b3bcfa26",
-  "lock": "693913fe5a3bc4203bb0a56126d2d50f6a78c9d8fa71b045b424420ac1191f63",
-  "project": "4fff72faf65fa43c6e790880774a90f041f5474fa7d5c3e23c52f0ee747663be",
+  "fingerprint": "4ec72900b64e602f85683b0fbc8ddd6ecf44189b4f88f89d0aba9c538954b62f",
+  "lock": "39dcb412125e96cf66ed269b3e820ebd81c3564732f85f22b8cb45140abb5a38",
+  "project": "b8cb0f50e164355378edafb737d704054cd07e5cf9fdbb4fc08048a7ef85ca83",
   "packages": {
     "ast-grep-py": "0.51.4",
     "blake3": "1.0.12",
-    "cffi": "2.1.1",
-    "cryptography": "51.0.1",
     "graphql-core": "3.3.2",
     "greenlet": "3.5.6",
     "msgspec": "0.23.0",
-    "playwright": "1.66.0",
-    "pycparser": "3.12",
-    "truststore": "0.10.5"
+    "playwright": "1.66.0"
   }
 }

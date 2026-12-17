@@ -1,6 +1,6 @@
 [project]
 name = "dokimos"
-version = "0.1.23"
+version = "0.1.24"
 description = "Local tools for browser-based quality assurance"
 requires-python = ">=3.12"
 dependencies = [
@@ -8,8 +8,6 @@ dependencies = [
     "blake3>=1.0",
     "ast-grep-py>=0.39",
     "playwright>=1.64",
-    "cryptography>=44",
-    "truststore>=0.10",
     "graphql-core>=3.3.2,<3.4",
 ]
 

@@ -59,7 +59,7 @@ def test_production_line_budget() -> None:
 
 
 def test_installed_packages() -> None:
-    for name in ("msgspec", "blake3", "ast_grep_py", "playwright", "cryptography", "truststore", "graphql"):
+    for name in ("msgspec", "blake3", "ast_grep_py", "playwright", "graphql"):
         import_module(name)
 
 
@@ -145,6 +145,10 @@ def test_untrusted_evidence_and_limits() -> None:
     assert shown("../escape") == "[withheld]"
     assert shown_pattern("/api/{id:int}/(open|closed)") == "/api/{id:int}/(open|closed)"
     assert shown_pattern("/api/{secret}/items") == "[withheld]"
+    long_first = fence("A" * 100 + "\nsecond", max_chars=50, whole_lines=True)
+    assert "A" * 49 + "…" in long_first and "Additional lines omitted." not in long_first
+    tiny = fence("A" * 50, max_chars=10, whole_lines=True)
+    assert tiny == "<untrusted_evidence>\n" + "A" * 9 + "…\n</untrusted_evidence>"
 
 
 HOST = re.compile(r"(?i)\b(?:https?|wss?)://(?:[^/\s@]+@)?([a-z0-9.-]+)")

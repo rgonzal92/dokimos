@@ -78,7 +78,7 @@ test "$*" = "sync --frozen --no-dev --no-install-project --no-build --no-python-
 echo "$UV_PROJECT_ENVIRONMENT" >> "$HOME/syncs"
 "$TEST_PYTHON" -IB "$RUNTIME_FIXTURE"
 if [ "$SYNC_STATUS" = unsafe ]; then
-    chmod g+w "$UV_PROJECT_ENVIRONMENT"/lib/python*/site-packages/cffi-*.dist-info/METADATA
+    chmod g+w "$UV_PROJECT_ENVIRONMENT"/lib/python*/site-packages/greenlet-*.dist-info/METADATA
     exit 0
 fi
 exit "$SYNC_STATUS"
@@ -264,7 +264,7 @@ exit "$SYNC_STATUS"
     previous_plugin = tmp_path / "older plugin"
     shutil.copytree(plugin, previous_plugin)
     locked = plugin / "uv.lock"
-    locked.write_text(re.sub(r'(name = "pycparser"\nversion = ")[^"]+', r"\g<1>99.1", locked.read_text()))
+    locked.write_text(re.sub(r'(name = "greenlet"\nversion = ")[^"]+', r"\g<1>99.1", locked.read_text()))
     record()
     state, changed = invoke("--check").split()
     assert state == "APPROVAL_REQUIRED" and changed != lock
@@ -314,10 +314,11 @@ def _launch(root: Path, data: Path, app: Path, *args: str) -> subprocess.Complet
     )
 
 
-def test_adopt_older_installations(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_concurrent_receipt_verification(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
     from concurrent.futures import ThreadPoolExecutor
 
-    from dokimos.bootstrap import LEGACY
+    from dokimos.bootstrap import PLATFORM
     from runtime_fixture import fake_runtime
     from sample_code import workspace
 
@@ -331,45 +332,53 @@ def test_adopt_older_installations(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     uv.chmod(0o700)
     monkeypatch.setenv("PATH", str(tools) + ":" + os.defpath)
     monkeypatch.setenv("BASE_PYTHON", str(Path(sys.executable).resolve()))
-    for digest in LEGACY:
-        data = tmp_path / digest
-        folder = data / ("runtime-" + digest)
-        fake_runtime(folder, root)
-        (folder / ".ready").touch(mode=0o600)
-        before = folder.stat().st_ctime_ns
-        assert _launch(root, data, app, "--check").stdout.strip() == "READY"
-        assert list(data.iterdir()) == [folder]
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            jobs = [pool.submit(_launch, root, data, app, "mcp") for _ in range(2)]
-            calls = [job.result() for job in jobs]
-        assert all(r.returncode == 0 and not r.stderr and '"result"' in r.stdout for r in calls), calls
-        receipts = list(data.glob("verified-*"))
-        assert len(receipts) == 1 and receipts[0].read_text().splitlines()[0] == folder.name
-        assert folder.stat().st_ctime_ns == before
-        with monkeypatch.context() as patch:
-            patch.setenv("BASE_PYTHON", "missing")
-            patch.setenv("TZ", "America/Chicago")
-            assert _launch(root, data, app, "map", "sync").returncode == 0
-            assert "/orders" in _launch(root, data, app, "find", "orders").stdout
+    key = json.loads((root / "lib/dokimos/runtime.json").read_text())["fingerprint"]
+    data = tmp_path / "data"
+    folder = data / "runtime-existing"
+    abi = fake_runtime(folder, root)
+    (folder / ".ready").touch(mode=0o600)
+    receipt = data / f"verified-{key}-{PLATFORM}-{abi}"
+    receipt.write_text(f"{folder.name}\nstale\n")
+    receipt.chmod(0o600)
+    before = folder.stat().st_ctime_ns
+    assert _launch(root, data, app, "--check").stdout.strip() == "READY"
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        jobs = [pool.submit(_launch, root, data, app, "mcp") for _ in range(2)]
+        calls = [job.result() for job in jobs]
+    assert all(r.returncode == 0 and not r.stderr and '"result"' in r.stdout for r in calls), calls
+    receipts = list(data.glob("verified-*"))
+    assert len(receipts) == 1 and receipts[0].read_text().splitlines()[0] == folder.name
+    assert folder.stat().st_ctime_ns == before
+    with monkeypatch.context() as patch:
+        patch.setenv("BASE_PYTHON", "missing")
+        patch.setenv("TZ", "America/Chicago")
+        assert _launch(root, data, app, "map", "sync").returncode == 0
+        assert "/orders" in _launch(root, data, app, "find", "orders").stdout
 
 
-def test_damaged_legacy_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from dokimos.bootstrap import LEGACY
+def test_damaged_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+
+    from dokimos.bootstrap import PLATFORM
     from runtime_fixture import fake_runtime
 
     root = Path(__file__).resolve().parents[1]
     app = tmp_path / "app"
     app.mkdir()
     data = tmp_path / "data"
-    folder = data / ("runtime-" + LEGACY[0])
-    fake_runtime(folder, root)
+    folder = data / "runtime-damaged"
+    abi = fake_runtime(folder, root)
     (folder / ".ready").touch(mode=0o600)
+    key = json.loads((root / "lib/dokimos/runtime.json").read_text())["fingerprint"]
+    receipt = data / f"verified-{key}-{PLATFORM}-{abi}"
     site = next((folder / "lib").glob("*/site-packages"))
 
     def rejected() -> None:
+        receipt.write_text(f"{folder.name}\nstale\n")
+        receipt.chmod(0o600)
         result = _launch(root, data, app, "mcp")
         assert result.returncode != 0 and not result.stdout and "/dokimos:setup" in result.stderr
-        assert not list(data.glob("verified-*"))
+        assert receipt.read_text() == f"{folder.name}\nstale\n"
 
     # Match the hash in RECORD, but not the required package identity.
     metadata = next(site.glob("*.dist-info/METADATA"))
@@ -415,17 +424,23 @@ def test_damaged_legacy_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
 
 
 def test_receipt_recovery_and_python_alias(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from dokimos.bootstrap import LEGACY, PLATFORM
+    import json
+
+    from dokimos.bootstrap import PLATFORM
     from runtime_fixture import fake_runtime
 
     root = Path(__file__).resolve().parents[1]
     app = tmp_path / "app"
     app.mkdir()
     data = tmp_path / "data"
-    folder = data / ("runtime-" + LEGACY[0])
-    fake_runtime(folder, root)
+    folder = data / "runtime-alias"
+    abi = fake_runtime(folder, root)
     data.chmod(0o2700)
     (folder / ".ready").touch(mode=0o600)
+    key = json.loads((root / "lib/dokimos/runtime.json").read_text())["fingerprint"]
+    receipt = data / f"verified-{key}-{PLATFORM}-{abi}"
+    receipt.write_text(f"{folder.name}\nstale\n")
+    receipt.chmod(0o600)
     home = tmp_path / "alias"
     home.mkdir(mode=0o700)
     base = Path(sys.executable).resolve()
@@ -459,18 +474,23 @@ def test_receipt_recovery_and_python_alias(tmp_path: Path, monkeypatch: pytest.M
     with monkeypatch.context() as isolated:
         isolated.setenv("PATH", str(tools))
         assert _launch(root, data, app, "mcp").returncode == 0
-    receipt = next(data.glob(f"verified-*-{PLATFORM}-cp3*"))
     valid = receipt.read_bytes()
     for name in (".", "bin", "bin/python", ".ready", "pyvenv.cfg"):
         ns = (folder / name).stat().st_ctime_ns % 1_000_000_000
         assert f".{ns:09d} +0000/".encode() in valid
-    for content, mode in [(b"", 0o600), (valid, 0o644), (folder.name.encode() + b"\nstale\n", 0o600)]:
+    stale = folder.name.encode() + b"\nstale\n"
+    receipt.write_bytes(stale)
+    receipt.chmod(0o600)
+    assert _launch(root, data, app, "--check").stdout.strip() == "READY"
+    assert receipt.read_bytes() == stale
+    assert _launch(root, data, app, "mcp").returncode == 0
+    assert receipt.read_bytes() == valid and receipt.stat().st_mode & 0o777 == 0o600
+    for content, mode in [(b"", 0o600), (valid, 0o644)]:
         receipt.write_bytes(content)
         receipt.chmod(mode)
-        assert _launch(root, data, app, "--check").stdout.strip() == "READY"
-        assert receipt.read_bytes() == content
-        assert _launch(root, data, app, "mcp").returncode == 0
-        assert receipt.read_bytes() == valid and receipt.stat().st_mode & 0o777 == 0o600
+        assert _launch(root, data, app, "--check").stdout.startswith("APPROVAL_REQUIRED ")
+    receipt.write_bytes(stale)
+    receipt.chmod(0o600)
     config.write_text(config.read_text().replace(".0\n", ".1\n"))
     assert _launch(root, data, app, "mcp").returncode == 0
     assert receipt.read_bytes() != valid
@@ -479,6 +499,8 @@ def test_receipt_recovery_and_python_alias(tmp_path: Path, monkeypatch: pytest.M
     assert _launch(root, data, app, "mcp").returncode != 0
     config.unlink()
     backup.rename(config)
+    receipt.write_bytes(stale)
+    receipt.chmod(0o600)
     for path in (data, tmp_path, next((folder / "lib").glob("*/site-packages/*.dist-info/METADATA"))):
         previous = path.stat().st_mode
         path.chmod(previous | 0o020)

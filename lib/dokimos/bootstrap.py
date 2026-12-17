@@ -16,14 +16,6 @@ from email.parser import BytesHeaderParser
 from pathlib import Path
 from typing import Any
 
-# Full lock digests for 0.1.12 back to 0.1.9, all sharing exactly this runtime.
-LEGACY_KEY = "ccee0047b7b1a0dc0387d9e747e130c432227d1d93e95de0443c1ff0b3bcfa26"
-LEGACY = (
-    "b37dae927554f3ee71a644cc46fd81327bb6c408494b1c44894bcbc64dbf7fd1",
-    "dc5760d53b0f6fbe57384954eaaea5e0c4960360f7f7bb4d121d07c11e23b57e",
-    "ea333b1dbc0e26718cd25bcbb990868446f086e75e9b8bc0b4992ccfe99751c5",
-    "67da37cac7b7e3eaab270dd037b761e369a32e69867355474aaf1252a0b91a7e",
-)
 SCRIPTS = {
     "activate",
     "activate.bat",
@@ -223,8 +215,6 @@ def select(data: Path, project: Path, mode: str, lock: str) -> str:
                     return name
         except (ValueError, OSError, subprocess.SubprocessError):
             continue
-    if key == LEGACY_KEY:
-        candidates.extend(data / ("runtime-" + digest) for digest in LEGACY)
     unsafe = False
     for folder in dict.fromkeys(candidates):
         if folder.is_symlink():
