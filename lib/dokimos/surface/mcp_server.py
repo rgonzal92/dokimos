@@ -171,11 +171,13 @@ async def _serve(server: Server) -> None:
 
     class Input(asyncio.StreamReader):
         timer: asyncio.TimerHandle | None = None
+        closing = False
 
         def feed_eof(self) -> None:
             super().feed_eof()
             # Interrupt a pending navigation if the client disappears mid-call.
-            self.timer = loop.call_later(0.5, cancel)
+            if not self.closing and self.timer is None:
+                self.timer = loop.call_later(0.5, cancel)
 
     reader = Input(limit=1024 * 1024)
     pipe, _ = await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin.buffer)
@@ -192,6 +194,7 @@ async def _serve(server: Server) -> None:
     except (asyncio.CancelledError, BrokenPipeError):
         pass
     finally:
+        reader.closing = True
         if reader.timer:
             reader.timer.cancel()
         pipe.close()

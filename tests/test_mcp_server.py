@@ -661,3 +661,28 @@ async def test_status_preserves_failed_connection(tmp_path: Path) -> None:
             assert reply["error"]["code"] == -32602
     assert (await server.call(Snapshot())) == mcp_server.content("pending", True)
     assert len(calls) == 1 and not server.database.exists()
+
+
+async def test_eof_does_not_cancel_slow_browser_close(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    import sys
+
+    closed = False
+
+    class SlowCloseBrowser:
+        async def execute(self, command: Command) -> Outcome:
+            return Outcome(text="ok")
+
+        async def close(self) -> None:
+            nonlocal closed
+            await asyncio.sleep(0.6)
+            closed = True
+
+    read_fd, write_fd = os.pipe()
+    os.close(write_fd)
+    with os.fdopen(read_fd, "rb", buffering=0) as fake_stdin:
+        monkeypatch.setattr(sys, "stdin", type("Stdin", (), {"buffer": fake_stdin})())
+        await mcp_server._serve(mcp_server.Server(tmp_path / "unused.db", browser=SlowCloseBrowser()))
+    assert closed
