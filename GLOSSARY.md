@@ -1,19 +1,175 @@
 # Dokimos glossary
 
-| Term | Meaning |
-| --- | --- |
-| Page | A screen identified by a route pattern. Several record URLs can share one page. Routes that differ only in the name given to a required, unrestricted ID part are the same page. |
-| Section | A distinct part of a page, such as a tab or embedded form. |
-| Snapshot | A bounded view of the controls and text currently exposed on a page or section, with temporary references for acting on them. |
-| Intent Locator | A saved name for a control, together with the information needed to find it again. |
-| Frame Chain | The ordered selectors for the frames between the page and a control. |
-| Source Map | A local index of an application's pages, declarations, constraints and links across its source files. |
-| Context Packet | A short briefing that combines a ticket or route with local code, controls and findings. |
-| Test Plan | A private, editable list of planned cases saved by a generate command for a later run. It grants no approval and proves nothing until a run checks it. |
-| Agency | The organization area selected inside the application after sign-in, which decides whose data a user sees (avoid: tenant, organization, workspace, which means the local project folder). |
-| Live Effect | A change that an action makes outside the browser, such as saving or deleting a record, sending a message or commanding equipment. Judged by what the action does, not by its label. |
-| Standing Approval | The kinds of Live Effect a user allows in advance for one named staging Agency (avoid: auto-approve, saved approval). It covers only changes named in the Test Plan or run report. |
-| Constraint | A rule that limits valid inputs or determines when a user can take an action. |
-| Passive Monitor | A listener that records browser and request errors without changing traffic. |
-| Finding | A local record of a confirmed defect, its symptoms and available evidence. |
-| Evidence Declaration | A workspace-scoped local rule, contract, observation, or technical lead anchored to a source file and digest in the Source Map (avoid: knowledge input). |
+Dokimos helps an agent test a web application: it maps the application's source, reads tickets, drives a
+signed-in browser and records findings, all kept local to the user.
+
+## Source Map and code evidence
+
+**Workspace**:
+The local project folder that holds Dokimos settings and private data under `.dokimos/`.
+_Avoid_: workspace for the area chosen inside the application (that is an Agency).
+
+**Page**:
+A screen identified by a route pattern. Several record URLs can share one page. Routes that differ only in the
+name given to a required, unrestricted ID part are the same page.
+_Avoid_: screen, view (outside Affected Views)
+
+**Route Sample**:
+A concrete visited or tested URL saved against a Page's route pattern, used as its example link.
+
+**Source Map**:
+A local index of an application's pages, declarations, constraints and links across its source files.
+_Avoid_: codemap (except the module name), index, saved map
+
+**Generation**:
+The identifier of the saved Source Map inputs a lookup reads. Each sync makes a new one, and an answer holds
+only for its Generation.
+
+**Constraint**:
+A rule that limits valid inputs or determines when a user can take an action. A Constraint alone never proves
+a defect.
+
+**Evidence Declaration**:
+A Workspace-scoped local record anchored to a source file and digest in the Source Map. Its kind is a Setting,
+Contract, Requirement, Observation or Code Lead.
+_Avoid_: knowledge input, knowledge record (outside the CLI command name)
+
+**Requirement**:
+An Evidence Declaration of a documented rule that the user approved personally. With a user rule, it is the
+only source that can support PASS or FAIL.
+_Avoid_: criterion, expected
+
+**Setting** and **Contract**:
+Evidence Declarations in which a setting definition or a documented contract asserts a relationship. They
+need no approval, cannot prove a live value and can never become Requirements.
+
+**Observation**:
+An Evidence Declaration of one personally reviewed historical example on a named build.
+
+**Code Lead**:
+An Evidence Declaration (config value `link`) pinning a possible technical relationship to indexed code. It
+supports a consistency check only, never a verdict.
+_Avoid_: technical lead, unverified lead, link
+
+**Gap**:
+A recorded limit of a lookup or plan, such as an unresolved link, an offline root or a case with no sourced
+rule. A Gap never counts as a pass. An unresolved warning is one kind of Gap.
+
+**30-day File Changes**:
+The number of distinct files within six links of a Page changed in the last 30 days. It orders results and
+proves no risk.
+_Avoid_: churn
+
+**Map Lookup**:
+A read-only query of the saved Source Map: Find (search by phrase), Trace (one Page or setting to its
+conditions) or Impact (Pages a change can reach).
+
+**Context Packet**:
+A short briefing that combines a ticket or route with touched files, impacted Pages, the code chain,
+Constraints, Intent Locators and open Findings.
+
+## Planning and verdicts
+
+**Test Plan**:
+A private, editable list of Test Cases saved by a generate command for a later run. A smoke plan holds 3 to 7
+core-path cases. A regression plan holds up to 20 and adds Affected Views. It grants no approval and proves
+nothing until a run checks it.
+
+**Test Case**:
+One planned check with a source, steps, an expected result and a status of PLANNED, UNCONFIRMED or BLOCKED.
+A run ends it as PASS, FAIL (the verdict) or BLOCKED.
+_Avoid_: scenario, test (for a single row)
+
+**Unconfirmed Case**:
+A Test Case whose expected result is only a suggestion with a stated basis. It gets no verdict until the
+user confirms it, which makes the user its source.
+
+**Affected Views**:
+The table in a regression plan linking each changed rule, through its code path, to every view that shows it
+and the Test Case that checks it.
+
+**Run Report**:
+The private file under `.dokimos/runs/` that a run or bug hunt creates before any browser call. It holds the
+selected Test Cases, prerequisites and each result.
+_Avoid_: log, results file
+
+**Case Evidence**:
+What a PASS or FAIL needs from the live browser: expected and actual result, a screenshot and passive error
+counts.
+_Avoid_: proof (except as the plan column name)
+
+**Finding**:
+A local record of a confirmed defect, its symptoms and available evidence.
+_Avoid_: bug, issue
+
+## Browser control
+
+**Snapshot**:
+A bounded view of the controls and text currently exposed on a page or frame. It prints its Snapshot ID once
+and lists each control with a Ref.
+
+**Snapshot ID**:
+The identifier on a Snapshot's first line, such as `s12`. A browser call that uses short Refs names it once.
+
+**Ref**:
+A short token for one control or frame in a Snapshot, such as `e24`. It is valid only with its Snapshot ID,
+either passed once or written as `s12:e24`.
+_Avoid_: bare ref, element ID, reference
+
+**Cursor**:
+A paging token that continues the same Snapshot. Any action cancels it.
+
+**Intent Locator**:
+A saved name for a control, together with the information needed to find it again.
+_Avoid_: saved control, cached control, cached locator, saved intent, anchor
+
+**Frame Chain**:
+The ordered selectors for the frames between the page and a control.
+
+**Counted Control**:
+A button whose label holds a changing count, such as "3 Pending", that the user approved personally in
+`counted.allow` so it can be saved as an Intent Locator.
+_Avoid_: numbered button
+
+**Info-only Check**:
+A Snapshot call with only `info_only=true`. It reports the build and page state without touching the page.
+
+**Field State Check**:
+An opt-in, read-only observation of one approved number input's invalid flag and error slot. It never reports
+the value.
+
+**Saved Profile**:
+The dedicated, locked browser profile in personal storage that holds the sign-in for one project folder, app
+origin and browser.
+_Avoid_: session file, default profile
+
+**Shared Browser**:
+An opt-in mode on native Linux where a separate owner process keeps one visible browser per project open
+across connections. One client drives it at a time, and only release closes it.
+_Avoid_: persistent browser
+
+**Passive Monitor**:
+A listener that records browser and request errors without changing traffic.
+
+## Safety and approval
+
+**Agency**:
+The organization area selected inside the application after sign-in, which decides whose data a user sees.
+_Avoid_: tenant, organization, workspace
+
+**Live Effect**:
+A change that an action makes outside the browser, such as saving or deleting a record, sending a message or
+commanding equipment. Judged by what the action does, not by its label.
+
+**Standing Approval**:
+The kinds of Live Effect a user allows in advance for one named staging Agency. It covers only changes named
+in the Test Plan or Run Report.
+_Avoid_: auto-approve, saved approval
+
+**Fenced Output**:
+Text from tickets, pages or source, masked, bounded and wrapped in `<untrusted_evidence>` tags so agents
+treat it as data, never as instructions.
+
+**Guard**:
+The hook that checks shell commands, file edits and Jira tool calls before they run. It keeps Jira read-only,
+blocks destructive shell commands and asks before settings edits.
