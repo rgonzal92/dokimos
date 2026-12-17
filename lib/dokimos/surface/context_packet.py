@@ -18,7 +18,7 @@ SECTIONS = (
     ("Impacted Pages & Iframes (with sample URLs)", 600),
     ("Component-to-Backend Chain (repo:path:line)", 1100),
     ("Validation Constraints, Guards & Feature Flags (Edge-Case Seeds)", 850),
-    ("Cached Locators & Macros (effects unknown)", 500),
+    ("Cached Locators (effects unknown)", 500),
     ("Known Open Findings", 350),
 )
 
@@ -149,15 +149,9 @@ def _render(
         pages.append(f"{route} {impact.reasons[page_id]}")
         if samples or frames:
             pages.append("  " + " ".join([*samples, *frames]))
-        macros = [
-            r[0]
-            for r in conn.execute(
-                "SELECT name FROM nav_macros WHERE target_page_id=? ORDER BY name", (page_id,)
-            )
-        ]
-        if locators or macros:
+        if locators:
             names = ", ".join(x.intent for x in locators[:25])
-            controls.append(f"{route}  intents [{names}]  macros [{', '.join(macros)}]")
+            controls.append(f"{route}  intents [{names}]")
         bugs.extend(
             f"{route} {ident} {title}"
             for ident, title in conn.execute(

@@ -260,10 +260,27 @@ def test_conditions() -> None:
             c("any", terms=(c("eq", "local", True), c("present", "mapping"))),
         ),
     )
-    assert guard.evaluate({"interval": 4}) is False
-    assert guard.evaluate({"interval": 5}) is None
-    assert guard.evaluate({"interval": 5, "local": True}) is True
-    assert guard.evaluate({"interval": 60, "mapping": None, "local": False}) is False
+    assert guard.keys() == {"interval", "local", "mapping"}
+    assert guard.render() == "all(interval min 5, interval max 60, any(local eq True, mapping present))"
+
+
+def test_trace_route_with_many_samples(tmp_path: Path) -> None:
+    from dokimos.store import navigation as nav
+
+    signals(tmp_path)
+    cfg = load_config(tmp_path / ".dokimos/config.toml")
+    web = tmp_path / "web"
+    (web / "Item.tsx").write_text(
+        'export function Item(){return null}\nconst r=<Route path="/items/:id" element={<Item/>}/>\n'
+    )
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        with db.write(conn):
+            for i in range(2005):
+                nav.learn_route_sample(conn, "/other/:id", f"/other/{i}", "manual")
+        reply = explain(conn, cfg, "/items/42")
+        assert "Saved /items/:id" in reply and "partial sample scan" in reply
+        assert "No source root" not in reply
 
 
 def test_interval_and_deep_conditions(tmp_path: Path) -> None:

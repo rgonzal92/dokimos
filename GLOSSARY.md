@@ -7,7 +7,6 @@
 | Snapshot | A bounded view of the controls and text currently exposed on a page or section, with temporary references for acting on them. |
 | Intent Locator | A saved name for a control, together with the information needed to find it again. |
 | Frame Chain | The ordered selectors for the frames between the page and a control. |
-| Macro | A named sequence of browser actions saved for a page. |
 | Source Map | A local index of an application's pages, declarations, constraints and links across its source files. |
 | Context Packet | A short briefing that combines a ticket or route with local code, controls and findings. |
 | Constraint | A rule that limits valid inputs or determines when a user can take an action. |

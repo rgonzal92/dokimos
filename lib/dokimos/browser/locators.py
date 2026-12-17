@@ -98,12 +98,11 @@ async def control(
     step: MacroStep,
     location: tuple[str, str | None, int],
     cached: Locator | None,
-    saving: bool,
 ) -> tuple[Element, Locator | None]:
     _, route, page_id = location
     element, missing, ref_info = await resolve(view, step, cached)
     learning = ref_info is not None and step.op in {"click", "fill", "select"}
-    if not page_id or not (cached or saving or step.save_as or learning):
+    if not page_id or not (cached or step.save_as or learning):
         return element, None
     try:
         candidates = load_config().counted_controls
@@ -144,7 +143,7 @@ async def control(
     frame_root = _frame(view.page, chain) if cached else view.page
     numbered = await element.and_(frame_root.get_by_role("button", name=NUMBER)).count()
     counted = configured or numbered or (role == "button" and NUMBER.match(name or ""))
-    if counted and not (cached or step.save_as or saving):
+    if counted and not (cached or step.save_as):
         return element, None
     if counted or missing:
         label = await element.evaluate("""el=>el.getAttribute('aria-label') ||

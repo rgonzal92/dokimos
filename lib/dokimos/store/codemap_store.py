@@ -419,29 +419,26 @@ def forwarding(conn: sqlite3.Connection, nodes: dict[int, Symbol], outgoing: dic
     )
 
 
-def link(
-    conn: sqlite3.Connection,
-    churn: dict[tuple[str, str], int],
-    anchors: set[str],
-    aliases: dict[tuple[str, str], dict[str, list[tuple[str, str]]]],
-    errors: dict[tuple[str, str], dict[str, str]],
-) -> None:
+class _LinkState(msgspec.Struct):
+    nodes: dict[int, Symbol]
+    files: dict[int, tuple[str, str]]
+    lookup: dict[tuple[str, str], set[int]]
+    links: dict[int, Links]
+    errors: dict[tuple[str, str], dict[str, str]]
+
+
+def _load_symbols(
+    conn: sqlite3.Connection, anchors: set[str], errors: dict[tuple[str, str], dict[str, str]]
+) -> _LinkState:
     settings: dict[str, list[tuple[int, str]]] = defaultdict(list)
     guards: dict[str, list[tuple[int, int]]] = defaultdict(list)
-    conn.execute("DELETE FROM code_nodes WHERE kind='unresolved' AND name GLOB 'link:*'")
     nodes: dict[int, Symbol] = {}
-    links: dict[int, Links] = defaultdict(Links)
-    failures: dict[tuple[str, str, str], str] = {}
-    for file, refs in errors.items():
-        for ref, reason in refs.items():
-            for origin in aliases[file].get(ref, []):
-                failures[file[0], *origin] = reason
-
-    lookup: dict[tuple[str, str], set[int]] = defaultdict(set)
     files: dict[int, tuple[str, str]] = {}
-    for row in conn.execute("""SELECT node_id,repo_id,rel_path,attrs FROM code_nodes
-        ORDER BY repo_id,rel_path,kind,name"""):
-        idx, repo, path, data = row
+    lookup: dict[tuple[str, str], set[int]] = defaultdict(set)
+    links: dict[int, Links] = defaultdict(Links)
+    for idx, repo, path, data in conn.execute(
+        "SELECT node_id,repo_id,rel_path,attrs FROM code_nodes ORDER BY repo_id,rel_path,kind,name"
+    ):
         item = msgspec.json.decode(data, type=Symbol)
         if item.kind == "unresolved":
             continue
@@ -489,72 +486,68 @@ def link(
         "INSERT INTO meta VALUES(?,?)",
         (("knowledge:guard:" + k, msgspec.json.encode(v).decode()) for k, v in guards.items()),
     )
-    conn.execute("CREATE INDEX IF NOT EXISTS reverse_edges ON code_edges(dst,src)")
-    outgoing: dict[int, set[int]] = defaultdict(set)
-    inventory = {(r, p) for r, p in conn.execute("SELECT repo_id,rel_path FROM indexed_files")}
-    inventory.update((r, posixpath.splitext(p)[0].removesuffix("/index")) for r, p in list(inventory))
-    templates = {i for i, s in nodes.items() if s.kind == "api" and "{" in s.name}
+    return _LinkState(nodes, files, lookup, links, errors)
 
-    def candidates(idx: int, target: str, kind: str) -> set[int]:
-        repo, path = files[idx]
-        source, _, name = target.rpartition("#")
-        if target in errors.get((repo, path), {}):
+
+def _candidates(state: _LinkState, idx: int, target: str, kind: str) -> set[int]:
+    nodes, files, lookup = state.nodes, state.files, state.lookup
+    repo, path = files[idx]
+    source, _, name = target.rpartition("#")
+    if target in state.errors.get((repo, path), {}):
+        return set()
+    instance = name.startswith("new ")
+    if instance:
+        if not source.startswith("."):
             return set()
-        instance = name.startswith("new ")
-        if instance:
-            if not source.startswith("."):
-                return set()
-            name = name.removeprefix("new ")
-        if source == "./":
-            source_path = path
-        else:
-            source_path = posixpath.normpath(posixpath.join(posixpath.dirname(path), source))
-        if source.startswith("."):
-            pool = lookup.get((repo + ":" + source_path, name.lower()), set())
-        else:
-            if source and "/" not in source and (source != "member" or kind != "call"):
-                return set()
-            pool = {n for n in lookup.get(("import", name.lower()), set()) if files[n][0] == repo}
-            if source and source != "member":
-                # Configured paths already resolved above. Legacy package-like workspace
-                # leads require an exported peer module, never private or distant UI names.
-                pool = {n for n in pool if nodes[n].exported and not nodes[n].ambiguous}
-                if package_import(target):
-                    peer = posixpath.join(posixpath.dirname(path), name)
-                    pool = {n for n in pool if posixpath.splitext(files[n][1])[0] == peer}
-        matches = set()
-        for n in pool:
-            dest = nodes[n]
-            if instance and dest.kind not in {"component", "store"}:
-                continue
-            if instance or dest.kind in {"ts_enum", "value"}:
-                if kind == "import" and name == dest.name and not dest.ambiguous:
-                    matches.add(n)
-            elif dest.kind in ("operation", "fragment"):
-                if kind in (dest.kind, "import") and name in dest.aliases:
-                    matches.add(n)
-            elif (
-                dest.name == name
-                and kind not in ("operation", "fragment")
-                and (kind != "render" or dest.kind == "component")
-            ):
+        name = name.removeprefix("new ")
+    source_path = (
+        path if source == "./" else posixpath.normpath(posixpath.join(posixpath.dirname(path), source))
+    )
+    if source.startswith("."):
+        pool = lookup.get((repo + ":" + source_path, name.lower()), set())
+    else:
+        if source and "/" not in source and (source != "member" or kind != "call"):
+            return set()
+        pool = {n for n in lookup.get(("import", name.lower()), set()) if files[n][0] == repo}
+        if source and source != "member":
+            # Configured paths already resolved above. Legacy package-like workspace
+            # leads require an exported peer module, never private or distant UI names.
+            pool = {n for n in pool if nodes[n].exported and not nodes[n].ambiguous}
+            if package_import(target):
+                peer = posixpath.join(posixpath.dirname(path), name)
+                pool = {n for n in pool if posixpath.splitext(files[n][1])[0] == peer}
+    matches = set()
+    for n in pool:
+        dest = nodes[n]
+        if instance and dest.kind not in {"component", "store"}:
+            continue
+        if instance or dest.kind in {"ts_enum", "value"}:
+            if kind == "import" and name == dest.name and not dest.ambiguous:
                 matches.add(n)
-        if not source:
-            return {n for n in matches if files[n] == files[idx]} or matches
-        return matches
+        elif dest.kind in ("operation", "fragment"):
+            if kind in (dest.kind, "import") and name in dest.aliases:
+                matches.add(n)
+        elif (
+            dest.name == name
+            and kind not in ("operation", "fragment")
+            and (kind != "render" or dest.kind == "component")
+        ):
+            matches.add(n)
+    if not source:
+        return {n for n in matches if files[n] == files[idx]} or matches
+    return matches
 
-    # Re-evaluate cross-file evidence but write only the edge delta.
-    edges: set[tuple[int, int, str]] = set()
+
+def _link_fragments(state: _LinkState) -> set[tuple[int, int, str]]:
+    nodes, files, lookup, links = state.nodes, state.files, state.lookup, state.links
     fragments: dict[int, set[int]] = defaultdict(set)
     for idx, item in nodes.items():
-        repo, path = files[idx]
         file = files[idx]
-        references = set(item.refs)
         interpolated = set()
         for ref in item.fragments:
             bound = {
                 n
-                for n in candidates(idx, ref, "fragment")
+                for n in _candidates(state, idx, ref, "fragment")
                 if ref.startswith(".") or "#" not in ref and files[n] == file
             }
             if not bound:
@@ -568,10 +561,48 @@ def link(
                 and (n in interpolated or files[n] == file and nodes[n].owner == item.owner)
             }
             if len(docs) == 1 and idx not in docs and not nodes[next(iter(docs))].ambiguous:
-                dst = next(iter(docs))
-                fragments[idx].add(dst)
+                fragments[idx].add(next(iter(docs)))
             else:
                 links[idx].issues.append("missing, cyclic or ambiguous fragment")
+    edges: set[tuple[int, int, str]] = set()
+    for src, targets in fragments.items():
+        visited: set[int] = set()
+        pending = list(targets)
+        while pending and len(visited) < 256:
+            dest = pending.pop()
+            if dest == src:
+                links[src].issues.append("cyclic fragment")
+                break
+            if dest not in visited:
+                visited.add(dest)
+                pending.extend(fragments.get(dest, ()))
+        else:
+            if pending:
+                links[src].issues.append("fragment traversal limit")
+            else:
+                edges.update((src, dest, "fragment") for dest in targets)
+    return edges
+
+
+def _link_references(
+    conn: sqlite3.Connection,
+    state: _LinkState,
+    aliases: dict[tuple[str, str], dict[str, list[tuple[str, str]]]],
+) -> tuple[set[tuple[int, int, str]], dict[tuple[str, str, str], str]]:
+    nodes, files, lookup, links, errors = state.nodes, state.files, state.lookup, state.links, state.errors
+    failures: dict[tuple[str, str, str], str] = {}
+    for file, refs in errors.items():
+        for ref, reason in refs.items():
+            for origin in aliases[file].get(ref, []):
+                failures[file[0], *origin] = reason
+    inventory = {(r, p) for r, p in conn.execute("SELECT repo_id,rel_path FROM indexed_files")}
+    inventory.update((r, posixpath.splitext(p)[0].removesuffix("/index")) for r, p in list(inventory))
+    templates = {i for i, s in nodes.items() if s.kind == "api" and "{" in s.name}
+    edges: set[tuple[int, int, str]] = set()
+    for idx, item in nodes.items():
+        repo, path = files[idx]
+        file = files[idx]
+        references = set(item.refs)
         for kind, target in sorted(references):
             if kind == "import" and ("operation", target) in references:
                 continue
@@ -604,7 +635,7 @@ def link(
             ):
                 if name == "*" and not error:
                     continue
-                targets = candidates(idx, target, kind)
+                targets = _candidates(state, idx, target, kind)
                 if error or (source.startswith(".") and len(targets) != 1):
                     alias = aliases.get(file, {}).get(target)
                     reason = error or ("multiple candidates" if targets else "unknown")
@@ -613,7 +644,7 @@ def link(
                         # Trace retains the unresolved use. Don't report a second, failed import.
                         if (
                             kind in {"call", "event", "render"}
-                            and len(candidates(idx, target, "import")) == 1
+                            and len(_candidates(state, idx, target, "import")) == 1
                         ):
                             continue
                         base = (
@@ -659,27 +690,40 @@ def link(
                 links[idx].resolvers[target] = dict.fromkeys(targets, "")
             for dst in targets - {idx}:
                 edges.add((idx, dst, kind))
-    for src, targets in fragments.items():
-        visited: set[int] = set()
-        pending = list(targets)
-        while pending and len(visited) < 256:
-            dest = pending.pop()
-            if dest == src:
-                links[src].issues.append("cyclic fragment")
-                break
-            if dest not in visited:
-                visited.add(dest)
-                pending.extend(fragments.get(dest, ()))
-        else:
-            if pending:
-                links[src].issues.append("fragment traversal limit")
-            else:
-                edges.update((src, dest, "fragment") for dest in targets)
-    _save_resolvers(nodes, files, links)
+    return edges, failures
+
+
+def _update_churn(
+    conn: sqlite3.Connection,
+    outgoing: dict[int, set[int]],
+    files: dict[int, tuple[str, str]],
+    churn: dict[tuple[str, str], int],
+) -> None:
+    conn.execute("UPDATE pages SET churn_30d=0")
+    for page, start in conn.execute("SELECT page_id,node_id FROM page_nodes"):
+        seen = paths_from(outgoing, {start})
+        count = sum(churn.get(file, 0) for file in {files[n] for n in seen})
+        conn.execute("UPDATE pages SET churn_30d=max(churn_30d,?) WHERE page_id=?", (count, page))
+
+
+def link(
+    conn: sqlite3.Connection,
+    churn: dict[tuple[str, str], int],
+    anchors: set[str],
+    aliases: dict[tuple[str, str], dict[str, list[tuple[str, str]]]],
+    errors: dict[tuple[str, str], dict[str, str]],
+) -> None:
+    conn.execute("DELETE FROM code_nodes WHERE kind='unresolved' AND name GLOB 'link:*'")
+    state = _load_symbols(conn, anchors, errors)
+    conn.execute("CREATE INDEX IF NOT EXISTS reverse_edges ON code_edges(dst,src)")
+    # Re-evaluate cross-file evidence but write only the edge delta.
+    edges, failures = _link_references(conn, state, aliases)
+    edges.update(_link_fragments(state))
+    _save_resolvers(state.nodes, state.files, state.links)
     conn.execute("DELETE FROM meta WHERE key GLOB 'source:links:*'")
     conn.executemany(
         "INSERT INTO meta VALUES(?,?)",
-        (("source:links:" + str(i), msgspec.json.encode(v).decode()) for i, v in links.items()),
+        (("source:links:" + str(i), msgspec.json.encode(v).decode()) for i, v in state.links.items()),
     )
     alias_rows = [(r, p, v) for (r, p, _), v in failures.items()]
     write_meta_json(conn, "source:aliases", alias_rows)
@@ -689,11 +733,8 @@ def link(
     existing = {(i, j, k) for i, j, k in conn.execute("SELECT src,dst,kind FROM code_edges")}
     conn.executemany("DELETE FROM code_edges WHERE src=? AND dst=? AND kind=?", existing - edges)
     conn.executemany("INSERT INTO code_edges VALUES(?,?,?)", sorted(edges - existing))
+    outgoing: dict[int, set[int]] = defaultdict(set)
     for src, dst, _ in edges:
         outgoing[src].add(dst)
-    forwarding(conn, nodes, outgoing)
-    conn.execute("UPDATE pages SET churn_30d=0")
-    for page, start in conn.execute("SELECT page_id,node_id FROM page_nodes"):
-        seen = paths_from(outgoing, {start})
-        count = sum(churn.get(file, 0) for file in {files[n] for n in seen})
-        conn.execute("UPDATE pages SET churn_30d=max(churn_30d,?) WHERE page_id=?", (count, page))
+    forwarding(conn, state.nodes, outgoing)
+    _update_churn(conn, outgoing, state.files, churn)

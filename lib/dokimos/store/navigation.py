@@ -1,12 +1,11 @@
 """Local navigation memory. The caller groups related writes with db.write()."""
 
 import sqlite3
-from collections.abc import Sequence
 from urllib.parse import urlsplit
 
 import msgspec
 
-from dokimos.core.models import Locator, MacroStep
+from dokimos.core.models import Locator
 from dokimos.store.db import now_ms
 
 
@@ -23,6 +22,16 @@ def learn_route_sample(conn: sqlite3.Connection, route: str, sample: str, source
              source = excluded.source, updated_ms = excluded.updated_ms""",
         (route, urlsplit(sample).path or "/", source, now_ms()),
     )
+    if source == "browser":
+        conn.execute(
+            """DELETE FROM route_samples WHERE route_pattern = ? AND source = 'browser'
+               AND sample_path NOT IN (
+                   SELECT sample_path FROM route_samples
+                   WHERE route_pattern = ? AND source = 'browser'
+                   ORDER BY updated_ms DESC, sample_path LIMIT 2
+               )""",
+            (route, route),
+        )
 
 
 def upsert_locator(conn: sqlite3.Connection, locator: Locator) -> None:
@@ -67,24 +76,3 @@ def record_heal(conn: sqlite3.Connection, locator: Locator, *, a11y_regressed: b
            WHERE page_id = ? AND intent = ?""",
         (a11y_regressed, locator.page_id, locator.intent),
     )
-
-
-def save_macro(conn: sqlite3.Connection, name: str, page_id: int, steps: Sequence[MacroStep]) -> None:
-    if any(step.op == "field_state" for step in steps):
-        raise ValueError("Field observations cannot be saved.")
-    conn.execute(
-        """INSERT INTO nav_macros(name, target_page_id, steps, updated_ms) VALUES (?, ?, ?, ?)
-           ON CONFLICT(name) DO UPDATE SET target_page_id = excluded.target_page_id,
-             steps = excluded.steps, updated_ms = excluded.updated_ms""",
-        (name, page_id, msgspec.json.encode(steps).decode(), now_ms()),
-    )
-
-
-def get_macro(conn: sqlite3.Connection, name: str) -> tuple[MacroStep, ...] | None:
-    row = conn.execute("SELECT steps FROM nav_macros WHERE name = ?", (name,)).fetchone()
-    if not row:
-        return None
-    steps = msgspec.json.decode(row[0], type=tuple[MacroStep, ...])
-    if any(step.op == "field_state" for step in steps):
-        raise ValueError("Field observations cannot be replayed.")
-    return steps

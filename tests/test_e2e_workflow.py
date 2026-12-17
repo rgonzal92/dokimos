@@ -253,7 +253,6 @@ def test_research_before_browser_use(skill: str) -> None:
         '{"op":"goto","target":"/sample"}',
         "unscoped",
         "verify the effect",
-        "macros",
         "No bypass",
         "cursor alone",
         "until found",

@@ -16,7 +16,7 @@ import msgspec
 import pytest
 
 from diagnostics import record
-from dokimos.core.models import Finding, Locator, MacroStep
+from dokimos.core.models import Finding, Locator
 from dokimos.store import db, evidence, findings, navigation
 from dokimos.surface import cli
 
@@ -50,30 +50,30 @@ def test_navigation(conn: sqlite3.Connection) -> None:
     assert page == navigation.ensure_page(conn, "/items/:id")
     assert navigation.get_locator(conn, page, "save") is None
     item = Locator(page, "save", "iframe#edit", "submit", "button", "Save", "#ok")
-    steps = (MacroStep("goto", "/items/5"), MacroStep("click", "save"))
     with db.write(conn):
         navigation.upsert_locator(conn, item)
         navigation.record_hit(conn, page, "save")
         navigation.learn_route_sample(conn, "/items/:id", "/items/5?token=private", "visit")
         navigation.learn_route_sample(conn, "/items/:id", "/items/5", "test")
-        navigation.save_macro(conn, "edit", page, steps)
     assert navigation.get_locator(conn, page, "save") == item
-    assert navigation.get_macro(conn, "edit") == steps
-    assert navigation.get_macro(conn, "missing") is None
     assert [tuple(r) for r in conn.execute("SELECT sample_path,source FROM route_samples")] == [
         ("/items/5", "test")
     ]
+    with db.write(conn):
+        for i in range(5):
+            navigation.learn_route_sample(conn, "/items/:id", f"/items/{10 + i}", "browser")
+    browser_samples = [
+        r[0] for r in conn.execute("SELECT sample_path FROM route_samples WHERE source='browser'")
+    ]
+    assert len(browser_samples) == 2
     changed = msgspec.structs.replace(item, test_id="confirm")
     with db.write(conn):
         navigation.record_heal(conn, changed, a11y_regressed=True)
-        navigation.save_macro(conn, "edit", page, steps[:1])
     assert navigation.list_locators(conn, page) == [changed]
-    assert navigation.get_macro(conn, "edit") == steps[:1]
     counts = conn.execute("SELECT hit_count, heal_count, a11y_regressed FROM locator_cache").fetchone()
     assert tuple(counts) == (1, 1, 1)
     conn.execute("DELETE FROM pages")
     assert not navigation.list_locators(conn, page)
-    assert navigation.get_macro(conn, "edit") is None
 
 
 def test_concurrent_first_open(tmp_path: Path) -> None:
@@ -100,7 +100,6 @@ def test_two_writers_and_readers(tmp_path: Path, conn: sqlite3.Connection) -> No
                 page = navigation.ensure_page(other, "/items")
                 navigation.upsert_locator(other, Locator(page, "save", test_id="save"))
                 navigation.record_hit(other, page, "save")
-                navigation.save_macro(other, "save", page, [MacroStep("click", "save")])
                 return findings.add_finding(other, Finding("/items", "Save failed", "No response"))
 
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -108,7 +107,6 @@ def test_two_writers_and_readers(tmp_path: Path, conn: sqlite3.Connection) -> No
         assert ids[0].result() == ids[1].result()
     assert len(findings.list_findings(conn)) == 1
     assert conn.execute("SELECT hit_count FROM locator_cache").fetchone()[0] == 2
-    assert navigation.get_macro(conn, "save") == (MacroStep("click", "save"),)
 
 
 def test_findings(conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -441,17 +439,6 @@ def test_optional_jira(workspace: Path, capsys: pytest.CaptureFixture[str]) -> N
         assert call.call_args.kwargs["timeout"] == 5
         output = capsys.readouterr().out
         assert "timed out" in output and "private" not in output
-
-
-def test_field_state_never_saved_or_decoded(conn: sqlite3.Connection) -> None:
-    page = navigation.ensure_page(conn, "/edit")
-    steps = [MacroStep("field_state", "s1:e2")]
-    with pytest.raises(ValueError, match="saved"):
-        navigation.save_macro(conn, "probe", page, steps)
-    navigation.save_macro(conn, "probe", page, [MacroStep("click", "open")])
-    conn.execute("UPDATE nav_macros SET steps=?", (msgspec.json.encode(steps).decode(),))
-    with pytest.raises(ValueError, match="replayed"):
-        navigation.get_macro(conn, "probe")
 
 
 def test_settings_update_preserves_choices_and_hides_errors(workspace: Path) -> None:
