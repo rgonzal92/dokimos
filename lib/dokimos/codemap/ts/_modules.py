@@ -59,13 +59,17 @@ class Bindings(msgspec.Struct, omit_defaults=True):
     project_error: str = ""
 
 
+_UNWRAP = frozenset("parenthesized_expression non_null_expression as_expression satisfies_expression".split())
+_NON_DOC_ARG = frozenset("object array string template_string function_expression arrow_function".split())
+_DECL_NODE = frozenset(
+    "function_declaration function_signature generator_function_declaration "
+    "abstract_class_declaration class_declaration variable_declarator enum_declaration".split()
+)
+type _FollowResult = tuple[frozenset[tuple[str, str, int]], tuple[tuple[str, str], ...]]
+
+
 def expression_value(node: SgNode) -> SgNode:
-    while node.kind() in {
-        "parenthesized_expression",
-        "non_null_expression",
-        "as_expression",
-        "satisfies_expression",
-    }:
+    while node.kind() in _UNWRAP:
         child = next((c for c in node.children() if c.is_named() and c.kind() != "comment"), None)
         if not child:
             break
@@ -85,14 +89,7 @@ def client_argument(node: SgNode) -> str:
         if arg.kind() == "identifier":
             return arg.text()
         # Object and function forms are common in HTTP query libraries.
-        if arg.kind() not in {
-            "object",
-            "array",
-            "string",
-            "template_string",
-            "function_expression",
-            "arrow_function",
-        }:
+        if arg.kind() not in _NON_DOC_ARG:
             return "?"
     return ""
 
@@ -274,15 +271,7 @@ def describe_root(root: SgNode, source: str) -> Module:
                     for export in names(ident):
                         info.exports[export] = ("", export)
                 continue
-            if not ident or d.kind() not in (
-                "function_declaration",
-                "function_signature",
-                "generator_function_declaration",
-                "abstract_class_declaration",
-                "class_declaration",
-                "variable_declarator",
-                "enum_declaration",
-            ):
+            if not ident or d.kind() not in _DECL_NODE:
                 if default:
                     info.unknown_default = True
                 elif exported and d.is_named() and d.kind() != "comment":
@@ -345,6 +334,21 @@ class Resolver:
     def __init__(self, projects: Projects, modules: dict[str, Module]):
         self.projects = projects
         self.modules = modules
+        self._follow_cache: dict[tuple[str, str], _FollowResult | ValueError] = {}
+
+    def _follow_top(self, dest: str, key: str) -> _FollowResult:
+        if (cached := self._follow_cache.get((dest, key))) is not None:
+            if isinstance(cached, ValueError):
+                raise cached
+            return cached
+        origins: list[tuple[str, str]] = []
+        try:
+            result = (frozenset(self.follow(dest, key, {}, origins)), tuple(origins))
+        except ValueError as exc:
+            self._follow_cache[dest, key] = exc
+            raise
+        self._follow_cache[dest, key] = result
+        return result
 
     def follow(
         self,
@@ -416,12 +420,12 @@ class Resolver:
         if not dest:
             return None
         try:
-            matches = self.follow(dest, key, {}, [])
+            matches, _ = self._follow_top(dest, key)
         except ValueError:
             return None
         if len(matches) != 1:
             return None
-        file, var, _ = matches.pop()
+        file, var, _ = next(iter(matches))
         return file, var
 
     def hook_document(self, path: str, name: str) -> tuple[str, str] | None:
@@ -462,16 +466,15 @@ class Resolver:
             if dest and key == "*":
                 return relative(dest, "*")
             if dest:
-                origins: list[tuple[str, str]] = []
                 try:
-                    targets = self.follow(dest, key, {}, origins)
+                    targets, origins = self._follow_top(dest, key)
                 except ValueError as exc:
                     error = exc.args[0]
                     if len(exc.args) > 1:
                         alias, origin = True, exc.args[1]
                 else:
                     if len(targets) == 1:
-                        file, actual, line = targets.pop()
+                        file, actual, line = next(iter(targets))
                         ref = relative(file, actual)
                         if (
                             file == dest
