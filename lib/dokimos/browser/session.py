@@ -6,6 +6,7 @@ import asyncio
 import re
 import sqlite3
 import tempfile
+import time
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, AsyncExitStack, suppress
 from itertools import count
@@ -15,7 +16,7 @@ from typing import TYPE_CHECKING, Protocol
 from urllib.parse import urljoin, urlsplit
 
 import msgspec
-from playwright.async_api import BrowserContext, Error, Page
+from playwright.async_api import BrowserContext, CDPSession, Error, Page
 from playwright.async_api import TimeoutError as BrowserTimeout
 
 from dokimos.browser import auth, locators
@@ -32,6 +33,8 @@ if TYPE_CHECKING:
     from dokimos.browser.shared import Reply, Request
 
 SAVED_EXPIRY = "Saved sign-in unverified. Check auth status --live with permission."
+SAVED_WRITE_QUIET = 0.1
+SAVED_WRITE_DRAIN = 8.0
 SAVED_WRITE_GRACE = 0.3
 RESET_FAILED = "Reset failed. Get approval before retrying browser_reset."
 TEMP_EXPIRY = "Temporary browser. Check saved sign-in."
@@ -55,15 +58,59 @@ class SharedTransport(Protocol):
     def close(self) -> None: ...
 
 
+async def _drain_storage(context: BrowserContext, tabs: list[Page]) -> None:
+    # localStorage writes stream to Chromium's Storage Service after JS returns.
+    # Wait until DOMStorage observer events go quiet so closing tabs never cuts off in-flight writes.
+    sessions: list[CDPSession] = []
+    last = time.monotonic()
+
+    def touch(_: object) -> None:
+        nonlocal last
+        last = time.monotonic()
+
+    try:
+        for tab in tabs:
+            if tab.is_closed():
+                continue
+            for frame in tab.frames:
+                if not frame.url.startswith(("http://", "https://")):
+                    continue
+                with suppress(Error):
+                    cdp = await context.new_cdp_session(frame)
+                    sessions.append(cdp)
+                    for event in (
+                        "DOMStorage.domStorageItemAdded",
+                        "DOMStorage.domStorageItemUpdated",
+                        "DOMStorage.domStorageItemRemoved",
+                        "DOMStorage.domStorageItemsCleared",
+                    ):
+                        cdp.on(event, touch)
+                    await cdp.send("DOMStorage.enable")
+        if not sessions:
+            return
+        last = time.monotonic()
+        while (gap := SAVED_WRITE_QUIET - (time.monotonic() - last)) > 0:
+            await asyncio.sleep(gap)
+    finally:
+        with suppress(Error, TimeoutError):
+            async with asyncio.timeout(1):
+                for cdp in sessions:
+                    with suppress(Error):
+                        await cdp.detach()
+
+
 async def _finish_saved_writes(context: BrowserContext) -> None:
-    # Closing the last tab for an origin requests a commit. Keep Chrome alive for it.
     tabs = context.pages
+    with suppress(Error, TimeoutError):
+        async with asyncio.timeout(SAVED_WRITE_DRAIN):
+            await _drain_storage(context, tabs)
+    # Closing the last tab for an origin requests a commit. Keep Chrome alive for it.
     with suppress(Error, TimeoutError):
         async with asyncio.timeout(3):
             await context.new_page()
             for tab in tabs:
                 await tab.close()
-    # shortcut: Chrome gives no completion signal, use a flush if one becomes available.
+    # shortcut: Chrome gives no disk-commit signal, use a flush if one becomes available.
     await asyncio.sleep(SAVED_WRITE_GRACE)
 
 

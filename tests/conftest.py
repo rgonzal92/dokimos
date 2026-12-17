@@ -37,6 +37,7 @@ COST = {
     "test_active_workspace": 24,
     "test_reset_verified_first": 23,
     "test_reset_after_burst": 23,
+    "test_saved_close_cross_site_burst_and_drain_cancel": 23,
     "test_counted_button": 21,
     "test_frame_diagnostics": 21,
     "test_reset_fresh_first": 21,
