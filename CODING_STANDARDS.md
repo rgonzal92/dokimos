@@ -18,6 +18,8 @@ Paths below are under `lib/dokimos/` unless they start with `tests/`. Use the te
    - A package exports a small set of names from `__init__.py` and keeps its logic in `_private` modules.
    - Add an export only when a caller outside the package needs it.
    - Don't add pass-through wrappers.
+   - Make a module public only when it is a seam with its own contract, such as the Shared Browser
+     `protocol`, `registry` and `owner` modules. A test that needs a private module is not reason enough.
    - Examples: `browser/shared/__init__.py`, `codemap/trace/__init__.py`.
 
 2. **Define each rule or pattern once, in the lowest layer that needs it.**
