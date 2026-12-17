@@ -51,7 +51,7 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
     if top < 1:
         raise ValueError("Expected a positive page limit")
     targets = [target] if isinstance(target, str) else target
-    names = {normalize_route(t) if t.startswith("/") else t for t in targets}
+    names = {x for t in targets for x in ((t, normalize_route(t)) if t.startswith("/") else (t,))}
     targets_lower = {s.lower() for s in names}
     labels = {}
     start = set()

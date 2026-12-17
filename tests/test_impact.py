@@ -204,3 +204,18 @@ def test_history_across_builds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
             assert list(conn.iterdump()) == before
         assert "recalculated" in command(tmp_path, "map", "sync", "--full")
         assert "history status not recorded" not in command(tmp_path, "impact", "/orders")
+
+
+def test_exact_numeric_routes(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    web = tmp_path / "web"
+    (web / "Numeric.tsx").write_text(
+        "export function NotFound(){return null}\n"
+        "export function StepOne(){return null}\n"
+        'const r1=<Route path="/404" element={<NotFound/>}/>;\n'
+        'const r2=<Route path="/step/1" element={<StepOne/>}/>;\n'
+    )
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        assert [p["route_pattern"] for p in compute_impact(conn, "/404").pages] == ["/404"]
+        assert [p["route_pattern"] for p in compute_impact(conn, "/step/1").pages] == ["/step/1"]
