@@ -1,6 +1,6 @@
 ---
 name: explain
-description: Explain a saved feature, route, symbol or setting from the local source map without refreshing it.
+description: Explain a saved feature, route, symbol or setting from the local Source Map without refreshing it.
 argument-hint: "<phrase, route or symbol>"
 disable-model-invocation: true
 ---

@@ -64,7 +64,7 @@ A different page can be a prerequisite without being another page to test.
 - **Declared** means a setting definition or contract asserts a relationship.
   Such a statement cannot prove a live value, database update or service response.
 - **Observed** describes one reviewed historical example on a named build.
-- **Unverified lead** points to a possible technical relationship. Verify it independently.
+- **Code Lead** points to a possible technical relationship. Verify it independently.
 
 Lookups read the local database and approval state. They check configured root
 identity and directory availability, but cannot see unreported source edits.
@@ -169,7 +169,7 @@ Use `source_repo` only for a `setting` or `contract` citing indexed code in a
 different root. Both roots and file paths must be free of symbolic links.
 The source must pass the same file checks as a local citation. Use its path
 relative to the source root. Markdown, parent paths and repo prefixes are
-unsupported here. Requirements, observations and technical leads stay local.
+unsupported here. Requirements, observations and Code Leads stay local.
 
 ## Trace saved warnings
 
@@ -303,14 +303,14 @@ edit, check the cited line and update the digest before syncing again.
 2. Only with explicit authorization, submit a proposal using
    `dokimos knowledge record -- web/criteria/R1.json`. Use `requirement` for
    a documented rule, `observation` with a `build` for a scoped run or `link`
-   for a technical lead pinned to indexed code. Save the returned review digest.
+   for a Code Lead pinned to indexed code. Save the returned review digest.
 3. For a requirement or observation, the human owner checks the exact input,
    source, interpretation, role, scope and version personally. Only that person
    may add a matching digest on its own line in
    `~/.local/share/dokimos/knowledge.allow`. Use a private directory (0700)
    and file (0600). This is a same-account review procedure. Anyone with
    control of your account can change your approvals.
-4. Run `dokimos map sync` again. A technical lead needs no grant and remains
+4. Run `dokimos map sync` again. A Code Lead needs no grant and remains
    unverified. A missing or unsafe approval list hides reviewed records.
    Remove a digest to revoke it immediately. Re-submit and review changed
    proposals. Remove an input from configuration and sync to stop publishing it.
