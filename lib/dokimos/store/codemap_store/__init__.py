@@ -25,7 +25,6 @@ from dokimos.store.codemap_store._evidence import Entry as Entry
 from dokimos.store.codemap_store._evidence import Record as Record
 from dokimos.store.codemap_store._evidence import WorkspaceEnv as WorkspaceEnv
 from dokimos.store.codemap_store._evidence import check_label as check_label
-from dokimos.store.codemap_store._evidence import identity as identity
 
 type Seeds = list[tuple[str, Locator]]
 type TsCache = dict[str, tuple[str, int, dict[str, bool]]]

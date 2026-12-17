@@ -265,21 +265,22 @@ def test_old_grants(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     entry = msgspec.json.decode(old, type=store.Entry)
     assert msgspec.json.encode(entry) == old
     assert db.fingerprint((entry.spec,)) == "152bb7ec4df6ac354edc47418654d6732674fbe604acc45f816bfc21785cfe71"
-    assert (
-        store.identity(
-            entry.spec, entry.fact, Path("/project/web"), None, store.WorkspaceEnv(Path("/project"))
-        )
-        == entry.grant
-    )
-    with monkeypatch.context() as patch:
-        patch.setattr(Path, "cwd", classmethod(lambda cls: Path("/project")))
-        assert store.identity(entry.spec, entry.fact, Path("/project/web"), None) == entry.grant
+    # The saved grant is the four-part fingerprint of Workspace, repository, declaration and record.
+    assert db.fingerprint("/project", "/project/web", entry.spec, entry.fact) == entry.grant
     signals(tmp_path)
-    declaration(tmp_path)
+    file = declaration(tmp_path)
+    monkeypatch.chdir(tmp_path)
     cfg = load_config(tmp_path / ".dokimos/config.toml")
+    fact = msgspec.json.decode(file.read_bytes(), type=store.Record)
+    web = (tmp_path / "web").resolve()
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
         sync_repos(conn, cfg.repos, knowledge=cfg.knowledge)
-        key = store.propose_evidence(conn, cfg, tmp_path / "web/R1.json")
+        # A new proposal must keep that shape so existing approvals still match.
+        workspace = tmp_path / "elsewhere"
+        moved = store.propose_evidence(conn, cfg, file, env=store.WorkspaceEnv(workspace))
+        assert moved == db.fingerprint(str(workspace), str(web), cfg.knowledge[0], fact)
+        key = store.propose_evidence(conn, cfg, file)
+        assert key == db.fingerprint(str(Path.cwd()), str(web), cfg.knowledge[0], fact)
         allow = Path.home() / ".local/share/dokimos/knowledge.allow"
         allow.parent.mkdir(mode=0o700, parents=True)
         allow.write_text(key)
@@ -338,7 +339,9 @@ def test_cross_source(
         assert not conn.execute("SELECT 1 FROM code_nodes WHERE rel_path='Policy.cs'").fetchone()
         original = db.meta(conn, "knowledge:generation")
         entry = msgspec.json.decode(db.meta(conn, "knowledge:published"), type=list[store.Entry])[0]
-        assert entry.grant != store.identity(entry.spec, entry.fact, tmp_path / "specs", tmp_path / "other")
+        # A cross-repository grant also names the citation repository.
+        roots = [str(Path(name).resolve()) for name in ("specs", "api")]
+        assert entry.grant == db.fingerprint(str(Path.cwd()), *roots, entry.spec, entry.fact)
         db.put(conn, "knowledge:revision", "1")
     assert "Map extraction changed" in invoke("trace", "/signals", status=1)
     assert "knowledge_gaps" not in invoke("map", "sync")
