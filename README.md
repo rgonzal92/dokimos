@@ -44,18 +44,32 @@ you change folders. Keep local paths private. Old cached copies need no cleanup.
 
 Type these commands yourself in Claude Code and check the Dokimos tools in `/mcp` when prompted.
 
+Understand the code. These read the saved map and never open the browser.
+
 - `/dokimos:map` refreshes the source map.
 - `/dokimos:explain side panel` [explains saved behavior](docs/knowledge.md) without refreshing the map.
 - `/dokimos:impact src/Panel.tsx` lists the pages and rules a change can affect.
+
+Plan checks. These save a private test plan in `.dokimos/plans/` that you can read and edit.
+
+- `/dokimos:generate-smoke PROJ-123` plans 3 to 7 core cases for a ticket, route or feature.
+- `/dokimos:generate-regression PROJ-123` plans full coverage: criteria, negative inputs, boundaries and affected pages.
+
+Run checks on staging. These use the browser and save evidence.
+
+- `/dokimos:run .dokimos/plans/<plan>.md C1 C3` runs a saved plan. Leave out case IDs to run every planned case.
+- `/dokimos:test PROJ-123` plans regression cases and runs them in one step. Jira access is read-only.
 - `/dokimos:bug-hunt /orders` hunts for defects on a route.
-- `/dokimos:test PROJ-123` verifies a ticket. Jira access is read-only.
+
+Review results.
+
 - `/dokimos:findings` lists saved defects. Add words to search or an ID for details.
 - `/dokimos:audit` reviews tool use, cache reuse and avoidable work in your latest run.
 - `/dokimos:debrief` prepares a redacted summary of Dokimos issues for you to review and copy.
 
 You can also [check an exported PDF privately](skills/setup/pdf-check.md) in a separate terminal.
 
-Browser actions can change staging data. Keep `.dokimos/` private, including reports and screenshots in `.dokimos/runs/`.
+Browser actions can change staging data. Keep `.dokimos/` private, including plans in `.dokimos/plans/` and reports and screenshots in `.dokimos/runs/`.
 
 ## Start after `/clear`
 

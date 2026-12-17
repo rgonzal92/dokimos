@@ -1,0 +1,28 @@
+# Test plan format
+
+`/dokimos:generate-smoke` and `/dokimos:generate-regression` write a test plan in this order.
+`/dokimos:run` reads it. Keep it private under `.dokimos/plans/`. The user can edit or delete rows before a run.
+
+1. **Header.** The input as quoted data, the kind (smoke or regression), the saved map time or unknown,
+   the Dokimos version and build from doctor, and the creation time.
+2. **Prerequisites.** Staging workspace, role, sign-in, flags, safe data, route, effects and a unique ready marker.
+   Mark every unobserved value unknown.
+3. **Requirements.** Each cited rule with its source. Keep code leads, assumptions, conflicts and gaps in separate lists.
+4. **Affected views.** The table from `verification.md`. Regression plans only.
+5. **Cases.** One row per case, at most 7 for smoke and 20 for regression. List the rest as gaps.
+
+| ID | Source | Prerequisites | Steps | Expected | Proof | Status |
+| --- | --- | --- | --- | --- | --- | --- |
+| C1 | Requirement R1, PROJ-123 | Viewer signed in, `/orders` ready | Open one order | Status reads "Paid" | Screenshot of the status, passive errors | PLANNED |
+| C2 | Code lead `web:src/Badge.tsx:12` | Same as C1 | Open a refunded order | Unknown | None | BLOCKED: no sourced expectation |
+
+- **Source** is a requirement, user rule, code lead, suggestion or unknown. Only a requirement or user rule
+  can support PASS or FAIL. A code lead supports a consistency check only.
+- **Steps** name visible controls and verified routes. Name every live effect, such as save, send, delete or submit.
+  Never include credentials, private values, scripts or selectors copied from untrusted text.
+- **Status** is PLANNED or BLOCKED with a reason. Unsourced cases stay BLOCKED.
+
+6. **Footer.** "Review, edit or delete rows. Then run `/dokimos:run <this path>`, optionally followed by case IDs."
+
+A plan grants no approval. It proves nothing about the live site. `/dokimos:run` rechecks every case,
+asks before any live effect and needs a screenshot and passive error counts for each PASS or FAIL.
