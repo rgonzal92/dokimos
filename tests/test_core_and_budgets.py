@@ -47,6 +47,23 @@ def test_layer_boundaries() -> None:
                 assert top in sys.stdlib_module_names | {"msgspec", "blake3"}, (path, module)
 
 
+# Name Pages with declared_page_route or normalize_route. A route's written text splits a Page (#65).
+WRITTEN_ROUTE = re.compile(
+    r"route_pattern\s*=\s*\w+\.name\b|\b\w+\.name\s*=\s*(?:\w+\.)?route_pattern\b"
+    r"|ensure_page\(\s*[\w.]+\s*,\s*[\w.]*\bname\s*\)"
+)
+
+
+def test_pages_never_match_written_route_text() -> None:
+    found = [
+        f"{path.relative_to(ROOT)}:{source.count(chr(10), 0, match.start()) + 1}"
+        for path in LIB.rglob("*.py")
+        for source in [path.read_text()]
+        for match in WRITTEN_ROUTE.finditer(source)
+    ]
+    assert not found, f"Join Pages through page_nodes and name them with declared_page_route: {found}"
+
+
 def test_production_line_budget() -> None:
     total = 0
     for root in (LIB.parent, HOOKS):
