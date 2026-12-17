@@ -66,7 +66,7 @@ def bump(target: str, dry_run: bool) -> None:
                     else:
                         Path(name).unlink()
                 raise
-    print(f"{old} -> {target} including {RECORD}" + (" (preview)" if dry_run else ""))
+    print(f"{old} -> {target} in {', '.join(proposed)}" + (" (preview)" if dry_run else ""))
 
 
 if __name__ == "__main__":

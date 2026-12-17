@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from bump_version import bump
-from check_release import RECORD, code_lines, runtime_record
+from check_release import RECORD, VERSION_FILES, code_lines, runtime_record
 from sample_code import fixture_git
 
 CHECK = Path(__file__).with_name("check_release.py")
@@ -162,7 +162,9 @@ def test_version_drift(tmp_path: Path, base: str, path: str) -> None:
     check(tmp_path, base, commit(tmp_path), error="version")
 
 
-def test_bump(tmp_path: Path, base: str, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_bump(
+    tmp_path: Path, base: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     monkeypatch.chdir(tmp_path)
     other = '[[package]]\nname = "other"\nversion = "0.1.9"\n'
     lock = Path("uv.lock")
@@ -171,6 +173,9 @@ def test_bump(tmp_path: Path, base: str, monkeypatch: pytest.MonkeyPatch) -> Non
     assert lock.read_text().count("0.1.9") == 2
     bump("patch", dry_run=False)
     assert lock.read_text().startswith(other) and 'version = "0.1.10"' in lock.read_text()
+    # The release commit must stage every written file.
+    written = capsys.readouterr().out
+    assert all(name in written for name in (*VERSION_FILES, RECORD)), written
     check(tmp_path, base, commit(tmp_path))
     bump("1.0.0", dry_run=False)
     assert json.loads(Path(MANIFEST).read_text())["version"] == "1.0.0"
