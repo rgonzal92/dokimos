@@ -123,7 +123,9 @@ def test_tests_use_a_temporary_home(tmp_path_factory: pytest.TempPathFactory) ->
     # No test may read or write the real personal storage, in process or in child processes.
     root = tmp_path_factory.getbasetemp()
     script = "from pathlib import Path; print(Path.home())"
-    child = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True)  # noqa: S603
+    child = subprocess.run(  # noqa: S603 - fixed interpreter and script
+        [sys.executable, "-c", script], capture_output=True, text=True, check=True
+    )
     for home in (Path.home(), Path(child.stdout.strip())):
         assert home.is_relative_to(root), home
 
