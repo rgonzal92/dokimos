@@ -2,7 +2,7 @@
 
 | Term | Meaning |
 | --- | --- |
-| Page | A screen identified by a route pattern. Several record URLs can share one page. |
+| Page | A screen identified by a route pattern. Several record URLs can share one page. Routes that differ only in the name given to a required, unrestricted ID part are the same page. |
 | Section | A distinct part of a page, such as a tab or embedded form. |
 | Snapshot | A bounded view of the controls and text currently exposed on a page or section, with temporary references for acting on them. |
 | Intent Locator | A saved name for a control, together with the information needed to find it again. |

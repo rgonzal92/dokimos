@@ -29,6 +29,7 @@ Use a direct plugin data path without symbolic links. Keep the data folder, its 
 
 - If packages changed or the installation cannot be verified, run `/dokimos:setup`. Installing a separate copy requires your approval. Declining leaves the old copy intact.
 - If your saved map comes from 0.1.9 through 0.1.18, run `/dokimos:map` once. A normal sync refreshes the saved definitions and links.
+- If your saved map comes from 0.1.38 or earlier, run `/dokimos:map` once. Routes that name their ID part, such as `/orders/:orderId`, then share one page with visited records, shown as `/orders/:id`.
 - `/dokimos:explore` is now `/dokimos:bug-hunt`. Old reports in `.dokimos/runs/` stay readable.
 - `/dokimos:map <phrase>` still works for this release. Use `/dokimos:explain <phrase>` instead.
 - If browser tools still show an older release, save drafts before reconnecting through `/mcp`. Checking the version alone never needs a browser reset or sign-in.

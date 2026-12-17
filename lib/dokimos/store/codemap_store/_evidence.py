@@ -18,7 +18,7 @@ from dokimos.core.sanitize import PRIVATE
 from dokimos.store import db
 
 LABEL = re.compile(r"[a-zA-Z_][a-zA-Z0-9_.-]{0,63}")
-REVISION = 6
+REVISION = 7
 PUBLISHED = "knowledge:published"
 GENERATION = "knowledge:generation"
 GAP_REASONS = frozenset(

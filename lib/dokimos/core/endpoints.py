@@ -3,13 +3,23 @@
 import re
 from urllib.parse import urlsplit
 
-_ID = re.compile(r"\d+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
+_NAMED = re.compile(r":[a-z_]\w*", re.I)
+_ID = re.compile(rf"\d+|[0-9a-f]{{8}}(?:-[0-9a-f]{{4}}){{3}}-[0-9a-f]{{12}}|{_NAMED.pattern}", re.I)
+
+
+def _page_path(path: str, ids: re.Pattern[str]) -> str:
+    return "/" + "/".join(":id" if ids.fullmatch(p) else p for p in path.split("/") if p)
+
+
+def declared_page_route(route: str) -> str:
+    """Page route for a route declared in source. Only plain named ID parts become :id."""
+    # Not a URL: urlsplit would cut :id? at "?". Numbers stay because /step/1 is a fixed route.
+    return _page_path(route, _NAMED)
 
 
 def normalize_route(value: str) -> str:
     url = urlsplit(value)
-    parts = [":id" if _ID.fullmatch(p) else p for p in url.path.split("/") if p]
-    return "/" + "/".join(parts) + (f"#{url.fragment}" if url.fragment else "")
+    return _page_path(url.path, _ID) + (f"#{url.fragment}" if url.fragment else "")
 
 
 def matches(template: str, path: str) -> bool:

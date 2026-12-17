@@ -39,6 +39,39 @@ def test_route_only_cached_effects(tmp_path: Path) -> None:
     assert "Code max 8" in clipped
 
 
+def test_named_id_route_joins_browser_knowledge(tmp_path: Path) -> None:
+    from dokimos.core.endpoints import normalize_route
+
+    workspace(tmp_path)
+    (tmp_path / "web/order_routes.tsx").write_text(
+        "import {Order} from './Order'\n"
+        "const routes=[{path:'/orders/:orderId', Component:Order},"
+        "{path:'/files/:fileId?/*', Component:Order}]\n"
+    )
+    (tmp_path / "web/Order.tsx").write_text("export function Order(){ return <button>Refund</button> }\n")
+    command(tmp_path, "map", "sync")
+    visited = "https://app.example.test/orders/123"
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn, db.write(conn):
+        # The browser files a visited record under normalize_route(url), as in LivePage._current_location.
+        page = navigation.ensure_page(conn, normalize_route(visited))
+        navigation.learn_route_sample(conn, normalize_route(visited), visited, "browser")
+        navigation.upsert_locator(
+            conn, Locator(page, "button_refund", aria_role="button", aria_name="Refund")
+        )
+        # A map saved before the shared name left this row behind with nothing attached.
+        navigation.ensure_page(conn, "/orders/:orderId")
+    command(tmp_path, "finding", "add", "--route", "/orders/123", "--title", "Refund twice", "--symptom", "x")
+    for target in ("/orders/:orderId", "/orders/123"):
+        packet = command(tmp_path, "context", target)
+        chain = packet.split("## Component-to-Backend Chain")[1].split("## Validation")[0]
+        assert "web:order_routes.tsx:2" in chain and "component Order" in chain, (target, packet)
+        assert "/orders/:orderId" not in packet.split("## Impacted Pages")[1].split("## Component")[0]
+        for known in ("button_refund", visited, "Refund twice"):
+            assert known in packet, (target, known, packet)
+        assert "/files/:fileId?/*" in packet, "optional and catch-all parts keep their written form"
+    assert "/orders/:id  web:Order.tsx#Order" in command(tmp_path, "find", "order")
+
+
 def test_map_footer_is_bounded_and_separate(tmp_path: Path) -> None:
     from dokimos.codemap.sync import sync_repos
     from dokimos.surface.context_packet import packet
@@ -435,7 +468,8 @@ def test_route_before_tentative_reports(tmp_path: Path) -> None:
             cfg = load_config(config)
             for limit in (1, 10):
                 result = store.compute_impact(conn, cfg, route, limit)
-                assert result.pages[0].route_pattern == route
+                # Restricted parts keep their written form; plain named ID parts share :id.
+                assert result.pages[0].route_pattern == "/edit/:id/:kind(a|b)/:id"
                 assert result.chain[0].startswith("route ") and "Layout.js:3" in result.chain[0]
                 assert result.chain[1].startswith("component Wrapper")
                 assert "name-only" in result.chain[2] and "wrapped component" not in result.chain[2]
