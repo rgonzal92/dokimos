@@ -16,7 +16,7 @@ One agent uses the source map to plan checks and evaluates observed results agai
 
 ## Consequences
 
-Saved controls reduce repeated page inspection. Dynamic references may still require a scoped snapshot or a targeted source read. The application workspace owns configuration and evidence. Keep these private. Any feedback sent to the plugin builder requires manual review and redaction.
+Intent Locators reduce repeated page inspection. Dynamic references may still require a scoped snapshot or a targeted source read. The application workspace owns configuration and evidence. Keep these private. Any feedback sent to the plugin builder requires manual review and redaction.
 
 ## Amendment (2026-12-17)
 

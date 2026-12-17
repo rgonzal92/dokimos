@@ -23,7 +23,7 @@ For Jira, sign in to `acli`.
 
 Update Dokimos in Claude Code and keep working. If Claude Code still shows a pending update, save open work and use `/reload-plugins` or start a new session. For a shared browser, [release it first](#keep-a-shared-browser-open-native-linux-only).
 
-Dokimos keeps your settings, reports, approvals and saved controls. It checks compatible packages on first use and reuses them in place. Keep Git, Python and uv available to Claude Code. We tested with uv 0.13.15. Older projects may still need their own packages, so Dokimos leaves them alone.
+Dokimos keeps your settings, reports, approvals and Intent Locators. It checks compatible packages on first use and reuses them in place. Keep Git, Python and uv available to Claude Code. We tested with uv 0.13.15. Older projects may still need their own packages, so Dokimos leaves them alone.
 
 Use a direct plugin data path without symbolic links. Keep the data folder, its parents, Python and package files protected from other writers. If setup flags shared write access, check the named location before removing group and other write access with `chmod go-w`. Never change a shared folder without its owner's agreement.
 
@@ -48,11 +48,11 @@ Type these commands yourself in Claude Code and check the Dokimos tools in `/mcp
 
 Understand the code. These read the saved map and never open the browser.
 
-- `/dokimos:map` refreshes the source map.
+- `/dokimos:map` refreshes the Source Map.
 - `/dokimos:explain side panel` [explains saved behavior](docs/knowledge.md) without refreshing the map.
 - `/dokimos:impact src/Panel.tsx` lists the pages and rules a change can affect.
 
-Plan checks. These save a private test plan in `.dokimos/plans/` that you can read and edit.
+Plan checks. These save a private Test Plan in `.dokimos/plans/` that you can read and edit.
 Where a ticket lacks a rule, the plan suggests an expected result marked `UNCONFIRMED`.
 After saving, the command asks you once to confirm or correct every suggestion. A run never passes or fails an unconfirmed case.
 
@@ -79,9 +79,9 @@ Browser actions can change staging data. Keep `.dokimos/` private, including pla
 
 ## Start after `/clear`
 
-When you run `/dokimos:test` or `/dokimos:bug-hunt` in a new conversation, the previous browser page may still be open. In default mode Dokimos asks before closing a page that is still open, so save your work first. A reset closes all managed tabs and may end your sign-in. Declining stops the task before it reads or changes the old page. When no page is open, the run starts without asking, and each run closes its own page when it finishes. A blank tab can still retain history, site data and workspace choices.
+When you run `/dokimos:test` or `/dokimos:bug-hunt` in a new conversation, the previous browser page may still be open. In default mode Dokimos asks before closing a page that is still open, so save your work first. A reset closes all managed tabs and may end your sign-in. Declining stops the task before it reads or changes the old page. When no page is open, the run starts without asking, and each run closes its own page when it finishes. A blank tab can still retain history, site data and Agency choices.
 
-Continuing the same task after `/compact` keeps the current page if the connection is unchanged. Shared mode keeps the draft and checks the visible account and workspace again. You don't need to rerun setup just because you cleared the chat.
+Continuing the same task after `/compact` keeps the current page if the connection is unchanged. Shared mode keeps the draft and checks the visible account and Agency again. You don't need to rerun setup just because you cleared the chat.
 
 If you changed browser settings while connected, save your drafts before reconnecting through `/mcp`. The running browser may still use the old settings.
 
@@ -89,7 +89,7 @@ If you changed browser settings while connected, save your drafts before reconne
 
 By default, closing a tool connection closes its browser. To keep one visible Chrome window per project between connections, set `shared = true` and `headless = false` under `[browser]` in `.dokimos/config.toml`. Run `/dokimos:setup` to check support and sign in personally to a separate profile. Close the sign-in tab, not the whole window. This requires a graphical desktop and a working Chrome sandbox. It is unavailable on WSL and systems where Dokimos cannot verify native Linux.
 
-**Later sessions can see earlier drafts, history and workspace choices.** Use only a trusted project and account. One client controls the page at a time, even while idle. Disconnect that client before taking over. A temporary reset uses a different browser; an approved saved reset replaces the shared tabs and can discard unsaved work.
+**Later sessions can see earlier drafts, history and Agency choices.** Use only a trusted project and account. One client controls the page at a time, even while idle. Disconnect that client before taking over. A temporary reset uses a different browser; an approved saved reset replaces the shared tabs and can discard unsaved work.
 
 The browser stays open after an ordinary tool disconnect. Real Claude Code exit and `/clear` are unverified. A host that stops the entire session may also stop the browser. Save drafts and request `browser release` through `/dokimos:setup` before logout, shutdown or a plugin update.
 

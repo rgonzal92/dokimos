@@ -229,7 +229,7 @@ def test_browser_start_after_clear(skill: str) -> None:
     assert rules.count("reload_auth=true") == 4
     assert "Never run setup or check status solely for a new task, restart or `/clear`" in continuity
     assert "`/compact`, continue without reset" in continuity
-    assert "Shared: take a fresh snapshot and verify sign-in and workspace" in continuity
+    assert "Shared: take a fresh snapshot and verify sign-in and Agency" in continuity
     assert "Never reset, run setup or check live solely to reconnect" in continuity
     assert "An empty chat proves nothing" in default
     assert default.index("info-only check") < default.index("On `open` never inspect the prior page")
@@ -275,7 +275,7 @@ def test_shared_browser_guidance(tmp_path: Path) -> None:
         rules = (ROOT / "skills" / skill / "SKILL.md").read_text()
         assert "Exclude `prior_activity` and Prior activity" in rules
         if skill != "audit":
-            assert "fresh snapshot and verify sign-in and workspace" in rules
+            assert "fresh snapshot and verify sign-in and Agency" in rules
             assert "Never reuse old refs or approvals" in rules and "solely to reconnect" in rules
             assert "ask before replacing tabs or losing drafts" in rules
 
@@ -480,7 +480,7 @@ def test_plan_handoff() -> None:
     status = plan[plan.index("- **Status**") :]
     for phrase in (
         "UNCONFIRMED means Expected is a suggestion",
-        "its basis, such as a code lead or a similar rule",
+        "its basis, such as a Code Lead or a similar rule",
         "Unsourced cases with no reasonable suggestion stay BLOCKED",
         "A suggestion is never a rule",
         "gets no PASS or FAIL until the user confirms it",
@@ -574,7 +574,7 @@ def test_plan_before_question(skill: str) -> None:
     assert "List several candidates and ask before planning" in rules
     for phrase in (
         "Ask nothing about rules before the plan is saved",
-        "suggest an expected result with its basis, such as a code lead or a similar rule, "
+        "suggest an expected result with its basis, such as a Code Lead or a similar rule, "
         "and mark it UNCONFIRMED",
         "Unsourced cases with no reasonable suggestion stay BLOCKED",
         "A suggestion is never a rule",
@@ -657,7 +657,7 @@ def test_audit_contract() -> None:
     assert not end.strip() and template.startswith("text\n")
     assert re.findall(r"^\d+\. ([\w ]+) —", rules, re.MULTILINE) == [
         "Database",
-        "Cached controls",
+        "Intent Locators",
         "Mapper and impact",
         "Token efficiency",
         "Tool choice",

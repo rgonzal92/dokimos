@@ -1,6 +1,6 @@
 ---
 name: map
-description: Refresh the local source map. Use /dokimos:explain to explain a saved feature.
+description: Refresh the local Source Map. Use /dokimos:explain to explain a saved feature.
 disable-model-invocation: true
 ---
 
@@ -12,10 +12,10 @@ Without arguments refresh the map.
 
 1. Run `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" map sync`.
    If setup is missing, stop and direct the user to `/dokimos:setup`.
-2. Report files parsed and `reused` (hashed but not parsed again), indexed pages, cached locators,
+2. Report files parsed and `reused` (hashed but not parsed again), indexed pages, Intent Locators,
    `test_files` and `skipped_unbound` (selectors with no clear page). Explain that `seeded_controls`
    counts eligible controls seeded from tests and can repeat on unchanged runs. It proves no live use.
-   Snapshots can list saved names. Screenshots capture the live page. healed_locators lists repaired intents after successful use.
+   Snapshots can list Intent Locator names. Screenshots capture the live page. healed_locators lists repaired intents after successful use.
    Report rejected declarations and counts by source in configuration order. Explain omitted sources and show unresolved counts by extension and reason.
    The first 20 sources get summaries. Up to 21 warning groups fit. Beyond that, report the first 20
    and the visible and omitted totals for each kind. The header adds `unresolved` and `alias` into `warnings`.

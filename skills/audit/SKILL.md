@@ -14,10 +14,10 @@ If no attempt is identifiable, say “No run available”. Give only available i
 Accept only this project's visible launcher audit line with version, status=readable and nonnegative files, pages, controls, hits and repairs. Never attribute inventory to this run.
 ## Check the choices available at the time
 1. Database — Separate reads, commits and explicit failures, even if recovered. Missing inventory, counters or results are unknown.
-2. Cached controls — Match cache events to unique one-based request positions. Count stored, reused and healed (one repaired reuse).
+2. Intent Locators — Match cache events to unique one-based request positions. Count stored, reused and healed (one repaired reuse).
    Separate waits from interactions and commits from completed steps. Ignore unknown, invalid or duplicate events and duplicate repair labels.
    Missing cache differs from []. A completed unscoped saved-name step supports use. Names or save requests alone cannot prove commits or origin.
-   Require two proven missed saves or uses of the same stable, safe, eligible control in the same frame and workspace. Allow automatic saves.
+   Require two proven missed saves or uses of the same stable, safe, eligible control in the same frame and Agency. Allow automatic saves.
 3. Mapper and impact — Separate parsed and reused files per call, delivered rules or leads and their use in plans or targeted checks.
    Context includes impact. Check needless remaps or repeated ignored leads. Allow changed sources and fallback. Zero seeds alone is fine.
 4. Token efficiency — Flag repeated large outputs or context only if the earlier answer still sufficed. Allow clipping, paging and context loss.
@@ -25,10 +25,10 @@ Accept only this project's visible launcher audit line with version, status=read
 6. Browser efficiency — Count batches, requested and completed steps, scoped and whole snapshots and continuation pages separately.
    Check one outstanding call, abandoned cursors, needless ref refreshes, inferred frame numbers and avoidable splits within 1–20 steps.
    Require readiness waits. Preserve decisions, consent, navigation checks, frame changes and evidence boundaries. Outer panels may need a whole view.
-7. Source exploration — For test and explore check context first, citations and at most three targeted reads within 40 lines of cited locations.
+7. Source exploration — For test and bug-hunt check context first, citations and at most three targeted reads within 40 lines of cited locations.
    Flag broad agent scans. Allow bounded references in approved roots per chain (5 lookups, 50 locations, 5 binding checks of 2 lines, 200 characters per line). Missing scope or history is unknown.
 8. Session use — Count resets by mode, live checks, sign-ins and repeated approvals. Separate client prompts from agent questions.
-   Allow expiry, release, requested clean starts, reconnects and workspace verification. Unknown lock owners stay blocked. Exclude `prior_activity` and Prior activity from current case counts.
+   Allow expiry, release, requested clean starts, reconnects and Agency verification. Unknown lock owners stay blocked. Exclude `prior_activity` and Prior activity from current case counts.
 9. Error recovery — Link failure to outcome. For visibility allow one refresh and retry only the uniquely targeted wait.
    Flag replayed clicks, repeated batches and denial bypass. Interrupted calls may have acted. Separate authorized new attempts. Check popup stops and consent for reset.
 10. Performance — Use paired usage [bytes, ms] or final usage/map lines outside evidence fences. Ignore embedded, clipped or malformed data.

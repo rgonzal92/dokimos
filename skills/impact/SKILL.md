@@ -1,6 +1,6 @@
 ---
 name: impact
-description: List the pages and rules a change to a file, symbol or route can affect, from the saved source map.
+description: List the pages and rules a change to a file, symbol or route can affect, from the saved Source Map.
 argument-hint: "<file, symbol or route>"
 disable-model-invocation: true
 ---
