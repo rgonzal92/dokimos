@@ -1,0 +1,70 @@
+name: Dokimos tests
+description: Run one hosted test group or the weekly suite with coverage
+inputs:
+  group:
+    description: browser, remaining or coverage
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        version: "0.13.15"
+        python-version: "3.12"
+    - name: Prepare the test environment
+      shell: bash
+      run: uv sync --frozen --no-build --system-certs --compile-bytecode
+    - name: Prepare coverage
+      if: inputs.group == 'coverage'
+      shell: bash
+      run: uv pip install --python .venv/bin/python --no-build --no-deps coverage==7.18.0
+    - name: Run the hosted tests
+      id: suite
+      env:
+        GROUP: ${{ inputs.group }}
+        PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+        DOKIMOS_TEST_METRICS: ${{ runner.temp }}/test-metrics.txt
+      shell: bash
+      run: |
+        chrome="$(command -v google-chrome || command -v google-chrome-stable)"
+        "$chrome" --version
+        # Claude launches the guard with system Python outside the plugin environment.
+        python3 -IS -c 'import sys, tomllib; print("Guard Python", sys.executable, sys.version)'
+        .venv/bin/python -m playwright --version
+        command -v Xvfb
+        command -v xvfb-run
+        command -v xauth
+        DOKIMOS_VISIBLE_TESTS=1 xvfb-run -a -s "-screen 0 1280x720x24 -nolisten tcp" \
+          .venv/bin/python tests/run_parallel.py --hosted "$GROUP"
+    - name: Summarize guard and CLI timings
+      if: always()
+      shell: bash
+      run: |
+        metrics="$RUNNER_TEMP/test-metrics.txt"
+        if [[ -f "$metrics" ]]; then
+          awk -F '[ =]' '
+            /^(guard|cli) seconds=/ {
+              count[$1]++
+              total[$1] += $3
+              if ($3 > peak[$1]) peak[$1] = $3
+            }
+            END {
+              for (name in count)
+                printf "- %s — %d calls, %.1f ms average, %.1f ms maximum\n", name, count[name], 1000*total[name]/count[name], 1000*peak[name]
+            }
+          ' "$metrics" >> "$GITHUB_STEP_SUMMARY"
+        fi
+    - name: Combine coverage
+      if: inputs.group == 'coverage'
+      shell: bash
+      run: |
+        .venv/bin/coverage combine
+        .venv/bin/coverage xml
+        .venv/bin/coverage report --include="lib/dokimos/browser/owner.py,lib/dokimos/browser/shared*.py,lib/dokimos/browser/registry.py"
+    - name: Keep numeric diagnostics for this failed attempt
+      if: failure() && steps.suite.outcome == 'failure'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: test-metrics-${{ inputs.group }}-${{ github.run_id }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/test-metrics.txt
+        retention-days: 14

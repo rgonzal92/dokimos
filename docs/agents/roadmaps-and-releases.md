@@ -31,6 +31,18 @@ Begin implementation only when the user asks to implement.
    It excludes blank lines, comment-only lines and Python module, class and function docstrings.
    Lines shared with code still count, as do strings used for SQL, scripts and help text.
 
+## CI checks
+
+Pull requests and pushes to main run the release checks and two test jobs in parallel.
+The browser job runs the existing paired batches and then MCP. The remaining job runs
+the final group, including the workflow benchmark. Both use the same test selection as
+the full suite. Guard and CLI timings appear in the job summary. Functional checks and
+subprocess timeouts still fail the job.
+
+Weekly quality runs on main on Sundays at 08:00 UTC. To check coverage and the Sonar
+quality gate sooner, run Weekly quality manually on main. The full hosted suite uses
+`tests/run_parallel.py --hosted coverage`. The local pre-merge command is unchanged.
+
 ## When test times change
 
 Use `PYTEST_ADDOPTS="--durations=0 --durations-min=0"` on the affected browser groups.

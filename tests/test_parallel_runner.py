@@ -45,6 +45,12 @@ def test_selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     files = (runner.BROWSER, runner.MCP, *runner.B)
     assert serial == {"C": tuple(f"--ignore={p}" for p in files)}
     hosted = runner.selections(tmp_path, hosted=True)
+    assert runner.batches_for(tmp_path, None) == (parallel, serial)
+    assert runner.batches_for(tmp_path, "coverage") == hosted
+    browser = runner.batches_for(tmp_path, "browser")
+    remaining = runner.batches_for(tmp_path, "remaining")
+    assert remaining == (serial,)
+    assert browser + remaining == hosted
     assert "B" in hosted[0] and len(hosted[0]) == 2
     assert hosted[-2:] == ({"M": (runner.MCP,)}, serial)
     assert all(1 <= len(batch) <= 2 for batch in hosted)
