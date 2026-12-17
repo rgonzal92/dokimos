@@ -18,8 +18,8 @@ Plan only. Never refresh the map, open the browser, run checks, write findings o
 2. Trace each feature to its source rule. Use only authorized local context or a supplied copy for linked stories.
    Write prerequisites. Define terms, cite requirements and source separately, and label assumptions and conflicts.
    Record missing links, stale sources, staging Agency, role, sign-in, flags, safe data, route, effects and a unique ready marker.
-   For every plan, follow `${CLAUDE_PLUGIN_ROOT}/skills/test/verification.md` now. Write the affected views table.
-   Plan each criterion, positive and negative inputs, boundaries, guards, hidden options and related pages. Trace all affected views.
+   For every plan, follow `${CLAUDE_PLUGIN_ROOT}/skills/test/verification.md` now. Write the Affected Views table.
+   Plan each criterion, positive and negative inputs, boundaries, guards, hidden options and related pages. Trace all Affected Views.
    Record installed version and build from `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" doctor`. Record the application revision separately as unknown until observed.
    Per claim list prior rule, consumer, checkpoint, proof and PLANNED, UNCONFIRMED or BLOCKED. Plan at most 20 cases and list the rest as gaps. Stop if no safe case remains.
 3. Save a new private plan under `.dokimos/plans/`. Use `<ticket-or-slug>-regression-<unique>.md` with a safe name. Never follow symlinks or overwrite. Choose a fresh name on collision.

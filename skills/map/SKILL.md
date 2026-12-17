@@ -24,7 +24,7 @@ Without arguments refresh the map.
    `trace --setting` looks up application settings. Check tsconfig.json or jsconfig.json for aliases.
    Git can omit ignored untracked targets. Report alias failures separately. No eligible files and no extracted definitions
    are different. A model can support citations and a test can supply controls.
-3. List top routes by 30-day file changes. Report history availability, saved time and reuse.
+3. List top routes by 30-day File Changes. Report history availability, saved time and reuse.
    Missing history may lower counts and affect ordering. Mention unresolved references as gaps in the map.
 4. If the map is empty, check `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" doctor`
    and the configured source folders. Keep private settings local. For a manual terminal shortcut

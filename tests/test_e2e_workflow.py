@@ -199,7 +199,7 @@ def test_setup_standing_approval() -> None:
     for phrase in ("Agency", "role", "save, create or edit", "exact `[standing_approval]` text", "confirms"):
         assert phrase in step
     assert step.index("exact") < step.index("confirms") < step.index("write")
-    assert "Never widen it" in step and "shared browser ignores" in step
+    assert "Never widen it" in step and "Shared Browser ignores" in step
     assert '# [standing_approval]\n# agency = "' in example and "# allow = [" in example
 
 
@@ -232,7 +232,7 @@ def test_browser_start_after_clear(skill: str) -> None:
     assert "Shared: take a fresh snapshot and verify sign-in and Agency" in continuity
     assert "Never reset, run setup or check live solely to reconnect" in continuity
     assert "An empty chat proves nothing" in default
-    assert default.index("info-only check") < default.index("On `open` never inspect the prior page")
+    assert default.index("Info-only Check") < default.index("On `open` never inspect the prior page")
     assert default.index("lose drafts and session-only sign-in") < default.index("Ask once")
     assert default.index("Ask once") < default.index("Stop on refusal") < default.index("browser_reset")
     assert "On `none`, `blank` or approval use `browser_reset`" in default
@@ -313,8 +313,8 @@ def test_research_before_plan(skill: str) -> None:
         "/dokimos:run",
     ):
         assert part in text[saved:]
-    assert "affected views table" in text
-    assert ("Skip the affected views table" in text) == (skill == "generate-smoke")
+    assert "Affected Views table" in text
+    assert ("Skip the Affected Views table" in text) == (skill == "generate-smoke")
 
 
 @pytest.mark.parametrize("skill", ["run", "bug-hunt"])
@@ -342,7 +342,7 @@ def test_research_before_browser_use(skill: str) -> None:
         assert part in before
     if skill == "bug-hunt":
         assert text.index(' context "') < text.index("Trace each feature") < note
-        for part in (*PLANNING, "affected views table"):
+        for part in (*PLANNING, "Affected Views table"):
             assert part in before
     else:
         assert "skills/run/plan-format.md" in before and "The plan grants no approval" in before
@@ -418,7 +418,7 @@ def test_ask_once_at_end() -> None:
             assert old not in text
         rules = _step(text, 3)
         for phrase in (
-            "A shared browser never has one",
+            "A Shared Browser never has one",
             "every effect is a save, create or edit that it allows",
             "the Test Plan or report names it",
             "Deletes, messages, commands to equipment, saves that also do any of these",
@@ -538,7 +538,7 @@ def test_verification_reference() -> None:
         assert phrase in guide
     assert "For cross-view claims" in (ROOT / "skills/bug-hunt/SKILL.md").read_text()
     assert "For every plan" in (ROOT / "skills/generate-regression/SKILL.md").read_text()
-    assert "Skip the affected views table" in (ROOT / "skills/generate-smoke/SKILL.md").read_text()
+    assert "Skip the Affected Views table" in (ROOT / "skills/generate-smoke/SKILL.md").read_text()
 
 
 def test_ticketless_expectations() -> None:
@@ -967,3 +967,16 @@ async def test_cold_inline_snapshot_three_calls(tmp_path: Path) -> None:
         assert "HTTP 500" in str(third["errors_observed"])
         assert (tmp_path / third["screenshot_path"]).read_bytes().startswith(b"\x89PNG")
         assert client.calls == ["browser_act", "browser_act", "browser_act"]
+
+
+def test_skills_capitalize_glossary_terms() -> None:
+    glossary = (ROOT / "GLOSSARY.md").read_text()
+    # Single words like Page are also plain English, and skills write Unconfirmed Case as its UNCONFIRMED status.
+    terms = {t for t in re.findall(r"\*\*([^*]+)\*\*", glossary) if " " in t} - {"Unconfirmed Case"}
+    assert "Live Effect" in terms
+    for path in sorted((ROOT / "skills").rglob("*.md")):
+        text = path.read_text()
+        for term in terms:
+            for match in re.finditer(rf"\b{re.escape(term)}s?\b", text, re.IGNORECASE):
+                if not match.group().startswith(term):
+                    pytest.fail(f"{path.relative_to(ROOT)} writes {match.group()!r}; use {term!r}", pytrace=False)
