@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Protocol
 from urllib.parse import urljoin, urlsplit
 
 import msgspec
-from playwright.async_api import Error, Page
+from playwright.async_api import BrowserContext, Error, Page
 from playwright.async_api import TimeoutError as BrowserTimeout
 
 from dokimos.browser import auth, locators
@@ -32,7 +32,7 @@ if TYPE_CHECKING:
     from dokimos.browser.shared import Reply, Request
 
 SAVED_EXPIRY = "Saved sign-in unverified. Check auth status --live with permission."
-SAVED_WRITE_GRACE = 0.15
+SAVED_WRITE_GRACE = 0.3
 RESET_FAILED = "Reset failed. Get approval before retrying browser_reset."
 TEMP_EXPIRY = "Temporary browser. Check saved sign-in."
 SETUP = "Run /dokimos:setup and check .dokimos/config.toml."
@@ -53,6 +53,18 @@ class SharedTransport(Protocol):
     def lost(self) -> bool: ...
     async def call(self, request: Request) -> Reply: ...
     def close(self) -> None: ...
+
+
+async def _finish_saved_writes(context: BrowserContext) -> None:
+    # Closing the last tab for an origin requests a commit. Keep Chrome alive for it.
+    tabs = context.pages
+    with suppress(Error, TimeoutError):
+        async with asyncio.timeout(3):
+            await context.new_page()
+            for tab in tabs:
+                await tab.close()
+    # shortcut: Chrome gives no completion signal, use a flush if one becomes available.
+    await asyncio.sleep(SAVED_WRITE_GRACE)
 
 
 def _save_png(run_id: str, prefix: str, png: bytes) -> str:
@@ -482,8 +494,7 @@ class Browser:
                 load_cfg=self._load_cfg,
             )
             if reload_auth:
-                # shortcut: Chrome can drop pending writes on exit, use a flush when available.
-                stack.push_async_callback(asyncio.sleep, SAVED_WRITE_GRACE)
+                stack.push_async_callback(_finish_saved_writes, page.context)
             stack.push_async_callback(live.close)
             self._live = live
             self._resources = stack.pop_all()

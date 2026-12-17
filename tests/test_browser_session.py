@@ -22,7 +22,7 @@ from playwright.async_api import BrowserContext, BrowserType, Locator, Page, Rou
 from diagnostics import record
 from dokimos.browser import auth, locators
 from dokimos.browser.monitors import Monitor
-from dokimos.browser.session import Browser, LivePage
+from dokimos.browser.session import SAVED_WRITE_GRACE, Browser, LivePage
 from dokimos.core.config import App, WorkspaceConfig, load_config
 from dokimos.core.models import Act, Reset, Snapshot, StepResult
 from dokimos.core.models import Locator as SavedLocator
@@ -161,8 +161,11 @@ async def test_reset_verified_first(app: Harness, profile_launches: list[bool], 
     await compare_reset(app, profile_launches, verified, "later_batch")
 
 
+@pytest.mark.parametrize("shutdown", [False, True], ids=["reset", "shutdown"])
 @pytest.mark.parametrize("verified", [False, True])
-async def test_reset_after_burst(app: Harness, profile_launches: list[bool], verified: bool) -> None:
+async def test_reset_after_burst(
+    app: Harness, profile_launches: list[bool], verified: bool, shutdown: bool
+) -> None:
     await app.reset()
     assert (await app.act([Step("goto", "/spaces"), Step("click", "role:button:Green")])).ok
     await app.page.evaluate("""() => {
@@ -170,7 +173,13 @@ async def test_reset_after_burst(app: Harness, profile_launches: list[bool], ver
         localStorage.space = 'Green'
         localStorage.recent = 'latest'
     }""")
-    await reopen(app, HOME, "burst")
+    if shutdown:
+        saved = app.page
+        await app.close()
+        assert saved.is_closed()
+        with auth.profile(app.cfg):
+            assert app.browser.live is None
+    await reopen(app, HOME, "burst_shutdown" if shutdown else "burst_reset")
     assert profile_launches == [True] * (3 if verified else 2)
     assert await app.page.evaluate("[localStorage.space, localStorage.recent]") == ["Green", "latest"]
 
@@ -179,8 +188,10 @@ async def test_cancel_during_saved_close(app: Harness, verified_profile: None) -
     sleep = asyncio.sleep
 
     async def cancel_write_grace(seconds: float) -> None:
-        if seconds == 0.15:
-            assert not saved.is_closed()
+        if seconds == SAVED_WRITE_GRACE:
+            assert saved.is_closed() and popup.is_closed()
+            (blank,) = saved.context.pages
+            assert blank.url == "about:blank"
             with pytest.raises(ValueError, match="BUSY"), auth.profile(app.cfg):
                 pytest.fail("profile unlocked before close")
             raise asyncio.CancelledError
@@ -190,9 +201,10 @@ async def test_cancel_during_saved_close(app: Harness, verified_profile: None) -
         await app.reset(False)
         await app.reset()
         saved = app.page
+        popup = await saved.context.new_page()
         with pytest.raises(asyncio.CancelledError):
             await app.reset(False)
-    assert saved.is_closed()
+    assert not saved.context.pages
     with auth.profile(app.cfg):
         assert app.browser.live is None
     with pytest.raises(ValueError, match="Reset failed"):
