@@ -365,7 +365,8 @@ class Server:
                     start = monotonic_ns()
                     if len(arguments) != 1 or arguments["info_only"] is not True:
                         return error(-32602, "Use info_only=true alone.")
-                    return response | {"result": _measured(self.build, start)}
+                    text = f"{self.build}\npage={self.browser.page_state()}"
+                    return response | {"result": _measured(text, start)}
                 args = msgspec.convert(arguments, type=ARGUMENTS[name])
             except msgspec.ValidationError as exc:
                 return error(-32602, _argument_error(name, arguments, exc))

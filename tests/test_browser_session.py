@@ -979,6 +979,24 @@ async def test_popup_reset_saved_profile(app: Harness) -> None:
     assert (await app.act([HOME, Step("wait", "text:Sample")])).ok
 
 
+async def test_page_state(app: Harness) -> None:
+    assert Browser(app.browser.database, driver=app.driver).page_state() == "none"
+    assert app.browser.page_state() == "blank"
+    assert (await app.act([HOME])).ok and app.browser.page_state() == "open"
+    await app.reset(False)
+    assert (await app.act([Step("eval", value="document.write('<input value=draft>')")])).ok
+    assert app.page.url == "about:blank" and app.browser.page_state() == "open"
+    await app.reset(False)
+    async with app.page.expect_popup():
+        await app.page.evaluate("window.open('about:blank')")
+    assert app.page.url == "about:blank" and app.browser.page_state() == "open"
+    await app.reset(False)
+    expired = await app.act([HOME, Step("eval", value="fetch('/401').then(r => r.status)")])
+    assert expired.auth_expired and not app.is_open and app.browser.page_state() == "none"
+    await app.reset(False)
+    assert app.browser.page_state() == "blank"
+
+
 async def test_extra_page_does_not_wait_for_popup() -> None:
     ctx_handlers: dict[str, Callable[..., Any]] = {}
     cdp_handlers: dict[str, Callable[..., Any]] = {}
@@ -1282,6 +1300,7 @@ async def test_expiration_and_reset(app: Harness, verified_profile: None) -> Non
     expired = await app.act([Step("goto", "/redirect")])
     assert expired.auth_expired and expired.error and "Saved" in expired.error
     assert "auth status --live" in expired.error and not expired.screenshot_path
+    assert "permission" not in expired.error
     assert (await app.act([HOME])).error == expired.error
     with pytest.raises(ValueError, match="Saved"):
         await app.snapshot()

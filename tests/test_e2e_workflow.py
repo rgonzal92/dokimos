@@ -204,21 +204,28 @@ def test_browser_start_after_clear(skill: str) -> None:
     assert checks.index("session-only sign-in") < checks.index("one approved /mcp reconnect")
     assert "Recheck doctor, tools and build" in checks and "Never reset for this check" in checks
     assert "uncertain continuity discard old refs, screenshots, approvals and cached results" in checks
-    assert "verified expiry or known temporary mode" in recovery
-    assert recovery.index("consent") < recovery.index("reload_auth=false")
-    assert "instead of an ordinary start" in recovery
+    assert "page state: `none`, `blank`, `open` or `unknown` (shared)" in checks
+    assert "On verified expiry run one live check without asking" in recovery
+    assert "permission" not in recovery and "consent" not in recovery
+    assert recovery.index("ask before replacing tabs") < recovery.index("reload_auth=false")
+    assert recovery.index("auth status --live") < recovery.index("On VALID restore once")
+    assert "instead of an ordinary start and continue" in recovery
+    assert "MISSING, EXPIRED or restored tabs stop for /dokimos:setup" in recovery
     assert rules.count("auth status") == recovery.count("auth status --live") == 1
-    assert rules.count("reload_auth=true") == 2
+    assert rules.count("reload_auth=true") == 3
     assert "Never run setup or check status solely for a new task, restart or `/clear`" in continuity
     assert "`/compact`, continue without reset" in continuity
     assert "Shared: take a fresh snapshot and verify sign-in and workspace" in continuity
     assert "Never reset, run setup or check live solely to reconnect" in continuity
     assert "An empty chat proves nothing" in default
-    assert "unused connection in this conversation, start blank on demand" in default
-    assert "never inspect the prior page" in default
+    assert default.index("info-only check") < default.index("On `open` never inspect the prior page")
     assert default.index("lose drafts and session-only sign-in") < default.index("Ask once")
     assert default.index("Ask once") < default.index("Stop on refusal") < default.index("browser_reset")
+    assert "On `none`, `blank` or approval use `browser_reset`" in default
     assert "reload_auth=true` once before any ordinary snapshot, action or navigation" in default
+    assert "Never ask for `none` or `blank`" in default and "`unknown` means shared" in default
+    end = "end in default mode with `browser_reset` with `reload_auth=true` as the last browser call"
+    assert end in after and "Unless stopped for /dokimos:setup" in after
     assert "After reset compare the build with doctor" in after
     assert "Stop on start or reset failure, build mismatch, BUSY, LOCK_PRESENT or restored tabs" in after
     assert "Never remove locks, force closure or retry without a state change" in after
@@ -252,7 +259,7 @@ def test_shared_browser_guidance(tmp_path: Path) -> None:
         if skill != "audit":
             assert "fresh snapshot and verify sign-in and workspace" in rules
             assert "Never reuse old refs or approvals" in rules and "solely to reconnect" in rules
-            assert "Ask before replacing tabs or losing drafts" in rules
+            assert "ask before replacing tabs or losing drafts" in rules
 
 
 PLANNING = (
