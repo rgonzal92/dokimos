@@ -50,6 +50,7 @@ class Monitor:
         self._reasons: Counter[str] = Counter()
         self._unassigned: Counter[str] = Counter()
         self._executing, self._last = not testing, time.monotonic()
+        self._changed = asyncio.Event()
         self._context: BrowserContext | None = None
         self._windows: CDPSession | None = None
         self._listeners: list[tuple[Any, Any]] = [
@@ -127,13 +128,19 @@ class Monitor:
     def _extra_page(self, _: object) -> None:
         self.stopped = True
 
+    @property
+    def busy(self) -> bool:
+        return bool(self._pending or self._reading or self._popup_pending)
+
     def _window_open(self, _: object) -> None:
         self._popup_pending = True
         self.stopped = True
+        self._changed.set()
 
     def _popup(self, child: Page) -> None:
         self._popup_pending = False
         self.stopped = True
+        self._changed.set()
         self._document("popup")
 
         def detach(_: Page) -> None:
@@ -201,6 +208,7 @@ class Monitor:
         if fetch:
             self._pending.add(request)
             self._last = time.monotonic()
+            self._changed.set()
 
     def _end(self, request: Request) -> None:
         if self._active.pop(request, None):
@@ -208,6 +216,7 @@ class Monitor:
         if request in self._pending:
             self._pending.remove(request)
             self._last = time.monotonic()
+            self._changed.set()
 
     async def _response(self, response: Response) -> None:
         request = response.request
@@ -230,6 +239,7 @@ class Monitor:
             return
         counts = self._counts
         self._reading.add(request)
+        self._changed.set()
         try:
             body = await response.json()
         except (Error, ValueError):
@@ -238,6 +248,7 @@ class Monitor:
             return
         finally:
             self._reading.discard(request)
+            self._changed.set()
         if counts is not self._counts:
             return
         errors = _graphql_errors(body)
@@ -251,12 +262,22 @@ class Monitor:
 
     async def settle(self) -> None:
         start = time.monotonic()
-        while time.monotonic() - start < 2:
-            quiet = time.monotonic() - max(start, self._last)
-            awaiting_popup = self._popup_pending
-            if not awaiting_popup and not self._pending and not self._reading and quiet >= 0.05:
+        deadline = start + 2.0
+        while True:
+            now = time.monotonic()
+            remaining = deadline - now
+            if remaining <= 0:
                 return
-            await asyncio.sleep(0.01)
+            self._changed.clear()
+            if not self._popup_pending and not self._pending and not self._reading:
+                quiet_left = 0.05 - (now - max(start, self._last))
+                if quiet_left <= 0:
+                    return
+                timeout = min(remaining, quiet_left)
+            else:
+                timeout = remaining
+            with suppress(TimeoutError):
+                await asyncio.wait_for(self._changed.wait(), timeout)
 
     def drain(self) -> tuple[tuple[str, ...], dict[str, int]]:
         self._executing = False

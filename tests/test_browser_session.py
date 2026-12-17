@@ -111,8 +111,9 @@ class Harness:
         steps: list[Step],
         run_id: str = "local",
         screenshot: bool = False,
+        snapshot: bool = False,
     ) -> StepResult:
-        outcome = await self.browser.execute(Act(steps, run_id, screenshot))
+        outcome = await self.browser.execute(Act(steps, run_id, screenshot, snapshot))
         if outcome.error:
             raise ValueError(outcome.error)
         assert outcome.result is not None
@@ -2121,3 +2122,52 @@ async def test_field_fast_change_and_timeout(numbers: Harness) -> None:
     await frame.evaluate("window.requestAnimationFrame = () => 1")
     unknown = await numbers.act([read])
     assert not unknown.ok and "unknown" in str(unknown.error) and not unknown.screenshot_path
+
+
+async def test_boundary_settle_skips_silent_fills_and_captures_debounced_xhr(
+    app: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content(
+        "".join(f'<input id="f{i}">' for i in range(5))
+        + "<input id=\"debounced\" oninput=\"setTimeout(() => fetch('/graphql', {method:'POST'}), 25)\">"
+    )
+    real_settle = Monitor.settle
+    settle_calls = 0
+
+    async def counted_settle(self: Monitor) -> None:
+        nonlocal settle_calls
+        settle_calls += 1
+        await real_settle(self)
+
+    monkeypatch.setattr(Monitor, "settle", counted_settle)
+    silent_steps = [Step("fill", f"css:#f{i}", f"val{i}") for i in range(5)]
+    res = await app.act(silent_steps)
+    assert res.ok and res.steps_completed == 5
+    # 5 silent fill steps settle once at batch end instead of 5x50ms.
+    assert settle_calls == 1
+
+    # Debounced onChange XHR (~25ms) triggered by fill is still settled and observed at batch end.
+    settle_calls = 0
+    debounced = await app.act([Step("fill", "css:#debounced", "go")])
+    assert debounced.ok and settle_calls == 1
+    assert debounced.evidence and debounced.evidence["graphql_checked"] == 1
+    assert debounced.evidence["graphql_errors"] == 1
+
+
+async def test_act_inline_snapshot_and_live_refs(app: Harness) -> None:
+    import msgspec
+
+    plain = await app.act([HOME])
+    assert plain.ok and plain.snapshot is msgspec.UNSET
+
+    inline = await app.act([Step("goto", "/items/1")], snapshot=True)
+    assert inline.ok and isinstance(inline.snapshot, str)
+    assert "textbox Note" in inline.snapshot and "button Open" in inline.snapshot
+    note_ref = next(line.split()[0] for line in inline.snapshot.splitlines() if "textbox Note" in line)
+    used = await app.act([Step("fill", note_ref, "typed"), Step("eval", value="note.value")])
+    assert used.ok and "typed" in used.eval_results[0]
+
+    # Failed batch omits inline snapshot.
+    failed = await app.act([Step("wait", "text:NeverAppears")], snapshot=True)
+    assert not failed.ok and failed.snapshot is msgspec.UNSET

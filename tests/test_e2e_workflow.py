@@ -669,3 +669,36 @@ async def test_ticket_to_reuse(tmp_path: Path) -> None:
         client.calls.clear()
         again = msgspec.json.decode(await client.tool("browser_act", steps=[steps[-1], *replay]))
         assert again["ok"] and client.calls == ["browser_act"]
+
+
+@pytest.mark.asyncio
+async def test_cold_inline_snapshot_three_calls(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    async with launch(tmp_path) as client:
+        await client.request("initialize", protocolVersion="2024-11-05", capabilities={})
+        client.send(method="notifications/initialized")
+        await client.tool("browser_reset", reload_auth=False)
+        client.calls.clear()
+        first = msgspec.json.decode(
+            await client.tool("browser_act", steps=[{"op": "goto", "target": "/invoices"}], snapshot=True)
+        )
+        assert first["ok"] and "snapshot" in first
+        tree1 = first["snapshot"]
+        batch1 = [
+            {"op": "fill", "target": _ref(tree1, "textbox Reference"), "value": "sample", "save_as": "ref"},
+            {"op": "select", "target": _ref(tree1, "combobox Region"), "value": "West", "save_as": "region"},
+        ]
+        second = msgspec.json.decode(await client.tool("browser_act", steps=batch1, snapshot=True))
+        assert second["ok"] and "snapshot" in second
+        tree2 = second["snapshot"]
+        batch2 = [
+            {"op": "fill", "target": _ref(tree2, "textbox Amount"), "value": "-1", "save_as": "amount"},
+            {"op": "click", "target": _ref(tree2, "button Submit"), "save_as": "submit"},
+        ]
+        third = msgspec.json.decode(
+            await client.tool("browser_act", steps=batch2, screenshot=True, run_id="TEST-INLINE")
+        )
+        assert third["ok"] and "snapshot" not in third
+        assert "HTTP 500" in str(third["errors_observed"])
+        assert (tmp_path / third["screenshot_path"]).read_bytes().startswith(b"\x89PNG")
+        assert client.calls == ["browser_act", "browser_act", "browser_act"]

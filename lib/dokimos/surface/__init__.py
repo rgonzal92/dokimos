@@ -14,5 +14,5 @@ def build_info(root: Path | None = None) -> str:
                 files.append(p.relative_to(root).as_posix())
     for name in sorted(files):
         digest.update(name.encode() + b"\0" + sha256((root / name).read_bytes()).digest())
-    capabilities = "act=field_state snapshot=scope,cursor,max_lines,find,info_only"
+    capabilities = "act=field_state,snapshot snapshot=scope,cursor,max_lines,find,info_only"
     return f"Dokimos {__version__} build={digest.hexdigest()} {capabilities}"
