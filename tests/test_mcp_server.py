@@ -46,10 +46,71 @@ async def test_usage_boundaries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     reply = await server.call(Act([MacroStep("click", "sample"), MacroStep("wait", "missing")]))
     assert reply["isError"]
     act = msgspec.json.decode(reply["content"][0]["text"])
-    raw = msgspec.json.encode(result)
+    raw = msgspec.json.encode(
+        dict(ok=False, steps_completed=1, current_url="", errors_observed=(), error='Example "é"\n')
+        | dict(evidence=None, cache=result.cache)
+    )
     assert act.pop("usage") == [len(raw), 8]
     assert act == msgspec.json.decode(raw)
     assert not (tmp_path / "unused.db").exists()
+
+
+async def test_act_reply_leaves_out_empty_fields(tmp_path: Path) -> None:
+    results: list[StepResult] = []
+
+    class FakeBrowser:
+        async def execute(self, command: Command) -> Outcome:
+            return Outcome(result=results.pop())
+
+        async def close(self) -> None:
+            pass
+
+    server = mcp_server.Server(tmp_path / "unused.db", browser=FakeBrowser())
+
+    async def act(result: StepResult) -> dict[str, object]:
+        results.append(result)
+        reply = await server.call(Act([MacroStep("click", "sample")]))
+        assert reply["isError"] is not result.ok
+        body = msgspec.json.decode(reply["content"][0]["text"], type=dict[str, object])
+        size, _ = msgspec.convert(body.pop("usage"), tuple[int, int])
+        assert size == len(msgspec.json.encode(body))
+        return body
+
+    zero = {"console": 0, "http": 0}
+    assert await act(StepResult(True, 2, "/items", evidence=zero)) == {
+        "ok": True,
+        "steps_completed": 2,
+        "current_url": "/items",
+        "errors_observed": [],
+        "evidence": zero,
+        "cache": [],
+    }
+    assert await act(StepResult(False, 0, "", auth_expired=True, error="Signed out")) == {
+        "ok": False,
+        "steps_completed": 0,
+        "current_url": "",
+        "errors_observed": [],
+        "auth_expired": True,
+        "error": "Signed out",
+        "evidence": None,
+        "cache": [],
+    }
+    full = StepResult(
+        True, 1, "/a", "/a", ("x",), ("e",), "s.png", False, None, ("1",), {}, ((1, "k"),), snapshot="t"
+    )
+    assert await act(full) == {
+        "ok": True,
+        "steps_completed": 1,
+        "current_url": "/a",
+        "matched_route": "/a",
+        "healed_locators": ["x"],
+        "errors_observed": ["e"],
+        "screenshot_path": "s.png",
+        "eval_results": ["1"],
+        "evidence": {},
+        "cache": [[1, "k"]],
+        "snapshot": "t",
+    }
 
 
 def descendants(pid: int) -> set[int]:
@@ -200,7 +261,7 @@ async def test_bad_messages_and_recovery(tmp_path: Path) -> None:
             result = msgspec.json.decode(text)
             assert result["ok"] is False and result["steps_completed"] == 0
             assert invalid["op"] in result["error"] and "private" not in text
-            assert not result["screenshot_path"]
+            assert "screenshot_path" not in result
         assert not descendants(client.proc.pid)
         assert await client.tool(
             "browser_act", steps=[{"op": "goto", "target": "/"}], run_id="..", error=True
@@ -458,7 +519,7 @@ async def test_scope_and_partial_grid_evidence(tmp_path: Path) -> None:
         assert empty["ok"] and empty["eval_results"][0].splitlines()[1] == "[]"
         await client.tool("browser_snapshot")
         failure = await client.tool("browser_act", steps=[{**query, "scope": inner}], error=True)
-        assert "Stale" in failure and not msgspec.json.decode(failure)["eval_results"]
+        assert "Stale" in failure and "eval_results" not in msgspec.json.decode(failure)
 
 
 async def test_profile_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -518,7 +579,7 @@ async def test_profile_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
             await status("VALID")
             failed = msgspec.json.decode(await client.tool("browser_act", steps=protected, error=True))
             assert failed["auth_expired"] and "Temporary" in failed["error"]
-            assert not failed["screenshot_path"]
+            assert "screenshot_path" not in failed
         await client.tool("browser_reset")
         await client.tool("browser_act", steps=protected)
         assert "Protected" in await client.tool("browser_snapshot")
