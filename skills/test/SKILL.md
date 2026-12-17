@@ -12,7 +12,8 @@ This shortcut chains a map refresh, `/dokimos:generate-regression` and `/dokimos
 2. Refresh the map once with `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" map sync`.
    On failure report it and continue with the saved map as a gap. Never sync twice.
 3. Read `${CLAUDE_PLUGIN_ROOT}/skills/generate-regression/SKILL.md` and follow it for this ticket.
-   Resolve missing criteria before browser use. Unsourced cases stay BLOCKED. Stop if no safe case remains.
+   Ask nothing during planning. Skip its question after saving. The run's end question lists every UNCONFIRMED suggestion for missing criteria.
+   Unsourced cases with no reasonable suggestion stay BLOCKED. Stop if no safe case remains.
 4. Read `${CLAUDE_PLUGIN_ROOT}/skills/run/SKILL.md` and follow it with the saved plan path and no case IDs.
    Continue without a pause until that file's one question at the end. Every approval and stop rule in that file applies.
 
