@@ -1,7 +1,6 @@
 """Regression cases for focused questions, bounded replies and declarations."""
 
 import json
-import sys
 from contextlib import closing
 from pathlib import Path
 
@@ -204,7 +203,7 @@ export function Signals({row}){
             assert "No indexed writer" not in setting("enabled")
         assert "reads row.enabled" in setting("row.enabled")
         page.write_text(body.replace("CHECK", "!row.enabled && other.active && <SidePanel/>"))
-        assert sync_repos(conn, cfg.repos)["parsed"] == 1
+        assert sync_repos(conn, cfg.repos).parsed == 1
         for key in ["row.enabled", "other.active"]:
             a = setting(key)
             assert "No recognized setting" in a and "Possible guard Signals" in a and "Signals.tsx:4" in a, a
@@ -249,7 +248,7 @@ export function Signals({row}){
         sync_repos(conn, cfg.repos)
         assert "Possible guard" not in setting("row.enabled")
         assert "No indexed reader" in setting("site.panels")
-        assert sync_repos(conn, cfg.repos)["parsed"] == 0
+        assert sync_repos(conn, cfg.repos).parsed == 0
 
 
 def test_old_grants(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -325,8 +324,7 @@ def test_cross_source(
     record.chmod(0o600)
 
     def invoke(*args: str, status: int = 0) -> str:
-        monkeypatch.setattr(sys, "argv", ["dokimos", *args])
-        assert cli.main() == status
+        assert cli.main(argv=args) == status
         captured = capsys.readouterr()
         return captured.err if status else captured.out
 
@@ -559,7 +557,7 @@ def test_linked_local_declaration_and_saved_root(tmp_path: Path) -> None:
                 )
             cfg = load_config(cfg_path)
             stats = sync_repos(c, cfg.repos, knowledge=cfg.knowledge)
-            assert stats.get("knowledge_gaps", 0) == int(cross)
+            assert stats.knowledge_gaps == int(cross)
             a = explain(c, cfg, "/signals", focus=PANEL)
             assert "LatestStatus" in a and "selected.label" in a
             assert ("stale" in a) == cross
@@ -764,8 +762,7 @@ def test_unavailable_resolver_and_citation(tmp_path: Path) -> None:
             assert "resolver binding unverified" in out and "Candidate resolver GetOrders" not in out, out
 
 
-def test_gap_cli_combinations(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_gap_cli_combinations() -> None:
     for args in (["--cite", "key"], ["--page", "1", "/route"]):
-        monkeypatch.setattr(sys, "argv", ["dokimos", "trace", "--gaps", "cursor", *args])
         with pytest.raises(SystemExit, match="2"):
-            cli.main()
+            cli.main(argv=["trace", "--gaps", "cursor", *args])

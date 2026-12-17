@@ -12,3 +12,4 @@
 | Constraint | A rule that limits valid inputs or determines when a user can take an action. |
 | Passive Monitor | A listener that records browser and request errors without changing traffic. |
 | Finding | A local record of a confirmed defect, its symptoms and available evidence. |
+| Evidence Declaration | A workspace-scoped local rule, contract, observation, or technical lead anchored to a source file and digest in the Source Map (avoid: knowledge input). |

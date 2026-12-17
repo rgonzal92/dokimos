@@ -1,6 +1,15 @@
-"""Match only plain controller parameters and the common version segment."""
+"""Canonical Page routes and plain controller endpoint template matching."""
 
 import re
+from urllib.parse import urlsplit
+
+_ID = re.compile(r"\d+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
+
+
+def normalize_route(value: str) -> str:
+    url = urlsplit(value)
+    parts = [":id" if _ID.fullmatch(p) else p for p in url.path.split("/") if p]
+    return "/" + "/".join(parts) + (f"#{url.fragment}" if url.fragment else "")
 
 
 def matches(template: str, path: str) -> bool:

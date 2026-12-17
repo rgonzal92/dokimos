@@ -231,7 +231,7 @@ def test_shared_config_and_doctor(
     from dokimos.surface import cli
 
     monkeypatch.setenv("WSL_INTEROP", "fixture")
-    assert cli._doctor() == 1
+    assert cli.main(argv=["doctor"]) == 1
     assert registry.WSL in capsys.readouterr().out and not Registry().lock.exists()
     monkeypatch.delenv("WSL_INTEROP")
     monkeypatch.setenv("DISPLAY", ":98")
@@ -253,8 +253,7 @@ def test_shared_config_and_doctor(
             host.settings(req, True)
     with pytest.raises(ValueError, match="config.toml"):
         host.settings(Request("snapshot"), False)
-    monkeypatch.setattr(sys, "argv", ["dokimos", "browser", "release"])
-    assert cli.main() == 0
+    assert cli.main(argv=["browser", "release"]) == 0
     assert "No registered" in capsys.readouterr().out
 
 

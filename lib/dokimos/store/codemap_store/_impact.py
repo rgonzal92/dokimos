@@ -1,25 +1,37 @@
-"""Rank pages by directed paths and shared business dependencies."""
+"""Rank Pages by directed paths and shared business dependencies inside the Source Map store."""
 
 import sqlite3
 from collections import Counter, defaultdict
-from typing import NamedTuple
 
+import msgspec
+
+from dokimos.core.config import WorkspaceConfig
 from dokimos.core.endpoints import matches as endpoint_matches
+from dokimos.core.endpoints import normalize_route
 from dokimos.core.sanitize import shown
 from dokimos.store import codemap_store as store
-from dokimos.store.findings import normalize_route
 
 
-class Impact(NamedTuple):
-    pages: list[sqlite3.Row]
-    chain: list[str]
-    rules: list[str]
-    reasons: dict[int, str]
+class ImpactedPage(msgspec.Struct, frozen=True):
+    page_id: int
+    route_pattern: str
+    churn_30d: int
+    frame_chain: str
+    reason: str
 
 
-def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int = 10) -> Impact:
+class Impact(msgspec.Struct, frozen=True):
+    pages: tuple[ImpactedPage, ...] = ()
+    chain: tuple[str, ...] = ()
+    rules: tuple[str, ...] = ()
+
+
+def compute_impact(
+    conn: sqlite3.Connection, cfg: WorkspaceConfig, target: str | list[str], top: int = 10
+) -> Impact:
     if top < 1:
         raise ValueError("Expected a positive page limit")
+    store.check_workspace(conn, cfg)
     targets = [target] if isinstance(target, str) else target
     names = {x for t in targets for x in ((t, normalize_route(t)) if t.startswith("/") else (t,))}
     targets_lower = {s.lower() for s in names}
@@ -79,16 +91,16 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
         warnings[key].update(fact.issues)
 
     def markers(*paths: tuple[int, ...]) -> str:
-        notes = set()
+        tags = set()
         for path in paths:
             for i, n in enumerate(path):
                 info = links.get(n)
                 if info and i + 1 < len(path) and path[i + 1] in info.wrapped:
                     label = store.wrapper(info.wrapped[path[i + 1]][1])
-                    notes.add(f"[tentative: {label}]" if "permission" in label else f"[{label}]")
+                    tags.add(f"[tentative: {label}]" if "permission" in label else f"[{label}]")
                 if info and i + 1 < len(path) and path[i + 1] in info.tentative:
-                    notes.add(store.TENTATIVE)
-        prefix = "".join(label + " " for label in sorted(notes))
+                    tags.add(store._TENTATIVE)
+        prefix = "".join(label + " " for label in sorted(tags))
         if any(not competing.isdisjoint(path) for path in paths):
             prefix += "[tentative: multiple matching definitions] "
         return prefix
@@ -104,15 +116,15 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
         if kind in {"render", "store", "operation", "api", "inner"}:
             business[src].append(dst)
     overflow: set[int] = set()
-    forward = store.paths_from(business, start, overflow=overflow)
+    forward = store._paths_from(business, start, overflow=overflow)
     pages = conn.execute(
         "SELECT p.*,pn.node_id FROM pages p LEFT JOIN page_nodes pn USING(page_id)"
     ).fetchall()
     roots = {p["node_id"]: p["page_id"] for p in pages if p["route_pattern"] in names and p["node_id"]}
-    primary = store.paths_from(renders, set(roots), overflow=overflow)
+    primary = store._paths_from(renders, set(roots), overflow=overflow)
     declarations = Counter(roots.values())
     shared = {
-        p["node_id"]: store.paths_from(business, {p["node_id"]}, overflow=overflow)
+        p["node_id"]: store._paths_from(business, {p["node_id"]}, overflow=overflow)
         for p in pages
         if p["node_id"]
     }
@@ -122,7 +134,7 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
     ranked = []
     for i, p in enumerate(pages):
         root = p["node_id"]
-        paths = store.paths_from(graph, {root}, overflow=overflow) if root else {}
+        paths = store._paths_from(graph, {root}, overflow=overflow) if root else {}
         choices = [(1, len(paths[t]) - 1, paths[t], t) for t in start & paths.keys()]
         if p["route_pattern"] in names:
             choices.append((0, 0, (root,) if root else (), root))
@@ -133,7 +145,7 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
             tier, length, steps, via = min(choices)
             ranked.append((tier, length, -p["churn_30d"], p["route_pattern"], i, steps, via))
     chosen = []
-    reasons = {}
+    reasons: dict[int, str] = {}
     related = set(start)
     annotated: dict[int, str] = {}
     relevant = set(start)
@@ -167,7 +179,7 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
             related.add(next((n for n in reversed(steps) if n in components), via))
         if len(chosen) == top:
             break
-    reachable = store.paths_from(graph, related, overflow=overflow)
+    reachable = store._paths_from(graph, related, overflow=overflow)
     relevant.update(reachable)
     included = store.ids(reachable)
     notes.update(note for n in relevant for note in warnings.get(n, set()))
@@ -186,7 +198,7 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
     ):
         anchor = shown(f"{row['repo_id']}:{row['rel_path']}:{row['line']}")
         label = f"{row['kind']} {row['name']} ({anchor})"
-        if row["kind"] == "api" and (endpoint := store.safe_symbol(row["attrs"])):
+        if row["kind"] == "api" and (endpoint := store._safe_symbol(row["attrs"])):
             label = store.api_label(endpoint, anchor)
             if row["node_id"] in endpoints:
                 chain.extend(store.api_callers(conn, row["node_id"], endpoint))
@@ -197,7 +209,7 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
             conditions: dict[str, str] = {}
             if node in roots:
                 page_id = roots[node]
-                symbol = store.safe_symbol(row["attrs"])
+                symbol = store._safe_symbol(row["attrs"])
                 if not symbol:
                     reasons[page_id] = "exact route (declaration unverified)"
                 elif declarations[page_id] > 1 or symbol.ambiguous:
@@ -239,4 +251,10 @@ def compute_impact(conn: sqlite3.Connection, target: str | list[str], top: int =
         (included,),
     ):
         rules.append(f"{field} {rule} {value} ({repo}:{path}:{line})")
-    return Impact(chosen, chain, rules, reasons)
+    impacted = tuple(
+        ImpactedPage(
+            p["page_id"], p["route_pattern"], p["churn_30d"], p["frame_chain"] or "", reasons[p["page_id"]]
+        )
+        for p in chosen
+    )
+    return Impact(impacted, tuple(chain), tuple(rules))

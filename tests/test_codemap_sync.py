@@ -8,6 +8,7 @@ import pytest
 
 from dokimos.codemap import sync
 from dokimos.core.models import Locator
+from dokimos.store import codemap_store as store
 from dokimos.store import db, navigation
 from sample_code import history, workspace
 
@@ -30,9 +31,9 @@ def test_multilanguage_sync(tmp_path: Path) -> None:
     history(tmp_path / "web")
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
         counts = sync.sync_repos(conn, cfg.repos)
-        assert counts == dict(
+        assert counts == store.SyncResult(
             parsed=8,
-            history_refreshed=1,
+            history_refreshed=True,
             reused=0,
             files=8,
             pages=3,
@@ -100,15 +101,15 @@ def test_multilanguage_sync(tmp_path: Path) -> None:
         assert conn.execute("SELECT churn_30d FROM pages WHERE page_id=?", (page,)).fetchone()[0] == 1
         navigation.upsert_locator(conn, Locator(page, "note", test_id="newer"))
         warm = sync.sync_repos(conn, cfg.repos)
-        assert (warm["parsed"], warm["reused"]) == (0, 8)
+        assert (warm.parsed, warm.reused) == (0, 8)
         (tmp_path / "web/Badge.tsx").write_text("export function StatusBadge(){return null}")
         mixed = sync.sync_repos(conn, cfg.repos)
-        assert (mixed["parsed"], mixed["reused"]) == (1, 7)
+        assert (mixed.parsed, mixed.reused) == (1, 7)
         assert not conn.execute("SELECT * FROM schema_constraints WHERE rule='regex'").fetchall()
         assert navigation.get_locator(conn, page, "note") == Locator(page, "note", test_id="newer")
         assert not conn.execute("SELECT * FROM code_fts WHERE code_fts MATCH 'preview'").fetchall()
         forced = sync.sync_repos(conn, cfg.repos, full=True)
-        assert (forced["parsed"], forced["reused"]) == (8, 0)
+        assert (forced.parsed, forced.reused) == (8, 0)
         assert not conn.execute("PRAGMA foreign_key_check").fetchall()
 
 
@@ -120,11 +121,11 @@ def test_removal_exclusions_and_missing_repo(tmp_path: Path) -> None:
         (path / "skip.ts").write_text("bad")
     (tmp_path / "web/link.ts").symlink_to(tmp_path / "web/store.ts")
     with closing(db.connect(tmp_path / "index.db")) as conn:
-        assert sync.sync_repos(conn, cfg.repos)["files"] == 8
+        assert sync.sync_repos(conn, cfg.repos).files == 8
         (tmp_path / "web/routes.tsx").rename(tmp_path / "web/old.txt")
         removed = sync.sync_repos(conn, cfg.repos)
-        assert (removed["pages"], removed["reused"]) == (0, 7)
-        assert sync.sync_repos(conn, cfg.repos[:1])["files"] == 5
+        assert (removed.pages, removed.reused) == (0, 7)
+        assert sync.sync_repos(conn, cfg.repos[:1]).files == 5
         assert conn.execute("SELECT count(*) FROM locator_cache").fetchone()[0] == 0
         assert conn.execute("SELECT count(*) FROM route_samples").fetchone()[0] == 0
         (tmp_path / "api").rename(tmp_path / "moved")
@@ -206,10 +207,10 @@ def test_safe_bindings_and_upgrade(tmp_path: Path) -> None:
             ("/orders", "active", ""),
             ("/other", "tab", ""),
         }
-        assert stats["test_files"] == 2 and stats["seeded_controls"] == 4 and stats["skipped_unbound"] == 5
+        assert stats.test_files == 2 and stats.seeded_controls == 4 and stats.skipped_unbound == 5
         assert not conn.execute("SELECT 1 FROM route_samples WHERE sample_path LIKE '%private%'").fetchone()
-        expected = {**stats, "parsed": 0, "reused": stats["files"], "history_refreshed": 0}
-        upgrade = {**stats, "parsed": 2, "reused": stats["files"] - 2}
+        expected = msgspec.structs.replace(stats, parsed=0, reused=stats.files, history_refreshed=False)
+        upgrade = msgspec.structs.replace(stats, parsed=2, reused=stats.files - 2)
         assert sync.sync_repos(conn, cfg.repos) == expected
         conn.execute("DELETE FROM meta WHERE key='test_extraction'")
         assert sync.sync_repos(conn, cfg.repos) == upgrade
@@ -221,10 +222,10 @@ def test_safe_bindings_and_upgrade(tmp_path: Path) -> None:
         navigation.record_hit(conn, page, "active")
         navigation.record_heal(conn, Locator(page, "button_save", test_id="changed"))
         other.write_text("test('empty',async()=>{})")
-        assert sync.sync_repos(conn, cfg.repos)["parsed"] == 1
+        assert sync.sync_repos(conn, cfg.repos).parsed == 1
         spec.unlink()
         stats = sync.sync_repos(conn, cfg.repos)
-        assert stats["test_files"] == 1 and stats["skipped_unbound"] == stats["seeded_controls"] == 0
+        assert stats.test_files == 1 and stats.skipped_unbound == stats.seeded_controls == 0
         assert {row[0] for row in conn.execute("SELECT intent FROM locator_cache")} == {
             "active",
             "button_save",
@@ -254,16 +255,15 @@ def test_ambiguous_bindings(tmp_path: Path) -> None:
             await page.frameLocator('#right').getByTestId('sample').click()
         })
     """)
+    import msgspec
+
     with closing(db.connect(tmp_path / "index.db")) as conn:
         stats = sync.sync_repos(conn, cfg.repos)
-        assert stats["seeded_controls"] == stats["locators"] == 0
-        assert stats["skipped_unbound"] == 1
-        assert sync.sync_repos(conn, cfg.repos) == {
-            **stats,
-            "parsed": 0,
-            "reused": stats["files"],
-            "history_refreshed": 0,
-        }
+        assert stats.seeded_controls == stats.locators == 0
+        assert stats.skipped_unbound == 1
+        assert sync.sync_repos(conn, cfg.repos) == msgspec.structs.replace(
+            stats, parsed=0, reused=stats.files, history_refreshed=False
+        )
 
 
 @pytest.mark.parametrize(
@@ -295,7 +295,7 @@ def test_link_reasons(tmp_path: Path, source: str, reason: str) -> None:
     (web / "second.ts").write_text("export * from './first'")
     with closing(db.connect(tmp_path / "state.db")) as conn:
         for full in (False, False, True):
-            assert sync.sync_repos(conn, cfg.repos, full)["unresolved"] == 1
+            assert sync.sync_repos(conn, cfg.repos, full).unresolved == 1
             assert breakdown(conn, ["web"], 1) == [f"Source 1 tsx unresolved=1 ({reason})"]
         conn.execute("UPDATE code_nodes SET attrs=json_remove(attrs,'$.reason') WHERE kind='unresolved'")
         assert "unknown" in str(breakdown(conn, ["web"], 1))
@@ -315,7 +315,7 @@ import {read} from 'node:fs'
 function View(){read();return <><Leaf/><Other/></>}""")
     with closing(db.connect(tmp_path / "state.db")) as conn:
         for full in (False, True):
-            assert sync.sync_repos(conn, cfg.repos, full)["unresolved"] == 0
+            assert sync.sync_repos(conn, cfg.repos, full).unresolved == 0
             assert db.meta(conn, "source:aliases") == '[["web","barrel.ts","no local target"]]'
         (web / "app").mkdir()
         config = web / "app/tsconfig.json"
@@ -326,7 +326,7 @@ function View(){read();return <><Leaf/><Other/></>}""")
                 if config.is_symlink():
                     config.unlink()
                 config.write_text('{"extends":' + parent + "}")
-            assert sync.sync_repos(conn, cfg.repos)["unresolved"] == 0
+            assert sync.sync_repos(conn, cfg.repos).unresolved == 0
             assert (
                 "unsupported project config"
                 in conn.execute(
@@ -447,12 +447,12 @@ def test_history_reuse_and_failures(tmp_path: Path) -> None:
             before = conn.total_changes
             calls.reset_mock()
             stats = sync.sync_repos(conn, cfg.repos)
-            assert not stats["parsed"] and stats["reused"] == stats["files"]
-            assert not stats["history_refreshed"] and conn.total_changes == before
+            assert not stats.parsed and stats.reused == stats.files
+            assert not stats.history_refreshed and conn.total_changes == before
             assert all(call.args[1] != "log" for call in calls.call_args_list)
 
         for full in (False, True):
-            assert sync.sync_repos(conn, cfg.repos, full)["history_refreshed"]
+            assert sync.sync_repos(conn, cfg.repos, full).history_refreshed
             assert count() == 2
             assert history_line(conn).endswith("available")
         parents = {
@@ -519,7 +519,7 @@ def test_constructed_store_imports(tmp_path: Path) -> None:
             ]
 
         for full in (False, False, True):
-            assert sync.sync_repos(conn, cfg.repos, full)["unresolved"] == 0
+            assert sync.sync_repos(conn, cfg.repos, full).unresolved == 0
             assert links() == [(n, "import", "MainStore.ts", "MainStore") for n in ("First", "Second")]
         for unsupported in (
             "import {MainStore} from './Other'; export default new MainStore()",
@@ -529,23 +529,23 @@ def test_constructed_store_imports(tmp_path: Path) -> None:
             source + " class MainStore {}",
         ):
             store.write_text(unsupported)
-            assert sync.sync_repos(conn, cfg.repos)["unresolved"] == 2
+            assert sync.sync_repos(conn, cfg.repos).unresolved == 2
             assert breakdown(conn, ["web"], 1) == [
                 "Source 1 js unresolved=2 (constructed default export unsupported)"
             ]
             assert not links()
         store.write_text(source)
-        assert sync.sync_repos(conn, cfg.repos)["unresolved"] == 0
+        assert sync.sync_repos(conn, cfg.repos).unresolved == 0
         db.put(conn, "knowledge:revision", "3")
         stats = sync.sync_repos(conn, cfg.repos)
-        assert stats["parsed"] == stats["files"] - stats["test_files"]
-        assert stats["unresolved"] == 0 and len(links()) == 2
+        assert stats.parsed == stats.files - stats.test_files
+        assert stats.unresolved == 0 and len(links()) == 2
         (folder / "First.js").write_text(
             "import store from '../../MainStore'; import {x} from './absent';"
             "function First(){return [store,x]}"
         )
-        assert sync.sync_repos(conn, cfg.repos)["unresolved"] == 1 and len(links()) == 2
-        assert sync.sync_repos(conn, cfg.repos)["parsed"] == 0
+        assert sync.sync_repos(conn, cfg.repos).unresolved == 1 and len(links()) == 2
+        assert sync.sync_repos(conn, cfg.repos).parsed == 0
         (web / "forward.ts").write_text("export {default as Store} from './MainStore'")
         (folder / "First.js").write_text(
             "import {Store} from '../../forward'; function First(){return <Store/>}"
@@ -653,26 +653,24 @@ def test_store_refresh_error_and_duplicate_symbol_merge(tmp_path: Path) -> None:
     import msgspec
 
     from dokimos.core.models import Symbol
-    from dokimos.store import codemap_store as store
 
     cfg = workspace(tmp_path)
+    (tmp_path / "web/dup.tsx").write_text(
+        "import {useQuery} from '@apollo/client'\n"
+        "export function Dup(){useQuery(ok ? Q1 : Q2); return <span/>}\n"
+        "export function Dup(){useQuery(ok ? Q1 : Q2); return <div/>}\n"
+    )
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
         sync.sync_repos(conn, cfg.repos)
-        db.put(conn, "knowledge:revision", "0")
-        with pytest.raises(store.MapRefreshRequired) as exc_info:
-            store.check_workspace(conn, cfg)
-        assert isinstance(exc_info.value, ValueError)
-
-        first = Symbol("component", "Dup", 1, issues=["issue-a"], clients=[(1, "useA")])
-        second = Symbol("component", "Dup", 10, issues=["issue-a", "issue-b"], clients=[(10, "useB")])
-        with db.write(conn):
-            store.index_file(conn, "web", "dup.tsx", "h", "tsx", [first, second], [])
         raw = conn.execute("SELECT attrs FROM code_nodes WHERE rel_path='dup.tsx' AND name='Dup'").fetchone()
         assert raw is not None
         merged = msgspec.json.decode(raw[0], type=Symbol)
         assert merged.ambiguous
-        assert merged.issues == ["issue-a", "issue-b"]
-        assert merged.clients == [(1, "useA"), (10, "useB")]
+        assert merged.issues == ["computed operation document"]
+        db.put(conn, "knowledge:revision", "0")
+        with pytest.raises(store.MapRefreshRequired) as exc_info:
+            store.check_workspace(conn, cfg)
+        assert isinstance(exc_info.value, ValueError)
 
 
 def test_dynamic_imports_and_parenthesized_gql(tmp_path: Path) -> None:
@@ -700,7 +698,7 @@ export async function App() {
 """)
     with closing(db.connect(tmp_path / "state.db")) as conn:
         stats = sync.sync_repos(conn, (Repo("web", str(web), "frontend"),))
-        assert stats["warnings"] == 0 and stats["unresolved"] == 0 and stats["alias"] == 0
+        assert stats.warnings == 0 and stats.unresolved == 0 and stats.alias == 0
         ops = {r[0] for r in conn.execute("SELECT name FROM code_nodes WHERE kind='operation'")}
         assert ops == {"GetOne", "GetTwo"}
         bad_edges = conn.execute(

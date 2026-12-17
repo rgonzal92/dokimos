@@ -9,6 +9,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from collections.abc import Sequence
 from contextlib import closing
 from importlib import import_module
 from importlib.util import find_spec
@@ -61,33 +62,6 @@ def _init() -> None:
         print("Workspace ready. Review .dokimos/config.toml before the doctor check.")
 
 
-def _browser_available(channel: str, executable: str | None) -> bool:
-    if executable:
-        return shutil.which(os.path.expanduser(executable)) is not None
-    candidates = {
-        "chrome": ("google-chrome", "google-chrome-stable", "/opt/google/chrome/chrome"),
-        "msedge": ("microsoft-edge", "microsoft-edge-stable", "/opt/microsoft/msedge/msedge"),
-    }
-    return any(shutil.which(name) for name in candidates[channel])
-
-
-def _jira_status(live: bool, timeout: int) -> None:
-    if not (acli := shutil.which("acli")):
-        print("WARN  Jira unavailable. Missing acli.")
-    elif not live:
-        print("OK  acli present, authentication unchecked")
-    else:
-        try:
-            result = subprocess.run(  # noqa: S603 - fixed status query
-                [acli, "auth", "status"], stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout
-            )
-            print("WARN  Jira status command failed" if result.returncode else "OK  acli authentication")
-        except subprocess.TimeoutExpired:
-            print(f"WARN  Jira status timed out after {timeout} seconds")
-        except OSError:
-            print("WARN  Cannot run acli")
-
-
 def _audit() -> int:
     try:
         files, pages, controls, hits, repairs = db.inventory(DATABASE)
@@ -127,7 +101,7 @@ def _doctor(live: bool = False) -> int:
             checks[name] = False
 
     try:
-        from dokimos.browser.auth import private_dir
+        from dokimos.browser.auth import browser_available, private_dir
         from dokimos.core.config import load_config
 
         try:
@@ -137,7 +111,7 @@ def _doctor(live: bool = False) -> int:
         config = load_config(CONFIG)
         timeout = config.jira.auth_timeout_seconds
         checks[str(CONFIG)] = True
-        checks["System browser"] = _browser_available(config.browser.channel, config.browser.executable_path)
+        checks["System browser"] = browser_available(config.browser.channel, config.browser.executable_path)
         if config.browser.shared:
             from dokimos.browser.registry import require_native
 
@@ -159,9 +133,11 @@ def _doctor(live: bool = False) -> int:
         checks["SQLite WAL and search"] = True
     except (sqlite3.Error, OSError):
         checks["SQLite WAL and search"] = False
+    from dokimos.jira.client import auth_status
+
     for label, ok in checks.items():
         print("OK " if ok else "FAIL ", label)
-    _jira_status(live, timeout)
+    print(auth_status(live, timeout))
     return int(not all(checks.values()))
 
 
@@ -194,87 +170,36 @@ def _finding(args: argparse.Namespace) -> int:
 
 
 def _map(args: argparse.Namespace, cfg: WorkspaceConfig) -> int:
-    from dokimos.core.sanitize import fence
-    from dokimos.store import codemap_store as store
-    from dokimos.surface.map_report import breakdown, history_line, warning_page
+    from dokimos.surface.map_report import sync_report, unresolved_report
 
-    repos = [r.id for r in cfg.repos]
     if args.action == "unresolved":
         with db.snapshot(DATABASE) as saved:
-            generation, _ = store.check_workspace(saved, cfg)
-            if args.files:
-                print(
-                    warning_page(saved, repos, generation, args.source, args.reason, args.after, args.details)
-                )
-            else:
-                rows = breakdown(saved, repos, args.source)
-                print(fence("\n".join(rows), max_lines=len(rows), max_chars=30000))
+            print(
+                unresolved_report(saved, cfg, args.source, args.files, args.reason, args.after, args.details)
+            )
         return 0
 
     with closing(db.connect(DATABASE)) as conn:
         from dokimos.codemap.sync import sync_repos
-        from dokimos.core.sanitize import shown
 
         stats = sync_repos(conn, cfg.repos, args.full, cfg.knowledge)
-        refreshed = stats.pop("history_refreshed")
-        lines = [" ".join(f"{k}={v}" for k, v in stats.items())]
-        if stats.get("knowledge_gaps"):
-            gaps = store.knowledge_gaps(conn)
-            for key, reason in gaps[:5]:
-                lines.append(f"Declaration {shown(key)} rejected ({reason})")
-            if len(gaps) > 5:
-                lines.append(f"{len(gaps) - 5} additional declaration gaps.")
-        for index, repo in enumerate(cfg.repos[:20], 1):
-            files, nodes = store.repo_counts(conn, repo.id)
-            lines.append(f"Source {index} files={files} nodes={nodes}")
-        if len(cfg.repos) > 20:
-            lines.append(f"{len(cfg.repos) - 20} additional source summaries omitted.")
-        lines.extend(breakdown(conn, repos))
-        lines.append("Top routes by 30-day file changes")
-        lines.append(history_line(conn, refreshed))
-        lines.extend(f"{route} {count}" for route, count in store.top_churn_routes(conn))
-        body = "\n".join(lines) or "No matches. Run /dokimos:map or use the launcher with 'map sync'."
-        print(fence(body, max_lines=max(1, len(lines)), max_chars=30000))
+        print(sync_report(conn, cfg, stats))
     return 0
 
 
 def _impact(args: argparse.Namespace, cfg: WorkspaceConfig) -> int:
-    from dokimos.codemap.impact import compute_impact
-    from dokimos.core.sanitize import fence
-    from dokimos.store.codemap_store import check_workspace
-    from dokimos.surface.map_report import history_line
+    from dokimos.surface.map_report import impact_report
 
     with db.snapshot(DATABASE, seconds=1.0) as conn:
-        check_workspace(conn, cfg)
-        ranked = compute_impact(conn, args.target, args.top)
-        lines = [
-            f"{p['route_pattern']} (30-day file changes {p['churn_30d']}) {ranked.reasons[p['page_id']]}"
-            for p in ranked.pages
-        ]
-        if lines:
-            lines.insert(0, history_line(conn))
-        lines.extend(ranked.chain + ranked.rules)
-    body = "\n".join(lines) or "No matches. Run /dokimos:map or use the launcher with 'map sync'."
-    print(fence(body, max_lines=max(1, len(lines)), max_chars=30000, whole_lines=True))
+        print(impact_report(conn, cfg, args.target, args.top))
     return 0
 
 
 def _knowledge(args: argparse.Namespace, cfg: WorkspaceConfig) -> int:
-    from dokimos.store.codemap_store import check_workspace
-    from dokimos.store.evidence import load_entry, propose
+    from dokimos.store.codemap_store import propose_evidence
 
-    with db.snapshot(DATABASE) as conn:
-        generation, roots = check_workspace(conn, cfg)
-        requested = args.file.resolve(strict=True)
-        specs = [s for s in cfg.knowledge if roots[s.repo] / s.file == requested]
-        if len(specs) != 1:
-            print("Choose one configured evidence file.", file=sys.stderr)
-            return 1
-        spec = specs[0]
-        if spec.purpose in {"contract", "setting"} or spec.source_repo:
-            raise ValueError("Expected a local review proposal")
-        entry = load_entry(spec, roots[spec.repo])
-    digest = propose(DATABASE, entry, generation)
+    with closing(db.connect(DATABASE)) as conn:
+        digest = propose_evidence(conn, cfg, args.file)
     print("Unreviewed proposal. Review personally before granting this digest:", digest)
     return 0
 
@@ -428,14 +353,15 @@ def _handle_error(args: argparse.Namespace, exc: Exception) -> int:
     return 1
 
 
-def main(prog: str = "dokimos") -> int:
+def main(prog: str = "dokimos", argv: Sequence[str] | None = None) -> int:
     start = time.monotonic()
     os.environ.setdefault("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1")
     parser, warnings = _parser(prog)
-    if sys.argv[1:2] == ["pdf-check"] and sys.argv[2:] not in ([], ["-h"], ["--help"]):
+    args_list = list(sys.argv[1:] if argv is None else argv)
+    if args_list[:1] == ["pdf-check"] and args_list[1:] not in ([], ["-h"], ["--help"]):
         print("BLOCKED. Use pdf-check alone. Enter private details only at the prompts.")
         return 1
-    args = parser.parse_args()
+    args = parser.parse_args(args_list)
     if args.command == "map" and args.action == "unresolved":
         from dokimos.store.codemap_store import REASONS
 

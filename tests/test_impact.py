@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from dokimos.codemap.impact import compute_impact
 from dokimos.codemap.sync import sync_repos
 from dokimos.store import db
+from dokimos.store.codemap_store import compute_impact
 from sample_code import command, history, noisy_workspace, workspace
 
 
@@ -38,11 +38,11 @@ def test_shared_rule_needs_source_inventory(tmp_path: Path) -> None:
     (web / "views.tsx").write_text("\n".join(views))
     with closing(db.connect(tmp_path / "index.db")) as conn:
         sync_repos(conn, cfg.repos)
-        assert not compute_impact(conn, "formatLabel", 50).pages
-        assert len(compute_impact(conn, "web:views.tsx").pages) == 10
-        found = {p["route_pattern"] for p in compute_impact(conn, "web:views.tsx", 50).pages}
+        assert not compute_impact(conn, cfg, "formatLabel", 50).pages
+        assert len(compute_impact(conn, cfg, "web:views.tsx").pages) == 10
+        found = {p.route_pattern for p in compute_impact(conn, cfg, "web:views.tsx", 50).pages}
         assert found == paths | {"/catalog"}
-        assert [p["route_pattern"] for p in compute_impact(conn, "Catalog").pages] == ["/catalog"]
+        assert [p.route_pattern for p in compute_impact(conn, cfg, "Catalog").pages] == ["/catalog"]
 
 
 def test_shared_impact(tmp_path: Path) -> None:
@@ -59,9 +59,9 @@ def test_shared_impact(tmp_path: Path) -> None:
             "/orders",
         ):
             start = time.monotonic()
-            impact = compute_impact(conn, target)
+            impact = compute_impact(conn, config, target)
             assert time.monotonic() - start < 0.05
-            assert [p["route_pattern"] for p in impact.pages] == ["/orders", "/invoices"]
+            assert [p.route_pattern for p in impact.pages] == ["/orders", "/invoices"]
             chain = "\n".join(impact.chain)
             assert "StatusBadge (web:Badge.tsx:2)" in chain
             assert "StatusValidator (api:Status.cs:9)" in chain
@@ -74,10 +74,10 @@ def test_shared_impact(tmp_path: Path) -> None:
                 "storage_key last",
             ):
                 assert expected in "\n".join(impact.rules)
-        assert [p["route_pattern"] for p in compute_impact(conn, "/other").pages] == ["/other"]
-        assert not compute_impact(conn, "absent").pages
+        assert [p.route_pattern for p in compute_impact(conn, config, "/other").pages] == ["/other"]
+        assert not compute_impact(conn, config, "absent").pages
         with pytest.raises(ValueError):
-            compute_impact(conn, "/orders", 0)
+            compute_impact(conn, config, "/orders", 0)
 
 
 def test_deep_paths_report_partial(tmp_path: Path) -> None:
@@ -91,7 +91,7 @@ def test_deep_paths_report_partial(tmp_path: Path) -> None:
     (web / "deep.tsx").write_text("import {C0} from './C0'\nconst r=<Route path='/deep' element={<C0/>}/>")
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
         sync_repos(conn, cfg.repos)
-        impact = compute_impact(conn, "Leaf")
+        impact = compute_impact(conn, cfg, "Leaf")
         assert not impact.pages
         assert "partial: paths deeper than 6 links not checked" in "\n".join(impact.chain)
 
@@ -127,26 +127,26 @@ def test_relevant_paths(tmp_path: Path) -> None:
             "StatusValidator",
             "/api/status",
         ):
-            result = compute_impact(conn, target)
-            assert {row["route_pattern"] for row in result.pages} == {"/orders", "/invoices"}, target
+            result = compute_impact(conn, cfg, target)
+            assert {row.route_pattern for row in result.pages} == {"/orders", "/invoices"}, target
             assert "Code max 8" in str(result.rules)
             assert "own required" not in str(result.rules)
             assert "OtherValidator" not in str(result.chain)
-        assert compute_impact(conn, "/orders", 1).pages[0]["route_pattern"] == "/orders"
-        assert compute_impact(conn, "StatusBadge", 1).pages[0]["route_pattern"] == "/invoices"
-        assert len(compute_impact(conn, "Layout").pages) == 7
-        assert not compute_impact(conn, "web:Twin.tsx").pages
+        assert compute_impact(conn, cfg, "/orders", 1).pages[0].route_pattern == "/orders"
+        assert compute_impact(conn, cfg, "StatusBadge", 1).pages[0].route_pattern == "/invoices"
+        assert len(compute_impact(conn, cfg, "Layout").pages) == 7
+        assert not compute_impact(conn, cfg, "web:Twin.tsx").pages
         conn.execute("INSERT INTO code_edges SELECT dst,src,'render' FROM code_edges LIMIT 1")
-        assert len(compute_impact(conn, "/orders").pages) == 2
-        assert sync_repos(conn, cfg.repos)["unresolved"] == 2
+        assert len(compute_impact(conn, cfg, "/orders").pages) == 2
+        assert sync_repos(conn, cfg.repos).unresolved == 2
         (tmp_path / "web/Missing.tsx").write_text("export const StatusBadge=()=>null")
         stats = sync_repos(conn, cfg.repos)
-        assert stats["parsed"] == 1 and stats["unresolved"] == 1
-        assert compute_impact(conn, "web:Missing.tsx").pages[0]["route_pattern"] == "/broken"
+        assert stats.parsed == 1 and stats.unresolved == 1
+        assert compute_impact(conn, cfg, "web:Missing.tsx").pages[0].route_pattern == "/broken"
         (tmp_path / "web/Missing").mkdir()
         (tmp_path / "web/Missing/index.tsx").write_text("export const StatusBadge=()=>null")
-        assert sync_repos(conn, cfg.repos)["unresolved"] == 2
-        assert not compute_impact(conn, "web:Missing.tsx").pages
+        assert sync_repos(conn, cfg.repos).unresolved == 2
+        assert not compute_impact(conn, cfg, "web:Missing.tsx").pages
     assert "shared" in command(tmp_path, "impact", "/orders")
 
 
@@ -163,11 +163,11 @@ const routes=[{path:'/wrapped',element:<Wrapped/>},{path:'/direct',element:<Inne
             )
             for full in (False, True):
                 sync_repos(conn, cfg.repos, full)
-                impact = compute_impact(conn, "Leaf")
-                assert {
-                    p["route_pattern"]: "wrapped component" in impact.reasons[p["page_id"]]
-                    for p in impact.pages
-                } == {"/wrapped": True, "/direct": False}
+                impact = compute_impact(conn, cfg, "Leaf")
+                assert {p.route_pattern: "wrapped component" in p.reason for p in impact.pages} == {
+                    "/wrapped": True,
+                    "/direct": False,
+                }
 
 
 @pytest.mark.parametrize(("left", "right"), [(True, False), (False, True), (True, True)])
@@ -187,8 +187,8 @@ def test_shared_wrapper_legs(tmp_path: Path, left: bool, right: bool) -> None:
         )
     with closing(db.connect(tmp_path / "state.db")) as conn:
         sync_repos(conn, cfg.repos)
-        impact = compute_impact(conn, "Target")
-        reason = impact.reasons[impact.pages[0]["page_id"]]
+        impact = compute_impact(conn, cfg, "Target")
+        reason = impact.pages[0].reason
         assert reason.count("wrapped component") == 1 and "shared" in reason
         assert any(s.startswith("[tentative: wrapped") and "component Target" in s for s in impact.chain)
 
@@ -232,5 +232,5 @@ def test_exact_numeric_routes(tmp_path: Path) -> None:
     )
     with closing(db.connect(tmp_path / "state.db")) as conn:
         sync_repos(conn, cfg.repos)
-        assert [p["route_pattern"] for p in compute_impact(conn, "/404").pages] == ["/404"]
-        assert [p["route_pattern"] for p in compute_impact(conn, "/step/1").pages] == ["/step/1"]
+        assert [p.route_pattern for p in compute_impact(conn, cfg, "/404").pages] == ["/404"]
+        assert [p.route_pattern for p in compute_impact(conn, cfg, "/step/1").pages] == ["/step/1"]

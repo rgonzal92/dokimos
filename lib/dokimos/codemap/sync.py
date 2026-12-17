@@ -16,6 +16,8 @@ from dokimos.core.config import KnowledgeInput, Repo, regular_file
 from dokimos.core.models import Symbol
 from dokimos.store import codemap_store as store
 from dokimos.store import db, evidence
+from dokimos.store.codemap_store import MapChanged as MapChanged
+from dokimos.store.codemap_store import SyncResult as SyncResult
 
 EXTRACTION_REVISION = 1
 SKIP = {".git", ".dokimos", "node_modules", "dist", "build", "bin", "obj", ".venv"}
@@ -95,30 +97,25 @@ def parse_file(path: str, role: str, source: str) -> tuple[list[Symbol], store.S
     return ts.extract_source(source), [], 0
 
 
-class MapChanged(ValueError):
-    """Transient conflict while assembling a generation."""
-
-
 def sync_repos(
     conn: sqlite3.Connection,
     repos: tuple[Repo, ...],
     full: bool = False,
     knowledge: tuple[KnowledgeInput, ...] = (),
-) -> dict[str, int]:
-    generation, upgrade, old, previous = store.sync_state(conn)
+) -> SyncResult:
+    cursor = store.load_sync_cursor(
+        conn,
+        full=full,
+        extraction_revision=EXTRACTION_REVISION,
+        interface_schema=dict[str, dict[str, ts.Module]],
+    )
+    old = dict(cursor.old_files)
     manifest: list[tuple[str, str, str]] = []
     versions: dict[Path, tuple[int, int, int]] = {}
     probes: dict[Path, bool] = {}
-    meta = store.read_meta_json(conn, "test_extraction", {})
-    prior = meta.get("files", {}) if meta.get("revision") == EXTRACTION_REVISION else {}
     files: dict[str, dict[str, int]] = {}
-    updated = {}
-    changes = []
-    prior_modules = (
-        {}
-        if upgrade or full
-        else store.read_meta_json(conn, "source:interfaces", {}, schema=dict[str, dict[str, ts.Module]])
-    )
+    updated: dict[str, tuple[str, str, str | None]] = {}
+    changes: list[store.FileChange] = []
     interfaces: dict[str, dict[str, ts.Module]] = {}
     aliases: dict[tuple[str, str], dict[str, list[tuple[str, str]]]] = {}
     errors: dict[tuple[str, str], dict[str, str]] = {}
@@ -129,7 +126,7 @@ def sync_repos(
         if not root.is_dir():
             raise NotADirectoryError(root)
         updated[repo.id] = (str(root), repo.role, git(root, "rev-parse", "HEAD"))
-        repo_cached = prior_modules.get(repo.id, {})
+        repo_cached: dict[str, ts.Module] = cursor.prior_interfaces.get(repo.id, {})
         settings: dict[str, bytes] = {}
         assets: set[str] = set()
         ts_changed: dict[str, str] = {}
@@ -157,15 +154,15 @@ def sync_repos(
             test = _test(path, repo.role)
             same = (
                 not full
-                and (test or not upgrade)
-                and previous.get(repo.id, ())[:2] == updated[repo.id][:2]
+                and (test or not cursor.upgrade)
+                and cursor.previous_repos.get(repo.id, ())[:2] == updated[repo.id][:2]
                 and old.get((repo.id, path)) == digest
             )
             if test:
                 counts = files.setdefault(repo.id, {})
-                same = same and path in prior.get(repo.id, {})
+                same = same and path in cursor.test_files.get(repo.id, {})
                 if same:
-                    counts[path] = prior[repo.id][path]
+                    counts[path] = cursor.test_files[repo.id][path]
             elif file.suffix in {".ts", ".tsx", ".js", ".jsx"}:
                 ts_digests[path] = digest
                 if same and path in repo_cached:
@@ -195,13 +192,7 @@ def sync_repos(
             return (base / p).read_bytes().decode("utf-8-sig", errors="replace")
 
         extracted = ts.analyze_repo(
-            ts_changed,
-            ts_unchanged,
-            settings,
-            assets,
-            repo_cached,
-            read_source,
-            excluded,
+            ts_changed, ts_unchanged, settings, assets, repo_cached, read_source, excluded
         )
         interfaces[repo.id] = extracted.interfaces
         for path, alias_map in extracted.aliases.items():
@@ -213,59 +204,23 @@ def sync_repos(
             reused += 1
         for path, symbols in extracted.symbols.items():
             changes.append((repo.id, path, ts_digests[path], Path(path).suffix[1:], symbols, []))
-    roots = {name: Path(data[0]) for name, data in updated.items()}
-    configured = {repo.id: Path(repo.root).expanduser() for repo in repos}
-
-    def load(spec: KnowledgeInput) -> evidence.Entry:
-        source = evidence.citation_root(spec, roots, configured)
-        return evidence.load_entry(spec, roots[spec.repo], source)
-
-    entries = []
-    gaps: list[tuple[str, str]] = []
-    hashes = {(repo, path): digest for repo, path, digest in manifest}
-    for spec in knowledge:
-        try:
-            entry = load(spec)
-        except FileNotFoundError:
-            reason = "missing file"
-        except (OSError, evidence.UnsafeEvidence):
-            reason = "unsafe file"
-        except evidence.StaleSource:
-            reason = "stale line or digest"
-        except ValueError:
-            reason = "invalid record"
-        else:
-            if (spec.source_repo or spec.purpose == "link") and hashes.get(
-                (spec.source_repo or spec.repo, entry.fact.source)
-            ) != entry.fact.digest:
-                reason = "unindexed source"
-            else:
-                entries.append(entry)
-                continue
-        gaps.append((spec.id, reason))
-    published = evidence.publish(conn, entries)
+    prepared = evidence.prepare(conn, knowledge, repos, updated, manifest)
+    probes_ok = sorted(str(file) for file, present in probes.items() if present)
     fingerprint = db.fingerprint(
-        evidence.REVISION,
-        updated,
-        manifest,
-        configs,
-        knowledge,
-        published,
-        gaps,
-        sorted(str(file) for file, present in probes.items() if present),
+        evidence.REVISION, updated, manifest, configs, knowledge, prepared.published, prepared.gaps, probes_ok
     )
     refresh = (
         bool(changes)
         or bool(old)
-        or updated != previous
+        or updated != cursor.previous_repos
         or full
-        or meta.get("revision") != EXTRACTION_REVISION
-        or fingerprint != generation
+        or not cursor.test_revision_ok
+        or fingerprint != cursor.generation
     )
+    churn: Counter[tuple[str, str]] = Counter()
+    history: dict[str, str] = {}
     if refresh:
         log_args = ("log", "--since=30 days ago", "--format=", "--name-only", "-z", "--relative", "--", ".")
-        churn: Counter[tuple[str, str]] = Counter()
-        history = {}
         for key, (folder, _, _) in updated.items():
             log = git(Path(folder), *log_args)
             if log is None:
@@ -282,42 +237,22 @@ def sync_repos(
             info = file.lstat()
             if stamp != (info.st_ino, info.st_size, info.st_ctime_ns):
                 raise MapChanged("Map inputs changed")
-        with db.write(conn):
-            if (
-                db.meta(conn, evidence.GENERATION) != generation
-                or evidence.publish(conn, entries) != published
-            ):
-                raise MapChanged("Concurrent map update")
-            for entry in entries:
-                if load(entry.spec) != entry:
-                    raise MapChanged("Evidence changed")
-            saved = db.now_ms()
-            store.save_generation(
-                conn, fingerprint, db.fingerprint(knowledge), published, gaps, saved, history
-            )
-            store.replace_repos(conn, previous, updated, saved)
-            store.delete_files(conn, old.keys())
-            for change in changes:
-                store.index_file(conn, *change)
-            store.write_meta_json(conn, "source:interfaces", interfaces)
-            store.link(conn, churn, {e.fact.subject for e in entries}, aliases, errors)
-            meta = dict(
-                revision=EXTRACTION_REVISION, files=files, seeded_controls=store.seed_navigation(conn)
-            )
-            store.write_meta_json(conn, "test_extraction", meta)
-    unresolved, failed, indexed_files, page_count, locator_count = store.sync_counts(conn)
-    return {
-        **({"knowledge_gaps": len(gaps)} if gaps else {}),
-        "parsed": len(changes),
-        "history_refreshed": int(refresh),
-        "reused": reused,
-        "test_files": sum(map(len, files.values())),
-        "skipped_unbound": sum(sum(d.values()) for d in files.values()),
-        "seeded_controls": meta.get("seeded_controls", 0),
-        "files": indexed_files,
-        "pages": page_count,
-        "locators": locator_count,
-        "unresolved": unresolved,
-        "alias": failed,
-        "warnings": unresolved + failed,
-    }
+    return store.commit_sync(
+        conn,
+        cursor,
+        refresh=refresh,
+        fingerprint=fingerprint,
+        repos=repos,
+        knowledge=knowledge,
+        prepared=prepared,
+        updated_repos=updated,
+        deleted_files=old.keys(),
+        changes=changes,
+        interfaces=interfaces,
+        churn=churn,
+        history=history,
+        aliases=aliases,
+        errors=errors,
+        test_files=files,
+        reused=reused,
+    )

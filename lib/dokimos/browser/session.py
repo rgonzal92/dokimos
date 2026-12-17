@@ -22,11 +22,11 @@ from dokimos.browser import auth, locators
 from dokimos.browser.monitors import Monitor
 from dokimos.browser.snapshot import Snapshot as View
 from dokimos.core.config import FieldRule, WorkspaceConfig, load_config
+from dokimos.core.endpoints import normalize_route
 from dokimos.core.models import Act, Command, MacroStep, Outcome, Reset, Snapshot, StepResult
 from dokimos.core.sanitize import fence, mask
 from dokimos.store import db
 from dokimos.store import navigation as nav
-from dokimos.store.findings import normalize_route
 
 if TYPE_CHECKING:
     from dokimos.browser.shared import Reply, Request

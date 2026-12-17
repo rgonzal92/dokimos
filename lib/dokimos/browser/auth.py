@@ -5,6 +5,7 @@ from __future__ import annotations
 import fcntl
 import os
 import re
+import shutil
 import stat
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
@@ -100,6 +101,16 @@ async def initial_page(
                 raise ValueError("Login cancelled.")
             await asyncio.sleep(0.25)
     return context.pages[0]
+
+
+def browser_available(channel: str, executable: str | None) -> bool:
+    if executable:
+        return shutil.which(os.path.expanduser(executable)) is not None
+    candidates = {
+        "chrome": ("google-chrome", "google-chrome-stable", "/opt/google/chrome/chrome"),
+        "msedge": ("microsoft-edge", "microsoft-edge-stable", "/opt/microsoft/msedge/msedge"),
+    }
+    return any(shutil.which(name) for name in candidates[channel])
 
 
 def launch_options(cfg: WorkspaceConfig, *, headless: bool) -> dict[str, Any]:

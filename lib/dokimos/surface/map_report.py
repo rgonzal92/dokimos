@@ -1,4 +1,4 @@
-"""Read-only display of saved warning groups and route history."""
+"""Read-only display of Source Map sync summaries, warnings, route history, and impact."""
 
 import posixpath
 import re
@@ -10,12 +10,13 @@ from datetime import UTC, datetime
 import msgspec
 
 from dokimos.core import SettingsError
+from dokimos.core.config import WorkspaceConfig
 from dokimos.core.sanitize import evidence_text, fence, shown
 from dokimos.store import codemap_store as store
 from dokimos.store import db
 
 
-def target_label(path: str, ref: str) -> str:
+def _target_label(path: str, ref: str) -> str:
     if not ref:
         return "target unavailable"
     module, _, name = ref.rpartition("#")
@@ -32,7 +33,7 @@ def target_label(path: str, ref: str) -> str:
     return label if shown(check) == check and evidence_text(label) == label else "[withheld]"
 
 
-def warning_page(
+def _warning_page(
     conn: sqlite3.Connection,
     repos: list[str],
     generation: str,
@@ -54,7 +55,7 @@ def warning_page(
                 withheld += count
             elif details:
                 for ref in sorted(targets[path, kind, label]):
-                    rows.append(f"{ext} {kind}=1 ({label}) {path} -> {target_label(path, ref)}")
+                    rows.append(f"{ext} {kind}=1 ({label}) {path} -> {_target_label(path, ref)}")
             else:
                 rows.append(f"{ext} {kind}={count} ({label}) {path}")
         if hidden:
@@ -136,7 +137,7 @@ def breakdown(conn: sqlite3.Connection, repos: Iterable[str], source: int | None
     return rows or ([] if source is None else [f"Source {source} has no unresolved references."])
 
 
-def history_line(conn: sqlite3.Connection, refreshed: int | None = None) -> str:
+def history_line(conn: sqlite3.Connection, refreshed: int | bool | None = None) -> str:
     times, saved = store.read_history(conn)
     if not times:
         return "Git history · no sources"
@@ -164,3 +165,54 @@ def history_line(conn: sqlite3.Connection, refreshed: int | None = None) -> str:
             "Retry map sync --full when Git history is available."
         )
     return line + ("available" if "available" in statuses else "empty")
+
+
+def unresolved_report(
+    conn: sqlite3.Connection,
+    cfg: WorkspaceConfig,
+    source: int,
+    files: bool = False,
+    reason: str | None = None,
+    after: str | None = None,
+    details: bool = False,
+) -> str:
+    repos = [r.id for r in cfg.repos]
+    generation, _ = store.check_workspace(conn, cfg)
+    if files:
+        return _warning_page(conn, repos, generation, source, reason, after, details)
+    rows = breakdown(conn, repos, source)
+    return fence("\n".join(rows), max_lines=len(rows), max_chars=30000)
+
+
+def sync_report(conn: sqlite3.Connection, cfg: WorkspaceConfig, stats: store.SyncResult) -> str:
+    counts = msgspec.structs.asdict(stats)
+    refreshed = counts.pop("history_refreshed")
+    if not counts["knowledge_gaps"]:
+        counts.pop("knowledge_gaps")
+    lines = [" ".join(f"{k}={v}" for k, v in counts.items())]
+    if stats.knowledge_gaps:
+        gaps = store.knowledge_gaps(conn)
+        for key, reason in gaps[:5]:
+            lines.append(f"Declaration {shown(key)} rejected ({reason})")
+        if len(gaps) > 5:
+            lines.append(f"{len(gaps) - 5} additional declaration gaps.")
+    for index, repo in enumerate(cfg.repos[:20], 1):
+        files, nodes = store.repo_counts(conn, repo.id)
+        lines.append(f"Source {index} files={files} nodes={nodes}")
+    if len(cfg.repos) > 20:
+        lines.append(f"{len(cfg.repos) - 20} additional source summaries omitted.")
+    lines.extend(breakdown(conn, [r.id for r in cfg.repos]))
+    lines.append("Top routes by 30-day file changes")
+    lines.append(history_line(conn, refreshed))
+    lines.extend(f"{route} {count}" for route, count in store.top_churn_routes(conn))
+    return fence("\n".join(lines), max_lines=max(1, len(lines)), max_chars=30000)
+
+
+def impact_report(conn: sqlite3.Connection, cfg: WorkspaceConfig, target: str, top: int = 10) -> str:
+    ranked = store.compute_impact(conn, cfg, target, top)
+    lines = [f"{p.route_pattern} (30-day file changes {p.churn_30d}) {p.reason}" for p in ranked.pages]
+    if lines:
+        lines.insert(0, history_line(conn))
+    lines.extend((*ranked.chain, *ranked.rules))
+    body = "\n".join(lines) or "No matches. Run /dokimos:map or use the launcher with 'map sync'."
+    return fence(body, max_lines=max(1, len(lines)), max_chars=30000, whole_lines=True)
