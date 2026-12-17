@@ -1009,6 +1009,8 @@ def test_warm_reuse_body_edit_and_compiled_globs(tmp_path: Path) -> None:
     ]
     paths = [
         "App.tsx",
+        # An extensionless file named like the folder checks a pattern that matches a path exactly.
+        "src",
         "src/App.tsx",
         "src/a1/foo.ts",
         "src/9bad.tsx",
