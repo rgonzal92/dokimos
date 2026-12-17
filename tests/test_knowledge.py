@@ -239,7 +239,7 @@ def test_untrusted_and_stale(tmp_path: Path) -> None:
     command(tmp_path, "map", "sync")
     command(tmp_path, "knowledge", "record", str(file))
     command(tmp_path, "map", "sync")
-    assert "unverified lead" in command(tmp_path, "trace", "/signals")
+    assert "Code Lead" in command(tmp_path, "trace", "/signals")
     (tmp_path / "web/Panel.tsx").write_text("export function SidePanel(){return null}")
     command(tmp_path, "map", "sync")
     output = command(tmp_path, "trace", "/signals")
@@ -471,7 +471,7 @@ def test_search_scope_and_limits(tmp_path: Path) -> None:
                 )
         assert "parameter-compatible only" in ask("copy note")
         last = ask("flag entry")
-        assert "partial control" in last and "saved control" not in last
+        assert "partial control" in last and "Intent Locator" not in last
         assert "Possible parameter match" in explain(conn, cfg, "/signals/1234")
         assert "Fragment" in explain(conn, cfg, "/signals#map")
         conn.execute("DROP INDEX reverse_edges")
@@ -1045,4 +1045,4 @@ def test_phrase_search_bounded_queries_and_variant_controls(tmp_path: Path) -> N
         # Batched reverse walk avoids per-candidate SQLite fan-out (~20 queries instead of 150+).
         assert queries <= 45
         variant_lead = explain(conn, cfg, "save order", kind="phrase")
-        assert "/orders saved control, effects unknown" in variant_lead
+        assert "/orders Intent Locator, effects unknown" in variant_lead

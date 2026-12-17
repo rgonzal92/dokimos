@@ -36,7 +36,7 @@ from dokimos.core.config import App, WorkspaceConfig, load_config
 from dokimos.core.models import Act, Snapshot
 from dokimos.store import db
 
-UNRESOLVED = "Shared browser cleanup unresolved. Do not remove locks. Use /dokimos:setup."
+UNRESOLVED = "Shared Browser cleanup unresolved. Do not remove locks. Use /dokimos:setup."
 RESET = "Shared page stopped. Ask before browser_reset closes all managed tabs and discards drafts."
 LOGIN = "Shared sign-in unverified. Request personal login or release via /dokimos:setup."
 PRIOR = "Prior activity (not part of this case): "
@@ -395,7 +395,7 @@ class Owner:
         assert self._live is not None  # noqa: S101
         if request.action == "reset":
             await self.swap(cfg)
-            reply = Reply("Shared browser. Replaced managed tabs. Verify sign-in and workspace selection.")
+            reply = Reply("Shared Browser. Replaced managed tabs. Verify sign-in and Agency selection.")
         elif reason := self.stopped():
             return Reply(error=reason, detach=self._live.expired)
         elif request.action == "snapshot" or (request.action == "act" and request.act is not None):
@@ -447,7 +447,7 @@ class Owner:
                 if not os.path.samestat(self._profile_info, self._profile.lstat()):
                     raise ValueError(BLOCKED)
                 if control:
-                    notice("Shared browser. The current page stays open.")
+                    notice("Shared Browser. The current page stays open.")
                     return Reply(await self.verify(login, notice))
                 if self.attached is None:
                     self._boundary()
@@ -565,7 +565,7 @@ class Owner:
     def finish_release(self, error: str = "") -> None:
         if self.releasing:
             with suppress(OSError):
-                send(self.releasing, Reply("Shared browser closed.", error=error))
+                send(self.releasing, Reply("Shared Browser closed.", error=error))
             self.releasing.close()
             self.releasing = None
 

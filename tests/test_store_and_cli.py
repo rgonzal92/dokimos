@@ -410,7 +410,7 @@ def test_doctor_standing_approval(workspace: Path) -> None:
     cli.CONFIG.write_text(local + section)
     line = next(text for text in run("doctor").splitlines() if "Standing Approval" in text)
     assert line.startswith("OK ") and "Staging North" in line and "Dispatcher" in line
-    assert "save, edit" in line and "shared browser ignores" in line
+    assert "save, edit" in line and "Shared Browser ignores" in line
     cli.CONFIG.write_text(local + section.replace('role="Dispatcher"\n', ""))
     line = next(text for text in run("doctor").splitlines() if "Standing Approval" in text)
     assert "Staging North" in line and "role" not in line

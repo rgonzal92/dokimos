@@ -537,7 +537,7 @@ class Browser:
                 else "Closed any prior session on this connection."
             )
             text = (
-                f"{head} {mode} opened. Verify sign-in and workspace selection before protected actions."
+                f"{head} {mode} opened. Verify sign-in and Agency selection before protected actions."
                 f"{pending}"
             )
             return Outcome(text=f"{self.build}\n{text}" if self.build else text)

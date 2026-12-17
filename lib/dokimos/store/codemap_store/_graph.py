@@ -732,7 +732,7 @@ class SourceGraph:
             if not all(any(n in hay for n in group) for group in needles):
                 continue
             if terms <= words(raw):
-                result.append(shown(declared_page_route(path)) + " saved control, effects unknown")
+                result.append(shown(declared_page_route(path)) + " Intent Locator, effects unknown")
                 if ":" in path:
                     if all_pages is None:
                         sql = "SELECT route_pattern FROM pages ORDER BY route_pattern LIMIT 2000"

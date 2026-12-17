@@ -161,7 +161,7 @@ def sync_report(conn: sqlite3.Connection, cfg: WorkspaceConfig, stats: store.Syn
     if len(cfg.repos) > 20:
         lines.append(f"{len(cfg.repos) - 20} additional source summaries omitted.")
     lines.extend(_breakdown(summary.warnings))
-    lines.append("Top routes by 30-day file changes")
+    lines.append("Top routes by 30-day File Changes")
     lines.append(_history_line(summary.history, refreshed))
     lines.extend(f"{route} {count}" for route, count in summary.top_churn_routes)
     return fence("\n".join(lines), max_lines=max(1, len(lines)), max_chars=30000)
@@ -171,7 +171,7 @@ def impact_report(conn: sqlite3.Connection, cfg: WorkspaceConfig, target: str, t
     with db.read(conn):
         ranked = store.compute_impact(conn, cfg, target, top)
         history = store.history_status(conn) if ranked.pages else None
-    lines = [f"{p.route_pattern} (30-day file changes {p.churn_30d}) {p.reason}" for p in ranked.pages]
+    lines = [f"{p.route_pattern} (30-day File Changes {p.churn_30d}) {p.reason}" for p in ranked.pages]
     if history is not None:
         lines.insert(0, _history_line(history))
     lines.extend((*ranked.chain, *ranked.rules))

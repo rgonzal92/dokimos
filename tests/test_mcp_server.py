@@ -586,7 +586,7 @@ async def test_profile_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         finally:
             marker.unlink()
         saved = await client.tool("browser_reset")
-        assert "Saved profile" in saved and "workspace selection" in saved
+        assert "Saved profile" in saved and "Agency selection" in saved
         await status("BUSY. Dokimos")
         await client.tool(
             "browser_act",

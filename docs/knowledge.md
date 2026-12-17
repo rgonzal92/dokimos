@@ -272,7 +272,7 @@ star export offers a local match. Installing the package does not clear that war
 project settings can still update links. Use `map sync --full` to reparse
 all eligible inputs, rebuild missing indexes or retry Git history.
 
-Sync and impact show **30-day file changes**. A commit touching two reachable
+Sync and impact show **30-day File Changes**. A commit touching two reachable
 files contributes two changes. Each starting point counts distinct files within
 six links. A route with multiple starting points takes the highest result.
 An unchanged sync can reuse the counts. A full sync can give a different count
