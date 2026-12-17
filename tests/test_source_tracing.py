@@ -13,7 +13,6 @@ from dokimos.core.config import load_config
 from dokimos.store import codemap_store as store
 from dokimos.store import db
 from dokimos.store.codemap_store import SyncResult, check_workspace, compute_impact
-from dokimos.store.codemap_store import _evidence as evidence
 from sample_code import command, workspace
 
 
@@ -108,9 +107,9 @@ def test_upgrade_and_aliases(tmp_path: Path) -> None:
         assert "wrapped component" in command(
             tmp_path, "trace", "--focus", "component:web:lib/Leaf.tsx#Leaf", "/orders"
         )
-        before = db.meta(conn, evidence.GENERATION)
+        before = db.meta(conn, "knowledge:generation")
         write(web, "manual.md", "ignored")
-        assert sync().parsed == 0 and db.meta(conn, evidence.GENERATION) == before
+        assert sync().parsed == 0 and db.meta(conn, "knowledge:generation") == before
         config = web / "tsconfig.base.json"
         original = config.read_text()
         config.write_text(original.replace("lib/*", "outside/*"))
