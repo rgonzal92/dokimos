@@ -29,6 +29,8 @@ class Impact(msgspec.Struct, frozen=True):
 
 
 _WIDE_LIMIT = 1000
+_DIRECT_MAX_HOPS = 16
+_DIRECT_NODE_LIMIT = 8000
 _BIZ_KINDS = frozenset({"render", "store", "operation", "api", "inner"})
 _MATCH_ALL_SQL = (
     "SELECT node_id,kind,name,repo_id,rel_path,line,"
@@ -320,11 +322,11 @@ def compute_impact(
             frontier = nxt
         return added
 
-    def fetch_backward(seeds: set[int], *, business_only: bool) -> bool:
+    def fetch_backward(seeds: set[int], *, business_only: bool, max_hops: int = 7) -> bool:
         visited = set(seeds)
         frontier = set(seeds)
         sql = _BACKWARD_SQL[business_only]
-        for _ in range(7):
+        for _ in range(max_hops):
             if not frontier:
                 break
             nxt: set[int] = set()
@@ -346,9 +348,9 @@ def compute_impact(
         for s, d, k in edge_set:
             if k in _BIZ_KINDS:
                 biz_adj[s].append(d)
-        fwd_biz = set(store._paths_from(biz_adj, t.start))
-        ok = fetch_backward(t.start, business_only=False)
-        if ok:
+        fwd_biz = set(store._paths_from(biz_adj, t.start)) - t.start
+        ok = fetch_backward(t.start, business_only=False, max_hops=_DIRECT_MAX_HOPS + 1)
+        if ok and fwd_biz:
             ok = fetch_backward(fwd_biz, business_only=True)
 
     full_scan = not ok
@@ -366,7 +368,7 @@ def compute_impact(
                 adj[src].append(dst)
             sources = set()
             pending = t.start | {p["node_id"] for p in pages if p["node_id"]}
-            for _ in range(13):
+            for _ in range(_DIRECT_MAX_HOPS + 1):
                 if not pending:
                     break
                 sources.update(pending)
@@ -381,7 +383,7 @@ def compute_impact(
                     raw_adj[src].append(dst)
                 pending = set(page_roots)
                 seen_pages = set(page_roots)
-                for _ in range(13):
+                for _ in range(_DIRECT_MAX_HOPS + 1):
                     if not pending:
                         break
                     sources.update(pending)
@@ -469,17 +471,26 @@ def compute_impact(
                 t.renders[src].append(dst)
             if kind in _BIZ_KINDS:
                 business[src].append(dst)
-                rev_business[dst].append(src)
+                if src not in t.start:
+                    rev_business[dst].append(src)
         for src in dirty:
             t.graph[src].sort()
 
     index_edges(raw_edges)
     overflow: set[int] = set()
+    direct_overflow: set[int] = set()
     forward = store._paths_from(business, t.start, overflow=overflow)
     t.primary = store._paths_from(t.renders, set(t.roots), overflow=overflow)
     t.declarations = Counter(t.roots.values())
-    rev_start = store._paths_from(rev_graph, t.start, overflow=overflow)
-    rev_forward = store._paths_from(rev_business, set(forward), overflow=overflow)
+    rev_start = store._paths_from(
+        rev_graph,
+        t.start,
+        overflow=direct_overflow,
+        max_hops=_DIRECT_MAX_HOPS,
+        node_limit=_DIRECT_NODE_LIMIT,
+    )
+    shared_targets = set(forward) - t.start
+    rev_forward = store._paths_from(rev_business, shared_targets, overflow=overflow) if shared_targets else {}
     rev_start_keys = set(rev_start)
     rev_forward_keys = set(rev_forward)
     shared = {
@@ -494,7 +505,13 @@ def compute_impact(
     for i, p in enumerate(pages):
         root = p["node_id"]
         paths = (
-            store._paths_from(t.graph, {root}, allowed=rev_start_keys, overflow=overflow)
+            store._paths_from(
+                t.graph,
+                {root},
+                allowed=rev_start_keys,
+                overflow=direct_overflow,
+                max_hops=_DIRECT_MAX_HOPS,
+            )
             if root in rev_start
             else {}
         )
@@ -550,6 +567,10 @@ def compute_impact(
     t.notes.update(note for n in relevant for note in warnings.get(n, set()))
     if rejected:
         t.notes.add(store._UNVERIFIED)
+    if -1 in direct_overflow:
+        t.notes.add(f"partial: reverse search stopped at {_DIRECT_NODE_LIMIT} nodes. Check source.")
+    elif direct_overflow:
+        t.notes.add(f"partial: paths deeper than {_DIRECT_MAX_HOPS} links not checked. Check source.")
     if overflow:
         t.notes.add("partial: paths deeper than 6 links not checked. Check source.")
     chain, rules = t.format_chain(markers)
