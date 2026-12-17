@@ -15,7 +15,7 @@ import msgspec
 
 from dokimos import __version__
 from dokimos.browser.session import Browser, BrowserPort
-from dokimos.core.models import Act, Command, MacroStep, MapQuery, Reset, Snapshot
+from dokimos.core.models import Act, Command, MacroStep, MapQuery, Reset, Snapshot, StepResult
 from dokimos.surface import build_info
 
 ARGUMENTS: dict[str, type[Act] | type[Snapshot] | type[Reset] | type[MapQuery]] = {
@@ -268,6 +268,11 @@ def _run_map_query(database: Path, query: MapQuery) -> tuple[str, bool]:
         )
 
 
+# Act reply fields left out while they hold their own default. All others always stay.
+_OPTIONAL = ("matched_route", "healed_locators", "screenshot_path", "auth_expired", "error", "eval_results")
+_DEFAULTS = {f.name: f.default for f in msgspec.structs.fields(StepResult) if f.name in _OPTIONAL}
+
+
 def content(text: str, failed: bool = False) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": text}], "isError": failed}
 
@@ -295,7 +300,11 @@ class Server:
         if outcome.result is None:
             return _measured(outcome.text, start)
         result = outcome.result
-        body = {k: v for k, v in msgspec.structs.asdict(result).items() if v is not msgspec.UNSET}
+        body = {
+            k: v
+            for k, v in msgspec.structs.asdict(result).items()
+            if v is not msgspec.UNSET and (k not in _DEFAULTS or v != _DEFAULTS[k])
+        }
         raw = msgspec.json.encode(body)
         body["usage"] = (len(raw), (monotonic_ns() - start) // 1_000_000)
         return content(msgspec.json.encode(body).decode(), not result.ok)
