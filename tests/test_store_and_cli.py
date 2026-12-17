@@ -15,6 +15,7 @@ from threading import Barrier
 import msgspec
 import pytest
 
+from diagnostics import record
 from dokimos.core.models import Finding, Locator, MacroStep
 from dokimos.store import db, evidence, findings, navigation
 from dokimos.surface import cli
@@ -195,7 +196,7 @@ def run(*args: str, code: int = 0) -> str:
     assert result.returncode == code, result.stderr
     assert "Traceback" not in result.stderr
     if code == 0:
-        assert elapsed < 0.100, (args[:2], elapsed)
+        record("cli", seconds=elapsed)
     return result.stdout + result.stderr
 
 

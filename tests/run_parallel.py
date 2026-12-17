@@ -130,10 +130,19 @@ def check_cleanup(run: Path) -> None:
     print(f"Descendants {drained - started:.3f}s, lock scan {time.monotonic() - drained:.3f}s", flush=True)
 
 
-def main(*, hosted: bool = False) -> int:
+def batches_for(root: Path, hosted: str | None) -> tuple[dict[str, Args], ...]:
+    batches = selections(root, hosted=hosted is not None)
+    if hosted == "browser":
+        return batches[:-1]
+    if hosted == "remaining":
+        return batches[-1:]
+    return batches
+
+
+def main(*, hosted: str | None = None) -> int:
     start = time.monotonic()
     # Instrument only pytest. Child commands have their own startup benchmarks.
-    command = [sys.executable, "-m", "coverage", "run", "-m", "pytest"] if hosted else [PYTEST]
+    command = [sys.executable, "-m", "coverage", "run", "-m", "pytest"] if hosted == "coverage" else [PYTEST]
     interrupted = False
     pending: dict[str, None] = {}
     run = None
@@ -196,7 +205,7 @@ def main(*, hosted: bool = False) -> int:
                 print(f"{name} exit {code} in {duration:.2f}s", flush=True)
 
     try:
-        batches = selections(ROOT, hosted=hosted)
+        batches = batches_for(ROOT, hosted)
         pending = dict.fromkeys(name for batch_args in batches for name in batch_args)
         # Linux PR_SET_CHILD_SUBREAPER makes orphaned descendants our children.
         if sys.platform != "linux" or ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) != 0:
@@ -234,5 +243,11 @@ def main(*, hosted: bool = False) -> int:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--hosted", action="store_true", help="Limit concurrency and collect CI coverage")
+    parser.add_argument(
+        "--hosted",
+        nargs="?",
+        const="coverage",
+        choices=("browser", "remaining", "coverage"),
+        help="Run one CI group or the full hosted suite with coverage",
+    )
     sys.exit(main(hosted=parser.parse_args().hosted))
