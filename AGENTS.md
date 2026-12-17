@@ -28,6 +28,20 @@ Use this policy for new roadmaps. It supersedes older instructions to run the fu
 - Run the full suite serially only to investigate a failure or verify changes to how
   the runner selects or runs tests. A serial pass cannot clear a parallel failure.
 
+## Practice app
+
+If a sibling checkout `../dokimos-test-app` exists, use it to check Dokimos end to end. It is Wayline, a fictional
+fleet app with nine practice tickets. Its `scenarios/evaluation.md` explains the checks and expected results.
+
+Before merging a change to mapping, tracing, browser control or the skills, run from that folder:
+
+1. `npm run dev` in the background. Keep ports 5173, 3100, 3200 and 3300 free.
+2. `python3 scenarios/check_source.py`, then `python3 scenarios/check_browser.py`.
+
+The scripts run `../dokimos/.venv/bin/dokimos`, the code checked out in the sibling `dokimos` folder. Confirm the
+revision they print is the one under test. Report missing or extra matches and failed expectations; a passing exit
+code can still hide missing matches. Skip these checks for unrelated changes.
+
 ## Before merging
 
 Fetch `origin/main` and verify its commit and the tested PR head. Run
