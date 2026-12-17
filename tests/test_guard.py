@@ -21,7 +21,7 @@ def test_scope() -> None:
     (event,) = config["hooks"]
     assert event == "PreToolUse"
     (rule,) = config["hooks"][event]
-    assert rule["matcher"] == "Bash|mcp__.*jira.*|mcp__.*atlassian.*"
+    assert rule["matcher"] == "Bash|Edit|Write|MultiEdit|NotebookEdit|mcp__.*jira.*|mcp__.*atlassian.*"
     assert rule["hooks"] == [
         {
             "type": "command",
@@ -61,6 +61,26 @@ def test_host_settings(
         assert msgspec.json.decode(result.out)["hookSpecificOutput"]["permissionDecision"] == "ask"
     else:
         assert not result.out
+
+
+@pytest.mark.parametrize("tool", ["Edit", "Write", "MultiEdit", "NotebookEdit", "Read", "Grep"])
+@pytest.mark.parametrize("target", [".dokimos/config.toml", "{root}/.dokimos/./config.toml", "{root}/a.py"])
+def test_settings_edits_ask(tool: str, target: str, tmp_path: Path) -> None:
+    (tmp_path / ".dokimos").mkdir()
+    (tmp_path / ".dokimos/config.toml").write_text("[app]\n")
+    path = target.format(root=tmp_path)
+    key = "notebook_path" if tool == "NotebookEdit" else "file_path"
+    frame = msgspec.json.encode({"tool_name": tool, "tool_input": {key: path}})
+    interpreter = shutil.which("python3")
+    assert interpreter
+    result = subprocess.run(  # noqa: S603 - only the actual hook runs
+        [interpreter, "-IS", HOOKS / "guard.py"], cwd=tmp_path, input=frame, capture_output=True, check=True
+    )
+    assert not result.stderr
+    if tool in {"Read", "Grep"} or path.endswith("a.py"):
+        assert not result.stdout
+    else:
+        assert msgspec.json.decode(result.stdout)["hookSpecificOutput"]["permissionDecision"] == "ask"
 
 
 @pytest.mark.parametrize(
@@ -126,6 +146,24 @@ def test_host_settings(
         ("mcp__jira__get_issue", ""),
         ("mcp__atlassian__searchJiraIssuesUsingJql", ""),
         ("mcp__other__write", ""),
+        ("echo '[standing_approval]' >> .dokimos/config.toml", "ask"),
+        ("printf x>.dokimos/config.toml", "ask"),
+        ("cat new.toml > ./.dokimos/config.toml", "ask"),
+        ("cat <<'END' > .dokimos/config.toml\nx\nEND", "ask"),
+        ("echo x | tee -a .dokimos/config.toml", "ask"),
+        ("sed -i 's/save/delete/' .dokimos/config.toml", "ask"),
+        ("sed -Ei.bak 's/a/b/' .dokimos/config.toml", "ask"),
+        ("cp /tmp/new.toml .dokimos/config.toml", "ask"),
+        ('mv /tmp/new.toml "$PWD/.dokimos/config.toml"', "ask"),
+        ("ln -sf /tmp/new.toml .dokimos//config.toml", "ask"),
+        ("dd of=.dokimos/config.toml", "ask"),
+        ("""python3 -c "open('.dokimos/config.toml', 'w')" """, "ask"),
+        ("git status && truncate -s0 .dokimos/config.toml", "ask"),
+        ("cat .dokimos/config.toml", ""),
+        ("grep -in agency .dokimos/config.toml > /tmp/out", ""),
+        ("sed -n 1,20p .dokimos/config.toml | head", ""),
+        ("cp .dokimos/config.toml /tmp/backup.toml", ""),
+        ("echo x > /tmp/config.toml; cat .dokimos/config.toml.example", ""),
         ("Read", ""),
         ("Glob", ""),
         ("Grep", ""),

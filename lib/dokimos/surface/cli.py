@@ -123,6 +123,11 @@ def _doctor(live: bool = False) -> int:
                 checks[str(exc)] = False
         else:
             checks["Per-connection browser (default)"] = True
+        if approval := config.standing_approval:
+            role = f" as role {approval.role}" if approval.role else ""
+            kinds = ", ".join(approval.allow)
+            label = f"Standing Approval for Agency {approval.agency}{role}: {kinds}"
+            checks[f"{label}. A shared browser ignores it."] = True
         for index, repo in enumerate(config.repos, 1):
             checks[f"Source folder {index}"] = Path(repo.root).expanduser().is_dir()
     except SettingsError as exc:

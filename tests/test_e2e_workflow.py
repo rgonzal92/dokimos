@@ -190,6 +190,17 @@ def test_setup_verification_scope() -> None:
     assert "beyond background `unassigned_graphql` pause and ask before page access" in setup
 
 
+def test_setup_standing_approval() -> None:
+    setup = (ROOT / "skills/setup/SKILL.md").read_text()
+    example = (ROOT / "lib/dokimos/config.example.toml").read_text()
+    step = setup[setup.index("Standing Approval") : setup.index("`doctor`")]
+    for phrase in ("Agency", "role", "save, create or edit", "exact `[standing_approval]` text", "confirms"):
+        assert phrase in step
+    assert step.index("exact") < step.index("confirms") < step.index("write")
+    assert "Never widen it" in step and "shared browser ignores" in step
+    assert '# [standing_approval]\n# agency = "' in example and "# allow = [" in example
+
+
 @pytest.mark.parametrize("skill", ["run", "bug-hunt"])
 def test_browser_start_after_clear(skill: str) -> None:
     rules = (ROOT / "skills" / skill / "SKILL.md").read_text()

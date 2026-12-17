@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from check_release import LINE_LIMIT, code_lines
+from dokimos.core import SettingsError
 from dokimos.core.config import load_config
 from dokimos.core.sanitize import cap_lines, clean, fence, mask, shown, shown_pattern
 
@@ -233,6 +234,34 @@ def test_invalid_counted_control(tmp_path: Path, route: str, intent: str) -> Non
     )
     with pytest.raises(ValueError):
         load_config(config)
+
+
+def test_standing_approval(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    base = '[app]\nbase_url="https://app.example.test"\n[standing_approval]\n'
+    path.write_text(base.removesuffix("[standing_approval]\n"))
+    assert load_config(path).standing_approval is None
+    path.write_text(base + 'agency="Staging North"\nrole="Dispatcher"\nallow=["save", "edit"]\n')
+    approval = load_config(path).standing_approval
+    assert approval and approval.agency == "Staging North" and approval.role == "Dispatcher"
+    assert approval.allow == ("save", "edit")
+    path.write_text(base + 'agency="Staging North"\nallow=["create"]\n')
+    approval = load_config(path).standing_approval
+    assert approval and not approval.role and approval.allow == ("create",)
+    for bad in (
+        'agency="Staging North"\nallow=["delete"]',
+        'agency="Staging North"\nallow=["save", "send"]',
+        'agency="Staging North"\nallow=[]',
+        'agency="Staging North"\nallow=["save", "save"]',
+        'agency=""\nallow=["save"]',
+        'agency="  "\nallow=["save"]',
+        'allow=["save"]',
+        'agency="Staging North"\nrole=" "\nallow=["save"]',
+        'agency="Staging North"\nallow=["save"]\nexpires="never"',
+    ):
+        path.write_text(base + bad)
+        with pytest.raises(SettingsError, match="standing_approval in .dokimos/config.toml"):
+            load_config(path)
 
 
 def test_private_field_rule(tmp_path: Path) -> None:
