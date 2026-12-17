@@ -100,8 +100,9 @@ class Harness:
         max_lines: int = 55,
         cursor: str | None = None,
         find: str | None = None,
+        snapshot_id: str | None = None,
     ) -> str:
-        outcome = await self.browser.execute(Snapshot(scope, max_lines, cursor, find))
+        outcome = await self.browser.execute(Snapshot(scope, max_lines, cursor, find, snapshot_id))
         if outcome.error:
             raise ValueError(outcome.error)
         return outcome.text
@@ -112,8 +113,9 @@ class Harness:
         run_id: str = "local",
         screenshot: bool = False,
         snapshot: bool = False,
+        snapshot_id: str | None = None,
     ) -> StepResult:
-        outcome = await self.browser.execute(Act(steps, run_id, screenshot, snapshot))
+        outcome = await self.browser.execute(Act(steps, run_id, screenshot, snapshot, snapshot_id))
         if outcome.error:
             raise ValueError(outcome.error)
         assert outcome.result is not None
@@ -157,14 +159,24 @@ async def app(browser: Harness) -> Harness:
     return browser
 
 
+def long_refs(tree: str) -> str:
+    """Join each row's short refs to the snapshot ID on the first line, giving refs that work alone."""
+    sid = tree.partition("\n")[0].removeprefix("snapshot=")
+    return re.sub(
+        r"(?m)^( *)((?:f\d+)?e\d+)(?: (f\d+))?(?= )",
+        lambda m: f"{m[1]}{sid}:{m[2]}" + (f" {sid}:{m[3]}" if m[3] else ""),
+        tree,
+    )
+
+
 def ref(snapshot: str, label: str) -> str:
-    match = re.search(r"(s\d+:(?:f\d+)?e\d+) " + label, snapshot)
+    match = re.search(r"(s\d+:(?:f\d+)?e\d+) " + label, long_refs(snapshot))
     assert match, snapshot
     return match[1]
 
 
 def frame_scopes(tree: str) -> list[str]:
-    return re.findall(r"(s\d+:f\d+) iframe", tree)
+    return re.findall(r"(s\d+:f\d+) iframe", long_refs(tree))
 
 
 @pytest_asyncio.fixture(loop_scope="module")
@@ -597,9 +609,9 @@ async def test_snapshots_actions_and_storage(app: Harness) -> None:
     with pytest.raises(ValueError):
         await app.snapshot(ref(snapshot, "button Open"))
     output = await app.snapshot()
-    assert len(output.splitlines()[1:-1]) == 55 and "pass scope=" not in output
-    assert "main Choices" in output.splitlines()[1] and "next=" in output
-    assert len((await app.snapshot(max_lines=3)).splitlines()[1:-1]) == 3
+    assert len(output.splitlines()[2:-1]) == 55 and "pass scope=" not in output
+    assert "main Choices" in output.splitlines()[2] and "next=" in output
+    assert len((await app.snapshot(max_lines=3)).splitlines()[2:-1]) == 3
 
 
 async def test_readiness_before_dependent_action(app: Harness) -> None:
@@ -721,7 +733,7 @@ async def test_validation_cannot_prove_retention(app: Harness) -> None:
         )
         assert result.ok and result.screenshot_path and not result.eval_results
         assert await app.page.evaluate("retained") is not replace  # Fixture oracle only.
-        tree = re.sub(r"s\d+:(?:f\d+)?e\d+", "ref", await app.snapshot())
+        tree = re.sub(r"(?m)^( *)(?:f\d+)?e\d+", r"\1ref", (await app.snapshot()).partition("\n")[2])
         assert "Checked" in tree and "Calendar [checked=True]" in tree
         assert not re.search(r"202[67]|\b[07]\b", tree)
         evidence.append((tree, result.evidence))
@@ -755,7 +767,7 @@ async def test_matching_labels_do_not_identify_the_edited_field(app: Harness) ->
               }
             </script>""")
     tree = await app.snapshot()
-    targets = re.findall(r"(s\d+:f\d+e\d+) spinbutton Duration", tree)
+    targets = re.findall(r"(s\d+:f\d+e\d+) spinbutton Duration", long_refs(tree))
     assert len(targets) == 2 and targets[0] != targets[1]
     result = await app.act([Step("fill", targets[1], "8050321")])
     assert result.ok and result.steps_completed == 1 and not result.eval_results
@@ -1500,7 +1512,7 @@ async def test_panel_outside_frame(app: Harness) -> None:
     page_id = nav.ensure_page(app.conn, "/panel")
     for i in range(25):
         nav.upsert_locator(app.conn, Saved(page_id, f"alias_{i:02}_" + "x" * 32, test_id=str(i)))
-    clipped = (await app.snapshot()).splitlines()[2]
+    clipped = (await app.snapshot()).splitlines()[3]
     assert "No match" in await app.snapshot(find="alias_00")
     assert clipped.startswith("Cached (effects unknown): alias_00_") and "alias_24" not in clipped
 
@@ -1519,7 +1531,7 @@ async def test_grid_continuation(app: Harness) -> None:
                 await app.snapshot(max_lines=limit)
         for limit in (1, 2, 55, 200):
             tree = await app.snapshot(max_lines=limit)
-            rows = tree.splitlines()[1:-1]
+            rows = tree.splitlines()[2:-1]
             assert len(rows) <= limit and "main Choices" in rows[0] and "next=" in rows[-1]
             assert "pass scope=" not in tree
             if cached and limit >= 55:
@@ -1528,7 +1540,7 @@ async def test_grid_continuation(app: Harness) -> None:
                 assert "Cached" not in tree
     first = await app.snapshot(max_lines=1)
     cursor = first.split("next=")[1].split()[0]
-    assert len(first.splitlines()) == 3
+    assert len(first.splitlines()) == 4
     with pytest.raises(ValueError):
         await app.snapshot("bad", cursor=cursor)
     with pytest.raises(ValueError):
@@ -1537,7 +1549,7 @@ async def test_grid_continuation(app: Harness) -> None:
     cache_rows = 0
     part = first
     while True:
-        body = "\n".join(part.splitlines()[1:-1])
+        body = "\n".join(part.splitlines()[2:-1])
         assert len(body) <= 6000 and len(body.splitlines()) <= 200 and "hidden" not in body
         items.extend(map(int, re.findall(r"Choice (\d+)", body)))
         cache_rows += body.count("Cached (effects unknown):")
@@ -1579,14 +1591,14 @@ async def test_filtered_view_registry(app: Harness) -> None:
     whole = await app.snapshot()
     old = ref(whole, "button Unrelated")
     dialog = ref(whole, "dialog Edit")
-    known_iframes = re.findall(r"(s\d+:(?:f\d+)?e\d+) (s\d+:f\d+) iframe", whole)
+    known_iframes = re.findall(r"(s\d+:(?:f\d+)?e\d+) (s\d+:f\d+) iframe", long_refs(whole))
     assert len(known_iframes) == 2
     subtree = await app.snapshot(scope=dialog, find="quantity")
     assert "textbox Quantity" in subtree and "Unrelated" not in subtree
-    expected = await app.snapshot(find="not-here")
+    expected = (await app.snapshot(find="not-here")).partition("\n")[2]
     assert "No match in this accessible view" in expected
     for query in ("private-value", "masked-sentinel", "Invisible", ".*", "token=", old, "X" * 80):
-        assert await app.snapshot(find=query) == expected
+        assert (await app.snapshot(find=query)).partition("\n")[2] == expected
         assert "next=" not in expected
         assert "Stale" in str((await app.act([Step("wait", old)])).error)
     tree = await app.snapshot(find="dEtAiLs", max_lines=1)
@@ -1607,17 +1619,17 @@ async def test_filtered_view_registry(app: Harness) -> None:
     for unavailable in (excluded, later_ref, later_frame):
         with pytest.raises(ValueError, match="Unlisted"):
             await app.snapshot(scope=unavailable)
-    first_ref = re.search(r"(s\d+:e\d+)", tree)
+    first_ref = re.search(r"(s\d+:e\d+)", long_refs(tree))
     assert first_ref
     tail = await app.snapshot(cursor=cursor)
     assert tail.count("button Details") == 2
-    tail_iframes = re.findall(r"(s\d+:(?:f\d+)?e\d+) (s\d+:f\d+) iframe", tail)
+    tail_iframes = re.findall(r"(s\d+:(?:f\d+)?e\d+) (s\d+:f\d+) iframe", long_refs(tail))
     assert len(tail_iframes) == 2
     assert (await app.act([Step("wait", first_ref[1])])).ok
     assert not (await app.act([Step("click", excluded)])).ok
     assert await page.evaluate("hits") == 0
     assert (await app.act([Step("wait", "text:Details", scope=tail_iframes[1][1])])).ok
-    assert await app.snapshot(find="xyz") == expected
+    assert (await app.snapshot(find="xyz")).partition("\n")[2] == expected
     assert "tree replaced" in str((await app.act([Step("wait", tail_iframes[0][0])])).error)
 
 
@@ -1627,7 +1639,7 @@ async def test_frame_diagnostics(app: Harness) -> None:
     for _ in range(2):
         assert (await app.act([HOME])).ok
         tree = await app.snapshot()
-        (owner, outer), (_, inner) = re.findall(r"(s\d+:(?:f\d+)?e\d+) (s\d+:f\d+) iframe", tree)
+        (owner, outer), (_, inner) = re.findall(r"(s\d+:(?:f\d+)?e\d+) (s\d+:f\d+) iframe", long_refs(tree))
         inferred = owner.partition("e")[0]
         page.set_default_timeout(120)
         for scope, message in (
@@ -1683,7 +1695,8 @@ async def test_generation_limit_and_filter_clipping() -> None:
     for query in ("hidden", "clipped"):
         assert "No match" in await view.capture(["hidden"], None, 1, None, query)
     final = await view.capture([], None, 1, None)
-    assert "s9999999999999:e1" in final and "next=s9999999999999:1" in final
+    assert final.startswith("snapshot=s9999999999999\n") and "next=s9999999999999:1" in final
+    assert "\ne1 button" in final
     cursor = final.split("next=")[1].split()[0]
     assert "hidden" not in await view.capture([], None, 55, cursor)
     with pytest.raises(ValueError, match="exhausted"):
@@ -1728,7 +1741,7 @@ async def test_stale_wait_and_mount(app: Harness) -> None:
     for target, reason in [
         ("does_not_exist", "Unknown intent"),
         ("css:[", "Invalid selector"),
-        ("e1", "Stale"),
+        ("e1", "Add snapshot_id"),
     ]:
         assert reason in str((await app.act([Step("wait", target)])).error)
     await app.reset(False)
@@ -1978,7 +1991,7 @@ error_slot = "error"
 async def number_ref(app: Harness) -> str:
     tree = await app.snapshot(find="Amount")
     assert "5273" not in tree
-    return str(re.findall(r"(s\d+:f\d+e\d+) spinbutton Amount", tree)[1])
+    return str(re.findall(r"(s\d+:f\d+e\d+) spinbutton Amount", long_refs(tree))[1])
 
 
 async def test_field_observation(numbers: Harness) -> None:
@@ -2076,10 +2089,11 @@ async def test_field_delivery(numbers: Harness) -> None:
             cursor = part.split("next=")[1].split()[0]
             part = await numbers.snapshot(max_lines=1, cursor=cursor)
             tree += "\n" + part
-        target = re.findall(r"(s\d+:f\d+e\d+) spinbutton Amount", tree)[1]
-        assert (await numbers.act([Step("field_state", target)])).ok
+        sid = tree.partition("\n")[0].removeprefix("snapshot=")
+        target = re.findall(r"(?m)^ *(f\d+e\d+) spinbutton Amount", tree)[1]
+        assert (await numbers.act([Step("field_state", target)], snapshot_id=sid)).ok
         await numbers.snapshot()
-        assert not (await numbers.act([Step("field_state", target)])).ok
+        assert not (await numbers.act([Step("field_state", target)], snapshot_id=sid)).ok
     for _ in range(6):
         await numbers.snapshot()
     await numbers.close()
@@ -2164,10 +2178,53 @@ async def test_act_inline_snapshot_and_live_refs(app: Harness) -> None:
     inline = await app.act([Step("goto", "/items/1")], snapshot=True)
     assert inline.ok and isinstance(inline.snapshot, str)
     assert "textbox Note" in inline.snapshot and "button Open" in inline.snapshot
+    sid = inline.snapshot.partition("\n")[0].removeprefix("snapshot=")
     note_ref = next(line.split()[0] for line in inline.snapshot.splitlines() if "textbox Note" in line)
-    used = await app.act([Step("fill", note_ref, "typed"), Step("eval", value="note.value")])
+    steps = [Step("fill", note_ref, "typed"), Step("eval", value="note.value")]
+    used = await app.act(steps, snapshot_id=sid)
     assert used.ok and "typed" in used.eval_results[0]
 
     # Failed batch omits inline snapshot.
     failed = await app.act([Step("wait", "text:NeverAppears")], snapshot=True)
     assert not failed.ok and failed.snapshot is msgspec.UNSET
+
+
+async def test_short_refs_travel_with_snapshot_id(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content(
+        "<main><button onclick='hits++'>Count</button><input aria-label='Note'></main>"
+        "<script>let hits=0</script>"
+    )
+    tree = await app.snapshot()
+    first, *rows = tree.splitlines()
+    snapshot_id = first.removeprefix("snapshot=")
+    assert re.fullmatch(r"s\d+", snapshot_id) and not re.search(r"s\d+:", "\n".join(rows))
+    short = re.search(r"(e\d+) button Count", tree)
+    assert short
+    button = short[1]
+    assert (await app.act([Step("click", button)], snapshot_id=snapshot_id)).ok
+    assert await app.page.evaluate("hits") == 1
+    full = f"{snapshot_id}:{button}"
+    assert (await app.act([Step("click", full)])).ok
+    assert await app.page.evaluate("hits") == 2
+    missing = await app.act([Step("click", button)])
+    assert not missing.ok and "snapshot_id" in str(missing.error)
+    mixed = await app.act([Step("click", "s1:" + button)], snapshot_id=snapshot_id)
+    assert not mixed.ok and "snapshot_id" in str(mixed.error)
+    scoped = await app.snapshot(scope=ref(tree, "main"), snapshot_id=snapshot_id)
+    assert scoped.splitlines()[0] != first and "button Count" in scoped
+    with pytest.raises(ValueError, match="Stale reference"):
+        await app.snapshot(scope=button, snapshot_id=snapshot_id)
+    stale = await app.act([Step("click", button)], snapshot_id=snapshot_id)
+    assert not stale.ok and "Stale reference (" in str(stale.error)
+    assert await app.page.evaluate("hits") == 2
+    newer = (await app.snapshot()).splitlines()[0].removeprefix("snapshot=")
+    assert (await app.act([HOME])).ok
+    for old in (snapshot_id, newer):
+        gone = await app.act([Step("click", "e1")], snapshot_id=old)
+        assert not gone.ok and "Stale reference (" in str(gone.error)
+    inline = await app.act([HOME], snapshot=True)
+    assert isinstance(inline.snapshot, str) and inline.snapshot.startswith("snapshot=s")
+    pages = await app.snapshot(max_lines=2)
+    cursor = pages.split("next=")[1].split()[0]
+    assert (await app.snapshot(cursor=cursor)).splitlines()[0] == pages.splitlines()[0]

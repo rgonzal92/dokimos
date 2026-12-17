@@ -554,9 +554,10 @@ def test_audit_contract() -> None:
 
 
 def _ref(snapshot: str, label: str) -> str:
-    match = re.search(r"(s\d+:(?:f\d+)?e\d+) " + label, snapshot)
+    """Return a full ref, the snapshot ID from the first line joined to the row's short ref."""
+    match = re.search(r"(?m)^ *((?:f\d+)?e\d+) " + label, snapshot)
     assert match, snapshot
-    return match[1]
+    return snapshot.partition("\n")[0].removeprefix("snapshot=") + ":" + match[1]
 
 
 @pytest.mark.asyncio
@@ -722,8 +723,8 @@ async def test_ticket_to_reuse(tmp_path: Path) -> None:
         await client.tool("browser_act", steps=[save])
         preview = await client.tool("browser_snapshot")
         assert (
-            "main Choices" in preview.splitlines()[1]
-            and preview.splitlines()[2] == "Cached (effects unknown): first"
+            "main Choices" in preview.splitlines()[2]
+            and preview.splitlines()[3] == "Cached (effects unknown): first"
         )
         tree = await client.tool("browser_snapshot", max_lines=1)
         assert "main Choices" in tree and "Cached" not in tree and "pass scope=" not in tree

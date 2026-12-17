@@ -117,6 +117,7 @@ class Act(msgspec.Struct, forbid_unknown_fields=True):
     run_id: str = "local"
     screenshot: bool = False
     snapshot: bool = False
+    snapshot_id: str | None = None
 
 
 class Snapshot(msgspec.Struct, forbid_unknown_fields=True):
@@ -124,6 +125,7 @@ class Snapshot(msgspec.Struct, forbid_unknown_fields=True):
     max_lines: int = 55
     cursor: str | None = None
     find: str | None = None
+    snapshot_id: str | None = None
 
 
 class Reset(msgspec.Struct, forbid_unknown_fields=True):

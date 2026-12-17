@@ -16,6 +16,23 @@ from dokimos.core.sanitize import evidence_text, fence, mask
 
 _REF_TOKEN = re.compile(r"(?:s\d+:)?(?:f\d+(?:e\d+)?|e\d+)")
 
+
+def qualify(token: str | None, snapshot_id: str | None) -> str | None:
+    """Give a short ref its snapshot ID. Leave selectors, saved names and full refs as written."""
+    if snapshot_id is not None and not re.fullmatch(r"s\d+", snapshot_id):
+        raise ValueError("Copy snapshot_id from the first line of a snapshot, such as s12.")
+    if token is None or not _REF_TOKEN.fullmatch(token):
+        return token
+    generation, _, short = token.rpartition(":")
+    if not generation:
+        if snapshot_id is None:
+            raise ValueError("Add snapshot_id from the snapshot's first line to use short refs.")
+        return f"{snapshot_id}:{short}"
+    if snapshot_id not in (None, generation):
+        raise ValueError("Ref is from a different snapshot than snapshot_id. Use one snapshot per call.")
+    return token
+
+
 # The handle stays in the frame. Only booleans and fixed categories may cross back.
 _PIN = r"""
 rule => {
@@ -317,7 +334,7 @@ class Snapshot:
         for index in range(start, end):
             if token := self._tokens.pop(index, None):
                 self._register(token)
-        result = fence("\n".join(body), max_lines)
+        result = f"snapshot={self._generation}\n" + fence("\n".join(body), max_lines)
         if pin := self._pin:
             delivered = [self._numbers[i] for i in range(start, end) if i in self._numbers]
             if delivered:
@@ -377,13 +394,13 @@ class Snapshot:
         label = evidence_text(" ".join(label.split()))[:160]
         raw = node.get("ref", "")
         ref = f"{self._generation}:{raw}" if raw else ""
-        frame = ""
+        frame = short = ""
         if ref and role == "iframe" and children and isinstance(children[0], dict):
             if match := re.match(r"f\d+", children[0].get("ref", "")):
-                frame = f"{self._generation}:{match[0]}"
+                frame, short = f"{self._generation}:{match[0]}", match[0]
         flags = ("checked", "selected", "disabled", "expanded", "pressed", "required")
         states = "".join(f" [{key}={node[key]}]" for key in flags if key in node)
-        prefix = f"{ref} {frame}" if frame else ref
+        prefix = f"{raw} {short}" if short else raw
         index = len(self._rows)
         self._rows.append(f"{indent}{prefix} {role} {label}{states}".rstrip()[:500])
         for child in children:

@@ -56,7 +56,7 @@ def tool(name: str, **properties: Any) -> dict[str, Any]:
 
 
 TOOLS = [
-    tool("browser_act", steps=STEPS, run_id=STRING, screenshot=BOOL, snapshot=BOOL),
+    tool("browser_act", steps=STEPS, run_id=STRING, screenshot=BOOL, snapshot=BOOL, snapshot_id=STRING),
     tool(
         "browser_snapshot",
         scope=STRING,
@@ -64,6 +64,7 @@ TOOLS = [
         max_lines=INT,
         find=STRING,
         info_only=BOOL,
+        snapshot_id=STRING,
     ),
     tool("browser_reset", reload_auth=BOOL),
     tool(
