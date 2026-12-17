@@ -2,6 +2,7 @@
 
 import sqlite3
 from collections import Counter, defaultdict
+from collections.abc import Callable
 
 import msgspec
 
@@ -27,6 +28,121 @@ class Impact(msgspec.Struct, frozen=True):
     rules: tuple[str, ...] = ()
 
 
+class _ImpactRun:
+    def __init__(self, conn: sqlite3.Connection, targets: list[str], names: set[str]) -> None:
+        self.conn, self.targets, self.names = conn, targets, names
+        self.targets_lower = {s.lower() for s in names}
+        self.labels, self.anchors, self.reasons, self.annotated = (dict[int, str]() for _ in range(4))
+        self.roots: dict[int, int] = {}
+        self.declarations: Counter[int] = Counter()
+        self.primary, self.reachable = (dict[int, tuple[int, ...]]() for _ in range(2))
+        self.notes: set[str] = set()
+        self.start, self.components, self.operations, self.helpers = (set[int]() for _ in range(4))
+        self.unavailable, self.endpoints, self.competing = (set[int]() for _ in range(3))
+        self.graph, self.renders = (defaultdict[int, list[int]](list) for _ in range(2))
+
+    def match_targets(self) -> None:
+        definitions: dict[str, set[int]] = defaultdict(set)
+        for node, kind, name, repo, path, line_no, missing, prefix in self.conn.execute(
+            """SELECT node_id,kind,name,repo_id,rel_path,line,
+            CASE WHEN kind='resolver' THEN coalesce(length(attrs),0) NOT BETWEEN 1 AND ? END,
+            CASE WHEN kind='api' AND length(attrs) BETWEEN 1 AND ?
+              THEN json_extract(attrs,'$.owner') END
+            FROM code_nodes WHERE kind!='unresolved'""",
+            (store.MAX_SUMMARY, store.MAX_SUMMARY),
+        ):
+            if missing:
+                self.unavailable.add(node)
+            self.labels[node] = name
+            if kind == "function":
+                self.helpers.add(node)
+                continue
+            if kind == "component":
+                self.components.add(node)
+            elif kind == "operation":
+                self.operations.add(node)
+            elif kind == "api" and any(
+                endpoint_matches(name, x) or prefix and endpoint_matches(prefix, x) for x in self.targets
+            ):
+                self.endpoints.add(node)
+                self.start.add(node)
+            low = name.lower()
+            if low in self.targets_lower and kind in {"store", "value", "symbol", "component"}:
+                definitions[low].add(node)
+                self.anchors[node] = shown(f"{repo}:{path}:{line_no}")
+            if low in self.targets_lower or path in self.names or f"{repo}:{path}" in self.names:
+                self.start.add(node)
+        self.competing = {i for group in definitions.values() if len(group) > 1 for i in group}
+        for node in self.competing:
+            self.labels[node] += f" ({self.anchors[node]})"
+
+    def format_chain(self, markers: Callable[..., str]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        included = store.ids(self.reachable)
+        chain, rules = sorted(self.notes), []
+        direct: list[tuple[int, str]] = []
+        matches: list[tuple[str, str]] = []
+        for row in self.conn.execute(
+            """SELECT n.* FROM code_nodes n
+                WHERE n.kind!='function' AND n.node_id IN (SELECT value FROM json_each(?))
+                ORDER BY n.node_id""",
+            (included,),
+        ):
+            anchor = shown(f"{row['repo_id']}:{row['rel_path']}:{row['line']}")
+            label = f"{row['kind']} {row['name']} ({anchor})"
+            if row["kind"] == "api" and (endpoint := store._safe_symbol(row["attrs"])):
+                label = store.api_label(endpoint, anchor)
+                if row["node_id"] in self.endpoints:
+                    chain.extend(store.api_callers(self.conn, row["node_id"], endpoint))
+            if row["kind"] in {"flag", "query_param", "storage_key", "guard"}:
+                rules.append(label)
+                continue
+            node, conditions = row["node_id"], {}
+            if node in self.roots:
+                page_id = self.roots[node]
+                symbol = store._safe_symbol(row["attrs"])
+                if not symbol:
+                    self.reasons[page_id] = "exact route (declaration unverified)"
+                elif self.declarations[page_id] > 1 or symbol.ambiguous:
+                    self.reasons[page_id] = "exact route (multiple declarations)"
+                else:
+                    self.reasons[page_id] = f"exact route ({anchor})"
+                    for effect in symbol.effects:
+                        if effect.action == "renders" and effect.when:
+                            conditions[effect.subject] = " if " + effect.when
+                    if not self.renders.get(node):
+                        self.reasons[page_id] += " · rendered component unconfirmed"
+            prefix = self.annotated.get(node, markers(self.primary.get(node, self.reachable[node])))
+            destinations = ", ".join(
+                dict.fromkeys(
+                    markers((node, n)) + self.labels[n] + conditions.get(self.labels[n], "")
+                    for n in self.graph.get(node, ())
+                    if n not in self.helpers
+                )
+            )
+            line = prefix + label
+            if destinations:
+                if (node in self.primary or node in self.anchors) and len(destinations) > 300:
+                    chain.append(line + " -> " + destinations)
+                else:
+                    line += " -> " + destinations
+            if node in self.primary:
+                direct.append((len(self.primary[node]), line))
+            elif node in self.anchors:
+                matches.append((anchor, line))
+            else:
+                chain.append(line)
+        chain[len(self.notes) : len(self.notes)] = [line for _, line in sorted(matches)]
+        chain[:0] = [line for _, line in sorted(direct)]
+        for repo, path, line, field, rule, value in self.conn.execute(
+            """SELECT repo_id,rel_path,line,field,rule,value
+            FROM schema_constraints JOIN code_nodes USING(node_id)
+            WHERE node_id IN (SELECT value FROM json_each(?)) ORDER BY repo_id,rel_path,line,field,rule""",
+            (included,),
+        ):
+            rules.append(f"{field} {rule} {value} ({repo}:{path}:{line})")
+        return tuple(chain), tuple(rules)
+
+
 def compute_impact(
     conn: sqlite3.Connection, cfg: WorkspaceConfig, target: str | list[str], top: int = 10
 ) -> Impact:
@@ -34,59 +150,17 @@ def compute_impact(
         raise ValueError("Expected a positive page limit")
     store.check_workspace(conn, cfg)
     targets = [target] if isinstance(target, str) else target
-    names = {x for t in targets for x in ((t, normalize_route(t)) if t.startswith("/") else (t,))}
-    targets_lower = {s.lower() for s in names}
-    labels = {}
-    start = set()
-    components = set()
-    operations = set()
-    helpers = set()
-    unavailable = set()
-    endpoints = set()
-    definitions: dict[str, set[int]] = defaultdict(set)
-    anchors = {}
-    for node, kind, name, repo, path, line_no, missing, prefix in conn.execute(
-        """SELECT node_id,kind,name,repo_id,rel_path,line,
-        CASE WHEN kind='resolver' THEN coalesce(length(attrs),0) NOT BETWEEN 1 AND ? END,
-        CASE WHEN kind='api' AND length(attrs) BETWEEN 1 AND ?
-          THEN json_extract(attrs,'$.owner') END
-        FROM code_nodes WHERE kind!='unresolved'""",
-        (store.MAX_SUMMARY, store.MAX_SUMMARY),
-    ):
-        if missing:
-            unavailable.add(node)
-        labels[node] = name
-        if kind == "function":
-            helpers.add(node)
-            continue
-        if kind == "component":
-            components.add(node)
-        if kind == "operation":
-            operations.add(node)
-        if kind == "api" and any(
-            endpoint_matches(name, t) or prefix and endpoint_matches(prefix, t) for t in targets
-        ):
-            endpoints.add(node)
-            start.add(node)
-        if name.lower() in targets_lower and kind in {"store", "value", "symbol", "component"}:
-            definitions[name.lower()].add(node)
-            anchors[node] = shown(f"{repo}:{path}:{line_no}")
-        if name.lower() in targets_lower or path in names or f"{repo}:{path}" in names:
-            start.add(node)
-    competing = {i for group in definitions.values() if len(group) > 1 for i in group}
-    for node in competing:
-        labels[node] += f" ({anchors[node]})"
-    graph: dict[int, list[int]] = defaultdict(list)
-    business: dict[int, list[int]] = defaultdict(list)
-    renders: dict[int, list[int]] = defaultdict(list)
+    names = {x for x in targets for x in ((x, normalize_route(x)) if x.startswith("/") else (x,))}
+    t = _ImpactRun(conn, targets, names)
+    t.match_targets()
     pages = conn.execute(
         "SELECT p.*,pn.node_id FROM pages p LEFT JOIN page_nodes pn USING(page_id)"
     ).fetchall()
-    matched = bool(start) or any(p["route_pattern"] in names for p in pages)
+    matched = bool(t.start) or any(p["route_pattern"] in names for p in pages)
     has_links = conn.execute("SELECT 1 FROM meta WHERE key GLOB 'source:links:*'").fetchone()
     sources: set[int] = set()
     edges: list[sqlite3.Row] = []
-    pending = (start | {p["node_id"] for p in pages if p["node_id"]}) if matched and has_links else set()
+    pending = (t.start | {p["node_id"] for p in pages if p["node_id"]}) if matched and has_links else set()
     # Six hops to a matching component, six more from it, plus the boundary's outgoing edges.
     for _ in range(13):
         if not pending:
@@ -100,31 +174,41 @@ def compute_impact(
         edges.extend(batch)
         pending = {dst for _, dst, _ in batch} - sources
     # Rejected resolvers and failed aliases can warn even outside the matched paths.
-    if db.meta(conn, "source:aliases") != "[]":
-        sql = """SELECT key FROM meta WHERE key GLOB 'source:links:*'
-                 AND json_type(value,'$.failed_aliases') IS NOT NULL"""
-        sources.update(int(k.split(":")[-1]) for (k,) in conn.execute(sql))
+    alias_links: dict[int, store.Links] = {}
+    if has_links and db.meta(conn, "source:aliases") not in ("", "[]"):
+        sql = (
+            "SELECT key,value FROM meta WHERE key GLOB 'source:links:*' "
+            "AND json_type(value,'$.failed_aliases') IS NOT NULL"
+        )
+        alias_links = {
+            int(k.split(":")[-1]): msgspec.json.decode(v, type=store.Links) for k, v in conn.execute(sql)
+        }
     if matched:
-        sources.update(operations)
-    links = store.load_links(conn, sources) if has_links and sources else {}
+        sources.update(t.operations)
+    sources.difference_update(alias_links)
+    links = alias_links | (store.load_links(conn, sources) if has_links and sources else {})
     selected: dict[int, set[int]] = {}
     rejected: set[int] = set()
     warnings: dict[int, set[str]] = defaultdict(set)
-    notes: set[str] = set()
     for key, fact in links.items():
-        notes.update(note for note, keys in fact.failed_aliases.items() if not targets_lower.isdisjoint(keys))
+        t.notes.update(
+            note for note, keys in fact.failed_aliases.items() if not t.targets_lower.isdisjoint(keys)
+        )
         if fact.resolvers:
-            selected[key], leads, removed, unverified = store.selected(fact, unavailable)
+            selected[key], leads, removed, unverified = store.selected(fact, t.unavailable)
             fact.tentative.update(leads)
-            rejected.update(removed & start)
+            rejected.update(removed & t.start)
             if unverified:
                 warnings[key].add(store.UNVERIFIED)
         warnings[key].update(fact.issues)
-
     if not matched:
-        return Impact(chain=tuple(sorted(notes)))
+        return Impact(chain=tuple(sorted(t.notes)))
+
+    has_markers = bool(t.competing or any(f.wrapped or f.tentative for f in links.values()))
 
     def markers(*paths: tuple[int, ...]) -> str:
+        if not has_markers:
+            return ""
         tags = set()
         for path in paths:
             for i, n in enumerate(path):
@@ -135,31 +219,35 @@ def compute_impact(
                 if info and i + 1 < len(path) and path[i + 1] in info.tentative:
                     tags.add(store._TENTATIVE)
         prefix = "".join(label + " " for label in sorted(tags))
-        if any(not competing.isdisjoint(path) for path in paths):
+        if any(not t.competing.isdisjoint(path) for path in paths):
             prefix += "[tentative: multiple matching definitions] "
         return prefix
 
-    # Without link metadata, stream the edges once instead of collecting lookup keys.
+    business, rev_graph, rev_business = (defaultdict[int, list[int]](list) for _ in range(3))
     rows = edges if has_links else conn.execute("SELECT src,dst,kind FROM code_edges ORDER BY src,dst")
     for src, dst, kind in rows:
-        if kind in {"call", "event"} or (dst in helpers and kind != "inner"):
+        if kind in {"call", "event"} or (dst in t.helpers and kind != "inner"):
             continue
         if kind == "resolver" and src in selected and dst not in selected[src]:
             continue
-        graph[src].append(dst)
+        t.graph[src].append(dst)
+        rev_graph[dst].append(src)
         if kind == "render" and (src not in links or dst not in links[src].tentative):
-            renders[src].append(dst)
+            t.renders[src].append(dst)
         if kind in {"render", "store", "operation", "api", "inner"}:
             business[src].append(dst)
+            rev_business[dst].append(src)
     overflow: set[int] = set()
-    forward = store._paths_from(business, start, overflow=overflow)
-    roots = {p["node_id"]: p["page_id"] for p in pages if p["route_pattern"] in names and p["node_id"]}
-    primary = store._paths_from(renders, set(roots), overflow=overflow)
-    declarations = Counter(roots.values())
+    forward = store._paths_from(business, t.start, overflow=overflow)
+    t.roots = {p["node_id"]: p["page_id"] for p in pages if p["route_pattern"] in names and p["node_id"]}
+    t.primary = store._paths_from(t.renders, set(t.roots), overflow=overflow)
+    t.declarations = Counter(t.roots.values())
+    rev_start = store._paths_from(rev_graph, t.start, overflow=overflow)
+    rev_forward = store._paths_from(rev_business, set(forward), overflow=overflow)
     shared = {
         p["node_id"]: store._paths_from(business, {p["node_id"]}, overflow=overflow)
         for p in pages
-        if p["node_id"]
+        if p["node_id"] in rev_forward
     }
     consumers = Counter(
         node for _, node in {(p["page_id"], n) for p in pages for n in shared.get(p["node_id"], {})}
@@ -167,127 +255,54 @@ def compute_impact(
     ranked = []
     for i, p in enumerate(pages):
         root = p["node_id"]
-        paths = store._paths_from(graph, {root}, overflow=overflow) if root else {}
-        choices = [(1, len(paths[t]) - 1, paths[t], t) for t in start & paths.keys()]
+        paths = store._paths_from(t.graph, {root}, overflow=overflow) if root in rev_start else {}
+        choices = [(1, len(paths[hit]) - 1, paths[hit], hit) for hit in t.start & paths.keys()]
         if p["route_pattern"] in names:
             choices.append((0, 0, (root,) if root else (), root))
-        for t, path_to in shared.get(root, {}).items():
-            if t in forward and consumers[t] < 5 and len(path_to) + len(forward[t]) <= 8:
-                choices.append((2, len(path_to) + len(forward[t]) - 2, path_to, t))
+        for hit, path_to in shared.get(root, {}).items():
+            if hit in forward and consumers[hit] < 5 and len(path_to) + len(forward[hit]) <= 8:
+                choices.append((2, len(path_to) + len(forward[hit]) - 2, path_to, hit))
         if choices:
             tier, length, steps, via = min(choices)
             ranked.append((tier, length, -p["churn_30d"], p["route_pattern"], i, steps, via))
-    chosen = []
-    reasons: dict[int, str] = {}
-    related = set(start)
-    annotated: dict[int, str] = {}
-    relevant = set(start)
+    chosen, related, relevant = [], set(t.start), set(t.start)
     for tier, _, _, route, i, steps, via in sorted(ranked):
         page = pages[i]
-        if page["page_id"] in reasons:
+        if page["page_id"] in t.reasons:
             continue
         chosen.append(page)
         reason = (
             "exact route"
             if not tier
-            else " → ".join(labels[n] for n in steps[1:] if n not in helpers) or route
+            else " → ".join(t.labels[n] for n in steps[1:] if n not in t.helpers) or route
         )
         if tier == 2:
-            reason = (
-                "shared "
-                + reason
-                + " ← "
-                + " ← ".join(labels[n] for n in reversed(forward[via][:-1]) if n not in helpers)
-            )
+            tail = " ← ".join(t.labels[n] for n in reversed(forward[via][:-1]) if n not in t.helpers)
+            reason = f"shared {reason} ← {tail}"
         other = forward[via] if tier == 2 else ()
         prefix = markers(steps, other)
         relevant.update(steps)
         relevant.update(other)
-        reasons[page["page_id"]] = prefix + reason
-        # A shared page's caveats describe the match, not the exact route's own render path.
-        if prefix and not roots:
+        t.reasons[page["page_id"]] = prefix + reason
+        if prefix and not t.roots:
             for entry in (*steps, *other):
-                annotated[entry] = prefix
+                t.annotated[entry] = prefix
         if tier == 1:
-            related.add(next((n for n in reversed(steps) if n in components), via))
+            related.add(next((n for n in reversed(steps) if n in t.components), via))
         if len(chosen) == top:
             break
-    reachable = store._paths_from(graph, related, overflow=overflow)
-    relevant.update(reachable)
-    included = store.ids(reachable)
-    notes.update(note for n in relevant for note in warnings.get(n, set()))
+    t.reachable = store._paths_from(t.graph, related, overflow=overflow)
+    relevant.update(t.reachable)
+    t.notes.update(note for n in relevant for note in warnings.get(n, set()))
     if rejected:
-        notes.add(store.UNVERIFIED)
+        t.notes.add(store.UNVERIFIED)
     if overflow:
-        notes.add("partial: paths deeper than 6 links not checked. Check source.")
-    chain, rules = sorted(notes), []
-    direct: list[tuple[int, str]] = []
-    matches: list[tuple[str, str]] = []
-    for row in conn.execute(
-        """SELECT n.* FROM code_nodes n
-            WHERE n.kind!='function' AND n.node_id IN (SELECT value FROM json_each(?))
-            ORDER BY n.node_id""",
-        (included,),
-    ):
-        anchor = shown(f"{row['repo_id']}:{row['rel_path']}:{row['line']}")
-        label = f"{row['kind']} {row['name']} ({anchor})"
-        if row["kind"] == "api" and (endpoint := store._safe_symbol(row["attrs"])):
-            label = store.api_label(endpoint, anchor)
-            if row["node_id"] in endpoints:
-                chain.extend(store.api_callers(conn, row["node_id"], endpoint))
-        if row["kind"] in {"flag", "query_param", "storage_key", "guard"}:
-            rules.append(label)
-        else:
-            node = row["node_id"]
-            conditions: dict[str, str] = {}
-            if node in roots:
-                page_id = roots[node]
-                symbol = store._safe_symbol(row["attrs"])
-                if not symbol:
-                    reasons[page_id] = "exact route (declaration unverified)"
-                elif declarations[page_id] > 1 or symbol.ambiguous:
-                    reasons[page_id] = "exact route (multiple declarations)"
-                else:
-                    reasons[page_id] = f"exact route ({anchor})"
-                    for effect in symbol.effects:
-                        if effect.action == "renders" and effect.when:
-                            conditions[effect.subject] = " if " + effect.when
-                    if not renders.get(node):
-                        reasons[page_id] += " · rendered component unconfirmed"
-            prefix = annotated.get(node, markers(primary.get(node, reachable[node])))
-            destinations = ", ".join(
-                dict.fromkeys(
-                    markers((node, n)) + labels[n] + conditions.get(labels[n], "")
-                    for n in graph[node]
-                    if n not in helpers
-                )
-            )
-            line = prefix + label
-            if destinations:
-                if (node in primary or node in anchors) and len(destinations) > 300:
-                    # Keep long destination lists from crowding out the direct render path.
-                    chain.append(line + " -> " + destinations)
-                else:
-                    line += " -> " + destinations
-            if node in primary:
-                direct.append((len(primary[node]), line))
-            elif node in anchors:
-                matches.append((anchor, line))
-            else:
-                chain.append(line)
-    chain[len(notes) : len(notes)] = [line for _, line in sorted(matches)]
-    chain[:0] = [line for _, line in sorted(direct)]
-    for repo, path, line, field, rule, value in conn.execute(
-        """SELECT repo_id,rel_path,line,field,rule,value
-        FROM schema_constraints JOIN code_nodes USING(node_id)
-        WHERE node_id IN (SELECT value FROM json_each(?)) ORDER BY repo_id,rel_path,line,field,rule""",
-        (included,),
-    ):
-        rules.append(f"{field} {rule} {value} ({repo}:{path}:{line})")
+        t.notes.add("partial: paths deeper than 6 links not checked. Check source.")
+    chain, rules = t.format_chain(markers)
     impacted = tuple(
         ImpactedPage(
-            p["page_id"], p["route_pattern"], p["churn_30d"], p["frame_chain"] or "", reasons[p["page_id"]]
+            p["page_id"], p["route_pattern"], p["churn_30d"], p["frame_chain"] or "", t.reasons[p["page_id"]]
         )
         for p in chosen
     )
-    return Impact(impacted, tuple(chain), tuple(rules))
+    return Impact(impacted, chain, rules)

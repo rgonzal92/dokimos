@@ -27,6 +27,15 @@ type FileChange = tuple[str, str, str, str, list[Symbol], Seeds]
 MAX_SUMMARY = 65536
 _TENTATIVE = "[tentative: name-only binding]"
 UNVERIFIED = "resolver binding unverified"
+_TERMS = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[A-Za-z])(?=\d)|[_/.-]")
+_MOD_KINDS = frozenset(
+    {"component", "store", "symbol", "operation", "fragment", "function", "ts_enum", "value"}
+)
+
+
+def _rel_module(path: str, source: str) -> str:
+    return path if source == "./" else posixpath.normpath(posixpath.join(posixpath.dirname(path), source))
+
 
 REASONS = {
     "nonliteral import": "The import path is calculated at runtime.",
@@ -396,11 +405,7 @@ def _index_file(
             effect.guards = ()
         for key, slot in representative.items():
             item.effects[slot].guards += (key,)
-        terms = re.sub(
-            r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[A-Za-z])(?=\d)|[_/.-]",
-            " ",
-            " ".join([path, item.name, *item.aliases]),
-        )
+        terms = _TERMS.sub(" ", " ".join([path, item.name, *item.aliases]))
         node_id = conn.execute(
             "INSERT INTO code_nodes(repo_id,rel_path,kind,name,terms,line,attrs) VALUES(?,?,?,?,?,?,?)",
             (repo, path, item.kind, item.name, terms, item.line, msgspec.json.encode(item).decode()),
@@ -424,10 +429,13 @@ def _seed_navigation(conn: sqlite3.Connection) -> int:
     conn.execute("DELETE FROM route_samples WHERE source='playwright'")
     candidates: dict[tuple[int, str], set[Locator]] = defaultdict(set)
     seeds = []
+    pages: dict[str, int] = {}
     for row in conn.execute("SELECT module_json FROM indexed_files WHERE module_json IS NOT NULL ORDER BY 1"):
         for path, locator in msgspec.json.decode(row[0], type=Seeds):
             route = normalize_route(path)
-            page_id = nav.ensure_page(conn, route)
+            if route not in pages:
+                pages[route] = nav.ensure_page(conn, route)
+            page_id = pages[route]
             if not locator.intent:
                 conn.execute(
                     "INSERT OR IGNORE INTO route_samples VALUES(?,?,'playwright',?)",
@@ -523,10 +531,11 @@ def _load_symbols(
 ) -> _LinkState:
     settings: dict[str, list[tuple[int, str]]] = defaultdict(list)
     guards: dict[str, list[tuple[int, int]]] = defaultdict(list)
-    nodes: dict[int, Symbol] = {}
-    files: dict[int, tuple[str, str]] = {}
+    nodes, files = dict[int, Symbol](), dict[int, tuple[str, str]]()
     lookup: dict[tuple[str, str], set[int]] = defaultdict(set)
     links: dict[int, Links] = defaultdict(Links)
+    prev_file: tuple[str, str] | None = None
+    file_keys = ("", "", "")
     for idx, repo, path, data in conn.execute(
         "SELECT node_id,repo_id,rel_path,attrs FROM code_nodes ORDER BY repo_id,rel_path,kind,name"
     ):
@@ -539,44 +548,34 @@ def _load_symbols(
         for slot, effect in enumerate(item.effects):
             for key in effect.guards:
                 hits = guards[key]
-                if len(hits) < 5:
-                    hits.append((idx, slot))
-                elif len(hits) == 5:
-                    hits.append((-1, -1))  # An overflow marker, never a candidate.
+                if len(hits) <= 5:
+                    hits.append((idx, slot) if len(hits) < 5 else (-1, -1))  # Overflow marker.
             if effect.action in {"reads", "writes"} and effect.subject != "?":
                 settings[effect.subject].append((idx, effect.action))
         if item.issues:
             links[idx].issues.extend(item.issues)
         nodes[idx] = item
-        files[idx] = repo, path
+        file = (repo, path)
+        files[idx] = file
+        if file != prev_file:
+            prev_file = file
+            module = repo + ":" + posixpath.splitext(path)[0]
+            file_keys = (repo + ":" + path, module, module.removesuffix("/index"))
+        in_mod = item.kind in _MOD_KINDS
         for name in (item.name, *item.aliases):
-            lookup[item.kind, name.lower()].add(idx)
-            if item.kind in {
-                "component",
-                "store",
-                "symbol",
-                "operation",
-                "fragment",
-                "function",
-                "ts_enum",
-                "value",
-            }:
+            low = name.lower()
+            lookup[item.kind, low].add(idx)
+            if in_mod:
                 if item.kind not in {"ts_enum", "value"}:
-                    lookup["import", name.lower()].add(idx)
-                module = repo + ":" + posixpath.splitext(path)[0]
-                lookup[repo + ":" + path, name.lower()].add(idx)
-                lookup[module, name.lower()].add(idx)
-                lookup[module.removesuffix("/index"), name.lower()].add(idx)
-    conn.execute("DELETE FROM meta WHERE key GLOB 'knowledge:setting:*'")
-    conn.executemany(
-        "INSERT INTO meta VALUES(?,?)",
-        (("knowledge:setting:" + k, msgspec.json.encode(v).decode()) for k, v in settings.items()),
-    )
-    conn.execute("DELETE FROM meta WHERE key GLOB 'knowledge:guard:*'")
-    conn.executemany(
-        "INSERT INTO meta VALUES(?,?)",
-        (("knowledge:guard:" + k, msgspec.json.encode(v).decode()) for k, v in guards.items()),
-    )
+                    lookup["import", low].add(idx)
+                for fk in file_keys:
+                    lookup[fk, low].add(idx)
+    for prefix, data_map in (("knowledge:setting:", settings), ("knowledge:guard:", guards)):
+        conn.execute("DELETE FROM meta WHERE key GLOB ?", (prefix + "*",))
+        conn.executemany(
+            "INSERT INTO meta VALUES(?,?)",
+            ((prefix + k, msgspec.json.encode(v).decode()) for k, v in data_map.items()),
+        )
     return _LinkState(nodes, files, lookup, links, errors)
 
 
@@ -591,15 +590,13 @@ def _candidates(state: _LinkState, file: tuple[str, str], target: str, kind: str
         if not source.startswith("."):
             return set()
         name = name.removeprefix("new ")
-    source_path = (
-        path if source == "./" else posixpath.normpath(posixpath.join(posixpath.dirname(path), source))
-    )
+    low = name.lower()
     if source.startswith("."):
-        pool = lookup.get((repo + ":" + source_path, name.lower()), set())
+        pool = lookup.get((repo + ":" + _rel_module(path, source), low), set())
     else:
         if source and "/" not in source and (source != "member" or kind != "call"):
             return set()
-        pool = {n for n in lookup.get(("import", name.lower()), set()) if files[n][0] == repo}
+        pool = {n for n in lookup.get(("import", low), set()) if files[n][0] == repo}
         if source and source != "member":
             # Configured paths already resolved above. Legacy package-like workspace
             # leads require an exported peer module, never private or distant UI names.
@@ -740,11 +737,7 @@ def _link_references(
                         # Trace retains the unresolved use. Don't report a second, failed import.
                         if kind in {"call", "event", "render"} and len(resolve(file, target, "import")) == 1:
                             continue
-                        base = (
-                            path
-                            if source == "./"
-                            else posixpath.normpath(posixpath.join(posixpath.dirname(path), source))
-                        )
+                        base = _rel_module(path, source)
                         reason = "exported but unindexed" if (repo, base) in inventory else "no local target"
                     if alias:
                         for origin in alias:
@@ -755,7 +748,7 @@ def _link_references(
                         if name != "*":
                             keys.add(name.lower())
                         if source.startswith("."):
-                            module_path = posixpath.normpath(posixpath.join(posixpath.dirname(path), source))
+                            module_path = _rel_module(path, source)
                             keys.update((module_path.lower(), (repo + ":" + module_path).lower()))
                         else:
                             keys.add(source.lower())
@@ -796,6 +789,8 @@ def _link(
     conn.execute("DELETE FROM code_nodes WHERE kind='unresolved' AND name GLOB 'link:*'")
     state = _load_symbols(conn, anchors, errors)
     conn.execute("CREATE INDEX IF NOT EXISTS reverse_edges ON code_edges(dst,src)")
+    conn.execute("CREATE INDEX IF NOT EXISTS nodes_kind ON code_nodes(kind,repo_id,rel_path)")
+    conn.execute("CREATE INDEX IF NOT EXISTS page_nodes_node ON page_nodes(node_id)")
     # Re-evaluate cross-file evidence but write only the edge delta.
     edges, failures = _link_references(conn, state, aliases)
     edges.update(_link_fragments(state))

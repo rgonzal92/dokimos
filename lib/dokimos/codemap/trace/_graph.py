@@ -99,8 +99,13 @@ def classify_saved_issue(message: str, failed_aliases: dict[str, set[str]]) -> I
     return message, 2, None
 
 
+_ALIASED_KINDS = frozenset("api resolver handler validator operation fragment".split())
+_CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[A-Za-z])(?=\d)")
+_WORDS = re.compile(r"[^\W_]+")
+
+
 def words(value: str) -> set[str]:
-    value = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[A-Za-z])(?=\d)", " ", value)
+    value = _CAMEL.sub(" ", value)
 
     def singular(w: str) -> str:
         if w in VARIANTS:
@@ -109,7 +114,7 @@ def words(value: str) -> set[str]:
             return w[:-1]
         return w
 
-    return {singular(w) for w in re.findall(r"[^\W_]+", value.casefold())}
+    return {singular(w) for w in _WORDS.findall(value.casefold())}
 
 
 def route_pattern(path: str) -> str:
@@ -283,14 +288,7 @@ class Graph:
             for edge, targets in raw[src].items():
                 for dst in targets:
                     item = self.nodes[dst].item
-                    if dst in self.unavailable and item.kind in {
-                        "api",
-                        "resolver",
-                        "handler",
-                        "validator",
-                        "operation",
-                        "fragment",
-                    }:
+                    if dst in self.unavailable and item.kind in _ALIASED_KINDS:
                         unknown_aliases[edge].add(dst)
                     for alias in (
                         (item.name,)
@@ -558,17 +556,19 @@ class Graph:
         add_gap: Callable[[str, GapTier, StatusFlag | None], None],
         note_unavailable: Callable[[set[int]], None],
     ) -> list[str]:
-        lines: list[str] = []
+        matched: list[int] = []
         for idx, name in self._conn.execute(
             "SELECT node_id,name FROM code_nodes WHERE kind='api' ORDER BY name,repo_id,rel_path,line"
         ):
             self.check()
-            if not endpoint_matches(name, target):
-                continue
+            if endpoint_matches(name, target):
+                matched.append(idx)
+        self.get(matched)
+        lines: list[str] = []
+        for idx in matched:
             if len(lines) >= 50:
                 add_gap("partial: additional endpoint matches omitted", 0, None)
                 break
-            self.get([idx])
             endpoint = self.nodes[idx]
             if idx in self.unavailable:
                 note_unavailable({idx})
@@ -697,6 +697,7 @@ class Graph:
         rows = self._conn.execute("""SELECT route_pattern,intent,test_id,aria_name FROM pages p
             CROSS JOIN locator_cache l ON l.page_id=p.page_id ORDER BY route_pattern,intent LIMIT 5001""")
         result = []
+        all_pages: list[str] | None = None
         for i, (path, intent, test_id, label) in enumerate(rows):
             if i == 5000:
                 add_gap("partial control scan", 2, None)
@@ -704,9 +705,10 @@ class Graph:
             if terms <= words(" ".join([intent, test_id or "", label or ""])):
                 result.append(shown(normalize_route(path)) + " saved control, effects unknown")
                 if ":" in path:
-                    for (other,) in self._conn.execute(
-                        "SELECT route_pattern FROM pages ORDER BY route_pattern LIMIT 2000"
-                    ):
+                    if all_pages is None:
+                        sql = "SELECT route_pattern FROM pages ORDER BY route_pattern LIMIT 2000"
+                        all_pages = [r[0] for r in self._conn.execute(sql)]
+                    for other in all_pages:
                         if other != path and compatible_route(path, other):
                             result.append(shown(normalize_route(other)) + " parameter-compatible only")
             if len(result) >= 5:
