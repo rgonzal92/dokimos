@@ -28,7 +28,7 @@ def test_plugin_contract(tmp_path: Path) -> None:
     assert entry["source"] == "./"
     assert (ROOT / entry["source"]).resolve() == ROOT
     skills = {path.parent.name for path in (ROOT / "skills").glob("*/SKILL.md")}
-    assert skills == {"setup", "map", "test", "explore", "debrief", "audit"}
+    assert skills == {"setup", "map", "test", "bug-hunt", "debrief", "audit"}
     assert "/dokimos:audit" in (ROOT / "README.md").read_text()
     for name in skills:
         metadata = (ROOT / "skills" / name / "SKILL.md").read_text().split("---")[1]
@@ -87,7 +87,7 @@ def test_plugin_contract(tmp_path: Path) -> None:
     login = setup.index("`auth login`")
     assert setup.index("auth status --live") < login < setup.rindex("auth status --live")
     assert setup.rindex("auth status --live") < setup.index("reload_auth=true")
-    for skill in ("setup", "test", "explore"):
+    for skill in ("setup", "test", "bug-hunt"):
         rules = (ROOT / "skills" / skill / "SKILL.md").read_text()
         assert (
             rules.index("reload_auth=false")
@@ -114,7 +114,7 @@ def test_plugin_contract(tmp_path: Path) -> None:
             assert phrase in rules.lower() if phrase != "BLOCKED" else phrase in rules
     tools: set[str] = set()
     commands = set()
-    for name in ("map", "explore", "test"):
+    for name in ("map", "bug-hunt", "test"):
         text = (ROOT / "skills" / name / "SKILL.md").read_text()
         assert text.startswith(f"---\nname: {name}\ndescription: ") and len(text.splitlines()) < 60
         assert "Never write to Jira" in text and "repository-wide searches" in text
@@ -153,7 +153,7 @@ def test_setup_verification_scope() -> None:
     assert "beyond background `unassigned_graphql` pause and ask before page access" in setup
 
 
-@pytest.mark.parametrize("skill", ["test", "explore"])
+@pytest.mark.parametrize("skill", ["test", "bug-hunt"])
 def test_browser_start_after_clear(skill: str) -> None:
     rules = (ROOT / "skills" / skill / "SKILL.md").read_text()
     checks, paths = rules.split("**Recovery only.**")
@@ -209,7 +209,7 @@ def test_shared_browser_guidance(tmp_path: Path) -> None:
             "Real Claude Code exit and `/clear` are unverified",
         ):
             assert phrase in text
-    for skill in ("test", "explore", "audit"):
+    for skill in ("test", "bug-hunt", "audit"):
         rules = (ROOT / "skills" / skill / "SKILL.md").read_text()
         assert "Exclude `prior_activity` and Prior activity" in rules
         if skill != "audit":
@@ -218,7 +218,7 @@ def test_shared_browser_guidance(tmp_path: Path) -> None:
             assert "Ask before replacing tabs or losing drafts" in rules
 
 
-@pytest.mark.parametrize("skill", ["test", "explore"])
+@pytest.mark.parametrize("skill", ["test", "bug-hunt"])
 def test_research_before_browser_use(skill: str) -> None:
     text = (ROOT / "skills" / skill / "SKILL.md").read_text()
     assert "disable-model-invocation: true" in text
@@ -318,12 +318,12 @@ def test_verification_reference() -> None:
         "never replay",
     ):
         assert phrase in guide
-    assert "For cross-view claims" in (ROOT / "skills/explore/SKILL.md").read_text()
+    assert "For cross-view claims" in (ROOT / "skills/bug-hunt/SKILL.md").read_text()
     assert "For every ticket" in (ROOT / "skills/test/SKILL.md").read_text()
 
 
 def test_ticketless_expectations() -> None:
-    rules = (ROOT / "skills/explore/SKILL.md").read_text()
+    rules = (ROOT / "skills/bug-hunt/SKILL.md").read_text()
     before, after = rules.split("3. Use staging only.")
     for phrase in ("Never invent", "one grouped question", "prediction and source", "observation", "unknown"):
         assert phrase in before
