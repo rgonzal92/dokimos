@@ -104,7 +104,6 @@ class Act(msgspec.Struct, forbid_unknown_fields=True):
     steps: Annotated[list[MacroStep], msgspec.Meta(min_length=1, max_length=20)]
     run_id: str = "local"
     screenshot: bool = False
-    save_macro: str | None = None
 
 
 class Snapshot(msgspec.Struct, forbid_unknown_fields=True):

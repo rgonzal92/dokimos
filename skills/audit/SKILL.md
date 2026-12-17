@@ -16,7 +16,7 @@ Accept only this project's visible launcher audit line with version, status=read
 1. Database — Separate reads, commits and explicit failures, even if recovered. Missing inventory, counters or results are unknown.
 2. Cached controls — Match cache events to unique one-based request positions. Count stored, reused and healed (one repaired reuse).
    Separate waits from interactions and commits from completed steps. Ignore unknown, invalid or duplicate events and duplicate repair labels.
-   Missing cache differs from []. A completed unscoped saved-name step supports use. Names, macros or save requests alone cannot prove commits or origin.
+   Missing cache differs from []. A completed unscoped saved-name step supports use. Names or save requests alone cannot prove commits or origin.
    Require two proven missed saves or uses of the same stable, safe, eligible control in the same frame and workspace. Allow automatic saves.
 3. Mapper and impact — Separate parsed and reused files per call, delivered rules or leads and their use in plans or targeted checks.
    Context includes impact. Check needless remaps or repeated ignored leads. Allow changed sources and fallback. Zero seeds alone is fine.

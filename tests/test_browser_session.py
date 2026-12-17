@@ -78,9 +78,8 @@ class Harness:
         steps: list[Step],
         run_id: str = "local",
         screenshot: bool = False,
-        save_macro: str | None = None,
     ) -> StepResult:
-        outcome = await self.browser.execute(Act(steps, run_id, screenshot, save_macro))
+        outcome = await self.browser.execute(Act(steps, run_id, screenshot))
         if outcome.error:
             raise ValueError(outcome.error)
         assert outcome.result is not None
@@ -253,14 +252,10 @@ async def test_heal_frame_and_replay(app: Harness, monkeypatch: pytest.MonkeyPat
     details = ref(current, "button Details")
     assert "Stale" in str((await app.act([Step("click", submit)])).error)
     submit = ref(current, "button Submit")
-    result = await app.act(
-        [Step("click", submit, save_as="submit_order"), Step("click", details)], save_macro="order"
-    )
+    result = await app.act([Step("click", submit, save_as="submit_order"), Step("click", details)])
     assert result.ok
     assert result.cache == ((1, "stored"), (2, "stored"))
-    saved = nav.get_macro(app.conn, "order")
-    assert saved == (Step("click", "submit_order"), Step("click", "button_details"))
-    assert saved
+    saved = (Step("click", "submit_order"), Step("click", "button_details"))
     assert "submit_order" in await app.snapshot()
     page_id = nav.ensure_page(app.conn, "/items/:id")
     item = nav.get_locator(app.conn, page_id, "submit_order")
@@ -486,21 +481,13 @@ async def test_snapshots_actions_and_storage(app: Harness) -> None:
             Step("wait", "text:Sample"),
         ],
         screenshot=True,
-        save_macro="form",
     )
     assert result.ok and result.steps_completed == 5 and result.screenshot_path
-    assert nav.get_macro(app.conn, "form")
     snapshot = await app.snapshot()
     assert "hidden" not in snapshot and "example" not in snapshot
     assert snapshot.count("</untrusted_evidence>") == 1
     inside = await app.snapshot(ref(snapshot, "button Open"))
     assert "Open" in inside and "Submit" not in inside
-    result = await app.act([Step("fill", "css:[type=password]", "sample")], save_macro="avoid")
-    assert not result.ok and not nav.get_macro(app.conn, "avoid")
-    with pytest.raises(ValueError):
-        await app.act([Step("goto", "/items/1?private")], save_macro="avoid")
-    with pytest.raises(ValueError):
-        await app.act([Step("eval", value="1")], save_macro="avoid")
     assert not (await app.act([Step("wait", "testid:v1", scope="f1")])).ok
     frame = frame_scopes(await app.snapshot())[0]
     assert (await app.act([Step("wait", "testid:v1", scope=frame)])).ok
@@ -1579,8 +1566,8 @@ async def test_counted_button(app: Harness, monkeypatch: pytest.MonkeyPatch) -> 
 
     assert not (await app.act([click])).ok
     allow("/counts")
-    denied = await app.act([click], save_macro="denied")
-    assert not denied.ok and not nav.get_macro(app.conn, "denied")
+    denied = await app.act([click])
+    assert not denied.ok
     assert not denied.cache
     assert row() == ("1 New (all)", 0, 0, 0)
     assert await app.page.evaluate("count") == 1
@@ -1638,8 +1625,6 @@ async def test_counted_first_use_and_seeds(app: Harness) -> None:
     await app.act([Step("goto", "/counts")])
     page = nav.ensure_page(app.conn, "/counts")
     button = ref(await app.snapshot(), "button 1 New")
-    assert not (await app.act([Step("click", button)], save_macro="cold")).ok
-    assert not nav.get_macro(app.conn, "cold")
     assert (await app.act([Step("click", button)])).ok
     assert not nav.get_locator(app.conn, page, "button_1_new_all")
     await app.page.evaluate("""()=>{document.body.innerHTML = `
@@ -1820,7 +1805,6 @@ async def test_field_no_slot_and_controls(numbers: Harness) -> None:
     for batch in ([HOME, read], [read, HOME], [Step("field_state", target, "private")]):
         assert not (await numbers.act(batch)).ok
     assert not (await numbers.act([read], screenshot=True)).ok
-    assert not (await numbers.act([read], save_macro="bad")).ok
     result = await numbers.act([read])
     assert result.ok and isinstance(result.field_state, FieldState)
     assert result.field_state.group_start == result.field_state.group_end == "unknown"

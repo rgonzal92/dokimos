@@ -45,7 +45,7 @@ def tool(name: str, **properties: Any) -> dict[str, Any]:
 
 
 TOOLS = [
-    tool("browser_act", steps=STEPS, run_id=STRING, screenshot=BOOL, save_macro=STRING),
+    tool("browser_act", steps=STEPS, run_id=STRING, screenshot=BOOL),
     tool(
         "browser_snapshot",
         scope=STRING,

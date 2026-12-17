@@ -119,7 +119,7 @@ def _doctor(live: bool = False) -> int:
     }
     # Loading the pure Python GraphQL parser dominates startup. The install test also imports it.
     checks["graphql package"] = find_spec("graphql") is not None
-    for name in ("msgspec", "blake3", "ast_grep_py", "playwright", "cryptography", "truststore"):
+    for name in ("msgspec", "blake3", "ast_grep_py", "playwright"):
         try:
             import_module(name)
             checks[name] = True
@@ -258,9 +258,72 @@ def _map(args: argparse.Namespace, cfg: WorkspaceConfig) -> int:
     return 0
 
 
-def main(prog: str = "dokimos") -> int:
-    start = time.monotonic()
-    os.environ.setdefault("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1")
+def _impact(args: argparse.Namespace, cfg: WorkspaceConfig) -> int:
+    from dokimos.codemap.impact import compute_impact
+    from dokimos.core.sanitize import fence
+    from dokimos.store.codemap_store import check_workspace
+    from dokimos.surface.map_report import history_line
+
+    with db.snapshot(DATABASE, seconds=1.0) as conn:
+        check_workspace(conn, cfg)
+        ranked = compute_impact(conn, args.target, args.top)
+        lines = [
+            f"{p['route_pattern']} (30-day file changes {p['churn_30d']}) {ranked.reasons[p['page_id']]}"
+            for p in ranked.pages
+        ]
+        if lines:
+            lines.insert(0, history_line(conn))
+        lines.extend(ranked.chain + ranked.rules)
+    body = "\n".join(lines) or "No matches. Run /dokimos:map or use the launcher with 'map sync'."
+    print(fence(body, max_lines=max(1, len(lines)), max_chars=30000, whole_lines=True))
+    return 0
+
+
+def _knowledge(args: argparse.Namespace, cfg: WorkspaceConfig) -> int:
+    from dokimos.store.codemap_store import check_workspace
+    from dokimos.store.evidence import load_entry, propose
+
+    with db.snapshot(DATABASE) as conn:
+        generation, roots = check_workspace(conn, cfg)
+        requested = args.file.resolve(strict=True)
+        specs = [s for s in cfg.knowledge if roots[s.repo] / s.file == requested]
+        if len(specs) != 1:
+            print("Choose one configured evidence file.", file=sys.stderr)
+            return 1
+        spec = specs[0]
+        if spec.purpose in {"contract", "setting"} or spec.source_repo:
+            raise ValueError("Expected a local review proposal")
+        entry = load_entry(spec, roots[spec.repo])
+    digest = propose(DATABASE, entry, generation)
+    print("Unreviewed proposal. Review personally before granting this digest:", digest)
+    return 0
+
+
+def _trace(args: argparse.Namespace, cfg: WorkspaceConfig, started: float) -> int:
+    from dokimos.codemap.trace import Budget, explain, proof
+
+    budget = Budget(started=started)
+    with db.snapshot(DATABASE, seconds=1 if args.gaps else 0.25) as conn:
+        if args.command == "find":
+            result = explain(conn, cfg, args.target, kind="phrase", cursor=args.gaps, budget=budget)
+        elif args.cite:
+            result = proof(conn, cfg, args.cite, page=args.page or 1, budget=budget)
+        elif args.setting or args.criterion:
+            result = explain(
+                conn,
+                cfg,
+                args.criterion or args.setting,
+                kind="criterion" if args.criterion else "setting",
+                cursor=args.gaps,
+                budget=budget,
+            )
+        else:
+            result = explain(conn, cfg, args.target, focus=args.focus, cursor=args.gaps, budget=budget)
+    print(result)
+    return 0
+
+
+def _parser(prog: str) -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
     parser = argparse.ArgumentParser(prog=prog)
     commands = parser.add_subparsers(dest="command", required=True)
 
@@ -353,6 +416,42 @@ def main(prog: str = "dokimos") -> int:
     add.add_argument("--screenshot", dest="screenshot_path")
     actions.add_parser("list").add_argument("--search")
     actions.add_parser("show").add_argument("id")
+    return parser, warnings
+
+
+def _handle_error(args: argparse.Namespace, exc: Exception) -> int:
+    if isinstance(exc, SettingsError):
+        print(str(exc), file=sys.stderr)
+        return 1
+    reading_warnings = args.command == "map" and args.action == "unresolved"
+    if (reading_warnings or args.command == "impact") and getattr(
+        exc, "sqlite_errorcode", None
+    ) == sqlite3.SQLITE_INTERRUPT:
+        task = "Warning lookup" if reading_warnings else "Impact analysis"
+        print(f"{task} timed out. No results returned.", file=sys.stderr)
+        return 1
+    if args.command in {"find", "trace", "knowledge", "impact"} or reading_warnings:
+        from dokimos.store.codemap_store import MapRefreshRequired
+
+        if isinstance(exc, MapRefreshRequired):
+            print("Map extraction changed. Run /dokimos:map (map sync) before lookup.", file=sys.stderr)
+            return 1
+        print(
+            "Check map inputs, permissions and citations. Refresh with /dokimos:map (map sync). "
+            "Use map sync --full to rebuild missing indexes.",
+            file=sys.stderr,
+        )
+    print(
+        f"Cannot complete {args.command} ({type(exc).__name__}). Check workspace data and permissions.",
+        file=sys.stderr,
+    )
+    return 1
+
+
+def main(prog: str = "dokimos") -> int:
+    start = time.monotonic()
+    os.environ.setdefault("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1")
+    parser, warnings = _parser(prog)
     if sys.argv[1:2] == ["pdf-check"] and sys.argv[2:] not in ([], ["-h"], ["--help"]):
         print("BLOCKED. Use pdf-check alone. Enter private details only at the prompts.")
         return 1
@@ -417,66 +516,10 @@ def main(prog: str = "dokimos") -> int:
             if args.command == "map":
                 return _map(args, cfg)
             if args.command == "impact":
-                from dokimos.codemap.impact import compute_impact
-                from dokimos.core.sanitize import fence
-                from dokimos.store.codemap_store import check_workspace
-                from dokimos.surface.map_report import history_line
-
-                with db.snapshot(DATABASE, seconds=1.0) as conn:
-                    check_workspace(conn, cfg)
-                    ranked = compute_impact(conn, args.target, args.top)
-                    lines = [
-                        f"{p['route_pattern']} (30-day file changes {p['churn_30d']}) "
-                        f"{ranked.reasons[p['page_id']]}"
-                        for p in ranked.pages
-                    ]
-                    if lines:
-                        lines.insert(0, history_line(conn))
-                    lines.extend(ranked.chain + ranked.rules)
-                body = "\n".join(lines) or "No matches. Run /dokimos:map or use the launcher with 'map sync'."
-                print(fence(body, max_lines=max(1, len(lines)), max_chars=30000, whole_lines=True))
-                return 0
+                return _impact(args, cfg)
             if args.command == "knowledge":
-                from dokimos.store.codemap_store import check_workspace
-                from dokimos.store.evidence import load_entry, propose
-
-                with db.snapshot(DATABASE) as conn:
-                    generation, roots = check_workspace(conn, cfg)
-                    requested = args.file.resolve(strict=True)
-                    specs = [s for s in cfg.knowledge if roots[s.repo] / s.file == requested]
-                    if len(specs) != 1:
-                        print("Choose one configured evidence file.", file=sys.stderr)
-                        return 1
-                    spec = specs[0]
-                    if spec.purpose in {"contract", "setting"} or spec.source_repo:
-                        raise ValueError("Expected a local review proposal")
-                    entry = load_entry(spec, roots[spec.repo])
-                digest = propose(DATABASE, entry, generation)
-                print("Unreviewed proposal. Review personally before granting this digest:", digest)
-                return 0
-            from dokimos.codemap.trace import Budget, explain, proof
-
-            budget = Budget(started=start)
-            with db.snapshot(DATABASE, seconds=1 if args.gaps else 0.25) as conn:
-                if args.command == "find":
-                    result = explain(conn, cfg, args.target, kind="phrase", cursor=args.gaps, budget=budget)
-                elif args.cite:
-                    result = proof(conn, cfg, args.cite, page=args.page or 1, budget=budget)
-                elif args.setting or args.criterion:
-                    result = explain(
-                        conn,
-                        cfg,
-                        args.criterion or args.setting,
-                        kind="criterion" if args.criterion else "setting",
-                        cursor=args.gaps,
-                        budget=budget,
-                    )
-                else:
-                    result = explain(
-                        conn, cfg, args.target, focus=args.focus, cursor=args.gaps, budget=budget
-                    )
-            print(result)
-            return 0
+                return _knowledge(args, cfg)
+            return _trace(args, cfg, start)
         if args.command == "map":
             from dokimos.core.config import load_config
 
@@ -500,29 +543,4 @@ def main(prog: str = "dokimos") -> int:
             )
         return _finding(args)
     except (OSError, sqlite3.Error, ValueError, subprocess.TimeoutExpired) as exc:
-        if isinstance(exc, SettingsError):
-            print(str(exc), file=sys.stderr)
-            return 1
-        reading_warnings = args.command == "map" and args.action == "unresolved"
-        if (reading_warnings or args.command == "impact") and getattr(
-            exc, "sqlite_errorcode", None
-        ) == sqlite3.SQLITE_INTERRUPT:
-            task = "Warning lookup" if reading_warnings else "Impact analysis"
-            print(f"{task} timed out. No results returned.", file=sys.stderr)
-            return 1
-        if args.command in {"find", "trace", "knowledge", "impact"} or reading_warnings:
-            from dokimos.store.codemap_store import MapRefreshRequired
-
-            if isinstance(exc, MapRefreshRequired):
-                print("Map extraction changed. Run /dokimos:map (map sync) before lookup.", file=sys.stderr)
-                return 1
-            print(
-                "Check map inputs, permissions and citations. Refresh with /dokimos:map (map sync). "
-                "Use map sync --full to rebuild missing indexes.",
-                file=sys.stderr,
-            )
-        print(
-            f"Cannot complete {args.command} ({type(exc).__name__}). Check workspace data and permissions.",
-            file=sys.stderr,
-        )
-        return 1
+        return _handle_error(args, exc)

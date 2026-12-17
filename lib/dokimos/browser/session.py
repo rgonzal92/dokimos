@@ -90,10 +90,9 @@ def _validate_batch(cmd: Act) -> str | None:
             len(cmd.steps) != 1
             or not step.target
             or cmd.screenshot
-            or cmd.save_macro is not None
             or step != MacroStep("field_state", step.target)
         ):
-            return "Use field_state alone with only a target ref and no screenshot or macro."
+            return "Use field_state alone with only a target ref and no screenshot."
         return None
     for step in cmd.steps:
         blank = not (step.target or "").strip()
@@ -104,13 +103,6 @@ def _validate_batch(cmd: Act) -> str | None:
                 return "Give wait a visible target like text:Details."
             if step.op == "press" and step.scope is not None:
                 return "Scoped press needs a target and a key in value."
-    if cmd.save_macro is not None:
-        data = msgspec.json.encode((cmd.save_macro, cmd.steps)).decode()
-        unsafe = any(
-            s.op == "eval" or (s.op == "goto" and re.search(r"[?#]", s.target or "")) for s in cmd.steps
-        )
-        if not cmd.save_macro.strip() or mask(data) != data or unsafe:
-            raise ValueError("Use a macro name and omit scripts and sensitive values.")
     return None
 
 
@@ -228,16 +220,14 @@ class LivePage:
         self._single_page()
         return text
 
-    async def _control(self, step: MacroStep, page_id: int, saving: bool) -> tuple[MacroStep, str | None]:
+    async def _control(self, step: MacroStep, page_id: int) -> tuple[MacroStep, str | None]:
         target = step.target or ""
         ref = self._view.has_ref(target)
         cached = None if ref or ":" in target else nav.get_locator(self.conn, page_id, target)
-        element, anchor = await locators.control(self._view, step, self._location, cached, saving)
+        element, anchor = await locators.control(self._view, step, self._location, cached)
         self._single_page()
         if step.save_as and not anchor:
             raise ValueError("No stable anchor for this control.")
-        if saving and (step.scope or (ref and not anchor)):
-            raise ValueError("Use a stable target to save this macro.")
         if step.op == "wait":
             await element.wait_for(state="visible")
         elif step.op == "click":
@@ -245,11 +235,6 @@ class LivePage:
         elif step.value is None:
             raise ValueError("This step requires a value.")
         elif step.op == "fill":
-            if saving and await element.evaluate("""el =>
-                /password|secret|token|one-time-code|cc-|pin/i.test(
-                    [el.type, el.name, el.id, el.autocomplete, el.getAttribute('aria-label')].join(' '))"""):
-                raise ValueError("Cannot save sensitive fields in a macro.")
-            self._single_page()
             await element.fill(step.value)
         elif step.op == "select":
             await element.select_option(step.value)
@@ -305,7 +290,7 @@ class LivePage:
 
     async def _execute(self, cmd: Act) -> StepResult:
         self._view.cancel_cursor()
-        done: list[MacroStep] = []
+        completed = 0
         healed: list[str] = []
         cache: list[tuple[int, str]] = []
         values: list[str] = []
@@ -332,7 +317,7 @@ class LivePage:
                     await self.page.keyboard.press(step.value)
                 else:
                     async with asyncio.timeout(4 if step.op == "wait" else None):
-                        step, outcome = await self._control(step, page_id, bool(cmd.save_macro))
+                        step, outcome = await self._control(step, page_id)
                     if outcome:
                         cache.append((position, outcome))
                         if outcome == "healed" and step.target:
@@ -341,11 +326,8 @@ class LivePage:
                     await self._monitor.settle()
                 await self._check_page()
                 url, route, page_id = self._current_location()
-                done.append(step)
+                completed += 1
                 self._single_page()
-            if cmd.save_macro and page_id:
-                with db.write(self.conn):
-                    nav.save_macro(self.conn, cmd.save_macro, page_id, done)
         except ValueError as exc:
             error = str(exc)
         except (BrowserTimeout, TimeoutError):
@@ -378,7 +360,7 @@ class LivePage:
             error = TAB_STOP
         return StepResult(
             ok=not error,
-            steps_completed=len(done),
+            steps_completed=completed,
             current_url=url,
             matched_route=route,
             healed_locators=tuple(healed),

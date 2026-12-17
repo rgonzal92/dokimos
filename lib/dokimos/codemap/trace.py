@@ -185,10 +185,8 @@ def _memories(run: _Run, g: Graph, path: str) -> list[str]:
             "SELECT intent FROM locator_cache WHERE page_id=? ORDER BY intent LIMIT 9", (row[0],)
         )
     ]
-    macros = g.conn.execute("SELECT target_page_id,name FROM nav_macros ORDER BY name LIMIT 2001").fetchall()
-    if len(macros) > 2000 or len(names) > 8:
+    if len(names) > 8:
         run.add_gap("Page hints truncated.")
-    names.extend(safe(name) for page, name in macros[:2000] if page == row[0])
     return ["Page memory, effects unknown: " + ", ".join(names[:8])] if names else []
 
 

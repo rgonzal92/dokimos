@@ -13,7 +13,7 @@ from typing import Any, Literal
 import msgspec
 from blake3 import blake3
 
-from dokimos.core.config import KnowledgeInput, personal_storage, regular_file
+from dokimos.core.config import KnowledgeInput, read_allowlist, regular_file
 from dokimos.core.sanitize import PRIVATE
 from dokimos.store import db
 
@@ -53,26 +53,6 @@ class Condition(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_de
 
     def keys(self) -> set[str]:
         return {self.key} if self.key else set().union(*(term.keys() for term in self.terms))
-
-    def evaluate(self, state: dict[str, str | int | bool | None]) -> bool | None:
-        if self.terms:
-            values = [t.evaluate(state) for t in self.terms]
-            if self.op == "not":
-                return None if values[0] is None else not values[0]
-            decisive = self.op == "any"
-            if decisive in values:
-                return decisive
-            return None if None in values else not decisive
-        if self.key not in state:
-            return None
-        actual = state[self.key]
-        if self.op == "present":
-            return actual is not None
-        if self.op == "eq":
-            return type(actual) is type(self.value) and actual == self.value
-        if type(actual) is int and type(self.value) is int:
-            return actual >= self.value if self.op == "min" else actual <= self.value
-        return None
 
 
 def check_label(value: str) -> None:
@@ -182,14 +162,9 @@ def _read(path: Path, private: bool, limit: int = 16384) -> bytes:
 
 def grants() -> set[str]:
     try:
-        path = personal_storage() / "knowledge.allow"
-        parent = path.parent.lstat()
-        if parent.st_uid != os.getuid() or parent.st_mode != stat.S_IFDIR | 0o700:
-            return set()
-        lines = _read(path, True, 65536).decode("ascii").splitlines()
+        return read_allowlist("knowledge.allow")
     except (OSError, ValueError):
         return set()
-    return set(lines) if all(re.fullmatch("[0-9a-f]{64}", line) for line in lines) else set()
 
 
 def _unique(items: list[tuple[str, Any]]) -> dict[str, Any]:
