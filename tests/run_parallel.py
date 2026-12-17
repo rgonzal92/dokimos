@@ -132,10 +132,11 @@ def check_cleanup(run: Path) -> None:
 
 def batches_for(root: Path, hosted: str | None) -> tuple[dict[str, Args], ...]:
     batches = selections(root, hosted=hosted is not None)
-    if hosted == "browser":
-        return batches[:-1]
-    if hosted == "remaining":
-        return batches[-1:]
+    # Both runners need a real Chrome launch before timed MCP or workflow calls.
+    # Keep A1 and A3 on the same machine for the reset comparison.
+    if hosted in ("browser", "remaining"):
+        *early, last_pair, mcp, final = batches
+        return (*early, mcp) if hosted == "browser" else (last_pair, final)
     return batches
 
 
