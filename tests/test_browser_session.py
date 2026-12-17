@@ -1188,7 +1188,8 @@ async def test_popup_stop_survives_opener_close(app: Harness, monkeypatch: pytes
     assert result.evidence and result.evidence["popup"] == 1
     with pytest.raises(ValueError, match="Popup"):
         await app.snapshot()
-    assert not (await app.act([HOME])).ok and not app.is_open
+    blocked = await app.act([HOME])
+    assert blocked.error == result.error and not blocked.auth_expired and not app.is_open
     await app.reset(False)
     assert (await app.act([HOME])).ok
 
@@ -1203,6 +1204,8 @@ async def test_blob_pending_until_successful_reset(app: Harness) -> None:
         await app.reset()
     with pytest.raises(ValueError, match="Reset failed"):
         await app.snapshot()
+    with pytest.raises(ValueError, match="Reset failed"):
+        await app.act([HOME])
     assert not app.is_open
     assert (await app.reset(False)).endswith("\nunassigned_popup=1 unassigned_popup_blob_seen=1")
     assert "unassigned_" not in await app.reset(False)
@@ -1269,7 +1272,8 @@ async def test_expiration_and_reset(app: Harness, verified_profile: None) -> Non
     assert result.auth_expired and result.steps_completed == 1 and not result.screenshot_path
     assert result.error and "Temporary" in result.error and "saved" in result.error
     assert "auth login" not in result.error
-    assert (await app.act([HOME])).error == result.error
+    blocked = await app.act([HOME])
+    assert blocked.error == result.error and blocked.auth_expired and blocked.steps_completed == 0
     with pytest.raises(ValueError, match="Temporary"):
         await app.snapshot()
     await app.reset(False)
@@ -1297,7 +1301,8 @@ async def test_expiration_and_reset(app: Harness, verified_profile: None) -> Non
     assert expired.auth_expired and expired.error and "Saved" in expired.error
     assert "auth status --live" in expired.error and not expired.screenshot_path
     assert "permission" not in expired.error
-    assert (await app.act([HOME])).error == expired.error
+    blocked = await app.act([HOME])
+    assert blocked.error == expired.error and blocked.auth_expired
     with pytest.raises(ValueError, match="Saved"):
         await app.snapshot()
     with auth.profile(app.cfg):
