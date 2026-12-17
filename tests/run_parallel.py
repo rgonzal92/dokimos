@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Mapping
 from contextlib import suppress
 from itertools import batched
 from pathlib import Path
@@ -25,13 +26,25 @@ Args = tuple[str, ...]
 BROWSER = "tests/test_browser_session.py"
 BROWSER_GROUPS = ("A1", "A2", "A3", "A4", "A5")
 MCP = "tests/test_mcp_server.py"
-B = (
-    "tests/test_release.py",
-    "tests/test_setup.py",
-    "tests/test_context_packet.py",
-    "tests/test_core_and_budgets.py",
-    "tests/test_codemap_sync.py",
-)
+GROUPS: dict[str, Args] = {
+    "B": (
+        "tests/test_release.py",
+        "tests/test_setup.py",
+        "tests/test_context_packet.py",
+        "tests/test_core_and_budgets.py",
+        "tests/test_codemap_sync.py",
+    ),
+    "D": (
+        "tests/test_map_accuracy.py",
+        "tests/test_offline_planning.py",
+        "tests/test_parallel_runner.py",
+    ),
+    "E": (
+        "tests/test_knowledge.py",
+        "tests/test_source_tracing.py",
+    ),
+}
+HOSTED_ORDER = ("B", "A1", "A2", "A3", "D", "A4", "E", "A5")
 TIMEOUT = 180.0
 GRACE = (10.0, 5.0)
 CLEANUP_TIMEOUT = 1.0
@@ -39,15 +52,23 @@ CHILDREN = Path("/proc/thread-self/children")
 TEMP = Path("/tmp")  # noqa: S108 - checked before creating a private directory
 
 
-def selections(root: Path, b: Args = B, *, hosted: bool = False) -> tuple[dict[str, Args], ...]:
+def selections(
+    root: Path, groups: Mapping[str, Args] = GROUPS, *, hosted: bool = False
+) -> tuple[dict[str, Args], ...]:
     if (
         not BROWSER_GROUPS
         or len(set(BROWSER_GROUPS)) != len(BROWSER_GROUPS)
         or any(not name.startswith("A") or not name[1:].isdecimal() for name in BROWSER_GROUPS)
     ):
         raise ValueError("Expected browser worker names like A1")
-    files = (BROWSER, MCP, *b)
-    if not b or len(set(files)) != len(files):
+    if not groups or any(
+        not files or not name.isalpha() or name in {"C", "M"} or name.startswith("A")
+        for name, files in groups.items()
+    ):
+        raise ValueError("Expected nonempty worker groups")
+    extra = tuple(path for files in groups.values() for path in files)
+    files = (BROWSER, MCP, *extra)
+    if len(set(files)) != len(files):
         raise ValueError("Expected disjoint, nonempty file lists")
     tests = root / "tests"
     for name in files:
@@ -67,10 +88,13 @@ def selections(root: Path, b: Args = B, *, hosted: bool = False) -> tuple[dict[s
     browsers = {name: (BROWSER, f"--dokimos-browser-group={name}") for name in BROWSER_GROUPS}
     last = {"C": tuple(f"--ignore={name}" for name in files)}
     if hosted:
-        # Start Chrome in one browser group before the isolated, timed MCP calls.
-        pairs = batched({"B": b, **browsers}.items(), 2)
+        # Pair Chrome workers with non-browser workers so each CI runner warms Chrome before M or C.
+        pool = {**browsers, **groups}
+        ordered = [name for name in HOSTED_ORDER if name in pool]
+        ordered.extend(name for name in pool if name not in ordered)
+        pairs = batched(((name, pool[name]) for name in ordered), 2)
         return *(dict(pair) for pair in pairs), {"M": (MCP,)}, last
-    return {**browsers, "M": (MCP,), "B": b}, last
+    return {**browsers, "M": (MCP,), **groups}, last
 
 
 def status(pid: int) -> os.waitid_result | None:
@@ -132,11 +156,13 @@ def check_cleanup(run: Path) -> None:
 
 def batches_for(root: Path, hosted: str | None) -> tuple[dict[str, Args], ...]:
     batches = selections(root, hosted=hosted is not None)
-    # Both runners need a real Chrome launch before timed MCP or workflow calls.
-    # Keep A1 and A3 on the same machine for the reset comparison.
-    if hosted in ("browser", "remaining"):
-        *early, last_pair, mcp, final = batches
-        return (*early, mcp) if hosted == "browser" else (last_pair, final)
+    # Keep A1 and A3 on one machine for reset comparisons, and warm Chrome before timed M and C.
+    if hosted == "browser":
+        return batches[:2]
+    if hosted == "mcp":
+        return (batches[2], batches[-2])
+    if hosted == "remaining":
+        return (*batches[3:-2], batches[-1])
     return batches
 
 
@@ -248,7 +274,7 @@ if __name__ == "__main__":
         "--hosted",
         nargs="?",
         const="coverage",
-        choices=("browser", "remaining", "coverage"),
+        choices=("browser", "mcp", "remaining", "coverage"),
         help="Run one CI group or the full hosted suite with coverage",
     )
     sys.exit(main(hosted=parser.parse_args().hosted))

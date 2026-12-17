@@ -2,7 +2,7 @@ name: Dokimos tests
 description: Run one hosted test group or the weekly suite with coverage
 inputs:
   group:
-    description: browser, remaining or coverage
+    description: browser, mcp, remaining or coverage
     required: true
 runs:
   using: composite
