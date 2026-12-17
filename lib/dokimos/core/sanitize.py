@@ -2,6 +2,8 @@
 
 import re
 
+from dokimos.core.models import Effect
+
 _CONTROL = re.compile(
     r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u00ad\u034f\u061c\u180e\u200b-\u200f"
     r"\u202a-\u202e\u2060-\u206f\ufeff\U000e0000-\U000e007f]"
@@ -55,6 +57,22 @@ def describe_rule(field: str, kind: str, value: str) -> str:
     if kind in {"required", "optional"} and value in _PLAIN_TYPES:
         return f"{shown(field)} {kind}"
     return f"{shown(field)} {shown(kind)} {readable(value) or 'condition withheld'}"
+
+
+_EFFECT_ACTIONS = frozenset(
+    "event transition calls sets reads writes renders binds displays requests handles throws returns".split()
+)
+
+
+def describe_effect(effect: Effect) -> tuple[str, bool]:
+    """One effect and its condition as Trace and the Context Packet print it, and whether it was withheld."""
+    if effect.action not in _EFFECT_ACTIONS:
+        raise ValueError("Invalid effect")
+    detail = " ".join(filter(None, [effect.action, effect.subject, effect.value]))
+    if effect.when:
+        detail += " if " + effect.when
+    shown_detail = readable(detail)
+    return (shown_detail, False) if shown_detail else ("condition or effect withheld", True)
 
 
 def shown_pattern(path: str) -> str:

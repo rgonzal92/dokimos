@@ -12,7 +12,7 @@ from dokimos.codemap.trace import _format as fmt
 from dokimos.codemap.trace._format import Budget, Fact, Gap
 from dokimos.core.endpoints import declared_page_route
 from dokimos.core.models import Effect
-from dokimos.core.sanitize import describe_rule
+from dokimos.core.sanitize import describe_effect, describe_rule
 from dokimos.core.sanitize import shown as safe
 from dokimos.store import codemap_store as store
 
@@ -230,7 +230,7 @@ class _Explanation:
                     ):
                         continue
                 has_events |= effect.action == "event"
-                detail, withheld = fmt.describe_effect(effect)
+                detail, withheld = describe_effect(effect)
                 line = f"{name} {detail} ({at_file}:{effect.line})"
                 base_tier: Literal[1, 2] = (
                     1 if (not withheld and effect.when) or effect.action == "event" else 2
@@ -262,7 +262,7 @@ class _Explanation:
                             variants.append(Fact(line, tier=base_tier))
                         else:
                             bound = Effect(effect.line, effect.action, subject_text, value, when)
-                            bound_detail, bound_withheld = fmt.describe_effect(bound)
+                            bound_detail, bound_withheld = describe_effect(bound)
                             bound_tier: Literal[1, 2] = (
                                 1 if (not bound_withheld and bound.when) or bound.action == "event" else 2
                             )
@@ -388,7 +388,7 @@ class _Explanation:
                 if effect.binding in uses or effect.subject in uses:
                     names.add(effect.subject)
                     if effect.action in {"calls", "requests"} and effect.binding:
-                        detail, withheld = fmt.describe_effect(effect)
+                        detail, withheld = describe_effect(effect)
                         tier: Literal[1, 2] = 1 if (not withheld and effect.when) else 2
                         at = safe(g.nodes[src].repo + ":" + g.nodes[src].path)
                         msg = f"Possible input {safe(effect.binding)} from {detail} ({at}:{effect.line})"
@@ -454,7 +454,7 @@ class _Explanation:
                     self.expected = True
                 if label.startswith("declared"):
                     self.has_declared = True
-                rendered = fmt.format_claim(entry, label)
+                rendered = store.format_claim(entry, label)
                 tier: Literal[0, 1, 2] = (
                     0
                     if label in {"expected", store.OBSERVED} or label.startswith("declared")
@@ -822,7 +822,7 @@ def _possible_guards(report: _Explanation, key: str) -> None:
         effect = node.item.effects[slot]
         if key not in effect.guards:
             raise ValueError("Invalid guard index")
-        detail, _ = fmt.describe_effect(effect)
+        detail, _ = describe_effect(effect)
         report.head.append(
             f"Possible guard {safe(node.item.name)} {detail} "
             f"({safe(node.repo + ':' + node.path)}:{effect.line})"

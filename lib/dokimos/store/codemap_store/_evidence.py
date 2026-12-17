@@ -15,6 +15,7 @@ from dokimos.core.config import KnowledgeInput, Repo
 from dokimos.core.files import read_allowlist
 from dokimos.core.files import read_regular as _read
 from dokimos.core.sanitize import PRIVATE
+from dokimos.core.sanitize import shown as safe
 from dokimos.store import db
 
 LABEL = re.compile(r"[a-zA-Z_][a-zA-Z0-9_.-]{0,63}")
@@ -129,6 +130,17 @@ class Entry(msgspec.Struct, frozen=True):
     spec: KnowledgeInput
     fact: Record
     grant: str
+
+
+def format_claim(entry: Entry, label: str) -> str:
+    f = entry.fact
+    scope = "/".join(filter(None, [f.scope, f.role, f.build]))
+    bound = f" {f.bound}" if f.bound is not None else ""
+    cond = " if " + f.when.render() if f.when else ""
+    return (
+        f"{label} [{entry.spec.id} {scope}] {safe(f.subject)} {f.relation} {f.target}{bound}{cond}"
+        f" because {f.reason} ({safe((entry.spec.source_repo or entry.spec.repo) + ':' + f.source)}:{f.line})"
+    )
 
 
 class EvidenceGap(msgspec.Struct, frozen=True):
