@@ -205,7 +205,7 @@ def test_worker_boundaries(outcome: str, monkeypatch: pytest.MonkeyPatch) -> Non
     popen = subprocess.Popen
 
     def spawn(*args: Any, **kwargs: Any) -> subprocess.Popen[bytes]:
-        child: subprocess.Popen[bytes] = popen(*args, **kwargs)  # noqa: S603
+        child: subprocess.Popen[bytes] = popen(*args, **kwargs)
         children.append(child)
         return child
 
@@ -288,7 +288,7 @@ def test_real_sandboxed_pdf(tmp_path: Path) -> None:
     if not all(shutil.which(name) for name in ("bwrap", "pdfinfo", "pdftotext")):
         pytest.skip("Optional local PDF tools unavailable")
     # Some CI hosts forbid the unprivileged namespaces needed by Bubblewrap.
-    probe = subprocess.run(  # noqa: S603 - fixed empty sandbox, no data
+    probe = subprocess.run(
         [
             "/usr/bin/bwrap",
             "--unshare-all",
