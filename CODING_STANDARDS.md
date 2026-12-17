@@ -85,6 +85,7 @@ Paths below are under `lib/dokimos/` unless they start with `tests/`. Use the te
 14. **Keep skill text terse and imperative.**
     - Use glossary terms with their capitals, such as Live Effect and Intent Locator.
     - Keep each rule in one skill or doc, and link to it from the others.
+    - `tests/test_e2e_workflow.py` pins exact skill phrases. Update the pinned phrase in the same commit.
 
 ## Tests
 

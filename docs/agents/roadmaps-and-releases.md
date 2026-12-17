@@ -32,15 +32,15 @@ Begin implementation only when the user asks to implement.
    from the base commit. The 15,000-line limit covers Python files under `lib/` and `hooks/`.
    It excludes blank lines, comment-only lines and Python module, class and function docstrings.
    Lines shared with code still count, as do strings used for SQL, scripts and help text.
+4. Before merging work from a roadmap in `.roadmap/`, record each hard-to-reverse decision it made in
+   `docs/adr/`. `.roadmap/` stays local, so a reason left only there is lost.
 
 ## CI checks
 
-Pull requests and pushes to main run the release checks and three test jobs in parallel.
-`batches_for` in `tests/run_parallel.py` assigns the worker pairs. The browser job runs the first
-two pairs. The mcp job runs the third pair and then MCP. The remaining job runs the last pair before
-the final group, including the workflow benchmark. This starts Chrome before timed calls on each
-machine. Together they use the same test selection as the full suite. Guard and CLI timings appear in the job summary. Functional checks and
-subprocess timeouts still fail the job.
+Pull requests and pushes to main run the release checks and the test jobs in parallel.
+`batches_for` in `tests/run_parallel.py` decides which tests each job runs. Each job warms Chrome
+before its timed MCP or CLI checks. Guard and CLI timings appear in the job summary. Functional
+checks and subprocess timeouts still fail the job.
 
 Weekly quality runs on main on Sundays at 08:00 UTC. To check coverage and the Sonar
 quality gate sooner, run Weekly quality manually on main. The full hosted suite uses
