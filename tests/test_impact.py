@@ -101,9 +101,7 @@ def test_impact_skips_unrelated_links(tmp_path: Path) -> None:
         assert not warning.pages and warning.chain[0].startswith("configured alias unresolved")
 
 
-def test_deep_paths_found_and_deeper_report_partial(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from dokimos.store.codemap_store import _impact as impact_mod
-
+def test_deep_paths_found_and_deeper_report_partial(tmp_path: Path) -> None:
     cfg = workspace(tmp_path)
     web = tmp_path / "web"
     for i in range(10):
@@ -138,10 +136,12 @@ def test_deep_paths_found_and_deeper_report_partial(tmp_path: Path, monkeypatch:
         deep = compute_impact(conn, cfg, "TooDeep")
         assert not deep.pages
         assert "partial: paths deeper than 16 links not checked" in "\n".join(deep.chain)
-        # Node cap emits a visible partial notice.
-        monkeypatch.setattr(impact_mod, "_DIRECT_NODE_LIMIT", 4)
+        # The 8,000-node cap emits a visible partial notice.
+        many = "".join(f"export function M{i}(){{return <Leaf/>}}\n" for i in range(8001))
+        (web / "Many.tsx").write_text("import {Leaf} from './Leaf'\n" + many)
+        sync_repos(conn, cfg.repos)
         capped = compute_impact(conn, cfg, "useDeepStore")
-        assert "partial: reverse search stopped at 4 nodes" in "\n".join(capped.chain)
+        assert "partial: reverse search stopped at 8000 nodes" in "\n".join(capped.chain)
 
 
 def test_commands(tmp_path: Path) -> None:
@@ -306,9 +306,7 @@ def test_impact_skips_unrelated_page_walks(tmp_path: Path) -> None:
         assert walk.call_count <= 8
 
 
-def test_impact_non_ascii_and_wide_hub_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from dokimos.store.codemap_store import _impact as impact_mod
-
+def test_impact_non_ascii_and_wide_hub_fallback(tmp_path: Path) -> None:
     cfg = workspace(tmp_path)
     web = tmp_path / "web"
     (web / "Cafe.tsx").write_text(
@@ -316,15 +314,18 @@ def test_impact_non_ascii_and_wide_hub_fallback(tmp_path: Path, monkeypatch: pyt
         "export function Menu(){return <CaféPanel/>}\n"
         'const r=<Route path="/cafe" element={<Menu/>}/>;\n'
     )
+    # A hub rendering more than 1,000 components takes the wide fallback.
+    children = range(1001)
+    (web / "Wide.tsx").write_text(
+        "".join(f"export function W{i}(){{return <span/>}}\n" for i in children)
+        + "export function Wide(){return <div>"
+        + "".join(f"<W{i}/>" for i in children)
+        + "</div>}\nconst r=<Route path='/wide' element={<Wide/>}/>\n"
+    )
     with closing(db.connect(tmp_path / "state.db")) as conn:
         sync_repos(conn, cfg.repos)
         unicode_hit = compute_impact(conn, cfg, "cafépanel")
         assert [p.route_pattern for p in unicode_hit.pages] == ["/cafe"]
-        bounded = compute_impact(conn, cfg, "StatusBadge")
-        monkeypatch.setattr(impact_mod, "_WIDE_LIMIT", 2)
-        with patch.object(
-            impact_mod._ImpactRun, "hydrate_all", wraps=impact_mod._ImpactRun.hydrate_all, autospec=True
-        ) as full:
-            fallback = compute_impact(conn, cfg, "StatusBadge")
-        assert full.call_count == 1
-        assert fallback == bounded
+        wide = compute_impact(conn, cfg, "Wide")
+        assert [p.route_pattern for p in wide.pages] == ["/wide"]
+        assert wide.chain[0].startswith("component Wide (web:Wide.tsx:1002)")
