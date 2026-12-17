@@ -32,7 +32,7 @@ from dokimos.store import navigation as nav
 if TYPE_CHECKING:
     from dokimos.browser.shared import Reply, Request
 
-SAVED_EXPIRY = "Saved sign-in unverified. Check auth status --live with permission."
+SAVED_EXPIRY = "Saved sign-in unverified. Check auth status --live."
 RESET_FAILED = "Reset failed. Get approval before retrying browser_reset."
 TEMP_EXPIRY = "Temporary browser. Check saved sign-in."
 CONNECTION_ERROR = "Run /dokimos:setup to check the browser connection."
@@ -44,6 +44,8 @@ TAB_STOP = (
 
 class BrowserPort(Protocol):
     async def execute(self, command: Command) -> Outcome: ...
+
+    def page_state(self) -> str: ...
 
     async def close(self) -> None: ...
 
@@ -402,10 +404,23 @@ class Browser:
         self._resources: AsyncExitStack | None = None
         self._live: LivePage | None = None
         self._shared: SharedTransport | None = None
-        self._reload_auth, self._expired = True, False
+        self._reload_auth, self._expired, self._acted = True, False, False
         self._stopped_reason: str | None = None
         self._reset_error = ""
         self._pending_unassigned: dict[str, int] = {}
+
+    def page_state(self) -> str:
+        """Report none, blank, open or unknown (shared) without launching a browser."""
+        if self._live:
+            page = self._live.page
+            blank = not self._acted and page.url == "about:blank" and len(page.context.pages) == 1
+            return "blank" if blank else "open"
+        if self._shared is None and self._cfg is None:
+            try:
+                return "unknown" if self._load_cfg().browser.shared else "none"
+            except (OSError, ValueError):
+                return "unknown"
+        return "unknown" if self._shared else "none"
 
     async def _close_live(self, *, keep_unassigned: bool = False) -> None:
         if self._live:
@@ -468,7 +483,7 @@ class Browser:
                 load_cfg=self._load_cfg,
             )
             stack.push_async_callback(live.close)
-            self._live, self._resources = live, stack.pop_all()
+            self._live, self._resources, self._acted = live, stack.pop_all(), False
         self._reset_error = ""
         if not self._pending_unassigned:
             return ""
@@ -531,6 +546,7 @@ class Browser:
         if not self._live:
             await self._open_local(self._reload_auth)
         assert self._live is not None  # noqa: S101 - opened above
+        self._acted |= isinstance(command, Act)
         try:
             return await self._live.execute(command)
         finally:

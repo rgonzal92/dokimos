@@ -35,6 +35,9 @@ async def test_usage_boundaries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
         async def execute(self, command: Command) -> Outcome:
             return Outcome(text=tree) if isinstance(command, Snapshot) else Outcome(result=result)
 
+        def page_state(self) -> str:
+            return "none"
+
         async def close(self) -> None:
             pass
 
@@ -62,6 +65,9 @@ async def test_act_reply_leaves_out_empty_fields(tmp_path: Path) -> None:
     class FakeBrowser:
         async def execute(self, command: Command) -> Outcome:
             return Outcome(result=results.pop())
+
+        def page_state(self) -> str:
+            return "none"
 
         async def close(self) -> None:
             pass
@@ -159,12 +165,14 @@ async def test_conversation(tmp_path: Path) -> None:
         assert tools[0]["inputSchema"]["properties"]["snapshot_id"] == {"type": "string"}
         assert len(msgspec.json.encode(tools[:3])) < 1200
         assert len(msgspec.json.encode(tools[3])) <= 600
-        assert "info_only" in check_usage(await client.tool("browser_snapshot", info_only=True))
+        info = check_usage(await client.tool("browser_snapshot", info_only=True))
+        assert "info_only" in info and info.endswith("\npage=none")
         assert not descendants(client.proc.pid)
         assert not (tmp_path / ".dokimos/state.db").exists()
         assert "MISSING" in await client.tool("browser_reset", error=True)
         assert not descendants(client.proc.pid)
         check_usage(await client.tool("browser_reset", reload_auth=False))
+        assert check_usage(await client.tool("browser_snapshot", info_only=True)).endswith("\npage=blank")
         steps = [
             {"op": "goto", "target": "/items/1"},
             {"op": "fill", "target": "css:#note", "value": "warm"},
@@ -175,7 +183,8 @@ async def test_conversation(tmp_path: Path) -> None:
         assert size == len(msgspec.json.encode(act)) and elapsed >= 0
         assert act["ok"] and act["steps_completed"] == 3
         assert act["evidence"] and not any(act["evidence"].values())
-        assert "build=" in check_usage(await client.tool("browser_snapshot", info_only=True))
+        info = check_usage(await client.tool("browser_snapshot", info_only=True))
+        assert "build=" in info and info.endswith("\npage=open")
         snapshot = check_usage(await client.tool("browser_snapshot"))
         assert "dialog" in snapshot and "Inside" in snapshot and "Submit" in snapshot
         assert "hidden" not in snapshot and "warm" not in snapshot
@@ -296,6 +305,9 @@ async def test_argument_hints_do_not_echo_input(tmp_path: Path) -> None:
         async def execute(self, command: Command) -> Outcome:
             called.append(command)
             return Outcome(text="unexpected")
+
+        def page_state(self) -> str:
+            return "none"
 
         async def close(self) -> None:
             pass
@@ -716,6 +728,7 @@ async def test_mode_change_requires_new_connection(tmp_path: Path, monkeypatch: 
         assert len(context.pages) == 1 and context.pages[0].url == "about:blank"
         page = context.pages[0]
         await page.set_content('<input value="draft">')
+        assert not (await server.call(Act([MacroStep("eval", value="1")])))["isError"]
 
         cfg = WorkspaceConfig(cfg.app, BrowserCfg(shared=True, headless=False))
         params = {"name": "browser_snapshot", "arguments": {"info_only": True}}
@@ -723,6 +736,7 @@ async def test_mode_change_requires_new_connection(tmp_path: Path, monkeypatch: 
             msgspec.json.encode({"jsonrpc": "2.0", "method": "tools/call", "id": 1, "params": params})
         )
         assert reply and server.build in reply["result"]["content"][0]["text"]
+        assert "\npage=open\n" in reply["result"]["content"][0]["text"]
         next_snap = await server.call(Snapshot())
         assert not next_snap["isError"]
         assert context.pages == [page] and await page.input_value("input") == "draft"
@@ -735,10 +749,15 @@ async def test_mode_change_requires_new_connection(tmp_path: Path, monkeypatch: 
         server.database, server.build, load_cfg=lambda: cfg, make_shared=make_shared, driver=driver
     )
     fresh = mcp_server.Server(server.database, browser=fresh_browser)
+    info = msgspec.json.encode({"jsonrpc": "2.0", "method": "tools/call", "id": 1, "params": params})
     try:
-        assert not (await fresh.call(Snapshot()))["isError"]
-        make_shared.assert_called_once_with(cfg, fresh.build)
-        transport.call.assert_awaited_once()
+        for _ in range(2):
+            reply = await fresh.reply(info)
+            assert reply and "\npage=unknown\n" in reply["result"]["content"][0]["text"]
+            assert not opened
+            assert not (await fresh.call(Snapshot()))["isError"]
+        assert make_shared.call_count == 1 and make_shared.call_args.args == (cfg, fresh.build)
+        assert transport.call.await_count == 2
         assert not opened
     finally:
         await fresh_browser.close()
@@ -751,6 +770,9 @@ async def test_status_preserves_failed_connection(tmp_path: Path) -> None:
         async def execute(self, command: Command) -> Outcome:
             calls.append(command)
             return Outcome(error="pending")
+
+        def page_state(self) -> str:
+            return "none"
 
         async def close(self) -> None:
             pass
@@ -788,6 +810,9 @@ async def test_eof_does_not_cancel_slow_browser_close(
     class SlowCloseBrowser:
         async def execute(self, command: Command) -> Outcome:
             return Outcome(text="ok")
+
+        def page_state(self) -> str:
+            return "none"
 
         async def close(self) -> None:
             nonlocal closed
