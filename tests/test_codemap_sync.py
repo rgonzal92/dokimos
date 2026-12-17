@@ -860,3 +860,81 @@ def test_workspace_env_and_sync_summary_seams(tmp_path: Path) -> None:
         assert len(summary.repo_counts) == len(cfg.repos)
         assert summary.repo_counts[0][0] > 0 and summary.repo_counts[0][1] > 0
         assert summary.history.saved_ms == 1700000000123
+
+
+def test_local_kinds_and_full_fts_rebuild_integrity(tmp_path: Path) -> None:
+    import sqlite3
+
+    cfg = workspace(tmp_path)
+    web = tmp_path / "web"
+    for i in range(6):
+        (web / f"Widget{i}.tsx").write_text(
+            f"export function Widget{i}({{ready}}) {{\n"
+            "  if (!ready) return null;\n"
+            "  const flag = useFeatureFlag('beta');\n"
+            "  const saved = localStorage.getItem('prefs');\n"
+            "  const tab = searchParams.get('tab');\n"
+            "  function handleClick() { return flag || saved || tab; }\n"
+            "  return <button onClick={handleClick} />;\n"
+            "}\n"
+        )
+    db_path = tmp_path / ".dokimos/state.db"
+    with closing(db.connect(db_path)) as conn:
+        sync.sync_repos(conn, cfg.repos)
+        before_triggers = conn.execute(
+            "SELECT name, sql FROM sqlite_schema WHERE type='trigger' AND tbl_name='code_nodes' ORDER BY name"
+        ).fetchall()
+        cross = conn.execute(
+            """SELECT count(*) FROM code_edges e
+               JOIN code_nodes s ON s.node_id=e.src JOIN code_nodes d ON d.node_id=e.dst
+               WHERE e.kind IN ('guard','flag','storage_key','query_param','inner','event')
+                 AND s.rel_path LIKE 'Widget%.tsx' AND s.rel_path != d.rel_path"""
+        ).fetchone()[0]
+        assert cross == 0
+        # Incremental sync must execute zero trigger DDL statements.
+        ddl_ops: list[int] = []
+
+        def auth(action: int, *_args: object) -> int:
+            if action in {sqlite3.SQLITE_CREATE_TRIGGER, sqlite3.SQLITE_DROP_TRIGGER}:
+                ddl_ops.append(action)
+            return sqlite3.SQLITE_OK
+
+        (web / "Widget0.tsx").write_text(
+            "export function Widget0({ready}) {\n"
+            "  if (!ready) return null;\n"
+            "  function handleClick() { return 2; }\n"
+            "  return <button onClick={handleClick} />;\n"
+            "}\n"
+        )
+        conn.set_authorizer(auth)
+        try:
+            sync.sync_repos(conn, cfg.repos, full=False)
+        finally:
+            conn.set_authorizer(None)
+        assert not ddl_ops
+
+        # Full sync pauses triggers, rebuilds FTS cleanly, restores identical trigger SQL,
+        # and keeps concurrent snapshots valid.
+        with db.snapshot(db_path, seconds=2.0) as reader:
+            assert reader.execute("SELECT count(*) FROM code_nodes").fetchone()[0] > 0
+            sync.sync_repos(conn, cfg.repos, full=True)
+            assert reader.execute("SELECT count(*) FROM code_nodes").fetchone()[0] > 0
+        after_triggers = conn.execute(
+            "SELECT name, sql FROM sqlite_schema WHERE type='trigger' AND tbl_name='code_nodes' ORDER BY name"
+        ).fetchall()
+        assert after_triggers == before_triggers
+        conn.execute("INSERT INTO code_fts(code_fts) VALUES('integrity-check')")
+        db.validate_map(conn)
+        plan_name = " ".join(
+            r[3]
+            for r in conn.execute(
+                "EXPLAIN QUERY PLAN SELECT node_id FROM code_nodes WHERE name='Widget0' COLLATE NOCASE"
+            )
+        )
+        plan_path = " ".join(
+            r[3]
+            for r in conn.execute(
+                "EXPLAIN QUERY PLAN SELECT node_id FROM code_nodes WHERE rel_path='Widget0.tsx'"
+            )
+        )
+        assert "nodes_name_ci" in plan_name and "nodes_rel_path" in plan_path
