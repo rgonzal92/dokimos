@@ -192,7 +192,9 @@ async def browser_page(
 
 
 def _eligible(url: str, app: App) -> bool:
-    return app.allowed(url) and not re.search(r"/(?:log[-_]?out|sign[-_]?out|login|sign[-_]?in)\b", url, re.I)
+    return app.allowed(url) and not re.search(
+        r"/(?:log[-_]?out|sign[-_]?out|login|sign[-_]?in)(?:/|$)", urlsplit(url).path, re.I
+    )
 
 
 async def verify_page(page: Page, app: App) -> str:

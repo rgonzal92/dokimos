@@ -216,6 +216,14 @@ async def test_bad_messages_and_recovery(tmp_path: Path) -> None:
         assert (await client.request("ping"))["result"] == {}
 
 
+async def test_oversized_line_recovers(tmp_path: Path) -> None:
+    async with launch(tmp_path) as client:
+        client.writer.write(b"x" * (1024 * 1024 + 50) + b"\n")
+        reply = msgspec.json.decode(await asyncio.wait_for(client.reader.readline(), 2))
+        assert reply["error"]["code"] == -32600 and reply["id"] is None
+        assert (await client.request("ping"))["result"] == {}
+
+
 async def test_argument_hints_do_not_echo_input(tmp_path: Path) -> None:
     called: list[Command] = []
 

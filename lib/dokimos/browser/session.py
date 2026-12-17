@@ -181,9 +181,17 @@ class LivePage:
         if self._location[0] == url:
             return self._location
         route = normalize_route(url)
-        with db.write(self.conn):
-            page_id = nav.ensure_page(self.conn, route)
-            nav.learn_route_sample(self.conn, route, url, "browser")
+        row = self.conn.execute("SELECT page_id FROM pages WHERE route_pattern=?", (route,)).fetchone()
+        try:
+            with db.write(self.conn, busy_ms=100):
+                page_id = int(row[0]) if row else nav.ensure_page(self.conn, route)
+                nav.learn_route_sample(self.conn, route, url, "browser")
+        except sqlite3.Error as exc:
+            if not db.busy(exc):
+                raise
+            if not row:
+                return url, route, 0
+            page_id = int(row[0])
         self._location = url, route, page_id
         return self._location
 

@@ -54,6 +54,7 @@ class Monitor:
         self._listening = False
         self._closed = False
         self._windows: CDPSession | None = None
+        self._popup_pending = False
         self._last = time.monotonic()
         page.on("console", self._console)
         page.on("pageerror", lambda error: self._report("page", f"pageerror {error.message}"))
@@ -79,7 +80,7 @@ class Monitor:
             self._context.remove_listener("page", self._extra_page)
             self._listening = False
         if self._windows is not None:
-            self._windows.remove_listener("Page.windowOpen", self._extra_page)
+            self._windows.remove_listener("Page.windowOpen", self._window_open)
             self._windows = None
 
     @contextmanager
@@ -111,14 +112,19 @@ class Monitor:
         if self._windows is None:
             # Chrome signals the request before Playwright can confirm the popup's first response.
             windows = await page.context.new_cdp_session(page)
-            windows.on("Page.windowOpen", self._extra_page)
+            windows.on("Page.windowOpen", self._window_open)
             await windows.send("Page.enable")
             self._windows = windows
 
     def _extra_page(self, _: object) -> None:
         self.stopped = True
 
+    def _window_open(self, _: object) -> None:
+        self._popup_pending = True
+        self.stopped = True
+
     def _popup(self, child: Page) -> None:
+        self._popup_pending = False
         self.stopped = True
         self._document("popup")
 
@@ -239,7 +245,7 @@ class Monitor:
         start = time.monotonic()
         while time.monotonic() - start < 2:
             quiet = time.monotonic() - max(start, self._last)
-            awaiting_popup = self.stopped and "popup" not in self._counts
+            awaiting_popup = self._popup_pending
             if not awaiting_popup and not self._pending and not self._reading and quiet >= 0.05:
                 return
             await asyncio.sleep(0.01)

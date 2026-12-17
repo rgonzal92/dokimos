@@ -37,6 +37,17 @@ def test_application_origins() -> None:
     assert not APP.allowed("https://login.example.test/")
 
 
+def test_login_route_detection() -> None:
+    assert auth._eligible("https://app.example.test/dashboard", APP)
+    assert auth._eligible("https://app.example.test/?next=/login", APP)
+    assert auth._eligible("https://app.example.test/dashboard#/login", APP)
+    assert auth._eligible("https://app.example.test/settings/sign-in-methods", APP)
+    assert auth._eligible("https://app.example.test/login-page", APP)
+    assert not auth._eligible("https://app.example.test/login", APP)
+    assert not auth._eligible("https://app.example.test/logout/confirm", APP)
+    assert not auth._eligible("https://app.example.test/sign_in", APP)
+
+
 def test_profile_identity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     with auth.profile(CFG, True) as path:
         assert path.parent == auth.private_dir() / "profiles" and len(path.name) == 64

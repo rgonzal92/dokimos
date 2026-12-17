@@ -80,6 +80,22 @@ def test_shared_impact(tmp_path: Path) -> None:
             compute_impact(conn, "/orders", 0)
 
 
+def test_deep_paths_report_partial(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    web = tmp_path / "web"
+    for i in range(7):
+        child = f"C{i + 1}" if i < 6 else "Leaf"
+        source = f"import {{{child}}} from './{child}'\n" if i < 6 else "import {Leaf} from './Leaf'\n"
+        (web / f"C{i}.tsx").write_text(source + f"export function C{i}(){{return <{child}/>}}")
+    (web / "Leaf.tsx").write_text("export function Leaf(){return <span/>}")
+    (web / "deep.tsx").write_text("import {C0} from './C0'\nconst r=<Route path='/deep' element={<C0/>}/>")
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        impact = compute_impact(conn, "Leaf")
+        assert not impact.pages
+        assert "partial: paths deeper than 6 links not checked" in "\n".join(impact.chain)
+
+
 def test_commands(tmp_path: Path) -> None:
     workspace(tmp_path)
     assert "parsed=8" in command(tmp_path, "map", "sync", "--full")

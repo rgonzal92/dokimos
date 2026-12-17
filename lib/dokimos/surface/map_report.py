@@ -112,7 +112,7 @@ def warning_page(
 
 def breakdown(conn: sqlite3.Connection, repos: Iterable[str], source: int | None = None) -> list[str]:
     groups = sorted(store.warning_groups(conn, repos, source).items())
-    visible = groups[:20] if source is None and len(groups) > 21 else groups
+    visible = groups[:20] if source is None and len(groups) > 20 else groups
     rows = [
         f"Source {n} {ext} {kind}={files.total()} ({reason})" for (n, ext, kind, reason), files in visible
     ]
