@@ -2211,14 +2211,17 @@ async def test_short_refs_travel_with_snapshot_id(app: Harness) -> None:
     assert not missing.ok and "snapshot_id" in str(missing.error)
     mixed = await app.act([Step("click", "s1:" + button)], snapshot_id=snapshot_id)
     assert not mixed.ok and "snapshot_id" in str(mixed.error)
-    scoped = await app.snapshot(scope=ref(tree, "main"), snapshot_id=snapshot_id)
+    main = re.search(r"(?m)^ *(e\d+) main", tree)
+    assert main
+    scoped = await app.snapshot(scope=main[1], snapshot_id=snapshot_id)
     assert scoped.splitlines()[0] != first and "button Count" in scoped
     with pytest.raises(ValueError, match="Stale reference"):
         await app.snapshot(scope=button, snapshot_id=snapshot_id)
-    stale = await app.act([Step("click", button)], snapshot_id=snapshot_id)
-    assert not stale.ok and "Stale reference (" in str(stale.error)
+    # A stale snapshot_id stops the whole call, including steps that use no ref.
+    stale = await app.act([Step("click", "text:Count"), Step("click", button)], snapshot_id=snapshot_id)
+    assert not stale.ok and stale.steps_completed == 0 and "Stale reference (" in str(stale.error)
     assert await app.page.evaluate("hits") == 2
-    newer = (await app.snapshot()).splitlines()[0].removeprefix("snapshot=")
+    newer = snapshot_id_of(await app.snapshot())
     assert (await app.act([HOME])).ok
     for old in (snapshot_id, newer):
         gone = await app.act([Step("click", "e1")], snapshot_id=old)
@@ -2227,4 +2230,9 @@ async def test_short_refs_travel_with_snapshot_id(app: Harness) -> None:
     assert isinstance(inline.snapshot, str) and inline.snapshot.startswith("snapshot=s")
     pages = await app.snapshot(max_lines=2)
     cursor = pages.split("next=")[1].split()[0]
-    assert (await app.snapshot(cursor=cursor)).splitlines()[0] == pages.splitlines()[0]
+    # With a cursor, snapshot_id is ignored and the cursor rules apply.
+    with pytest.raises(ValueError, match="Use cursor alone"):
+        await app.snapshot(scope="e1", cursor=cursor)
+    with pytest.raises(ValueError, match="Use cursor alone"):
+        await app.snapshot(scope="e1", cursor=cursor, snapshot_id="x")
+    assert (await app.snapshot(cursor=cursor, snapshot_id="x")).splitlines()[0] == pages.splitlines()[0]
