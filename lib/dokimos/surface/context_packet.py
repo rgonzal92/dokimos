@@ -23,6 +23,7 @@ SECTIONS = (
     ("Impacted Pages & Iframes (with sample URLs)", 600),
     ("Component-to-Backend Chain (repo:path:line)", 1100),
     ("Validation Constraints, Guards & Feature Flags (Edge-Case Seeds)", 850),
+    ("Rules and Prerequisites", 1440),
     ("Cached Locators (effects unknown)", 500),
     ("Known Open Findings", 350),
 )
@@ -188,7 +189,13 @@ def _render(
     )
     if not key:
         targets = [target]
-    impact = store.compute_impact(conn, config, targets) if has_map and conn is not None else store.Impact()
+    impact, unread = store.Impact(), ""
+    if has_map and conn is not None:
+        try:
+            entries = store.read_declarations(conn, config)
+        except (ValueError, OSError):
+            entries, unread = [], "Declarations unreadable. Run trace."
+        impact = store.compute_impact(conn, config, targets, declared=entries)
     brief = []
     if (key or paste is not None) and not ticket.failed:
         state = (
@@ -227,7 +234,8 @@ def _render(
     if key and targets and not touched:
         files = ["Keyword matches only. Impact is tentative.", *dict.fromkeys(targets)]
     rules = _fit_rules([map_state.warning, *impact.rules], SECTIONS[4][1])
-    bodies = (brief, files, pages, impact.chain, rules, controls, bugs)
+    prerequisites = _fit_rules([unread, *impact.prerequisites], SECTIONS[5][1])
+    bodies = (brief, files, pages, impact.chain, rules, prerequisites, controls, bugs)
     body = "\n\n".join(
         f"## {title}\n"
         + fence(

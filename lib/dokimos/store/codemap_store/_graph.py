@@ -767,6 +767,20 @@ class WorkspaceView(msgspec.Struct, frozen=True):
     gaps: tuple[IssueTag, ...]
 
 
+def _declarations(
+    conn: sqlite3.Connection, cfg: WorkspaceConfig, roots: dict[str, Path], env: _evidence.WorkspaceEnv
+) -> tuple[list[tuple[_evidence.Entry, str]], list[_evidence.EvidenceGap]]:
+    configured = {repo.id: Path(repo.root).expanduser() for repo in cfg.repos}
+    return _evidence.read_entries(conn, roots, cfg.knowledge, configured, env)
+
+
+def read_declarations(
+    conn: sqlite3.Connection, cfg: WorkspaceConfig, env: _evidence.WorkspaceEnv = _evidence.DEFAULT_ENV
+) -> list[tuple[_evidence.Entry, str]]:
+    """The published Evidence Declarations Trace would use, each with its label."""
+    return _declarations(conn, cfg, store.check_workspace(conn, cfg)[1], env)[0]
+
+
 def open_workspace(
     conn: sqlite3.Connection,
     cfg: WorkspaceConfig,
@@ -783,8 +797,7 @@ def open_workspace(
         gaps.append(("Historical only. Source offline.", 1, "offline"))
     if db.meta(conn, "knowledge:gaps") not in ("", "[]"):
         gaps.append(("Missing or stale evidence input. Check declarations.", 2, "stale"))
-    configured = {repo.id: Path(repo.root).expanduser() for repo in cfg.repos}
-    entries, entry_gaps = _evidence.read_entries(conn, roots, cfg.knowledge, configured, env)
+    entries, entry_gaps = _declarations(conn, cfg, roots, env)
     gaps.extend((g.text, 1 if g.flag == "withheld" else 2, g.flag) for g in entry_gaps)
     graph = SourceGraph(
         conn, generation, max_nodes=max_nodes, max_links=max_links, check=check, compress=compress

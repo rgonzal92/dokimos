@@ -27,6 +27,7 @@ from dokimos.store.codemap_store._evidence import Entry as Entry
 from dokimos.store.codemap_store._evidence import Record as Record
 from dokimos.store.codemap_store._evidence import WorkspaceEnv as WorkspaceEnv
 from dokimos.store.codemap_store._evidence import check_label as check_label
+from dokimos.store.codemap_store._evidence import format_claim as format_claim
 
 type Seeds = list[tuple[str, Locator]]
 type TsCache = dict[str, tuple[str, int, dict[str, bool]]]
@@ -1577,6 +1578,7 @@ from dokimos.store.codemap_store._graph import Partial as Partial  # noqa: E402
 from dokimos.store.codemap_store._graph import SourceGraph as SourceGraph  # noqa: E402
 from dokimos.store.codemap_store._graph import StatusFlag as StatusFlag  # noqa: E402
 from dokimos.store.codemap_store._graph import open_workspace as open_workspace  # noqa: E402
+from dokimos.store.codemap_store._graph import read_declarations as read_declarations  # noqa: E402
 from dokimos.store.codemap_store._graph import words as words  # noqa: E402
 from dokimos.store.codemap_store._impact import Impact as Impact  # noqa: E402
 from dokimos.store.codemap_store._impact import ImpactedPage as ImpactedPage  # noqa: E402

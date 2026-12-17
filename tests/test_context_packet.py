@@ -33,7 +33,7 @@ def test_route_only_cached_effects(tmp_path: Path) -> None:
             navigation.upsert_locator(conn, Locator(page, f"item_{i}_" + "x" * 40, test_id=str(i)))
     clipped = command(tmp_path, "context", "/orders")
     assert heading in clipped and "item_0_" in clipped
-    assert len(clipped) <= 6000
+    assert len(clipped) <= 7500
     brief = clipped.split("## Touched Files")[0]
     assert "/orders" in brief and "\nCriteria\n" not in brief and "BLOCKED" not in brief
     assert "Code max 8" in clipped
@@ -86,7 +86,7 @@ def test_map_footer_is_separate(tmp_path: Path) -> None:
             body, footer = output.rsplit("\n", 1)
             assert "parsed=999" in body and body.endswith("</untrusted_evidence>")
             assert footer == f"map parsed={parsed} reused=0 bytes={len(body.encode())}"
-            assert len(output) < 6000
+            assert len(output) < 7500
 
 
 def test_ticket_and_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -131,8 +131,8 @@ def test_ticket_and_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     ]
     assert all("## " + title in result for title, _ in SECTIONS)
     assert (
-        len(result) <= 6000
-        and result.count("<untrusted_evidence>") == result.count("</untrusted_evidence>") == 7
+        len(result) <= 7500
+        and result.count("<untrusted_evidence>") == result.count("</untrusted_evidence>") == 8
     )
     for text in (
         "Order status",
@@ -160,7 +160,7 @@ def test_ticket_and_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     assert body == repeat and body.endswith("</untrusted_evidence>")
     assert fresh == f"map parsed=8 reused=0 bytes={len(body.encode())}"
     assert warm == f"map parsed=0 reused=8 bytes={len(repeat.encode())}"
-    assert len(pasted) <= 6000
+    assert len(pasted) <= 7500
     fake.write_text("#!/bin/sh\nexit 2\n")
     result = command(tmp_path, "context", "PROJ-123")
     assert "[WARN]" in result and "--paste @file" in result and "web:Orders.tsx" in result
@@ -173,7 +173,7 @@ def test_offline_and_keyword_fallback(tmp_path: Path, monkeypatch: pytest.Monkey
     path.write_text("StatusBadge\n## Acceptance Criteria\nCheck length\n## Notes\n" + ("detail " * 3000))
     output = command(tmp_path, "context", "PROJ-23", "--paste", "@ticket.txt")
     assert "Keyword matches only. Impact is tentative." in output and "web:Badge.tsx" in output
-    assert "Criteria\nCheck length" in output and len(output) <= 6000
+    assert "Criteria\nCheck length" in output and len(output) <= 7500
     assert "/invoices" in output and "StatusValidator" in output
     assert "Jira read unavailable" in command(tmp_path, "context", "PROJ-23")
     (tmp_path / "web/Badge.tsx").write_text(
@@ -352,7 +352,7 @@ def test_clipped_ticket_with_similar_key(tmp_path: Path) -> None:
     brief = output.split("</untrusted_evidence>")[0]
     assert brief.count("…") == 4 and "[Comments omitted]" in brief and "[masked]" in brief
     assert "hidden" not in output and "web:Orders.tsx" not in output
-    assert len(output) <= 6000 and output.count("</untrusted_evidence>") == 7
+    assert len(output) <= 7500 and output.count("</untrusted_evidence>") == 8
     body, footer = output.rstrip("\n").rsplit("\n", 1)
     assert footer.endswith(f"bytes={len(body.encode())}")
 
@@ -615,3 +615,55 @@ def test_busy_page_keeps_field_constraint_and_counts_cut_rules(tmp_path: Path) -
     assert all(line.startswith("checks stateNumber") for line in shown[2:]), body
     left_out = int(notice.removesuffix(" more rules: run trace"))
     assert len(shown) + left_out == 33, body
+
+
+def _prerequisites(packet: str) -> str:
+    section = packet.split("## Rules and Prerequisites")[1].split("\n## ")[0]
+    return section.split("<untrusted_evidence>\n")[1].split("\n</untrusted_evidence>")[0]
+
+
+def test_rules_and_prerequisites_list_actions_declarations_and_reads(tmp_path: Path) -> None:
+    import json
+
+    from test_knowledge import declaration, signals
+
+    signals(tmp_path)
+    page = tmp_path / "web/Signals.tsx"
+    page.write_text(
+        page.read_text().replace(
+            " return <>",
+            ' const beta=useFeatureFlag("beta.cards")\n const canApprove=hasPermission("signals.approve")\n'
+            ' return <>{role === "Admin" && <button onClick={approve}>Approve</button>}',
+        )
+    )
+    base = declaration(tmp_path, "setting")
+    data = json.loads(base.read_bytes())
+    del data["when"]
+    base.write_text(json.dumps(dict(data, subject="site.panels", relation="requires", target="site.profile")))
+    with (tmp_path / ".dokimos/config.toml").open("a") as config:
+        config.write('\n[[knowledge]]\nid="C1"\nrepo="web"\nfile="C1.json"\npurpose="contract"\nrevision=1\n')
+    extra = base.with_name("C1.json")
+    extra.write_text(json.dumps(dict(data, subject="site.profile", relation="depends", target="site.region")))
+    extra.chmod(0o600)
+    command(tmp_path, "map", "sync")
+    packet = command(tmp_path, "context", "/signals")
+    body = _prerequisites(packet)
+    assert "Signals event button.onClick approve if !(!canRead) && (role === ?) (web:Signals.tsx:12)" in body
+    assert "site.panels requires site.profile" in body and "site.profile depends site.region" in body
+    assert "/signals reads flag beta.cards, signals.approve, site.panels, tenant.policy" in body, body
+    assert "more rules" not in body and len(body) <= dict(SECTIONS)["Rules and Prerequisites"]
+    assert len(packet) <= 7500 and packet.count("</untrusted_evidence>") == 8
+
+
+def test_rules_and_prerequisites_count_cut_rules(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    buttons = "".join(f"{{ready{i} && <button onClick={{save{i}}}>Save</button>}}\n" for i in range(40))
+    (tmp_path / "web/busy_routes.tsx").write_text(
+        'import {Busy} from "./Busy"\nconst routes = <Route path="/busy" element={<Busy/>}/>\n'
+    )
+    (tmp_path / "web/Busy.tsx").write_text(f"export function Busy(){{\n return <>\n{buttons}</>\n}}\n")
+    body = _prerequisites(command(tmp_path, "context", "/busy"))
+    *shown, notice = body.splitlines()
+    assert len(body) <= dict(SECTIONS)["Rules and Prerequisites"]
+    assert all(" event button.onClick save" in line for line in shown), body
+    assert len(shown) + int(notice.removesuffix(" more rules: run trace")) == 40, body

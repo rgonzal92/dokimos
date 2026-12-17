@@ -10,15 +10,12 @@ import msgspec
 
 from dokimos.core.endpoints import declared_page_route, normalize_route
 from dokimos.core.models import Effect, Symbol
-from dokimos.core.sanitize import PRIVATE, describe_rule, evidence_text, fence, readable, shown_pattern
+from dokimos.core.sanitize import PRIVATE, describe_rule, evidence_text, fence, shown_pattern
 from dokimos.core.sanitize import shown as safe
-from dokimos.store.codemap_store import Entry, GapTier, StatusFlag
+from dokimos.store.codemap_store import GapTier, StatusFlag
 from dokimos.store.db import fingerprint
 
 STATUS_ORDER: tuple[StatusFlag, ...] = ("offline", "stale", "withheld", "ambiguous", "competing", "conflict")
-_EFFECT_ACTIONS = frozenset(
-    "event transition calls sets reads writes renders binds displays requests handles throws returns".split()
-)
 
 
 class Budget(msgspec.Struct, frozen=True):
@@ -65,29 +62,8 @@ def format_rules(item: Symbol) -> list[str]:
     return [describe_rule(field, kind, value) for field, kind, value in item.rules]
 
 
-def describe_effect(effect: Effect) -> tuple[str, bool]:
-    if effect.action not in _EFFECT_ACTIONS:
-        raise ValueError("Invalid effect")
-    detail = " ".join(filter(None, [effect.action, effect.subject, effect.value]))
-    if effect.when:
-        detail += " if " + effect.when
-    shown_detail = readable(detail)
-    return (shown_detail, False) if shown_detail else ("condition or effect withheld", True)
-
-
 def has_unknown(effect: Effect) -> bool:
     return any("?" in part.replace("??", "") for part in (effect.subject, effect.value, effect.when))
-
-
-def format_claim(entry: Entry, label: str) -> str:
-    f = entry.fact
-    scope = "/".join(filter(None, [f.scope, f.role, f.build]))
-    bound = f" {f.bound}" if f.bound is not None else ""
-    cond = " if " + f.when.render() if f.when else ""
-    return (
-        f"{label} [{entry.spec.id} {scope}] {safe(f.subject)} {f.relation} {f.target}{bound}{cond}"
-        f" because {f.reason} ({safe((entry.spec.source_repo or entry.spec.repo) + ':' + f.source)}:{f.line})"
-    )
 
 
 def format_reply(

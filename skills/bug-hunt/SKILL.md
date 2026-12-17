@@ -15,7 +15,7 @@ disable-model-invocation: true
    Avoid repository-wide searches. Use at most 3 targeted reads within 40 lines each of cited repo:path:line. Extra lookups only per guide. Use `map_query` or saved find/trace for gaps. Never sync twice.
 2. Trace each feature to its source rule. Use only authorized local context or a supplied copy for linked stories.
    Before any browser call, including reset or live auth, create a new private report under `.dokimos/runs/`. Use `bug-hunt-<slug>-<unique>.md` with a safe name. Never follow symlinks or overwrite. Choose a fresh name on collision.
-   Write prerequisites now. Define terms, cite requirements and source separately, and label assumptions and conflicts.
+   Write prerequisites now, from the context's Rules and Prerequisites first. Read source only for Gaps. Define terms, cite requirements and source separately, and label assumptions and conflicts.
    Record missing links, stale sources, staging Agency, role, sign-in, flags, safe data, route, effects and a unique ready marker.
    For cross-view claims, follow `${CLAUDE_PLUGIN_ROOT}/skills/test/verification.md` and write the Affected Views table. Otherwise stay local to the requested view.
    Record installed version and build from `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" doctor`. Record active build and application revision separately. Mark pending or unknown until observed. Block build-dependent claims on mismatch.
