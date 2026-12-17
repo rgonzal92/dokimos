@@ -21,7 +21,6 @@ from playwright.async_api import TimeoutError as BrowserTimeout
 from dokimos.browser import auth, locators
 from dokimos.browser.monitors import Monitor
 from dokimos.browser.snapshot import Snapshot as View
-from dokimos.browser.snapshot import qualify
 from dokimos.core.config import FieldRule, WorkspaceConfig, load_config
 from dokimos.core.endpoints import normalize_route
 from dokimos.core.models import Act, Command, MacroStep, Outcome, Reset, Snapshot, StepResult, opt_str
@@ -99,18 +98,6 @@ def validate_act(cmd: Act) -> str | None:
             if step.op == "press" and scope is not None:
                 return "Scoped press needs a target and a key in value."
     return None
-
-
-def _qualified(cmd: Act) -> Act:
-    steps = [
-        msgspec.structs.replace(
-            step,
-            target=step.target if step.op in ("goto", "eval") else qualify(step.target, cmd.snapshot_id),
-            scope=qualify(scope, cmd.snapshot_id) if isinstance(scope := step.scope, str) else scope,
-        )
-        for step in cmd.steps
-    ]
-    return msgspec.structs.replace(cmd, steps=steps)
 
 
 class LivePage:
@@ -210,10 +197,14 @@ class LivePage:
             intents = []
             if cmd.cursor is None and cmd.find is None:
                 intents = [item.intent for item in nav.list_locators(self.conn, self._current_location()[2])]
-            # A cursor already names its snapshot, so snapshot_id is ignored and the cursor rules apply.
-            scope = cmd.scope if cmd.cursor is not None else qualify(cmd.scope, cmd.snapshot_id)
             text = await self._view.capture(
-                intents, scope, cmd.max_lines, cmd.cursor, cmd.find, rule=self._capture_rule()
+                intents,
+                cmd.scope,
+                cmd.max_lines,
+                cmd.cursor,
+                cmd.find,
+                rule=self._capture_rule(),
+                snapshot_id=cmd.snapshot_id,
             )
             if reason := self.health_error():
                 return Outcome(error=reason)
@@ -221,9 +212,7 @@ class LivePage:
         reason = self.health_error(check_url=False) or validate_act(cmd)
         if not reason:
             try:
-                if (qualified := _qualified(cmd)) != cmd and cmd.snapshot_id:
-                    self._view.require_current(cmd.snapshot_id)
-                cmd = qualified
+                cmd = self._view.qualify(cmd)
             except ValueError as exc:
                 reason = str(exc)
         if reason:
