@@ -589,3 +589,29 @@ def test_context_no_sync_read_only_missing_and_stale(tmp_path: Path) -> None:
     stale = command(tmp_path, "context", "--no-sync", "/orders")
     assert "Saved map needs refresh. Run /dokimos:map." in stale
     assert "\nmap stale bytes=" in stale
+
+
+def test_busy_page_keeps_field_constraint_and_counts_cut_rules(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    conditions = "".join(f" if (stateNumber{i} > limitNumber{i}) setValue{i}(0)\n" for i in range(30))
+    (tmp_path / "web/busy_routes.tsx").write_text(
+        'import {Busy} from "./Busy"\nconst routes = <Route path="/busy" element={<Busy/>}/>\n'
+    )
+    (tmp_path / "web/Aside.tsx").write_text(
+        "export function Aside(){\n if (deepCondition) reset()\n return <i/>\n}\n"
+    )
+    (tmp_path / "web/Busy.tsx").write_text(
+        'import {Aside} from "./Aside"\nexport function Busy(){\n'
+        + conditions
+        + " const form = z.object({amount: z.number().max(500)})\n return <Aside/>\n}\n"
+    )
+    packet = command(tmp_path, "context", "/busy")
+    section = packet.split("## Validation Constraints")[1].split("## Cached Locators")[0]
+    body = section.split("<untrusted_evidence>\n")[1].split("\n</untrusted_evidence>")[0]
+    *shown, notice = (line for line in body.splitlines() if not line.startswith("unresolved="))
+    assert len(body) <= dict(SECTIONS)["Validation Constraints, Guards & Feature Flags (Edge-Case Seeds)"]
+    # The schema gives two field Constraints; the Page's own conditions outrank the child's.
+    assert [line.split(" (")[0] for line in shown[:2]] == ["amount max 500", "amount required"], body
+    assert all(line.startswith("checks stateNumber") for line in shown[2:]), body
+    left_out = int(notice.removesuffix(" more rules: run trace"))
+    assert len(shown) + left_out == 33, body
