@@ -3,11 +3,12 @@
 import time
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
 from dokimos.codemap.sync import sync_repos
-from dokimos.store import db
+from dokimos.store import codemap_store, db
 from dokimos.store.codemap_store import compute_impact
 from sample_code import command, history, noisy_workspace, workspace
 
@@ -78,6 +79,26 @@ def test_shared_impact(tmp_path: Path) -> None:
         assert not compute_impact(conn, config, "absent").pages
         with pytest.raises(ValueError):
             compute_impact(conn, config, "/orders", 0)
+
+
+def test_impact_skips_unrelated_links(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    (tmp_path / "web/Unused.tsx").write_text("function Unused(){return <StatusBadge/>}")
+    with closing(db.connect(tmp_path / "index.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        unused = conn.execute("SELECT node_id FROM code_nodes WHERE name='Unused'").fetchone()[0]
+        with patch.object(codemap_store, "load_links", wraps=codemap_store.load_links) as load:
+            assert compute_impact(conn, cfg, "absent") == codemap_store.Impact()
+            assert all(not call.args[1] for call in load.call_args_list)
+            assert compute_impact(conn, cfg, "/orders").pages
+            assert all(unused not in call.args[1] for call in load.call_args_list)
+        (tmp_path / "web/tsconfig.json").write_text('{"compilerOptions":{"paths":{"ui/*":["./missing/*"]}}}')
+        (tmp_path / "web/Unused.tsx").write_text(
+            "import {Absent} from 'ui/Absent'\nfunction Unused(){return <Absent/>}"
+        )
+        sync_repos(conn, cfg.repos)
+        warning = compute_impact(conn, cfg, "Absent")
+        assert not warning.pages and warning.chain[0].startswith("configured alias unresolved")
 
 
 def test_deep_paths_report_partial(tmp_path: Path) -> None:
