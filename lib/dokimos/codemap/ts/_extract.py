@@ -19,11 +19,59 @@ from dokimos.codemap.ts._modules import (
 from dokimos.core.models import Effect, Symbol
 
 READS = {
-    "flag": r"""(?:use(?:Feature)?Flag|isEnabled|hasFeature|isFeatureEnabled)\(['"]([\w.-]+)""",
-    "query_param": r"""(?:params|searchParams|query|URLSearchParams\([^)]*\))\.get\(['"]([\w.-]+)""",
-    "storage_key": r"""(?:local|session)Storage\.getItem\(['"]([\w.-]+)""",
-    "store": r"\buse(\w*Store)\(",
+    "flag": re.compile(
+        r"""(?:use(?:Feature)?Flag|isEnabled|hasFeature|isFeatureEnabled)\(['"]([\w.-]+)""", re.I
+    ),
+    "query_param": re.compile(
+        r"""(?:params|searchParams|query|URLSearchParams\([^)]*\))\.get\(['"]([\w.-]+)""", re.I
+    ),
+    "storage_key": re.compile(r"""(?:local|session)Storage\.getItem\(['"]([\w.-]+)""", re.I),
+    "store": re.compile(r"\buse(\w*Store)\(", re.I),
 }
+_JSX_TAG = re.compile(r"<([A-Z]\w*)")
+_ZOD_RULE = re.compile(r"\.(min|max|regex|required|nonempty)\(([^)]*)\)")
+_FORM_RULE = re.compile(r"\b(required|min|max|pattern)\s*:\s*([^,}]+)")
+_OWNER_KINDS = frozenset({"function_declaration", "class_declaration", "variable_declarator"})
+_DECL_KINDS = (
+    "function_declaration class_declaration abstract_class_declaration variable_declarator enum_declaration"
+).split()
+_SCAN_KINDS = (
+    "object jsx_opening_element jsx_self_closing_element call_expression member_expression pair if_statement"
+).split()
+
+
+def _extract_graphql_literal(node: SgNode, literal: SgNode, imports: dict[str, str]) -> list[Symbol]:
+    lit_text = literal.text()
+    lit_line = literal.range().start.line + 1
+    substitutions = []
+    if literal.kind() == "template_string":
+        parts = list(lit_text[1:-1])
+        for sub in literal.children():
+            if sub.kind() == "template_substitution":
+                expr = [x for x in sub.children() if x.is_named()]
+                substitutions.append(
+                    expr[0].text() if len(expr) == 1 and expr[0].kind() == "identifier" else "?"
+                )
+                start = sub.range().start.index - literal.range().start.index - 1
+                for i in range(start, start + len(sub.text())):
+                    if parts[i] != "\n":
+                        parts[i] = " "
+        source_doc = "".join(parts)
+    else:
+        source_doc = lit_text[1:-1].replace("\\n", "\n").replace("\\r", "\r").replace("\\t", "\t")
+    doc = node.parent()
+    var = doc.field("name") if doc and doc.kind() == "variable_declarator" else None
+    found = []
+    for document in graphql.extract(source_doc, lit_line - 1):
+        if document.kind in ("operation", "fragment"):
+            document.owner = str(lit_line)
+            if var:
+                document.aliases = [var.text()]
+            document.fragments = [imports.get(x, x) for x in substitutions]
+            if "?" in substitutions:
+                document.issues.append("unsupported fragment interpolation")
+        found.append(document)
+    return found
 
 
 def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]:
@@ -44,18 +92,7 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
         if handle in bindings.wrapped and ref == bindings.lazy.get(handle, imports.get(handle)):
             owner.wrapped[ref] = bindings.wrapped[handle]
 
-    declarations = root.find_all(
-        any=[
-            {"kind": k}
-            for k in (
-                "function_declaration",
-                "class_declaration",
-                "abstract_class_declaration",
-                "variable_declarator",
-                "enum_declaration",
-            )
-        ]
-    )
+    declarations = root.find_all(any=[{"kind": k} for k in _DECL_KINDS])
     counts = Counter(ident.text() for d in declarations if (ident := d.field("name")))
     scopes: dict[str, dict[int, str]] = {}
     for decl in declarations:
@@ -76,7 +113,7 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
             "function_declaration",
             "function_expression",
             "arrow_function",
-        } and not re.fullmatch(r"(?:[A-Z]|use[A-Z]).*|\w+(?:Schema|Store)", ident.text()):
+        } and not re.fullmatch(r"(?:[A-Z]|use[A-Z]).*|\w+(?:Schema|Store)", name):
             if (
                 name in bindings.exports
                 and name not in bindings.documents
@@ -129,35 +166,35 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
     module_symbol = Symbol("module", "module", 1)
     routes: set[int] = set()
     computed: set[int] = set()
-    for node in root.find_all(
-        any=[
-            {"kind": k}
-            for k in (
-                "object",
-                "jsx_opening_element",
-                "jsx_self_closing_element",
-                "call_expression",
-                "member_expression",
-                "pair",
-                "if_statement",
-                "identifier",
-            )
-        ]
-    ):
-        line = node.range().start.line + 1
-        if node.kind() in ("jsx_opening_element", "jsx_self_closing_element", "identifier") and any(
-            a.range().start.index in routes
-            and a.kind() != "object"
-            or a.kind() == "pair"
-            and a.text().startswith(("element:", "Component:"))
-            for a in node.ancestors()
-        ):
-            continue
-        owner = next(
-            (owners[i] for a in node.ancestors() if (i := a.range().start.index) in owners), module_symbol
-        )
+    kinds = (*_SCAN_KINDS, "identifier") if imports else _SCAN_KINDS
+    for node in root.find_all(any=[{"kind": k} for k in kinds]):
         kind = node.kind()
-        text = node.text()
+        text = node.text() if kind == "identifier" else ""
+        if kind == "identifier" and text not in imports:
+            continue
+        check_route = kind in ("jsx_opening_element", "jsx_self_closing_element", "identifier")
+        skip, owner = False, module_symbol
+        for a in node.ancestors():
+            akind = a.kind()
+            if check_route and (
+                (routes and akind != "object" and a.range().start.index in routes)
+                or (akind == "pair" and (k := a.field("key")) and k.text() in ("element", "Component"))
+            ):
+                skip = True
+                break
+            if kind == "identifier" and (
+                akind == "import_statement" or (computed and a.range().start.index in computed)
+            ):
+                skip = True
+                break
+            if owner is module_symbol and akind in _OWNER_KINDS:
+                if found_owner := owners.get(a.range().start.index):
+                    owner = found_owner
+                    if not check_route:
+                        break
+        if skip:
+            continue
+        line = node.range().start.line + 1
         if kind in ("jsx_opening_element", "jsx_self_closing_element", "object"):
             if found := behavior.route_info(node, bindings.routes):
                 path, branches, note = found
@@ -171,51 +208,19 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
                     if when:
                         route.effects.append(Effect(line, "renders", ref.rpartition("#")[2], when=when))
                 result.append(route)
-            elif tag_name := re.match(r"<([A-Z]\w*)", text):
-                reference_to(owner, tag_name[1], imports.get(tag_name[1], tag_name[1]))
-            elif re.search(r"\brequired\b", text) and (
-                field := re.search(r"""(?:name|id)=['"](\w+)""", text)
-            ):
-                owner.rules.append((field[1], "required", ""))
-        elif (
-            kind == "identifier"
-            and text in imports
-            and behavior.scoped(node, text, scopes) == text
-            and not node.inside(kind="import_statement")
-        ):
-            if not computed or not any(a.range().start.index in computed for a in node.ancestors()):
-                reference_to(owner, text, imports[text], "import")
+            elif kind != "object":
+                text = node.text()
+                if tag_name := _JSX_TAG.match(text):
+                    reference_to(owner, tag_name[1], imports.get(tag_name[1], tag_name[1]))
+                elif re.search(r"\brequired\b", text) and (
+                    field := re.search(r"""(?:name|id)=['"](\w+)""", text)
+                ):
+                    owner.rules.append((field[1], "required", ""))
+        elif kind == "identifier" and behavior.scoped(node, text, scopes) == text:
+            reference_to(owner, text, imports[text], "import")
         elif kind == "call_expression":
             if literal := gql_literal(node):
-                lit_text = literal.text()
-                lit_line = literal.range().start.line + 1
-                substitutions = []
-                if literal.kind() == "template_string":
-                    parts = list(lit_text[1:-1])
-                    for sub in literal.children():
-                        if sub.kind() == "template_substitution":
-                            expr = [x for x in sub.children() if x.is_named()]
-                            substitutions.append(
-                                expr[0].text() if len(expr) == 1 and expr[0].kind() == "identifier" else "?"
-                            )
-                            start = sub.range().start.index - literal.range().start.index - 1
-                            for i in range(start, start + len(sub.text())):
-                                if parts[i] != "\n":
-                                    parts[i] = " "
-                    source_doc = "".join(parts)
-                else:
-                    source_doc = lit_text[1:-1].replace("\\n", "\n").replace("\\r", "\r").replace("\\t", "\t")
-                doc = node.parent()
-                var = doc.field("name") if doc and doc.kind() == "variable_declarator" else None
-                for document in graphql.extract(source_doc, lit_line - 1):
-                    if document.kind in ("operation", "fragment"):
-                        document.owner = str(lit_line)
-                        if var:
-                            document.aliases = [var.text()]
-                        document.fragments = [imports.get(x, x) for x in substitutions]
-                        if "?" in substitutions:
-                            document.issues.append("unsupported fragment interpolation")
-                    result.append(document)
+                result.extend(_extract_graphql_literal(node, literal, imports))
                 continue
             fn_node = node.field("function")
             called = fn_node.text() if fn_node else ""
@@ -230,9 +235,7 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
             if doc_arg or called in bindings.operations:
                 owner.clients.append((line, called))
             if doc_arg:
-                ref = imports.get(doc_arg, doc_arg)
-                if doc_arg in bindings.documents:
-                    ref = "./#" + doc_arg
+                ref = "./#" + doc_arg if doc_arg in bindings.documents else imports.get(doc_arg, doc_arg)
                 owner.refs.append(("operation", ref))
             elif called in bindings.operations:
                 owner.refs.append(("operation", bindings.operations[called]))
@@ -245,6 +248,7 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
                     owner.refs.append(("operation", imports[called]))
                 else:
                     owner.issues.append("unresolved operation document")
+            text = node.text()
             if text.startswith("import("):
                 if target := LITERAL_IMPORT.fullmatch(text):
                     if owner.name not in bindings.lazy:
@@ -255,26 +259,26 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
                         Symbol("unresolved", f"dynamic import L{line}", line, reason="nonliteral import")
                     )
             for key, pattern in READS.items():
-                if match := re.match(pattern, text, re.I):
+                if match := pattern.match(text):
                     reference = imports.get("use" + match[1], match[1]) if key == "store" else match[1]
                     owner.refs.append((key, reference))
                     if key != "store":
                         result.append(Symbol(key, match[1], line))
-        elif kind == "member_expression" and (store := re.match(r"(\w*[Ss]tore)\.", text)):
+        elif kind == "member_expression" and (store := re.match(r"(\w*[Ss]tore)\.", node.text())):
             if store[1] not in imports and behavior.scoped(node, store[1], scopes):
                 owner.refs.append(("store", store[1]))
         elif kind == "if_statement" and (condition := node.field("condition")):
             owner.refs.append(("guard", condition.text()))
             result.append(Symbol("guard", condition.text(), line))
         elif kind == "pair" and (field_node := node.field("key")) and (value := node.field("value")):
-            field_name = field_node.text().strip("'\"")
-            for rule, arg in re.findall(r"\.(min|max|regex|required|nonempty)\(([^)]*)\)", value.text()):
+            field_name, val_text = field_node.text().strip("'\""), value.text()
+            for rule, arg in _ZOD_RULE.findall(val_text):
                 owner.rules.append(
                     (field_name, "required" if rule == "nonempty" else rule, arg.split(",")[0])
                 )
-            if re.match(r"z\.\w+\(", value.text()) and ".optional(" not in value.text():
+            if re.match(r"z\.\w+\(", val_text) and ".optional(" not in val_text:
                 owner.rules.append((field_name, "required", ""))
-            for rule, arg in re.findall(r"\b(required|min|max|pattern)\s*:\s*([^,}]+)", value.text()):
+            for rule, arg in _FORM_RULE.findall(val_text):
                 if arg.strip() != "false":
                     owner.rules.append((field_name, "regex" if rule == "pattern" else rule, arg.strip()))
     behavior.summarize(root, owners, imports, scopes, bindings.bases)

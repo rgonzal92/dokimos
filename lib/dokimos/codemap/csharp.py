@@ -37,7 +37,8 @@ def extract(source: str) -> list[Symbol]:
         name = (cls.field("name") or cls).text()
         attributes = _attributes(cls)
         parent = re.search(
-            r"(AbstractValidator|IRequestHandler|INotificationHandler)<\s*([\w.]+)", cls.text().split("{")[0]
+            r"(AbstractValidator|IRequestHandler|INotificationHandler)<\s*([\w.]+)",
+            cls.text().partition("{")[0],
         )
         if parent or name.endswith(("Validator", "Handler")):
             kind = (
@@ -50,8 +51,9 @@ def extract(source: str) -> list[Symbol]:
             if kind == "handler":
                 item.refs.append(("validator", request))
             for call in cls.find_all(kind="expression_statement"):
-                if field := re.search(r"RuleFor(?:Each)?\s*\(.*?=>\s*\w+\.([\w.]+)\)", call.text(), re.S):
-                    for rule, value in re.findall(r"\.(\w+)\s*\(([^()]*)\)", call.text()[field.end() :]):
+                call_text = call.text()
+                if field := re.search(r"RuleFor(?:Each)?\s*\(.*?=>\s*\w+\.([\w.]+)\)", call_text, re.S):
+                    for rule, value in re.findall(r"\.(\w+)\s*\(([^()]*)\)", call_text[field.end() :]):
                         item.rules.append((field[1], rules.get(rule, rule), value.strip('" ')))
             symbols.append(item)
         else:

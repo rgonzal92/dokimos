@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import sqlite3
+import stat
 import subprocess
 from collections import Counter
 from collections.abc import Iterator
@@ -64,30 +65,37 @@ def _present(file: Path) -> bool:
         return False
 
 
-def _inputs(root: Path) -> Iterator[str]:
+def _scan(root: Path) -> Iterator[tuple[str, Path, os.stat_result]]:
     # Recheck directories on the pre-commit scan, including replacements during parsing.
     direct: dict[tuple[Path, int, int], bool] = {}
     for path in _files(root):
         if SKIP.intersection(path.split("/")):
             continue
-        file = root / path
-        if file.suffix not in SUFFIXES and file.suffix not in ASSETS:
+        ext = os.path.splitext(path)[1]
+        if ext not in SUFFIXES and ext not in ASSETS:
             continue
+        file = root / path
         parent = file.parent
         try:
-            info = parent.lstat()
+            pinfo = parent.lstat()
         except (FileNotFoundError, NotADirectoryError):
             continue
-        key = parent, info.st_dev, info.st_ino
+        key = parent, pinfo.st_dev, pinfo.st_ino
         if key not in direct:
             direct[key] = parent.resolve() == parent
         if not direct[key]:
             continue
-        if file.is_symlink():
-            if config_file(file.name):
-                yield path
-        elif file.is_file():
-            yield path
+        try:
+            info = file.lstat()
+        except FileNotFoundError:
+            continue
+        mode = info.st_mode
+        if stat.S_ISREG(mode) or (stat.S_ISLNK(mode) and config_file(file.name)):
+            yield path, file, info
+
+
+def _inputs(root: Path) -> Iterator[str]:
+    return (path for path, _, _ in _scan(root))
 
 
 def _test(path: str, role: str) -> bool:
@@ -143,9 +151,7 @@ def sync_repos(
         ts_changed: dict[str, str] = {}
         ts_unchanged: list[str] = []
         ts_digests: dict[str, str] = {}
-        for path in _inputs(root):
-            file = root / path
-            info = file.lstat()
+        for path, file, info in _scan(root):
             versions[file] = (info.st_ino, info.st_size, info.st_ctime_ns)
             if file.suffix in ASSETS and not config_file(file.name):
                 assets.add(path)
@@ -153,7 +159,7 @@ def sync_repos(
                 continue
             if path.endswith(".json"):
                 data = b""
-                if not file.is_symlink():
+                if not stat.S_ISLNK(info.st_mode):
                     with regular_file(file) as fd, os.fdopen(fd, "rb", closefd=False) as stream:
                         data = stream.read(262145)
                 configs.append((repo.id, path, blake3(data).hexdigest()))
@@ -241,13 +247,13 @@ def sync_repos(
             history[key] = "available" if paths else "empty"
             churn.update((key, p) for p in paths)
         # Check inputs after the slow parse/history pass and serialize competing publications.
-        current = {Path(folder) / path for folder, _, _ in updated.values() for path in _inputs(Path(folder))}
-        if current != versions.keys() or any(_present(p) != present for p, present in probes.items()):
+        current = {
+            file: (info.st_ino, info.st_size, info.st_ctime_ns)
+            for folder, _, _ in updated.values()
+            for _, file, info in _scan(Path(folder))
+        }
+        if current != versions or any(_present(p) != present for p, present in probes.items()):
             raise MapChanged("Map inputs changed")
-        for file, stamp in versions.items():
-            info = file.lstat()
-            if stamp != (info.st_ino, info.st_size, info.st_ctime_ns):
-                raise MapChanged("Map inputs changed")
     return store.commit_sync(
         conn,
         cursor,

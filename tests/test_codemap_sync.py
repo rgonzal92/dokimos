@@ -751,3 +751,75 @@ export async function App() {
         first = proj.owner("src/a.ts")
         second = proj.owner("src/a.ts")
         assert first is second and finder.call_count == 1
+
+
+def test_behavior_prefix_cache_and_object_rules() -> None:
+    from ast_grep_py import SgRoot
+
+    from dokimos.codemap.ts import _behavior as behavior
+    from dokimos.codemap.ts._extract import extract_root
+
+    source = """
+    export function Form({ state, ok }) {
+      const cfg = { required: true, hint: 'use id="fake"' };
+      if (state.blocked) return null;
+      if (!ok) { throw new Error("nope"); }
+      return (
+        <div>
+          <input name="email" required />
+          <Badge />
+          <Footer />
+        </div>
+      );
+    }
+    """
+    with patch.object(behavior, "_block_prefixes", wraps=behavior._block_prefixes) as prefix_fn:
+        symbols = extract_root(SgRoot(source, "tsx").root())
+    form = next(s for s in symbols if s.name == "Form")
+    assert form.rules == [("email", "required", "")]
+    renders = {e.subject: e.when for e in form.effects if e.action == "renders"}
+    assert renders["Badge"] == "!(!ok) && !(state.blocked)"
+    assert renders["Footer"] == "!(!ok) && !(state.blocked)"
+    # Once per distinct statement_block (function body + if-block), not once per JSX node.
+    assert prefix_fn.call_count == 2
+
+
+def test_barrel_resolution_cache_and_sqlite_indexes(tmp_path: Path) -> None:
+    from dokimos.codemap import ts
+    from dokimos.codemap.ts._modules import Resolver
+    from dokimos.codemap.ts._projects import Projects
+    from dokimos.core.config import Repo
+
+    web = tmp_path / "web"
+    (web / "src/shared").mkdir(parents=True)
+    (web / "src/pages").mkdir(parents=True)
+    (web / "tsconfig.json").write_text('{"compilerOptions":{"paths":{"@shared":["./src/shared/index.ts"]}}}')
+    (web / "src/shared/a.ts").write_text("export function A() { return null; }\n")
+    (web / "src/shared/b.ts").write_text("export function B() { return null; }\n")
+    (web / "src/shared/index.ts").write_text("export * from './a';\nexport * from './b';\n")
+    for i in range(5):
+        (web / f"src/pages/P{i}.tsx").write_text(
+            f"import {{ B }} from '@shared';\nexport function P{i}() {{ return <B />; }}\n"
+        )
+
+    sources = {p.relative_to(web).as_posix(): p.read_text() for p in web.rglob("*.ts*")}
+    configs = {"tsconfig.json": (web / "tsconfig.json").read_bytes()}
+    with (
+        patch.object(Resolver, "follow", wraps=Resolver.follow, autospec=True) as follow,
+        patch.object(Projects, "_resolve_uncached", wraps=Projects._resolve_uncached, autospec=True) as res,
+    ):
+        extracted = ts.analyze_repo(sources, (), configs, set(), {}, sources.__getitem__)
+    assert not any(extracted.errors.values())
+    # Top-level (index.ts, B) is followed once and reused across all 5 page importers.
+    assert sum(1 for call in follow.call_args_list if call.args[1:3] == ("src/shared/index.ts", "B")) == 1
+    assert sum(1 for call in res.call_args_list if call.args[1:3] == ("src/pages", "@shared")) == 1
+
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync.sync_repos(conn, (Repo("web", str(web), "frontend"),))
+        plan_kind = " ".join(
+            r[3] for r in conn.execute("EXPLAIN QUERY PLAN SELECT node_id FROM code_nodes WHERE kind='api'")
+        )
+        plan_pn = " ".join(
+            r[3] for r in conn.execute("EXPLAIN QUERY PLAN SELECT page_id FROM page_nodes WHERE node_id=1")
+        )
+        assert "nodes_kind" in plan_kind and "page_nodes_node" in plan_pn

@@ -29,13 +29,25 @@ def extract(root: SgNode) -> tuple[list[tuple[str, Locator]], int]:
         outer = next(
             (a for a in block.ancestors() if a.kind() in {"call_expression", "statement_block"}), None
         )
-        if not outer or not re.match(r"(?:test|it)(?:\.(?:only|skip))?\s*\(", outer.text()):
+        outer_fn = outer.field("function") if outer and outer.kind() == "call_expression" else None
+        if not outer_fn or not re.fullmatch(r"(?:test|it)(?:\.(?:only|skip))?", outer_fn.text()):
             continue
         callback = block.parent()
         params = callback.field("parameters") if callback else None
         shadow = set(re.findall(r"\w+", params.text())) if params else set()
         routes: dict[str, str] = {}
         bound: dict[str, tuple[str, Locator]] = {}
+
+        def literal(text: str, node: SgNode, scope: SgNode = block, block_params: set[str] = shadow) -> str:
+            key = scope, text
+            if text in block_params or (key in constants and (None, text) in constants):
+                return ""
+            decl = constants.get(key, constants.get((None, text)))
+            if decl and decl.range().end.index < node.range().start.index and (value := decl.field("value")):
+                text = value.text()
+            quoted = re.fullmatch(r"""(['"\x60])((?:(?!\1)[^\\\n])+)\1""", text)
+            return text[1:-1] if quoted and "${" not in text else ""
+
         for call in block.find_all(kind="call_expression"):
             if (
                 _scope(call) != block
@@ -55,24 +67,7 @@ def extract(root: SgNode) -> tuple[list[tuple[str, Locator]], int]:
                         del routes[arg.text()]
                         bound = {k: v for k, v in bound.items() if v[0] != arg.text()}
                 continue
-
-            def literal(
-                text: str, scope: SgNode = block, node: SgNode = call, params: set[str] = shadow
-            ) -> str:
-                key = scope, text
-                if text in params or (key in constants and (None, text) in constants):
-                    return ""
-                decl = constants.get(key, constants.get((None, text)))
-                if (
-                    decl
-                    and decl.range().end.index < node.range().start.index
-                    and (value := decl.field("value"))
-                ):
-                    text = value.text()
-                quoted = re.fullmatch(r"""(['"\x60])((?:(?!\1)[^\\\n])+)\1""", text)
-                return text[1:-1] if quoted and "${" not in text else ""
-
-            first = literal(arguments[0].text()) if arguments else ""
+            first = literal(arguments[0].text(), call) if arguments else ""
             page, *frames = receiver.split(".frameLocator(")
             if not re.fullmatch(r"[\w$]+", page) or (
                 (block, page) in constants and not constants[block, page]
@@ -98,11 +93,11 @@ def extract(root: SgNode) -> tuple[list[tuple[str, Locator]], int]:
                 role = first
                 for pair in arguments[1].children():
                     if re.match(r"name\s*:", pair.text()) and (value := pair.field("value")):
-                        name = literal(value.text())
+                        name = literal(value.text(), call)
                         break
             elif match := re.fullmatch(r"""\[data-testid\s*=\s*['"]?([\w.-]+)['"]?\]""", first):
                 test_id = match[1]
-            chain = [literal(f[:-1].strip()) for f in frames if f.endswith(")")]
+            chain = [literal(f[:-1].strip(), call) for f in frames if f.endswith(")")]
             if not (test_id or role and name) or len(chain) != len(frames) or not all(chain):
                 continue
             intent = re.sub(r"\W+", "_", (test_id or f"{role}_{name}").lower()).strip("_")

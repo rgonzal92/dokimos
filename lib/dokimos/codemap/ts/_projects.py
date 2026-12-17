@@ -18,6 +18,9 @@ class Options(msgspec.Struct):
     error: str = ""
 
 
+_DEFAULT_OPTIONS = Options()
+
+
 def local(directory: str, path: str) -> str:
     result = pp.normpath(pp.join(directory, path))
     if result.startswith(("/", "../")) or result == ".." or any(c in result for c in "\\:#\0"):
@@ -59,6 +62,7 @@ class Projects:
         self.files = set(files)
         self.cache: dict[str, Options] = {}
         self._owners: dict[str, Options] = {}
+        self._resolved: dict[tuple[str, str, int], tuple[str, str, bool]] = {}
         self.references: dict[str, list[str]] = {}
         self.modules: dict[str, list[str]] = {}
         for path in self.files:
@@ -171,7 +175,7 @@ class Projects:
                 except (KeyError, TypeError, ValueError, AttributeError, RecursionError):
                     return Options(error="unsupported project config")
             if not folder:
-                return Options()
+                return _DEFAULT_OPTIONS
             folder = pp.dirname(folder)
 
     def candidates(self, path: str) -> list[str]:
@@ -181,33 +185,35 @@ class Projects:
 
     def resolve(self, path: str, module: str, opts: Options) -> tuple[str, str, bool]:
         """Return a unique local file, a failure reason, and whether an alias was used."""
+        folder = pp.dirname(path)
+        key = (folder, module, id(opts))
+        if key not in self._resolved:
+            self._resolved[key] = self._resolve_uncached(folder, module, opts)
+        return self._resolved[key]
+
+    def _resolve_uncached(self, folder: str, module: str, opts: Options) -> tuple[str, str, bool]:
         relative = module.startswith(".")
         pattern = ""
         try:
             if relative:
-                choices = [local(pp.dirname(path), module)]
+                choices = [local(folder, module)]
             else:
                 if opts.error:
                     return "", opts.error, False
                 if re.match(r"^[\w+.-]+:", module):
                     return "", "", False
-                pattern = max(
-                    (
-                        p
-                        for p in opts.paths
-                        if p == module
-                        or (
-                            "*" in p
-                            and module.startswith(p.partition("*")[0])
-                            and module.endswith(p.partition("*")[2])
-                            and len(module) >= len(p) - 1
-                        )
-                    ),
-                    key=lambda p: (p == module, len(p.partition("*")[0])),
-                    default="",
-                )
-                prefix, _, suffix = pattern.partition("*")
-                part = module[len(prefix) : len(module) - len(suffix)]
+                best: tuple[bool, int] = (False, -1)
+                part = ""
+                for p in opts.paths:
+                    pre, star, suf = p.partition("*")
+                    matched = p == module or (
+                        bool(star)
+                        and len(module) >= len(p) - 1
+                        and module.startswith(pre)
+                        and module.endswith(suf)
+                    )
+                    if matched and (score := (p == module, len(pre))) > best:
+                        best, pattern, part = score, p, module[len(pre) : len(module) - len(suf)]
                 choices = [
                     local(opts.base or opts.directory, v.replace("*", part))
                     for v in opts.paths.get(pattern, [])
