@@ -141,7 +141,7 @@ async def _resolve(
     await attached.first.wait_for(state="attached", timeout=4000 if step.op == "wait" else 1000)
     surviving = [item for item in candidates if await item.count()]
     if not surviving:
-        raise ValueError("Saved control unavailable. Take a new snapshot.")
+        raise ValueError("Intent Locator unavailable. Take a new snapshot.")
     missing = named is not None and named not in surviving
     if missing:
         surviving.append(_role(frame, cached.aria_role))

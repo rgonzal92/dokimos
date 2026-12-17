@@ -1,4 +1,4 @@
-"""Typed, local-only protocol used by MCP and the shared browser controls."""
+"""Typed, local-only protocol used by MCP and the Shared Browser controls."""
 
 import asyncio
 import os
@@ -99,7 +99,7 @@ async def _start(lock: int, hello: Hello, root: Path) -> None:
         await loop.sock_sendall(starter, msgspec.json.encode(hello))
         starter.shutdown(socket.SHUT_WR)
         if await proc.wait() or await loop.sock_recv(starter, 1) != b"1":
-            raise ValueError("Could not start the shared browser owner. Check /dokimos:setup.")
+            raise ValueError("Could not start the Shared Browser owner. Check /dokimos:setup.")
 
 
 class HostPort(msgspec.Struct, frozen=True):

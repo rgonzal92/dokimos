@@ -158,7 +158,7 @@ def test_commands(tmp_path: Path) -> None:
     history(tmp_path / "web")
     command(tmp_path, "map", "sync")
     ranked = command(tmp_path, "impact", "StatusBadge")
-    assert ranked.index("/orders (30-day file changes 1)") < ranked.index("/invoices (30-day file changes 0)")
+    assert ranked.index("/orders (30-day File Changes 1)") < ranked.index("/invoices (30-day File Changes 0)")
 
 
 def test_relevant_paths(tmp_path: Path) -> None:
@@ -260,7 +260,7 @@ def test_history_across_builds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
             sync = command(tmp_path, "map", "sync")
             impact = command(tmp_path, "impact", "/orders")
             for result in (sync, impact):
-                assert "30-day file changes" in result
+                assert "30-day File Changes" in result
                 assert "2023-11-14T22:13:20.123+00:00" in result
                 assert "history status not recorded" in result
             assert "· reused" in sync and "reused" not in impact

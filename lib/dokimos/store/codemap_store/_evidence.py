@@ -224,7 +224,7 @@ def load_entry(
     if spec.purpose == "observation" and not fact.build:
         raise ValueError("Observation requires build")
     if spec.purpose == "link" and fact.source.endswith(".md"):
-        raise ValueError("A technical lead needs a code anchor")
+        raise ValueError("A Code Lead needs a code anchor")
     if source_root and fact.source.endswith(".md"):
         raise ValueError("Cross-repository citations need code")
     source = _read((source_root or root) / fact.source, limit=2_000_000, private=False)
@@ -334,7 +334,7 @@ def read_entries(
         if spec.purpose in {"setting", "contract"}:
             label = "declared, code confirmation missing"
         elif spec.purpose == "link":
-            label = "unverified lead"
+            label = "Code Lead"
         elif entry.grant not in allowed:
             gaps[EvidenceGap("Reviewed evidence withheld. Check personal approvals.", "withheld")] = None
             continue
@@ -367,7 +367,7 @@ def propose(
                 (entry.spec.repo, entry.fact.source),
             ).fetchone()
             if not row or row[0] != entry.fact.digest:
-                raise ValueError("Refresh before recording a technical lead")
+                raise ValueError("Refresh before recording a Code Lead")
         if generation != db.meta(conn, GENERATION):
             raise ValueError("Map changed")
         db.put(conn, "knowledge:proposal:" + entry.spec.id, entry.grant)

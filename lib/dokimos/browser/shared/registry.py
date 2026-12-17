@@ -19,12 +19,12 @@ from dokimos.browser import auth
 from dokimos.core.config import WorkspaceConfig
 from dokimos.core.files import personal_storage
 
-BUSY = "BUSY. Shared browser in use. Wait for the current client or operation to finish."
+BUSY = "BUSY. Shared Browser in use. Wait for the current client or operation to finish."
 BLOCKED = "LOCK_PRESENT. Shared owner or exit uncertain. Do not remove locks. Use /dokimos:setup."
-MISMATCH = "Shared browser settings or build changed. Request release via /dokimos:setup."
+MISMATCH = "Shared Browser settings or build changed. Request release via /dokimos:setup."
 UNAVAILABLE = "Cannot verify native Linux. Use default mode."
-WSL = "Shared browser not available on WSL. Use default mode."
-DISPLAY = "Shared browser requires a display and headless=false. Check /dokimos:setup."
+WSL = "Shared Browser not available on WSL. Use default mode."
+DISPLAY = "Shared Browser requires a display and headless=false. Check /dokimos:setup."
 PROTOCOL = 1
 
 

@@ -118,7 +118,7 @@ def _doctor(live: bool = False) -> int:
 
             try:
                 require_native(config)
-                checks["Shared browser configured. Later sessions can see earlier work."] = True
+                checks["Shared Browser configured. Later sessions can see earlier work."] = True
             except ValueError as exc:
                 checks[str(exc)] = False
         else:
@@ -127,7 +127,7 @@ def _doctor(live: bool = False) -> int:
             role = f" as role {approval.role}" if approval.role else ""
             kinds = ", ".join(approval.allow)
             label = f"Standing Approval for Agency {approval.agency}{role}: {kinds}"
-            checks[f"{label}. A shared browser ignores it."] = True
+            checks[f"{label}. A Shared Browser ignores it."] = True
         for index, repo in enumerate(config.repos, 1):
             checks[f"Source folder {index}"] = Path(repo.root).expanduser().is_dir()
     except SettingsError as exc:
@@ -261,7 +261,7 @@ def _parser(prog: str) -> tuple[argparse.ArgumentParser, argparse.ArgumentParser
             "Aliases use local tsconfig.json or jsconfig.json. Git omits ignored untracked targets. "
             "Unmapped package imports are external. Local re-exports can warn. "
             "Warnings are unresolved links plus alias failures. "
-            "30-day file changes use saved Git history on unchanged syncs. Check its age and availability."
+            "30-day File Changes use saved Git history on unchanged syncs. Check its age and availability."
         ),
     )
     sync.add_argument(
@@ -299,7 +299,7 @@ def _parser(prog: str) -> tuple[argparse.ArgumentParser, argparse.ArgumentParser
         "impact",
         help="Find affected pages and rules",
         description=(
-            "Find affected pages and rules. Saved 30-day file changes can affect ordering. "
+            "Find affected pages and rules. Saved 30-day File Changes can affect ordering. "
             "Check the saved time and Git history availability."
         ),
     )
@@ -318,8 +318,8 @@ def _parser(prog: str) -> tuple[argparse.ArgumentParser, argparse.ArgumentParser
     auth.add_parser("status", help="Check sign-in. LOCK_PRESENT means owner unknown.").add_argument(
         "--live", action="store_true", help="Check sign-in in the configured browser"
     )
-    group("browser", "Manage the shared browser").add_parser(
-        "release", help="Close the project's shared browser. Save drafts and get permission first."
+    group("browser", "Manage the Shared Browser").add_parser(
+        "release", help="Close the project's Shared Browser. Save drafts and get permission first."
     )
     actions = group("finding", "Manage local findings")
     add = actions.add_parser("add", help="Record a finding or update its last sighting")
