@@ -246,6 +246,10 @@ class Snapshot:
             return ValueError("Unlisted token. Use an emitted ref or the separate scope beside iframe.")
         return ValueError(f"Stale reference ({reason}). Take a new snapshot.")
 
+    def require_current(self, snapshot_id: str) -> None:
+        if snapshot_id != self._generation:
+            raise self._invalid(snapshot_id)
+
     def resolve_ref(self, target: str, scope: str | None) -> tuple[Locator, str, str] | None:
         if target in self._refs:
             if scope is not None:

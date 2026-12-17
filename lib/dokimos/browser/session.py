@@ -205,7 +205,8 @@ class LivePage:
             intents = []
             if cmd.cursor is None and cmd.find is None:
                 intents = [item.intent for item in nav.list_locators(self.conn, self._current_location()[2])]
-            scope = qualify(cmd.scope, cmd.snapshot_id)
+            # A cursor already names its snapshot, so snapshot_id is ignored and the cursor rules apply.
+            scope = cmd.scope if cmd.cursor is not None else qualify(cmd.scope, cmd.snapshot_id)
             text = await self._view.capture(
                 intents, scope, cmd.max_lines, cmd.cursor, cmd.find, rule=self._capture_rule()
             )
@@ -215,7 +216,9 @@ class LivePage:
         reason = self.health_error(check_url=False) or validate_act(cmd)
         if not reason:
             try:
-                cmd = _qualified(cmd)
+                if (qualified := _qualified(cmd)) != cmd and cmd.snapshot_id:
+                    self._view.require_current(cmd.snapshot_id)
+                cmd = qualified
             except ValueError as exc:
                 reason = str(exc)
         if reason:
