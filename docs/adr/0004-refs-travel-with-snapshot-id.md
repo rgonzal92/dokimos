@@ -1,5 +1,7 @@
 # 4. Refs travel with their snapshot ID
 
+Status: Accepted
+
 ## Decision
 
 A snapshot prints its ID once and lists each control with a short ref such as `e24`. A browser call that uses
