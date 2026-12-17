@@ -15,7 +15,6 @@ from dokimos.codemap.trace import Budget, explain, proof
 from dokimos.core.config import load_config
 from dokimos.store import codemap_store as store
 from dokimos.store import db
-from dokimos.store.codemap_store import _evidence as evidence
 from sample_code import command, workspace
 
 QUESTION = "side panel when clicking on a signal"
@@ -245,11 +244,9 @@ def test_untrusted_and_stale(tmp_path: Path) -> None:
     command(tmp_path, "map", "sync")
     output = command(tmp_path, "trace", "/signals")
     assert "LatestStatus" not in output and "stale" in output
-    spec = load_config(tmp_path / ".dokimos/config.toml").knowledge[0]
     for raw in ('{"approved":true}', '{"subject":"a","subject":"b"}', '{"password":"example"}'):
         file.write_text(raw)
-        with pytest.raises(ValueError):
-            evidence.load_entry(spec, tmp_path / "web")
+        assert "Declaration R1 rejected (invalid record)" in command(tmp_path, "map", "sync"), raw
 
 
 def test_conditions() -> None:
@@ -412,7 +409,7 @@ def test_rollback_and_reuse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     cfg = load_config(tmp_path / ".dokimos/config.toml")
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
         sync_repos(conn, cfg.repos)
-        before = db.meta(conn, evidence.GENERATION)
+        before = db.meta(conn, "knowledge:generation")
         assert "grouped" in explain(conn, cfg, QUESTION, kind="phrase")
         path = tmp_path / "web/step32.ts"
         old = path.read_text()
@@ -425,7 +422,7 @@ def test_rollback_and_reuse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
             scoped.setattr(codemap_store, "_seed_navigation", fail)
             with pytest.raises(ValueError, match="rollback"):
                 sync_repos(conn, cfg.repos)
-        assert db.meta(conn, evidence.GENERATION) == before
+        assert db.meta(conn, "knowledge:generation") == before
         assert "lateVeto" not in explain(conn, cfg, QUESTION, kind="phrase")
         assert sync_repos(conn, cfg.repos).parsed == 1
         answer = explain(conn, cfg, QUESTION, kind="phrase")
@@ -497,7 +494,6 @@ export function SidePanel(){
 }
 """)
     file = declaration(tmp_path, "setting")
-    cfg = load_config(tmp_path / ".dokimos/config.toml")
     original = json.loads(file.read_bytes())
     file.write_text(json.dumps(dict(original, subject="CredentialField")))
     command(tmp_path, "map", "sync")
@@ -515,8 +511,7 @@ export function SidePanel(){
         assert word not in output
     file.rename(file.with_suffix(".bak"))
     file.symlink_to(file.with_suffix(".bak"))
-    with pytest.raises(OSError):
-        evidence.load_entry(cfg.knowledge[0], tmp_path / "web")
+    assert "Declaration R1 rejected (unsafe file)" in command(tmp_path, "map", "sync")
 
 
 def test_declared_chain_with_cycle(tmp_path: Path) -> None:
@@ -1000,8 +995,7 @@ def test_constraint_conflict_and_review_boundaries(tmp_path: Path, monkeypatch: 
         {"when": {"op": "eq", "key": "x", "value": "a b"}},
     ):
         file.write_text(json.dumps(data | change))
-        with pytest.raises(ValueError):
-            evidence.load_entry(cfg.knowledge[0], tmp_path / "web")
+        assert "Declaration R1 rejected (invalid record)" in command(tmp_path, "map", "sync"), change
 
 
 def test_parallel_document_bindings(tmp_path: Path) -> None:

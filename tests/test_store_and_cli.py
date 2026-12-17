@@ -18,7 +18,6 @@ import pytest
 from diagnostics import record
 from dokimos.core.models import Finding, Locator
 from dokimos.store import db, findings, navigation
-from dokimos.store.codemap_store import _evidence as evidence
 from dokimos.surface import cli
 
 
@@ -542,7 +541,7 @@ def test_upgrade_all_map_readers(
     ask(("map", "sync"))
     with closing(db.connect(cli.DATABASE)) as conn:
         for key, value in [
-            (evidence.GENERATION, ""),
+            ("knowledge:generation", ""),
             ("knowledge:revision", "1"),
             ("knowledge:revision", "999"),
             ("knowledge:revision", ""),
@@ -645,10 +644,10 @@ def test_warning_pages(
         cli.CONFIG.write_text("[[repos]]".join([head, api, web, specs]))
         assert "Restart" in ask("--after", cursor, status=1)
         cli.CONFIG.write_text(config)
-        original = db.meta(conn, evidence.GENERATION)
-        db.put(conn, evidence.GENERATION, "another")
+        original = db.meta(conn, "knowledge:generation")
+        db.put(conn, "knowledge:generation", "another")
         assert "Restart" in ask("--after", cursor, status=1)
-        db.put(conn, evidence.GENERATION, original)
+        db.put(conn, "knowledge:generation", original)
         db.put(conn, "source:aliases", msgspec.json.encode(aliases[:-1]).decode())
         assert "Restart" in ask("--after", cursor, status=1)
 

@@ -1,8 +1,9 @@
 """Regression cases for focused questions, bounded replies and declarations."""
 
 import json
-from contextlib import closing
+from contextlib import AbstractContextManager, closing
 from pathlib import Path
+from typing import Any
 
 import msgspec
 import pytest
@@ -10,11 +11,11 @@ from blake3 import blake3
 
 from dokimos.codemap.sync import sync_repos
 from dokimos.codemap.trace import DEFAULT_BUDGET, Budget, explain, proof
-from dokimos.core.config import KnowledgeInput, load_config
+from dokimos.core import files
+from dokimos.core.config import load_config
 from dokimos.core.models import Effect, Symbol
 from dokimos.store import codemap_store as store
 from dokimos.store import db
-from dokimos.store.codemap_store import _evidence as evidence
 from dokimos.surface import cli
 from test_knowledge import QUESTION, declaration, signals
 
@@ -265,25 +266,25 @@ def test_old_grants(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert msgspec.json.encode(entry) == old
     assert db.fingerprint((entry.spec,)) == "152bb7ec4df6ac354edc47418654d6732674fbe604acc45f816bfc21785cfe71"
     assert (
-        evidence.identity(
+        store.identity(
             entry.spec, entry.fact, Path("/project/web"), None, store.WorkspaceEnv(Path("/project"))
         )
         == entry.grant
     )
     with monkeypatch.context() as patch:
         patch.setattr(Path, "cwd", classmethod(lambda cls: Path("/project")))
-        assert evidence.identity(entry.spec, entry.fact, Path("/project/web"), None) == entry.grant
+        assert store.identity(entry.spec, entry.fact, Path("/project/web"), None) == entry.grant
     signals(tmp_path)
     declaration(tmp_path)
     monkeypatch.setenv("HOME", str(tmp_path / "owner"))
     cfg = load_config(tmp_path / ".dokimos/config.toml")
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
-        key = evidence.load_entry(cfg.knowledge[0], tmp_path / "web").grant
+        sync_repos(conn, cfg.repos, knowledge=cfg.knowledge)
+        key = store.propose_evidence(conn, cfg, tmp_path / "web/R1.json")
         allow = tmp_path / "owner/.local/share/dokimos/knowledge.allow"
         allow.parent.mkdir(mode=0o700, parents=True)
         allow.write_text(key)
         allow.chmod(0o600)
-        db.put(conn, "knowledge:proposal:R1", key)
         sync_repos(conn, cfg.repos, knowledge=cfg.knowledge)
         db.put(conn, "knowledge:revision", "1")
         with pytest.raises(ValueError, match="Refresh"):
@@ -339,41 +340,41 @@ def test_cross_source(
     assert "knowledge_gaps" not in invoke("map", "sync")
     with closing(db.connect(Path(".dokimos/state.db"))) as conn:
         assert not conn.execute("SELECT 1 FROM code_nodes WHERE rel_path='Policy.cs'").fetchone()
-        original = db.meta(conn, evidence.GENERATION)
-        entry = msgspec.json.decode(db.meta(conn, evidence.PUBLISHED), type=list[evidence.Entry])[0]
-        assert entry.grant != evidence.identity(
-            entry.spec, entry.fact, tmp_path / "specs", tmp_path / "other"
-        )
+        original = db.meta(conn, "knowledge:generation")
+        entry = msgspec.json.decode(db.meta(conn, "knowledge:published"), type=list[store.Entry])[0]
+        assert entry.grant != store.identity(entry.spec, entry.fact, tmp_path / "specs", tmp_path / "other")
         db.put(conn, "knowledge:revision", "1")
     assert "Map extraction changed" in invoke("trace", "/signals", status=1)
     assert "knowledge_gaps" not in invoke("map", "sync")
     with monkeypatch.context() as patch:
+        guarded = files.regular_file
+
+        def opened(path: Path) -> AbstractContextManager[int]:
+            if path.absolute().is_relative_to(tmp_path):
+                pytest.fail("Saved lookup opened a source")
+            return guarded(path)
 
         def unexpected(*args: object, **kwargs: object) -> bytes:
             pytest.fail("Saved lookup opened a source")
 
-        patch.setattr(evidence, "_read", unexpected)
+        patch.setattr(files, "regular_file", opened)
         patch.setattr(Path, "read_bytes", unexpected)
         answer = invoke("trace", "--setting", "license.panel")
         assert "api:Policy.cs:1" in answer
     with monkeypatch.context() as patch:
-        prior = evidence.load_entry
+        prior = store.prepare_sync
 
-        def changing(
-            input_spec: KnowledgeInput,
-            root: Path,
-            remote: Path | None = None,
-            env: store.WorkspaceEnv = store.DEFAULT_ENV,
-        ) -> store.Entry:
-            found = prior(input_spec, root, remote, env)
+        def changing(*args: Any, **kwargs: Any) -> store.SyncPlan:
+            # The record changes after sync read it and before sync saves it.
+            plan = prior(*args, **kwargs)
             record.write_text(json.dumps(dict(data, reason="changed")))
-            return found
+            return plan
 
-        patch.setattr(evidence, "load_entry", changing)
+        patch.setattr(store, "prepare_sync", changing)
         assert "Cannot complete" in invoke("map", "sync", "--full", status=1)
         record.write_text(json.dumps(data))
     with db.snapshot(Path(".dokimos/state.db")) as reader:
-        assert db.meta(reader, evidence.GENERATION) == original
+        assert db.meta(reader, "knowledge:generation") == original
     answer = invoke("trace", "--setting", "license.panel")
     assert "declared," in answer and "api:Policy.cs:1" in answer and "/signals" in answer, answer
     ref = answer.split("Proof --cite ")[1].splitlines()[0]
@@ -767,7 +768,7 @@ def test_unavailable_resolver_and_citation(tmp_path: Path) -> None:
     cfg = load_config(tmp_path / ".dokimos/config.toml")
     with closing(db.connect(tmp_path / "state.db")) as conn:
         sync_repos(conn, cfg.repos)
-        key = db.meta(conn, evidence.GENERATION)[:12] + ".component:web:lib/Leaf.tsx#Leaf"
+        key = db.meta(conn, "knowledge:generation")[:12] + ".component:web:lib/Leaf.tsx#Leaf"
         assert "Parent conditions and permissions unverified" in proof(conn, cfg, key)
         for attrs in ("", "x" * 65537):
             conn.execute("UPDATE code_nodes SET attrs=? WHERE rel_path='Queries.cs'", (attrs,))
