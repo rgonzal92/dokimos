@@ -31,6 +31,7 @@ Use a direct plugin data path without symbolic links. Keep the data folder, its 
 - If your saved map comes from 0.1.9 through 0.1.18, run `/dokimos:map` once. A normal sync refreshes the saved definitions and links.
 - If your saved map comes from 0.1.38 or earlier, run `/dokimos:map` once. Routes that name their ID part, such as `/orders/:orderId`, then share one page with visited records, shown as `/orders/:id`.
 - `/dokimos:explore` is now `/dokimos:bug-hunt`. Old reports in `.dokimos/runs/` stay readable.
+- Runs now ask once, at the end, about anything that needs you. To let them save, create and edit in one staging agency without asking, run `/dokimos:setup` and confirm the Standing Approval it shows you.
 - `/dokimos:map <phrase>` still works for this release. Use `/dokimos:explain <phrase>` instead.
 - If browser tools still show an older release, save drafts before reconnecting through `/mcp`. Checking the version alone never needs a browser reset or sign-in.
 
@@ -64,6 +65,8 @@ Run checks on staging. These use the browser and save evidence.
 - `/dokimos:test PROJ-123` plans regression cases and runs them in one step. Jira access is read-only.
 - `/dokimos:bug-hunt /orders` hunts for defects on a route.
 
+A run finishes every case it can, then asks you once about the rest. Without your answer, those cases stay BLOCKED. A [Standing Approval](docs/adr/0005-standing-approval-for-routine-changes.md) lets runs save, create and edit in your named agency without asking. Deletes, messages and commands to equipment always wait for you. Claude Code asks you before anything edits `.dokimos/config.toml`.
+
 Review results.
 
 - `/dokimos:findings` lists saved defects. Add words to search or an ID for details.
@@ -76,9 +79,9 @@ Browser actions can change staging data. Keep `.dokimos/` private, including pla
 
 ## Start after `/clear`
 
-When you run `/dokimos:test` or `/dokimos:bug-hunt` in a new conversation, the previous browser page may still be open. In default mode, save your work before approving a fresh page. A reset closes all managed tabs and may end your sign-in. Declining stops the task before it reads or changes the old page. A blank tab can still retain history, site data and workspace choices.
+When you run `/dokimos:test` or `/dokimos:bug-hunt` in a new conversation, the previous browser page may still be open. In default mode Dokimos asks before closing a page that is still open, so save your work first. A reset closes all managed tabs and may end your sign-in. Declining stops the task before it reads or changes the old page. When no page is open, the run starts without asking, and each run closes its own page when it finishes. A blank tab can still retain history, site data and workspace choices.
 
-A confirmed unused default connection starts blank without another reset. Continuing the same task after `/compact` keeps the current page if the connection is unchanged. Shared mode keeps the draft and checks the visible account and workspace again. You don't need to rerun setup just because you cleared the chat.
+Continuing the same task after `/compact` keeps the current page if the connection is unchanged. Shared mode keeps the draft and checks the visible account and workspace again. You don't need to rerun setup just because you cleared the chat.
 
 If you changed browser settings while connected, save your drafts before reconnecting through `/mcp`. The running browser may still use the old settings.
 
