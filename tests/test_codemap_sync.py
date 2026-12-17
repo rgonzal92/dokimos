@@ -1119,3 +1119,34 @@ def test_stat_gated_sync_racy_window_and_scandir(tmp_path: Path, monkeypatch: py
         sub.symlink_to(tmp_path / "moved_sub")
         rest = list(it)
         assert "sub/Z.ts" not in rest and "linked_dir/Outside.ts" not in rest
+
+
+def test_parallel_multi_repo_git_in_sync(tmp_path: Path) -> None:
+    import time
+
+    from dokimos.core.config import Repo
+
+    repos = []
+    for i in range(4):
+        d = tmp_path / f"r{i}"
+        d.mkdir()
+        (d / f"A{i}.ts").write_text(f"export const a{i} = {i};\n")
+        repos.append(Repo(f"r{i}", str(d), "frontend"))
+
+    def slow_git(root: Path, *args: str) -> str | None:
+        time.sleep(0.08)
+        if args[0] == "rev-parse":
+            return "deadbeef\n"
+        if args[0] == "ls-files":
+            return f"A{root.name[1:]}.ts\0"
+        if args[0] == "log":
+            return f"A{root.name[1:]}.ts\0"
+        return None
+
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        started = time.monotonic()
+        stats = sync.sync_repos(conn, tuple(repos), run_git=slow_git)
+        elapsed = time.monotonic() - started
+    assert stats.files == 4 and stats.parsed == 4
+    # 4 repos x 4 git calls x 80ms = 1.28s serial; parallel finishes in ~0.32s.
+    assert elapsed < 0.75

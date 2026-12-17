@@ -9,6 +9,7 @@ import subprocess
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import msgspec
@@ -31,6 +32,14 @@ SUFFIXES = {".ts", ".tsx", ".js", ".jsx", ".cs", ".graphql", ".gql"}
 _TS_SUFFIXES = frozenset({".ts", ".tsx", ".js", ".jsx"})
 ASSETS = {".json", ".svg", ".png"}
 _RACY_WINDOW_NS = 2_000_000_000
+_UNSET = object()
+
+
+def _parallel_map[K, V](items: list[K], fn: Callable[[K], V]) -> list[V]:
+    if len(items) <= 1:
+        return [fn(item) for item in items]
+    with ThreadPoolExecutor(max_workers=min(8, len(items))) as pool:
+        return list(pool.map(fn, items))
 
 
 def git(root: Path, *args: str) -> str | None:
@@ -97,18 +106,22 @@ def _present(file: Path) -> bool:
         return False
 
 
-def _scan(root: Path, run_git: GitRunner | None = None) -> Iterator[tuple[str, str, os.stat_result]]:
-    tracked = (run_git or git)(
-        root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "."
+def _scan(
+    root: Path, run_git: GitRunner | None = None, *, tracked: str | None | object = _UNSET
+) -> Iterator[tuple[str, str, os.stat_result]]:
+    raw = (
+        (run_git or git)(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ".")
+        if tracked is _UNSET
+        else tracked
     )
     root_str = str(root)
-    if tracked is None:
+    if not isinstance(raw, str):
         yield from _walk_scandir(root_str)
         return
     # Recheck directories on the pre-commit scan, including replacements during parsing.
     direct: dict[tuple[str, int, int], bool] = {}
     sep = os.sep
-    for path in sorted(set(tracked.split("\0")) - {""}):
+    for path in sorted(set(raw.split("\0")) - {""}):
         if SKIP.intersection(path.split("/")):
             continue
         ext = os.path.splitext(path)[1]
@@ -187,11 +200,21 @@ def sync_repos(
     deferred_ts: list[
         tuple[str, list[str], dict[str, bytes], set[str], Callable[[str], str], Callable[[str], bool]]
     ] = []
+    resolved: list[tuple[Repo, Path]] = []
     for repo in repos:
         root = Path(repo.root).expanduser().resolve(strict=True)
         if not root.is_dir():
             raise NotADirectoryError(root)
-        state = store.RepoState(str(root), repo.role, git_fn(root, "rev-parse", "HEAD"))
+        resolved.append((repo, root))
+
+    def _repo_git(item: tuple[Repo, Path]) -> tuple[str | None, str | None]:
+        _, root = item
+        head = git_fn(root, "rev-parse", "HEAD")
+        tracked = git_fn(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ".")
+        return head, tracked
+
+    for (repo, root), (head_sha, tracked) in zip(resolved, _parallel_map(resolved, _repo_git), strict=True):
+        state = store.RepoState(str(root), repo.role, head_sha)
         batch.updated_repos[repo.id] = state
         prior = cursor.previous_repos.get(repo.id)
         same_repo = prior is not None and (prior.root, prior.role) == (state.root, state.role)
@@ -215,7 +238,7 @@ def sync_repos(
         ts_changed: dict[str, str] = {}
         ts_unchanged: list[str] = []
         ts_digests: dict[str, str] = {}
-        for path, file, info in _scan(root, git_fn):
+        for path, file, info in _scan(root, git_fn, tracked=tracked):
             cur_stat = (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
             versions[file] = cur_stat
             ext = os.path.splitext(path)[1]
@@ -376,20 +399,26 @@ def sync_repos(
             for path, error_map in extracted.errors.items():
                 batch.errors[repo_id, path] = error_map
         log_args = ("log", "--since=30 days ago", "--format=", "--name-only", "-z", "--relative", "--", ".")
-        for key, state in batch.updated_repos.items():
-            log = git_fn(Path(state.root), *log_args)
+        repo_items = list(batch.updated_repos.items())
+        logs = _parallel_map(repo_items, lambda item: git_fn(Path(item[1].root), *log_args))
+        for (key, _), log in zip(repo_items, logs, strict=True):
             if log is None:
                 history[key] = "unavailable"
                 continue
             paths = [p for p in log.split("\0") if p]
             history[key] = "available" if paths else "empty"
             churn.update((key, p) for p in paths)
+
         # Check inputs after the slow parse/history pass and serialize competing publications.
-        current = {
-            file: (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-            for state in batch.updated_repos.values()
-            for _, file, info in _scan(Path(state.root), git_fn)
-        }
+        def _scan_versions(state: store.RepoState) -> dict[str, store.FileStat]:
+            return {
+                file: (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+                for _, file, info in _scan(Path(state.root), git_fn)
+            }
+
+        current: dict[str, store.FileStat] = {}
+        for part in _parallel_map(list(batch.updated_repos.values()), _scan_versions):
+            current.update(part)
         if current != versions or any(_present(p) != present for p, present in probes.items()):
             raise MapChanged("Map inputs changed")
     return store.commit_sync(conn, plan, churn=churn, history=history, now=now, env=env)
