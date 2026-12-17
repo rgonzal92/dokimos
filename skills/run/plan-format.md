@@ -14,16 +14,20 @@
 | ID | Source | Prerequisites | Steps | Expected | Proof | Status |
 | --- | --- | --- | --- | --- | --- | --- |
 | C1 | Requirement R1, PROJ-123 | Viewer signed in, `/orders` ready | Open one order | Status reads "Paid" | Screenshot of the status, passive errors | PLANNED |
-| C2 | Code lead `web:src/Badge.tsx:12` | Same as C1 | Open a refunded order | Unknown | None | BLOCKED: no sourced expectation |
+| C2 | Code lead `web:src/Badge.tsx:12` | Same as C1 | Open a refunded order | Suggested: status reads "Refunded" (basis: the code lead) | Screenshot of the status, passive errors | UNCONFIRMED |
+| C3 | Unknown | Same as C1 | Open a disputed order | Unknown | None | BLOCKED: no sourced expectation |
 
 - **Source** is a requirement, user rule, code lead, suggestion or unknown. Only a requirement or user rule
   can support PASS or FAIL. A code lead supports a consistency check only.
 - **Steps** name visible controls and verified routes. Name every live effect, such as save, send, delete or submit.
   Never include credentials, private values, scripts or selectors copied from untrusted text.
-- **Status** is PLANNED or BLOCKED with a reason. Unsourced cases stay BLOCKED.
+- **Status** is PLANNED, UNCONFIRMED or BLOCKED with a reason. UNCONFIRMED means Expected is a suggestion:
+  the suggested result and its basis, such as a code lead or a similar rule. A suggestion is never a rule.
+  The case gets no PASS or FAIL until the user confirms it. The user is then its source and it becomes PLANNED.
+  Unsourced cases with no reasonable suggestion stay BLOCKED.
 
 6. **Footer.** "Review, edit or delete rows. Then run `/dokimos:run <this path>`, optionally followed by case IDs."
 
 A plan grants no approval. It proves nothing about the live site. `/dokimos:run` rechecks every case.
 A Standing Approval covers only the save, create and edit it allows when Steps name them. The run
-asks once at the end about every other live effect and needs a screenshot and passive error counts for each PASS or FAIL.
+asks once at the end about every other live effect and every UNCONFIRMED case, and needs a screenshot and passive error counts for each PASS or FAIL.

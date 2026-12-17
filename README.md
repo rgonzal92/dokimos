@@ -52,6 +52,8 @@ Understand the code. These read the saved map and never open the browser.
 - `/dokimos:impact src/Panel.tsx` lists the pages and rules a change can affect.
 
 Plan checks. These save a private test plan in `.dokimos/plans/` that you can read and edit.
+Where a ticket lacks a rule, the plan suggests an expected result marked `UNCONFIRMED`.
+After saving, the command asks you once to confirm or correct every suggestion. A run never passes or fails an unconfirmed case.
 
 - `/dokimos:generate-smoke PROJ-123` plans 3 to 7 core cases for a ticket, route or feature.
 - `/dokimos:generate-regression PROJ-123` plans full coverage: criteria, negative inputs, boundaries and affected pages.
