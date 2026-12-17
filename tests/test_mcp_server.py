@@ -18,6 +18,8 @@ from mcp_client import launch
 from synthetic_app import snapshot_id_of
 
 pytestmark = pytest.mark.asyncio
+# All tool definitions share one budget, so a new tool must fit beside the others.
+TOOL_BUDGET = 1800
 
 
 def check_usage(text: str) -> str:
@@ -163,8 +165,7 @@ async def test_conversation(tmp_path: Path) -> None:
             },
         }
         assert tools[0]["inputSchema"]["properties"]["snapshot_id"] == {"type": "string"}
-        assert len(msgspec.json.encode(tools[:3])) < 1200
-        assert len(msgspec.json.encode(tools[3])) <= 600
+        assert len(msgspec.json.encode(tools)) < TOOL_BUDGET
         info = check_usage(await client.tool("browser_snapshot", info_only=True))
         assert "info_only" in info and info.endswith("\npage=none")
         assert not descendants(client.proc.pid)
@@ -646,11 +647,7 @@ position=1
     async with launch(tmp_path) as client:
         tools = (await client.request("tools/list"))["result"]["tools"]
         ops = tools[0]["inputSchema"]["properties"]["steps"]["items"]["properties"]["op"]["enum"]
-        assert (
-            "field_state" in ops
-            and len(msgspec.json.encode(tools[:3])) < 1200
-            and len(msgspec.json.encode(tools[3])) <= 600
-        )
+        assert "field_state" in ops
         await client.tool("browser_reset", reload_auth=False)
         populate = """() => {
             document.body.innerHTML = `<section data-testid="dialog"><div data-testid="line">
