@@ -130,6 +130,23 @@ class Reset(msgspec.Struct, forbid_unknown_fields=True):
     reload_auth: bool = True
 
 
+class MapQuery(msgspec.Struct, forbid_unknown_fields=True):
+    mode: Literal["find", "trace", "impact", "unresolved"]
+    target: str | None = None
+    focus: str | None = None
+    gaps: str | None = None
+    setting: str | None = None
+    criterion: str | None = None
+    cite: str | None = None
+    page: int | None = None
+    top: int = 10
+    source: int | None = None
+    files: bool = False
+    details: bool = False
+    reason: str | None = None
+    after: str | None = None
+
+
 type Command = Act | Snapshot | Reset
 
 

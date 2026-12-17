@@ -129,7 +129,7 @@ def test_plugin_contract(tmp_path: Path) -> None:
             assert "graphql_checked" in text and "none observed" in text and "incomplete" in text
             for required in ("errors_observed", "screenshot=true", "BLOCKED", "save_as", ".dokimos/runs/"):
                 assert required in text
-        tools.update(re.findall(r"\bbrowser_\w+", text))
+        tools.update(re.findall(r"\b(?:browser_\w+|map_query)\b", text))
         assert "/dokimos:setup" in text and "`dokimos " not in text
         for invocation in re.findall(r"\x60" + re.escape(prefix) + r" ([^\x60]+)\x60", text):
             args = shlex.split(invocation)
