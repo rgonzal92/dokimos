@@ -29,6 +29,7 @@ Use a direct plugin data path without symbolic links. Keep the data folder, its 
 
 - If packages changed or the installation cannot be verified, run `/dokimos:setup`. Installing a separate copy requires your approval. Declining leaves the old copy intact.
 - If your saved map comes from 0.1.9 through 0.1.18, run `/dokimos:map` once. A normal sync refreshes the saved definitions and links.
+- `/dokimos:explore` is now `/dokimos:bug-hunt`. Old reports in `.dokimos/runs/` stay readable.
 - If browser tools still show an older release, save drafts before reconnecting through `/mcp`. Checking the version alone never needs a browser reset or sign-in.
 
 When comparing an external wrapper with the plugin, run both from the same
@@ -43,7 +44,7 @@ you change folders. Keep local paths private. Old cached copies need no cleanup.
 Type these commands yourself in Claude Code and check the Dokimos tools in `/mcp` when prompted.
 
 - `/dokimos:map` refreshes the source map. Add a phrase or route to [explain saved behavior](docs/knowledge.md) without refreshing.
-- `/dokimos:explore /orders` checks a route.
+- `/dokimos:bug-hunt /orders` hunts for defects on a route.
 - `/dokimos:test PROJ-123` verifies a ticket. Jira access is read-only.
 - `/dokimos:audit` reviews tool use, cache reuse and avoidable work in your latest run.
 - `/dokimos:debrief` prepares a redacted summary of Dokimos issues for you to review and copy.
@@ -54,7 +55,7 @@ Browser actions can change staging data. Keep `.dokimos/` private, including rep
 
 ## Start after `/clear`
 
-When you run `/dokimos:test` or `/dokimos:explore` in a new conversation, the previous browser page may still be open. In default mode, save your work before approving a fresh page. A reset closes all managed tabs and may end your sign-in. Declining stops the task before it reads or changes the old page. A blank tab can still retain history, site data and workspace choices.
+When you run `/dokimos:test` or `/dokimos:bug-hunt` in a new conversation, the previous browser page may still be open. In default mode, save your work before approving a fresh page. A reset closes all managed tabs and may end your sign-in. Declining stops the task before it reads or changes the old page. A blank tab can still retain history, site data and workspace choices.
 
 A confirmed unused default connection starts blank without another reset. Continuing the same task after `/compact` keeps the current page if the connection is unchanged. Shared mode keeps the draft and checks the visible account and workspace again. You don't need to rerun setup just because you cleared the chat.
 
