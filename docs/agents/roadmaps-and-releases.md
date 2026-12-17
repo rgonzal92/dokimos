@@ -34,8 +34,9 @@ Begin implementation only when the user asks to implement.
 ## CI checks
 
 Pull requests and pushes to main run the release checks and two test jobs in parallel.
-The browser job runs the existing paired batches and then MCP. The remaining job runs
-the final group, including the workflow benchmark. Both use the same test selection as
+The browser job runs the first two pairs and then MCP. The remaining job runs
+the last browser pair before the final group, including the workflow benchmark.
+This starts Chrome before timed calls on each machine. Both use the same test selection as
 the full suite. Guard and CLI timings appear in the job summary. Functional checks and
 subprocess timeouts still fail the job.
 

@@ -49,8 +49,12 @@ def test_selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert runner.batches_for(tmp_path, "coverage") == hosted
     browser = runner.batches_for(tmp_path, "browser")
     remaining = runner.batches_for(tmp_path, "remaining")
-    assert remaining == (serial,)
-    assert browser + remaining == hosted
+    assert "A1" in browser[0] and "A3" in browser[1]
+    assert browser[-1] == {"M": (runner.MCP,)}
+    assert set(remaining[0]) == {"A4", "A5"} and remaining[-1] == serial
+    assert sorted(item for batch in browser + remaining for item in batch.items()) == sorted(
+        item for batch in hosted for item in batch.items()
+    )
     assert "B" in hosted[0] and len(hosted[0]) == 2
     assert hosted[-2:] == ({"M": (runner.MCP,)}, serial)
     assert all(1 <= len(batch) <= 2 for batch in hosted)
