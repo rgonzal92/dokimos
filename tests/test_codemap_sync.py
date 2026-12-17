@@ -1150,3 +1150,125 @@ def test_parallel_multi_repo_git_in_sync(tmp_path: Path) -> None:
     assert stats.files == 4 and stats.parsed == 4
     # 4 repos x 4 git calls x 80ms = 1.28s serial; parallel finishes in ~0.32s.
     assert elapsed < 0.75
+
+
+def test_delta_sync_differential_parity_and_no_monolithic_interfaces(tmp_path: Path) -> None:
+    import sqlite3
+
+    from dokimos.codemap.trace import explain
+    from dokimos.core.config import App, Repo, WorkspaceConfig
+
+    web = tmp_path / "web"
+    web.mkdir()
+    (web / "barrel.ts").write_text("export * from './Leaf';\nexport * from './Alt';\n")
+    (web / "Leaf.tsx").write_text("export function Leaf() { return <span>ok</span>; }\n")
+    (web / "Alt.tsx").write_text("export function Alt() { return <em>alt</em>; }\n")
+    (web / "Card.tsx").write_text(
+        "import { Leaf, Alt } from './barrel';\n"
+        "export function Card() { return <><Leaf /><input name='code' maxLength={8} /></>; }\n"
+    )
+    (web / "routes.tsx").write_text(
+        "import { Card } from './Card';\nconst r = <Route path='/cards' element={<Card />} />;\n"
+    )
+    repos = (Repo("web", str(web), "frontend"),)
+    cfg = WorkspaceConfig(app=App("https://app.example.test"), repos=repos)
+
+    def snapshot_graph(conn: sqlite3.Connection) -> tuple[object, ...]:
+        nodes = {
+            row[0]: row[1:]
+            for row in conn.execute(
+                "SELECT node_id,repo_id,rel_path,kind,name,terms,line,attrs FROM code_nodes"
+            )
+        }
+        edges = sorted(
+            (nodes[s][:4], nodes[d][:4], k) for s, d, k in conn.execute("SELECT src,dst,kind FROM code_edges")
+        )
+        constraints = sorted(
+            (nodes[nid][:4], f, r, v)
+            for nid, f, r, v in conn.execute("SELECT node_id,field,rule,value FROM schema_constraints")
+        )
+        links = sorted(
+            (nodes[int(k.split(":")[-1])][:4], v)
+            for k, v in conn.execute("SELECT key,value FROM meta WHERE key GLOB 'source:links:*'")
+            if int(k.split(":")[-1]) in nodes
+        )
+        meta_keys = sorted(
+            conn.execute(
+                "SELECT key,value FROM meta WHERE key GLOB 'knowledge:setting:*' "
+                "OR key GLOB 'knowledge:guard:*' OR key GLOB 'knowledge:jump:*' OR key='source:aliases'"
+            )
+        )
+        return (
+            sorted(nodes.values()),
+            edges,
+            constraints,
+            links,
+            meta_keys,
+            explain(conn, cfg, "/cards").rsplit(" ms=", 1)[0],
+        )
+
+    def assert_matches_full(conn: sqlite3.Connection, *, expect_delta: bool) -> None:
+        git_calls: list[str] = []
+
+        def fake_git(root: Path, *args: str) -> str | None:
+            git_calls.append(args[0])
+            return None
+
+        with patch.object(store, "_link", wraps=store._link) as full_link:
+            sync.sync_repos(conn, repos, run_git=fake_git)
+        if expect_delta:
+            assert full_link.call_count == 0
+            assert "log" not in git_calls
+        assert db.meta(conn, "source:interfaces") == ""
+        delta_state = snapshot_graph(conn)
+        with closing(db.connect(tmp_path / "full.db")) as fresh:
+            sync.sync_repos(fresh, repos, full=True, run_git=lambda *_: None)
+            full_state = snapshot_graph(fresh)
+        (tmp_path / "full.db").unlink(missing_ok=True)
+        for suffix in ("-wal", "-shm"):
+            (tmp_path / ("full.db" + suffix)).unlink(missing_ok=True)
+        assert delta_state == full_state
+
+    with closing(db.connect(tmp_path / "delta.db")) as conn:
+        sync.sync_repos(conn, repos, run_git=lambda *_: None)
+        assert db.meta(conn, "source:interfaces") == ""
+        mod_count = conn.execute("SELECT count(*) FROM indexed_files WHERE module_json LIKE '{%'").fetchone()[
+            0
+        ]
+        assert mod_count == 5
+        card_id = conn.execute("SELECT node_id FROM code_nodes WHERE name='Card'").fetchone()[0]
+
+        # 1. Pure body-only edit (no ref change): hits delta path, preserves node_id.
+        (web / "Card.tsx").write_text(
+            "import { Leaf, Alt } from './barrel';\n"
+            "export function Card() { return <><Leaf /><input name='code' maxLength={12} /></>; }\n"
+        )
+        assert_matches_full(conn, expect_delta=True)
+        assert conn.execute("SELECT node_id FROM code_nodes WHERE name='Card'").fetchone()[0] == card_id
+
+        # 2. Body-only edit changing JSX render refs (Leaf -> Alt): still hits delta path & matches full.
+        (web / "Card.tsx").write_text(
+            "import { Leaf, Alt } from './barrel';\n"
+            "export function Card() { return <><Alt /><input name='code' maxLength={12} /></>; }\n"
+        )
+        assert_matches_full(conn, expect_delta=True)
+
+        # 3. Export rename: falls back to full link & matches full.
+        (web / "Alt.tsx").write_text("export function AltRenamed() { return <em>alt</em>; }\n")
+        assert_matches_full(conn, expect_delta=False)
+
+        # 4. Barrel star re-export edit + restore.
+        (web / "barrel.ts").write_text("export * from './Leaf';\n")
+        assert_matches_full(conn, expect_delta=False)
+
+        # 5. Symbol collision (duplicate Leaf in another file).
+        (web / "Dup.tsx").write_text("export function Leaf() { return <div/>; }\n")
+        assert_matches_full(conn, expect_delta=False)
+
+        # 6. File deletion.
+        (web / "Dup.tsx").unlink()
+        assert_matches_full(conn, expect_delta=False)
+
+        # 7. tsconfig edit.
+        (web / "tsconfig.json").write_text('{"compilerOptions":{"paths":{"@ui/*":["./*"]}}}')
+        assert_matches_full(conn, expect_delta=False)

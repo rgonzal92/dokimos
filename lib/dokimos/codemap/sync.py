@@ -8,7 +8,7 @@ import stat
 import subprocess
 import time
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -33,6 +33,53 @@ _TS_SUFFIXES = frozenset({".ts", ".tsx", ".js", ".jsx"})
 ASSETS = {".json", ".svg", ".png"}
 _RACY_WINDOW_NS = 2_000_000_000
 _UNSET = object()
+_MOD_DECODER = msgspec.json.Decoder(ts.Module)
+
+
+class _LazyModules(Mapping[str, ts.Module]):
+    """Load per-file TS Module JSON lazily from indexed_files.module_json."""
+
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        repo_id: str,
+        paths: set[str],
+        legacy: dict[str, ts.Module] | None = None,
+    ) -> None:
+        self._conn = conn
+        self._repo = repo_id
+        self._paths = set(legacy) if legacy is not None else set(paths)
+        self._cache: dict[str, ts.Module] = dict(legacy) if legacy is not None else {}
+        self._preloaded = legacy is not None
+
+    def preload(self) -> None:
+        if self._preloaded:
+            return
+        self._preloaded = True
+        for path, raw in store.load_repo_modules_raw(self._conn, self._repo).items():
+            if path not in self._cache:
+                self._cache[path] = _MOD_DECODER.decode(raw)
+
+    def __getitem__(self, key: str) -> ts.Module:
+        if key in self._cache:
+            return self._cache[key]
+        if key not in self._paths:
+            raise KeyError(key)
+        raw = store.load_repo_module_raw(self._conn, self._repo, key)
+        if raw is None:
+            raise KeyError(key)
+        mod = _MOD_DECODER.decode(raw)
+        self._cache[key] = mod
+        return mod
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._paths)
+
+    def __len__(self) -> int:
+        return len(self._paths)
+
+    def __contains__(self, key: object) -> bool:
+        return key in self._paths
 
 
 def _parallel_map[K, V](items: list[K], fn: Callable[[K], V]) -> list[V]:
@@ -181,25 +228,26 @@ def sync_repos(
 ) -> SyncResult:
     git_fn = git if run_git is None else run_git
     cursor = store.load_sync_cursor(conn, full=full, extraction_revision=EXTRACTION_REVISION)
-    prior_interfaces: dict[str, dict[str, ts.Module]] | None = None
+    legacy_interfaces: dict[str, dict[str, ts.Module]] | None = None
 
-    def get_prior_interfaces() -> dict[str, dict[str, ts.Module]]:
-        nonlocal prior_interfaces
-        if prior_interfaces is None:
-            prior_interfaces = (
-                msgspec.json.decode(cursor.prior_interfaces_raw, type=dict[str, dict[str, ts.Module]])
-                if cursor.prior_interfaces_raw
-                else {}
-            )
-        return prior_interfaces
+    def get_legacy_interfaces() -> dict[str, dict[str, ts.Module]]:
+        nonlocal legacy_interfaces
+        if legacy_interfaces is None:
+            raw = store.load_legacy_interfaces_raw(conn) if cursor.legacy_interfaces else ""
+            legacy_interfaces = msgspec.json.decode(raw, type=dict[str, dict[str, ts.Module]]) if raw else {}
+        return legacy_interfaces
+
+    def repo_modules(repo_id: str) -> _LazyModules:
+        paths = cursor.ts_module_paths.get(repo_id, set())
+        if not paths and cursor.legacy_interfaces:
+            return _LazyModules(conn, repo_id, set(), get_legacy_interfaces().get(repo_id, {}))
+        return _LazyModules(conn, repo_id, paths)
 
     old = dict(cursor.old_files)
     versions: dict[str, store.FileStat] = {}
     probes: dict[Path, bool] = {}
     batch = store.SyncBatch(repos, knowledge, full)
-    deferred_ts: list[
-        tuple[str, list[str], dict[str, bytes], set[str], Callable[[str], str], Callable[[str], bool]]
-    ] = []
+    legacy_backfill: list[str] = []
     resolved: list[tuple[Repo, Path]] = []
     for repo in repos:
         root = Path(repo.root).expanduser().resolve(strict=True)
@@ -219,9 +267,9 @@ def sync_repos(
         prior = cursor.previous_repos.get(repo.id)
         same_repo = prior is not None and (prior.root, prior.role) == (state.root, state.role)
         cached_meta = cursor.ts_cache.get(repo.id) if not full and not cursor.upgrade and same_repo else None
-        repo_cached: dict[str, ts.Module] | None = None
+        repo_cached: _LazyModules | None = None
         if cached_meta is None:
-            repo_cached = get_prior_interfaces().get(repo.id, {})
+            repo_cached = repo_modules(repo.id)
         scan_start_ns = time.time_ns()
         prev_stat_entry = cursor.file_stats.get(repo.id) if not full and same_repo else None
         prev_stats = prev_stat_entry[1] if prev_stat_entry else {}
@@ -345,11 +393,12 @@ def sync_repos(
                 del old[repo.id, path]
                 batch.reused += 1
             batch.ts_cache[repo.id] = (cfg_fp, len(ts_digests), repo_probes)
-            deferred_ts.append((repo.id, ts_unchanged, settings, assets, read_source, excluded))
+            if cursor.legacy_interfaces and ts_unchanged:
+                legacy_backfill.append(repo.id)
             continue
 
         if repo_cached is None:
-            repo_cached = get_prior_interfaces().get(repo.id, {})
+            repo_cached = repo_modules(repo.id)
             still_unchanged: list[str] = []
             for path in ts_unchanged:
                 if path in repo_cached:
@@ -362,52 +411,64 @@ def sync_repos(
         extracted = ts.analyze_repo(
             ts_changed, ts_unchanged, settings, assets, repo_cached, read_source, excluded, same_env=same_env
         )
-        batch.interfaces[repo.id] = extracted.interfaces
         batch.ts_cache[repo.id] = (cfg_fp, len(ts_digests), repo_probes)
-        for path, alias_map in extracted.aliases.items():
-            batch.aliases[repo.id, path] = alias_map
-        for path, error_map in extracted.errors.items():
-            batch.errors[repo.id, path] = error_map
         for path in extracted.reused:
             del old[repo.id, path]
             batch.reused += 1
+            if path in extracted.updated or (cursor.legacy_interfaces and path in extracted.interfaces):
+                batch.module_updates[repo.id, path] = msgspec.json.encode(extracted.interfaces[path]).decode()
         for path, symbols in extracted.symbols.items():
+            mod = extracted.interfaces[path]
+            prior_mod = repo_cached.get(path)
+            if mod.aliases or mod.errors or (prior_mod and (prior_mod.aliases or prior_mod.errors)):
+                batch.delta_alias_clean = False
             batch.changes.append(
-                store.FileExtract(repo.id, path, ts_digests[path], os.path.splitext(path)[1][1:], symbols)
+                store.FileExtract(
+                    repo.id,
+                    path,
+                    ts_digests[path],
+                    os.path.splitext(path)[1][1:],
+                    symbols,
+                    module_json=msgspec.json.encode(mod).decode(),
+                )
             )
     batch.probes = sorted(str(file) for file, present in probes.items() if present)
     batch.deleted_files = tuple(old)
     plan = store.prepare_sync(conn, cursor, batch, env=env)
     churn: Counter[tuple[str, str]] = Counter()
     history: dict[str, str] = {}
+    refresh_history = (
+        batch.full
+        or cursor.upgrade
+        or not cursor.test_revision_ok
+        or batch.updated_repos != cursor.previous_repos
+        or cursor.history_state == "unrecorded"
+        or not cursor.has_churn
+    )
     if plan.refresh:
-        for repo_id, def_unchanged, def_settings, def_assets, def_read, def_excluded in deferred_ts:
-            repo_cached = get_prior_interfaces().get(repo_id, {})
-            extracted = ts.analyze_repo(
-                {},
-                def_unchanged,
-                def_settings,
-                def_assets,
-                repo_cached,
-                def_read,
-                def_excluded,
-                same_env=True,
+        for repo_id in legacy_backfill:
+            for path, mod in get_legacy_interfaces().get(repo_id, {}).items():
+                batch.module_updates[repo_id, path] = msgspec.json.encode(mod).decode()
+        if refresh_history:
+            log_args = (
+                "log",
+                "--since=30 days ago",
+                "--format=",
+                "--name-only",
+                "-z",
+                "--relative",
+                "--",
+                ".",
             )
-            batch.interfaces[repo_id] = extracted.interfaces
-            for path, alias_map in extracted.aliases.items():
-                batch.aliases[repo_id, path] = alias_map
-            for path, error_map in extracted.errors.items():
-                batch.errors[repo_id, path] = error_map
-        log_args = ("log", "--since=30 days ago", "--format=", "--name-only", "-z", "--relative", "--", ".")
-        repo_items = list(batch.updated_repos.items())
-        logs = _parallel_map(repo_items, lambda item: git_fn(Path(item[1].root), *log_args))
-        for (key, _), log in zip(repo_items, logs, strict=True):
-            if log is None:
-                history[key] = "unavailable"
-                continue
-            paths = [p for p in log.split("\0") if p]
-            history[key] = "available" if paths else "empty"
-            churn.update((key, p) for p in paths)
+            repo_items = list(batch.updated_repos.items())
+            logs = _parallel_map(repo_items, lambda item: git_fn(Path(item[1].root), *log_args))
+            for (key, _), log in zip(repo_items, logs, strict=True):
+                if log is None:
+                    history[key] = "unavailable"
+                    continue
+                paths = [p for p in log.split("\0") if p]
+                history[key] = "available" if paths else "empty"
+                churn.update((key, p) for p in paths)
 
         # Check inputs after the slow parse/history pass and serialize competing publications.
         def _scan_versions(state: store.RepoState) -> dict[str, store.FileStat]:
@@ -421,4 +482,6 @@ def sync_repos(
             current.update(part)
         if current != versions or any(_present(p) != present for p, present in probes.items()):
             raise MapChanged("Map inputs changed")
-    return store.commit_sync(conn, plan, churn=churn, history=history, now=now, env=env)
+    return store.commit_sync(
+        conn, plan, churn=churn, history=history, refresh_history=refresh_history, now=now, env=env
+    )

@@ -39,6 +39,8 @@ _MOD_KINDS = frozenset("component store symbol operation fragment function ts_en
 _LOCAL_KINDS = frozenset("guard flag storage_key query_param".split())
 _FILE_ONLY_KINDS = frozenset("component function store symbol ts_enum value".split())
 _VALUE_KINDS = frozenset({"ts_enum", "value"})
+_DELTA_SKIP_KINDS = frozenset({"operation", "fragment", "resolver", "registration", "api"})
+_SOURCE_EXTS = (".ts", ".tsx", ".js", ".jsx", ".cs", ".graphql", ".gql")
 _CODE_NODE_TRIGGERS = (
     "DROP TRIGGER IF EXISTS code_nodes_insert",
     "DROP TRIGGER IF EXISTS code_nodes_delete",
@@ -100,6 +102,7 @@ class FileExtract(msgspec.Struct, frozen=True):
     lang: str
     symbols: list[Symbol]
     seeds: Seeds = []
+    module_json: str | None = None
 
 
 class SyncBatch(msgspec.Struct):
@@ -112,13 +115,12 @@ class SyncBatch(msgspec.Struct):
     probes: list[str] = []
     deleted_files: tuple[tuple[str, str], ...] = ()
     changes: list[FileExtract] = []
-    interfaces: dict[str, dict[str, Any]] = {}
+    module_updates: dict[tuple[str, str], str] = {}
     ts_cache: TsCache = {}
     file_stats: dict[str, RepoStatCache] = {}
-    aliases: dict[tuple[str, str], dict[str, list[AliasOrigin]]] = {}
-    errors: dict[tuple[str, str], dict[str, str]] = {}
     test_files: dict[str, dict[str, int]] = {}
     reused: int = 0
+    delta_alias_clean: bool = True
 
 
 class SyncCursor(msgspec.Struct, frozen=True):
@@ -130,9 +132,13 @@ class SyncCursor(msgspec.Struct, frozen=True):
     test_revision_ok: bool
     extraction_revision: int
     seeded_controls: int
-    prior_interfaces_raw: str
     ts_cache: TsCache
     file_stats: dict[str, RepoStatCache] = {}
+    legacy_interfaces: bool = False
+    configs_fp: str = ""
+    history_state: str = "unrecorded"
+    has_churn: bool = False
+    ts_module_paths: dict[str, set[str]] = {}
 
 
 class SyncPlan(msgspec.Struct, frozen=True):
@@ -321,14 +327,22 @@ def history_status(conn: sqlite3.Connection) -> HistoryStatus:
 def load_sync_cursor(conn: sqlite3.Connection, *, full: bool, extraction_revision: int) -> SyncCursor:
     gen = db.meta(conn, _evidence.GENERATION)
     upgrade = db.meta(conn, "knowledge:revision") != str(_evidence.REVISION)
-    old = {(r, p): h for r, p, h in conn.execute("SELECT repo_id,rel_path,blake3_hash FROM indexed_files")}
+    old: dict[tuple[str, str], str] = {}
+    ts_module_paths: dict[str, set[str]] = defaultdict(set)
+    for r, p, h, is_mod in conn.execute(
+        "SELECT repo_id,rel_path,blake3_hash,"
+        "CASE WHEN module_json LIKE '{%' THEN 1 ELSE 0 END FROM indexed_files"
+    ):
+        old[r, p] = h
+        if is_mod:
+            ts_module_paths[r].add(p)
     prev = {
         r: RepoState(root, role, head)
         for r, root, role, head in conn.execute("SELECT repo_id,root,role,head_sha FROM repos")
     }
     meta = _read_meta_json(conn, "test_extraction", {})
     ok = meta.get("revision") == extraction_revision
-    prior_raw = "" if upgrade or full else db.meta(conn, "source:interfaces")
+    legacy_interfaces = False if upgrade or full else bool(db.meta(conn, "source:interfaces"))
     ts_cache: TsCache = (
         {} if upgrade or full else _read_meta_json(conn, "source:ts-cache", {}, schema=TsCache)
     )
@@ -340,6 +354,9 @@ def load_sync_cursor(conn: sqlite3.Connection, *, full: bool, extraction_revisio
             for k, v in conn.execute("SELECT key,value FROM meta WHERE key GLOB 'source:stat:*'")
         }
     )
+    configs_fp = db.meta(conn, "source:configs-fp")
+    hist = history_status(conn).state
+    has_churn = bool(db.meta(conn, "source:churn"))
     tf = meta.get("files", {}) if ok else {}
     return SyncCursor(
         gen,
@@ -350,10 +367,45 @@ def load_sync_cursor(conn: sqlite3.Connection, *, full: bool, extraction_revisio
         ok,
         extraction_revision,
         int(meta.get("seeded_controls", 0)),
-        prior_raw,
         ts_cache,
         file_stats,
+        legacy_interfaces,
+        configs_fp,
+        hist,
+        has_churn,
+        dict(ts_module_paths),
     )
+
+
+def load_repo_module_paths(conn: sqlite3.Connection, repo_id: str) -> set[str]:
+    return {
+        r[0]
+        for r in conn.execute(
+            "SELECT rel_path FROM indexed_files WHERE repo_id=? AND module_json LIKE '{%'", (repo_id,)
+        )
+    }
+
+
+def load_repo_module_raw(conn: sqlite3.Connection, repo_id: str, rel_path: str) -> str | None:
+    row = conn.execute(
+        "SELECT module_json FROM indexed_files WHERE repo_id=? AND rel_path=? AND module_json LIKE '{%'",
+        (repo_id, rel_path),
+    ).fetchone()
+    return row[0] if row else None
+
+
+def load_repo_modules_raw(conn: sqlite3.Connection, repo_id: str) -> dict[str, str]:
+    return {
+        p: raw
+        for p, raw in conn.execute(
+            "SELECT rel_path,module_json FROM indexed_files WHERE repo_id=? AND module_json LIKE '{%'",
+            (repo_id,),
+        )
+    }
+
+
+def load_legacy_interfaces_raw(conn: sqlite3.Connection) -> str:
+    return db.meta(conn, "source:interfaces")
 
 
 def prepare_sync(
@@ -506,13 +558,9 @@ def _save_resolvers(
                     group[dest] = "fallback"
 
 
-def _index_file(conn: sqlite3.Connection, entry: FileExtract, saved: int) -> None:
-    repo, path = entry.repo, entry.path
-    seeds = msgspec.json.encode(entry.seeds).decode() if entry.seeds else None
-    row = (repo, path, entry.digest, entry.lang, saved, seeds)
-    conn.execute("INSERT INTO indexed_files VALUES (?,?,?,?,?,?)", row)
+def _prepare_symbols(symbols: list[Symbol]) -> dict[tuple[str, str], Symbol]:
     unique: dict[tuple[str, str], Symbol] = {}
-    for item in entry.symbols:
+    for item in symbols:
         first = unique.setdefault((item.kind, item.name), item)
         if first is not item:
             first.ambiguous = True
@@ -544,6 +592,19 @@ def _index_file(conn: sqlite3.Connection, entry: FileExtract, saved: int) -> Non
             effect.guards = ()
         for key, slot in representative.items():
             item.effects[slot].guards += (key,)
+    return unique
+
+
+def _index_file(conn: sqlite3.Connection, entry: FileExtract, saved: int) -> None:
+    repo, path = entry.repo, entry.path
+    stored_json = (
+        entry.module_json
+        if entry.module_json is not None
+        else (msgspec.json.encode(entry.seeds).decode() if entry.seeds else None)
+    )
+    row = (repo, path, entry.digest, entry.lang, saved, stored_json)
+    conn.execute("INSERT INTO indexed_files VALUES (?,?,?,?,?,?)", row)
+    for item in _prepare_symbols(entry.symbols).values():
         terms = _TERMS.sub(" ", " ".join([path, item.name, *item.aliases]))
         node_id = conn.execute(
             "INSERT INTO code_nodes(repo_id,rel_path,kind,name,terms,line,attrs) VALUES(?,?,?,?,?,?,?)",
@@ -570,7 +631,7 @@ def _seed_navigation(conn: sqlite3.Connection, stamp: int) -> int:
     candidates: dict[tuple[int, str], set[Locator]] = defaultdict(set)
     seeds = []
     pages: dict[str, int] = {}
-    for row in conn.execute("SELECT module_json FROM indexed_files WHERE module_json IS NOT NULL ORDER BY 1"):
+    for row in conn.execute("SELECT module_json FROM indexed_files WHERE module_json LIKE '[%' ORDER BY 1"):
         for path, locator in msgspec.json.decode(row[0], type=Seeds):
             route = normalize_route(path)
             if route not in pages:
@@ -874,7 +935,7 @@ def _link_references(
     failures: dict[tuple[str, AliasOrigin], str] = {}
     for file, refs in errors.items():
         for ref, reason in refs.items():
-            for origin in aliases[file].get(ref, []):
+            for origin in aliases.get(file, {}).get(ref, []):
                 failures[file[0], origin] = reason
     inventory = {(r, p) for r, p in conn.execute("SELECT repo_id,rel_path FROM indexed_files")}
     inventory.update((r, posixpath.splitext(p)[0].removesuffix("/index")) for r, p in list(inventory))
@@ -993,14 +1054,345 @@ def _link_references(
     return edges, failures
 
 
+def _module_paths(base: str) -> str:
+    paths = [base, *(base + e for e in _SOURCE_EXTS), *(base + "/index" + e for e in _SOURCE_EXTS)]
+    return msgspec.json.encode(paths).decode()
+
+
+def _symbol_settings(item: Symbol) -> list[tuple[str, str]]:
+    return [
+        (e.subject, e.action) for e in item.effects if e.action in {"reads", "writes"} and e.subject != "?"
+    ]
+
+
+def _symbol_guards(item: Symbol) -> list[tuple[int, str]]:
+    return [(slot, key) for slot, e in enumerate(item.effects) for key in e.guards]
+
+
+def _delta_candidates(
+    conn: sqlite3.Connection, repo: str, path: str, target: str, kind: str
+) -> tuple[set[int], dict[int, tuple[str, str]]]:
+    source, _, name = target.rpartition("#")
+    instance = name.startswith("new ")
+    if instance:
+        if not source.startswith("."):
+            return set(), {}
+        name = name.removeprefix("new ")
+    nodes: dict[int, Symbol] = {}
+    files: dict[int, tuple[str, str]] = {}
+
+    def fetch(sql: str, params: tuple[object, ...]) -> list[int]:
+        pool: list[int] = []
+        for idx, rel, raw in conn.execute(sql, params):
+            sym = _SYM_DECODER.decode(raw)
+            if sym.kind in _MOD_KINDS:
+                nodes[idx] = sym
+                files[idx] = (repo, rel)
+                pool.append(idx)
+        return pool
+
+    if source.startswith("."):
+        pool = fetch(
+            "SELECT node_id,rel_path,attrs FROM code_nodes "
+            "WHERE repo_id=? AND rel_path IN (SELECT value FROM json_each(?)) AND name COLLATE NOCASE=?",
+            (repo, _module_paths(_rel_module(path, source)), name),
+        )
+        return _match_pool(nodes, pool, name, kind, instance, allow_values=True), files
+    if not source:
+        local_pool = fetch(
+            "SELECT node_id,rel_path,attrs FROM code_nodes "
+            "WHERE repo_id=? AND rel_path=? AND name COLLATE NOCASE=?",
+            (repo, path, name),
+        )
+        if local_pool:
+            local_matches = _match_pool(nodes, local_pool, name, kind, False, allow_values=False)
+            if local_matches:
+                return local_matches, files
+        repo_pool = [
+            n
+            for n in fetch(
+                "SELECT node_id,rel_path,attrs FROM code_nodes WHERE name COLLATE NOCASE=? AND repo_id=?",
+                (name, repo),
+            )
+            if nodes[n].kind not in _VALUE_KINDS
+        ]
+        return _match_pool(nodes, repo_pool, name, kind, False, allow_values=False), files
+    if "/" not in source and (source != "member" or kind != "call"):
+        return set(), {}
+    repo_pool = [
+        n
+        for n in fetch(
+            "SELECT node_id,rel_path,attrs FROM code_nodes WHERE name COLLATE NOCASE=? AND repo_id=?",
+            (name, repo),
+        )
+        if nodes[n].kind not in _VALUE_KINDS
+    ]
+    if source != "member":
+        repo_pool = [n for n in repo_pool if nodes[n].exported and not nodes[n].ambiguous]
+        if package_import(target):
+            peer = posixpath.join(posixpath.dirname(path), name)
+            repo_pool = [n for n in repo_pool if posixpath.splitext(files[n][1])[0] == peer]
+    return _match_pool(nodes, repo_pool, name, kind, False, allow_values=False), files
+
+
+def _delta_relink_file(
+    conn: sqlite3.Connection, repo: str, path: str, items: list[tuple[int, Symbol]]
+) -> None:
+    conn.execute(
+        "DELETE FROM code_nodes WHERE repo_id=? AND rel_path=? AND kind='unresolved' AND name GLOB 'link:*'",
+        (repo, path),
+    )
+    file = (repo, path)
+    for idx, item in items:
+        if item.kind == "unresolved":
+            continue
+        node_links = _Links()
+        if item.issues:
+            node_links.issues.extend(item.issues)
+        new_edges: set[tuple[int, int, str]] = set()
+        references = set(item.refs)
+        for kind, target in sorted(references):
+            if kind == "import" and ("operation", target) in references:
+                continue
+            source, _, name = target.rpartition("#")
+            files_map: dict[int, tuple[str, str]] = {}
+            if kind == "inner":
+                targets = {
+                    r[0]
+                    for r in conn.execute(
+                        "SELECT node_id FROM code_nodes "
+                        "WHERE repo_id=? AND rel_path=? AND kind='function' AND name=?",
+                        (repo, path, name),
+                    )
+                }
+            elif (
+                source.startswith(".")
+                or kind == "store"
+                and source
+                or kind in {"render", "event", "call", "import"}
+            ):
+                if name == "*":
+                    continue
+                targets, files_map = _delta_candidates(conn, repo, path, target, kind)
+                if source.startswith(".") and len(targets) != 1:
+                    if not targets:
+                        if (
+                            kind in {"call", "event", "render"}
+                            and len(_delta_candidates(conn, repo, path, target, "import")[0]) == 1
+                        ):
+                            continue
+                        base = _rel_module(path, source)
+                        exists = conn.execute(
+                            "SELECT 1 FROM indexed_files "
+                            "WHERE repo_id=? AND rel_path IN (SELECT value FROM json_each(?)) LIMIT 1",
+                            (repo, _module_paths(base)),
+                        ).fetchone()
+                        reason = "exported but unindexed" if exists else "no local target"
+                    else:
+                        reason = "multiple candidates"
+                    warning = Symbol("unresolved", "link:" + target, item.line, reason=reason)
+                    conn.execute(
+                        """INSERT OR IGNORE INTO code_nodes(repo_id,rel_path,kind,name,terms,line,attrs)
+                        VALUES(?,?,'unresolved',?,'',?,?)""",
+                        (repo, path, warning.name, item.line, msgspec.json.encode(warning).decode()),
+                    )
+                    continue
+            elif kind in _LOCAL_KINDS:
+                targets = {
+                    r[0]
+                    for r in conn.execute(
+                        "SELECT node_id FROM code_nodes "
+                        "WHERE repo_id=? AND rel_path=? AND kind=? AND name COLLATE NOCASE=?",
+                        (repo, path, kind, name),
+                    )
+                }
+            elif kind == "store" and not source:
+                targets = {
+                    r[0]
+                    for r in conn.execute(
+                        "SELECT node_id FROM code_nodes "
+                        "WHERE repo_id=? AND rel_path=? AND kind='store' AND name COLLATE NOCASE=?",
+                        (repo, path, name),
+                    )
+                }
+            else:
+                targets = {
+                    r[0]
+                    for r in conn.execute(
+                        "SELECT node_id FROM code_nodes WHERE kind=? AND name COLLATE NOCASE=?",
+                        (kind, name),
+                    )
+                }
+            if kind in {"render", "event", "call", "import", "operation"}:
+                for dst in targets:
+                    if target in item.wrapped:
+                        node_links.wrapped[dst] = item.wrapped[target]
+                    if not source.startswith(".") and (source or files_map.get(dst) != file):
+                        node_links.tentative.add(dst)
+            for dst in targets - {idx}:
+                new_edges.add((idx, dst, kind))
+        existing_edges = {
+            (idx, dst, k) for dst, k in conn.execute("SELECT dst,kind FROM code_edges WHERE src=?", (idx,))
+        }
+        if removed := existing_edges - new_edges:
+            conn.executemany("DELETE FROM code_edges WHERE src=? AND dst=? AND kind=?", removed)
+        if added := new_edges - existing_edges:
+            conn.executemany("INSERT INTO code_edges VALUES(?,?,?)", sorted(added))
+        encoded_links = msgspec.json.encode(node_links).decode()
+        if encoded_links != "{}":
+            db.put(conn, "source:links:" + str(idx), encoded_links)
+        else:
+            conn.execute("DELETE FROM meta WHERE key=?", ("source:links:" + str(idx),))
+
+
+def _try_delta_commit(
+    conn: sqlite3.Connection,
+    cursor: SyncCursor,
+    batch: SyncBatch,
+    saved: int,
+    *,
+    prev_knowledge: str,
+    prev_published: str,
+    published: str,
+    refresh_history: bool,
+) -> bool:
+    if (
+        batch.full
+        or cursor.upgrade
+        or cursor.legacy_interfaces
+        or not cursor.test_revision_ok
+        or refresh_history
+        or not batch.changes
+        or batch.module_updates
+        or batch.updated_repos != cursor.previous_repos
+        or len(batch.changes) > max(20, len(cursor.old_files) // 20)
+        or cursor.configs_fp != db.fingerprint(batch.configs)
+        or prev_knowledge != db.fingerprint(batch.knowledge)
+        or prev_published != published
+    ):
+        return False
+    changed_keys = {(c.repo, c.path) for c in batch.changes}
+    if set(batch.deleted_files) != changed_keys:
+        return False
+    test_keys = {(r, p) for r, fs in batch.test_files.items() for p in fs}
+    if changed_keys & test_keys or not batch.delta_alias_clean:
+        return False
+    has_churn = db.meta(conn, "source:churn") not in ("", "[]")
+    plan_rows: list[tuple[FileExtract, list[tuple[int, Symbol, Symbol]], bool]] = []
+    for entry in batch.changes:
+        new_unique = _prepare_symbols(entry.symbols)
+        old_rows = {
+            (kind, name): (node_id, _SYM_DECODER.decode(attrs))
+            for node_id, kind, name, attrs in conn.execute(
+                "SELECT node_id,kind,name,attrs FROM code_nodes "
+                "WHERE repo_id=? AND rel_path=? AND NOT (kind='unresolved' AND name GLOB 'link:*')",
+                (entry.repo, entry.path),
+            )
+        }
+        if set(old_rows) != set(new_unique):
+            return False
+        updates: list[tuple[int, Symbol, Symbol]] = []
+        needs_relink = False
+        for key, new_sym in new_unique.items():
+            node_id, old_sym = old_rows[key]
+            if (
+                new_sym.kind in _DELTA_SKIP_KINDS
+                or (
+                    old_sym.aliases,
+                    old_sym.exported,
+                    old_sym.owner,
+                    old_sym.category,
+                    old_sym.ambiguous,
+                )
+                != (
+                    new_sym.aliases,
+                    new_sym.exported,
+                    new_sym.owner,
+                    new_sym.category,
+                    new_sym.ambiguous,
+                )
+                or old_sym.fragments
+                or new_sym.fragments
+                or old_sym.spreads
+                or new_sym.spreads
+                or old_sym.forwards
+                or new_sym.forwards
+                or _symbol_settings(old_sym) != _symbol_settings(new_sym)
+                or _symbol_guards(old_sym) != _symbol_guards(new_sym)
+            ):
+                return False
+            refs_changed = (
+                old_sym.refs != new_sym.refs
+                or old_sym.wrapped != new_sym.wrapped
+                or old_sym.issues != new_sym.issues
+            )
+            if refs_changed:
+                if has_churn or new_sym.kind == "route":
+                    return False
+                for rkind, rtarget in new_sym.refs:
+                    _, _, rname = rtarget.rpartition("#")
+                    if rkind in _DELTA_SKIP_KINDS or not rname.isascii():
+                        return False
+                needs_relink = True
+            updates.append((node_id, old_sym, new_sym))
+        plan_rows.append((entry, updates, needs_relink))
+
+    for entry, updates, needs_relink in plan_rows:
+        stored_json = (
+            entry.module_json
+            if entry.module_json is not None
+            else (msgspec.json.encode(entry.seeds).decode() if entry.seeds else None)
+        )
+        conn.execute(
+            "UPDATE indexed_files SET blake3_hash=?,lang=?,last_synced_ms=?,module_json=? "
+            "WHERE repo_id=? AND rel_path=?",
+            (entry.digest, entry.lang, saved, stored_json, entry.repo, entry.path),
+        )
+        for node_id, old_sym, new_sym in updates:
+            conn.execute(
+                "UPDATE code_nodes SET line=?,attrs=? WHERE node_id=?",
+                (new_sym.line, msgspec.json.encode(new_sym).decode(), node_id),
+            )
+            if old_sym.rules != new_sym.rules:
+                conn.execute("DELETE FROM schema_constraints WHERE node_id=?", (node_id,))
+                if new_sym.rules:
+                    conn.executemany(
+                        "INSERT OR IGNORE INTO schema_constraints(node_id,field,rule,value) VALUES(?,?,?,?)",
+                        ((node_id, *rule) for rule in new_sym.rules),
+                    )
+        if needs_relink:
+            _delta_relink_file(conn, entry.repo, entry.path, [(nid, ns) for nid, _, ns in updates])
+    return True
+
+
+def _load_module_aliases_and_errors(
+    conn: sqlite3.Connection,
+) -> tuple[dict[tuple[str, str], dict[str, list[AliasOrigin]]], dict[tuple[str, str], dict[str, str]]]:
+    aliases: dict[tuple[str, str], dict[str, list[AliasOrigin]]] = {}
+    errors: dict[tuple[str, str], dict[str, str]] = {}
+    for repo, path, raw_aliases, raw_errors in conn.execute(
+        """SELECT repo_id,rel_path,
+                  json_extract(module_json,'$.aliases'),
+                  json_extract(module_json,'$.errors')
+           FROM indexed_files
+           WHERE module_json LIKE '{%'
+             AND (json_type(module_json,'$.aliases') IS NOT NULL
+                  OR json_type(module_json,'$.errors') IS NOT NULL)"""
+    ):
+        if raw_aliases:
+            aliases[repo, path] = msgspec.json.decode(raw_aliases, type=dict[str, list[AliasOrigin]])
+        if raw_errors:
+            errors[repo, path] = msgspec.json.decode(raw_errors, type=dict[str, str])
+    return aliases, errors
+
+
 def _link(
     conn: sqlite3.Connection,
     churn: Mapping[tuple[str, str], int],
     anchors: set[str],
-    aliases: dict[tuple[str, str], dict[str, list[AliasOrigin]]],
-    errors: dict[tuple[str, str], dict[str, str]],
 ) -> None:
     conn.execute("DELETE FROM code_nodes WHERE kind='unresolved' AND name GLOB 'link:*'")
+    aliases, errors = _load_module_aliases_and_errors(conn)
     state = _load_symbols(conn, anchors, errors)
     conn.execute("CREATE INDEX IF NOT EXISTS reverse_edges ON code_edges(dst,src)")
     conn.execute("CREATE INDEX IF NOT EXISTS nodes_kind ON code_nodes(kind,repo_id,rel_path)")
@@ -1039,11 +1431,13 @@ def commit_sync(
     *,
     churn: Mapping[tuple[str, str], int],
     history: Mapping[str, str],
+    refresh_history: bool = True,
     now: Callable[[], int] | None = None,
     env: WorkspaceEnv = DEFAULT_ENV,
 ) -> SyncResult:
     cursor, batch, prepared = plan.cursor, plan.batch, plan.prepared
     seeded = cursor.seeded_controls
+    parsed_count = len(batch.changes)
     if plan.refresh:
         clock = db.now_ms if now is None else now
         roots = {k: Path(v.root) for k, v in batch.updated_repos.items()}
@@ -1055,58 +1449,95 @@ def commit_sync(
                 raise MapChanged("Concurrent map update")
             if not _evidence.verify_entries(prepared.entries, batch.repos, roots, env):
                 raise MapChanged("Evidence changed")
+            prev_knowledge = db.meta(conn, "knowledge:inputs")
+            prev_published = db.meta(conn, _evidence.PUBLISHED)
             saved = clock()
             db.put(conn, _evidence.GENERATION, plan.fingerprint)
             db.put(conn, "knowledge:revision", str(_evidence.REVISION))
             db.put(conn, "knowledge:inputs", db.fingerprint(batch.knowledge))
             db.put(conn, _evidence.PUBLISHED, prepared.published)
             _write_meta_json(conn, "knowledge:gaps", prepared.gaps)
-            _write_meta_json(conn, "source:history", (saved, history))
+            db.put(conn, "source:configs-fp", db.fingerprint(batch.configs))
             stale = [(r,) for r in set(cursor.previous_repos) - batch.updated_repos.keys()]
-            saved_triggers: list[tuple[str, str]] = []
-            if batch.full:
-                # Pause FTS5 triggers on full rebuilds to avoid per-row delete tombstones and merges.
-                saved_triggers = [
-                    (name, sql)
-                    for name, sql in conn.execute(
-                        "SELECT name,sql FROM sqlite_schema "
-                        "WHERE type='trigger' AND tbl_name='code_nodes' AND sql IS NOT NULL ORDER BY name"
-                    )
-                ]
-                for drop_sql in _CODE_NODE_TRIGGERS:
-                    conn.execute(drop_sql)
-                for clear_sql in _FULL_CLEAR_SQL:
-                    conn.execute(clear_sql)
-            conn.executemany("DELETE FROM repos WHERE repo_id=?", stale)
-            rows = [(k, v.root, v.role, v.head_sha, saved) for k, v in batch.updated_repos.items()]
-            upsert = (
-                "INSERT INTO repos VALUES(?,?,?,?,?) ON CONFLICT(repo_id) DO UPDATE SET "
-                "root=excluded.root,role=excluded.role,head_sha=excluded.head_sha,last_synced_ms=excluded.last_synced_ms"
-            )
-            conn.executemany(upsert, rows)
-            if not batch.full:
-                conn.executemany(
-                    "DELETE FROM indexed_files WHERE repo_id=? AND rel_path=?", batch.deleted_files
+            if refresh_history:
+                _write_meta_json(conn, "source:history", (saved, history))
+                _write_meta_json(
+                    conn, "source:churn", [[r, p, c] for (r, p), c in sorted(churn.items()) if c]
                 )
-            for change in batch.changes:
-                _index_file(conn, change, saved)
-            _write_meta_json(conn, "source:interfaces", batch.interfaces)
             _write_meta_json(conn, "source:ts-cache", batch.ts_cache)
             conn.executemany("DELETE FROM meta WHERE key=?", (("source:stat:" + r,) for (r,) in stale))
             for repo_id, stat_cache in batch.file_stats.items():
                 _write_meta_json(conn, "source:stat:" + repo_id, stat_cache)
-            _link(conn, churn, {e.fact.subject for e in prepared.entries}, batch.aliases, batch.errors)
-            if batch.full:
-                conn.execute("INSERT INTO code_fts(code_fts) VALUES('rebuild')")
-                for _, sql in saved_triggers:
-                    conn.execute(sql)
-            seeded = _seed_navigation(conn, saved)
-            meta = {
-                "revision": cursor.extraction_revision,
-                "files": batch.test_files,
-                "seeded_controls": seeded,
-            }
-            _write_meta_json(conn, "test_extraction", meta)
+            delta_ok = _try_delta_commit(
+                conn,
+                cursor,
+                batch,
+                saved,
+                prev_knowledge=prev_knowledge,
+                prev_published=prev_published,
+                published=prepared.published,
+                refresh_history=refresh_history,
+            )
+            if not delta_ok:
+                saved_triggers: list[tuple[str, str]] = []
+                if batch.full:
+                    # Pause FTS5 triggers on full rebuilds to avoid per-row delete tombstones and merges.
+                    saved_triggers = [
+                        (name, sql)
+                        for name, sql in conn.execute(
+                            "SELECT name,sql FROM sqlite_schema "
+                            "WHERE type='trigger' AND tbl_name='code_nodes' AND sql IS NOT NULL ORDER BY name"
+                        )
+                    ]
+                    for drop_sql in _CODE_NODE_TRIGGERS:
+                        conn.execute(drop_sql)
+                    for clear_sql in _FULL_CLEAR_SQL:
+                        conn.execute(clear_sql)
+                conn.executemany("DELETE FROM repos WHERE repo_id=?", stale)
+                if refresh_history:
+                    rows = [(k, v.root, v.role, v.head_sha, saved) for k, v in batch.updated_repos.items()]
+                    upsert = (
+                        "INSERT INTO repos VALUES(?,?,?,?,?) ON CONFLICT(repo_id) DO UPDATE SET "
+                        "root=excluded.root,role=excluded.role,head_sha=excluded.head_sha,"
+                        "last_synced_ms=excluded.last_synced_ms"
+                    )
+                    conn.executemany(upsert, rows)
+                if not batch.full:
+                    conn.executemany(
+                        "DELETE FROM indexed_files WHERE repo_id=? AND rel_path=?", batch.deleted_files
+                    )
+                for change in batch.changes:
+                    _index_file(conn, change, saved)
+                if batch.module_updates:
+                    conn.executemany(
+                        "UPDATE indexed_files SET module_json=? WHERE repo_id=? AND rel_path=?",
+                        ((raw, r, p) for (r, p), raw in batch.module_updates.items()),
+                    )
+                # Free parsed symbol trees before full linking to bound peak RSS.
+                batch.changes.clear()
+                conn.execute("DELETE FROM meta WHERE key='source:interfaces'")
+                effective_churn: Mapping[tuple[str, str], int] = (
+                    churn
+                    if refresh_history
+                    else {
+                        (r, p): c
+                        for r, p, c in _read_meta_json(
+                            conn, "source:churn", [], schema=list[tuple[str, str, int]]
+                        )
+                    }
+                )
+                _link(conn, effective_churn, {e.fact.subject for e in prepared.entries})
+                if batch.full:
+                    conn.execute("INSERT INTO code_fts(code_fts) VALUES('rebuild')")
+                    for _, sql in saved_triggers:
+                        conn.execute(sql)
+                seeded = _seed_navigation(conn, saved)
+                meta = {
+                    "revision": cursor.extraction_revision,
+                    "files": batch.test_files,
+                    "seeded_controls": seeded,
+                }
+                _write_meta_json(conn, "test_extraction", meta)
     u, a, f, p, loc = conn.execute(
         """SELECT (SELECT count(*) FROM code_nodes WHERE kind='unresolved'),
                   coalesce((SELECT json_array_length(value) FROM meta WHERE key='source:aliases'),0),
@@ -1116,8 +1547,22 @@ def commit_sync(
     ).fetchone()
     nt = sum(map(len, batch.test_files.values()))
     ns = sum(sum(d.values()) for d in batch.test_files.values())
-    g, n = len(prepared.gaps), len(batch.changes)
-    return SyncResult(g, n, plan.refresh, batch.reused, nt, ns, seeded, f, p, loc, u, a, u + a)
+    g = len(prepared.gaps)
+    return SyncResult(
+        g,
+        parsed_count,
+        plan.refresh and refresh_history,
+        batch.reused,
+        nt,
+        ns,
+        seeded,
+        f,
+        p,
+        loc,
+        u,
+        a,
+        u + a,
+    )
 
 
 from dokimos.store.codemap_store._graph import FOCUS as FOCUS  # noqa: E402
