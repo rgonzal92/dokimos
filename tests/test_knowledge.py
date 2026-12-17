@@ -398,6 +398,57 @@ def test_conflicting_roles_and_observation(tmp_path: Path) -> None:
     assert "observed [Run" not in command(tmp_path, "trace", "/signals")
 
 
+def approve(root: Path, file: Path) -> None:
+    grant = command(root, "knowledge", "record", str(file)).split()[-1]
+    allow = Path.home() / ".local/share/dokimos/knowledge.allow"
+    allow.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    allow.write_text("\n".join([*(allow.read_text().split() if allow.exists() else []), grant]))
+    allow.chmod(0o600)
+
+
+@pytest.mark.parametrize("purpose", ["link", "observation", "requirement"])
+def test_only_expectations_widen_a_trace(tmp_path: Path, purpose: str) -> None:
+    # Code Leads and observations are shown, but only a reviewed expectation adds prerequisites.
+    signals(tmp_path)
+    file = declaration(tmp_path, purpose)
+    data = json.loads(file.read_bytes())
+    del data["when"]
+    data.update(relation="requires", target="lead.only", build="v1" if purpose == "observation" else "")
+    file.write_text(json.dumps(data))
+    command(tmp_path, "map", "sync")
+    approve(tmp_path, file)
+    command(tmp_path, "map", "sync")
+    widens = purpose == "requirement"
+    page = command(tmp_path, "trace", "/signals")
+    # Reviewed claims lead the facts. An unconditional Code Lead ranks with plain code facts.
+    assert "requires lead.only" in page
+    claim = page.split("Proof --cite ")[1].splitlines()[1]
+    assert ("requires lead.only" in claim) == (purpose != "link"), page
+    assert ("setting access for lead.only" in page) == widens, page
+    setting = command(tmp_path, "trace", "--setting", "lead.only")
+    assert ("Related Page /signals" in setting) == widens, setting
+
+
+def test_code_leads_do_not_conflict(tmp_path: Path) -> None:
+    signals(tmp_path)
+    file = declaration(tmp_path)
+    data = json.loads(file.read_bytes())
+    data.update(relation="allows", target="Details")
+    file.write_text(json.dumps(data))
+    with (tmp_path / ".dokimos/config.toml").open("a") as config:
+        config.write('\n[[knowledge]]\nid="L1"\nrepo="web"\nfile="L1.json"\npurpose="link"\nrevision=1\n')
+    lead = file.with_name("L1.json")
+    anchor = blake3((tmp_path / "web/Panel.tsx").read_bytes()).hexdigest()
+    lead.write_text(json.dumps(dict(data, relation="denies", source="Panel.tsx", digest=anchor)))
+    lead.chmod(0o600)
+    command(tmp_path, "map", "sync")
+    approve(tmp_path, file)
+    approve(tmp_path, lead)
+    command(tmp_path, "map", "sync")
+    answer = command(tmp_path, "trace", "--criterion", "R1")
+    assert "Code Lead [L1" in answer and "Potential conflict" not in answer, answer
+
+
 def test_rollback_and_reuse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from dokimos.store import codemap_store
 
