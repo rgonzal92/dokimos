@@ -161,6 +161,44 @@ async def test_reset_verified_first(app: Harness, profile_launches: list[bool], 
     await compare_reset(app, profile_launches, verified, "later_batch")
 
 
+@pytest.mark.parametrize("verified", [False, True])
+async def test_reset_after_burst(app: Harness, profile_launches: list[bool], verified: bool) -> None:
+    await app.reset()
+    assert (await app.act([Step("goto", "/spaces"), Step("click", "role:button:Green")])).ok
+    await app.page.evaluate("""() => {
+        for (let i = 0; i < 10000; i++) localStorage.space = String(i)
+        localStorage.space = 'Green'
+        localStorage.recent = 'latest'
+    }""")
+    await reopen(app, HOME, "burst")
+    assert profile_launches == [True] * (3 if verified else 2)
+    assert await app.page.evaluate("[localStorage.space, localStorage.recent]") == ["Green", "latest"]
+
+
+async def test_cancel_during_saved_close(app: Harness, verified_profile: None) -> None:
+    sleep = asyncio.sleep
+
+    async def cancel_write_grace(seconds: float) -> None:
+        if seconds == 0.15:
+            assert not saved.is_closed()
+            with pytest.raises(ValueError, match="BUSY"), auth.profile(app.cfg):
+                pytest.fail("profile unlocked before close")
+            raise asyncio.CancelledError
+        await sleep(seconds)
+
+    with patch("asyncio.sleep", cancel_write_grace):
+        await app.reset(False)
+        await app.reset()
+        saved = app.page
+        with pytest.raises(asyncio.CancelledError):
+            await app.reset(False)
+    assert saved.is_closed()
+    with auth.profile(app.cfg):
+        assert app.browser.live is None
+    with pytest.raises(ValueError, match="Reset failed"):
+        await app.snapshot()
+
+
 async def compare_reset(app: Harness, launches: list[bool], verified: bool, batch: str) -> None:
     case = batch + ("_verified" if verified else "_fresh")
     await app.reset()

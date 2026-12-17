@@ -32,6 +32,8 @@ if TYPE_CHECKING:
     from dokimos.browser.shared import Reply, Request
 
 SAVED_EXPIRY = "Saved sign-in unverified. Check auth status --live with permission."
+SAVED_WRITE_GRACE = 0.15
+RESET_FAILED = "Reset failed. Get approval before retrying browser_reset."
 TEMP_EXPIRY = "Temporary browser. Check saved sign-in."
 SETUP = "Run /dokimos:setup and check .dokimos/config.toml."
 CONNECTION_ERROR = "Run /dokimos:setup to check the browser connection."
@@ -442,6 +444,7 @@ class Browser:
         if not isinstance(command, Reset) and (self._cfg is not None or self._shared is not None):
             return
         if self._live or self._resources:
+            self._reset_error = RESET_FAILED
             await self._close_live(keep_unassigned=True)
         cfg = self._load_cfg()
         if cfg.browser.shared and (not isinstance(command, Reset) or command.reload_auth):
@@ -461,7 +464,7 @@ class Browser:
 
     async def _open_local(self, reload_auth: bool) -> str:
         assert self._cfg is not None and self._conn is not None  # noqa: S101 - established by _prepare
-        self._reset_error = "Reset failed. Get approval before retrying browser_reset."
+        self._reset_error = RESET_FAILED
         self._reload_auth = reload_auth
         await self._close_live(keep_unassigned=True)
         self._expired = False
@@ -478,6 +481,9 @@ class Browser:
                 expiry_hint=SAVED_EXPIRY if reload_auth else TEMP_EXPIRY,
                 load_cfg=self._load_cfg,
             )
+            if reload_auth:
+                # shortcut: Chrome can drop pending writes on exit, use a flush when available.
+                stack.push_async_callback(asyncio.sleep, SAVED_WRITE_GRACE)
             stack.push_async_callback(live.close)
             self._live = live
             self._resources = stack.pop_all()
