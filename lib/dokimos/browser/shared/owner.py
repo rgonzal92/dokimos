@@ -18,6 +18,7 @@ import msgspec
 from playwright.async_api import BrowserContext, CDPSession, Error, Page, Playwright, async_playwright
 
 from dokimos.browser import auth
+from dokimos.browser.monitors import activity_summary
 from dokimos.browser.session import SAVED_EXPIRY, TAB_STOP, LivePage
 from dokimos.browser.shared.protocol import LIMIT, LOST, STARTUP, Hello, Reply, Request, receive, send
 from dokimos.browser.shared.registry import (
@@ -413,7 +414,7 @@ class Owner:
         else:
             raise ValueError(RESET)
         if self._prior:
-            summary = PRIOR + " ".join(f"{k}={v}" for k, v in sorted(self._prior.items()))
+            summary = PRIOR + activity_summary(self._prior)
             if reply.result:
                 reply.result = msgspec.structs.replace(reply.result, prior_activity=summary)
             else:

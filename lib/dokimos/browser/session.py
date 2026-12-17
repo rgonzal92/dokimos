@@ -11,7 +11,7 @@ from itertools import count
 from pathlib import Path
 from secrets import randbits
 from tempfile import NamedTemporaryFile
-from typing import TYPE_CHECKING, Literal, Protocol
+from typing import TYPE_CHECKING, Literal, NamedTuple, Protocol
 from urllib.parse import urljoin, urlsplit
 
 import msgspec
@@ -19,7 +19,7 @@ from playwright.async_api import Error, Page
 from playwright.async_api import TimeoutError as BrowserTimeout
 
 from dokimos.browser import auth, locators
-from dokimos.browser.monitors import Monitor
+from dokimos.browser.monitors import Monitor, activity_summary
 from dokimos.browser.snapshot import Snapshot as View
 from dokimos.core.config import FieldRule, WorkspaceConfig, load_config
 from dokimos.core.endpoints import normalize_route
@@ -42,6 +42,17 @@ TAB_STOP = (
 
 
 PageState = Literal["none", "blank", "open", "unknown"]
+
+
+class _Blocked(NamedTuple):
+    """Why a connection refuses browser work until a reset succeeds.
+
+    A failed reset or setup is returned as a plain error and lifts once a later reset gets past setup.
+    A stopped tab or expired sign-in is returned as an act result and lifts only when a local page opens.
+    """
+
+    reason: str
+    cause: Literal["reset", "tab", "sign_in"] = "reset"
 
 
 class BrowserPort(Protocol):
@@ -396,9 +407,8 @@ class Browser:
         self._resources: AsyncExitStack | None = None
         self._live: LivePage | None = None
         self._shared: SharedTransport | None = None
-        self._reload_auth, self._expired, self._acted = True, False, False
-        self._stopped_reason: str | None = None
-        self._reset_error = ""
+        self._reload_auth, self._acted = True, False
+        self._blocked: _Blocked | None = None
         self._pending_unassigned: dict[str, int] = {}
 
     def page_state(self) -> PageState:
@@ -440,7 +450,7 @@ class Browser:
         if not isinstance(command, Reset) and (self._cfg is not None or self._shared is not None):
             return
         if self._live or self._resources:
-            self._reset_error = RESET_FAILED
+            self._blocked = _Blocked(RESET_FAILED)
             await self._close_live(keep_unassigned=True)
         cfg = self._load_cfg()
         if cfg.browser.shared and (not isinstance(command, Reset) or command.reload_auth):
@@ -458,10 +468,9 @@ class Browser:
 
     async def _open_local(self, reload_auth: bool) -> str:
         assert self._cfg is not None and self._conn is not None  # noqa: S101 - established by _prepare
-        self._reset_error = RESET_FAILED
+        self._blocked = _Blocked(RESET_FAILED)
         self._reload_auth = reload_auth
         await self._close_live(keep_unassigned=True)
-        self._expired, self._stopped_reason = False, None
         async with AsyncExitStack() as stack:
             path = stack.enter_context(auth.profile(self._cfg)) if reload_auth else ""
             ctx = auth.browser_page(self._cfg, path, self._cfg.browser.headless, driver=self._driver)
@@ -476,18 +485,16 @@ class Browser:
             )
             stack.push_async_callback(live.close)
             self._live, self._resources, self._acted = live, stack.pop_all(), False
-        self._reset_error = ""
+        self._blocked = None
         if not self._pending_unassigned:
             return ""
-        pending = "\n" + " ".join(f"{k}={v}" for k, v in sorted(self._pending_unassigned.items()))
+        pending = "\n" + activity_summary(self._pending_unassigned)
         self._pending_unassigned.clear()
         return pending
 
     def _local_blocked(self) -> str | None:
-        if self._expired:
-            return self._stopped_reason or (SAVED_EXPIRY if self._reload_auth else TEMP_EXPIRY)
-        if self._reset_error or self._stopped_reason:
-            return self._reset_error or self._stopped_reason
+        if self._blocked:
+            return self._blocked.reason
         if self._live and self._live.health_error(check_url=False) == TAB_STOP:
             return TAB_STOP
         return None
@@ -497,11 +504,11 @@ class Browser:
 
         assert self._shared is not None  # noqa: S101 - established by _prepare
         if isinstance(command, Reset):
-            self._reset_error = "Shared reset failed. Ask before retrying browser_reset."
+            self._blocked = _Blocked("Shared reset failed. Ask before retrying browser_reset.")
         reply = await self._shared.call(Request.tool(command))
         if reply.error:
             return Outcome(error=reply.error)
-        self._reset_error = ""
+        self._blocked = None
         if isinstance(command, (Reset, Snapshot)):
             text = f"{self.build}\n{reply.text}" if isinstance(command, Reset) and self.build else reply.text
             return Outcome(text=text)
@@ -510,9 +517,9 @@ class Browser:
     async def _finish_live_call(self) -> None:
         if self._live and (self._live.expired or self._live.page.is_closed()):
             if self._live.expired:
-                self._expired, self._stopped_reason = True, self._live.expiry_hint
+                self._blocked = _Blocked(self._live.expiry_hint, "sign_in")
             elif self._live.health_error(check_url=False) == TAB_STOP:
-                self._stopped_reason = TAB_STOP
+                self._blocked = _Blocked(TAB_STOP, "tab")
             await self._close_live()
 
     async def _execute_local(self, command: Command) -> Outcome:
@@ -545,21 +552,22 @@ class Browser:
             await self._finish_live_call()
 
     async def execute(self, command: Command) -> Outcome:
-        if self._reset_error and not isinstance(command, Reset):
-            return Outcome(error=self._reset_error)
+        if self._blocked and self._blocked.cause == "reset" and not isinstance(command, Reset):
+            return Outcome(error=self._blocked.reason)
         try:
             await self._prepare(command)
         except (OSError, sqlite3.Error, ValueError):
             if self._cfg is not None or self._shared is not None or self._pending_unassigned:
-                self._reset_error = auth.SETUP
+                self._blocked = _Blocked(auth.SETUP)
             return Outcome(error=auth.SETUP)
         try:
-            self._reset_error = ""
+            if self._blocked and self._blocked.cause == "reset":
+                self._blocked = None
             if isinstance(command, Act) and self._live is None:
-                local = self._shared is None
-                reason = (self._local_blocked() if local else None) or validate_act(command)
+                blocked = self._blocked if self._shared is None else None
+                reason = (blocked.reason if blocked else None) or validate_act(command)
                 if reason:
-                    expired = local and self._expired
+                    expired = blocked is not None and blocked.cause == "sign_in"
                     return Outcome(result=StepResult(False, 0, "", auth_expired=expired, error=reason))
             return await (self._execute_shared(command) if self._shared else self._execute_local(command))
         except ValueError as exc:
