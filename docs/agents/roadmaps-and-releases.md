@@ -8,8 +8,10 @@ Put questions for the work agent in the reply for manual, redacted relay.
 
 ## When asked to run reviewers
 
-1. Use the requested reviewers. If a private coordinator is available, follow its local instructions
-   in `.roadmap/tools/README.md`. Give every reviewer the same frozen plan, checksum and commit.
+1. Match the selected roadmap title and path to the task before dispatch. For the private coordinator,
+   follow `~/.local/share/dokimos-review/README.md` when available. Check the preview's plan revision,
+   commit and requested reviewers. Give each reviewer a clean checkout of that commit, the same frozen
+   plan and checksum, and only their own prior findings alongside the changes since the last round.
 2. Request independent reviews concurrently. Wait for all reports before editing. Resume interrupted
    waits without sending more prompts to active reviewers. Reject stale or incomplete reports.
 3. Preserve every round. Check each finding against evidence, combine duplicates and explain conflicts.
