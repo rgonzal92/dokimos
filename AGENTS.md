@@ -20,7 +20,8 @@ For roadmap creation or review, implementation approval and releases, read `docs
 
 Use this policy for new roadmaps. It supersedes older instructions to run the full suite serially.
 
-- During development, run only the affected tests.
+- During development, run the affected tests and `scripts/check` for the lock, production line
+  budget, lint, formatting and types. The working count includes new, non-ignored Python files.
 - Before merging, run the full suite once on the final revision with
   `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 uv run --no-sync python tests/run_parallel.py`.
   This includes the workflow benchmark.

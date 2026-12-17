@@ -1,4 +1,4 @@
-"""Compare two committed trees before merging. No checkout or plugin startup required."""
+"""Compare committed releases or preview the production line budget locally."""
 
 import argparse
 import ast
@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import tomllib
+from pathlib import Path
 
 LINE_LIMIT = 10_000
 MANIFEST = ".claude-plugin/plugin.json"
@@ -70,6 +71,21 @@ def code_lines(text: str) -> int:
 def production_lines(rev: str) -> int:
     files = git("ls-tree", "-r", "-z", "--full-tree", "--name-only", rev, "lib", "hooks")
     return sum(code_lines(raw_file(rev, name)) for name in files.split("\0") if name.endswith(".py"))
+
+
+def working_lines() -> int:
+    root = Path(git("rev-parse", "--show-toplevel"))
+    files = git(
+        "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard", "lib", "hooks"
+    )
+    total = 0
+    for name in files.split("\0"):
+        path = root / name
+        if name.endswith(".py") and path.is_file():
+            if path.resolve() != path:
+                raise ValueError("unexpected symlink in production files")
+            total += code_lines(path.read_text(encoding="utf-8"))
+    return total
 
 
 def version(rev: str) -> tuple[int, ...]:
@@ -165,10 +181,21 @@ def raw_file(rev: str, name: str) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("base")
-    parser.add_argument("candidate")
+    parser.add_argument("--working-tree", action="store_true", help="Preview the production line budget")
+    parser.add_argument("base", nargs="?")
+    parser.add_argument("candidate", nargs="?")
     args = parser.parse_args()
     try:
+        if args.working_tree:
+            if args.base or args.candidate:
+                parser.error("omit commit arguments for a working tree preview")
+            total = working_lines()
+            print(f"Production lines {total:,} / {LINE_LIMIT:,} ({LINE_LIMIT - total:,} remaining)")
+            if total > LINE_LIMIT:
+                raise ValueError("production line limit exceeded")
+            return
+        if not args.base or not args.candidate:
+            parser.error("supply base and candidate commits")
         base, candidate = commit(args.base), commit(args.candidate)
         if base == candidate:
             raise ValueError("supply distinct commits")
