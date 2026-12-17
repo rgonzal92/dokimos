@@ -14,6 +14,7 @@ from dokimos.codemap.ts._modules import (
     describe_root,
     dynamic_name,
     expression_value,
+    gql_literal,
 )
 from dokimos.core.models import Effect, Symbol
 
@@ -140,7 +141,6 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
                 "pair",
                 "if_statement",
                 "identifier",
-                "template_string",
             )
         ]
     ):
@@ -185,36 +185,38 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
         ):
             if not computed or not any(a.range().start.index in computed for a in node.ancestors()):
                 reference_to(owner, text, imports[text], "import")
-        elif (
-            kind == "template_string"
-            and (tag := node.parent())
-            and (gql := tag.field("function"))
-            and gql.text() == "gql"
-        ):
-            substitutions = []
-            parts = list(text[1:-1])
-            for sub in node.children():
-                if sub.kind() == "template_substitution":
-                    expr = [x for x in sub.children() if x.is_named()]
-                    substitutions.append(
-                        expr[0].text() if len(expr) == 1 and expr[0].kind() == "identifier" else "?"
-                    )
-                    start = sub.range().start.index - node.range().start.index - 1
-                    for i in range(start, start + len(sub.text())):
-                        if parts[i] != "\n":
-                            parts[i] = " "
-            doc = tag.parent()
-            var = doc.field("name") if doc and doc.kind() == "variable_declarator" else None
-            for document in graphql.extract("".join(parts), line - 1):
-                if document.kind in ("operation", "fragment"):
-                    document.owner = str(line)
-                    if var:
-                        document.aliases = [var.text()]
-                    document.fragments = [imports.get(x, x) for x in substitutions]
-                    if "?" in substitutions:
-                        document.issues.append("unsupported fragment interpolation")
-                result.append(document)
         elif kind == "call_expression":
+            if literal := gql_literal(node):
+                lit_text = literal.text()
+                lit_line = literal.range().start.line + 1
+                substitutions = []
+                if literal.kind() == "template_string":
+                    parts = list(lit_text[1:-1])
+                    for sub in literal.children():
+                        if sub.kind() == "template_substitution":
+                            expr = [x for x in sub.children() if x.is_named()]
+                            substitutions.append(
+                                expr[0].text() if len(expr) == 1 and expr[0].kind() == "identifier" else "?"
+                            )
+                            start = sub.range().start.index - literal.range().start.index - 1
+                            for i in range(start, start + len(sub.text())):
+                                if parts[i] != "\n":
+                                    parts[i] = " "
+                    source_doc = "".join(parts)
+                else:
+                    source_doc = lit_text[1:-1].replace("\\n", "\n").replace("\\r", "\r").replace("\\t", "\t")
+                doc = node.parent()
+                var = doc.field("name") if doc and doc.kind() == "variable_declarator" else None
+                for document in graphql.extract(source_doc, lit_line - 1):
+                    if document.kind in ("operation", "fragment"):
+                        document.owner = str(lit_line)
+                        if var:
+                            document.aliases = [var.text()]
+                        document.fragments = [imports.get(x, x) for x in substitutions]
+                        if "?" in substitutions:
+                            document.issues.append("unsupported fragment interpolation")
+                    result.append(document)
+                continue
             fn_node = node.field("function")
             called = fn_node.text() if fn_node else ""
             if owner is module_symbol and (called == "fetch" or called.startswith("axios.")):
@@ -246,7 +248,8 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
             if text.startswith("import("):
                 if target := LITERAL_IMPORT.fullmatch(text):
                     if owner.name not in bindings.lazy:
-                        owner.refs.append(("import", target[1] + "#" + dynamic_name(target[1])))
+                        ref = bindings.dynamic.get(target[1], target[1] + "#" + dynamic_name(target[1]))
+                        owner.refs.append(("import", ref))
                 else:
                     result.append(
                         Symbol("unresolved", f"dynamic import L{line}", line, reason="nonliteral import")

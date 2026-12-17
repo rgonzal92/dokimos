@@ -562,10 +562,10 @@ class Graph:
         ).fetchall()
         if len(samples) > 2000:
             add_gap("partial sample scan", 2, None)
-        candidates.update(p for p, sample in samples if sample == path)
+        candidates.update(p for p, sample in samples[:2000] if sample == path)
         for candidate in sorted(candidates):
             found.update(page_roots(candidate))
-        if found and len(samples) <= 2000:
+        if found:
             return found, notes
         rows = self.conn.execute(
             "SELECT route_pattern FROM pages ORDER BY route_pattern LIMIT 2001"

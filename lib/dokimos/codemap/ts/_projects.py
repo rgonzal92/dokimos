@@ -58,6 +58,7 @@ class Projects:
         self.configs = configs
         self.files = set(files)
         self.cache: dict[str, Options] = {}
+        self._owners: dict[str, Options] = {}
         self.references: dict[str, list[str]] = {}
         self.modules: dict[str, list[str]] = {}
         for path in self.files:
@@ -107,6 +108,11 @@ class Projects:
         return opts
 
     def owner(self, path: str) -> Options:
+        if path not in self._owners:
+            self._owners[path] = self._find_owner(path)
+        return self._owners[path]
+
+    def _find_owner(self, path: str) -> Options:
         folder = pp.dirname(path)
         while True:
             for name in ("tsconfig.json", "jsconfig.json"):

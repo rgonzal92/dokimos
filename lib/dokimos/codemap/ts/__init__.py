@@ -27,6 +27,7 @@ def _binding_signature(binding: Bindings) -> str:
     parts = (
         binding.imports,
         binding.lazy,
+        binding.dynamic,
         binding.operations,
         binding.project_error,
         # Only hook extraction consumes errors. All other failures are relinked by the store.

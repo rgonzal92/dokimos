@@ -49,6 +49,7 @@ class Bindings(msgspec.Struct, omit_defaults=True):
     exports: set[str] = set()
     operations: dict[str, str] = {}
     lazy: dict[str, str] = {}
+    dynamic: dict[str, str] = {}
     aliases: dict[str, list[tuple[str, str]]] = {}
     errors: dict[str, str] = {}
     wrapped: dict[str, tuple[int, str]] = {}
@@ -94,6 +95,17 @@ def client_argument(node: SgNode) -> str:
         }:
             return "?"
     return ""
+
+
+def gql_literal(node: SgNode) -> SgNode | None:
+    if (tag := node.field("function")) and tag.text() == "gql":
+        args = node.field("arguments")
+        if args and args.kind() == "template_string":
+            return args
+        items = arguments(node)
+        if len(items) == 1 and items[0].kind() in {"template_string", "string"}:
+            return items[0]
+    return None
 
 
 def lazy_import(node: SgNode) -> str:
@@ -308,7 +320,7 @@ def describe_root(root: SgNode, source: str) -> Module:
             if value and value.kind() == "call_expression":
                 if mod := lazy_import(value):
                     info.lazy[name] = mod
-                if (tag := value.field("function")) and tag.text() == "gql":
+                if gql_literal(value):
                     info.documents.add(name)
             if name.startswith("use"):
                 docs = {doc for call in d.find_all(kind="call_expression") if (doc := client_argument(call))}
@@ -505,7 +517,7 @@ class Resolver:
             result.lazy[handle] = resolve(module, "default", handle)
         # Recheck literal dynamic imports against the current asset inventory even on reuse.
         for module in sorted(set(info.dynamic).difference(info.lazy.values())):
-            resolve(module, "*", dynamic_name(module))
+            result.dynamic[module] = resolve(module, "*", dynamic_name(module))
         for name, doc in info.hooks.items():
             if doc in info.imports or doc in info.documents:
                 result.operations[name] = result.imports.get(doc, relative(path, doc))

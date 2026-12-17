@@ -677,3 +677,48 @@ def test_store_refresh_error_and_duplicate_symbol_merge(tmp_path: Path) -> None:
         assert merged.ambiguous
         assert merged.issues == ["issue-a", "issue-b"]
         assert merged.clients == [(1, "useA"), (10, "useB")]
+
+
+def test_dynamic_imports_and_parenthesized_gql(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    from dokimos.codemap.ts._projects import Projects
+    from dokimos.core.config import Repo
+
+    web = tmp_path / "web"
+    (web / "src/utils").mkdir(parents=True)
+    (web / "tsconfig.json").write_text('{"compilerOptions": {"paths": {"@/*": ["src/*"]}}}')
+    (web / "src/utils/heavy.ts").write_text("export function runHeavy() { return 42; }\n")
+    (web / "src/other.ts").write_text("export function heavy() { return 99; }\n")
+    (web / "src/App.tsx").write_text("""
+import { gql, useQuery } from "@apollo/client";
+export const GET_ONE = gql(`query GetOne { one { id } }`);
+export const GET_TWO = gql("query GetTwo { two { id } }");
+export async function App() {
+    useQuery(GET_ONE);
+    useQuery(GET_TWO);
+    await import("@/utils/heavy");
+    await import("./utils/heavy");
+    return null;
+}
+""")
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        stats = sync.sync_repos(conn, (Repo("web", str(web), "frontend"),))
+        assert stats["warnings"] == 0 and stats["unresolved"] == 0 and stats["alias"] == 0
+        ops = {r[0] for r in conn.execute("SELECT name FROM code_nodes WHERE kind='operation'")}
+        assert ops == {"GetOne", "GetTwo"}
+        bad_edges = conn.execute(
+            """SELECT 1 FROM code_edges e JOIN code_nodes d ON d.node_id=e.dst
+               WHERE d.rel_path='src/other.ts'"""
+        ).fetchall()
+        assert not bad_edges
+
+    proj = Projects(
+        {"tsconfig.json": b'{"compilerOptions": {"paths": {"@/*": ["src/*"]}}}'},
+        ["src/a.ts"],
+        set(),
+    )
+    with patch.object(proj, "_find_owner", wraps=proj._find_owner) as finder:
+        first = proj.owner("src/a.ts")
+        second = proj.owner("src/a.ts")
+        assert first is second and finder.call_count == 1
