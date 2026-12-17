@@ -1,8 +1,9 @@
-"""Workspace-scoped evidence. Inputs are data and cannot confer approval."""
+"""Private workspace-scoped Evidence Declaration lifecycle behind store.codemap_store."""
 
 import json
 import re
 import sqlite3
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, Literal
 
@@ -137,11 +138,24 @@ class UnsafeEvidence(ValueError):
     pass
 
 
-def grants() -> set[str]:
-    try:
-        return read_allowlist("knowledge.allow")
-    except (OSError, ValueError):
-        return set()
+class WorkspaceEnv(msgspec.Struct, frozen=True):
+    workspace_dir: Path | None = None
+    read_grants: Callable[[], set[str]] | None = None
+
+    def cwd(self) -> str:
+        return str(self.workspace_dir if self.workspace_dir is not None else Path.cwd())
+
+    def grants(self) -> set[str]:
+        if self.read_grants is not None:
+            return self.read_grants()
+        try:
+            return read_allowlist("knowledge.allow")
+        except (OSError, ValueError):
+            return set()
+
+
+DEFAULT_ENV = WorkspaceEnv()
+_STALE_GAP = EvidenceGap("Missing or stale evidence input. Check declarations.", "stale")
 
 
 def _unique(items: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -166,7 +180,9 @@ class StaleSource(ValueError):
     pass
 
 
-def _citation_root(spec: KnowledgeInput, roots: dict[str, Path], configured: dict[str, Path]) -> Path | None:
+def _citation_root(
+    spec: KnowledgeInput, roots: Mapping[str, Path], configured: Mapping[str, Path]
+) -> Path | None:
     if not spec.source_repo:
         return None
     if (
@@ -183,14 +199,18 @@ def _citation_root(spec: KnowledgeInput, roots: dict[str, Path], configured: dic
     return roots[spec.source_repo]
 
 
-def identity(spec: KnowledgeInput, fact: Record, root: Path, source: Path | None) -> str:
+def identity(
+    spec: KnowledgeInput, fact: Record, root: Path, source: Path | None, env: WorkspaceEnv = DEFAULT_ENV
+) -> str:
     # Keep the original four-part grant byte-for-byte for existing approvals.
     if source is None:
-        return db.fingerprint(str(Path.cwd()), str(root), spec, fact)
-    return db.fingerprint(str(Path.cwd()), str(root), str(source), spec, fact)
+        return db.fingerprint(env.cwd(), str(root), spec, fact)
+    return db.fingerprint(env.cwd(), str(root), str(source), spec, fact)
 
 
-def load_entry(spec: KnowledgeInput, root: Path, source_root: Path | None = None) -> Entry:
+def load_entry(
+    spec: KnowledgeInput, root: Path, source_root: Path | None = None, env: WorkspaceEnv = DEFAULT_ENV
+) -> Entry:
     if bool(spec.source_repo) != (source_root is not None):
         raise ValueError("Missing citation root")
     try:
@@ -210,7 +230,7 @@ def load_entry(spec: KnowledgeInput, root: Path, source_root: Path | None = None
     source = _read((source_root or root) / fact.source, limit=2_000_000, private=False)
     if blake3(source).hexdigest() != fact.digest or fact.line > len(source.splitlines()):
         raise StaleSource("Stale evidence source")
-    return Entry(spec, fact, identity(spec, fact, root, source_root))
+    return Entry(spec, fact, identity(spec, fact, root, source_root, env))
 
 
 class Prepared(msgspec.Struct, frozen=True):
@@ -223,17 +243,17 @@ def prepare(
     conn: sqlite3.Connection,
     specs: tuple[KnowledgeInput, ...],
     repos: tuple[Repo, ...],
-    updated: dict[str, tuple[str, str, str | None]],
+    roots: Mapping[str, Path],
     manifest: list[tuple[str, str, str]],
+    env: WorkspaceEnv = DEFAULT_ENV,
 ) -> Prepared:
-    roots = {name: Path(data[0]) for name, data in updated.items()}
     configured = {repo.id: Path(repo.root).expanduser() for repo in repos}
     hashes = {(repo, path): digest for repo, path, digest in manifest}
     entries: list[Entry] = []
     gaps: list[tuple[str, str]] = []
     for spec in specs:
         try:
-            entry = load_entry(spec, roots[spec.repo], _citation_root(spec, roots, configured))
+            entry = load_entry(spec, roots[spec.repo], _citation_root(spec, roots, configured), env)
         except FileNotFoundError:
             reason = "missing file"
         except (OSError, UnsafeEvidence):
@@ -251,25 +271,24 @@ def prepare(
                 entries.append(entry)
                 continue
         gaps.append((spec.id, reason))
-    return Prepared(entries, gaps, publish(conn, entries))
+    return Prepared(entries, gaps, publish(conn, entries, env))
 
 
 def verify_entries(
-    entries: list[Entry], repos: tuple[Repo, ...], updated: dict[str, tuple[str, str, str | None]]
+    entries: list[Entry], repos: tuple[Repo, ...], roots: Mapping[str, Path], env: WorkspaceEnv = DEFAULT_ENV
 ) -> bool:
-    roots = {name: Path(data[0]) for name, data in updated.items()}
     configured = {repo.id: Path(repo.root).expanduser() for repo in repos}
     try:
         return all(
-            load_entry(e.spec, roots[e.spec.repo], _citation_root(e.spec, roots, configured)) == e
+            load_entry(e.spec, roots[e.spec.repo], _citation_root(e.spec, roots, configured), env) == e
             for e in entries
         )
     except (OSError, ValueError):
         return False
 
 
-def publish(conn: sqlite3.Connection, entries: list[Entry]) -> str:
-    allowed = grants() if entries else set()
+def publish(conn: sqlite3.Connection, entries: list[Entry], env: WorkspaceEnv = DEFAULT_ENV) -> str:
+    allowed = env.grants() if entries else set()
     active = []
     for entry in entries:
         if entry.spec.purpose in {"contract", "setting"}:
@@ -283,12 +302,13 @@ def publish(conn: sqlite3.Connection, entries: list[Entry]) -> str:
 
 def read_entries(
     conn: sqlite3.Connection,
-    roots: dict[str, Path],
+    roots: Mapping[str, Path],
     inputs: tuple[KnowledgeInput, ...],
-    configured: dict[str, Path],
+    configured: Mapping[str, Path],
+    env: WorkspaceEnv = DEFAULT_ENV,
 ) -> tuple[list[tuple[Entry, str]], list[EvidenceGap]]:
     published = msgspec.json.decode(db.meta(conn, PUBLISHED) or "[]", type=list[Entry])
-    allowed = grants() if published else set()
+    allowed = env.grants() if published else set()
     result: list[tuple[Entry, str]] = []
     gaps: dict[EvidenceGap, None] = {}
     for entry in published:
@@ -298,7 +318,7 @@ def read_entries(
         try:
             source = _citation_root(spec, roots, configured)
         except (OSError, ValueError):
-            gaps[EvidenceGap("Missing or stale evidence input. Check declarations.", "stale")] = None
+            gaps[_STALE_GAP] = None
             continue
         if (
             source
@@ -307,10 +327,9 @@ def read_entries(
                 (spec.source_repo, entry.fact.source, entry.fact.digest),
             ).fetchone()
         ):
-            gaps[EvidenceGap("Missing or stale evidence input. Check declarations.", "stale")] = None
+            gaps[_STALE_GAP] = None
             continue
-        digest = identity(spec, entry.fact, roots[spec.repo], source)
-        if digest != entry.grant:
+        if identity(spec, entry.fact, roots[spec.repo], source, env) != entry.grant:
             raise ValueError("Invalid stored evidence")
         if spec.purpose in {"setting", "contract"}:
             label = "declared, code confirmation missing"
@@ -328,9 +347,10 @@ def read_entries(
 def propose(
     conn: sqlite3.Connection,
     generation: str,
-    roots: dict[str, Path],
+    roots: Mapping[str, Path],
     specs: tuple[KnowledgeInput, ...],
     file: Path,
+    env: WorkspaceEnv = DEFAULT_ENV,
 ) -> str:
     requested = file.resolve(strict=True)
     matched = [s for s in specs if roots[s.repo] / s.file == requested]
@@ -339,7 +359,7 @@ def propose(
     spec = matched[0]
     if not generation or spec.purpose in {"setting", "contract"} or spec.source_repo:
         raise ValueError("Expected a local review proposal")
-    entry = load_entry(spec, roots[spec.repo])
+    entry = load_entry(spec, roots[spec.repo], env=env)
     with db.write(conn):
         if entry.spec.purpose == "link":
             row = conn.execute(

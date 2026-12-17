@@ -13,7 +13,9 @@ from blake3 import blake3
 from dokimos.codemap.sync import sync_repos
 from dokimos.codemap.trace import Budget, explain, proof
 from dokimos.core.config import load_config
-from dokimos.store import db, evidence
+from dokimos.store import codemap_store as store
+from dokimos.store import db
+from dokimos.store.codemap_store import _evidence as evidence
 from sample_code import command, workspace
 
 QUESTION = "side panel when clicking on a signal"
@@ -251,7 +253,7 @@ def test_untrusted_and_stale(tmp_path: Path) -> None:
 
 
 def test_conditions() -> None:
-    c = evidence.Condition
+    c = store.Condition
     guard = c(
         "all",
         terms=(
@@ -417,7 +419,7 @@ def test_rollback_and_reuse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
         path.write_text(old.replace("return step", "if(lateVeto) return false; return step"))
         with monkeypatch.context() as scoped:
 
-            def fail(_: sqlite3.Connection) -> int:
+            def fail(*_: object) -> int:
                 raise ValueError("rollback")
 
             scoped.setattr(codemap_store, "_seed_navigation", fail)

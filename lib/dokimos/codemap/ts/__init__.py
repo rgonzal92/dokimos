@@ -9,7 +9,7 @@ from ast_grep_py import SgNode, SgRoot
 from dokimos.codemap.ts._extract import extract_root
 from dokimos.codemap.ts._modules import Bindings, Module, Resolver, describe_root
 from dokimos.codemap.ts._projects import Projects
-from dokimos.core.models import Symbol
+from dokimos.core.models import AliasOrigin, Symbol
 
 __all__ = ["Module", "RepoExtraction", "analyze_repo", "extract_source"]
 
@@ -18,7 +18,7 @@ class RepoExtraction(msgspec.Struct):
     symbols: dict[str, list[Symbol]]
     reused: set[str]
     interfaces: dict[str, Module]
-    aliases: dict[str, dict[str, list[tuple[str, str]]]]
+    aliases: dict[str, dict[str, list[AliasOrigin]]]
     errors: dict[str, dict[str, str]]
 
 
@@ -70,7 +70,7 @@ def analyze_repo(
     resolver = Resolver(Projects(configs, modules, assets, excluded), modules)
     symbols: dict[str, list[Symbol]] = {}
     reused: set[str] = set()
-    aliases: dict[str, dict[str, list[tuple[str, str]]]] = {}
+    aliases: dict[str, dict[str, list[AliasOrigin]]] = {}
     errors: dict[str, dict[str, str]] = {}
     for path in modules:
         binding = resolver.bind(path)

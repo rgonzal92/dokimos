@@ -12,12 +12,8 @@ from dokimos.core.endpoints import normalize_route
 from dokimos.core.models import Effect, Symbol
 from dokimos.core.sanitize import PRIVATE, evidence_text, fence, shown_pattern
 from dokimos.core.sanitize import shown as safe
+from dokimos.store.codemap_store import Entry, GapTier, StatusFlag
 from dokimos.store.db import fingerprint
-from dokimos.store.evidence import Entry
-
-type StatusFlag = Literal["offline", "stale", "withheld", "ambiguous", "competing", "conflict"]
-type GapTier = Literal[0, 1, 2]
-type IssueTag = tuple[str, GapTier, StatusFlag | None]
 
 STATUS_ORDER: tuple[StatusFlag, ...] = ("offline", "stale", "withheld", "ambiguous", "competing", "conflict")
 _RULE_VALUES = {"", "true", "false", "String", "Int", "Boolean", "Float", "ID"}

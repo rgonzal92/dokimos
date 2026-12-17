@@ -321,7 +321,7 @@ def test_ambiguous_bindings(tmp_path: Path) -> None:
     ],
 )
 def test_link_reasons(tmp_path: Path, source: str, reason: str) -> None:
-    from dokimos.surface.map_report import breakdown
+    from dokimos.surface.map_report import _breakdown
 
     cfg = workspace(tmp_path)
     web = tmp_path / "web"
@@ -331,9 +331,11 @@ def test_link_reasons(tmp_path: Path, source: str, reason: str) -> None:
     with closing(db.connect(tmp_path / "state.db")) as conn:
         for full in (False, False, True):
             assert sync.sync_repos(conn, cfg.repos, full).unresolved == 1
-            assert breakdown(conn, ["web"], 1) == [f"Source 1 tsx unresolved=1 ({reason})"]
+            assert _breakdown(store.warnings(conn, ["web"], 1), 1) == [
+                f"Source 1 tsx unresolved=1 ({reason})"
+            ]
         conn.execute("UPDATE code_nodes SET attrs=json_remove(attrs,'$.reason') WHERE kind='unresolved'")
-        assert "unknown" in str(breakdown(conn, ["web"], 1))
+        assert "unknown" in str(_breakdown(store.warnings(conn, ["web"], 1), 1))
 
 
 def test_alias_origin_and_config(tmp_path: Path) -> None:
@@ -372,7 +374,7 @@ function View(){read();return <><Leaf/><Other/></>}""")
 
 @pytest.mark.parametrize("use_git", [False, True])
 def test_dependency_boundary(tmp_path: Path, use_git: bool) -> None:
-    from dokimos.surface.map_report import breakdown
+    from dokimos.surface.map_report import _breakdown
     from sample_code import fixture_git
 
     cfg = workspace(tmp_path)
@@ -417,7 +419,7 @@ function View(){return [cfg,cfg,badge(),decorate(),<Button/>]}""")
                 )
 
             assert state(False) == state(True)
-            return breakdown(conn, ["web"], 1)
+            return _breakdown(store.warnings(conn, ["web"], 1), 1)
 
         expected = compare()
         assert expected == [
@@ -445,7 +447,9 @@ function View(){return [cfg,cfg,badge(),decorate(),<Button/>]}""")
 
 
 def test_history_reuse_and_failures(tmp_path: Path) -> None:
-    from dokimos.surface.map_report import history_line
+    from unittest.mock import MagicMock
+
+    from dokimos.surface.map_report import _history_line
 
     cfg = workspace(tmp_path)
     web = tmp_path / "web"
@@ -467,11 +471,16 @@ def test_history_reuse_and_failures(tmp_path: Path) -> None:
             return logs[root.name]
         return None
 
-    with (
-        closing(db.connect(tmp_path / "state.db")) as conn,
-        patch.object(sync, "git", side_effect=git) as calls,
-        patch.object(db, "now_ms", return_value=1700000000123),
-    ):
+    calls = MagicMock(side_effect=git)
+    fixed_now = lambda: 1700000000123  # noqa: E731
+
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+
+        def run_sync(repos: object = cfg.repos, full: bool = False) -> store.SyncResult:
+            return sync.sync_repos(conn, repos, full, run_git=calls, now=fixed_now)  # type: ignore[arg-type]
+
+        def line() -> str:
+            return _history_line(store.history_status(conn))
 
         def count() -> int:
             return int(
@@ -481,15 +490,15 @@ def test_history_reuse_and_failures(tmp_path: Path) -> None:
         def warm() -> None:
             before = conn.total_changes
             calls.reset_mock()
-            stats = sync.sync_repos(conn, cfg.repos)
+            stats = run_sync()
             assert not stats.parsed and stats.reused == stats.files
             assert not stats.history_refreshed and conn.total_changes == before
             assert all(call.args[1] != "log" for call in calls.call_args_list)
 
         for full in (False, True):
-            assert sync.sync_repos(conn, cfg.repos, full).history_refreshed
+            assert run_sync(full=full).history_refreshed
             assert count() == 2
-            assert history_line(conn).endswith("available")
+            assert line().endswith("available")
         parents = {
             row[0]
             for row in conn.execute("""SELECT a.name FROM code_edges e
@@ -499,44 +508,44 @@ def test_history_reuse_and_failures(tmp_path: Path) -> None:
         assert {"Panel", "Orders"} <= parents
         logs["web"] = "Badge.tsx\0"
         warm()
-        assert history_line(conn).endswith("available")
+        assert line().endswith("available")
         assert count() == 2
-        sync.sync_repos(conn, cfg.repos, True)
+        run_sync(full=True)
         assert count() == 1
         assert conn.execute("SELECT churn_30d FROM pages WHERE route_pattern='/invoices'").fetchone()[0] == 1
         # The busier starting point wins for the same route, without summing both.
         logs["web"] = "Badge.tsx\0alternative.tsx\0alternative.tsx\0"
-        sync.sync_repos(conn, cfg.repos, True)
+        run_sync(full=True)
         assert count() == 2
         logs["web"] = "Badge.tsx\0"
         logs["api"] = None
-        sync.sync_repos(conn, cfg.repos, True)
-        assert "partial" in history_line(conn) and count() == 1
+        run_sync(full=True)
+        assert "partial" in line() and count() == 1
         logs = dict.fromkeys(logs)
-        sync.sync_repos(conn, cfg.repos, True)
+        run_sync(full=True)
         warm()
-        assert "unavailable" in history_line(conn) and "map sync --full" in history_line(conn)
+        assert "unavailable" in line() and "map sync --full" in line()
         assert count() == 0
         logs = dict.fromkeys(logs, "")
         logs["web"] = "\0"
-        sync.sync_repos(conn, cfg.repos, True)
-        assert history_line(conn).endswith("empty")
-        sync.sync_repos(conn, ())
-        assert "no sources" in history_line(conn)
+        run_sync(full=True)
+        assert line().endswith("empty")
+        run_sync(())
+        assert "no sources" in line()
 
 
 def test_constructed_store_imports(tmp_path: Path) -> None:
-    from dokimos.surface.map_report import breakdown
+    from dokimos.surface.map_report import _breakdown
 
     cfg = workspace(tmp_path)
     web = tmp_path / "web"
     (web / "tsconfig.json").write_text('{"compilerOptions":{"allowJs":true}}')
     (web / "routes.tsx").write_text("")
     (web / "Other.ts").write_text("export class MainStore {}")
-    store = web / "MainStore.ts"
+    main_store = web / "MainStore.ts"
     declaration = "export class MainStore {} export type {MainStore}; "
     source = declaration + "export default new MainStore();"
-    store.write_text(source)
+    main_store.write_text(source)
     folder = web / "app/views"
     folder.mkdir(parents=True)
     for name in ("First", "Second", "Unused"):
@@ -563,13 +572,13 @@ def test_constructed_store_imports(tmp_path: Path) -> None:
             source + " export default MainStore",
             source + " class MainStore {}",
         ):
-            store.write_text(unsupported)
+            main_store.write_text(unsupported)
             assert sync.sync_repos(conn, cfg.repos).unresolved == 2
-            assert breakdown(conn, ["web"], 1) == [
+            assert _breakdown(store.warnings(conn, ["web"], 1), 1) == [
                 "Source 1 js unresolved=2 (constructed default export unsupported)"
             ]
             assert not links()
-        store.write_text(source)
+        main_store.write_text(source)
         assert sync.sync_repos(conn, cfg.repos).unresolved == 0
         db.put(conn, "knowledge:revision", "3")
         stats = sync.sync_repos(conn, cfg.repos)
@@ -823,3 +832,31 @@ def test_barrel_resolution_cache_and_sqlite_indexes(tmp_path: Path) -> None:
             r[3] for r in conn.execute("EXPLAIN QUERY PLAN SELECT page_id FROM page_nodes WHERE node_id=1")
         )
         assert "nodes_kind" in plan_kind and "page_nodes_node" in plan_pn
+
+
+def test_workspace_env_and_sync_summary_seams(tmp_path: Path) -> None:
+    from dokimos.core.config import load_config
+    from test_knowledge import declaration, signals
+
+    signals(tmp_path)
+    record = declaration(tmp_path)
+    cfg = load_config(tmp_path / ".dokimos/config.toml")
+    approved: set[str] = set()
+    env = store.WorkspaceEnv(workspace_dir=tmp_path / "virtual-root", read_grants=lambda: set(approved))
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        sync.sync_repos(conn, cfg.repos, knowledge=cfg.knowledge, env=env, now=lambda: 1700000000123)
+        digest = store.propose_evidence(conn, cfg, record, env=env)
+        approved.add(digest)
+        sync.sync_repos(conn, cfg.repos, knowledge=cfg.knowledge, env=env, now=lambda: 1700000000123)
+        view = store.open_workspace(conn, cfg, max_nodes=200, max_links=400, check=lambda: None, env=env)
+        assert len(view.entries) == 1 and view.entries[0][1] == "expected"
+        assert not any(flag == "withheld" for _, _, flag in view.gaps)
+        revoked = store.WorkspaceEnv(workspace_dir=tmp_path / "virtual-root", read_grants=set)
+        withheld_view = store.open_workspace(
+            conn, cfg, max_nodes=200, max_links=400, check=lambda: None, env=revoked
+        )
+        assert not withheld_view.entries and any(flag == "withheld" for _, _, flag in withheld_view.gaps)
+        summary = store.sync_summary(conn, cfg)
+        assert len(summary.repo_counts) == len(cfg.repos)
+        assert summary.repo_counts[0][0] > 0 and summary.repo_counts[0][1] > 0
+        assert summary.history.saved_ms == 1700000000123

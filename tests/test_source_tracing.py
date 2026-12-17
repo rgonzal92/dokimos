@@ -10,8 +10,10 @@ import pytest
 from dokimos.codemap.sync import sync_repos
 from dokimos.codemap.trace import explain
 from dokimos.core.config import load_config
-from dokimos.store import db, evidence
+from dokimos.store import codemap_store as store
+from dokimos.store import db
 from dokimos.store.codemap_store import SyncResult, check_workspace, compute_impact
+from dokimos.store.codemap_store import _evidence as evidence
 from sample_code import command, workspace
 
 
@@ -853,7 +855,7 @@ def test_warning_files(tmp_path: Path) -> None:
 def test_summary_boundaries(tmp_path: Path) -> None:
     import msgspec
 
-    from dokimos.surface.map_report import breakdown
+    from dokimos.surface.map_report import _breakdown
 
     cfg = workspace(tmp_path)
     with closing(db.connect(tmp_path / "state.db")) as conn:
@@ -863,7 +865,7 @@ def test_summary_boundaries(tmp_path: Path) -> None:
         def summary(n: int) -> list[str]:
             aliases = [(f"src{i}", "file.ts", "no local target") for i in range(n)]
             db.put(conn, "source:aliases", msgspec.json.encode(aliases).decode())
-            return breakdown(conn, repos)
+            return _breakdown(store.warnings(conn, repos))
 
         for n in (19, 20):
             rows = summary(n)
@@ -872,8 +874,8 @@ def test_summary_boundaries(tmp_path: Path) -> None:
         assert len(rows) == 21 and "2 groups omitted" in rows[-1]
         assert "Visible unresolved=0 alias=20. Omitted unresolved=1 alias=1." in rows[-1]
         assert "Sources 21, 31. Use map unresolved --source 21" in rows[-1]
-        assert "alias=1" in breakdown(conn, repos, 21)[0]
-        assert "unresolved=1" in breakdown(conn, repos, 31)[0]
+        assert "alias=1" in _breakdown(store.warnings(conn, repos, 21), 21)[0]
+        assert "unresolved=1" in _breakdown(store.warnings(conn, repos, 31), 31)[0]
         conn.execute("DELETE FROM code_nodes WHERE kind='unresolved'")
         assert not summary(0)
         footer = summary(30)[-1]
@@ -902,7 +904,7 @@ def test_mixed_warning_pages(tmp_path: Path) -> None:
 def test_endpoint_lines_batched_get(tmp_path: Path) -> None:
     from unittest.mock import patch
 
-    from dokimos.codemap.trace._graph import Graph
+    from dokimos.store.codemap_store import SourceGraph
 
     cfg = workspace(tmp_path)
     write(
@@ -916,7 +918,7 @@ class OrdersController {
     )
     with closing(db.connect(tmp_path / "state.db")) as conn:
         sync_repos(conn, cfg.repos)
-        with patch.object(Graph, "get", wraps=Graph.get, autospec=True) as getter:
+        with patch.object(SourceGraph, "get", wraps=SourceGraph.get, autospec=True) as getter:
             out = explain(conn, cfg, "/api/orders")
         assert "GET" in out and "POST" in out
         assert getter.call_count == 1

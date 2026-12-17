@@ -12,7 +12,9 @@ from dokimos.codemap.sync import sync_repos
 from dokimos.codemap.trace import DEFAULT_BUDGET, Budget, explain, proof
 from dokimos.core.config import KnowledgeInput, load_config
 from dokimos.core.models import Effect, Symbol
-from dokimos.store import db, evidence
+from dokimos.store import codemap_store as store
+from dokimos.store import db
+from dokimos.store.codemap_store import _evidence as evidence
 from dokimos.surface import cli
 from test_knowledge import QUESTION, declaration, signals
 
@@ -259,9 +261,15 @@ def test_old_grants(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         b'"reason":"view","source":"R1.md","line":1,"digest":"' + b"a" * 64 + b'"},'
         b'"grant":"69ca3b5b1eb0498c626e68162d90c1ddcde5156d4e7815a611b756499ea6e534"}'
     )
-    entry = msgspec.json.decode(old, type=evidence.Entry)
+    entry = msgspec.json.decode(old, type=store.Entry)
     assert msgspec.json.encode(entry) == old
     assert db.fingerprint((entry.spec,)) == "152bb7ec4df6ac354edc47418654d6732674fbe604acc45f816bfc21785cfe71"
+    assert (
+        evidence.identity(
+            entry.spec, entry.fact, Path("/project/web"), None, store.WorkspaceEnv(Path("/project"))
+        )
+        == entry.grant
+    )
     with monkeypatch.context() as patch:
         patch.setattr(Path, "cwd", classmethod(lambda cls: Path("/project")))
         assert evidence.identity(entry.spec, entry.fact, Path("/project/web"), None) == entry.grant
@@ -351,8 +359,13 @@ def test_cross_source(
     with monkeypatch.context() as patch:
         prior = evidence.load_entry
 
-        def changing(input_spec: KnowledgeInput, root: Path, remote: Path | None = None) -> evidence.Entry:
-            found = prior(input_spec, root, remote)
+        def changing(
+            input_spec: KnowledgeInput,
+            root: Path,
+            remote: Path | None = None,
+            env: store.WorkspaceEnv = store.DEFAULT_ENV,
+        ) -> store.Entry:
+            found = prior(input_spec, root, remote, env)
             record.write_text(json.dumps(dict(data, reason="changed")))
             return found
 

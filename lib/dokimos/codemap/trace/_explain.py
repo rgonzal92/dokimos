@@ -9,14 +9,15 @@ from typing import Literal
 import msgspec
 
 from dokimos.codemap.trace import _format as fmt
-from dokimos.codemap.trace._format import Budget, Fact, Gap, GapTier, StatusFlag
-from dokimos.codemap.trace._graph import ACTIONS, FILLER, FOCUS, Graph, Node, Partial, words
+from dokimos.codemap.trace._format import Budget, Fact, Gap
 from dokimos.core.endpoints import normalize_route
 from dokimos.core.models import Effect
 from dokimos.core.sanitize import shown as safe
-from dokimos.store.evidence import Entry, check_label
+from dokimos.store import codemap_store as store
 
 _CANDIDATES = frozenset("operation fragment handler resolver validator input api store".split())
+FILLER = frozenset("a an the for to in on of when and with click open view select".split())
+ACTIONS = {"save", "submit", "export", "delete", "cancel"}
 
 
 class _Collected(msgspec.Struct):
@@ -29,7 +30,7 @@ class _Collected(msgspec.Struct):
 
 
 class Run:
-    """Mutable per-query execution state, kept strictly out of Graph."""
+    """Mutable per-query execution state, kept strictly out of SourceGraph."""
 
     def __init__(self, budget: Budget, *, continuing: bool) -> None:
         self.budget = budget
@@ -40,13 +41,13 @@ class Run:
         self.stage = "lookup"
         self.kept: list[str] = []
         self.gaps: dict[str, Gap] = {}
-        self.entries: list[tuple[Entry, str]] = []
+        self.entries: list[tuple[store.Entry, str]] = []
 
     def check(self) -> None:
         if self.clock() > self.deadline:
-            raise Partial(f"{int(round(self.timeout_s * 1000))} ms deadline")
+            raise store.Partial(f"{int(round(self.timeout_s * 1000))} ms deadline")
 
-    def add_gap(self, text: str, tier: GapTier = 2, flag: StatusFlag | None = None) -> None:
+    def add_gap(self, text: str, tier: store.GapTier = 2, flag: store.StatusFlag | None = None) -> None:
         prior = self.gaps.get(text)
         if prior is None:
             self.gaps[text] = Gap(text, tier, flag)
@@ -56,7 +57,7 @@ class Run:
     def has_partial_gap(self) -> bool:
         return any(gap.tier == 0 for gap in self.gaps.values())
 
-    def note_unavailable(self, g: Graph, keys: set[int]) -> None:
+    def note_unavailable(self, g: store.SourceGraph, keys: set[int]) -> None:
         for idx in g.unavailable.keys() & keys:
             node = g.nodes[idx]
             self.add_gap(
@@ -66,7 +67,7 @@ class Run:
             )
 
 
-def _memories(run: Run, g: Graph, path: str) -> list[str]:
+def _memories(run: Run, g: store.SourceGraph, path: str) -> list[str]:
     names, truncated = g.page_memories(path)
     if truncated:
         run.add_gap("Page hints truncated.")
@@ -80,7 +81,7 @@ def _substitute(text: str, args: dict[str, str]) -> str:
     return re.sub(r"\w+\([\w.]*\)|(?<![\w.])\w+(?![\w(])", lambda m: args.get(m[0], m[0]), text)
 
 
-def _paths(run: Run, g: Graph, selected: set[int]) -> dict[int, set[tuple[str, tuple[str, ...]]]]:
+def _paths(run: Run, g: store.SourceGraph, selected: set[int]) -> dict[int, set[tuple[str, tuple[str, ...]]]]:
     """Carry alternative caller guards and positional inputs separately, without unrolling cycles."""
     contexts: dict[int, set[tuple[str, tuple[str, ...]]]] = defaultdict(set)
     sorter: TopologicalSorter[int] = TopologicalSorter()
@@ -149,24 +150,17 @@ def _prioritize(facts: list[str], caller_events: dict[str, bool], highlights: di
 
 
 class _Explanation:
-    def __init__(self, run: Run, g: Graph) -> None:
-        self.run = run
-        self.g = g
-        self.head: list[str] = []
+    def __init__(self, run: Run, g: store.SourceGraph) -> None:
+        self.run, self.g = run, g
+        self.head, self.proof = list[str](), list[str]()
         self.facts: list[Fact] = []
-        self.proof: list[str] = []
-        self.sites: set[str] = set()
-        self.wrappers: set[int] = set()
-        self.keys: set[str] = set()
-        self.nodes: set[int] = set()
-        self.refs: set[str] = set()
+        self.sites, self.keys, self.refs = (set[str]() for _ in range(3))
+        self.wrappers, self.nodes, self.callers = (set[int]() for _ in range(3))
         self.focus: int | None = None
         self.field_owner: int | None = None
-        self.callers: set[int] = set()
         self.selection_setters: set[tuple[int, str]] = set()
         self.highlights: dict[str, str] = {}
-        self.expected = False
-        self.has_declared = False
+        self.expected = self.has_declared = False
 
     def _collect(
         self,
@@ -219,14 +213,10 @@ class _Explanation:
             if item.ambiguous:
                 run.add_gap("Rules withheld for merged definitions at " + site, tier=1, flag="withheld")
                 continue
+            at_file = safe(node.repo + ":" + node.path)
             if node.id not in self.wrappers:
                 for line_no, called in item.clients:
-                    facts.append(
-                        Fact(
-                            f"{name} calls {safe(called)} ({safe(node.repo + ':' + node.path)}:{line_no})",
-                            tier=2,
-                        )
-                    )
+                    facts.append(Fact(f"{name} calls {safe(called)} ({at_file}:{line_no})", tier=2))
             details = fmt.format_rules(item)
             for effect in item.effects:
                 if node.id in self.wrappers:
@@ -238,7 +228,7 @@ class _Explanation:
                         continue
                 has_events |= effect.action == "event"
                 detail, withheld = fmt.describe_effect(effect)
-                line = f"{name} {detail} ({safe(node.repo + ':' + node.path)}:{effect.line})"
+                line = f"{name} {detail} ({at_file}:{effect.line})"
                 base_tier: Literal[1, 2] = (
                     1 if (not withheld and effect.when) or effect.action == "event" else 2
                 )
@@ -270,11 +260,15 @@ class _Explanation:
                         else:
                             bound = Effect(effect.line, effect.action, subject_text, value, when)
                             bound_detail, bound_withheld = fmt.describe_effect(bound)
-                            at = safe(node.repo + ":" + node.path) + ":" + str(effect.line)
                             bound_tier: Literal[1, 2] = (
                                 1 if (not bound_withheld and bound.when) or bound.action == "event" else 2
                             )
-                            variants.append(Fact(f"Via caller {name} {bound_detail} ({at})", tier=bound_tier))
+                            variants.append(
+                                Fact(
+                                    f"Via caller {name} {bound_detail} ({at_file}:{effect.line})",
+                                    tier=bound_tier,
+                                )
+                            )
                             if not bound_withheld and fmt.has_unknown(bound):
                                 variant_unknown = True
                 if variants:
@@ -325,7 +319,7 @@ class _Explanation:
             if reachable is None:
                 reachable = g.focus_paths(root, {focus}, g.raw("forward", {root}, 65))
             if focus not in reachable:
-                raise Partial("unverified route to focus")
+                raise store.Partial("unverified route to focus")
             run.kept = self.head.copy()
             run.note_unavailable(g, reachable)
             run.stage = "focus dependencies"
@@ -341,16 +335,13 @@ class _Explanation:
             self.wrappers.difference_update(descendants)
             # Choose the display before adding parent inputs or remote editors.
             if not any(e.action == "displays" for e in target.item.effects):
-                self.field_owner = min(
-                    (
-                        n
-                        for n in descendants - self.callers
-                        if not g.nodes[n].item.ambiguous
-                        and any(e.action == "displays" for e in g.nodes[n].item.effects)
-                    ),
-                    key=lambda n: g.nodes[n].key,
-                    default=None,
-                )
+                displays = [
+                    n
+                    for n in descendants - self.callers
+                    if not g.nodes[n].item.ambiguous
+                    and any(e.action == "displays" for e in g.nodes[n].item.effects)
+                ]
+                self.field_owner = min(displays, key=lambda n: g.nodes[n].key, default=None)
                 if self.field_owner is not None:
                     self.checkpoint()
             run.stage = "parent inputs and handlers"
@@ -396,13 +387,9 @@ class _Explanation:
                     if effect.action in {"calls", "requests"} and effect.binding:
                         detail, withheld = fmt.describe_effect(effect)
                         tier: Literal[1, 2] = 1 if (not withheld and effect.when) else 2
-                        self.facts.append(
-                            Fact(
-                                f"Possible input {safe(effect.binding)} from {detail} "
-                                f"({safe(g.nodes[src].repo + ':' + g.nodes[src].path)}:{effect.line})",
-                                tier=tier,
-                            )
-                        )
+                        at = safe(g.nodes[src].repo + ":" + g.nodes[src].path)
+                        msg = f"Possible input {safe(effect.binding)} from {detail} ({at}:{effect.line})"
+                        self.facts.append(Fact(msg, tier=tier))
             for kind, n in g.out[src]:
                 item = g.nodes[n].item
                 if kind == "event":
@@ -431,7 +418,7 @@ class _Explanation:
         run.note_unavailable(g, ancestors | expanded)
         return g.roots(ancestors)
 
-    def citation(self, node: Node) -> str:
+    def citation(self, node: store.Node) -> str:
         return self.g.generation[:12] + "." + node.item.kind + ":" + safe(node.key)
 
     def expand(self) -> None:
@@ -486,7 +473,7 @@ class _Explanation:
             settings.update(todo)
             run.stage = "setting prerequisites"
             if len(settings) > run.budget.max_settings:
-                raise Partial(f"settings {len(settings)} > {run.budget.max_settings}")
+                raise store.Partial(f"settings {len(settings)} > {run.budget.max_settings}")
             for key in sorted(todo):
                 run.stage = "prerequisite " + safe(key)
                 g.check()
@@ -511,13 +498,9 @@ class _Explanation:
                 if writers and not editors:
                     run.add_gap("No mapped editor for " + safe(key))
                 for idx, path in sorted(editors.items(), key=lambda pair: pair[1]):
-                    self.facts.append(
-                        Fact(
-                            f"Possible editor {safe(normalize_route(path))} for {safe(key)} "
-                            f"({safe(g.nodes[idx].site)})",
-                            tier=2,
-                        )
-                    )
+                    route = safe(normalize_route(path))
+                    msg = f"Possible editor {route} for {safe(key)} ({safe(g.nodes[idx].site)})"
+                    self.facts.append(Fact(msg, tier=2))
         try:
             dependencies.prepare()
         except CycleError:
@@ -588,11 +571,8 @@ class _Explanation:
                         )
         for (subj, target, *_), values in conflicts.items():
             if len(values) > 1:
-                run.add_gap(
-                    f"Potential conflict for {safe(subj)} {safe(target)}. Compare scope and conditions.",
-                    tier=1,
-                    flag="conflict",
-                )
+                msg = f"Potential conflict for {safe(subj)} {safe(target)}. Compare scope and conditions."
+                run.add_gap(msg, tier=1, flag="conflict")
         if self.has_declared:
             run.add_gap("Check declarations against implementation for conflicts.")
         g.check()
@@ -629,18 +609,22 @@ class _Explanation:
         return self.head + summary + ordered_facts
 
 
-def _choices(g: Graph, keys: set[int]) -> list[str]:
+def _choices(g: store.SourceGraph, keys: set[int]) -> list[str]:
     g.get(keys, headers=True)
     return sorted(
-        {g.nodes[i].item.kind + ":" + safe(g.nodes[i].key) for i in keys if g.nodes[i].item.kind in FOCUS}
+        {
+            g.nodes[i].item.kind + ":" + safe(g.nodes[i].key)
+            for i in keys
+            if g.nodes[i].item.kind in store.FOCUS
+        }
     )[:5]
 
 
-def _find_phrase(run: Run, g: Graph, phrase: str) -> tuple[tuple[int, int] | None, list[str]]:
+def _find_phrase(run: Run, g: store.SourceGraph, phrase: str) -> tuple[tuple[int, int] | None, list[str]]:
     if len(phrase) > 160:
         raise ValueError("Narrow the phrase")
     phrase = re.sub(r"(?i)^(?:generate\s+)?smoke tests?\s+(?:for\s+)?", "", phrase.strip())
-    terms = words(phrase) - FILLER
+    terms = store.words(phrase) - FILLER
     if not terms or len(terms) > 8:
         return None, ["Specify a component, feature or control."]
     primary = g.search_ids(terms, True, run.add_gap) if len(terms) > 1 and not terms & ACTIONS else set()
@@ -676,18 +660,13 @@ def _find_phrase(run: Run, g: Graph, phrase: str) -> tuple[tuple[int, int] | Non
             run.add_gap("Ambiguous route or binding. Check a qualified definition.", flag="ambiguous")
         for root, path in routes.items():
             branch = {root} | g.descend_render(root, parents)
-            covered = set().union(*(words(g.nodes[k].item.name) for k in branch))
-            hit = words(node.item.name) & terms
+            covered = set().union(*(store.words(g.nodes[k].item.name) for k in branch))
+            hit = store.words(node.item.name) & terms
             score = len(terms & covered) * 10 + len(hit)
             if not primary and not hit:
                 score = 1
-            reasons.append(
-                (
-                    -score,
-                    f"{safe(normalize_route(path))}  {safe(node.key)}  "
-                    + ("name match" if hit else "path or alias lead"),
-                )
-            )
+            tag = "name match" if hit else "path or alias lead"
+            reasons.append((-score, f"{safe(normalize_route(path))}  {safe(node.key)}  {tag}"))
             if primary and terms <= covered:
                 qualified[candidate] = root
     # Only fold descendants that have no independent path to a route.
@@ -705,11 +684,9 @@ def _find_phrase(run: Run, g: Graph, phrase: str) -> tuple[tuple[int, int] | Non
             node = g.nodes[candidate]
             run.note_unavailable(g, parents)
             for path in g.roots(parents).values():
+                hit_count = len(store.words(node.item.name) & terms)
                 reasons.append(
-                    (
-                        -len(words(node.item.name) & terms),
-                        f"{safe(normalize_route(path))}  {safe(node.key)}  possible match",
-                    )
+                    (-hit_count, f"{safe(normalize_route(path))}  {safe(node.key)}  possible match")
                 )
     leads = g.control_leads(terms, run.add_gap) + [s for _, s in sorted(reasons)]
     if not leads:
@@ -718,7 +695,7 @@ def _find_phrase(run: Run, g: Graph, phrase: str) -> tuple[tuple[int, int] | Non
 
 
 def lookup(
-    run: Run, g: Graph, target: str, focus: str | None = None, *, phrase: bool = False
+    run: Run, g: store.SourceGraph, target: str, focus: str | None = None, *, phrase: bool = False
 ) -> tuple[list[str], bool]:
     report = _Explanation(run, g)
     if phrase:
@@ -765,9 +742,8 @@ def lookup(
             reachable = g.focus_paths(root, options, probe) if options else set()
             options.intersection_update(reachable)
             if len(options) != 1:
-                run.note_unavailable(
-                    g, reachable | roots | {n for src in reachable for n in g.alternatives[src]}
-                )
+                alts = {n for src in reachable for n in g.alternatives[src]}
+                run.note_unavailable(g, reachable | roots | alts)
                 reason = "reachability unverified. Leads unverified."
                 if len(probe) <= 64:
                     g.neighbors(probe, False)
@@ -822,9 +798,9 @@ def _possible_guards(report: _Explanation, key: str) -> None:
     run.kept = report.head.copy()
 
 
-def subject(run: Run, g: Graph, key: str, *, criterion: bool) -> list[str]:
+def subject(run: Run, g: store.SourceGraph, key: str, *, criterion: bool) -> list[str]:
     report = _Explanation(run, g)
-    check_label(key)
+    store.check_label(key)
     if criterion:
         entries = [e for e, label in run.entries if label == "expected" and e.spec.id == key]
         if len(entries) != 1:
@@ -869,20 +845,15 @@ def subject(run: Run, g: Graph, key: str, *, criterion: bool) -> list[str]:
                 starts.update(i for i, _ in g.setting(name))
                 report.keys.add(name)
     roots = report.consumers(starts)
+    tag = "Possible Page " if report.nodes & g.unavailable.keys() else "Related Page "
     for root, path in sorted(roots.items(), key=lambda pair: pair[1]):
-        report.head.append(
-            ("Possible Page " if report.nodes & g.unavailable.keys() else "Related Page ")
-            + safe(normalize_route(path))
-            + " ("
-            + safe(g.nodes[root].site)
-            + ")"
-        )
+        report.head.append(f"{tag}{safe(normalize_route(path))} ({safe(g.nodes[root].site)})")
     if starts:
         report.refs.add(report.citation(min((g.nodes[i] for i in starts), key=lambda n: n.key)))
     return report.render()
 
 
-def proof_lines(run: Run, g: Graph, reference: str, page: int) -> list[str]:
+def proof_lines(run: Run, g: store.SourceGraph, reference: str, page: int) -> list[str]:
     generation, _, selector = reference.partition(".")
     kind, _, key = selector.partition(":")
     if not generation or generation != g.generation[:12] or page < 1:

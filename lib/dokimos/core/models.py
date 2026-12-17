@@ -32,6 +32,13 @@ def package_import(ref: str) -> bool:
     return "#" in ref and not ref.startswith((".", "@/", "~/", "#", "/"))
 
 
+class AliasOrigin(msgspec.Struct, frozen=True):
+    file: str
+    module: str
+    key: str
+    handle: str
+
+
 class Effect(msgspec.Struct, omit_defaults=True):
     line: int
     action: str
