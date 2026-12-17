@@ -223,7 +223,8 @@ def test_browser_start_after_clear(skill: str) -> None:
     assert "instead of an ordinary start and continue" in recovery
     assert "MISSING, EXPIRED or restored tabs stop for /dokimos:setup" in recovery
     assert rules.count("auth status") == recovery.count("auth status --live") == 1
-    assert rules.count("reload_auth=true") == 3
+    # Recovery, the default start, the popup reset and the end of the run.
+    assert rules.count("reload_auth=true") == 4
     assert "Never run setup or check status solely for a new task, restart or `/clear`" in continuity
     assert "`/compact`, continue without reset" in continuity
     assert "Shared: take a fresh snapshot and verify sign-in and workspace" in continuity
@@ -364,7 +365,7 @@ def test_research_before_browser_use(skill: str) -> None:
         f"explicit /dokimos:{skill}",
         "new dated report",
         "one browser call at a time",
-        "Stop on partial completion",
+        "`steps_completed` below the steps sent",
         "steps[i].scope",
         "the frame token beside an iframe",
         "never the iframe owner",
@@ -377,14 +378,91 @@ def test_research_before_browser_use(skill: str) -> None:
         "Reuse automatic failure captures",
         "same-run proof",
         "A toast cannot prove retention",
-        "Stop on popup or extra tab",
-        "Ask before reset closes all managed tabs",
+        "A popup or extra tab blocks its case",
         "popup and download as events only",
         "incomplete_ reasons explain that total",
         "Keep unassigned_ counts separate",
         "never give overall PASS",
     ):
         assert rule in text
+
+
+def _step(text: str, number: int) -> str:
+    return text.split(f"\n{number}. ")[1].split(f"\n{number + 1}. ")[0]
+
+
+def test_ask_once_at_end() -> None:
+    run, hunt = ((ROOT / "skills" / name / "SKILL.md").read_text() for name in ("run", "bug-hunt"))
+    assert _step(run, 3) == _step(hunt, 3) and _step(run, 5) == _step(hunt, 5)
+    assert _step(run, 4).splitlines()[0] == _step(hunt, 4).splitlines()[0]
+    planned = "Name each planned Live Effect in the report before making it"
+    assert planned in _step(hunt, 2) and planned not in run
+    for text in (run, hunt):
+        for old in (
+            "Leave saves and live commands to the user",
+            "Stop before destructive",
+            "Stop on popup or extra tab",
+            "Ask before reset closes all managed tabs",
+            "On workspace mismatch stop",
+            "Stop on partial completion",
+            "Await each decision or approval",
+            "Never bypass it with a fresh target",
+        ):
+            assert old not in text
+        rules = _step(text, 3)
+        for phrase in (
+            "A shared browser never has one",
+            "every effect is a save, create or edit that it allows",
+            "the Test Plan or report names it",
+            "Deletes, messages, commands to equipment, saves that also do any of these",
+            "every effect without a Standing Approval wait for the end question",
+            "A change that was not named, or an effect unlike the one named, blocks its case",
+            "never authorizes a live effect",
+            "No bypass via refs, keys, selectors or scripts",
+        ):
+            assert phrase in rules
+        assert rules.index("Standing Approval") < rules.index("Deletes") < rules.index("not named")
+        end = (
+            "Finish every case that needs nothing first",
+            "Then ask once, listing each waiting case with its effect",
+            "Record the answer in the report",
+            "then run the approved cases in this conversation",
+            "Unapproved cases stay BLOCKED",
+            "If nothing waits, ask nothing",
+        )
+        assert [rules.index(part) for part in end] == sorted(rules.index(part) for part in end)
+        stop = (
+            "Stop the whole run only for sign-in, account, Agency, browser start, project or ownership, "
+            "build or version mismatch, report-saving problems, or after three cases in a row fail "
+            "with the same reason. Any other problem blocks one case."
+        )
+        assert stop in rules
+        agency = rules[rules.index("With a Standing Approval and another Agency selected") :]
+        switch = (
+            "choose the named Agency by its exact unique visible name",
+            "re-read the screen and confirm it",
+            "Stop if it is missing, duplicated or uncertain",
+            "Without one, stop for personal correction or ask the user to authorize one exact unique",
+        )
+        assert [agency.index(part) for part in switch] == sorted(agency.index(part) for part in switch)
+        numbered = rules[rules.index("Never edit counted.allow") :]
+        for part in (
+            'Click a numbered button such as "3 Pending" once from a fresh Snapshot ref without save_as',
+            "Saved numbered buttons need personal approval via /dokimos:setup",
+        ):
+            assert part in numbered
+        batch = _step(text, 4).splitlines()[0]
+        partial = "A partial batch (`steps_completed` below the steps sent) or an unconfirmed change blocks"
+        assert batch.index(partial) < batch.index("every case on the same record")
+        assert batch.index("Never click it again") < batch.index("Continue with other records")
+        evidence = _step(text, 5)
+        popup = (
+            "A popup or extra tab blocks its case",
+            "reset the run's own page with `reload_auth=true`",
+            "verify sign-in and Agency again and continue",
+        )
+        assert [evidence.index(part) for part in popup] == sorted(evidence.index(part) for part in popup)
+        assert evidence.index("Never repeat a live trigger") < evidence.index(popup[0])
 
 
 def test_plan_handoff() -> None:
@@ -397,7 +475,10 @@ def test_plan_handoff() -> None:
         "live effect",
     ):
         assert phrase in plan
+    assert "asks before any live effect" not in plan
+    assert "asks once at the end about every other live effect" in plan
     test = (ROOT / "skills/test/SKILL.md").read_text()
+    assert "unless a rule asks for one" not in test and "one question at the end" in test
     sync = test.index(" map sync`")
     assert sync < test.index("skills/generate-regression/SKILL.md") < test.index("skills/run/SKILL.md")
     assert "browser_" not in test and "Never sync twice" in test and "explicit /dokimos:test" in test

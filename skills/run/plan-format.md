@@ -24,5 +24,6 @@
 
 6. **Footer.** "Review, edit or delete rows. Then run `/dokimos:run <this path>`, optionally followed by case IDs."
 
-A plan grants no approval. It proves nothing about the live site. `/dokimos:run` rechecks every case,
-asks before any live effect and needs a screenshot and passive error counts for each PASS or FAIL.
+A plan grants no approval. It proves nothing about the live site. `/dokimos:run` rechecks every case.
+A Standing Approval covers only the save, create and edit it allows when Steps name them. The run
+asks once at the end about every other live effect and needs a screenshot and passive error counts for each PASS or FAIL.
