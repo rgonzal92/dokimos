@@ -12,6 +12,7 @@ from dokimos.codemap.trace import _format as fmt
 from dokimos.codemap.trace._format import Budget, Fact, Gap
 from dokimos.core.endpoints import declared_page_route
 from dokimos.core.models import Effect
+from dokimos.core.sanitize import describe_rule
 from dokimos.core.sanitize import shown as safe
 from dokimos.store import codemap_store as store
 
@@ -205,15 +206,17 @@ class _Explanation:
                 if idx in self.nodes:
                     other = g.nodes[idx]
                     proof_lines.append(f"  {safe(kind)} → {fmt.title(other.item)} ({safe(other.site)})")
+            at_file = safe(node.repo + ":" + node.path)
+            guards = g.guard_lines(node.id) if any(kind == "guard" for kind, _ in item.refs) else {}
             for kind, ref in item.refs:
                 if kind == "guard":
-                    facts.append(Fact(f"Guard present ({site})", tier=3))
+                    rule = describe_rule("", "guard", ref)
+                    facts.append(Fact(f"{name} {rule} ({at_file}:{guards.get(ref, item.line)})", tier=2))
                 elif kind in {"storage_key", "query_param", "flag"}:
                     facts.append(Fact(f"{kind} {safe(ref)} ({site})", tier=2))
             if item.ambiguous:
                 run.add_gap("Rules withheld for merged definitions at " + site, tier=1, flag="withheld")
                 continue
-            at_file = safe(node.repo + ":" + node.path)
             if node.id not in self.wrappers:
                 for line_no, called in item.clients:
                     facts.append(Fact(f"{name} calls {safe(called)} ({at_file}:{line_no})", tier=2))

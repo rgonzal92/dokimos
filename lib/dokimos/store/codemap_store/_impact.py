@@ -9,7 +9,7 @@ import msgspec
 from dokimos.core.config import WorkspaceConfig
 from dokimos.core.endpoints import declared_page_route, normalize_route
 from dokimos.core.endpoints import matches as endpoint_matches
-from dokimos.core.sanitize import shown
+from dokimos.core.sanitize import describe_rule, shown
 from dokimos.store import codemap_store as store
 from dokimos.store import db
 
@@ -207,7 +207,10 @@ class _ImpactRun:
                 label = store._api_label(endpoint, anchor)
                 if row["node_id"] in self.endpoints:
                     chain.extend(store._api_callers(self.conn, row["node_id"], endpoint))
-            if row["kind"] in {"flag", "query_param", "storage_key", "guard"}:
+            if row["kind"] == "guard":
+                rules.append(f"{describe_rule('', 'guard', row['name'])} ({anchor})")
+                continue
+            if row["kind"] in {"flag", "query_param", "storage_key"}:
                 rules.append(label)
                 continue
             node, conditions = row["node_id"], {}
@@ -253,7 +256,7 @@ class _ImpactRun:
             WHERE node_id IN (SELECT value FROM json_each(?)) ORDER BY repo_id,rel_path,line,field,rule""",
             (included,),
         ):
-            rules.append(f"{field} {rule} {value} ({repo}:{path}:{line})")
+            rules.append(f"{describe_rule(field, rule, value)} ({shown(f'{repo}:{path}:{line}')})")
         return tuple(chain), tuple(rules)
 
 
