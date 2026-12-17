@@ -585,17 +585,25 @@ def _paths_from(
     *,
     allowed: Set[int] | None = None,
     overflow: set[int] | None = None,
+    max_hops: int = 6,
+    node_limit: int | None = None,
 ) -> dict[int, tuple[int, ...]]:
     paths: dict[int, tuple[int, ...]] = {n: (n,) for n in sorted(start)}
     frontier = list(paths)
-    for _ in range(6):
+    for _ in range(max_hops):
         following = []
         for src in frontier:
             for dst in graph.get(src, ()):
                 if dst not in paths and (allowed is None or dst in allowed):
+                    if node_limit is not None and len(paths) >= node_limit:
+                        if overflow is not None:
+                            overflow.add(-1)
+                        return paths
                     paths[dst] = (*paths[src], dst)
                     following.append(dst)
         frontier = following
+        if not frontier:
+            break
     if overflow is not None:
         overflow.update(
             dst

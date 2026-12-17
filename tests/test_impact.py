@@ -101,20 +101,47 @@ def test_impact_skips_unrelated_links(tmp_path: Path) -> None:
         assert not warning.pages and warning.chain[0].startswith("configured alias unresolved")
 
 
-def test_deep_paths_report_partial(tmp_path: Path) -> None:
+def test_deep_paths_found_and_deeper_report_partial(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from dokimos.store.codemap_store import _impact as impact_mod
+
     cfg = workspace(tmp_path)
     web = tmp_path / "web"
-    for i in range(7):
-        child = f"C{i + 1}" if i < 6 else "Leaf"
-        source = f"import {{{child}}} from './{child}'\n" if i < 6 else "import {Leaf} from './Leaf'\n"
-        (web / f"C{i}.tsx").write_text(source + f"export function C{i}(){{return <{child}/>}}")
-    (web / "Leaf.tsx").write_text("export function Leaf(){return <span/>}")
+    for i in range(10):
+        child = f"C{i + 1}" if i < 9 else "Leaf"
+        (web / f"C{i}.tsx").write_text(
+            f"import {{{child}}} from './{child}'\nexport function C{i}(){{return <{child}/>}}"
+        )
+    (web / "Leaf.tsx").write_text(
+        "import {useDeepStore} from './deepStore'\n"
+        "export function Leaf(){const s=useDeepStore();return <span>{s}</span>}"
+    )
+    (web / "deepStore.ts").write_text("export const useDeepStore = create(() => ({ ok: true }))")
     (web / "deep.tsx").write_text("import {C0} from './C0'\nconst r=<Route path='/deep' element={<C0/>}/>")
+    # 17-link chain (Route -> D0 -> ... -> D15 -> TooDeep) exceeds the 16-link direct limit.
+    for i in range(16):
+        child = f"D{i + 1}" if i < 15 else "TooDeep"
+        (web / f"D{i}.tsx").write_text(
+            f"import {{{child}}} from './{child}'\nexport function D{i}(){{return <{child}/>}}"
+        )
+    (web / "TooDeep.tsx").write_text("export function TooDeep(){return <span/>}")
+    (web / "toodeep.tsx").write_text(
+        "import {D0} from './D0'\nconst r=<Route path='/toodeep' element={<D0/>}/>"
+    )
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
         sync_repos(conn, cfg.repos)
-        impact = compute_impact(conn, cfg, "Leaf")
-        assert not impact.pages
-        assert "partial: paths deeper than 6 links not checked" in "\n".join(impact.chain)
+        # 11-link Leaf and 12-link store are both found with no partial notice.
+        for target in ("Leaf", "useDeepStore"):
+            hit = compute_impact(conn, cfg, target)
+            assert [p.route_pattern for p in hit.pages] == ["/deep"], target
+            assert "partial:" not in "\n".join(hit.chain), target
+        # 17-link chain reports the 16-link partial notice.
+        deep = compute_impact(conn, cfg, "TooDeep")
+        assert not deep.pages
+        assert "partial: paths deeper than 16 links not checked" in "\n".join(deep.chain)
+        # Node cap emits a visible partial notice.
+        monkeypatch.setattr(impact_mod, "_DIRECT_NODE_LIMIT", 4)
+        capped = compute_impact(conn, cfg, "useDeepStore")
+        assert "partial: reverse search stopped at 4 nodes" in "\n".join(capped.chain)
 
 
 def test_commands(tmp_path: Path) -> None:
