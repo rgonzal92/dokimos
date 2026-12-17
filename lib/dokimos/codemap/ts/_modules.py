@@ -40,9 +40,33 @@ class Module(msgspec.Struct, omit_defaults=True):
     lazy: dict[str, str] = {}
     dynamic: list[str] = []
     signature: str = ""
+    aliases: dict[str, list[AliasOrigin]] = {}
+    errors: dict[str, str] = {}
 
     def local_exports(self) -> set[str]:
         return {key for module, key in self.exports.values() if not module and key not in self.imports}
+
+    def same_interface(self, other: "Module") -> bool:
+        return (
+            self.imports == other.imports
+            and self.exports == other.exports
+            and self.stars == other.stars
+            and self.wrapped == other.wrapped
+            and self.wrapper == other.wrapper
+            and self.unknown_default == other.unknown_default
+            and self.unsupported_instance == other.unsupported_instance
+            and self.fields == other.fields
+            and self.types == other.types
+            and self.uncertain == other.uncertain
+            and self.declarations == other.declarations
+            and self.incomplete == other.incomplete
+            and self.hooks == other.hooks
+            and self.bases == other.bases
+            and self.routes == other.routes
+            and self.documents == other.documents
+            and self.lazy == other.lazy
+            and self.dynamic == other.dynamic
+        )
 
 
 class Bindings(msgspec.Struct, omit_defaults=True):
@@ -455,8 +479,10 @@ class Resolver:
             project_error=opts.error,
         )
 
+        folder = pp.dirname(path) or "."
+
         def relative(dest: str, key: str) -> str:
-            return "./" + pp.relpath(dest, pp.dirname(path) or ".") + "#" + key
+            return "./" + pp.relpath(dest, folder) + "#" + key
 
         def resolve(module: str, key: str, handle: str) -> str:
             dest, error, alias = self.projects.resolve(path, module, opts)
@@ -476,7 +502,6 @@ class Resolver:
                 else:
                     if len(targets) == 1:
                         file, actual, line = next(iter(targets))
-                        ref = relative(file, actual)
                         if (
                             file == dest
                             and actual == key
@@ -486,6 +511,8 @@ class Resolver:
                             and not pp.splitext(module)[1]
                         ):
                             ref = raw
+                        else:
+                            ref = relative(file, actual)
                         if actual.startswith("new "):
                             for field, variable in self.modules[file].fields.get(actual[4:], {}).items():
                                 if base := self.base(file, variable):

@@ -27,6 +27,7 @@ from dokimos.store.codemap_store._evidence import WorkspaceEnv as WorkspaceEnv
 from dokimos.store.codemap_store._evidence import check_label as check_label
 
 type Seeds = list[tuple[str, Locator]]
+type TsCache = dict[str, tuple[str, int, dict[str, bool]]]
 
 _MAX_SUMMARY = 65536
 _TENTATIVE = "[tentative: name-only binding]"
@@ -110,6 +111,7 @@ class SyncBatch(msgspec.Struct):
     deleted_files: tuple[tuple[str, str], ...] = ()
     changes: list[FileExtract] = []
     interfaces: dict[str, dict[str, Any]] = {}
+    ts_cache: TsCache = {}
     aliases: dict[tuple[str, str], dict[str, list[AliasOrigin]]] = {}
     errors: dict[tuple[str, str], dict[str, str]] = {}
     test_files: dict[str, dict[str, int]] = {}
@@ -125,7 +127,8 @@ class SyncCursor(msgspec.Struct, frozen=True):
     test_revision_ok: bool
     extraction_revision: int
     seeded_controls: int
-    prior_interfaces: dict[str, dict[str, Any]]
+    prior_interfaces_raw: str
+    ts_cache: TsCache
 
 
 class SyncPlan(msgspec.Struct, frozen=True):
@@ -311,9 +314,7 @@ def history_status(conn: sqlite3.Connection) -> HistoryStatus:
     return HistoryStatus(True, latest, "available" if "available" in statuses else "empty")
 
 
-def load_sync_cursor(
-    conn: sqlite3.Connection, *, full: bool, extraction_revision: int, interface_schema: Any
-) -> SyncCursor:
+def load_sync_cursor(conn: sqlite3.Connection, *, full: bool, extraction_revision: int) -> SyncCursor:
     gen = db.meta(conn, _evidence.GENERATION)
     upgrade = db.meta(conn, "knowledge:revision") != str(_evidence.REVISION)
     old = {(r, p): h for r, p, h in conn.execute("SELECT repo_id,rel_path,blake3_hash FROM indexed_files")}
@@ -323,10 +324,22 @@ def load_sync_cursor(
     }
     meta = _read_meta_json(conn, "test_extraction", {})
     ok = meta.get("revision") == extraction_revision
-    prior = {} if upgrade or full else _read_meta_json(conn, "source:interfaces", {}, schema=interface_schema)
+    prior_raw = "" if upgrade or full else db.meta(conn, "source:interfaces")
+    ts_cache: TsCache = (
+        {} if upgrade or full else _read_meta_json(conn, "source:ts-cache", {}, schema=TsCache)
+    )
     tf = meta.get("files", {}) if ok else {}
     return SyncCursor(
-        gen, upgrade, old, prev, tf, ok, extraction_revision, int(meta.get("seeded_controls", 0)), prior
+        gen,
+        upgrade,
+        old,
+        prev,
+        tf,
+        ok,
+        extraction_revision,
+        int(meta.get("seeded_controls", 0)),
+        prior_raw,
+        ts_cache,
     )
 
 
@@ -1057,6 +1070,7 @@ def commit_sync(
             for change in batch.changes:
                 _index_file(conn, change, saved)
             _write_meta_json(conn, "source:interfaces", batch.interfaces)
+            _write_meta_json(conn, "source:ts-cache", batch.ts_cache)
             _link(conn, churn, {e.fact.subject for e in prepared.entries}, batch.aliases, batch.errors)
             if batch.full:
                 conn.execute("INSERT INTO code_fts(code_fts) VALUES('rebuild')")

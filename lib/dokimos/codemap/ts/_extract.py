@@ -16,7 +16,7 @@ from dokimos.codemap.ts._modules import (
     expression_value,
     gql_literal,
 )
-from dokimos.core.models import Effect, Symbol
+from dokimos.core.models import Effect, Symbol, package_import
 
 READS = {
     "flag": re.compile(
@@ -28,15 +28,20 @@ READS = {
     "storage_key": re.compile(r"""(?:local|session)Storage\.getItem\(['"]([\w.-]+)""", re.I),
     "store": re.compile(r"\buse(\w*Store)\(", re.I),
 }
-_JSX_TAG = re.compile(r"<([A-Z]\w*)")
+_JSX_TAG_NAME = re.compile(r"[A-Z]\w*")
 _ZOD_RULE = re.compile(r"\.(min|max|regex|required|nonempty)\(([^)]*)\)")
 _FORM_RULE = re.compile(r"\b(required|min|max|pattern)\s*:\s*([^,}]+)")
+_DECL_NAME_RE = re.compile(r"(?:[A-Z]|use[A-Z]).*|\w+(?:Schema|Store)")
+_FORWARD_RE = re.compile(r"\{\s*return\s+\w+\([\w,\s]*\)\s*;?\s*\}")
+_HOOK_RE = re.compile(r"use([A-Z]\w*?)(?:LazyQuery|SuspenseQuery|Query|Mutation|Subscription)")
+_REQ_RE = re.compile(r"\brequired\b")
+_FIELD_RE = re.compile(r"""(?:name|id)=['"](\w+)""")
+_STORE_MEM_RE = re.compile(r"(\w*[Ss]tore)\.")
+_ZOD_CALL_RE = re.compile(r"z\.\w+\(")
+_FN_KINDS = frozenset({"function_declaration", "function_expression", "arrow_function"})
 _OWNER_KINDS = frozenset({"function_declaration", "class_declaration", "variable_declarator"})
 _DECL_KINDS = (
     "function_declaration class_declaration abstract_class_declaration variable_declarator enum_declaration"
-).split()
-_SCAN_KINDS = (
-    "object jsx_opening_element jsx_self_closing_element call_expression member_expression pair if_statement"
 ).split()
 
 
@@ -105,15 +110,20 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
             continue
         fn = decl.field("value") or decl
         name = ident.text()
-        block = next((p for p in decl.ancestors() if p.kind() == "statement_block"), None)
+        block: SgNode | None = None
+        outer_owner: Symbol | None = None
+        for p in decl.ancestors():
+            pk = p.kind()
+            if block is None and pk == "statement_block":
+                block = p
+            if outer_owner is None and pk in _OWNER_KINDS:
+                outer_owner = owners.get(p.range().start.index)
+            if block is not None and outer_owner is not None:
+                break
         if block and name.endswith("Store") and decl.kind() == "variable_declarator":
             scopes.setdefault(name, {})[block.range().start.index] = ""
             continue
-        if fn.kind() not in {
-            "function_declaration",
-            "function_expression",
-            "arrow_function",
-        } and not re.fullmatch(r"(?:[A-Z]|use[A-Z]).*|\w+(?:Schema|Store)", name):
+        if fn.kind() not in _FN_KINDS and not _DECL_NAME_RE.fullmatch(name):
             if (
                 name in bindings.exports
                 and name not in bindings.documents
@@ -151,54 +161,140 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
         elif param := fn.field("parameter"):
             item.parameters = (behavior.identifier(param.text()),)
         if body := fn.field("body"):
-            item.forwards = bool(re.fullmatch(r"\{\s*return\s+\w+\([\w,\s]*\)\s*;?\s*\}", body.text()))
+            btext = body.text()
+            if btext.startswith("{") and "return" in btext and _FORWARD_RE.fullmatch(btext):
+                item.forwards = True
         if name.startswith("use"):
             item.aliases.append(name[3:])
-        if kind == "function":
+        if kind == "function" and outer_owner is not None:
             # Preserve nested declaration ownership for legacy impact, even before a call is known.
-            for parent in decl.ancestors():
-                if outer := owners.get(parent.range().start.index):
-                    outer.refs.append(("inner", name))
-                    break
+            outer_owner.refs.append(("inner", name))
         owners[decl.range().start.index] = item
         result.append(item)
     declared = {item.name for item in owners.values()}
     module_symbol = Symbol("module", "module", 1)
-    routes: set[int] = set()
+    has_imports = bool(imports)
+    has_route_wrappers = bool(bindings.routes)
+    has_scopes = bool(scopes)
     computed: set[int] = set()
-    kinds = (*_SCAN_KINDS, "identifier") if imports else _SCAN_KINDS
-    for node in root.find_all(any=[{"kind": k} for k in kinds]):
+
+    def scoped_fast(name: str, scope_blocks: tuple[int, ...]) -> str:
+        if not has_scopes or name not in scopes:
+            return name
+        table = scopes[name]
+        for bidx in reversed(scope_blocks):
+            if bidx in table:
+                return table[bidx]
+        return name
+
+    def format_when(parts: tuple[str, ...]) -> str:
+        if not parts:
+            return ""
+        joined = " && ".join(parts)
+        return joined if len(joined) <= 240 else "?"
+
+    def emit(item: Symbol, fact: Effect | None, members: frozenset[str]) -> None:
+        if fact:
+            if members and fact.when and "?" not in fact.when.replace("??", ""):
+                fact.guards = tuple(sorted(members))
+            item.effects.append(fact)
+
+    def walk(
+        node: SgNode,
+        owner: Symbol,
+        has_owner: bool,
+        in_route: bool,
+        in_pair_route: bool,
+        in_jsx_expr: bool,
+        in_computed: bool,
+        cond_parts: tuple[str, ...],
+        cond_members: frozenset[str],
+        scope_blocks: tuple[int, ...],
+        parent_kind: str,
+        call_binding: str,
+        event_attr: str,
+    ) -> None:
         kind = node.kind()
-        text = node.text() if kind == "identifier" else ""
-        if kind == "identifier" and text not in imports:
-            continue
-        check_route = kind in ("jsx_opening_element", "jsx_self_closing_element", "identifier")
-        skip, owner = False, module_symbol
-        for a in node.ancestors():
-            akind = a.kind()
-            if check_route and (
-                (routes and akind != "object" and a.range().start.index in routes)
-                or (akind == "pair" and (k := a.field("key")) and k.text() in ("element", "Component"))
-            ):
-                skip = True
-                break
-            if kind == "identifier" and (
-                akind == "import_statement" or (computed and a.range().start.index in computed)
-            ):
-                skip = True
-                break
-            if owner is module_symbol and akind in _OWNER_KINDS:
-                if found_owner := owners.get(a.range().start.index):
-                    owner = found_owner
-                    if not check_route:
-                        break
-        if skip:
-            continue
-        line = node.range().start.line + 1
-        if kind in ("jsx_opening_element", "jsx_self_closing_element", "object"):
-            if found := behavior.route_info(node, bindings.routes):
-                path, branches, note = found
-                routes.add(node.range().start.index)
+        if kind == "import_statement":
+            return
+        if computed and not in_computed and node.range().start.index in computed:
+            in_computed = True
+
+        child_owner, child_has_owner = owner, has_owner
+        child_cond_parts, child_cond_members = cond_parts, cond_members
+        child_call_binding, child_event_attr = call_binding, event_attr
+        if kind in _OWNER_KINDS and (found_owner := owners.get(node.range().start.index)):
+            child_owner, child_has_owner = found_owner, True
+            child_cond_parts, child_cond_members = (), frozenset()
+            child_call_binding, child_event_attr = "", ""
+
+        skip_route = in_route or in_pair_route
+        route_matched = False
+
+        if kind == "identifier":
+            if has_imports and not skip_route and not in_computed:
+                text = node.text()
+                if text in imports and scoped_fast(text, scope_blocks) == text:
+                    reference_to(owner, text, imports[text], "import")
+            return
+
+        if kind in ("jsx_opening_element", "jsx_self_closing_element"):
+            tag = node.field("name")
+            tname = tag.text() if tag else ""
+            if not skip_route:
+                found_route = (
+                    behavior.route_info(node, bindings.routes)
+                    if tname == "Route" or (has_route_wrappers and tname in bindings.routes)
+                    else None
+                )
+                if found_route:
+                    route_matched = True
+                    line = node.range().start.line + 1
+                    path, branches, note = found_route
+                    route = Symbol("route", path, line)
+                    if note:
+                        route.issues.append(note)
+                    for handle, when in branches:
+                        ref = imports.get(handle, handle)
+                        reference_to(route, handle, ref)
+                        if when:
+                            route.effects.append(Effect(line, "renders", ref.rpartition("#")[2], when=when))
+                    result.append(route)
+                elif tag_match := _JSX_TAG_NAME.match(tname):
+                    reference_to(owner, tag_match[0], imports.get(tag_match[0], tag_match[0]))
+                else:
+                    ntext = node.text()
+                    if "required" in ntext and _REQ_RE.search(ntext) and (req_fld := _FIELD_RE.search(ntext)):
+                        owner.rules.append((req_fld[1], "required", ""))
+            if has_owner and tname and tname[0].isupper() and not package_import(imports.get(tname, "")):
+                line = node.range().start.line + 1
+                ntext = node.text()
+                if "{" in ntext:
+                    bound = " ".join(
+                        behavior.identifier(n.text())
+                        for n in node.find_all(kind="identifier")
+                        if in_jsx_expr or n.inside(kind="jsx_expression")
+                    )[:256]
+                else:
+                    bound = behavior.identifier(tname.partition(".")[0])[:256] if in_jsx_expr else ""
+                emit(
+                    owner,
+                    Effect(
+                        line,
+                        "renders",
+                        behavior.identifier(imports.get(tname, tname).rpartition("#")[-1]),
+                        when=format_when(cond_parts),
+                        binding=bound,
+                    ),
+                    cond_members,
+                )
+            if tname:
+                child_call_binding = behavior.identifier(imports.get(tname, tname).rpartition("#")[-1])
+
+        elif kind == "object":
+            if found_route := behavior.route_info(node, bindings.routes):
+                line = node.range().start.line + 1
+                path, branches, note = found_route
                 route = Symbol("route", path, line)
                 if note:
                     route.issues.append(note)
@@ -208,80 +304,307 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
                     if when:
                         route.effects.append(Effect(line, "renders", ref.rpartition("#")[2], when=when))
                 result.append(route)
-            elif kind != "object":
-                text = node.text()
-                if tag_name := _JSX_TAG.match(text):
-                    reference_to(owner, tag_name[1], imports.get(tag_name[1], tag_name[1]))
-                elif re.search(r"\brequired\b", text) and (
-                    field := re.search(r"""(?:name|id)=['"](\w+)""", text)
-                ):
-                    owner.rules.append((field[1], "required", ""))
-        elif kind == "identifier" and behavior.scoped(node, text, scopes) == text:
-            reference_to(owner, text, imports[text], "import")
+
         elif kind == "call_expression":
+            line = node.range().start.line + 1
             if literal := gql_literal(node):
                 result.extend(_extract_graphql_literal(node, literal, imports))
-                continue
-            fn_node = node.field("function")
-            called = fn_node.text() if fn_node else ""
-            if owner is module_symbol and (called == "fetch" or called.startswith("axios.")):
-                if request := behavior.called(node, owner, imports, declared, "", scopes, bindings.bases):
-                    owner.effects.append(request)
-            doc_arg = client_argument(node)
-            if doc_arg == "?":
-                owner.issues.append("computed operation document")
-                computed.add(behavior.arguments(node)[0].range().start.index)
-                continue
-            if doc_arg or called in bindings.operations:
-                owner.clients.append((line, called))
-            if doc_arg:
-                ref = "./#" + doc_arg if doc_arg in bindings.documents else imports.get(doc_arg, doc_arg)
-                owner.refs.append(("operation", ref))
-            elif called in bindings.operations:
-                owner.refs.append(("operation", bindings.operations[called]))
-            elif hook := re.fullmatch(
-                r"use([A-Z]\w*?)(?:LazyQuery|SuspenseQuery|Query|Mutation|Subscription)", called
-            ):
-                if called not in imports and called not in declared:
-                    owner.refs.append(("operation", hook[1]))
-                elif called in imports and imports[called] in bindings.errors:
-                    owner.refs.append(("operation", imports[called]))
+            else:
+                fn_node = node.field("function")
+                called = fn_node.text() if fn_node else ""
+                if not has_owner and (called == "fetch" or called.startswith("axios.")):
+                    if request := behavior.called(node, owner, imports, declared, "", scopes, bindings.bases):
+                        owner.effects.append(request)
+                doc_arg = client_argument(node)
+                if doc_arg == "?":
+                    owner.issues.append("computed operation document")
+                    computed.add(behavior.arguments(node)[0].range().start.index)
                 else:
-                    owner.issues.append("unresolved operation document")
-            text = node.text()
-            if text.startswith("import("):
-                if target := LITERAL_IMPORT.fullmatch(text):
-                    if owner.name not in bindings.lazy:
-                        ref = bindings.dynamic.get(target[1], target[1] + "#" + dynamic_name(target[1]))
-                        owner.refs.append(("import", ref))
-                else:
-                    result.append(
-                        Symbol("unresolved", f"dynamic import L{line}", line, reason="nonliteral import")
-                    )
-            for key, pattern in READS.items():
-                if match := pattern.match(text):
-                    reference = imports.get("use" + match[1], match[1]) if key == "store" else match[1]
-                    owner.refs.append((key, reference))
-                    if key != "store":
-                        result.append(Symbol(key, match[1], line))
-        elif kind == "member_expression" and (store := re.match(r"(\w*[Ss]tore)\.", node.text())):
-            if store[1] not in imports and behavior.scoped(node, store[1], scopes):
-                owner.refs.append(("store", store[1]))
-        elif kind == "if_statement" and (condition := node.field("condition")):
-            owner.refs.append(("guard", condition.text()))
-            result.append(Symbol("guard", condition.text(), line))
-        elif kind == "pair" and (field_node := node.field("key")) and (value := node.field("value")):
-            field_name, val_text = field_node.text().strip("'\""), value.text()
-            for rule, arg in _ZOD_RULE.findall(val_text):
-                owner.rules.append(
-                    (field_name, "required" if rule == "nonempty" else rule, arg.split(",")[0])
+                    if doc_arg or called in bindings.operations:
+                        owner.clients.append((line, called))
+                    if doc_arg:
+                        ref = (
+                            "./#" + doc_arg
+                            if doc_arg in bindings.documents
+                            else imports.get(doc_arg, doc_arg)
+                        )
+                        owner.refs.append(("operation", ref))
+                    elif called in bindings.operations:
+                        owner.refs.append(("operation", bindings.operations[called]))
+                    elif hook := _HOOK_RE.fullmatch(called):
+                        if called not in imports and called not in declared:
+                            owner.refs.append(("operation", hook[1]))
+                        elif called in imports and imports[called] in bindings.errors:
+                            owner.refs.append(("operation", imports[called]))
+                        else:
+                            owner.issues.append("unresolved operation document")
+                    ntext = node.text()
+                    if ntext.startswith("import("):
+                        if dyn_target := LITERAL_IMPORT.fullmatch(ntext):
+                            if owner.name not in bindings.lazy:
+                                ref = bindings.dynamic.get(
+                                    dyn_target[1], dyn_target[1] + "#" + dynamic_name(dyn_target[1])
+                                )
+                                owner.refs.append(("import", ref))
+                        else:
+                            result.append(
+                                Symbol(
+                                    "unresolved", f"dynamic import L{line}", line, reason="nonliteral import"
+                                )
+                            )
+                    for key, pattern in READS.items():
+                        if match := pattern.match(ntext):
+                            reference = (
+                                imports.get("use" + match[1], match[1]) if key == "store" else match[1]
+                            )
+                            owner.refs.append((key, reference))
+                            if key != "store":
+                                result.append(Symbol(key, match[1], line))
+            if has_owner:
+                fact = behavior.called(
+                    node, owner, imports, declared, lambda: format_when(cond_parts), scopes, bindings.bases
                 )
-            if re.match(r"z\.\w+\(", val_text) and ".optional(" not in val_text:
-                owner.rules.append((field_name, "required", ""))
-            for rule, arg in _FORM_RULE.findall(val_text):
-                if arg.strip() != "false":
-                    owner.rules.append((field_name, "regex" if rule == "pattern" else rule, arg.strip()))
-    behavior.summarize(root, owners, imports, scopes, bindings.bases)
+                if fact and fact.action in {"calls", "requests"} and call_binding:
+                    fact.binding = call_binding
+                emit(owner, fact, cond_members)
+                if fact and fact.action == "sets" and event_attr:
+                    owner.effects.append(
+                        Effect(line, "transition", event_attr, f"{fact.subject}({fact.value})", fact.when)
+                    )
+
+        elif kind == "member_expression":
+            if (store_m := _STORE_MEM_RE.match(node.text())) and (
+                store_m[1] not in imports and scoped_fast(store_m[1], scope_blocks)
+            ):
+                owner.refs.append(("store", store_m[1]))
+
+        elif kind == "if_statement":
+            if condition := node.field("condition"):
+                line = node.range().start.line + 1
+                ctext = condition.text()
+                owner.refs.append(("guard", ctext))
+                result.append(Symbol("guard", ctext, line))
+
+        elif kind == "pair":
+            if (field_node := node.field("key")) and (value := node.field("value")):
+                raw_key = field_node.text()
+                field_name, val_text = raw_key.strip("'\""), value.text()
+                for rule, arg in _ZOD_RULE.findall(val_text):
+                    owner.rules.append(
+                        (field_name, "required" if rule == "nonempty" else rule, arg.split(",")[0])
+                    )
+                if _ZOD_CALL_RE.match(val_text) and ".optional(" not in val_text:
+                    owner.rules.append((field_name, "required", ""))
+                for rule, arg in _FORM_RULE.findall(val_text):
+                    if arg.strip() != "false":
+                        owner.rules.append((field_name, "regex" if rule == "pattern" else rule, arg.strip()))
+                if raw_key in ("element", "Component"):
+                    in_pair_route = True
+
+        elif kind == "jsx_attribute":
+            if has_owner:
+                ch = node.children()
+                attr_name = ch[0].text()
+                if (
+                    len(ch) >= 2
+                    and attr_name.startswith("on")
+                    and behavior._EVENT_ATTR.match(attr_name + "=")
+                ):
+                    child_event_attr = attr_name
+                    val = ch[-1]
+                    handler = (
+                        val.children()[1]
+                        if val.kind() == "jsx_expression" and len(val.children()) == 3
+                        else None
+                    )
+                    target = behavior.expression(handler)
+                    if handler and handler.kind() == "arrow_function" and (body := handler.field("body")):
+                        if fn := body.field("function"):
+                            target = behavior.identifier(fn.text())
+                    target = scoped_fast(target, scope_blocks)
+                    if target in declared or target in imports and not package_import(imports[target]):
+                        owner.refs.append(("event", imports.get(target, target)))
+                        target = behavior.identifier(imports.get(target, target).rpartition("#")[-1])
+                    element = node.parent()
+                    tag = element.field("name") if element else None
+                    control = behavior.identifier(tag.text()) if tag else "?"
+                    line = node.range().start.line + 1
+                    emit(
+                        owner,
+                        Effect(
+                            line,
+                            "event",
+                            control + "." + behavior.identifier(attr_name),
+                            target,
+                            format_when(cond_parts),
+                        ),
+                        cond_members,
+                    )
+                else:
+                    child_event_attr = ""
+
+        elif kind == "jsx_expression":
+            if has_owner and parent_kind == "jsx_element":
+                ch = node.children()
+                if len(ch) == 3 and ch[1].kind() in {"identifier", "member_expression"}:
+                    line = node.range().start.line + 1
+                    emit(
+                        owner,
+                        Effect(line, "displays", behavior.expression(ch[1]), when=format_when(cond_parts)),
+                        cond_members,
+                    )
+
+        elif kind == "return_statement":
+            if has_owner and len(ch := node.children()) > 1:
+                res_expr = behavior.expression(ch[1])
+                if res_expr != "?":
+                    line = node.range().start.line + 1
+                    emit(owner, Effect(line, "returns", res_expr, when=format_when(cond_parts)), cond_members)
+
+        elif kind == "throw_statement":
+            if has_owner:
+                line = node.range().start.line + 1
+                emit(owner, Effect(line, "throws", "error", when=format_when(cond_parts)), cond_members)
+
+        elif kind in {"variable_declarator", "assignment_expression"}:
+            if has_owner:
+                lhs = node.field("name") or node.field("left")
+                rhs = node.field("value") or node.field("right")
+                if (
+                    lhs
+                    and rhs
+                    and rhs.kind() in {"binary_expression", "unary_expression", "member_expression"}
+                ):
+                    line = node.range().start.line + 1
+                    emit(
+                        owner,
+                        Effect(
+                            line,
+                            "binds",
+                            behavior.identifier(lhs.text()),
+                            behavior.expression(rhs),
+                            format_when(cond_parts),
+                        ),
+                        cond_members,
+                    )
+            if kind == "variable_declarator" and child_owner is owner and (decl_name := node.field("name")):
+                child_call_binding = behavior.identifier(decl_name.text())
+
+        next_in_route = in_route or route_matched
+        next_in_jsx_expr = in_jsx_expr or kind == "jsx_expression"
+
+        if kind == "statement_block":
+            next_blocks = (*scope_blocks, node.range().start.index) if has_scopes else scope_blocks
+            block_parts: list[str] = []
+            acc_members = set(child_cond_members)
+            for child in node.children():
+                if not child.is_named():
+                    continue
+                cur_parts = (*child_cond_parts, *reversed(block_parts)) if block_parts else child_cond_parts
+                walk(
+                    child,
+                    child_owner,
+                    child_has_owner,
+                    next_in_route,
+                    in_pair_route,
+                    next_in_jsx_expr,
+                    in_computed,
+                    cur_parts,
+                    frozenset(acc_members),
+                    next_blocks,
+                    kind,
+                    child_call_binding,
+                    child_event_attr,
+                )
+                if child_has_owner:
+                    behavior.block_exit_step(child, block_parts, acc_members)
+            return
+
+        if kind in {"if_statement", "ternary_expression"}:
+            conseq = node.field("consequence")
+            alt = node.field("alternative")
+            cond_node = node.field("condition")
+            for child in node.children():
+                if not child.is_named():
+                    continue
+                if child_has_owner and (child == conseq or child == alt):
+                    m = set(child_cond_members)
+                    cstr = behavior.expression(cond_node, members=m)
+                    cparts = (*child_cond_parts, cstr if child == conseq else f"!({cstr})")
+                    cmem = frozenset(m)
+                else:
+                    cparts, cmem = child_cond_parts, child_cond_members
+                walk(
+                    child,
+                    child_owner,
+                    child_has_owner,
+                    next_in_route,
+                    in_pair_route,
+                    next_in_jsx_expr,
+                    in_computed,
+                    cparts,
+                    cmem,
+                    scope_blocks,
+                    kind,
+                    child_call_binding,
+                    child_event_attr,
+                )
+            return
+
+        if kind == "binary_expression":
+            right = node.field("right")
+            op = node.field("operator")
+            op_text = op.text() if op else ""
+            is_short = op_text in {"&&", "||", "??"}
+            for child in node.children():
+                if not child.is_named():
+                    continue
+                if child_has_owner and is_short and child == right:
+                    m = set(child_cond_members)
+                    left = behavior.expression(node.field("left"), members=m)
+                    frag = {"&&": left, "||": f"!({left})", "??": f"nullish({left})"}[op_text]
+                    cparts, cmem = (*child_cond_parts, frag), frozenset(m)
+                else:
+                    cparts, cmem = child_cond_parts, child_cond_members
+                walk(
+                    child,
+                    child_owner,
+                    child_has_owner,
+                    next_in_route,
+                    in_pair_route,
+                    next_in_jsx_expr,
+                    in_computed,
+                    cparts,
+                    cmem,
+                    scope_blocks,
+                    kind,
+                    child_call_binding,
+                    child_event_attr,
+                )
+            return
+
+        if child_has_owner and kind in behavior._OPAQUE_KINDS:
+            child_cond_parts = (*child_cond_parts, "?")
+
+        for child in node.children():
+            if child.is_named():
+                walk(
+                    child,
+                    child_owner,
+                    child_has_owner,
+                    next_in_route,
+                    in_pair_route,
+                    next_in_jsx_expr,
+                    in_computed,
+                    child_cond_parts,
+                    child_cond_members,
+                    scope_blocks,
+                    kind,
+                    child_call_binding,
+                    child_event_attr,
+                )
+
+    walk(root, module_symbol, False, False, False, False, False, (), frozenset(), (), "", "", "")
     if module_symbol.refs or module_symbol.rules:
         result.append(module_symbol)
     if bindings.project_error:
