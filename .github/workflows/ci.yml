@@ -37,13 +37,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$HEAD_SHA"
           python3 -IS tests/check_release.py "$BASE" "$HEAD_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
-      - name: Check dependency lock
-        run: |
-          uv lock --check
-          uv sync --frozen --no-build --system-certs
-      - run: uv run --no-sync ruff check
-      - run: uv run --no-sync ruff format --check
-      - run: uv run --no-sync mypy
+      - run: uv sync --frozen --no-build --system-certs
+      - run: scripts/check
 
   tests:
     name: Tests (${{ matrix.group }})

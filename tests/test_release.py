@@ -125,6 +125,17 @@ class Example:
     assert code_lines('f"hello {name}"\nb"bytes"') == 2
 
 
+def test_working_budget(tmp_path: Path, base: str) -> None:
+    put(tmp_path, ".gitignore", "lib/ignored.py\n")
+    put(tmp_path, "lib/ignored.py", "pass\n")
+    put(tmp_path, "hooks/new.py", '"""Notes."""\npass\npass\n')
+    (tmp_path / SERVER).unlink()
+    assert "3 / 10,000 (9,997 remaining)" in check(tmp_path / "lib", "--working-tree")
+    check(tmp_path, "--working-tree", base, error="omit commit")
+    put(tmp_path, "hooks/new.py", "pass\n" * 10_000)
+    check(tmp_path, "--working-tree", error="line limit")
+
+
 def test_production_growth(tmp_path: Path, base: str) -> None:
     version(tmp_path, "0.1.10")
     put(tmp_path, "hooks/extra.py", '   # comment\n\n"""Hook notes."""\n' + "pass\n" * 9_998)

@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+uv lock --check
+uv run --no-sync python tests/check_release.py --working-tree
+uv run --no-sync ruff check
+uv run --no-sync ruff format --check
+uv run --no-sync mypy
