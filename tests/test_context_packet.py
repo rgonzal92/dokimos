@@ -1029,7 +1029,11 @@ def test_packet_uses_newest_valid_file_or_repo_time(tmp_path: Path) -> None:
         conn.execute("UPDATE repos SET last_synced_ms=NULL")
         conn.execute("UPDATE repos SET last_synced_ms=253402300800000 WHERE repo_id='specs'")
         assert store.read_packet(conn, cfg, []).saved_ms is None
+        assert store.history_status(conn).saved_ms is None
         conn.execute("UPDATE repos SET last_synced_ms=0 WHERE repo_id='api'")
         assert store.read_packet(conn, cfg, []).saved_ms == 0
         conn.execute("UPDATE indexed_files SET last_synced_ms=253402300799999 WHERE repo_id='web'")
         assert store.read_packet(conn, cfg, []).saved_ms == 253402300799999
+        assert store.history_status(conn).saved_ms == 0
+        conn.execute("UPDATE repos SET last_synced_ms=253402300799999 WHERE repo_id='web'")
+        assert store.history_status(conn).saved_ms == 253402300799999
