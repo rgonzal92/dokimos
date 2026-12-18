@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Claude Code PreToolUse hook: ask the user before an agent raises a budget or edits a frozen baseline."""
+"""PreToolUse hook: guard budget increases and frozen baselines."""
 
 import json
 import re
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # Python -I omits the script directory.
+from hook_edits import edits
 
 ROOT = Path(__file__).resolve().parents[1]
 BUDGET = re.compile(r"^([A-Z][A-Z_]*_(?:LIMIT|BUDGET)) = ([\d_]+)\b", re.MULTILINE)
@@ -22,21 +25,26 @@ def new_text(tool: str, args: dict[str, object], old: str) -> str:
     return old.replace(before, after) if args.get("replace_all") else old.replace(before, after, 1)
 
 
-def reason(event: dict[str, object]) -> str | None:
-    args = event.get("tool_input")
-    if not isinstance(args, dict):
-        return None
-    path = Path(str(args.get("file_path", ""))).resolve()
+def reason(path: Path, added: str | None, event: dict[str, object]) -> str | None:
     if not path.is_relative_to(ROOT):
         return None
     name = path.relative_to(ROOT).as_posix()
     if name in FROZEN:
-        return f"{name} freezes today's offenders. Shrink code instead of adding entries; approve only a real exception."
-    if not name.startswith("tests/"):
+        return f"{name} freezes today's offenders. Shrink code instead of adding entries."
+    if not name.startswith("tests/") or (added is not None and not BUDGET.search(added)):
         return None
     old = path.read_text() if path.is_file() else ""
-    before, after = budgets(old), budgets(new_text(str(event.get("tool_name")), args, old))
-    raised = [f"{key} from {before[key]} to {value}" for key, value in after.items() if value > before.get(key, value)]
+    if added is None:
+        args = event["tool_input"]
+        if not isinstance(args, dict):
+            return None
+        added = new_text(str(event.get("tool_name")), args, old)
+    before, after = budgets(old), budgets(added)
+    raised = [
+        f"{key} from {before[key]} to {value}"
+        for key, value in after.items()
+        if value > before.get(key, value)
+    ]
     if raised:
         return f"Raising {', '.join(raised)}. ADR-0011: delete or shrink code before raising a budget."
     return None
@@ -44,12 +52,19 @@ def reason(event: dict[str, object]) -> str | None:
 
 def main() -> int:
     try:
-        why = reason(json.load(sys.stdin))
+        event = json.load(sys.stdin)
+        for path, added in edits(event):
+            if why := reason(path, added, event):
+                break
+        else:
+            return 0
     except (ValueError, OSError):
         return 0
-    if why:
-        decision = {"hookEventName": "PreToolUse", "permissionDecision": "ask", "permissionDecisionReason": why}
-        print(json.dumps({"hookSpecificOutput": decision}))
+    if event.get("tool_name") == "apply_patch":
+        print(why, "Ask the user to make the change if approved.", file=sys.stderr)
+        return 2
+    decision = {"hookEventName": "PreToolUse", "permissionDecision": "ask", "permissionDecisionReason": why}
+    print(json.dumps({"hookSpecificOutput": decision}))
     return 0
 
 

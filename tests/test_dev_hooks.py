@@ -8,6 +8,8 @@ import uuid
 from collections.abc import Mapping
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 BUDGETS = ROOT / "tests" / "test_core_and_budgets.py"
 
@@ -42,6 +44,36 @@ def test_budget_guard_lets_a_budget_fall() -> None:
     assert hook("budget-guard", patch_limit_edit(-1)).stdout == ""
 
 
+def codex_event(body: str) -> dict[str, object]:
+    return {
+        "cwd": str(ROOT / "tests"),
+        "tool_name": "apply_patch",
+        "tool_input": {"command": f"*** Begin Patch\n{body}\n*** End Patch"},
+    }
+
+
+def test_codex_checks_budget_in_the_second_file_and_allows_decreases() -> None:
+    edit = patch_limit_edit(1)["tool_input"]
+    assert isinstance(edit, dict)
+    body = (
+        "*** Add File: notes.txt\n+hello\n"
+        f"*** Update File: {BUDGETS.name}\n@@\n-{edit['old_string']}\n+{edit['new_string']}"
+    )
+    result = hook("budget-guard", codex_event(body))
+    assert result.returncode == 2
+    assert "PATCH_LIMIT from" in result.stderr
+    lower = hook("budget-guard", codex_event(body.replace(edit["new_string"], "PATCH_LIMIT = 0")))
+    assert (lower.returncode, lower.stdout, lower.stderr) == (0, "", "")
+
+
+@pytest.mark.parametrize("header", ["Add File", "Update File", "Delete File", "Move to"])
+def test_codex_blocks_frozen_paths(header: str) -> None:
+    body = f"*** Update File: other.json\n*** {header}: size_baseline.json"
+    result = hook("budget-guard", codex_event(body))
+    assert result.returncode == 2
+    assert "tests/size_baseline.json" in result.stderr
+
+
 def test_budget_guard_asks_before_a_frozen_baseline_changes() -> None:
     event = {
         "tool_name": "Write",
@@ -73,6 +105,25 @@ def test_lint_hook_returns_ruff_errors_to_the_agent() -> None:
         probe.unlink()
     assert result.returncode == 2
     assert "F401" in result.stderr
+
+
+def test_codex_lints_all_remaining_python_files() -> None:
+    first, second = (ROOT / f"zz probe {uuid.uuid4().hex}.py" for _ in range(2))
+    try:
+        first.write_text("import os\n")
+        second.write_text("import sys\n")
+        body = (
+            "*** Delete File: gone.py\n"
+            f"*** Update File: ../{first.name}\n@@\n+import os\n"
+            f"*** Add File: {second}\n+import sys"
+        )
+        result = hook("lint-edited", codex_event(body))
+    finally:
+        first.unlink(missing_ok=True)
+        second.unlink(missing_ok=True)
+    assert result.returncode == 2
+    assert first.name in result.stderr and second.name in result.stderr
+    assert "gone.py" not in result.stderr
 
 
 def test_codex_runs_the_same_project_hooks_as_claude() -> None:
