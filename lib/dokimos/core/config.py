@@ -188,6 +188,7 @@ def _setting_hint(error: ValueError) -> str:
     return f"Check settings{where} in .dokimos/config.toml. Compare with the example in /dokimos:setup."
 
 
+_MAX_SETTINGS = 1_048_576
 _last_config: tuple[tuple[int, ...], WorkspaceConfig] | None = None
 
 
@@ -204,8 +205,13 @@ def load_config(path: Path = Path(".dokimos/config.toml")) -> WorkspaceConfig:
             cfg = cached[1]
         else:
             with os.fdopen(fd, "rb", closefd=False) as stream:
+                if (
+                    info.st_size > _MAX_SETTINGS
+                    or len(data := stream.read(_MAX_SETTINGS + 1)) > _MAX_SETTINGS
+                ):
+                    raise SettingsError("Settings file too large. Keep .dokimos/config.toml within 1 MiB.")
                 try:
-                    cfg = msgspec.convert(tomllib.load(stream), type=WorkspaceConfig)
+                    cfg = msgspec.convert(tomllib.loads(data.decode()), type=WorkspaceConfig)
                 except ValueError as exc:
                     raise SettingsError(_setting_hint(exc)) from None
             if key != _signature(os.fstat(fd)):
