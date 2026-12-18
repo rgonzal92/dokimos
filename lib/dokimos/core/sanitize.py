@@ -24,13 +24,35 @@ _SHOWN = re.compile(r"[\w.:#/-]{1,180}")
 LONG_NUM = re.compile(r"\d{6,}|[0-9a-fA-F]{16,}")
 _READABLE = re.compile(r"[\w .?!,()/&|<>=\"-]{1,520}")
 _QUOTED = re.compile(r""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`]*`""")
-# A compared value is kept when it reads like an identifier, which conditions already show.
+# A quoted value shows only when it names a role, permission or state: it reads like an
+# identifier and sits beside one of these fields or inside a permission call.
 _LITERAL = re.compile(r"[A-Za-z][\w.-]{0,39}|")
+_RULE_FIELDS = frozenset(
+    "role roles permission permissions scope status state type kind mode plan tier level".split()
+)
+_HOST_LIKE = re.compile(r"\.[a-z]{2,63}$", re.I)
+PERMISSION_CALL = re.compile(
+    r"(?:\w+\.)*(?:can(?:[A-Z]\w*)?|(?:use|has)Permissions?|has(?:Any)?Roles?|isAdmin\w*)"
+)
+_ACCESS_CHECK = re.compile(rf"(?i:\broles?\b|\bpermissions?\b)|\b{PERMISSION_CALL.pattern}\(")
+_PERMISSION_ARG = re.compile(rf"\b{PERMISSION_CALL.pattern}\((?:[^()]*,)?\s*$")
+_FIELD_BEFORE = re.compile(r"([\w.]+)\)?\s*[!=]==?\s*$")
+_FIELD_AFTER = re.compile(r"^\s*[!=]==?\s*\(?([\w.]+)")
 _PLAIN_TYPES = {"", "true", "false", "String", "Int", "Boolean", "Float", "ID"}
 
 
+def private(text: str) -> bool:
+    """Whether text looks like a secret or a long identifier number, which is never shown."""
+    return bool(PRIVATE.search(text) or LONG_NUM.search(text))
+
+
+def access_check(condition: str) -> bool:
+    """Whether a saved condition checks a role or permission."""
+    return bool(_ACCESS_CHECK.search(condition))
+
+
 def shown(text: str) -> str:
-    if not _SHOWN.fullmatch(text) or PRIVATE.search(text) or LONG_NUM.search(text) or ".." in text:
+    if not _SHOWN.fullmatch(text) or private(text) or ".." in text:
         return "[withheld]"
     return text
 
@@ -38,27 +60,38 @@ def shown(text: str) -> str:
 def readable(text: str) -> str | None:
     """The privacy filter for conditions and effects: the text, or None when it must be withheld."""
     text = " ".join(text.split())
-    if PRIVATE.search(text) or LONG_NUM.search(text) or text.count('"') % 2:
+    if private(text) or text.count('"') % 2:
         return None
     return text if _READABLE.fullmatch(text) else None
 
 
-def literal(content: str) -> str:
-    """A compared string value as conditions show it, or `?` when it must be withheld."""
-    plain = _LITERAL.fullmatch(content) and not PRIVATE.search(content) and not LONG_NUM.search(content)
+def literal(content: str, field: str = "", *, permission: bool = False) -> str:
+    """A string value compared with `field`, or passed to a permission call, as conditions show it.
+
+    Anything that may name a person, host or secret prints as `?`.
+    """
+    rule_field = field.rpartition(".")[2].lower() in _RULE_FIELDS
+    plain = (
+        (permission or rule_field and not _HOST_LIKE.search(content))
+        and _LITERAL.fullmatch(content)
+        and not private(content)
+    )
     return f'"{content}"' if plain else "?"
 
 
-def _compared(match: re.Match[str]) -> str:
+def _quoted(match: re.Match[str], authorize: bool) -> str:
     text, start, end = match.string, match.start(), match.end()
-    if text[:start].rstrip().endswith(("==", "!=")) or text[end:].lstrip().startswith(("==", "!=")):
-        return literal(match[0][1:-1])
+    value = match[0][1:-1]
+    if authorize or _PERMISSION_ARG.search(text[:start]):
+        return literal(value, permission=True)
+    if field := _FIELD_BEFORE.search(text[:start]) or _FIELD_AFTER.search(text[end:]):
+        return literal(value, field[1])
     return "?"
 
 
 def describe_rule(field: str, kind: str, value: str) -> str:
     """One Constraint as Trace and the Context Packet both print it."""
-    value = _QUOTED.sub(_compared, value)
+    value = _QUOTED.sub(lambda match: _quoted(match, kind == "authorize"), value)
     if kind == "guard":
         # A TypeScript `if` condition is saved with the parentheses that wrap all of it.
         # Other saved conditions, such as `blocks if ...`, read as a whole sentence.

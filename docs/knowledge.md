@@ -326,8 +326,10 @@ It recognizes literal keys in `readSetting`, `getSetting`, `settings.get`, `useF
 and `settings.set`. Constraints also come from JSX `disabled`, `readOnly` and `hidden`,
 role comparisons and helpers, permission calls such as `can(...)`, `required`, `minLength`
 and `maxLength` fields, `register` rules, Zod rules, C# DataAnnotations, `.Must()`/`.When()`
-and guards that throw or return `Forbid()` or `BadRequest()`. A compared string value shows
-only when it reads like an identifier, such as `role !== "admin"`. Others show as `?`.
+and conditions that throw or return `Forbid()` or `BadRequest()`. A quoted value shows only
+when it reads like an identifier and names a role, permission or state: beside a field such as
+`role`, `status` or `plan` (`role !== "admin"`), or inside a permission call or `[Authorize]`.
+Values that look like hostnames and all other quoted values show as `?`.
 It does not run source or interpret arbitrary prose, callbacks, reflection,
 SQL, deployment configuration or external services. Sync resolves local imports within each configured
 root. Keep the app, its shared sources and its project configs together.

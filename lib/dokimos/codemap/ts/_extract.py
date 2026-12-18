@@ -17,7 +17,7 @@ from dokimos.codemap.ts._modules import (
     gql_literal,
 )
 from dokimos.core.models import Effect, Symbol, package_import
-from dokimos.core.sanitize import LONG_NUM, PRIVATE
+from dokimos.core.sanitize import PERMISSION_CALL, private
 
 READS = {
     "flag": re.compile(
@@ -40,9 +40,6 @@ _FIELD_RE = re.compile(r"""(?:name|id)=['"](\w+)""")
 _STORE_MEM_RE = re.compile(r"(\w*[Ss]tore)\.")
 _ZOD_CALL_RE = re.compile(r"z\.\w+\(")
 _ROLE_CHECK = re.compile(r"\broles?\s*[!=]==?|[!=]==?\s*[\w.]*\broles?\b", re.I)
-_PERMISSION_CALL = re.compile(
-    r"(?:\w+\.)*(?:can(?:[A-Z]\w*)?|(?:use|has)Permissions?|has(?:Any)?Roles?|isAdmin\w*)"
-)
 _REGISTER_RULES = {
     "required": "required",
     "minLength": "min",
@@ -255,8 +252,7 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
         text = " ".join(text.split())
         if len(text) > _TEXT_LENGTH:
             text = text[:_TEXT_LENGTH].rpartition(" ")[0] or text[:_TEXT_LENGTH]
-        private = PRIVATE.search(text) or LONG_NUM.search(text)
-        if len(texts) < _TEXT_LIMIT and re.search(r"[^\W\d_]", text) and not private:
+        if len(texts) < _TEXT_LIMIT and re.search(r"[^\W\d_]", text) and not private(text):
             texts.append(Symbol("ui_text", text, found.range().start.line + 1))
 
     def add_condition(item: Symbol, found: SgNode, text: str = "") -> None:
@@ -325,7 +321,7 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
                         if when:
                             route.effects.append(Effect(line, "renders", ref.rpartition("#")[2], when=when))
                     for call in node.find_all(kind="call_expression"):
-                        if (fn := call.field("function")) and _PERMISSION_CALL.fullmatch(fn.text()):
+                        if (fn := call.field("function")) and PERMISSION_CALL.fullmatch(fn.text()):
                             add_condition(route, call)
                             reference_to(route, fn.text(), imports.get(fn.text(), fn.text()), "call")
                     result.append(route)
@@ -389,7 +385,7 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
             else:
                 fn_node = node.field("function")
                 called = fn_node.text() if fn_node else ""
-                if has_owner and not skip_route and _PERMISSION_CALL.fullmatch(called):
+                if has_owner and not skip_route and PERMISSION_CALL.fullmatch(called):
                     add_condition(owner, node)
                 if _MESSAGE_SINK.fullmatch(called) and (args := behavior.arguments(node)):
                     add_text(" ".join(x.text() for x in args[0].find_all(kind="string_fragment")), node)
@@ -568,6 +564,9 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
             if has_owner:
                 lhs = node.field("name") or node.field("left")
                 rhs = node.field("value") or node.field("right")
+                if kind == "variable_declarator" and rhs and rhs.kind() == "binary_expression":
+                    if _ROLE_CHECK.search(rhs.text()):
+                        add_condition(owner, rhs)
                 if (
                     lhs
                     and rhs

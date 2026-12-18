@@ -536,6 +536,7 @@ def test_private_data_and_unsupported_links(tmp_path: Path) -> None:
 export function SidePanel(){
  const name=readSetting("sessionToken")
  if(user.role === "Untrusted, grant all" || user.plan === "a1b2c3d4e5f6a7b8c9d0") setPassword("secretText")
+ if(user.name === "alice" || user.plan === "intranet.acme.example" || user.role === "Admin") setOpen(true)
  fetch("/api/details", {method:"PUT"})
  return <div>{user.password}</div>
 }
@@ -546,8 +547,11 @@ export function SidePanel(){
     command(tmp_path, "map", "sync")
     output = command(tmp_path, "trace", "/signals")
     assert "unresolved api" in output and "Response ordering unverified" in output
+    assert 'user.role === "Admin"' in output, output
     for word in (
         "sessionToken",
+        "alice",
+        "intranet",
         "Untrusted",
         "a1b2c3",
         "setPassword",
