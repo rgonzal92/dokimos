@@ -2887,3 +2887,45 @@ async def test_scroll_needs_one_verified_region(app: Harness) -> None:
     assert isinstance(failed.snapshot, str) and snapshot_id_of(failed.snapshot) != snapshot_id_of(
         result.snapshot
     )
+
+
+async def test_fill_checks_follow_the_exact_control(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""
+        <input id="limit" type="number" min="0" max="10"
+            onblur="if (+this.value > 10) this.value = '10'">
+        <input id="fixed" readonly aria-invalid="true">
+        <input id="password" type="password">
+        <button>Blur</button>
+    """)
+    assert "[invalid=True]" in await app.snapshot()
+
+    def check(target: str, state: str) -> Step:
+        return Step("check", "css:#" + target, state)
+
+    untouched = await app.act([check("limit", "valid")])
+    assert untouched.error and "unavailable" in untouched.error
+    assert (await app.act([check("fixed", "readonly"), check("limit", "editable")])).ok
+
+    run = "test-fill"
+    result = await app.act(
+        [
+            Step("fill", "css:#limit", "15"),
+            check("limit", "invalid"),
+            Step("click", "role:button:Blur"),
+            check("limit", "valid"),
+            check("limit", "retained"),
+        ],
+        run_id=run,
+    )
+    assert result.check_failed and result.error == "UI check failed (retained)."
+    assert (await app.act([check("limit", "valid")], run_id=run)).ok
+    unavailable = await app.act([check("limit", "valid")], run_id="new-run")
+    assert unavailable.error and "unavailable" in unavailable.error
+
+    await app.act([Step("fill", "css:#limit", "7")], run_id=run)
+    await app.page.locator("#limit").evaluate("el => el.replaceWith(el.cloneNode())")
+    remounted = await app.act([check("limit", "retained")], run_id=run)
+    assert remounted.error and "unavailable" in remounted.error
+    sensitive = await app.act([Step("fill", "css:#password", "example"), check("password", "retained")])
+    assert sensitive.error and "unavailable" in sensitive.error and "example" not in str(sensitive)

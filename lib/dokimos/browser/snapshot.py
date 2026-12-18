@@ -13,7 +13,7 @@ from playwright.async_api import Error, Frame, JSHandle, Locator, Page
 from dokimos.browser import _refs as refs
 from dokimos.core.config import FieldRule
 from dokimos.core.models import Act, FieldState, MacroStep, opt_str
-from dokimos.core.sanitize import evidence_text, fence, mask
+from dokimos.core.sanitize import PRIVATE, evidence_text, fence, mask, private
 
 # The handle stays in the frame. Only booleans and fixed categories may cross back.
 _PIN = r"""
@@ -167,10 +167,33 @@ def _matches(query: str, label: str) -> bool:
     return any(query in part for part in label.casefold().split("[masked]"))
 
 
+_FILL_PROBE = r"""(el, [value, pattern]) => {
+    const sensitive = new RegExp(pattern, 'i');
+    const eligible = () => el.isConnected &&
+        el.matches('textarea,input:is([type=text],[type=search],[type=number],:not([type]))') &&
+        !el.closest('[data-private],[data-sensitive]') &&
+        !sensitive.test([el.id, el.name, el.placeholder, el.getAttribute('aria-label'),
+            el.getAttribute('data-testid'), ...Array.from(el.labels || [], label => label.textContent)]
+            .join(' ')) &&
+        ['', 'off'].includes(el.autocomplete);
+    if (!eligible()) return null;
+    return (target, check) => {
+        if (target !== el || !eligible()) return null;
+        if (check === 'retained') return el.value === value;
+        const invalid = el.getAttribute('aria-invalid');
+        if (invalid && invalid !== 'false' && invalid !== 'true') return check === 'invalid';
+        const failed = invalid === 'true' || !el.validity.valid;
+        return failed === (check === 'invalid');
+    };
+}"""
+
+
 class Snapshot:
     def __init__(self, page: Page, generations: Iterator[int]):
         self.page, self._generations = page, generations
         self.scrolls = 0
+        self._fill_run: str | None = None
+        self._fills: list[JSHandle] = []
         self._pin: _FieldPin | None = None
         self._numbers: dict[int, str] = {}
         self._delivered: set[str] = set()
@@ -191,6 +214,7 @@ class Snapshot:
     def _detach(self, frame: Frame) -> None:
         self._navigated.discard(frame)
         self._documents.pop(frame, None)
+        self.clear_fills()
         self.clear()
 
     async def check_documents(self) -> None:
@@ -207,9 +231,58 @@ class Snapshot:
                 except Error:
                     pass
             self._documents.pop(frame, None)
+            self.clear_fills()
             if frame == self.page.main_frame:
                 self.scrolls = 0
             self.clear()
+
+    def begin_fill_batch(self, run_id: str) -> None:
+        if run_id == "local" or run_id != self._fill_run:
+            self.clear_fills()
+        self._fill_run = run_id
+
+    async def fill(self, target: Locator, value: str) -> None:
+        element = await target.element_handle(timeout=4000)
+        try:
+            await element.fill(value)
+            if not private(value) and mask(value) == value and len(value) <= 1000:
+                frame = await element.owner_frame()
+                if frame is not None:
+                    if frame not in self._documents:
+                        self._documents[frame] = await frame.evaluate_handle("document")
+                    probe = await element.evaluate_handle(_FILL_PROBE, [value, PRIVATE.pattern])
+                    if await probe.evaluate("probe => probe !== null"):
+                        self._fills.append(probe)
+                        if len(self._fills) > 20:
+                            await self._fills.pop(0).dispose()
+                    else:
+                        await probe.dispose()
+            else:
+                self.clear_fills()
+        finally:
+            await element.dispose()
+
+    async def check_fill(self, target: Locator, check: str) -> bool:
+        for probe in reversed(self._fills):
+            with suppress(Error):
+                result = await target.evaluate(
+                    "(el, [probe, check]) => probe(el, check)", [probe, check], timeout=500
+                )
+                if result is not None:
+                    return bool(result)
+        raise ValueError("UI check unavailable. Fill this control in the current run first.")
+
+    def clear_fills(self) -> None:
+        for probe in self._fills:
+            task = asyncio.create_task(self._dispose_fill(probe))
+            self._cleanup.add(task)
+            task.add_done_callback(self._cleanup.discard)
+        self._fills.clear()
+
+    @staticmethod
+    async def _dispose_fill(probe: JSHandle) -> None:
+        with suppress(Error):
+            await probe.dispose()
 
     def describe_root(self, scope: str | None, target: str | None = None) -> str:
         if (target or "") in self._refs or ":" not in (target or ""):
@@ -246,6 +319,7 @@ class Snapshot:
             with suppress(Error):
                 await handle.dispose()
         self._documents.clear()
+        self.clear_fills()
         self.clear()
         if self._cleanup:
             await asyncio.gather(*self._cleanup)
@@ -473,7 +547,7 @@ class Snapshot:
         if ref and role == "iframe" and children and isinstance(children[0], dict):
             if match := re.match(r"f\d+", children[0].get("ref", "")):
                 frame, short = f"{self._generation}:{match[0]}", match[0]
-        flags = ("checked", "selected", "disabled", "expanded", "pressed", "required")
+        flags = ("checked", "selected", "disabled", "expanded", "pressed", "required", "invalid")
         states = "".join(f" [{key}={node[key]}]" for key in flags if key in node)
         prefix = f"{raw} {short}" if short else raw
         index = len(self._rows)

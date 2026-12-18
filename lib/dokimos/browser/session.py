@@ -128,6 +128,7 @@ class LivePage:
 
     def drain_background(self, *, clear_snapshot: str | None = None) -> dict[str, int]:
         if clear_snapshot is not None:
+            self._view.clear_fills()
             self._view.clear(clear_snapshot)
             return self._monitor.checkpoint()
         return self._monitor.take_unassigned()
@@ -335,7 +336,9 @@ class LivePage:
             await target.element.click()
         elif val is None:
             raise ValueError("This step requires a value.")
-        elif step.op in ("fill", "select", "press"):
+        elif step.op == "fill":
+            await self._view.fill(target.element, val)
+        elif step.op in ("select", "press"):
             await getattr(target.element, "select_option" if step.op == "select" else step.op)(val)
         else:
             raise ValueError("Unknown operation.")
@@ -381,6 +384,7 @@ class LivePage:
         return None
 
     async def _execute(self, cmd: Act) -> StepResult:
+        self._view.begin_fill_batch(cmd.run_id)
         scrolling = cmd.steps[0].op == "scroll"
         self._view.cancel_cursor()
         completed, healed, cache, values = 0, [], [], []

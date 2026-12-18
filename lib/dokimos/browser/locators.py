@@ -370,6 +370,14 @@ async def _matches(element: Element, value: str) -> bool:
         return await element.is_visible() == (value == "visible")
     if value in ("disabled", "enabled"):
         return await element.is_enabled() == (value == "enabled")
+    if value == "editable":
+        return await element.is_editable()
+    if value == "readonly":
+        return bool(
+            await element.evaluate(
+                "el => el.readOnly === true || el.getAttribute('aria-readonly') === 'true'"
+            )
+        )
     if value in ("checked", "unchecked"):
         return await element.is_checked() == (value == "checked")
     if value in ("pressed", "expanded"):
@@ -402,7 +410,10 @@ async def check(view: Snapshot, conn: sqlite3.Connection, step: MacroStep, page_
         raise ValueError("Omit save_as for a UI check.")
     try:
         element, *_ = await _resolve(view, conn, step, page_id)
-        if await _matches(element, value):
+        if value in ("valid", "invalid", "retained"):
+            if await view.check_fill(element, value):
+                return
+        elif await _matches(element, value):
             return
     except Error:
         raise ValueError("UI check unavailable. Verify target and readiness.") from None
