@@ -3,7 +3,10 @@
 from contextlib import closing
 from pathlib import Path
 
+import msgspec
+
 from dokimos.codemap.sync import sync_repos
+from dokimos.core.models import Locator
 from dokimos.store import db
 from dokimos.store import navigation as nav
 from sample_code import workspace
@@ -22,19 +25,41 @@ def test_browser_save_of_identical_identity_survives_source_removal(tmp_path: Pa
         assert nav.list_locators(conn, page) == [item]
 
 
+def test_first_sync_keeps_only_browser_saved_legacy_spec_locators(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        page = nav.ensure_page(conn, "/other")
+        saved = Locator(page, "search", test_id="search")
+        untouched = Locator(page, "clear", test_id="clear")
+        nav.upsert_locator(conn, saved)
+        nav.upsert_locator(conn, untouched)
+        db.put(conn, "spec_seeds", msgspec.json.encode([saved, untouched]).decode())
+
+        nav.upsert_locator(conn, saved)
+        sync_repos(conn, cfg.repos)
+        assert nav.list_locators(conn, page) == [saved]
+
+
 def test_static_controls_follow_render_links_and_refresh_without_relinking(tmp_path: Path) -> None:
     cfg = workspace(tmp_path)
     (tmp_path / "specs/main.spec.ts").write_text("")
+    routes = tmp_path / "web/routes.tsx"
+    routes.write_text(routes.read_text().replace("<div/>", "<StatusBadge/>"))  # Name match without an import.
     controls = tmp_path / "web/Badge.tsx"
     controls.write_text("""
     export function StatusBadge() {
         return <main aria-label="Orders">
           <form onSubmit={send}>
             <label htmlFor="memo">Order note</label><input id="memo" readOnly={locked} />
-            <label>Paid <input type="checkbox" hidden={busy}/></label>
+            <label><input type="checkbox" hidden={busy}/>Paid</label>
+            <label><select><option>USA</option></select>Ship to</label>
+            <label>Comments<textarea/></label>
             <button data-testid="add-item" onClick={()=> addItem()} disabled={pending}>Add item</button>
-            <button>Submit</button>
-            <div role="switch" aria-label="Checked" />
+            <button>Submit{" order"}</button>
+            <input type="submit" id="save"/>
+            <button type="reset">Reset</button>
+            <button type="button">Preview</button>
+            <div role="switch" aria-label="Checked" onClick={refreshToken} />
           </form>
         </main>
     }
@@ -43,20 +68,25 @@ def test_static_controls_follow_render_links_and_refresh_without_relinking(tmp_p
         for action in ("add-item", "add-row"):
             controls.write_text(controls.read_text().replace("add-item", action))
             result = sync_repos(conn, cfg.repos)
-            assert result.seeded_controls == 12
+            assert result.seeded_controls == 22
             for route in ("/orders", "/invoices"):
                 page = nav.ensure_page(conn, route)
                 items = {item.intent: item for item in nav.list_locators(conn, page)}
-                assert len(items) == 6
+                assert len(items) == 11
                 assert items[action.replace("-", "_")].aria_role == "button"
                 assert items["main_orders"].aria_name == "Orders"
                 assert (items["memo"].aria_role, items["memo"].aria_name) == ("textbox", "Order note")
                 assert items["checkbox_paid"].aria_name == "Paid"
+                assert items["combobox_ship_to"].aria_name == "Ship to"
+                assert items["textbox_comments"].aria_name == "Comments"
                 assert items["switch_checked"].aria_role == "switch"
                 seeds, handlers = nav.control_sources(conn, page)
                 assert seeds == items.keys()
-                assert handlers[action.replace("-", "_")] == "StatusBadge.onClick → addItem"
-                assert handlers["button_submit"] == "StatusBadge.onSubmit → send"
+                assert handlers == {
+                    action.replace("-", "_"): "StatusBadge.onClick → addItem",
+                    "button_submit_order": "StatusBadge.onSubmit → send",
+                    "save": "StatusBadge.onSubmit → send",
+                }
             assert not nav.list_locators(conn, nav.ensure_page(conn, "/other"))
 
 
@@ -79,6 +109,7 @@ def test_dynamic_and_ambiguous_controls_stay_gaps(tmp_path: Path) -> None:
           <button aria-labelledby="changing" id="bad">Stale</button>
           <label htmlFor="amount">{value}</label><input id="amount"/>
           <button>Apply</button>
+          <label htmlFor="date">Due</label><label htmlFor="date">Start</label><input id="date"/>
         </>
     """)
     with closing(db.connect(tmp_path / "state.db")) as conn:
@@ -100,12 +131,13 @@ def test_frame_requires_one_static_owner_and_preserves_browser_learning(tmp_path
         learned = nav.ensure_page(conn, "/invoices")
         conn.execute("UPDATE pages SET frame_chain='#learned' WHERE page_id=?", (learned,))
         for attr, chain in (
-            ('id="payment" title="Panel"', "#payment"),
+            ('id="Payment" title="Panel"', "#Payment"),
             ('data-testid="card"', 'iframe[data-testid="card"]'),
             ('name="bank"', 'iframe[name="bank"]'),
             ('title="Card entry"', 'iframe[title="Card entry"]'),
             ('title="Payment"/><iframe name={dynamic}', ""),
             ('name="token=privatevalue"', ""),
+            ('id="tokenPrivate" title="Panel"', 'iframe[title="Panel"]'),
             ('name="entry"', 'iframe[name="entry"]'),
             ('id="one"/><iframe name="two"', ""),
         ):
@@ -201,7 +233,6 @@ def test_repeated_component_and_conflicting_spec_do_not_pick_a_winner(tmp_path: 
         preview = nav.get_locator(conn, invoices, "preview")
         assert preview and preview.aria_name == "Review" and preview.test_id == "preview"
         assert nav.control_sources(conn, invoices)[1] == {"preview": "StatusBadge.onClick → show"}
-        from dokimos.core.models import Locator
 
         nav.upsert_locator(conn, Locator(invoices, "preview", test_id="another"))
         assert not nav.control_sources(conn, invoices)[1]
