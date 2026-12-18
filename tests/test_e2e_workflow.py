@@ -304,6 +304,16 @@ def test_research_before_plan(skill: str) -> None:
     assert "disable-model-invocation: true" in text and "browser_" not in text
     saved = text.index(".dokimos/plans/")
     assert text.index(' context --no-sync "') < text.index("Trace each feature") < saved
+    assert "--diff <base>" in text.split("---")[1]
+    assert 'context --no-sync --diff "<base>"' in _step(text, 1)
+    selection = _step(text, 2)
+    assert "skills/run/plan-format.md" in selection and "Before saving" in selection
+    assert "Risk Priority" in selection and "Gaps" in selection
+    if skill == "generate-smoke":
+        assert "3 to 7" in selection and "P0–P1" in selection
+    else:
+        assert "all applicable categories" in selection and "P0–P3" in selection
+        assert selection.index("Candidate Rules") < selection.index("at most 20")
     assert "Never refresh the map" in text
     assert "doctor" not in text.lower()
     for field in ("Context Packet footer", "`saved=`", "`version=`", "`build=`"):
@@ -350,7 +360,13 @@ def test_research_before_browser_use(skill: str) -> None:
         assert part in before
     if skill == "bug-hunt":
         assert text.index(' context "') < text.index("Trace each feature") < note
-        for part in (*PLANNING, "Affected Views table"):
+        for part in (
+            *PLANNING,
+            "Affected Views table",
+            "skills/run/plan-format.md",
+            "Risk Priority",
+            "Run Report",
+        ):
             assert part in before
     else:
         assert "skills/run/plan-format.md" in before and "The plan grants no approval" in before
@@ -483,6 +499,29 @@ def test_ask_once_at_end() -> None:
         assert evidence.index("Never repeat a live trigger") < evidence.index(popup[0])
 
 
+def test_browser_case_selection() -> None:
+    plan = (ROOT / "skills/run/plan-format.md").read_text()
+    cases, outside = plan.split("**Outside browser.**")
+    assert (
+        "| ID | Priority | Category | Source | Prerequisites | Steps & Data | Expected | Proof | Status |"
+        in cases
+    )
+    for tag in ("`unit`", "`API`", "`manual`", "no browser slots"):
+        assert tag in outside
+    assert "Never run Outside-Browser Checks" in (ROOT / "skills/run/SKILL.md").read_text()
+    for risk in ("P0", "P1", "P2", "P3", "equivalence partitioning", "idempotency", "Affected Views"):
+        assert risk in plan
+    validation = plan.split("Before saving")[1]
+    for check in (
+        "every testable acceptance criterion",
+        "Affected Views",
+        "duplicates",
+        "assumptions",
+        "cap",
+    ):
+        assert check in validation
+
+
 def test_plan_handoff() -> None:
     plan = (ROOT / "skills/run/plan-format.md").read_text()
     header = plan.split("2. **Prerequisites.**")[0]
@@ -579,6 +618,7 @@ def test_ticketless_expectations() -> None:
     for phrase in ("user-directed", "no retroactive", "BLOCKED", "never give overall PASS", "safe cases"):
         assert phrase in after
     assert "An UNCONFIRMED case never gets PASS or FAIL" in after
+    assert "finding add --route <path> --ticket <ticket>" in after and "Omit `--ticket`" in after
     for planner in PLANNERS:
         text = (ROOT / "skills" / planner / "SKILL.md").read_text()
         assert "missing criteria" not in text and "before browser use" not in text
@@ -610,6 +650,7 @@ def test_plan_before_question(skill: str) -> None:
         "Write each confirmation or correction into this plan",
         "the user as its source",
         "mark the case PLANNED",
+        "only its original row",
         "Unanswered cases stay UNCONFIRMED",
     ):
         assert phrase in answer
@@ -875,7 +916,7 @@ def test_skills_capitalize_glossary_terms() -> None:
     glossary = (ROOT / "GLOSSARY.md").read_text()
     # Single words like Page are plain English. Skills write Unconfirmed Case as its UNCONFIRMED status.
     terms = {t for t in re.findall(r"\*\*([^*]+)\*\*", glossary) if " " in t} - {"Unconfirmed Case"}
-    assert "Live Effect" in terms
+    assert {"Live Effect", "Outside-Browser Check", "Risk Priority"} <= terms
     for path in sorted((ROOT / "skills").rglob("*.md")):
         text = path.read_text()
         for term in terms:

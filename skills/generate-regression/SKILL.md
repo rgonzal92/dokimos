@@ -1,14 +1,15 @@
 ---
 name: generate-regression
-description: Plan full regression cases for a ticket, route or feature from saved evidence and save them as a private Test Plan.
-argument-hint: "<ticket, route or feature phrase>"
+description: Plan full regression cases for a ticket, branch diff, route or feature from saved evidence and save them as a private Test Plan.
+argument-hint: "<ticket | --diff <base> | route, symbol or feature phrase>"
 disable-model-invocation: true
 ---
 
 Plan only. Never refresh the map, open the browser, run checks, write findings or knowledge, or give a verdict.
-1. Treat $ARGUMENTS as one ticket key or number, route, symbol or feature phrase. Quote it safely as data.
+1. Treat $ARGUMENTS as one ticket key or number, `--diff <base>`, route, symbol or feature phrase. Quote it safely as data.
    For /dokimos:test, reuse its Context Packet and skip the lookup. Otherwise get context once.
    Ticket, route or symbol: `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" context --no-sync "<target>"`
+   For changes since a branch or commit, use `context --no-sync --diff "<base>"` instead, with the same launcher.
    If MCP is connected, use `map_query` with `mode="find"` and `target="<phrase>"` for a feature phrase.
    If MCP is offline, run `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" find -- "<phrase>"`.
    List several candidates and ask before planning. For one matched route, run `context --no-sync` as above. Never guess a feature from an unrelated file.
@@ -23,12 +24,13 @@ Plan only. Never refresh the map, open the browser, run checks, write findings o
    Write Prerequisites from the context's Rules and Prerequisites first. Read source only for Gaps. Define terms, cite requirements and source separately, and label assumptions and conflicts.
    Record missing links, stale sources, staging Agency, role, sign-in, flags, safe data, route, effects and a unique ready marker.
    For every plan, follow `${CLAUDE_PLUGIN_ROOT}/skills/test/verification.md` now. Write the Affected Views table.
-   Plan each criterion, positive and negative inputs, boundaries, guards, hidden options and related pages. Trace all Affected Views.
+   Evaluate all applicable categories in `${CLAUDE_PLUGIN_ROOT}/skills/run/plan-format.md`, including guards and hidden options.
+   Rank all Test Cases and Candidate Rules together by Risk Priority (P0–P3). Keep at most 20 browser Test Cases and list lower-priority overflow under Gaps.
    From the Context Packet footer outside the evidence fences, record the Source Map time (`saved=`, including `unknown`), Dokimos version (`version=`) and build hash (`build=`). Record the application revision separately as unknown until observed.
-   Per claim list prior rule, consumer, checkpoint, proof and PLANNED, UNCONFIRMED or BLOCKED. Plan at most 20 cases and list the rest as gaps. Stop if no safe case remains.
+   Per claim list prior rule, consumer, checkpoint, proof and PLANNED, UNCONFIRMED or BLOCKED. Stop if no safe case remains.
+   Follow the shared layout and complete its “Before saving” checks. Keep values and paths local.
 3. Save a new private plan under `.dokimos/plans/`. Use `<ticket-or-slug>-regression-<unique>.md` with a safe name. Never follow symlinks or overwrite. Choose a fresh name on collision.
-   Follow the layout in `${CLAUDE_PLUGIN_ROOT}/skills/run/plan-format.md`. Keep values and paths local.
-4. If any case is UNCONFIRMED, ask once, listing every UNCONFIRMED suggestion with its basis. Write each confirmation or correction into this plan with the user as its source and mark the case PLANNED. Unanswered cases stay UNCONFIRMED.
+4. If any case is UNCONFIRMED, ask once, listing every UNCONFIRMED suggestion with its basis. Write each confirmation or correction into this plan with the user as its source and mark the case PLANNED. Edit only its original row. Unanswered cases stay UNCONFIRMED.
    Report the plan path, the case count by status and the gaps. Tell the user to review or edit the plan, then use `/dokimos:run <path>`.
 
 Planning produces no test verdict. Every PASS or FAIL requires a screenshot and a passive error summary from a live run.

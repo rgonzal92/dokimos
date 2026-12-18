@@ -56,8 +56,12 @@ Plan checks. These save a private Test Plan in `.dokimos/plans/` that you can re
 Where a ticket lacks a rule, the plan suggests an expected result marked `UNCONFIRMED`.
 After saving, the command asks you once to confirm or correct every suggestion. A run never passes or fails an unconfirmed case.
 
-- `/dokimos:generate-smoke PROJ-123` plans 3 to 7 core cases for a ticket, route or feature.
-- `/dokimos:generate-regression PROJ-123` plans full coverage: criteria, negative inputs, boundaries and affected pages.
+- `/dokimos:generate-smoke PROJ-123` plans 3 to 7 core browser checks (P0–P1).
+- `/dokimos:generate-regression PROJ-123` ranks checks from P0 to P3 and keeps up to 20 browser cases.
+
+Both accept a ticket, route, symbol, feature phrase or `--diff <base>` (for example, `--diff main`).
+Plans list uncovered risks under Gaps. Checks that require a unit test, an API test or manual work appear
+under Outside browser and don't count toward the limit.
 
 Run checks on staging. These use the browser and save evidence.
 
