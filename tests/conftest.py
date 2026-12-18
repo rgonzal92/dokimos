@@ -15,10 +15,9 @@ from diagnostics import record
 OPTION = "--dokimos-browser-group"
 
 # Test this checkout's code, in process and in child processes, even when the shared
-# environment was installed from another worktree. scripts/mutate-changed runs the tests
-# in mutants/, where src/ holds the mutated code.
+# environment was installed from another worktree.
 ROOT = Path(__file__).resolve().parents[1]
-LIB = str(ROOT / ("src" if ROOT.name == "mutants" else "lib"))
+LIB = str(ROOT / "lib")
 sys.path.insert(0, LIB)
 os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, (LIB, os.environ.get("PYTHONPATH"))))
 
