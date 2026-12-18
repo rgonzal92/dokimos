@@ -411,8 +411,12 @@ def test_doctor_saved_profile(workspace: Path) -> None:
     with profile(load_config(), create=True) as folder:
         assert "Saved Profile BUSY" in run("doctor")
     assert "Saved Profile UNCHECKED" in run("doctor")
-    (folder / "SingletonLock").symlink_to("external")
-    assert "Saved Profile LOCK_PRESENT" in run("doctor")
+    lock = folder / "SingletonLock"
+    lock.symlink_to("external")
+    try:
+        assert "Saved Profile LOCK_PRESENT" in run("doctor")
+    finally:
+        lock.unlink()
 
 
 @pytest.mark.parametrize("symlink", [True, False])
