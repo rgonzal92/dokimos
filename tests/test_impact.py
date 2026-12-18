@@ -623,7 +623,8 @@ export function Orders() {
   send("\rmutation Update { update(id: \"x\") }")
   subscribe('\tsubscription WatchOrders { orders }')
   notify("query results {not valid!")
-  send(`query Dynamic { name ${field} }`)
+  send(`query Dynamic { user(id: "${id}") { name } }`)
+  notify(custom`query Tagged { orders }`)
   send("query { anonymous }")
 }
 """)
@@ -635,7 +636,7 @@ export function Orders() {
         for expected in ("One [query]", "Orders [query]", "Update [mutation]", "WatchOrders [subscription]"):
             assert "operation " + expected in chain, chain
         assert "operation One [query] (web:Orders.tsx:3)" in chain
-        assert "Dynamic" not in chain and "anonymous" not in chain
+        assert all(name not in chain for name in ("Dynamic", "Tagged", "anonymous"))
         assert [p.route_pattern for p in compute_impact(conn, cfg, "Update").pages] == ["/orders"]
         assert "Update [mutation]" in explain(conn, cfg, "/orders")
 
@@ -647,7 +648,7 @@ def test_storage_reads_link_to_editors_without_exposing_private_keys(tmp_path: P
     cfg = workspace(tmp_path)
     (tmp_path / "web/Orders.tsx").write_text(f"""
 export function Orders() {{
-  const active = {storage}.getItem("panel-size")
+  const active = {storage}.getItem(`panel-size`)
   {storage}.getItem("sessionId")
   {storage}.getItem("prefix" + key)
   return active
