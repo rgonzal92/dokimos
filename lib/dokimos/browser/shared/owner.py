@@ -122,12 +122,12 @@ class PlaywrightChrome:
             self._disconnected.set()
             on_stop()
 
-        profile_info = profile.lstat()
+        profile_info = profile.lstat()  # noqa: ASYNC240 - one lstat; a thread hop would widen the race this check closes
         self._pw = await self._start_playwright().start()
         if (
             (self._can_launch is not None and not self._can_launch())
-            or not os.path.samestat(profile_info, profile.lstat())
-            or os.path.lexists(profile / "SingletonLock")
+            or not os.path.samestat(profile_info, profile.lstat())  # noqa: ASYNC240 - one lstat; a thread hop would widen the race this check closes
+            or os.path.lexists(profile / "SingletonLock")  # noqa: ASYNC240 - one lstat; a thread hop would widen the race this check closes
         ):
             raise ValueError(BLOCKED)
         self._attempted = True
@@ -579,7 +579,7 @@ class Owner:
         if self._chrome.attempted:
             if not exited or not os.path.samestat(self._profile_info, self._profile.lstat()):
                 raise ValueError(UNRESOLVED)
-            if os.path.lexists(self._profile / "SingletonLock"):
+            if os.path.lexists(self._profile / "SingletonLock"):  # noqa: ASYNC240 - one lstat; a thread hop would widen the race this check closes
                 self.reg.publish(msgspec.structs.replace(self.record, chrome_exit_observed=True))
                 raise ValueError(UNRESOLVED)
         self.reg.forget()
