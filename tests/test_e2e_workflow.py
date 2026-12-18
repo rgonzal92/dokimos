@@ -517,6 +517,11 @@ def test_research_before_browser_use(skill: str) -> None:
         "popup and download as events only",
         "incomplete_ reasons explain that total",
         "Keep unassigned_ counts separate",
+        "unassigned_http",
+        "unverified `incomplete_requests`",
+        "unexpected `dialog`",
+        "unexplained `http_failed`",
+        "block PASS",
         "never give overall PASS",
     ):
         assert rule in text

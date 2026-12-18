@@ -53,7 +53,7 @@ disable-model-invocation: true
    PASS or FAIL needs prior expectation, actual result, screenshot path and passive error counts. Otherwise BLOCKED. Date later acceptance as user-directed with no retroactive verdict.
    For rechecks, refresh Prerequisites and Affected Views in a new dated report. Repeat only affected safe cases. Never replay live actions.
    Report popup and download as events only. Never infer cause or content, follow a tab or access a file. Cite manual observations separately by session and checkpoint.
-Sum each batch's `evidence` per case for console, page, HTTP and GraphQL. Null or absent counts are unknown. Keep unassigned_ counts separate, including on reset. Exclude `prior_activity` and Prior activity from this case.
-Report positive graphql_incomplete with known errors. Its incomplete_ reasons explain that total. Never add them again or clear gaps with later results.
+Sum each batch's `evidence` per case. Missing console, page, HTTP or GraphQL totals are unknown. Keep unassigned_ counts separate, including late `unassigned_http` and resets. Exclude `prior_activity` and Prior activity from this case.
+Omitted optional counts mean zero. An unexplained `http_failed`, unverified `incomplete_requests` or unexpected `dialog` must block PASS. Record dialog kind only. Report positive graphql_incomplete with known errors. Its GraphQL incomplete_ reasons explain that total. Never add them again or clear gaps with later results.
 Use graphql_errors only with positive graphql_checked. Otherwise report “none observed” only for confirmed no traffic. Required missing or incomplete
 GraphQL evidence means BLOCKED. Check readiness for pending work and passive errors for failures. Keep unknown or unsupported evidence open.

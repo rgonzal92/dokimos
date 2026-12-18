@@ -5,6 +5,7 @@ import time
 from collections import Counter, deque
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import contextmanager, suppress
+from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from typing import Any
 from urllib.parse import urlsplit
@@ -13,6 +14,7 @@ from playwright.async_api import (
     BrowserContext,
     CDPSession,
     ConsoleMessage,
+    Dialog,
     Error,
     Frame,
     Page,
@@ -43,6 +45,13 @@ def activity_summary(counts: Mapping[str, int]) -> str:
     return " ".join(f"{kind}={n}" for kind, n in sorted(counts.items()))
 
 
+@dataclass
+class _Request:
+    graph: bool
+    assigned: bool
+    responded: bool = False
+
+
 class Monitor:
     def __init__(self, page: Page, app: App, *, testing: bool = False):
         self.app, self._page = app, page
@@ -50,7 +59,7 @@ class Monitor:
         self._errors: deque[str] = deque(maxlen=30)
         self._pending: set[Request] = set()
         self._reading: set[Request] = set()
-        self._active: dict[Request, bool] = {}
+        self._active: dict[Request, _Request] = {}
         self._counts = self._empty()
         self._reasons: Counter[str] = Counter()
         self._unassigned: Counter[str] = Counter()
@@ -60,6 +69,7 @@ class Monitor:
         self._windows: CDPSession | None = None
         self._listeners: list[tuple[Any, Any]] = [
             ("console", self._console),
+            ("dialog", self._dialog),
             ("pageerror", self._on_pageerror),
             ("request", self._start),
             ("requestfinished", self._end),
@@ -73,6 +83,11 @@ class Monitor:
             self.stopped = len(page.context.pages) > 1
         for event, handler in self._listeners:
             page.on(event, handler)
+
+    async def _dialog(self, dialog: Dialog) -> None:
+        self._report("dialog", f"dialog {dialog.type}")
+        with suppress(Error):
+            await dialog.dismiss()
 
     def _on_pageerror(self, error: Any) -> None:
         self._report("page", f"pageerror {error.message}")
@@ -180,13 +195,11 @@ class Monitor:
     def checkpoint(self) -> dict[str, int]:
         pending = len(self._pending | self._reading)
         _, counts = self.drain()
-        summary = {k: v for k, v in counts.items() if v}
-        if pending:
-            summary["incomplete_requests"] = summary.get("incomplete_requests", 0) + pending
-        return summary
+        counts["incomplete_requests"] = pending
+        return {k: v for k, v in counts.items() if v}
 
     def _report(self, kind: str, text: str, n: int = 1) -> None:
-        self._counts[kind] += n
+        self._counts[kind] = self._counts.get(kind, 0) + n
         self._errors.append(fence(text, 3, 300))
 
     def _console(self, message: ConsoleMessage) -> None:
@@ -205,40 +218,56 @@ class Monitor:
             and self.app.allowed(request.url)
             and ("graphql" in path.lower() or path in self.app.graphql_paths)
         )
-        if graph and not self._executing:
-            self._unassigned["unassigned_graphql"] += 1
-            graph = False
-        self._active[request] = graph
-        self._counts["graphql_incomplete"] += int(graph)
+        self._active[request] = _Request(graph, self._executing)
         if fetch:
             self._pending.add(request)
             self._last = time.monotonic()
             self._changed.set()
+        if graph:
+            if self._executing:
+                self._counts["graphql_incomplete"] += 1
+            else:
+                self._unassigned["unassigned_graphql"] += 1
 
     def _end(self, request: Request) -> None:
-        if self._active.pop(request, None):
-            self._reasons["failed"] += 1
+        state = self._active.pop(request, None)
         if request in self._pending:
             self._pending.remove(request)
             self._last = time.monotonic()
             self._changed.set()
+        if not state:
+            return
+        if state.graph:
+            if state.assigned and not state.responded:
+                self._reasons["failed"] += 1
+        elif request.resource_type in {"fetch", "xhr"} and request.failure not in (None, "net::ERR_ABORTED"):
+            if state.assigned:
+                self._report("http_failed", f"HTTP transport failure {request.method}")
+            else:
+                self._unassigned["unassigned_http"] += 1
 
     async def _response(self, response: Response) -> None:
         request = response.request
         first_party = self.app.allowed(response.url)
         if first_party and response.status == 401:
             self.expired = True
-        graph = self._active.pop(request, None)
-        if graph is None:
+        if not (state := self._active.get(request)):
             return
+        state.responded = True
         mime = response.headers.get("content-type", "").lower()
         if "text/event-stream" in mime:
             self._end(request)
         path = urlsplit(response.url).path
         if response.status >= 500 or (first_party and response.status >= 400):
-            self._report("http", f"HTTP {response.status} {request.method} {path}")
-        if not graph:
-            return
+            if not state.assigned:
+                self._unassigned["unassigned_http"] += 1
+            else:
+                self._report("http", f"HTTP {response.status} {request.method} {path}")
+        if state.assigned and state.graph:
+            await self._read_graphql(response, mime, path)
+
+    async def _read_graphql(self, response: Response, mime: str, path: str) -> None:
+        request = response.request
         if not mime.partition(";")[0].strip().endswith(("/json", "+json")):
             self._reasons["unsupported_content"] += 1
             return
@@ -286,7 +315,12 @@ class Monitor:
 
     def drain(self) -> tuple[tuple[str, ...], dict[str, int]]:
         self._executing = False
-        self._reasons["pending"] = sum(self._active.values())
+        if pending := sum(not self._active[request].graph for request in self._pending):
+            self._counts["incomplete_requests"] = pending
+        for state in self._active.values():
+            if state.assigned and state.graph and not state.responded:
+                self._reasons["pending"] += 1
+            state.assigned = False
         self._reasons["reading"] = len(self._reading)
         self._reasons["unknown"] = self._counts["graphql_incomplete"] - self._reasons.total()
         self._counts.update({f"incomplete_{key}": n for key, n in self._reasons.items() if n > 0})
@@ -295,7 +329,6 @@ class Monitor:
         self._counts = self._empty()
         self._unassigned.clear()
         self._reasons.clear()
-        self._active.clear()
         self._pending.clear()
         self._reading.clear()
         self._errors.clear()
