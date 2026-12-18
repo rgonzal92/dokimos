@@ -698,14 +698,20 @@ function Alarms(){return null}
 function Direct(){return readThreshold()}
 function ModulePage(){
   const threshold = readThreshold()
-  const unused = audit()
+  let copy = audit()
+  copy = 2
   return <Routes>
-    <Route path="/devices" element={<Devices limit={threshold}/>}/>
-    <Route path="/alarms" element={<Alarms limit={threshold} canManage={canManageAlarms()}/>}/>
+    <Route path="/devices" element={<Devices limit={threshold} aux={copy}/>}/>
+    <Route path="/alarms" element={<Alarms limit={threshold} aux={copy} canManage={canManageAlarms()}/>}/>
     <Route path="/direct" element={<Direct/>}/>
   </Routes>
 }""")
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        db.put(conn, "knowledge:revision", "10")
+        conn.execute("""UPDATE code_nodes
+                        SET attrs=replace(attrs,'"shared_input":true','"shared_input":false')
+                        WHERE name='ModulePage'""")
         sync_repos(conn, cfg.repos)
         for target, expected in (
             ("readThreshold", ["/direct"]),
