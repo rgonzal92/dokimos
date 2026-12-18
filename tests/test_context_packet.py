@@ -706,7 +706,7 @@ def test_diff_base_lists_changed_files_and_their_pages(tmp_path: Path) -> None:
 
     def fails(*args: str) -> str:
         cli = Path(sys.executable).with_name("dokimos")
-        result = subprocess.run([cli, *args], cwd=tmp_path, capture_output=True, text=True, timeout=5)  # noqa: S603
+        result = subprocess.run([cli, *args], cwd=tmp_path, capture_output=True, text=True, timeout=5)  # noqa: S603 - this venv's dokimos
         assert result.returncode and "Traceback" not in result.stderr, result
         return result.stderr
 

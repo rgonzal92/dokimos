@@ -122,7 +122,7 @@ def test_offline_cli() -> None:
     def check(expected: str) -> None:
         start = time.perf_counter()
         cmd = Path(sys.executable).with_name("dokimos")
-        result = subprocess.run([cmd, "auth", "status"], capture_output=True, text=True, timeout=2)  # noqa: S603
+        result = subprocess.run([cmd, "auth", "status"], capture_output=True, text=True, timeout=2)  # noqa: S603 - this venv's dokimos
         assert time.perf_counter() - start < 0.1
         assert result.returncode == 1 and result.stdout.startswith(expected) and not result.stderr
         assert old.read_bytes() == b"old file" and key.read_bytes() == b"old key"

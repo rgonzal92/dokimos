@@ -39,13 +39,13 @@ chmod +x .venv/bin/dokimos
     env = {"HOME": str(tmp_path), "PATH": str(tools) + os.pathsep + os.defpath}
     launcher = tmp_path / ".local/bin/dokimos"
     for _ in range(2):
-        subprocess.run([setup], env=env, cwd=tmp_path, check=True, capture_output=True)  # noqa: S603
+        subprocess.run([setup], env=env, cwd=tmp_path, check=True, capture_output=True)  # noqa: S603 - the repo's setup script
         assert launcher.is_symlink() and launcher.resolve() == repo / ".venv/bin/dokimos"
     other = tmp_path / "other"
     existing = other / ".local/bin/dokimos"
     existing.parent.mkdir(parents=True)
     existing.write_text("preserve")
-    result = subprocess.run([setup], env={**env, "HOME": str(other)}, cwd=tmp_path, capture_output=True)  # noqa: S603
+    result = subprocess.run([setup], env={**env, "HOME": str(other)}, cwd=tmp_path, capture_output=True)  # noqa: S603 - the repo's setup script
     assert result.returncode == 1 and existing.read_text() == "preserve"
 
 

@@ -80,7 +80,7 @@ def interpreter(folder: Path, project: Path) -> str:
         home == base.parent or any((home / n).resolve() == base for n in (base.name, "python3", "python"))
     )
     # Inspect only the trusted base, with site initialization disabled.
-    version = subprocess.check_output(  # noqa: S603
+    version = subprocess.check_output(  # noqa: S603 - trusted base interpreter, fixed arguments
         [base, "-ISB", "-c", "import sys; print(sys.implementation.cache_tag)"],
         text=True,
         stderr=subprocess.DEVNULL,

@@ -43,3 +43,4 @@ select = ["E", "F", "W", "I", "B", "UP", "S", "RUF100", "PGH004"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101"]  # pytest uses assert for test expectations
+"lib/dokimos/store/codemap_store/__init__.py" = ["E402"]  # re-exports follow the body; see Known drift in CODING_STANDARDS.md

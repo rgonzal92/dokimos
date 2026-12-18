@@ -206,7 +206,7 @@ def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def run(*args: str, code: int = 0) -> str:
     command = Path(sys.executable).with_name("dokimos")
     start = time.perf_counter()
-    result = subprocess.run([command, *args], capture_output=True, text=True, timeout=3)  # noqa: S603
+    result = subprocess.run([command, *args], capture_output=True, text=True, timeout=3)  # noqa: S603 - this venv's dokimos
     elapsed = time.perf_counter() - start
     assert result.returncode == code, result.stderr
     assert "Traceback" not in result.stderr

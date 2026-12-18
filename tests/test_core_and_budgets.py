@@ -114,7 +114,7 @@ def test_pages_never_match_written_route_text() -> None:
 def test_tests_import_this_checkout() -> None:
     # A shared environment installed from another worktree must not supply the code under test.
     script = "import dokimos; print(dokimos.__file__)"
-    child = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True)  # noqa: S603
+    child = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True)  # noqa: S603 - this interpreter, fixed script
     for path in (import_module("dokimos").__file__ or "", child.stdout.strip()):
         assert Path(path).is_relative_to(LIB), path
 
@@ -139,6 +139,39 @@ def test_production_line_budget() -> None:
             if path.name == "guard.py":
                 assert len(source.splitlines()) <= 60
     assert 0 < total <= LINE_LIMIT
+
+
+SUPPRESSION = re.compile(r"#\s*(?:noqa\b|type:\s*ignore\b)(?:\[[^]]*\])?(?::\s*[A-Z0-9, ]+)?(?P<reason>.*)")
+PATCHING = re.compile(r"\bmonkeypatch\.setattr\(|\bmock\.patch(?:\.object)?\(|\bpatch(?:\.object)?\(")
+PATCH_LIMIT = 68
+
+
+def python_sources() -> Iterator[tuple[Path, str]]:
+    for root in (LIB.parent, HOOKS, ROOT / "tests"):
+        for path in root.rglob("*.py"):
+            yield path, path.read_text()
+
+
+def test_suppressions_give_a_reason() -> None:
+    bare = [
+        f"{path.relative_to(ROOT)}:{number}"
+        for path, source in python_sources()
+        for number, line in enumerate(source.splitlines(), 1)
+        if (found := SUPPRESSION.search(line)) and not re.match(r"\s*-\s+\S", found["reason"])
+    ]
+    assert not bare, f"Follow each noqa or type: ignore with ' - <why it is safe>': {bare}"
+
+
+def test_patching_does_not_grow() -> None:
+    count = sum(
+        len(PATCHING.findall(source))
+        for path, source in python_sources()
+        if path.is_relative_to(ROOT / "tests") and path.name != Path(__file__).name
+    )
+    assert count <= PATCH_LIMIT, (
+        f"Tests patch {count} times, limit {PATCH_LIMIT}. Inject a fake instead (CODING_STANDARDS 3 and 15)."
+    )
+    assert count >= PATCH_LIMIT, f"Patching fell to {count}. Lower PATCH_LIMIT to {count}."
 
 
 def test_installed_packages() -> None:
@@ -245,7 +278,7 @@ SECRET = re.compile(
 def test_public_files() -> None:
     git = shutil.which("git")
     assert git
-    paths = subprocess.check_output([git, "ls-files", "-z"], cwd=ROOT).decode().split("\0")  # noqa: S603
+    paths = subprocess.check_output([git, "ls-files", "-z"], cwd=ROOT).decode().split("\0")  # noqa: S603 - read-only git ls-files
     for name in filter(None, paths):
         assert not {".dokimos", ".env"} & set(Path(name).parts)
         path = (ROOT / name).resolve()
