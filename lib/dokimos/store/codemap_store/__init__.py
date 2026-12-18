@@ -35,6 +35,7 @@ type FileStat = tuple[int, int, int, int]
 type RepoStatCache = tuple[int, dict[str, FileStat]]
 
 _MAX_SUMMARY = 65536
+_MAX_SAVED_MS = 253_402_300_799_999
 _TENTATIVE = "[tentative: name-only binding]"
 _UNVERIFIED = "resolver binding unverified"
 _TERMS = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[A-Za-z])(?=\d)|[_/.-]")
@@ -217,27 +218,30 @@ def _ids(values: Iterable[int]) -> str:
     return msgspec.json.encode(list(values)).decode()
 
 
-def _safe_symbol(attrs: str | None) -> Symbol | None:
-    return _SYM_DECODER.decode(attrs) if attrs and len(attrs) <= _MAX_SUMMARY else None
-
-
 def _api_label(endpoint: Symbol, anchor: str) -> str:
     return f"api {shown_pattern(endpoint.name.partition(' ')[0])} {endpoint.category} ({anchor})"
 
 
-def _api_callers(conn: sqlite3.Connection, node: int, endpoint: Symbol) -> list[str]:
+def _api_callers(
+    conn: sqlite3.Connection, node: int, endpoint: Symbol, symbols: dict[int, Symbol] | None = None
+) -> list[str]:
+    if symbols is None:
+        symbols = {}
     rows = conn.execute(
-        """SELECT repo_id,rel_path,attrs FROM code_edges JOIN code_nodes ON src=node_id
+        """SELECT src,repo_id,rel_path,CASE WHEN src NOT IN (SELECT value FROM json_each(?)) THEN attrs END
+         FROM code_edges JOIN code_nodes ON src=node_id
          WHERE dst=? AND code_edges.kind='api' AND length(attrs) BETWEEN 1 AND ?
          ORDER BY repo_id,rel_path,line,node_id LIMIT 51""",
-        (node, _MAX_SUMMARY),
+        (_ids(symbols), node, _MAX_SUMMARY),
     )
     lines = []
-    for index, (repo, path, data) in enumerate(rows):
+    for index, (src, repo, path, data) in enumerate(rows):
         if index == 50:
             lines.append("partial: additional callers omitted")
             break
-        for e in _SYM_DECODER.decode(data).effects:
+        if data is not None:
+            symbols[src] = _SYM_DECODER.decode(data)
+        for e in symbols[src].effects:
             if (
                 e.action == "requests"
                 and e.value == endpoint.category
@@ -311,7 +315,7 @@ def history_status(conn: sqlite3.Connection) -> HistoryStatus:
     times = dict(conn.execute("SELECT repo_id,last_synced_ms FROM repos"))
     if not times:
         return HistoryStatus(False, None, "unrecorded")
-    latest = max((t for t in times.values() if t is not None and 0 <= t < 253_402_300_800_000), default=None)
+    latest = max((t for t in times.values() if t is not None and 0 <= t <= _MAX_SAVED_MS), default=None)
     try:
         raw = db.meta(conn, "source:history")
         stamp, outcomes = msgspec.json.decode(raw, type=tuple[int, dict[str, str]])
@@ -424,14 +428,6 @@ def prepare_sync(
         or fingerprint != cursor.generation
     )
     return SyncPlan(cursor, b, p, fingerprint, refresh)
-
-
-def keyword_matches(conn: sqlite3.Connection, query: str, limit: int = 12) -> list[str]:
-    """Files with the best-ranked matching name or UI Text first."""
-    sql = """SELECT repo_id||':'||rel_path FROM code_fts JOIN code_nodes ON node_id=code_fts.rowid
-             WHERE code_fts MATCH ? AND kind NOT IN ('unresolved','function')
-             GROUP BY repo_id,rel_path ORDER BY min(rank) LIMIT ?"""
-    return [r[0] for r in conn.execute(sql, (query, limit))]
 
 
 def _load_links(conn: sqlite3.Connection, keys: set[int]) -> dict[int, _Links]:
@@ -1581,4 +1577,7 @@ from dokimos.store.codemap_store._graph import read_declarations as read_declara
 from dokimos.store.codemap_store._graph import words as words
 from dokimos.store.codemap_store._impact import Impact as Impact
 from dokimos.store.codemap_store._impact import ImpactedPage as ImpactedPage
-from dokimos.store.codemap_store._impact import compute_impact as compute_impact
+from dokimos.store.codemap_store._packet import IncompatibleMap as IncompatibleMap
+from dokimos.store.codemap_store._packet import PacketMap as PacketMap
+from dokimos.store.codemap_store._packet import compute_impact as compute_impact
+from dokimos.store.codemap_store._packet import read_packet as read_packet

@@ -1,0 +1,75 @@
+"""Read Impact and Context Packet evidence from a validated Workspace."""
+
+import sqlite3
+from collections.abc import Sequence
+
+import msgspec
+
+from dokimos.core.config import WorkspaceConfig
+from dokimos.store import codemap_store as store
+from dokimos.store.codemap_store import _graph, _impact
+from dokimos.store.codemap_store._evidence import DEFAULT_ENV, Entry
+from dokimos.store.codemap_store._impact import Impact
+
+
+class IncompatibleMap(ValueError):
+    """The saved map cannot be read with this Workspace."""
+
+
+class PacketMap(msgspec.Struct, frozen=True):
+    targets: list[str]
+    entries: list[tuple[Entry, str]]
+    impact: Impact
+    notice: str
+    saved_ms: int | None
+
+
+def _keyword_matches(conn: sqlite3.Connection, query: str, limit: int = 12) -> list[str]:
+    """Files with the best-ranked matching name or UI Text first."""
+    sql = """SELECT repo_id||':'||rel_path FROM code_fts JOIN code_nodes ON node_id=code_fts.rowid
+             WHERE code_fts MATCH ? AND kind NOT IN ('unresolved','function')
+             GROUP BY repo_id,rel_path ORDER BY min(rank) LIMIT ?"""
+    return [r[0] for r in conn.execute(sql, (query, limit))]
+
+
+def compute_impact(
+    conn: sqlite3.Connection,
+    cfg: WorkspaceConfig,
+    target: str | list[str],
+    top: int = 10,
+    declared: Sequence[tuple[Entry, str]] | None = (),
+    *,
+    ranked: bool = False,
+) -> Impact:
+    """Rank Pages by target order when ranked. Pass declared=None to omit packet-only details."""
+    if top < 1:
+        raise ValueError("Expected a positive page limit")
+    store.check_workspace(conn, cfg)
+    return _impact.compute_impact(conn, target, top, declared, ranked=ranked)
+
+
+def read_packet(
+    conn: sqlite3.Connection, cfg: WorkspaceConfig, targets: list[str], *, query: str = ""
+) -> PacketMap:
+    """Read together under the caller's snapshot, including any ranked keyword lookup."""
+    try:
+        _, roots = store.check_workspace(conn, cfg)
+    except store.MapRefreshRequired:
+        raise
+    except (ValueError, OSError, sqlite3.Error) as exc:
+        raise IncompatibleMap("No compatible saved map") from exc
+    if query:
+        targets = _keyword_matches(conn, query)
+    notice = ""
+    try:
+        entries = _graph._declarations(conn, cfg, roots, DEFAULT_ENV)[0]
+    except (ValueError, OSError):
+        entries, notice = [], "Declarations unreadable. Run trace."
+    impact = _impact.compute_impact(conn, targets, declared=entries, ranked=bool(query))
+    saved_ms = conn.execute(
+        """SELECT max(last_synced_ms) FROM (
+               SELECT last_synced_ms FROM indexed_files UNION ALL SELECT last_synced_ms FROM repos
+           ) WHERE last_synced_ms BETWEEN 0 AND ?""",
+        (store._MAX_SAVED_MS,),
+    ).fetchone()[0]
+    return PacketMap(targets, entries, impact, notice, saved_ms)

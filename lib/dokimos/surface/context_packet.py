@@ -115,12 +115,11 @@ _STOPWORDS = frozenset(
 )
 
 
-def _matches(conn: sqlite3.Connection, ticket: Ticket) -> list[str]:
-    """Files whose names or UI Text share words with the whole ticket."""
+def _keywords(ticket: Ticket) -> str:
+    """Build a search for file names or UI Text sharing words with the ticket."""
     text = " ".join((ticket.summary, ticket.criteria, ticket.description))
     words = [w for w in re.findall(r"[a-zA-Z]\w{2,}", text) if w.lower() not in _STOPWORDS]
-    query = " OR ".join(f'"{word}"' for word in dict.fromkeys(w.lower() for w in words[:400]))
-    return store.keyword_matches(conn, query) if query else []
+    return " OR ".join(f'"{word}"' for word in dict.fromkeys(w.lower() for w in words[:400]))
 
 
 class _MapState(NamedTuple):
@@ -156,21 +155,20 @@ def _sync(
     return _MapState("synced", warning, f"parsed={stats.parsed} reused={stats.reused}")
 
 
-def _check_saved(
-    conn: sqlite3.Connection, config: WorkspaceConfig, fallback: _MapState | None = None
-) -> _MapState:
-    """Decide whether the saved Source Map can be read: saved, the failed refresh's fallback, or stale."""
-    incompatible = "[WARN] No compatible saved map. Run /dokimos:map."
+def _read_map(
+    conn: sqlite3.Connection, config: WorkspaceConfig, state: _MapState, targets: list[str], query: str
+) -> tuple[_MapState, store.PacketMap | None]:
     try:
-        store.check_workspace(conn, config)
-    except store.MapRefreshRequired:
-        refresh = "[WARN] Saved map needs refresh. Run /dokimos:map."
-        return _MapState("stale", incompatible if fallback else refresh)
-    except (ValueError, OSError, sqlite3.Error):
-        return _MapState("stale", incompatible)
-    if fallback is None:
-        return _MapState("saved")
-    return fallback._replace(warning=fallback.warning + " Historical results only.")
+        result = store.read_packet(conn, config, targets, query=query)
+    except (store.MapRefreshRequired, store.IncompatibleMap) as exc:
+        if state.kind == "synced":
+            raise
+        refresh = state.kind == "saved" and isinstance(exc, store.MapRefreshRequired)
+        warning = "Saved map needs refresh" if refresh else "No compatible saved map"
+        return _MapState("stale", f"[WARN] {warning}. Run /dokimos:map."), None
+    if state.kind == "fallback":
+        state = state._replace(warning=state.warning + " Historical results only.")
+    return state, result
 
 
 def packet(
@@ -196,8 +194,10 @@ def packet(
     if run_git is not None:
         sync_kwargs["run_git"] = run_git
 
-    def run_sync() -> _MapState | None:
-        return _sync(source, config, sync, **sync_kwargs) if isinstance(source, sqlite3.Connection) else None
+    def run_sync() -> _MapState:
+        if isinstance(source, Path):
+            return _MapState("saved")
+        return _sync(source, config, sync, **sync_kwargs)
 
     workers = int(need_ticket) + (len(config.repos) if key or base is not None else 0)
     missing: str | None = None
@@ -248,11 +248,8 @@ def packet(
         if not source.is_file():
             return _render(None, config, ticket, target, key, paste, touched, _MISSING, missing)
         with db.snapshot(source, seconds=1.0) as snap:
-            state = _check_saved(snap, config)
-            return _render(snap, config, ticket, target, key, paste, touched, state, missing)
+            return _render(snap, config, ticket, target, key, paste, touched, synced, missing)
     with db.read(source):
-        if synced is None or synced.kind == "fallback":
-            synced = _check_saved(source, config, synced)
         return _render(source, config, ticket, target, key, paste, touched, synced, missing)
 
 
@@ -268,22 +265,15 @@ def _render(
     missing: str | None = None,
 ) -> str:
     """`missing` is None except for changes since a base; then it names repositories without it."""
-    has_map = map_state.kind in ("synced", "saved", "fallback") and conn is not None and bool(config.repos)
     # Pasted text without a key is matched like a ticket.
     wording = bool(key) or paste is not None and missing is None
-    targets = touched or (
-        _matches(conn, ticket) if has_map and conn is not None and wording and not ticket.failed else []
-    )
-    if not wording and missing is None:
-        targets = [target]
-    impact, unread = store.Impact(), ""
-    if has_map and conn is not None:
-        try:
-            entries = store.read_declarations(conn, config)
-        except (ValueError, OSError):
-            entries, unread = [], "Declarations unreadable. Run trace."
-        ranked = wording and not touched
-        impact = store.compute_impact(conn, config, targets, declared=entries, ranked=ranked)
+    targets = touched if wording or missing is not None else [target]
+    query = _keywords(ticket) if wording and not touched and not ticket.failed else ""
+    result = None
+    if conn is not None and (config.repos or map_state.kind != "synced"):
+        map_state, result = _read_map(conn, config, map_state, targets, query)
+    impact = result.impact if result else store.Impact()
+    unread = result.notice if result else ""
     brief = []
     if (key or paste is not None) and not ticket.failed:
         state = (
@@ -322,8 +312,8 @@ def _render(
                 f"{route} {ident} {title}" for ident, title in open_findings_for_page(conn, page.page_id)
             )
     files = [*touched, missing or ""]
-    if wording and targets and not touched:
-        files = ["Keyword matches only. Impact is tentative.", *dict.fromkeys(targets)]
+    if query and result and result.targets:
+        files = ["Keyword matches only. Impact is tentative.", *dict.fromkeys(result.targets)]
     rules = _candidate_rules(map_state.warning, impact, SECTIONS[4][1])
     prerequisites = _fit_rules([unread, *impact.prerequisites], SECTIONS[5][1])
     pages = _fit_pages(shown, impact.more, SECTIONS[2][1])
