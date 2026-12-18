@@ -1136,7 +1136,7 @@ def test_offline_ticket_distinguishes_recent_comments_from_missing_ones(
     assert "[Comments omitted]" in full and "First\nSecond\nThird\nLast [masked]" in full
 
 
-@pytest.mark.parametrize("response", ["complete", "partial", "short-list", "overlap", "timeout"])
+@pytest.mark.parametrize("response", ["complete", "partial", "short-list", "overlap", "by-id", "timeout"])
 def test_full_live_ticket_reads_missing_comments_only_for_original_issue(response: str) -> None:
     fields = {
         "summary": "Delivery",
@@ -1157,16 +1157,22 @@ def test_full_live_ticket_reads_missing_comments_only_for_original_issue(respons
             return subprocess.CompletedProcess(args, 0, '[{"body":"Second"}]')
         if response == "overlap":
             return subprocess.CompletedProcess(args, 0, '[{"body":"First"},{"body":"Second"}]')
+        if response == "by-id":
+            return subprocess.CompletedProcess(
+                args, 0, '[{"id":"100","body":"Edited"},{"id":"101","body":"First"}]'
+            )
         if response == "partial":
             return subprocess.CompletedProcess(args, 0, '{"total":5,"comments":[{"body":"Second"}]}')
-        body = [{"body": line} for line in ("First", "Second", "Third", "Fourth", "Last token=hidden")]
+        body = [{"body": line} for line in ("Edited", "Second", "Third", "Fourth", "Last token=hidden")]
         return subprocess.CompletedProcess(args, 0, msgspec.json.encode(body).decode())
 
     jira = Jira(acceptance_criteria_field="customfield_12345", ticket_timeout_seconds=15)
     ticket = read_ticket("PROJ-10", jira, run=runner, full=True)
     assert ticket.criteria == "Show ETA" and ticket.links == "ACME-2 Depot"
     if response == "complete":
-        assert ticket.partial is False and ticket.comments == "First\nSecond\nThird\nFourth\nLast [masked]"
+        assert ticket.partial is False and ticket.comments == "Edited\nSecond\nThird\nFourth\nLast [masked]"
+    elif response == "by-id":
+        assert ticket.partial and ticket.comments == "First\nFirst"
     elif response in ("partial", "short-list", "overlap"):
         assert ticket.partial and ticket.comments == "First\nSecond"
     else:
