@@ -249,6 +249,24 @@ def test_setup_verification_scope() -> None:
     assert "It proves no sign-in." in setup and "proves no sign-in or page state" not in setup
 
 
+def test_setup_suggests_next_steps_only_after_verification() -> None:
+    setup = (ROOT / "skills/setup/SKILL.md").read_text()
+    _, _, completion = setup.partition("confirm the Agency.")
+    assert "Only after successful verification" in completion
+    assert "Dokimos is ready" in completion
+    assert "/dokimos:test <ticket>" in completion
+    assert "/dokimos:bug-hunt <route>" in completion
+    assert "Do not run either" in completion
+
+
+def test_skills_and_tools_omit_retired_explore_command() -> None:
+    retired = re.compile(r"/(?:dokimos:)?explore\b", re.IGNORECASE)
+    for path in (ROOT / "skills").rglob("*.md"):
+        assert not retired.search(path.read_text()), path
+    for tool in TOOLS:
+        assert not retired.search(tool["description"]), tool["name"]
+
+
 def test_setup_workspace_settings() -> None:
     setup = (ROOT / "skills/setup/SKILL.md").read_text()
     example = (ROOT / "lib/dokimos/config.example.toml").read_text()
