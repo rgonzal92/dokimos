@@ -210,6 +210,35 @@ def test_browser_use_adopts_source_frame_and_reports_verified_controls(tmp_path:
         assert dict(conn.execute("SELECT page_id,frame_chain FROM pages"))[page] == "#form"
 
 
+def test_spec_and_jsx_must_agree_beyond_the_normalized_intent(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    (tmp_path / "web/Orders.tsx").write_text("""
+        export const Orders = () => <>
+          <a id="Details" href="/details">Details</a><a>Unavailable</a>
+          <select multiple aria-label="Regions" />
+          <button>Confirm</button><button>Save draft</button>
+          <button id="pay-now">Pay now</button>
+        </>
+    """)
+    (tmp_path / "specs/main.spec.ts").write_text("""
+        test('orders', async ({page}) => {
+            await page.goto('/orders')
+            await page.locator('#Details').click()
+            await page.getByRole('button', {name: 'Confirm'}).click()
+            await page.getByRole('button', {name: 'Save-draft'}).click()
+            await page.locator('#pay_now').click()
+        })
+    """)
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        page = nav.ensure_page(conn, "/orders")
+        assert set(nav.list_locators(conn, page)) == {
+            Locator(page, "details", aria_role="link", aria_name="Details", stable_selector="#Details"),
+            Locator(page, "listbox_regions", aria_role="listbox", aria_name="Regions"),
+            Locator(page, "button_confirm", aria_role="button", aria_name="Confirm"),
+        }
+
+
 def test_repeated_component_and_conflicting_spec_do_not_pick_a_winner(tmp_path: Path) -> None:
     cfg = workspace(tmp_path)
     (tmp_path / "web/Badge.tsx").write_text("""
