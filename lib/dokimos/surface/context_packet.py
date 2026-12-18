@@ -13,18 +13,19 @@ from dokimos import __version__
 from dokimos.codemap.sync import GitRunner, MapChanged, git, sync_repos
 from dokimos.core import SettingsError
 from dokimos.core.config import Repo, WorkspaceConfig
-from dokimos.core.sanitize import MAX_LINES, cap_lines, evidence_text, fence
+from dokimos.core.sanitize import MAX_LINES, cap_lines, evidence_text, fence, shown
 from dokimos.jira.client import Ticket, read_ticket, ticket_key
 from dokimos.store import codemap_store as store
 from dokimos.store import db
 from dokimos.store.findings import open_findings_for_page
-from dokimos.store.navigation import list_route_samples, packet_controls
+from dokimos.store.navigation import existing_tests, list_route_samples, packet_controls
 from dokimos.surface import _build_hash
 
+_TESTS = 450
 SECTIONS = (
     ("Ticket & Acceptance Criteria", 2700),
     ("Touched Files", 400),
-    ("Impacted Pages & Iframes (with sample URLs)", store.Impact.PAGE_BUDGET),
+    ("Impacted Pages & Iframes (with sample URLs)", store.Impact.PAGE_BUDGET + _TESTS),
     ("Component-to-Backend Chain (repo:path:line)", 850),
     ("Candidate Rules by Page (Constraints, Conditions & Edge-Case Seeds)", 680),
     ("Rules and Prerequisites", 1340),
@@ -75,7 +76,7 @@ def _touched_args(key: str) -> tuple[str, ...]:
 
 def _touched_repo(repo: Repo, args: tuple[str, ...], git_fn: GitRunner) -> set[str]:
     log = git_fn(Path(repo.root).expanduser(), *args)
-    return {f"{repo.id}:{p}" for p in (log or "").split("\0") if p}
+    return {f"{repo.id}:{p}" for p in (log or "").split("\0") if p and shown(p) == p}
 
 
 def _changed_repo(repo: Repo, base: str, git_fn: GitRunner) -> set[str] | None:
@@ -252,13 +253,21 @@ def packet(
 def _page_details(
     conn: sqlite3.Connection, config: WorkspaceConfig, impact: store.Impact
 ) -> tuple[list[str], list[str], list[str]]:
-    shown = impact.page_lines()
-    room = impact.PAGE_BUDGET - len(evidence_text("\n".join(shown)))
+    lines = impact.page_lines()
+    room = impact.PAGE_BUDGET - len(evidence_text("\n".join(lines)))
     controls: list[str] = []
     bugs: list[str] = []
     regressed = 0
     for i, page in enumerate(impact.pages):
         route = page.route_pattern
+        links = existing_tests(conn, page.page_id)
+        details = ", ".join(f"{shown(file)} — {title}" for file, title in links)
+        lines[i] += cap_lines(
+            f"\n  Existing Tests ({len(links)}) {evidence_text(details)}"
+            if links
+            else " · Existing Tests (0 indexed)",
+            max_chars=_TESTS // len(impact.pages),
+        )
         locators = packet_controls(conn, page.page_id)
         regressed += sum(flag for _, _, flag in locators)
         frames = sorted({f for f in [page.frame_chain, *(frame for _, frame, _ in locators)] if f})
@@ -266,14 +275,14 @@ def _page_details(
         if samples or frames:
             extra = "\n  " + " ".join([*samples, *frames])
             if (size := len(evidence_text(extra))) <= room:
-                shown[i] += extra
+                lines[i] += extra
                 room -= size
         if locators:
             controls.append(f"{route}  intents [{', '.join(intent for intent, _, _ in locators[:25])}]")
         bugs.extend(f"{route} {ident} {title}" for ident, title in open_findings_for_page(conn, page.page_id))
     if regressed:
         controls.insert(0, f"Warning: a11y_regressed={regressed} (Intent Locators lost accessible names)")
-    return shown, controls, bugs
+    return lines, controls, bugs
 
 
 def _render(

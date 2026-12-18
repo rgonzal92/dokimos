@@ -46,3 +46,10 @@ as the Page index. A repair records the changed identity and counters in one
 write. Once a repair loses an accessible name, later repairs preserve that
 flag. Audit counts the affected Intent Locators across the Workspace, while
 a Context Packet counts them on the Pages it covers.
+
+## Existing Tests (2026-12-18)
+
+Store masked test titles beside Playwright route and selector evidence. Rebuild
+the Page links in namespaced metadata when reconciling navigation. Sync checks
+the resolved digests of direct imports so a Page Object edit also refreshes
+unchanged specs. Test names suggest what to review and cannot prove coverage.

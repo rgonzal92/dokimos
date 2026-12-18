@@ -63,6 +63,8 @@ After saving, the command asks you once to confirm or correct every suggestion. 
 - `/dokimos:generate-regression PROJ-123` ranks checks from P0 to P3 and keeps up to 20 browser cases.
 
 Both accept a ticket, route, symbol, feature phrase or `--diff <base>` (for example, `--diff main`).
+The Context Packet lists Existing Tests by Page so both plans can focus on gaps. A Playwright title alone
+cannot prove coverage. Dynamic routes or helpers may leave tests unlisted.
 Plans list uncovered risks under Gaps. Checks that require a unit test, an API test or manual work appear
 under Outside browser and don't count toward the limit.
 
