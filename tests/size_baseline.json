@@ -226,7 +226,7 @@
   "params": 7
  },
  "lib/dokimos/store/codemap_store/_impact.py": {
-  "lines": 641
+  "lines": 640
  },
  "lib/dokimos/store/codemap_store/_impact.py::_ImpactRun.format_chain": {
   "complexity": 14,

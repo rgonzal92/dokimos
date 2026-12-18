@@ -373,10 +373,11 @@ A failed explicit mapping prevents guesses by name. A bare package such as
 `reactstrap` cannot supply an application component by name. Unconfigured
 package paths containing a slash can give a tentative match to an exported
 definition in a same-named sibling file. Unbound tags and member calls can
-also give tentative matches within the source. A symbol lookup prefers the exact
-spelling. It ignores case when no exact match exists. It marks competing
-definitions and shows their locations when safe. Use `impact -- 'web:src/Item.ts'`
-to narrow the search to one file.
+also give tentative matches within the source. Symbol lookups ignore case
+unless a helper shares the name and one spelling matches exactly. For example,
+`Status` finds the component even when a separate helper is called `status`.
+The map marks competing definitions and shows their locations when safe.
+Use `impact -- 'web:src/Item.ts'` to narrow the search to one file.
 
 Static imports and literal dynamic imports such as `import("./Schema")`
 can match a JSON file after code lookup fails. SVG paths can include `?raw`.
