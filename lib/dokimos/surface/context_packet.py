@@ -11,7 +11,7 @@ from dokimos.codemap import map_metadata
 from dokimos.codemap.sync import GitRunner, MapChanged, git, sync_repos, untracked_sources
 from dokimos.core import SettingsError
 from dokimos.core.config import Repo, WorkspaceConfig
-from dokimos.core.sanitize import MAX_LINES, cap_lines, evidence_text, fence, shown
+from dokimos.core.sanitize import MAX_LINES, cap_lines, evidence_text, fence, mask, shown
 from dokimos.jira.client import Ticket, read_ticket, ticket_key
 from dokimos.store import codemap_store as store
 from dokimos.store import db
@@ -351,11 +351,12 @@ def _brief(ticket: Ticket, key: str, wording: bool, room: int) -> str:
     warning = "Ticket clipped. Read ticket <KEY> for full text."
     comments = ("[Comments omitted]\n" if ticket.partial else "") + ticket.comments
     limit = SECTIONS[0][1]
-    criteria = "Criteria\n" + ticket.criteria[:limit] if ticket.criteria else ""
-    details = "Details\n" + ticket.description[:limit] if ticket.description else ""
-    recent = "Recent comments\n" + comments[:limit] if comments else ""
+    summary = mask(summary)[:limit]
+    criteria = "Criteria\n" + mask(ticket.criteria)[:limit] if ticket.criteria else ""
+    details = "Details\n" + mask(ticket.description)[:limit] if ticket.description else ""
+    recent = "Recent comments\n" + mask(comments)[:limit] if comments else ""
     text = "\n".join(
-        filter(None, (warning if ticket.partial else "", header, summary[:limit], criteria, details, recent))
+        filter(None, (warning if ticket.partial else "", header, summary, criteria, details, recent))
     )
     safe = evidence_text(text)
     if cap_lines(safe, max_chars=limit, max_bytes=room) == safe:
