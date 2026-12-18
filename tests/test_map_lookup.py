@@ -31,6 +31,7 @@ def mapped(tmp_path: Path) -> Path:
         (MapQuery("trace", target="/orders"), "/orders"),
         (MapQuery("trace", setting="preview"), "preview"),
         (MapQuery("context", target="StatusBadge"), "map saved saved="),
+        (MapQuery("context", target="web:Badge.tsx"), "/orders"),
         (MapQuery("impact", target="StatusBadge", top=2), "/orders"),
         (MapQuery("unresolved", source=1), "Source 1"),
     ],
