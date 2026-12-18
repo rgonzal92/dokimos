@@ -996,6 +996,36 @@ def test_diff_requires_one_complete_comparison(tmp_path: Path, failed: str, reas
     assert "web" not in gaps and "api:Status.cs" in gaps
 
 
+def test_many_git_failures_group_by_reason_and_count_missing_ids(tmp_path: Path) -> None:
+    from dokimos.core import SettingsError
+    from dokimos.core.config import Repo
+    from dokimos.surface.context_packet import packet
+
+    cfg = workspace(tmp_path)
+    repos = tuple(Repo(f"client{i}", str(tmp_path / f"client{i}"), "frontend") for i in range(100))
+    database = tmp_path / "state.db"
+
+    def compare(root: Path, *args: str) -> str | None:
+        if args[0] in ("rev-parse", "merge-base"):
+            return "abc"
+        if root.name == "client0":
+            return ""
+        fail = "diff" if root.name == "client17" else "ls-files"
+        return None if args[0] == fail else ""
+
+    partial = msgspec.structs.replace(cfg, repos=repos[:18])
+    files = _section(packet(database, partial, None, base="start", run_git=compare), "Touched Files")
+    assert "17 repositories" in files and "list untracked" in files and "compare tracked" in files
+    assert set(re.findall(r"client\d+", files)) == {r.id for r in repos[1:18]}
+    failed = msgspec.structs.replace(cfg, repos=repos[1:])
+    with pytest.raises(SettingsError, match="retry") as err:
+        packet(database, failed, None, base="start", run_git=compare)
+    warning = str(err.value)
+    assert len(warning.encode()) <= 500 and "compare tracked" in warning and "list untracked" in warning
+    missing = len(failed.repos) - len(re.findall(r"client\d+", warning))
+    assert f"{missing} IDs omitted" in warning
+
+
 def test_diff_base_lists_changed_files_and_their_pages(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1479,7 +1509,7 @@ def test_many_git_gaps_keep_the_tentative_warning(tmp_path: Path) -> None:
     body = packet(tmp_path / "state.db", cfg, "PROJ-42", str(copy), run_git=lambda *_: None)
     files = _section(body, "Touched Files")
     assert "Impact is tentative" in files and "18 repositories" in files
-    assert "Gap: web ticket history unavailable" in files and "Additional lines omitted" in files
+    assert "ticket history unavailable" in files and all(repo.id in files for repo in cfg.repos)
     assert len(files.encode()) <= 400 and len(body.encode()) < 7500
 
 
