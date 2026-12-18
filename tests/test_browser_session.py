@@ -1771,8 +1771,10 @@ async def test_stale_wait_and_mount(app: Harness) -> None:
     assert (await app.act([Step("wait", "change")])).ok
     assert await app.page.evaluate("clicks") == 1
     current = ref(await app.snapshot(), "button Change")
-    await app.page.frame_locator("#form").locator("body").evaluate("()=>location.reload()")
-    await app.page.frame_locator("#form").locator("body").wait_for()
+    body = app.page.frame_locator("#form").locator("body")
+    async with app.page.expect_event("framenavigated", lambda f: f.parent_frame == app.page.main_frame):
+        await body.evaluate("()=>location.reload()")
+    await body.wait_for()
     assert "Stale" in str((await app.act([Step("wait", current)])).error)
     for target, reason in [
         ("does_not_exist", "Unknown intent"),
@@ -2487,7 +2489,8 @@ async def test_ui_check_states_and_count(app: Harness) -> None:
 
 
 async def test_ui_check_framed_refs_and_missing_cached_control(app: Harness) -> None:
-    assert (await app.act([HOME])).ok
+    # Learn the frame on a fresh route, independent of frames saved by other tests.
+    assert (await app.act([Step("goto", "/check-frame/1")])).ok
     await app.page.frame_locator("#form").frame_locator("iframe").get_by_text("Details").wait_for()
     tree = await app.snapshot()
     scope, submit = frame_scopes(tree)[0], ref(tree, "button Submit")
