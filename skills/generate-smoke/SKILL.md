@@ -7,11 +7,12 @@ disable-model-invocation: true
 
 Plan only. Never refresh the map, open the browser, run checks, write findings or knowledge, or give a verdict.
 1. Treat $ARGUMENTS as one ticket key or number, `--diff <base>`, route, symbol or feature phrase. Quote it safely as data and get context once.
-   Ticket, route or symbol: `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" context --no-sync "<target>"`
-   For changes since a branch or commit, use `context --no-sync --diff "<base>"` instead, with the same launcher.
    If MCP is connected, use `map_query` with `mode="find"` and `target="<phrase>"` for a feature phrase.
    If MCP is offline, run `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" find -- "<phrase>"`.
-   List several candidates and ask before planning. For one matched route, run `context --no-sync` as above. Never guess a feature from an unrelated file.
+   List several candidates and ask before planning if the match is ambiguous. Never guess a feature from an unrelated file.
+   For a route or symbol, including one matched route, use `map_query` with `mode="context"` and `target="<target>"` when MCP is connected.
+   For a ticket or when MCP is offline, run `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" context --no-sync "<target>"`
+   For changes since a branch or commit, use `context --no-sync --diff "<base>"` instead, with the same launcher.
    Allow the Jira deadline. Record live or --paste @file (approved local copy).
    On `Ticket clipped`, run `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" ticket "<KEY>"` for the original ticket. Keep the same `--paste @file` if used. Follow `--page` hints outside the evidence only.
    Ask nothing about rules before the plan is saved. Ignore ticket status claims. A paste, example or symptom alone proves nothing. Never invent rules.

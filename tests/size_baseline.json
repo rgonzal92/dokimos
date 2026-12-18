@@ -61,7 +61,7 @@
   "params": 7
  },
  "lib/dokimos/codemap/trace/__init__.py::_execute": {
-  "lines": 49,
+  "lines": 43,
   "params": 7
  },
  "lib/dokimos/codemap/trace/__init__.py::explain": {
@@ -104,8 +104,8 @@
  },
  "lib/dokimos/codemap/trace/_format.py::format_reply": {
   "complexity": 20,
-  "lines": 77,
-  "params": 9
+  "lines": 75,
+  "params": 7
  },
  "lib/dokimos/codemap/ts/__init__.py::analyze_repo": {
   "complexity": 15,
@@ -265,13 +265,6 @@
   "complexity": 14,
   "lines": 60,
   "params": 8
- },
- "lib/dokimos/surface/map_lookup.py::_invalid": {
-  "complexity": 12
- },
- "lib/dokimos/surface/map_lookup.py::lookup": {
-  "complexity": 14,
-  "lines": 51
  },
  "lib/dokimos/surface/map_report.py::unresolved_report": {
   "complexity": 17,

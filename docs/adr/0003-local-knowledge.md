@@ -32,10 +32,12 @@ testing including audit and browser clients.
 ## Amendment (2026-12-17)
 
 Consistent with the ADR-0001 amendment, read-only saved-map queries (`find`,
-`trace`, `impact`, `unresolved`) may also be served over the existing stdio MCP
+`trace`, `impact`, `unresolved`, `context`) may also be served over the existing stdio MCP
 connection via `map_query`. It reuses the exact same `db.snapshot()` read
 queries, budgets, and fenced output formatters as the direct CLI commands
 without introducing a separate background service, schema change, or write path.
+Context accepts only a route or symbol from the saved Source Map. Find, Trace and Context report
+the map time from the same snapshot as their evidence, plus the running version and build.
 
 ## Map refresh and learned navigation (2026-12-18)
 

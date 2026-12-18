@@ -133,7 +133,7 @@ class Reset(msgspec.Struct, forbid_unknown_fields=True):
 
 
 class MapQuery(msgspec.Struct, forbid_unknown_fields=True):
-    mode: Literal["find", "trace", "impact", "unresolved"]
+    mode: Literal["find", "trace", "impact", "unresolved", "context"]
     target: str | None = None
     focus: str | None = None
     gaps: str | None = None

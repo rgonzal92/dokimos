@@ -60,6 +60,8 @@ def read_packet(
     except store.MapRefreshRequired:
         raise
     except (ValueError, OSError, sqlite3.Error) as exc:
+        if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT:
+            raise
         raise IncompatibleMap("No compatible saved map") from exc
     notice = ""
     try:
@@ -73,10 +75,14 @@ def read_packet(
         if matches:
             targets, keyword = matches, True
             impact = _impact.compute_impact(conn, targets, declared=entries, ranked=True, packet=True)
-    saved_ms = conn.execute(
+    return PacketMap(targets, entries, impact, notice, saved_ms(conn), more_matches, keyword)
+
+
+def saved_ms(conn: sqlite3.Connection) -> int | None:
+    stamp: int | None = conn.execute(
         """SELECT max(last_synced_ms) FROM (
                SELECT last_synced_ms FROM indexed_files UNION ALL SELECT last_synced_ms FROM repos
            ) WHERE last_synced_ms BETWEEN 0 AND ?""",
         (store._MAX_SAVED_MS,),
     ).fetchone()[0]
-    return PacketMap(targets, entries, impact, notice, saved_ms, more_matches, keyword)
+    return stamp

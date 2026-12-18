@@ -151,12 +151,16 @@ def test_plugin_contract(tmp_path: Path) -> None:
             first = _step(text, 1)
             assert 'If MCP is connected, use `map_query` with `mode="find"` and `target="<phrase>"`' in first
             assert f'If MCP is offline, run `{LAUNCHER} find -- "<phrase>"`' in first
-            assert "For one matched route, run `context --no-sync`" in first
+            assert (
+                'For a route or symbol, including one matched route, use `map_query` with `mode="context"`'
+                in first
+            )
+            assert "when MCP is connected" in first and "For a ticket or when MCP is offline" in first
             assert f'`{LAUNCHER} context --no-sync "<target>"`' in first
             assert ".dokimos/plans/" in text and "skills/run/plan-format.md" in text
         if name in (*PLANNERS, "test"):
             assert "BLOCKED" in text
-            assert ("missing criteria" in text) == (name == "test")
+            assert "missing criteria" not in text
         if name in ("run", "bug-hunt"):
             assert "cursor" in text and "never replay" in text.lower()
             assert "graphql_checked" in text and "none observed" in text and "incomplete" in text
@@ -403,7 +407,10 @@ def test_research_before_browser_use(skill: str) -> None:
             assert part in before
     else:
         assert "skills/run/plan-format.md" in before and "The plan grants no approval" in before
-        assert before.index(".dokimos/plans/") < note and "Never refresh the map or edit the plan" in before
+        assert before.index(".dokimos/plans/") < note and "Never refresh the map" in before
+        assert "Only after the end question" in before and "Never add or delete rows" in before
+        assert "only the original UNCONFIRMED row" in before and "No other plan edits" in before
+        assert "mark it PLANNED with the user as its source" in before
     for rule in (
         "same batch",
         '{"op":"goto","target":"/sample"}',
@@ -601,6 +608,10 @@ def test_plan_handoff() -> None:
     assert regression.count(f"{LAUNCHER} context ") == 1
     assert "Save a new private plan" in _step(regression, 3)
     assert "skills/run/SKILL.md" in _step(test, 4) and "saved plan path and no case IDs" in _step(test, 4)
+    handoff = _step(test, 4)
+    assert "use the cases from step 3 directly" in handoff
+    assert "Do not reread the plan or the format guide" in handoff
+    assert "save the private Test Plan" in planning
     assert "browser_" not in test and "Never sync twice" in test and "explicit /dokimos:test" in test
     assert "keep their placeholders" in test
     assert "keeps its placeholders" in (ROOT / "skills/map/SKILL.md").read_text()

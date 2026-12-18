@@ -4,6 +4,7 @@ import sqlite3
 from collections.abc import Callable
 from typing import Literal
 
+from dokimos.codemap import map_metadata
 from dokimos.codemap.trace._explain import Run, lookup, proof_lines, subject
 from dokimos.codemap.trace._format import DEFAULT_BUDGET, Budget, format_reply
 from dokimos.core.config import WorkspaceConfig
@@ -28,6 +29,22 @@ def _execute(
     g: SourceGraph | None = None
     stop = ""
     scope = ""
+    saved = None
+
+    def reply(lines: list[str], short: bool, warning: str = "") -> str:
+        body = format_reply(
+            lines,
+            run.gaps.values(),
+            short,
+            warning,
+            scope,
+            cursor,
+            timed_out=stop.endswith(("ms deadline", "database time limit")),
+        )
+        elapsed = max(0, int((run.clock() - run.started) * 1000))
+        usage = f"bytes={len(body.encode())} ms={elapsed}"
+        return f"{body}\nmap saved freshness=unchecked {usage} {map_metadata(saved)}"
+
     try:
         view = store.open_workspace(
             conn,
@@ -37,6 +54,7 @@ def _execute(
             check=run.check,
             compress=compress,
         )
+        saved = store.saved_ms(conn)
         run.entries = view.entries
         for text, tier, flag in view.gaps:
             run.add_gap(text, tier=tier, flag=flag)
@@ -46,9 +64,7 @@ def _execute(
         run.check()
         lines, short = action(run, g)
         run.check()
-        return format_reply(
-            lines, run.gaps.values(), run.started, run.clock, short, scope=scope, cursor=cursor
-        )
+        return reply(lines, short)
     except Partial as exc:
         stop = str(exc)
     except sqlite3.OperationalError as exc:
@@ -61,17 +77,11 @@ def _execute(
         if g.contested or any(g.alternatives.values()):
             run.add_gap("ambiguous bindings", flag="ambiguous")
     stage = run.stage if g else "workspace checks (state unknown)"
-    return format_reply(
+    return reply(
         run.kept if g else [],
-        run.gaps.values(),
-        run.started,
-        run.clock,
         not g or len(run.kept) <= 1,
         f"partial: {stage} stopped ({stop}). Remaining dependencies and conflict checks incomplete. "
         "Check a cited location or specify a definition.",
-        scope,
-        cursor,
-        timed_out=stop.endswith(("ms deadline", "database time limit")),
     )
 
 
