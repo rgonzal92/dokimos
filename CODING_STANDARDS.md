@@ -41,7 +41,7 @@ Paths below are under `lib/dokimos/` unless they start with `tests/`. Use the te
    - Code that waits, reads time, runs a process or talks to Chrome takes the collaborator as a parameter with a
      real default.
    - Tests pass a fake instead of patching modules.
-   - Examples: `BrowserPort` in `browser/session.py`, `Runner` in `jira/client.py`, `Budget` in
+   - Examples: `BrowserPort` in `browser/connection.py`, `Runner` in `jira/client.py`, `Budget` in
      `codemap/trace/_format.py`.
 
 4. **Keep lookups read-only and startup light.**

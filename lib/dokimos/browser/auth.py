@@ -79,19 +79,31 @@ def profile_id(cfg: WorkspaceConfig) -> str:
     return sha256(msgspec.json.encode((*identity, "shared") if browser.shared else identity)).hexdigest()
 
 
-@contextmanager
-def profile(cfg: WorkspaceConfig, create: bool = False) -> Iterator[Path]:
-    folder = personal_storage(create=True) / "profiles"
+def _profile_path(cfg: WorkspaceConfig, storage: Path, *, create: bool = False) -> Path:
+    folder = storage / "profiles"
     path = folder / profile_id(cfg)
     for part in (folder, path):
         if create:
             part.mkdir(mode=0o700, exist_ok=True)
-        try:
-            info = part.lstat()
-        except FileNotFoundError as exc:
-            raise _ProfileBlocked("MISSING. " + LOGIN) from exc
+        info = part.lstat()
         if info.st_uid != os.getuid() or info.st_mode != stat.S_IFDIR | 0o700:
             raise PermissionError(f"Unsafe ownership, type or permissions on {part.name}")
+    return path
+
+
+def matches_profile(cfg: WorkspaceConfig, saved: os.stat_result | None) -> bool:
+    try:
+        return saved is not None and os.path.samestat(saved, _profile_path(cfg, personal_storage()).lstat())
+    except (OSError, ValueError):
+        return False
+
+
+@contextmanager
+def profile(cfg: WorkspaceConfig, create: bool = False) -> Iterator[Path]:
+    try:
+        path = _profile_path(cfg, personal_storage(create=True), create=create)
+    except FileNotFoundError as exc:
+        raise _ProfileBlocked("MISSING. " + LOGIN) from exc
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         try:

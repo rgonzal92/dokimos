@@ -13,9 +13,10 @@ from typing import Any, get_args
 import msgspec
 
 from dokimos import __version__
-from dokimos.browser.session import Browser, BrowserPort
+from dokimos.browser.connection import Browser, BrowserPort
+from dokimos.core.build import build_hash, running_build
 from dokimos.core.models import Act, Command, MacroStep, MapQuery, Reset, Snapshot, StepResult
-from dokimos.surface import build_info
+from dokimos.surface import browser_settings, build_info
 from dokimos.surface.map_lookup import lookup
 
 ARGUMENTS: dict[str, type[Act] | type[Snapshot] | type[Reset] | type[MapQuery]] = {
@@ -160,6 +161,19 @@ class Server:
         body["usage"] = (len(raw), (monotonic_ns() - start) // 1_000_000)
         return content(msgspec.json.encode(body).decode(), not result.ok)
 
+    def _info(self) -> str:
+        info = self.browser.info()
+        settings = browser_settings(info.config)
+        try:
+            settings += " installed=match" if running_build() == build_hash() else " installed=changed"
+        except OSError:
+            settings += " installed=unknown"
+        if info.changed:
+            settings += " settings=changed"
+        if info.owned:
+            settings += " profile=owned"
+        return f"{self.build}\n{settings}\npage={info.page}"
+
     async def reply(self, line: bytes) -> dict[str, Any] | None:
         response: dict[str, Any] = {"jsonrpc": "2.0", "id": None}
 
@@ -203,7 +217,7 @@ class Server:
                     start = monotonic_ns()
                     if len(arguments) != 1 or arguments["info_only"] is not True:
                         return error(-32602, "Use info_only=true alone.")
-                    text = f"{self.build}\npage={self.browser.page_state()}"
+                    text = self._info()
                     return response | {"result": _measured(text, start)}
                 args = msgspec.convert(arguments, type=ARGUMENTS[name])
             except msgspec.ValidationError as exc:

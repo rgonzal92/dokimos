@@ -91,7 +91,7 @@ Browser actions can change staging data. Keep `.dokimos/` private, including pla
 
 ## Start after `/clear`
 
-When you run `/dokimos:test` or `/dokimos:bug-hunt` in a new conversation, the previous browser page may still be open. In default mode Dokimos asks before closing a page that is still open, so save your work first. A reset closes all managed tabs and may end your sign-in. Declining stops the task before it reads or changes the old page. When no page is open, the run starts without asking, and each run closes its own page when it finishes. A blank tab can still retain history, site data and Agency choices.
+When you run `/dokimos:test` or `/dokimos:bug-hunt` in a new conversation, the previous browser page may still be open. In default mode Dokimos asks before closing a page that is still open, so save your work first. In default mode, resetting a healthy Saved Profile opens one clean tab in the same browser. This clears drafts and keeps session-only sign-in until you disconnect. Expiry, a crash, a reset after a popup stop or a switch to temporary mode closes the browser and can end your sign-in. Declining stops the task before it reads or changes the old page. When no page is open, the run starts without asking, and each run closes its own page when it finishes. The next run can reuse the untouched saved tab on this connection. Site data, history and Agency choices can persist.
 
 Continuing the same task after `/compact` keeps the current page if the connection is unchanged. Shared mode keeps the draft and checks the visible account and Agency again. You don't need to rerun setup just because you cleared the chat.
 

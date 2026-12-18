@@ -17,7 +17,7 @@ This shortcut chains a Context Packet refresh, `/dokimos:generate-regression` an
    Ask nothing during planning. Skip its question after saving. The run's end question lists every UNCONFIRMED suggestion with its basis.
    Unsourced cases with no reasonable suggestion stay BLOCKED. Stop if no safe case remains.
 4. Read `${CLAUDE_PLUGIN_ROOT}/skills/run/SKILL.md` and follow it with the saved plan path and no case IDs.
-   For this run, use the cases from step 3 directly. Do not reread the plan or the format guide. Apply the run's rule for saving user confirmations.
+   Carry the Context Packet footer forward for the Info-only Check and use the cases from step 3 directly. Do not reread the plan or the format guide. Apply the run's rule for saving user confirmations.
    Continue without a pause until that file's one question at the end. Every approval and stop rule in that file applies.
 
 Files read in steps 3 and 4 keep their placeholders. Use the plugin, data and project paths written in this file's commands instead.

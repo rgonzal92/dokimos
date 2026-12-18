@@ -18,13 +18,14 @@ from unittest.mock import AsyncMock, Mock, patch
 import msgspec
 import pytest
 import pytest_asyncio
-from playwright.async_api import BrowserContext, Locator, Page, Route, async_playwright
+from playwright.async_api import BrowserContext, Error, Locator, Page, Route, async_playwright
 
 from diagnostics import record
 from dokimos.browser import auth, locators
 from dokimos.browser.auth import SAVED_WRITE_GRACE, SAVED_WRITE_QUIET
+from dokimos.browser.connection import Browser
 from dokimos.browser.monitors import Monitor
-from dokimos.browser.session import Browser, LivePage
+from dokimos.browser.session import LivePage
 from dokimos.core.config import App, CountedControl, WorkspaceConfig, load_config
 from dokimos.core.files import personal_storage
 from dokimos.core.models import Act, Reset, Snapshot, StepResult
@@ -200,6 +201,42 @@ async def test_reset_verified_first(app: Harness, profile_launches: list[bool], 
     await compare_reset(app, profile_launches, verified, "later_batch")
 
 
+async def test_saved_reset_keeps_session_sign_in_and_discards_drafts(app: Harness) -> None:
+    with auth.profile(app.cfg, True):
+        pass
+    await app.reset()
+    assert (await app.act([HOME])).ok
+    previous = app.page
+    await previous.evaluate("""() => {
+        document.cookie='trial=active; path=/'
+        sessionStorage.draft='private'
+    }""")
+    old = ref(await app.snapshot(), "button Open")
+    await app.reset()
+    assert previous.is_closed() and previous.context.pages == [app.page]
+    assert app.page.url == "about:blank" and app.browser.info().page == "blank"
+    with pytest.raises(ValueError, match="BUSY"), auth.profile(app.cfg):
+        pytest.fail("reset released a live profile")
+    assert (await app.act([Step("goto", "/owner-login")])).ok
+    assert await app.page.evaluate("sessionStorage.draft") is None
+    assert "Stale" in str((await app.act([Step("click", old)])).error)
+
+
+async def test_saved_reset_rechecks_profile_permissions(app: Harness) -> None:
+    with auth.profile(app.cfg, True) as path:
+        pass
+    await app.reset()
+    assert app.browser.info().owned
+    path.chmod(0o750)
+    try:
+        assert not app.browser.info().owned
+        with pytest.raises(ValueError, match="setup"):
+            await app.reset()
+        assert not app.is_open
+    finally:
+        path.chmod(0o700)
+
+
 async def test_cancel_during_saved_close(app: Harness, verified_profile: None) -> None:
     async def cancel_write_grace(seconds: float) -> None:
         if seconds == SAVED_WRITE_GRACE:
@@ -309,7 +346,7 @@ async def compare_reset(app: Harness, launches: list[bool], verified: bool, batc
 
     # /spaces writes a default on load. Inspect storage on a passive page first.
     await reopen(app, HOME, case)
-    same_profile = launches == [True] * (3 if verified else 2)
+    same_profile = launches == [True] * (2 if verified else 1)
     after = await app.page.evaluate("""() => ({
         earlier: localStorage.earlier === 'set', recent: localStorage.recent === 'set',
         selected: localStorage.space === 'Green', missing: localStorage.getItem('space') === null
@@ -922,28 +959,33 @@ async def test_popup_reset_saved_profile(app: Harness) -> None:
     assert result.evidence and result.evidence["popup"] == result.evidence["download"] == 1
     assert "popup_blob_seen" not in result.evidence
     assert "private.pdf" not in str(result) and len(app.page.context.pages) == 2
+    old_context = app.page.context
     assert "unassigned_" not in await app.reset(True)
+    assert not old_context.pages
     assert app.page.context.pages == [app.page] and app.page.url == "about:blank"
     assert await app.snapshot()
     assert (await app.act([HOME, Step("wait", "text:Sample")])).ok
 
 
 async def test_page_state(app: Harness) -> None:
-    assert Browser(app.browser.database, driver=app.driver).page_state() == "none"
-    assert app.browser.page_state() == "blank"
-    assert (await app.act([HOME])).ok and app.browser.page_state() == "open"
+    assert Browser(app.browser.database, driver=app.driver).info().page == "none"
+    assert app.browser.info().page == "blank"
+    await app.page.goto(app.cfg.app.base_url)
+    await app.page.goto("about:blank")
+    assert app.browser.info().page == "open"
+    assert (await app.act([HOME])).ok and app.browser.info().page == "open"
     await app.reset(False)
     assert (await app.act([Step("eval", value="document.write('<input value=draft>')")])).ok
-    assert app.page.url == "about:blank" and app.browser.page_state() == "open"
+    assert app.page.url == "about:blank" and app.browser.info().page == "open"
     await app.reset(False)
     async with app.page.expect_popup():
         await app.page.evaluate("window.open('about:blank')")
-    assert app.page.url == "about:blank" and app.browser.page_state() == "open"
+    assert app.page.url == "about:blank" and app.browser.info().page == "open"
     await app.reset(False)
     expired = await app.act([HOME, Step("eval", value="fetch('/401').then(r => r.status)")])
-    assert expired.auth_expired and not app.is_open and app.browser.page_state() == "none"
+    assert expired.auth_expired and not app.is_open and app.browser.info().page == "none"
     await app.reset(False)
-    assert app.browser.page_state() == "blank"
+    assert app.browser.info().page == "blank"
 
 
 async def test_extra_page_does_not_wait_for_popup() -> None:
@@ -1922,6 +1964,21 @@ async def test_approval_in_nested_frame(app: Harness) -> None:
         assert not (await app.act([saved])).ok
     finally:
         config.write_text(base)
+
+
+async def test_saved_tab_crash_releases_profile(app: Harness) -> None:
+    with auth.profile(app.cfg, True):
+        pass
+    await app.reset()
+    page = app.page
+    async with page.expect_event("crash"):
+        with pytest.raises(Error, match="ERR_ABORTED|crash"):
+            await page.goto("chrome://crash", timeout=2000)
+    assert app.browser.info().page == "open"
+    with pytest.raises(ValueError, match="reset"):
+        await app.snapshot()
+    with auth.profile(app.cfg):
+        assert not app.is_open
 
 
 async def test_release_after_window_closed(app: Harness) -> None:

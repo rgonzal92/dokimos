@@ -92,7 +92,7 @@ def test_map_footer_is_separate(tmp_path: Path) -> None:
         sync_repos(conn, cfg.repos)
         conn.execute("UPDATE indexed_files SET last_synced_ms=0")
         conn.execute("UPDATE repos SET last_synced_ms=1700000000123")
-        _, version, build, *_ = build_info().split()
+        _, version, build, capabilities = build_info().split(maxsplit=3)
         assert re.fullmatch(r"build=[0-9a-f]{64}", build)
         for parsed in (0, 10**40):
             stats = store.SyncResult(parsed=parsed, history_refreshed=True)
@@ -101,7 +101,8 @@ def test_map_footer_is_separate(tmp_path: Path) -> None:
             assert "parsed=999" in body and body.endswith("</untrusted_evidence>")
             assert footer == (
                 f"map parsed={parsed} reused=0 saved=2023-11-14T22:13:20.123+00:00 "
-                f"version={version} {build} bytes={len(body.encode())}"
+                f"version={version} {build} {capabilities} mode=default approval=none "
+                f"bytes={len(body.encode())}"
             )
             assert len(output) < 7500
 
@@ -175,9 +176,11 @@ def test_ticket_and_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     body, fresh = result.rstrip("\n").rsplit("\n", 1)
     repeat, warm = pasted.rstrip("\n").rsplit("\n", 1)
     assert body == repeat and body.endswith("</untrusted_evidence>")
-    _, version, build, *_ = build_info().split()
+    _, version, build, capabilities = build_info().split(maxsplit=3)
     saved = r"saved=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}\+00:00"
-    suffix = re.escape(f" version={version} {build} bytes={len(body.encode())}")
+    suffix = re.escape(
+        f" version={version} {build} {capabilities} mode=default approval=none bytes={len(body.encode())}"
+    )
     assert re.fullmatch(f"map parsed=8 reused=0 {saved}{suffix}", fresh)
     assert re.fullmatch(f"map parsed=0 reused=8 {saved}{suffix}", warm)
     assert len(pasted) <= 7500

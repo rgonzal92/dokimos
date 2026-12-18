@@ -165,7 +165,7 @@ A button whose label holds a changing count, such as "3 Pending", that the user 
 _Avoid_: numbered button
 
 **Info-only Check**:
-A Snapshot call with only `info_only=true`. It reports the build and page state without touching the page.
+A Snapshot call with only `info_only=true`. It reports the build, capabilities, configured browser mode, Standing Approval and page state without touching the page. `profile=owned` means this connection holds the configured Saved Profile lock.
 
 **Field State Check**:
 An opt-in, read-only observation of one approved number input's invalid flag and error slot. It never reports

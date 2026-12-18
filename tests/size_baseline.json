@@ -14,9 +14,6 @@
  "lib/dokimos/browser/monitors.py::Monitor._response": {
   "complexity": 12
  },
- "lib/dokimos/browser/session.py": {
-  "lines": 576
- },
  "lib/dokimos/browser/session.py::LivePage.__init__": {
   "params": 7
  },

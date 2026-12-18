@@ -274,12 +274,13 @@ def test_browser_start_after_clear(skill: str) -> None:
     assert default.index("Info-only Check") < default.index("On `open` never inspect the prior page")
     assert default.index("lose drafts and session-only sign-in") < default.index("Ask once")
     assert default.index("Ask once") < default.index("Stop on refusal") < default.index("browser_reset")
-    assert "On `none`, `blank` or approval use `browser_reset`" in default
+    assert "On `blank` with `profile=owned` continue without reset or live check" in default
+    assert "On `none`, temporary `blank` or approval use `browser_reset`" in default
     assert "reload_auth=true` once before any ordinary snapshot, action or navigation" in default
     assert "Never ask for `none` or `blank`" in default and "`unknown` means shared" in default
     end = "end in default mode with `browser_reset` with `reload_auth=true` as the last browser call"
     assert end in after and "Unless stopped for /dokimos:setup" in after
-    assert "After reset compare the build with doctor" in after
+    assert "After reset compare the build with the Info-only Check" in after
     assert "Stop on start or reset failure, build mismatch, BUSY, LOCK_PRESENT or restored tabs" in after
     assert "Never remove locks, force closure or retry without a state change" in after
     assert "For BUSY, LOCK_PRESENT, MISSING, EXPIRED or restored tabs use /dokimos:setup" in after
@@ -387,6 +388,10 @@ def test_research_before_browser_use(skill: str) -> None:
         "Never follow symlinks or overwrite",
         "Prerequisites",
         "assumptions and conflicts",
+        "Context Packet footer",
+        "Skip doctor",
+        "build, mode, capabilities and Standing Approval",
+        "On error or mismatch",
         " doctor`",
         "application revision separately",
         "never authorizes a Live Effect",

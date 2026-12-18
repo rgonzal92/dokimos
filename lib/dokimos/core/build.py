@@ -6,10 +6,11 @@ from pathlib import Path
 @cache
 def running_build() -> str:
     """Retain the build identified when the MCP connection opened."""
-    return build_hash(Path(__file__).resolve().parents[3])
+    return build_hash()
 
 
-def build_hash(root: Path) -> str:
+def build_hash(root: Path | None = None) -> str:
+    root = root or Path(__file__).resolve().parents[3]
     digest = sha256()
     files = ["scripts/dokimos", ".mcp.json", "uv.lock", "pyproject.toml"]
     for folder in ("lib", ".claude-plugin", "skills", "hooks"):
