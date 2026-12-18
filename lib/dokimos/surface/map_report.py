@@ -169,7 +169,7 @@ def sync_report(conn: sqlite3.Connection, cfg: WorkspaceConfig, stats: store.Syn
 
 def impact_report(conn: sqlite3.Connection, cfg: WorkspaceConfig, target: str, top: int = 10) -> str:
     with db.read(conn):
-        ranked = store.compute_impact(conn, cfg, target, top)
+        ranked = store.compute_impact(conn, cfg, target, top, declared=None)
         history = store.history_status(conn) if ranked.pages else None
     lines = [f"{p.route_pattern} (30-day File Changes {p.churn_30d}) {p.reason}" for p in ranked.pages]
     if history is not None:

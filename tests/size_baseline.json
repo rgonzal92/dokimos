@@ -172,7 +172,7 @@
   "complexity": 11
  },
  "lib/dokimos/store/codemap_store/__init__.py": {
-  "lines": 1584
+  "lines": 1583
  },
  "lib/dokimos/store/codemap_store/__init__.py::_candidates": {
   "complexity": 11
@@ -236,11 +236,11 @@
   "params": 7
  },
  "lib/dokimos/store/codemap_store/_impact.py": {
-  "lines": 752
+  "lines": 745
  },
  "lib/dokimos/store/codemap_store/_impact.py::_ImpactRun.format_chain": {
   "complexity": 20,
-  "lines": 79
+  "lines": 70
  },
  "lib/dokimos/store/codemap_store/_impact.py::_ImpactRun.match_targets": {
   "complexity": 19,
@@ -248,11 +248,11 @@
  },
  "lib/dokimos/store/codemap_store/_impact.py::_ImpactRun.prerequisites": {
   "complexity": 17,
-  "lines": 63
+  "lines": 59
  },
  "lib/dokimos/store/codemap_store/_impact.py::compute_impact": {
-  "complexity": 44,
-  "lines": 243
+  "complexity": 43,
+  "lines": 234
  },
  "lib/dokimos/surface/cli.py::_doctor": {
   "complexity": 12,
@@ -266,13 +266,12 @@
   "lines": 80
  },
  "lib/dokimos/surface/context_packet.py::_render": {
-  "complexity": 12,
-  "lines": 70,
+  "lines": 63,
   "params": 9
  },
  "lib/dokimos/surface/context_packet.py::packet": {
-  "complexity": 15,
-  "lines": 63,
+  "complexity": 14,
+  "lines": 60,
   "params": 8
  },
  "lib/dokimos/surface/map_lookup.py::_invalid": {

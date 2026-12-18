@@ -886,3 +886,39 @@ def test_rules_and_prerequisites_list_each_page_role_and_permission_gates(tmp_pa
     assert 'renders Settings if (role === "Admin") (web:settings_routes.tsx:2)' in gates, body
     assert 'checks usePermission("settings.edit") (web:Settings.tsx:2)' in gates, body
     assert "busy" not in gates and len(body) <= dict(SECTIONS)["Rules and Prerequisites"]
+
+
+def test_saved_packet_checks_workspace_once_even_with_unreadable_declarations(tmp_path: Path) -> None:
+    from dokimos.codemap.sync import sync_repos
+    from dokimos.surface.context_packet import packet
+
+    cfg = workspace(tmp_path)
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        db.put(conn, "knowledge:published", "unreadable")
+        sql: list[str] = []
+        conn.set_trace_callback(sql.append)
+
+        def offline(*args: object, **kwargs: object) -> store.SyncResult:
+            raise OSError
+
+        result = packet(conn, cfg, "/orders", sync=offline)
+        assert "Historical results only." in result and "StatusBadge" in result
+        assert "Declarations unreadable. Run trace." in _prerequisites(result)
+        assert sql.count("PRAGMA user_version") == 1
+
+
+def test_packet_uses_newest_valid_file_or_repo_time(tmp_path: Path) -> None:
+    from dokimos.codemap.sync import sync_repos
+
+    cfg = workspace(tmp_path)
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        conn.execute("UPDATE indexed_files SET last_synced_ms=-1")
+        conn.execute("UPDATE repos SET last_synced_ms=NULL")
+        conn.execute("UPDATE repos SET last_synced_ms=253402300800000 WHERE repo_id='specs'")
+        assert store.read_packet(conn, cfg, []).saved_ms is None
+        conn.execute("UPDATE repos SET last_synced_ms=0 WHERE repo_id='api'")
+        assert store.read_packet(conn, cfg, []).saved_ms == 0
+        conn.execute("UPDATE indexed_files SET last_synced_ms=253402300799999 WHERE repo_id='web'")
+        assert store.read_packet(conn, cfg, []).saved_ms == 253402300799999

@@ -6,9 +6,9 @@ from collections.abc import Callable, Sequence
 
 import msgspec
 
-from dokimos.core.config import WorkspaceConfig
 from dokimos.core.endpoints import declared_page_route, normalize_route
 from dokimos.core.endpoints import matches as endpoint_matches
+from dokimos.core.models import Symbol
 from dokimos.core.sanitize import access_check, describe_effect, describe_rule, shown
 from dokimos.store import codemap_store as store
 from dokimos.store import db
@@ -88,6 +88,8 @@ def _label(kind: str, name: str) -> str:
 class _ImpactRun:
     def __init__(self, conn: sqlite3.Connection, targets: list[str], names: set[str]) -> None:
         self.conn, self.targets, self.names = conn, targets, names
+        self.nodes: dict[int, tuple[str, str, str, str, int]] = {}
+        self.symbols: dict[int, Symbol] = {}
         self.cur = conn.cursor()
         self.cur.row_factory = None
         self.targets_lower = {s.lower() for s in names}
@@ -180,33 +182,24 @@ class _ImpactRun:
         for node in self.competing:
             self.labels[node] += f" ({self.anchors[node]})"
 
-    def hydrate(self, node_ids: set[int]) -> None:
-        missing = node_ids - self.labels.keys()
-        if not missing:
+    def hydrate(self, node_ids: set[int] | None = None) -> None:
+        if node_ids is None:
+            rows = self.cur.execute(
+                "SELECT node_id,kind,name,"
+                "CASE WHEN kind='resolver' THEN coalesce(length(attrs),0) NOT BETWEEN 1 AND ? END "
+                "FROM code_nodes WHERE kind NOT IN (SELECT value FROM json_each(?))",
+                (store._MAX_SUMMARY, store._SEARCH_ONLY_JSON),
+            )
+        elif missing := node_ids - self.labels.keys():
+            rows = self.cur.execute(
+                """SELECT node_id,kind,name,
+                   CASE WHEN kind='resolver' THEN coalesce(length(attrs),0) NOT BETWEEN 1 AND ? END
+                   FROM code_nodes WHERE node_id IN (SELECT value FROM json_each(?))""",
+                (store._MAX_SUMMARY, store._ids(missing)),
+            )
+        else:
             return
-        for node, kind, name, unavail in self.cur.execute(
-            """SELECT node_id,kind,name,
-               CASE WHEN kind='resolver' THEN coalesce(length(attrs),0) NOT BETWEEN 1 AND ? END
-               FROM code_nodes WHERE node_id IN (SELECT value FROM json_each(?))""",
-            (store._MAX_SUMMARY, store._ids(missing)),
-        ):
-            if unavail:
-                self.unavailable.add(node)
-            self.labels[node] = _label(kind, name)
-            if kind == "function":
-                self.helpers.add(node)
-            elif kind == "component":
-                self.components.add(node)
-            elif kind == "operation":
-                self.operations.add(node)
-
-    def hydrate_all(self) -> None:
-        for node, kind, name, unavail in self.cur.execute(
-            "SELECT node_id,kind,name,"
-            "CASE WHEN kind='resolver' THEN coalesce(length(attrs),0) NOT BETWEEN 1 AND ? END "
-            "FROM code_nodes WHERE kind NOT IN (SELECT value FROM json_each(?))",
-            (store._MAX_SUMMARY, store._SEARCH_ONLY_JSON),
-        ):
+        for node, kind, name, unavail in rows:
             if unavail:
                 self.unavailable.add(node)
             if node not in self.competing:
@@ -218,6 +211,18 @@ class _ImpactRun:
             elif kind == "operation":
                 self.operations.add(node)
 
+    def load_summaries(self, pages: dict[int, str], *, details: bool) -> None:
+        for node, kind, name, repo, path, line, attrs in self.cur.execute(
+            """SELECT node_id,kind,name,repo_id,rel_path,line,
+                      CASE WHEN (? OR kind IN ('api','route')) AND length(attrs) BETWEEN 1 AND ?
+                           THEN attrs END FROM code_nodes
+            WHERE node_id IN (SELECT value FROM json_each(?)) ORDER BY node_id""",
+            (details, store._MAX_SUMMARY, store._ids(self.reachable.keys() | pages.keys())),
+        ):
+            self.nodes[node] = kind, name, repo, path, line
+            if attrs:
+                self.symbols[node] = store._SYM_DECODER.decode(attrs)
+
     def prerequisites(self, pages: dict[int, str], declared: Sequence[tuple[Entry, str]]) -> tuple[str, ...]:
         near = self.near
         actions: list[tuple[tuple[bool, bool, int, int], str]] = []
@@ -226,12 +231,9 @@ class _ImpactRun:
         gates: dict[int, list[str]] = defaultdict(list)
         flags: set[str] = set()
         keys: set[str] = set()
-        for node, kind, name, repo, path, line, attrs in self.cur.execute(
-            """SELECT node_id,kind,name,repo_id,rel_path,line,attrs FROM code_nodes
-            WHERE node_id IN (SELECT value FROM json_each(?)) ORDER BY node_id""",
-            (store._ids(self.reachable.keys() | pages.keys()),),
-        ):
-            for effect in symbol.effects if node in pages and (symbol := store._safe_symbol(attrs)) else ():
+        for node, (kind, name, repo, path, line) in self.nodes.items():
+            symbol = self.symbols.get(node)
+            for effect in symbol.effects if node in pages and symbol else ():
                 if effect.action == "renders" and access_check(effect.when):
                     anchor = shown(f"{repo}:{path}:{effect.line}")
                     gates[node].append(f"{describe_effect(effect)[0]} ({anchor})")
@@ -243,7 +245,6 @@ class _ImpactRun:
             if kind == "flag":
                 flags.add(name)
                 reads[node].add(name)
-            symbol = store._safe_symbol(attrs)
             for effect in symbol.effects if symbol else ():
                 if effect.action in {"reads", "writes"} and effect.subject != "?":
                     keys.add(effect.subject)
@@ -302,29 +303,23 @@ class _ImpactRun:
 
         direct: list[tuple[int, str]] = []
         matches: list[tuple[str, str]] = []
-        for row in self.conn.execute(
-            """SELECT n.* FROM code_nodes n
-                WHERE n.kind!='function' AND n.node_id IN (SELECT value FROM json_each(?))
-                ORDER BY n.node_id""",
-            (included,),
-        ):
-            anchor = shown(f"{row['repo_id']}:{row['rel_path']}:{row['line']}")
-            label = f"{row['kind']} {_label(row['kind'], row['name'])} ({anchor})"
-            if row["kind"] == "api" and (endpoint := store._safe_symbol(row["attrs"])):
-                label = store._api_label(endpoint, anchor)
-                if row["node_id"] in self.endpoints:
-                    chain.extend(store._api_callers(self.conn, row["node_id"], endpoint))
-            if row["kind"] == "guard":
-                rule = describe_rule("", "guard", row["name"])
-                rules.append((distance(row["node_id"]), page(row["node_id"]), f"{rule} ({anchor})"))
+        for node, (kind, name, repo, path, number) in self.nodes.items():
+            if node not in self.reachable or kind == "function":
                 continue
-            if row["kind"] in {"flag", "query_param", "storage_key"}:
-                rules.append((distance(row["node_id"]), page(row["node_id"]), label))
+            symbol = self.symbols.get(node)
+            anchor = shown(f"{repo}:{path}:{number}")
+            prefix = "" if kind == "guard" else f"{kind} "
+            label = f"{prefix}{_label(kind, name)} ({anchor})"
+            if kind == "api" and symbol:
+                label = store._api_label(symbol, anchor)
+                if node in self.endpoints:
+                    chain.extend(store._api_callers(self.conn, node, symbol, self.symbols))
+            if kind in {"guard", "flag", "query_param", "storage_key"}:
+                rules.append((distance(node), page(node), label))
                 continue
-            node, conditions = row["node_id"], {}
+            conditions = {}
             if node in self.roots:
                 page_id = self.roots[node]
-                symbol = store._safe_symbol(row["attrs"])
                 if not symbol:
                     self.reasons[page_id] = "exact route (declaration unverified)"
                 elif self.declarations[page_id] > 1 or symbol.ambiguous:
@@ -367,12 +362,9 @@ class _ImpactRun:
             anchor = shown(f"{repo}:{path}:{line}")
             constraints.append((page(node), f"{describe_rule(field, rule, value)} ({anchor})"))
         # A shown Page's own route conditions, such as a role gate, lead its other rules.
-        for node, repo, path, attrs in self.conn.execute(
-            "SELECT node_id,repo_id,rel_path,attrs FROM code_nodes "
-            "WHERE node_id IN (SELECT value FROM json_each(?))",
-            (store._ids(pages),),
-        ):
-            for effect in symbol.effects if (symbol := store._safe_symbol(attrs)) else ():
+        for node in sorted(pages.keys() & self.nodes.keys()):
+            _, _, repo, path, _ = self.nodes[node]
+            for effect in symbol.effects if (symbol := self.symbols.get(node)) else ():
                 if effect.action == "renders" and effect.when:
                     anchor = shown(f"{repo}:{path}:{effect.line}")
                     rules.append(((False, 0), pages[node], f"{describe_effect(effect)[0]} ({anchor})"))
@@ -380,19 +372,26 @@ class _ImpactRun:
         return tuple(chain), (*constraints, *(r[1:] for r in sorted(rules, key=lambda r: r[0])))
 
 
+def _components(conn: sqlite3.Connection, chosen: list[sqlite3.Row]) -> dict[int, str]:
+    return dict(
+        conn.execute(
+            """SELECT pn.page_id, min(n.repo_id || ':' || n.rel_path || ':' || n.line) FROM page_nodes pn
+               JOIN code_edges e ON e.src=pn.node_id AND e.kind='render' JOIN code_nodes n ON n.node_id=e.dst
+               WHERE pn.page_id IN (SELECT value FROM json_each(?)) GROUP BY pn.page_id""",
+            (store._ids(p["page_id"] for p in chosen),),
+        )
+    )
+
+
 def compute_impact(
     conn: sqlite3.Connection,
-    cfg: WorkspaceConfig,
     target: str | list[str],
     top: int = 10,
-    declared: Sequence[tuple[Entry, str]] = (),
+    declared: Sequence[tuple[Entry, str]] | None = (),
     *,
     ranked: bool = False,
 ) -> Impact:
     """`ranked` targets list the most relevant first, and Pages reached from them rank higher."""
-    if top < 1:
-        raise ValueError("Expected a positive page limit")
-    store.check_workspace(conn, cfg)
     targets = [target] if isinstance(target, str) else target
     # A route names its Page, never a row filed by its old name (test_named_id_route_joins_browser_knowledge).
     names = {
@@ -496,7 +495,7 @@ def compute_impact(
     full_scan = not ok
     raw_edges: list[tuple[int, int, str]]
     if full_scan:
-        t.hydrate_all()
+        t.hydrate()
         raw_edges = [
             (src, dst, kind)
             for src, dst, kind in t.cur.execute("SELECT src,dst,kind FROM code_edges ORDER BY src,dst")
@@ -721,16 +720,10 @@ def compute_impact(
     if overflow:
         t.notes.add("partial: paths deeper than 6 links not checked. Check source.")
     shown_pages = {p["node_id"]: p["route_pattern"] for p in chosen if p["node_id"]}
+    t.load_summaries(shown_pages, details=declared is not None)
     chain, rules = t.format_chain(markers, shown_pages)
-    prerequisites = t.prerequisites(shown_pages, declared)
-    components = dict(
-        conn.execute(
-            """SELECT pn.page_id, min(n.repo_id || ':' || n.rel_path || ':' || n.line) FROM page_nodes pn
-               JOIN code_edges e ON e.src=pn.node_id AND e.kind='render' JOIN code_nodes n ON n.node_id=e.dst
-               WHERE pn.page_id IN (SELECT value FROM json_each(?)) GROUP BY pn.page_id""",
-            (store._ids(p["page_id"] for p in chosen),),
-        )
-    )
+    prerequisites = t.prerequisites(shown_pages, declared) if declared is not None else ()
+    components = _components(conn, chosen) if declared is not None else {}
     impacted = tuple(
         ImpactedPage(
             p["page_id"],

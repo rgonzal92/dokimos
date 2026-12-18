@@ -423,3 +423,59 @@ def test_wide_fallback_matches_the_bounded_walk(tmp_path: Path) -> None:
     bounded, wide = results
     assert [(p.route_pattern, p.reason) for p in bounded.pages] == [("/home", "Home → Panel → Leaf")]
     assert wide == bounded
+
+
+@pytest.mark.parametrize("target", ["/orders", "/api/status"])
+def test_impact_reads_each_summary_once(tmp_path: Path, target: str) -> None:
+    from collections import Counter
+
+    cfg = workspace(tmp_path)
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        summaries = {row[0] for row in conn.execute("SELECT attrs FROM code_nodes")}
+        reads: Counter[str] = Counter()
+
+        def record(raw: bytes) -> str:
+            text = raw.decode()
+            if text in summaries:
+                reads[text] += 1
+            return text
+
+        conn.text_factory = record
+        result = compute_impact(conn, cfg, target)
+        assert result.pages and result.rules
+        assert max(reads.values()) == 1
+
+
+def test_impact_report_skips_packet_only_queries(tmp_path: Path) -> None:
+    from dokimos.surface.map_report import impact_report
+
+    cfg = workspace(tmp_path)
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        conn.execute("UPDATE code_nodes SET attrs='unreadable' WHERE name='StatusBadge'")
+        sql: list[str] = []
+        conn.set_trace_callback(sql.append)
+        report = impact_report(conn, cfg, "/orders")
+        assert "StatusBadge" in report and "Code max 8" in report
+        assert not any("GROUP BY pn.page_id" in query for query in sql)
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ("UPDATE repos SET root='moved'", "Repository drift"),
+        ("DROP INDEX reverse_edges", "Missing edge index"),
+        ("DELETE FROM meta WHERE key='knowledge:generation'", "Refresh application extraction"),
+        ("UPDATE meta SET value='1' WHERE key='knowledge:revision'", "Refresh application extraction"),
+    ],
+)
+def test_standalone_readers_reject_invalid_workspaces(tmp_path: Path, change: str, reason: str) -> None:
+    cfg = workspace(tmp_path)
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        conn.execute(change)
+        with pytest.raises(ValueError, match=reason):
+            codemap_store.read_declarations(conn, cfg)
+        with pytest.raises(ValueError, match=reason):
+            compute_impact(conn, cfg, "/orders")
