@@ -170,7 +170,8 @@ def test_mutation_report_targets_only_changed_functions(tmp_path: Path) -> None:
     assert updated == ["dokimos.core.x_kept__mutmut_*", *listed]
 
 
-def test_mutation_retries_use_only_matching_inputs(tmp_path: Path) -> None:
+@pytest.fixture
+def mutation_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     import os
 
     from sample_code import fixture_git
@@ -179,7 +180,7 @@ def test_mutation_retries_use_only_matching_inputs(tmp_path: Path) -> None:
     script.parent.mkdir()
     script.write_bytes((ROOT / "scripts/mutate-changed").read_bytes())
     project = tmp_path / "pyproject.toml"
-    project.write_text('[tool.mutmut]\nsource_paths = ["src/dokimos"]\nalso_copy = ["lib"]\n')
+    project.write_text('[tool.mutmut]\nsource_paths = ["src/dokimos"]\nalso_copy = ["lib", "uv.lock"]\n')
     package = tmp_path / "lib/dokimos"
     package.mkdir(parents=True)
     other = package / "other.py"
@@ -195,9 +196,12 @@ def test_mutation_retries_use_only_matching_inputs(tmp_path: Path) -> None:
     test.write_text("def test_answer(): assert True\n")
     uv = tmp_path / "uv"
     uv.write_text(f"""#!{sys.executable}
-import sys, tomllib
+import os, sys, tomllib
 from pathlib import Path
-if 'run' in sys.argv[sys.argv.index('mutmut')+1:]:
+state = os.getenv('FAKE_STATE', 'killed')
+if 'python' in sys.argv:
+    print(os.getenv('RUNTIME', 'Python 3.12 mutmut 3.10'))
+elif 'run' in sys.argv[sys.argv.index('mutmut')+1:]:
     config = tomllib.loads(Path('pyproject.toml').read_text())['tool']['mutmut']
     expected = ['src/dokimos/__init__.py']
     if 'dokimos.other.x_other__mutmut_*' in sys.argv:
@@ -206,23 +210,101 @@ if 'run' in sys.argv[sys.argv.index('mutmut')+1:]:
     assert Path('src/dokimos/other.py').exists()
     Path('mutants').mkdir(exist_ok=True)
     Path('mutants/mutmut-stats.json').touch()
+    print('Mutant results')
+    print('--------------')
+    print('🙁 dokimos.x_answer__mutmut_1')
+    if 'dokimos.x_quiet__mutmut_*' in sys.argv:
+        print('🫥 dokimos.x_quiet__mutmut_1')
+    if state == 'partial':
+        print('🎉 dokimos.x_answer__mutmut_2')
+elif 'show' in sys.argv:
+    if state == 'missing-diff':
+        sys.exit(1)
+    print('# dokimos.x_answer__mutmut_1: survived')
+    print('--- src/dokimos/__init__.py')
+    print('+++ src/dokimos/__init__.py')
+    print('@@ -1 +1 @@')
+    print('-def answer(): return 1')
+    print('+def answer(): return 2')
 else:
-    print('dokimos.x_answer__mutmut_1: killed')
+    print('dokimos.x_answer__mutmut_1:', 'survived' if state in ('partial', 'missing-diff') else state)
+    print('dokimos.x_quiet__mutmut_1: no tests')
 """)
     uv.chmod(0o700)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    return tmp_path
 
-    def run(base: str = "HEAD") -> str:
-        env = dict(os.environ, PATH=f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
-        return subprocess.check_output(  # noqa: S603 - isolated script with a local uv stand-in
-            [sys.executable, "-I", str(script), base], env=env, text=True, timeout=10
-        )
 
-    assert "Discovering tests" in run()
-    assert "Reusing test discovery" in run()
-    assert "Discovering tests" in run("HEAD^")
-    assert "Discovering tests" in run()
+def run_mutation(root: Path, base: str = "HEAD") -> str:
+    return subprocess.check_output(  # noqa: S603 - isolated script with a local uv stand-in
+        [sys.executable, "-I", str(root / "scripts/mutate-changed"), base], text=True, timeout=10
+    )
+
+
+def test_mutation_retries_use_only_matching_inputs(
+    mutation_project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sample_code import fixture_git
+
+    root = mutation_project
+    linked = root / "linked"
+    module = root / "lib/dokimos/__init__.py"
+    test = root / "tests/test_answer.py"
+    fixture_git(root, "worktree", "add", "--detach", str(linked))
+    (linked / "lib/dokimos/__init__.py").write_bytes(module.read_bytes())
+    (linked / "tests").mkdir()
+    (linked / "tests/test_answer.py").write_bytes(test.read_bytes())
+    monkeypatch.setenv("FAKE_STATE", "survived")
+    fresh = run_mutation(root)
+    assert "Discovering tests" in fresh
+    assert "+def answer(): return 2" in fresh
+    monkeypatch.delenv("FAKE_STATE")
+    cached = run_mutation(linked)
+    assert cached == "Reusing mutation results.\n" + fresh.split("\n", 2)[2]
+    assert not (linked / "mutants/changed").exists()
+    assert "Discovering tests" in run_mutation(root, "HEAD^")
+    assert "Reusing mutation results" in run_mutation(root)
     test.unlink()
-    assert "Discovering tests" in run()
+    assert "Discovering tests" in run_mutation(root)
     module.write_text("def answer(): return 2\n")
-    assert "Discovering tests" in run()
-    assert "only_mutate" not in project.read_text()
+    assert "Discovering tests" in run_mutation(root)
+    (root / "uv.lock").write_text("version = 1")
+    assert "Discovering tests" in run_mutation(root)
+    monkeypatch.setenv("RUNTIME", "Python 3.12 mutmut 3.11")
+    assert "Discovering tests" in run_mutation(root)
+    assert "only_mutate" not in (root / "pyproject.toml").read_text()
+
+
+def test_damaged_mutation_report_runs_again(mutation_project: Path) -> None:
+    first = run_mutation(mutation_project)
+    (report,) = (mutation_project / ".git/dokimos-mutations").iterdir()
+    assert not report.stat().st_mode & 0o077
+    report.write_bytes(report.read_bytes()[:-1])
+    retried = run_mutation(mutation_project)
+    assert "Reusing test discovery" in retried
+    assert first.splitlines()[-1] in retried
+
+
+def test_mutation_targets_in_the_same_file_share_discovery_only(mutation_project: Path) -> None:
+    from sample_code import fixture_git
+
+    module = mutation_project / "lib/dokimos/__init__.py"
+    module.write_text("def quiet(): return 1\n")
+    fixture_git(mutation_project, "add", str(module))
+    fixture_git(mutation_project, "commit", "-m", "add quiet")
+    module.write_text("def quiet(): return 1\ndef answer(): return 1\n")
+    assert "x_quiet" not in run_mutation(mutation_project)
+    both = run_mutation(mutation_project, "HEAD^")
+    assert "Reusing test discovery" in both
+    assert "No in-process test reaches:\n  dokimos.x_quiet" in both
+
+
+@pytest.mark.parametrize("state", ["partial", "not checked", "missing-diff"])
+def test_incomplete_mutation_runs_are_retried(
+    mutation_project: Path, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    monkeypatch.setenv("FAKE_STATE", state)
+    with pytest.raises(subprocess.CalledProcessError):
+        run_mutation(mutation_project)
+    monkeypatch.delenv("FAKE_STATE")
+    assert "Discovering tests" in run_mutation(mutation_project)

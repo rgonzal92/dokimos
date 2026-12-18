@@ -19,12 +19,15 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import tomllib
 from contextlib import suppress
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 WORK = ROOT / "mutants" / "changed"
+STAMP = WORK / ".dokimos-inputs"
+UV = ["uv", "run", "--no-sync", "--project", str(ROOT)]
 SHOWN = 20
 
 
@@ -86,8 +89,7 @@ def targets(base: str) -> dict[str, list[str]]:
     return found
 
 
-def prepare(files: list[str], workers: str) -> str:
-    """Keep a single isolated mutmut project. Deleted inputs must disappear on the next run."""
+def snapshot(files: list[str], workers: str) -> tuple[str, str, dict[str, tuple[bytes, int]]]:
     project = (ROOT / "pyproject.toml").read_text()
     config = project.replace("[tool.mutmut]", f"[tool.mutmut]\nonly_mutate = {json.dumps(files)}", 1)
     config = re.sub(
@@ -101,43 +103,51 @@ def prepare(files: list[str], workers: str) -> str:
         if option in options and options[option] != ["-n", workers]:
             sys.exit(f"Cannot set the worker limit for {option}.")
     inputs = options["also_copy"]
-    digest = hashlib.sha256(config.encode())
-    for name in ("UV_PROJECT_ENVIRONMENT", "UV_PYTHON", "PYTHONPATH", "PYTEST_ADDOPTS"):
-        digest.update(os.getenv(name, "").encode() + b"\0")
+    probe = (
+        "import sys, platform, importlib.metadata as m; "
+        "print(sys.version, platform.platform(), sorted((d.name, d.version) for d in m.distributions()))"
+    )
+    runtime = subprocess.check_output([*UV, "python", "-c", probe], cwd=ROOT)  # noqa: S603 - fixed probe
+    env = {k: v for k, v in os.environ.items() if k.startswith(("PYTHON", "PYTEST", "MUTMUT", "UV_PYTHON"))}
+    env["UV_PROJECT_ENVIRONMENT"] = os.getenv("UV_PROJECT_ENVIRONMENT", "")
+    digest = hashlib.sha256(json.dumps([config, workers, env], sort_keys=True).encode() + runtime)
     paths = git("ls-files", "-co", "--exclude-standard", "-z", "--", "tests", *inputs)
-    sources = []
+    sources = {}
     for rel in sorted(set(paths.split("\0")) - {""}):
         path = ROOT / rel
         if path.is_file():
             if not path.resolve().is_relative_to(ROOT):
                 sys.exit(f"Refusing to copy a file outside the checkout: {rel}")
-            with path.open("rb") as stream:
-                content = hashlib.file_digest(stream, "sha256")
-            digest.update(rel.encode() + b"\0" + path.stat().st_mode.to_bytes(4) + content.digest())
-            sources.append(rel)
-    key = digest.hexdigest()
-    stamp = WORK / ".dokimos-inputs"
+            content, mode = path.read_bytes(), path.stat().st_mode
+            digest.update(rel.encode() + b"\0" + mode.to_bytes(4) + hashlib.sha256(content).digest())
+            sources[rel] = content, mode
+    return digest.hexdigest(), config, sources
+
+
+def prepare(key: str, config: str, sources: dict[str, tuple[bytes, int]]) -> None:
+    """Keep a single isolated mutmut project. Deleted inputs must disappear on the next run."""
     if WORK.exists():
-        if WORK.is_symlink() or stamp.is_symlink() or not stamp.is_file():
+        if WORK.is_symlink() or STAMP.is_symlink() or not STAMP.is_file():
             sys.exit(f"Refusing to replace an unknown directory: {WORK}")
-        if stamp.read_text() == key and (WORK / "mutants/mutmut-stats.json").is_file():
+        if STAMP.read_text() == key and (WORK / "mutants/mutmut-stats.json").is_file():
             print("Reusing test discovery.")
-            return key
+            STAMP.write_text("")
+            return
         shutil.rmtree(WORK)
     WORK.mkdir(mode=0o700)
-    stamp.touch()
-    for rel in sources:
+    STAMP.touch()
+    for rel, (content, mode) in sources.items():
         target = WORK / rel
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(ROOT / rel, target)
+        target.write_bytes(content)
+        target.chmod(mode)
     (WORK / "pyproject.toml").write_text(config)
     (WORK / "src").symlink_to("lib")
     print("Discovering tests.")
-    return key
 
 
 def mutmut(locks: tuple[int, int], *args: str) -> subprocess.CompletedProcess[str]:
-    command = ["uv", "run", "--no-sync", "--project", str(ROOT), "mutmut", *args]
+    command = [*UV, "mutmut", *args]
     # The worker keeps both locks even if the script itself is killed.
     with subprocess.Popen(  # noqa: S603 - fixed command
         command,
@@ -158,7 +168,7 @@ def mutmut(locks: tuple[int, int], *args: str) -> subprocess.CompletedProcess[st
         return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
 
-def report(wanted: list[str], workers: str, locks: tuple[int, int]) -> int:
+def report(wanted: list[str], workers: str, locks: tuple[int, int], cache: Path, key: str) -> int:
     count = f"{len(wanted)} changed function" + ("s" if len(wanted) != 1 else "")
     print(f"Mutating {count}.", flush=True)
     run = mutmut(locks, "run", "--max-children", workers, *wanted)
@@ -175,19 +185,41 @@ def report(wanted: list[str], workers: str, locks: tuple[int, int]) -> int:
         print("Could not read mutation results. Check the error above and rerun scripts/mutate-changed.")
         return 1
     results = [line.strip().rsplit(": ", 1) for line in result.stdout.splitlines()]
+    if any(len(row) != 2 for row in results):
+        sys.exit("Cannot parse mutation results. Rerun scripts/mutate-changed.")
     mine = [(name, state) for name, state in results if any(fnmatch.fnmatch(name, w) for w in wanted)]
+    # mutmut can exit zero on interruption. Match its selected mutants against the saved verdicts.
+    footer = run.stdout.partition("Mutant results\n--------------\n")[2]
+    expected = [line.partition(" ")[2] for line in footer.strip().splitlines()]
+    names = {name for name, _ in mine}
+    if not mine or len(names) != len(mine) or (footer and sorted(names) != sorted(expected)):
+        sys.exit("Incomplete mutation results. Rerun scripts/mutate-changed.")
+    if any(state in {"not checked", "check was interrupted by user"} for _, state in mine):
+        sys.exit("Mutation run interrupted. Rerun scripts/mutate-changed.")
     survived = [name for name, state in mine if state == "survived"]
     untested = sorted({name.rsplit("__mutmut_", 1)[0] for name, state in mine if state == "no tests"})
-    print(f"{len(mine)} changes in {count}, {len(survived)} survived.")
+    lines = [f"{len(mine)} changes in {count}, {len(survived)} survived."]
     for name in survived[:SHOWN]:
-        print(mutmut(locks, "show", name).stdout.strip(), end="\n\n")
+        detail = mutmut(locks, "show", name)
+        if detail.returncode or not detail.stdout.startswith(f"# {name}: survived\n"):
+            sys.exit(f"Could not read the mutation diff for {name}. Rerun scripts/mutate-changed.")
+        lines.extend([detail.stdout.strip(), ""])
     if len(survived) > SHOWN:
-        print(f"... {len(survived) - SHOWN} more. Run this from the project root:")
-        print("uv run --no-sync --directory mutants/changed --project ../.. mutmut results")
+        lines.extend(["Other survivors:", *survived[SHOWN:]])
     if untested:
-        print("No in-process test reaches:", *untested, sep="\n  ")
+        lines.append("\n  ".join(["No in-process test reaches:", *untested]))
     if survived or untested:
-        print("For each that matters, add a test that fails on it. Say in the PR why the rest do not matter.")
+        lines.append("For each that matters, add a test that fails on it. Say in the PR why the rest do not matter.")
+    output = "\n".join(lines)
+    print(output)
+    if not footer or any(state not in {"killed", "survived", "no tests"} for _, state in mine):
+        print("Could not confirm all mutations completed. Results will not be reused.")
+        return 0
+    payload = output.encode()
+    with tempfile.NamedTemporaryFile(dir=cache.parent, delete=False) as tmp:
+        tmp.write(hashlib.sha256(cache.name.encode() + payload).digest() + payload)
+    os.replace(tmp.name, cache)
+    STAMP.write_text(key)
     return 0
 
 
@@ -221,11 +253,21 @@ def main(args: list[str]) -> int:
         workers = git("config", "--local", "--default", "4", "--get", "dokimos.mutationWorkers").strip()
         if not workers.isascii() or not workers.isdecimal() or not workers.strip("0"):
             sys.exit("Set dokimos.mutationWorkers to a positive integer with git config --local.")
-        key = prepare(list(files), workers)
-        status = report(wanted, workers, (local.fileno(), lock.fileno()))
-        if not status:
-            (WORK / ".dokimos-inputs").write_text(key)
-        return status
+        directory = common / "dokimos-mutations"
+        directory.mkdir(mode=0o700, exist_ok=True)
+        if directory.is_symlink() or directory.stat().st_mode & 0o077:
+            sys.exit(f"Expected a private mutation cache directory: {directory}")
+        key, config, sources = snapshot(list(files), workers)
+        cache = directory / hashlib.sha256(json.dumps([key, wanted]).encode()).hexdigest()
+        if not cache.is_symlink() and cache.is_file():
+            data = cache.read_bytes()
+            payload = data[32:]
+            if data[:32] == hashlib.sha256(cache.name.encode() + payload).digest():
+                print("Reusing mutation results.")
+                print(payload.decode())
+                return 0
+        prepare(key, config, sources)
+        return report(wanted, workers, (local.fileno(), lock.fileno()), cache, key)
 
 
 if __name__ == "__main__":
