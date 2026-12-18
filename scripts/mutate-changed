@@ -3,6 +3,7 @@
 
 Usage: scripts/mutate-changed [--list] [BASE]
 BASE defaults to origin/main. --list only prints the functions it would test.
+Worktrees take turns with 4 workers by default. Set with git config --local dokimos.mutationWorkers N.
 mutmut works in mutants/changed/, changes one thing at a time (`<` to `<=`, a string to "XX") and runs the
 tests that reach that function. A change no test fails ("survived") is a behavior nothing checks.
 """
@@ -13,10 +14,13 @@ import fnmatch
 import hashlib
 import json
 import os
+import re
 import shutil
+import signal
 import subprocess
 import sys
 import tomllib
+from contextlib import suppress
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -82,11 +86,21 @@ def targets(base: str) -> dict[str, list[str]]:
     return found
 
 
-def prepare(files: list[str]) -> str:
+def prepare(files: list[str], workers: str) -> str:
     """Keep a single isolated mutmut project. Deleted inputs must disappear on the next run."""
     project = (ROOT / "pyproject.toml").read_text()
-    inputs = tomllib.loads(project)["tool"]["mutmut"]["also_copy"]
     config = project.replace("[tool.mutmut]", f"[tool.mutmut]\nonly_mutate = {json.dumps(files)}", 1)
+    config = re.sub(
+        r'(pytest_add_cli_args_(?:clean|stats)_run\s*=\s*\[\s*"-n"\s*,\s*)"[^"]+"',
+        rf'\1"{workers}"',
+        config,
+    )
+    options = tomllib.loads(config)["tool"]["mutmut"]
+    for phase in ("clean", "stats"):
+        option = f"pytest_add_cli_args_{phase}_run"
+        if option in options and options[option] != ["-n", workers]:
+            sys.exit(f"Cannot set the worker limit for {option}.")
+    inputs = options["also_copy"]
     digest = hashlib.sha256(config.encode())
     for name in ("UV_PROJECT_ENVIRONMENT", "UV_PYTHON", "PYTHONPATH", "PYTEST_ADDOPTS"):
         digest.update(os.getenv(name, "").encode() + b"\0")
@@ -122,15 +136,32 @@ def prepare(files: list[str]) -> str:
     return key
 
 
-def mutmut(*args: str) -> subprocess.CompletedProcess[str]:
+def mutmut(locks: tuple[int, int], *args: str) -> subprocess.CompletedProcess[str]:
     command = ["uv", "run", "--no-sync", "--project", str(ROOT), "mutmut", *args]
-    return subprocess.run(command, cwd=WORK, capture_output=True, text=True, check=False)  # noqa: S603 - fixed command
+    # The worker keeps both locks even if the script itself is killed.
+    with subprocess.Popen(  # noqa: S603 - fixed command
+        command,
+        cwd=WORK,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+        pass_fds=locks,
+    ) as process:
+        try:
+            stdout, stderr = process.communicate()
+        except BaseException:
+            if process.returncode is None:
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+            raise
+        return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
 
-def report(wanted: list[str]) -> int:
+def report(wanted: list[str], workers: str, locks: tuple[int, int]) -> int:
     count = f"{len(wanted)} changed function" + ("s" if len(wanted) != 1 else "")
     print(f"Mutating {count}.", flush=True)
-    run = mutmut("run", *wanted)
+    run = mutmut(locks, "run", "--max-children", workers, *wanted)
     if run.returncode:
         if "Stopping early, because we could not find any test case for any mutant." in run.stdout:
             print("No mutations could be matched to tests. Check coverage and mutation directives.")
@@ -138,7 +169,7 @@ def report(wanted: list[str]) -> int:
         print(run.stdout[-2000:], run.stderr[-2000:], sep="\n")
         print("mutmut could not run. Check the failing test or configuration above.")
         return 1
-    result = mutmut("results", "--all", "true")
+    result = mutmut(locks, "results", "--all", "true")
     if result.returncode:
         print(result.stdout[-2000:], result.stderr[-2000:], sep="\n")
         print("Could not read mutation results. Check the error above and rerun scripts/mutate-changed.")
@@ -149,7 +180,7 @@ def report(wanted: list[str]) -> int:
     untested = sorted({name.rsplit("__mutmut_", 1)[0] for name, state in mine if state == "no tests"})
     print(f"{len(mine)} changes in {count}, {len(survived)} survived.")
     for name in survived[:SHOWN]:
-        print(mutmut("show", name).stdout.strip(), end="\n\n")
+        print(mutmut(locks, "show", name).stdout.strip(), end="\n\n")
     if len(survived) > SHOWN:
         print(f"... {len(survived) - SHOWN} more. Run this from the project root:")
         print("uv run --no-sync --directory mutants/changed --project ../.. mutmut results")
@@ -171,13 +202,27 @@ def main(args: list[str]) -> int:
     WORK.parent.mkdir(exist_ok=True)
     if WORK.parent.is_symlink():
         sys.exit("Expected a local mutants directory.")
-    with (WORK.parent / ".changed.lock").open("a") as lock:
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda signum, _: sys.exit(128 + signum))
+    common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir").strip())
+    with (
+        (WORK.parent / ".changed.lock").open("a") as local,
+        (common / "dokimos-mutation.lock").open("a") as lock,
+    ):
+        try:
+            fcntl.flock(local, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit("Another mutation check is running in this checkout. Retry after it finishes.")
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            sys.exit("Another mutation check is running in this checkout. Retry after it finishes.")
-        key = prepare(list(files))
-        status = report(wanted)
+            print("Waiting for another worktree's mutation check to finish.", flush=True)
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        workers = git("config", "--local", "--default", "4", "--get", "dokimos.mutationWorkers").strip()
+        if not workers.isascii() or not workers.isdecimal() or not workers.strip("0"):
+            sys.exit("Set dokimos.mutationWorkers to a positive integer with git config --local.")
+        key = prepare(list(files), workers)
+        status = report(wanted, workers, (local.fileno(), lock.fileno()))
         if not status:
             (WORK / ".dokimos-inputs").write_text(key)
         return status
