@@ -32,6 +32,8 @@ class Impact(msgspec.Struct, frozen=True):
     prerequisites: tuple[str, ...] = ()
     # Routes of affected Pages ranked below the top.
     more: tuple[str, ...] = ()
+    # The shown Page each rule sits under, or "" for none: its Candidate Rules.
+    rule_pages: tuple[str, ...] = ()
 
 
 _WIDE_LIMIT = 1000
@@ -41,22 +43,25 @@ _BIZ_KINDS = frozenset({"render", "store", "operation", "api", "inner"})
 _MATCH_ALL_SQL = (
     "SELECT node_id,kind,name,repo_id,rel_path,line,"
     "CASE WHEN kind='resolver' THEN coalesce(length(attrs),0) NOT BETWEEN 1 AND ? END "
-    "FROM code_nodes WHERE kind!='unresolved'"
+    "FROM code_nodes WHERE kind NOT IN ('unresolved','ui_text')"
 )
 _MATCH_NAME_SQL = (
     "SELECT node_id,kind,name,repo_id,rel_path,line,"
     "CASE WHEN kind='resolver' THEN coalesce(length(attrs),0) NOT BETWEEN 1 AND ? END "
-    "FROM code_nodes WHERE kind!='unresolved' AND name COLLATE NOCASE IN (SELECT value FROM json_each(?))"
+    "FROM code_nodes WHERE kind NOT IN ('unresolved','ui_text')"
+    " AND name COLLATE NOCASE IN (SELECT value FROM json_each(?))"
 )
 _MATCH_PATH_SQL = (
     "SELECT node_id,kind,name,repo_id,rel_path,line,"
     "CASE WHEN kind='resolver' THEN coalesce(length(attrs),0) NOT BETWEEN 1 AND ? END "
-    "FROM code_nodes WHERE kind!='unresolved' AND rel_path IN (SELECT value FROM json_each(?))"
+    "FROM code_nodes WHERE kind NOT IN ('unresolved','ui_text')"
+    " AND rel_path IN (SELECT value FROM json_each(?))"
 )
 _MATCH_REPO_PATH_SQL = (
     "SELECT node_id,kind,name,repo_id,rel_path,line,"
     "CASE WHEN kind='resolver' THEN coalesce(length(attrs),0) NOT BETWEEN 1 AND ? END "
-    "FROM code_nodes WHERE kind!='unresolved' AND repo_id=? AND rel_path=?"
+    "FROM code_nodes WHERE kind NOT IN ('unresolved','ui_text')"
+    " AND repo_id=? AND rel_path=?"
 )
 _BACKWARD_SQL = {
     False: (
@@ -87,6 +92,9 @@ class _ImpactRun:
         self.targets_lower = {s.lower() for s in names}
         self.labels, self.anchors, self.reasons, self.annotated = (dict[int, str]() for _ in range(4))
         self.roots: dict[int, int] = {}
+        # Each start node's earliest target, for ranked targets.
+        self.order: dict[int, int] = {}
+        self.first = {x.lower(): i for i, x in reversed(list(enumerate(targets)))}
         self.declarations: Counter[int] = Counter()
         self.primary, self.reachable = (dict[int, tuple[int, ...]]() for _ in range(2))
         self.notes: set[str] = set()
@@ -157,6 +165,8 @@ class _ImpactRun:
                 self.anchors[node] = shown(f"{repo}:{path}:{line_no}")
             if low in self.targets_lower or path in self.names or f"{repo}:{path}" in self.names:
                 self.start.add(node)
+                keys = (low, path.lower(), f"{repo}:{path}".lower())
+                self.order[node] = min(self.first.get(k, len(self.targets)) for k in keys)
         self.competing = {i for group in definitions.values() if len(group) > 1 for i in group}
         for node in self.competing:
             self.labels[node] += f" ({self.anchors[node]})"
@@ -185,7 +195,7 @@ class _ImpactRun:
         for node, kind, name, unavail in self.cur.execute(
             """SELECT node_id,kind,name,
                CASE WHEN kind='resolver' THEN coalesce(length(attrs),0) NOT BETWEEN 1 AND ? END
-               FROM code_nodes WHERE kind!='unresolved'""",
+               FROM code_nodes WHERE kind NOT IN ('unresolved','ui_text')""",
             (store._MAX_SUMMARY,),
         ):
             if unavail:
@@ -256,15 +266,18 @@ class _ImpactRun:
         return (*claims, *lines, *(line for _, line in sorted(dict.fromkeys(actions))))
 
     def format_chain(
-        self, markers: Callable[..., str], pages: set[int]
-    ) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        self, markers: Callable[..., str], pages: dict[int, str]
+    ) -> tuple[tuple[str, ...], tuple[tuple[str, str], ...]]:
         included = store._ids(self.reachable)
-        chain, rules, constraints = sorted(self.notes), list[tuple[tuple[bool, int], str]](), []
+        chain, rules, constraints = sorted(self.notes), list[tuple[tuple[bool, int], str, str]](), []
         # Conditions nearest a shown Page come first, so a full rules section keeps them.
-        near = self.near = store._paths_from(self.graph, pages)
+        near = self.near = store._paths_from(self.graph, set(pages))
 
         def distance(node: int) -> tuple[bool, int]:
             return node not in near, len(near.get(node) or self.reachable[node])
+
+        def page(node: int) -> str:
+            return pages[near[node][0]] if node in near else ""
 
         direct: list[tuple[int, str]] = []
         matches: list[tuple[str, str]] = []
@@ -282,10 +295,10 @@ class _ImpactRun:
                     chain.extend(store._api_callers(self.conn, row["node_id"], endpoint))
             if row["kind"] == "guard":
                 rule = describe_rule("", "guard", row["name"])
-                rules.append((distance(row["node_id"]), f"{rule} ({anchor})"))
+                rules.append((distance(row["node_id"]), page(row["node_id"]), f"{rule} ({anchor})"))
                 continue
             if row["kind"] in {"flag", "query_param", "storage_key"}:
-                rules.append((distance(row["node_id"]), label))
+                rules.append((distance(row["node_id"]), page(row["node_id"]), label))
                 continue
             node, conditions = row["node_id"], {}
             if node in self.roots:
@@ -324,15 +337,26 @@ class _ImpactRun:
                 chain.append(line)
         chain[len(self.notes) : len(self.notes)] = [line for _, line in sorted(matches)]
         chain[:0] = [line for _, line in sorted(direct)]
-        for repo, path, line, field, rule, value in self.conn.execute(
-            """SELECT repo_id,rel_path,line,field,rule,value
+        for node, repo, path, line, field, rule, value in self.conn.execute(
+            """SELECT node_id,repo_id,rel_path,line,field,rule,value
             FROM schema_constraints JOIN code_nodes USING(node_id)
             WHERE node_id IN (SELECT value FROM json_each(?)) ORDER BY repo_id,rel_path,line,field,rule""",
             (included,),
         ):
-            constraints.append(f"{describe_rule(field, rule, value)} ({shown(f'{repo}:{path}:{line}')})")
+            anchor = shown(f"{repo}:{path}:{line}")
+            constraints.append((page(node), f"{describe_rule(field, rule, value)} ({anchor})"))
+        # A shown Page's own route conditions, such as a role gate, lead its other rules.
+        for node, repo, path, attrs in self.conn.execute(
+            "SELECT node_id,repo_id,rel_path,attrs FROM code_nodes "
+            "WHERE node_id IN (SELECT value FROM json_each(?))",
+            (store._ids(pages),),
+        ):
+            for effect in symbol.effects if (symbol := store._safe_symbol(attrs)) else ():
+                if effect.action == "renders" and effect.when:
+                    anchor = shown(f"{repo}:{path}:{effect.line}")
+                    rules.append(((False, 0), pages[node], f"{describe_effect(effect)[0]} ({anchor})"))
         # Field Constraints lead: they seed validation cases.
-        return tuple(chain), (*constraints, *(line for _, line in sorted(rules, key=lambda r: r[0])))
+        return tuple(chain), (*constraints, *(r[1:] for r in sorted(rules, key=lambda r: r[0])))
 
 
 def compute_impact(
@@ -341,7 +365,10 @@ def compute_impact(
     target: str | list[str],
     top: int = 10,
     declared: Sequence[tuple[Entry, str]] = (),
+    *,
+    ranked: bool = False,
 ) -> Impact:
+    """`ranked` targets list the most relevant first, and Pages reached from them rank higher."""
     if top < 1:
         raise ValueError("Expected a positive page limit")
     store.check_workspace(conn, cfg)
@@ -593,7 +620,7 @@ def compute_impact(
     consumers = Counter(
         node for _, node in {(p["page_id"], n) for p in pages for n in shared.get(p["node_id"], {})}
     )
-    ranked = []
+    found = []
     for i, p in enumerate(pages):
         root = p["node_id"]
         paths = (
@@ -607,7 +634,8 @@ def compute_impact(
             if root in rev_start
             else {}
         )
-        choices = [(1, len(paths[hit]) - 1, paths[hit], hit) for hit in t.start & paths.keys()]
+        hits = t.start & paths.keys()
+        choices = [(1, len(paths[hit]) - 1, paths[hit], hit) for hit in hits]
         if p["route_pattern"] in names:
             choices.append((0, 0, (root,) if root else (), root))
         for hit, path_to in shared.get(root, {}).items():
@@ -615,11 +643,13 @@ def compute_impact(
                 choices.append((2, len(path_to) + len(forward[hit]) - 2, path_to, hit))
         if choices:
             tier, length, steps, via = min(choices)
-            ranked.append((tier, length, -p["churn_30d"], p["route_pattern"], i, steps, via))
+            # A Page reaching more of the leading ranked targets comes first.
+            score = -sum(1 / (1 + o) for o in {t.order[h] for h in hits if h in t.order}) if ranked else 0
+            found.append((tier, score, length, -p["churn_30d"], p["route_pattern"], i, steps, via))
     chosen: list[sqlite3.Row] = []
     related, relevant = set(t.start), set(t.start)
     more: list[str] = []
-    for tier, _, _, route, i, steps, via in sorted(ranked):
+    for tier, _, _, _, route, i, steps, via in sorted(found):
         page = pages[i]
         if len(chosen) == top:
             if page["page_id"] not in t.reasons:
@@ -670,7 +700,7 @@ def compute_impact(
     if overflow:
         t.notes.add("partial: paths deeper than 6 links not checked. Check source.")
     shown_pages = {p["node_id"]: p["route_pattern"] for p in chosen if p["node_id"]}
-    chain, rules = t.format_chain(markers, set(shown_pages))
+    chain, rules = t.format_chain(markers, shown_pages)
     prerequisites = t.prerequisites(shown_pages, declared)
     components = dict(
         conn.execute(
@@ -691,4 +721,11 @@ def compute_impact(
         )
         for p in chosen
     )
-    return Impact(impacted, chain, rules, prerequisites, tuple(dict.fromkeys(more)))
+    return Impact(
+        impacted,
+        chain,
+        tuple(line for _, line in rules),
+        prerequisites,
+        tuple(dict.fromkeys(more)),
+        tuple(route for route, _ in rules),
+    )

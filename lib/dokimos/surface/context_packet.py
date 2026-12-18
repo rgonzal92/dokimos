@@ -23,22 +23,46 @@ SECTIONS = (
     ("Touched Files", 450),
     ("Impacted Pages & Iframes (with sample URLs)", 1000),
     ("Component-to-Backend Chain (repo:path:line)", 1000),
-    ("Validation Constraints, Guards & Feature Flags (Edge-Case Seeds)", 850),
+    ("Candidate Rules by Page (Constraints, Conditions & Flags; Edge-Case Seeds)", 850),
     ("Rules and Prerequisites", 1340),
     ("Cached Locators (effects unknown)", 400),
     ("Known Open Findings", 250),
 )
 
 
-def _fit_rules(lines: list[str], size: int) -> list[str]:
-    """Keep whole leading lines within `size` and say how many rules were left out."""
+def _fit_rules[T](
+    lines: list[T], size: int, render: Callable[[list[T]], list[str]] | None = None
+) -> list[str]:
+    """Keep whole leading rules within `size` and say how many were left out."""
+    shown = render or (lambda kept: [str(x) for x in kept])
     lines = [x for x in lines if x]
-    # fence also stops at 55 lines, so leave room for the notice.
     for keep in range(min(len(lines), 54), -1, -1):
         notice = [f"{len(lines) - keep} more rules: run trace"] if keep < len(lines) else []
-        if len("\n".join(map(evidence_text, [*lines[:keep], *notice]))) <= size:
-            return [*lines[:keep], *notice]
-    return lines
+        out = [*shown(lines[:keep]), *notice]
+        # fence also stops at 55 lines.
+        if len(out) < 55 and len("\n".join(map(evidence_text, out))) <= size:
+            return out
+    return []
+
+
+def _candidate_rules(warning: str, impact: store.Impact, size: int) -> list[str]:
+    """Candidate Rules under each shown Page. Higher-ranked Pages keep more of theirs."""
+    groups: dict[str, list[str]] = {page.route_pattern: [] for page in impact.pages}
+    for route, line in zip(impact.rule_pages, impact.rules, strict=True):
+        groups.setdefault(route, []).append(line)
+    # Page j's rule i takes turn i + j, so each Page keeps one more rule than the next.
+    order = sorted((i + j, j, i) for j, g in enumerate(groups.values()) for i in range(len(g)))
+    routes = list(groups)
+    turns = [(routes[j], groups[routes[j]][i]) for _, j, i in order]
+
+    def render(kept: list[tuple[str, str]]) -> list[str]:
+        out = [warning] if warning else []
+        for route in groups:
+            if lines := ["  " + x for r, x in kept if r == route]:
+                out += [route or "Other matched code", *lines]
+        return out
+
+    return _fit_rules(turns, size, render)
 
 
 def _fit_pages(entries: list[tuple[str, list[str]]], more: tuple[str, ...], size: int) -> list[str]:
@@ -85,9 +109,22 @@ def _touched(config: WorkspaceConfig, key: str, run_git: GitRunner | None = None
     return sorted(paths)
 
 
+# Filler words that would match code by chance.
+_STOPWORDS = frozenset(
+    """about above after again all also and any are because been before being below but can cannot
+    could did does doing done down each either even ever every few for from further had has have having
+    her here hers him his how into its itself just let like may might more most must need not now off
+    once only other our out over own same she should since some such than that the their them then there
+    these they this those through too under until upon use used user users very via want was way were
+    what when where which while who whom why will with within without would yet you your""".split()
+)
+
+
 def _matches(conn: sqlite3.Connection, ticket: Ticket) -> list[str]:
-    keywords = re.findall(r"[a-zA-Z]\w{2,}", ticket.summary + " " + ticket.criteria)
-    query = " OR ".join(f'"{word}"' for word in dict.fromkeys(keywords[:40]))
+    """Files whose names or UI Text share words with the whole ticket."""
+    text = " ".join((ticket.summary, ticket.criteria, ticket.description))
+    words = [w for w in re.findall(r"[a-zA-Z]\w{2,}", text) if w.lower() not in _STOPWORDS]
+    query = " OR ".join(f'"{word}"' for word in dict.fromkeys(w.lower() for w in words[:400]))
     return store.keyword_matches(conn, query) if query else []
 
 
@@ -230,10 +267,12 @@ def _render(
 ) -> str:
     """`missing` is None except for changes since a base; then it names repositories without it."""
     has_map = map_state.kind in ("synced", "saved", "fallback") and conn is not None and bool(config.repos)
+    # Pasted text without a key is matched like a ticket.
+    wording = bool(key) or paste is not None and missing is None
     targets = touched or (
-        _matches(conn, ticket) if has_map and conn is not None and key and not ticket.failed else []
+        _matches(conn, ticket) if has_map and conn is not None and wording and not ticket.failed else []
     )
-    if not key and missing is None:
+    if not wording and missing is None:
         targets = [target]
     impact, unread = store.Impact(), ""
     if has_map and conn is not None:
@@ -241,7 +280,8 @@ def _render(
             entries = store.read_declarations(conn, config)
         except (ValueError, OSError):
             entries, unread = [], "Declarations unreadable. Run trace."
-        impact = store.compute_impact(conn, config, targets, declared=entries)
+        ranked = wording and not touched
+        impact = store.compute_impact(conn, config, targets, declared=entries, ranked=ranked)
     brief = []
     if (key or paste is not None) and not ticket.failed:
         state = (
@@ -280,9 +320,9 @@ def _render(
                 f"{route} {ident} {title}" for ident, title in open_findings_for_page(conn, page.page_id)
             )
     files = [*touched, missing or ""]
-    if key and targets and not touched:
+    if wording and targets and not touched:
         files = ["Keyword matches only. Impact is tentative.", *dict.fromkeys(targets)]
-    rules = _fit_rules([map_state.warning, *impact.rules], SECTIONS[4][1])
+    rules = _candidate_rules(map_state.warning, impact, SECTIONS[4][1])
     prerequisites = _fit_rules([unread, *impact.prerequisites], SECTIONS[5][1])
     pages = _fit_pages(shown, impact.more, SECTIONS[2][1])
     bodies = (brief, files, pages, impact.chain, rules, prerequisites, controls, bugs)

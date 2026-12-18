@@ -42,6 +42,8 @@ _MOD_KINDS = frozenset("component store symbol operation fragment function ts_en
 _LOCAL_KINDS = frozenset("guard flag storage_key query_param".split())
 _FILE_ONLY_KINDS = frozenset("component function store symbol ts_enum value".split())
 _VALUE_KINDS = frozenset({"ts_enum", "value"})
+# Rows that only help keyword search and never link to code.
+_SEARCH_ONLY_KINDS = frozenset({"unresolved", "ui_text"})
 _DELTA_SKIP_KINDS = frozenset({"operation", "fragment", "resolver", "registration", "api"})
 _SOURCE_EXTS = (".ts", ".tsx", ".js", ".jsx", ".cs", ".graphql", ".gql")
 _CODE_NODE_TRIGGERS = (
@@ -432,8 +434,10 @@ def prepare_sync(
 
 
 def keyword_matches(conn: sqlite3.Connection, query: str, limit: int = 12) -> list[str]:
+    """Files with the best-ranked matching name or UI Text first."""
     sql = """SELECT repo_id||':'||rel_path FROM code_fts JOIN code_nodes ON node_id=code_fts.rowid
-             WHERE code_fts MATCH ? AND kind NOT IN ('unresolved','function') ORDER BY rank LIMIT ?"""
+             WHERE code_fts MATCH ? AND kind NOT IN ('unresolved','function')
+             GROUP BY repo_id,rel_path ORDER BY min(rank) LIMIT ?"""
     return [r[0] for r in conn.execute(sql, (query, limit))]
 
 
@@ -774,7 +778,7 @@ def _load_symbols(
     ):
         item = decode(data)
         kind = item.kind
-        if kind == "unresolved":
+        if kind in _SEARCH_ONLY_KINDS:
             continue
         # Never group a forwarding call that has evidence attached to its own definition.
         if item.forwards and f"{repo}:{path}#{item.name}" in anchors:
@@ -833,6 +837,8 @@ def _match_pool(
     matches = set()
     for n in pool:
         dest = nodes[n]
+        if dest.kind == "ui_text":
+            continue
         if instance and dest.kind not in {"component", "store"}:
             continue
         if dest.kind in _VALUE_KINDS and not allow_values:

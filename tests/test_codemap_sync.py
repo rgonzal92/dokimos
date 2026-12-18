@@ -1288,6 +1288,36 @@ export function Panel() {
     assert whens == {'(user.role !== "admin")', "(user.plan === ?)"}
 
 
+def test_visible_labels_and_messages_become_ui_text() -> None:
+    symbols, _, _ = sync.parse_file(
+        "Admin.tsx",
+        "frontend",
+        """export function Admin() {
+  const save = () => { if (!ok) return setError('Could not save. Try again.'); toast("Saved " + n + " min") }
+  console.error("Debug only text")
+  return <form className="settings-form">
+    <input aria-label="Offline threshold" placeholder="Minutes" title="Whole minutes" />
+    <input aria-label="Enter your password" />
+    <button disabled={saving}>Save   changes</button>
+    <span>{count}</span> <i> 42 </i>
+  </form>
+}""",
+    )
+    texts = {(item.name, item.line) for item in symbols if item.kind == "ui_text"}
+    assert texts == {
+        ("Could not save. Try again.", 2),
+        ("Saved min", 2),
+        ("Offline threshold", 5),
+        ("Minutes", 5),
+        ("Whole minutes", 5),
+        ("Save changes", 7),
+    }
+    many = "".join(f"<p>Label number {'x' * 200 if i == 0 else i}</p>" for i in range(200))
+    symbols, _, _ = sync.parse_file("Big.tsx", "frontend", f"export const Big = () => <>{many}</>")
+    names = [item.name for item in symbols if item.kind == "ui_text"]
+    assert 0 < len(names) <= 60 and max(map(len, names)) <= 80
+
+
 def test_role_helpers_and_permission_calls_become_conditions() -> None:
     _, helpers = _rules(
         "accounts.ts",

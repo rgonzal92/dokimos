@@ -17,6 +17,7 @@ from dokimos.codemap.ts._modules import (
     gql_literal,
 )
 from dokimos.core.models import Effect, Symbol, package_import
+from dokimos.core.sanitize import LONG_NUM, PRIVATE
 
 READS = {
     "flag": re.compile(
@@ -51,6 +52,13 @@ _REGISTER_RULES = {
     "pattern": "regex",
 }
 _CONTROL_STATES = frozenset({"disabled", "readOnly", "hidden"})
+# UI Text: visible labels, and string messages passed to calls that show them.
+_TEXT_ATTRS = frozenset({"aria-label", "placeholder", "title", "alt", "label"})
+_MESSAGE_SINK = re.compile(
+    r"(?:\w+\.)*(?:toast|notify|message|notification|snackbar|enqueueSnackbar)(?:\.\w+)?"
+    r"|alert|confirm|set\w*(?:Error|Message|Notice|Status|Toast)"
+)
+_TEXT_LIMIT, _TEXT_LENGTH = 60, 80
 _FN_KINDS = frozenset({"function_declaration", "function_expression", "arrow_function"})
 _OWNER_KINDS = frozenset({"function_declaration", "class_declaration", "variable_declarator"})
 _DECL_KINDS = (
@@ -241,6 +249,16 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
                 fact.guards = tuple(sorted(members))
             item.effects.append(fact)
 
+    texts: list[Symbol] = []
+
+    def add_text(text: str, found: SgNode) -> None:
+        text = " ".join(text.split())
+        if len(text) > _TEXT_LENGTH:
+            text = text[:_TEXT_LENGTH].rpartition(" ")[0] or text[:_TEXT_LENGTH]
+        private = PRIVATE.search(text) or LONG_NUM.search(text)
+        if len(texts) < _TEXT_LIMIT and re.search(r"[^\W\d_]", text) and not private:
+            texts.append(Symbol("ui_text", text, found.range().start.line + 1))
+
     def add_condition(item: Symbol, found: SgNode, text: str = "") -> None:
         text = text or "(" + " ".join(found.text().split()) + ")"
         item.refs.append(("guard", text))
@@ -373,6 +391,8 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
                 called = fn_node.text() if fn_node else ""
                 if has_owner and not skip_route and _PERMISSION_CALL.fullmatch(called):
                     add_condition(owner, node)
+                if _MESSAGE_SINK.fullmatch(called) and (args := behavior.arguments(node)):
+                    add_text(" ".join(x.text() for x in args[0].find_all(kind="string_fragment")), node)
                 if called.rpartition(".")[2] == "register":
                     _register_rules(owner, behavior.arguments(node))
                 if not has_owner and (called == "fetch" or called.startswith("axios.")):
@@ -464,9 +484,14 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
                 if raw_key in ("element", "Component"):
                     in_pair_route = True
 
+        elif kind == "jsx_text":
+            add_text(node.text(), node)
+
         elif kind == "jsx_attribute":
+            ch = node.children()
+            if ch[0].text() in _TEXT_ATTRS and ch[-1].kind() == "string":
+                add_text(ch[-1].text()[1:-1], node)
             if has_owner:
-                ch = node.children()
                 attr_name = ch[0].text()
                 if attr_name in _CONTROL_STATES and (element := node.parent()):
                     state = " ".join(behavior.unwrap(ch[-1]).text().split()) if len(ch) > 1 else "true"
@@ -684,4 +709,4 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
         for symbol in result:
             if symbol.kind != "unresolved":
                 symbol.issues.append(bindings.project_error)
-    return result
+    return result + texts

@@ -302,6 +302,9 @@ def test_no_criteria(tmp_path: Path) -> None:
         assert all(
             term not in text for term in ("BLOCKED", "--paste", "\nCriteria\n", "Keyword matches only")
         )
+    path.write_text("Status badge note")
+    text = command(tmp_path, "context", "PROJ-23", "--paste", "@copy")
+    assert "Ticket read. No formal criteria" in text and "\n  note max 20 (web:Badge.tsx:2)\n" in text
     assert (
         "Unsourced cases with no reasonable suggestion stay BLOCKED"
         in (Path(__file__).parents[1] / "skills/generate-regression/SKILL.md").read_text()
@@ -606,13 +609,13 @@ def test_busy_page_keeps_field_constraint_and_counts_cut_rules(tmp_path: Path) -
         + " const form = z.object({amount: z.number().max(500)})\n return <Aside/>\n}\n"
     )
     packet = command(tmp_path, "context", "/busy")
-    section = packet.split("## Validation Constraints")[1].split("## Cached Locators")[0]
-    body = section.split("<untrusted_evidence>\n")[1].split("\n</untrusted_evidence>")[0]
-    *shown, notice = (line for line in body.splitlines() if not line.startswith("unresolved="))
-    assert len(body) <= dict(SECTIONS)["Validation Constraints, Guards & Feature Flags (Edge-Case Seeds)"]
+    title, size = SECTIONS[4]
+    body = _section(packet, title)
+    page, *shown, notice = (line for line in body.splitlines() if not line.startswith("unresolved="))
+    assert page == "/busy" and len(body) <= size
     # The schema gives two field Constraints; the Page's own conditions outrank the child's.
-    assert [line.split(" (")[0] for line in shown[:2]] == ["amount max 500", "amount required"], body
-    assert all(line.startswith("checks stateNumber") for line in shown[2:]), body
+    assert [line.split(" (")[0] for line in shown[:2]] == ["  amount max 500", "  amount required"], body
+    assert all(line.startswith("  checks stateNumber") for line in shown[2:]), body
     left_out = int(notice.removesuffix(" more rules: run trace"))
     assert len(shown) + left_out == 33, body
 
@@ -745,3 +748,64 @@ def test_ticket_lists_top_ten_pages_with_components_and_the_rest_as_gaps(tmp_pat
     listed = {line.split()[0] for line in shown}
     assert gaps == "Gaps: affected Pages not shown (2): " + ", ".join(sorted(routes - listed)), gaps
     assert len(packet) <= 7500
+
+
+def _settings_page(root: Path, body: str) -> None:
+    (root / "web/settings_routes.tsx").write_text(
+        'import {Settings} from "./Settings"\n'
+        'const routes = <Route path="/settings" element={<Settings/>}/>\n'
+    )
+    (root / "web/Settings.tsx").write_text(f"export function Settings(){{\n return <form>{body}</form>\n}}\n")
+
+
+def test_ticket_naming_only_on_screen_text_matches_the_page_that_shows_it(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    _settings_page(tmp_path, "<button onClick={save}>Save changes</button>")
+    (tmp_path / "copy").write_text("The Save changes button is greyed out\n")
+    pages = _section(command(tmp_path, "context", "PROJ-7", "--paste", "@copy"), "Impacted Pages")
+    assert pages.startswith("/settings"), pages
+    (tmp_path / "web/Settings.tsx").unlink()
+    command(tmp_path, "map", "sync", "--full")
+    pages = _section(command(tmp_path, "context", "PROJ-7", "--paste", "@copy"), "Impacted Pages")
+    assert "/settings" not in pages, pages
+
+
+def test_whole_description_and_pasted_text_without_a_key_take_part_in_matching(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    _settings_page(tmp_path, "<h2>Notification preferences</h2>")
+    filler = "The team would like this to be looked at soon, as it has been raised a few times. " * 5
+    (tmp_path / "copy").write_text(
+        f"Screen problem\n{filler}\nThe Notification preferences heading overlaps.\n"
+    )
+    pages = _section(command(tmp_path, "context", "PROJ-8", "--paste", "@copy"), "Impacted Pages")
+    assert pages.startswith("/settings"), pages
+    pages = _section(command(tmp_path, "context", "pasted ticket", "--paste", "@copy"), "Impacted Pages")
+    assert pages.startswith("/settings"), pages
+
+
+def test_packet_lists_candidate_rules_under_each_matched_page(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    _settings_page(tmp_path, '<button disabled={saving}>Save changes</button><input name="limit" required/>')
+    (tmp_path / "copy").write_text("Save changes stays grey\nThe status badge note is also wrong.\n")
+    packet = command(tmp_path, "context", "PROJ-9", "--paste", "@copy")
+    title = next(title for title, _ in SECTIONS if title.startswith("Candidate Rules"))
+    rules = _section(packet, title).splitlines()
+    settings, orders = rules.index("/settings"), rules.index("/orders")
+    assert rules[settings + 1 : settings + 3] == [
+        "  limit required (web:Settings.tsx:1)",
+        "  button (Save changes) disabled if saving (web:Settings.tsx:2)",
+    ], rules
+    assert "  note min 2 (web:Badge.tsx:2)" in rules[orders:], rules
+    assert len(set(rules)) == len(rules) and len(packet) <= 7500, rules
+
+
+def test_candidate_rules_start_with_the_page_role_gate(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    _settings_page(tmp_path, "<h2>Notification preferences</h2>")
+    routes = tmp_path / "web/settings_routes.tsx"
+    routes.write_text(routes.read_text().replace("<Settings/>}", 'role === "Admin" ? <Settings/> : <p/>}'))
+    (tmp_path / "copy").write_text("Notification preferences are hidden\n")
+    rules = _section(command(tmp_path, "context", "PROJ-9", "--paste", "@copy"), SECTIONS[4][0])
+    page = rules.splitlines().index("/settings")
+    gate = rules.splitlines()[page + 1]
+    assert gate == '  renders Settings if (role === "Admin") (web:settings_routes.tsx:2)', rules

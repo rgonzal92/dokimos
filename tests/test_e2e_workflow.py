@@ -304,7 +304,11 @@ def test_research_before_plan(skill: str) -> None:
     saved = text.index(".dokimos/plans/")
     assert text.index(' context --no-sync "') < text.index("Trace each feature") < saved
     assert "Never refresh the map" in text
-    for part in PLANNING:
+    for part in (
+        *PLANNING,
+        "relevant Candidate Rule into an UNCONFIRMED case with that rule and its line as basis",
+        "A Candidate Rule is never a Requirement",
+    ):
         assert part in text[:saved]
     for part in (
         "-<unique>.md",
