@@ -29,7 +29,7 @@ class PacketMap(msgspec.Struct, frozen=True):
 def _keyword_matches(conn: sqlite3.Connection, query: str, limit: int = 12) -> tuple[list[str], bool]:
     """Files with the best-ranked matching name or UI Text first."""
     sql = """SELECT repo_id||':'||rel_path FROM code_fts JOIN code_nodes ON node_id=code_fts.rowid
-             WHERE code_fts MATCH ? AND kind NOT IN ('unresolved','function')
+             WHERE code_fts MATCH ? AND kind!='unresolved'
              GROUP BY repo_id,rel_path ORDER BY min(rank) LIMIT ?"""
     files = [r[0] for r in conn.execute(sql, (query, limit + 1))]
     return files[:limit], len(files) > limit

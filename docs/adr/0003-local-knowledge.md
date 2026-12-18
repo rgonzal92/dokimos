@@ -55,3 +55,11 @@ Store masked test titles beside Playwright route and selector evidence. Rebuild
 the Page links in namespaced metadata when reconciling navigation. Sync checks
 the resolved digests of direct imports so a Page Object edit also refreshes
 unchanged specs. Test names suggest what to review and cannot prove coverage.
+
+## Helper calls in Impact (2026-12-18)
+
+Use the same saved local calls and event bindings as Trace. Exclude tentative
+calls. Stop at an intermediate helper with more than ten distinct callers
+and report a Gap. A direct helper or changed file keeps its ranked Pages
+and overflow count. Measure latency and nodes visited with the knowledge
+benchmark to catch accidental scans on focused lookups.

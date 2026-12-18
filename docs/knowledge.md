@@ -249,6 +249,12 @@ have its own permission wrapper. Its warnings apply to that path. Check
 `trace` for more detail when output is shortened. A route match alone
 cannot establish access or which conditional section was displayed.
 
+Impact and Context follow resolved calls and event handlers to local helper functions.
+A name match alone cannot establish a call. A helper with more than ten distinct
+callers stops the search and leaves a Gap. Target that helper or its file directly
+to see up to ten Pages by default and the count omitted. The Context Packet can
+show fewer when its Page list fills up.
+
 A conditional `component` property can give two possible destinations.
 The saved location is the opening tag. A custom wrapper can supply a route
 when it forwards the remaining properties to `Route` and renders the supplied
@@ -367,7 +373,8 @@ A failed explicit mapping prevents guesses by name. A bare package such as
 `reactstrap` cannot supply an application component by name. Unconfigured
 package paths containing a slash can give a tentative match to an exported
 definition in a same-named sibling file. Unbound tags and member calls can
-also give tentative matches within the source. A name lookup marks competing
+also give tentative matches within the source. A symbol lookup prefers the exact
+spelling. It ignores case when no exact match exists. It marks competing
 definitions and shows their locations when safe. Use `impact -- 'web:src/Item.ts'`
 to narrow the search to one file.
 
@@ -404,7 +411,9 @@ in a development checkout to replay a synthetic sample. Use `--depth 2048`
 to stress forwarding calls. Use `--planning --files 4400 --sync 30 --launch 1000`
 or `--planning --files 2000` to compare the same panel with and without a large
 branch attached to its page. Values are p50, p95 and p99 milliseconds, excluding
-model time. Launch samples include the hook and launcher with a temporary
-runtime pointing to the development Python. Bytes measure output size.
+model time. Impact also reports how many distinct map nodes it loaded, including
+all indexed definitions when a wide search triggers a full scan. Launch samples
+include the hook and launcher with a temporary runtime pointing to the
+development Python. Bytes measure output size.
 Real model tokens, accuracy on unseen applications and installed runtime
 performance need separate measurement.

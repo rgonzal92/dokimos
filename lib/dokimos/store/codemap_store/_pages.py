@@ -38,6 +38,7 @@ class Impact(msgspec.Struct, frozen=True):
     more: tuple[str, ...] = ()
     # The shown Page each rule sits under, or "" for none: its Candidate Rules.
     rule_pages: tuple[str, ...] = ()
+    visited: int = 0
 
     def page_lines(self) -> list[str]:
         lines = [p.heading() for p in self.pages]

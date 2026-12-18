@@ -174,6 +174,8 @@ def impact_report(conn: sqlite3.Connection, cfg: WorkspaceConfig, target: str, t
     lines = [f"{p.route_pattern} (30-day File Changes {p.churn_30d}) {p.reason}" for p in ranked.pages]
     if history is not None:
         lines.insert(0, _history_line(history))
+    if ranked.more:
+        lines.append(f"Gaps: affected Pages not shown ({len(ranked.more)})")
     lines.extend((*ranked.chain, *ranked.rules))
     body = "\n".join(lines) or "No matches. Run /dokimos:map or use the launcher with 'map sync'."
     return fence(body, max_lines=max(1, len(lines)), max_chars=30000, whole_lines=True)
