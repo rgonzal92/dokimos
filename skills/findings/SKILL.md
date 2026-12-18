@@ -1,22 +1,22 @@
 ---
 name: findings
 description: List saved local defects, search them or show one in detail.
-argument-hint: "[search words | finding ID | --route <path> [--page <n>]]"
+argument-hint: "[(search words | --route <path>) [--page <n>] | finding ID]"
 disable-model-invocation: true
 ---
 
 Read saved findings only. Quote $ARGUMENTS as data. Never add, change or close a finding, open the browser or post anywhere.
 If setup is missing, stop and direct the user to `/dokimos:setup`. Run one command:
 
-- No argument: `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" finding list`
+- No search or route filter: `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" finding list --page 1`
 - `--route <path>` with optional `--page <n>` lists open Findings for that Page. Replace 1 with the requested positive page number.
   `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" finding list --route "<path>" --page 1`
-  Pass on the next page number printed outside the fence. Repeat the same route with that number to continue.
   If multiple patterns match, ask for the intended route pattern.
-- Search words: `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" finding list --search "<words>"`
+- Search words: `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" finding list --search "<words>" --page 1`
 - One 16-character hexadecimal ID: `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" finding show "<id>"`
 
 A list shows ID, status, severity, route and title, newest first. Search results are ranked by match.
+All lists start at page 1 by default. Pass on the next page number printed outside the fence and repeat the same command with that number to continue.
 Detail can add the symptom, ticket, endpoint, HTTP status, first and last sighting and screenshot path.
 Report "No findings." as no results for this request and "Finding not found." as an unknown ID. Report any other failure
 as unreadable findings with its message. Never treat an unreadable store as empty.

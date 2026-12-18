@@ -84,9 +84,10 @@ _FINDINGS = """SELECT f.*, coalesce(p.route_pattern, 'Page unknown') AS route
                       substr(p.route_pattern,1,instr(p.route_pattern||'#','#')-1)))"""
 
 
-def list_findings(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+def list_findings(conn: sqlite3.Connection, limit: int = -1, offset: int = 0) -> list[sqlite3.Row]:
     return conn.execute(
-        _FINDINGS + " ORDER BY last_seen_ms DESC, f.id DESC", (legacy_routes(conn),)
+        _FINDINGS + " ORDER BY last_seen_ms DESC, f.id DESC LIMIT ? OFFSET ?",
+        (legacy_routes(conn), limit, offset),
     ).fetchall()
 
 
@@ -97,14 +98,16 @@ def get_finding(conn: sqlite3.Connection, finding_id: str) -> sqlite3.Row | None
     return row
 
 
-def search_findings(conn: sqlite3.Connection, query: str) -> list[sqlite3.Row]:
+def search_findings(
+    conn: sqlite3.Connection, query: str, limit: int = -1, offset: int = 0
+) -> list[sqlite3.Row]:
     terms = re.findall(r"\w+", query)
     if not terms:
         return []
     return conn.execute(
-        _FINDINGS
-        + " JOIN findings_fts ON findings_fts.rowid = f.id WHERE findings_fts MATCH ? ORDER BY rank",
-        (legacy_routes(conn), " ".join(f'"{word}"' for word in terms)),
+        _FINDINGS + " JOIN findings_fts ON findings_fts.rowid = f.id WHERE findings_fts MATCH ?"
+        " ORDER BY rank, f.id DESC LIMIT ? OFFSET ?",
+        (legacy_routes(conn), " ".join(f'"{word}"' for word in terms), limit, offset),
     ).fetchall()
 
 

@@ -33,25 +33,36 @@ def configure(actions: argparse._SubParsersAction[argparse.ArgumentParser]) -> N
     filters = listing.add_mutually_exclusive_group()
     filters.add_argument("--search")
     filters.add_argument("--route", help="List open Findings for this path or Page pattern")
-    listing.add_argument("--page", type=_page_number, help="Result page for --route, starting at 1")
+    listing.add_argument("--page", type=_page_number, help="Result page, starting at 1")
     actions.add_parser("show").add_argument("id")
 
 
-def _open_page(database: Path, path: str, page: int) -> None:
+def _list_page(database: Path, args: argparse.Namespace) -> None:
     from dokimos.core.sanitize import cap_lines, evidence_text, fence, mask
     from dokimos.store import findings, navigation
 
-    path = mask(path).strip()
-    if not path or not 1 <= page <= 2**63 // PAGE_SIZE:
-        raise SettingsError("Supply a route and a positive result page number.")
+    page = 1 if args.page is None else args.page
+    if not 1 <= page <= 2**63 // PAGE_SIZE:
+        raise SettingsError("Supply a positive result page number.")
+    limit, offset = PAGE_SIZE + 1, (page - 1) * PAGE_SIZE
     with db.snapshot(database) as conn:
-        route = findings.finding_route(conn, path)
-        if route is None:
-            raise SettingsError(navigation.AMBIGUOUS_PAGE)
-        rows = findings.open_findings_for_page(conn, route, PAGE_SIZE + 1, (page - 1) * PAGE_SIZE)
+        if args.route is not None:
+            path = mask(args.route).strip()
+            if not path:
+                raise SettingsError("Supply a route.")
+            route = findings.finding_route(conn, path)
+            if route is None:
+                raise SettingsError(navigation.AMBIGUOUS_PAGE)
+            rows = findings.open_findings_for_page(conn, route, limit, offset)
+        elif args.search is not None:
+            rows = findings.search_findings(conn, args.search, limit, offset)
+        else:
+            rows = findings.list_findings(conn, limit, offset)
     lines = []
     for row in rows[:PAGE_SIZE]:
-        line = evidence_text(f"{row['finding_id']} OPEN {row['severity']} {route} {row['title']}")
+        line = evidence_text(
+            f"{row['finding_id']} {row['status']} {row['severity']} {row['route']} {row['title']}"
+        )
         lines.append(cap_lines(" ".join(line.split()), max_chars=6000 // PAGE_SIZE - 1))
     print(fence("\n".join(lines)) if lines else "No findings.")
     if len(rows) > PAGE_SIZE:
@@ -64,11 +75,8 @@ def run(args: argparse.Namespace, database: Path) -> int:
     from dokimos.store import findings, navigation
 
     if args.action == "list":
-        if args.route is not None:
-            _open_page(database, args.route, 1 if args.page is None else args.page)
-            return 0
-        if args.page is not None:
-            raise SettingsError("Use --page with --route.")
+        _list_page(database, args)
+        return 0
     with closing(db.connect(database)) as conn:
         if args.action == "add":
             finding = Finding(**{name: getattr(args, name) for name in Finding.__struct_fields__})
@@ -84,12 +92,4 @@ def run(args: argparse.Namespace, database: Path) -> int:
                 print("Finding not found.", file=sys.stderr)
                 return 1
             print(fence("\n".join(f"{k}: {row[k]}" for k in row.keys() if row[k] is not None)))
-        else:
-            rows = (
-                findings.search_findings(conn, args.search) if args.search else findings.list_findings(conn)
-            )
-            lines = [
-                f"{r['finding_id']} {r['status']} {r['severity']} {r['route']} {r['title']}" for r in rows
-            ]
-            print(fence("\n".join(lines)) if lines else "No findings.")
     return 0
