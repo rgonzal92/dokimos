@@ -157,9 +157,9 @@ def test_suppressions_give_a_reason() -> None:
         f"{path.relative_to(ROOT)}:{number}"
         for path, source in python_sources()
         for number, line in enumerate(source.splitlines(), 1)
-        if (found := SUPPRESSION.search(line)) and not re.match(r"\s*-\s+\S", found["reason"])
+        if (found := SUPPRESSION.search(line)) and not re.match(r"\s*[-#]\s+\S", found["reason"])
     ]
-    assert not bare, f"Follow each noqa or type: ignore with ' - <why it is safe>': {bare}"
+    assert not bare, f"Follow each noqa or type: ignore with ' - <why>' (type: ignore: '  # <why>'): {bare}"
 
 
 def test_patching_does_not_grow() -> None:

@@ -477,7 +477,7 @@ def test_history_reuse_and_failures(tmp_path: Path) -> None:
     with closing(db.connect(tmp_path / "state.db")) as conn:
 
         def run_sync(repos: object = cfg.repos, full: bool = False) -> store.SyncResult:
-            return sync.sync_repos(conn, repos, full, run_git=calls, now=fixed_now)  # type: ignore[arg-type] - MagicMock stands in for the Git runner
+            return sync.sync_repos(conn, repos, full, run_git=calls, now=fixed_now)  # type: ignore[arg-type]  # MagicMock stands in for the Git runner
 
         def line() -> str:
             return _history_line(store.history_status(conn))
