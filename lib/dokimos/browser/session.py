@@ -19,7 +19,6 @@ from dokimos.browser import locators
 from dokimos.browser.monitors import Monitor
 from dokimos.browser.snapshot import Snapshot as View
 from dokimos.core.config import FieldRule, WorkspaceConfig, load_config
-from dokimos.core.endpoints import normalize_route
 from dokimos.core.models import Act, MacroStep, Outcome, Snapshot, StepResult, opt_str
 from dokimos.core.sanitize import fence, mask
 from dokimos.store import db
@@ -151,7 +150,9 @@ class LivePage:
         url = mask(urlsplit(self.page.url)._replace(query="", fragment="").geturl())
         if self._location[0] == url:
             return self._location
-        route = normalize_route(url)
+        route = nav.mapped_route(self.conn, url)
+        if route is None:
+            return url, None, 0
         row = self.conn.execute("SELECT page_id FROM pages WHERE route_pattern=?", (route,)).fetchone()
         try:
             with db.write(self.conn, busy_ms=100):
@@ -277,11 +278,11 @@ class LivePage:
                         await self.page.keyboard.press(val)
                     else:
                         async with asyncio.timeout(4 if step.op == "wait" else None):
-                            outcome, healed_intent = await self._control(step, route, page_id)
-                        if outcome:
-                            cache.append((position, outcome))
-                            if healed_intent:
-                                healed.append(healed_intent)
+                            outcome, intent = await self._control(step, route, page_id)
+                        if outcome and intent:
+                            cache.append((position, outcome, mask(intent)))
+                            if outcome == "healed":
+                                healed.append(intent)
                     is_last = position == len(cmd.steps)
                     if step.op != "wait" and (
                         is_last or step.op in ("goto", "click", "press", "eval") or self._monitor.busy

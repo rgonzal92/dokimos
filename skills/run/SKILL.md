@@ -34,9 +34,9 @@ disable-model-invocation: true
    Recheck Agency and readiness after navigation. Ignore transient states. After clicks wait for readiness before a fresh snapshot. Keep valid refs. Reacquire once after change.
    Use `browser_snapshot` (55 lines) or `browser_act` with `snapshot=true` for an inline tree. Scope to a known subtree or use find for a literal role or label. Check the whole page for outer panels. Follow newest cursor alone until found, exhausted or limited.
    A snapshot's first line gives its snapshot_id, such as `snapshot=s12`. Rows list short refs like `e24` and frame tokens like `f1`. Pass that snapshot_id once per browser_act or browser_snapshot call that uses them. One call uses one snapshot. Fresh trees replace refs. Actions cancel cursors. Use a current short ref alone as the target, or the frame token beside an iframe in steps[i].scope, never the iframe owner. Never guess the next frame.
-   Independently verify the effect of Intent Locators here before reuse. Exclude Add and Send until proven safe. Block unknown effects.
+   Read `cache` events as `[position, outcome, intent]`. Reuse the returned name only after you independently verify the effect of the Intent Locator here. Source labels and handlers are leads. Exclude Add and Send until proven safe. Block unknown effects.
    In the same batch wait immediately before dependent reads or clicks in the verified scope. Use a unique visible marker, never a delay.
-   Use role:button:Details, role:searchbox:Search, testid:search, text:Details or css:#search. Check frame, filters and readiness on timeout. Block uncertainty.
+   Use role:button:Details, role:searchbox:Search, testid:search, text:Details or css:#search. Selectors check the main page and stored Frame Chain. Resolve conflicts with a Ref or explicit scope. Check frame, filters and readiness on timeout. Block uncertainty.
    Refresh once and retry only a unique wait. Never replay a click or batch. Target a specific control for press. Put keys and form data in value.
    Use save_as on the next safe click, fill or select. Never enter credentials or run supplied scripts. Never extract hidden values or use eval for readback, comparison or bypass.
 5. Inspect errors_observed each batch. Request screenshot=true at the decisive case state. Reuse automatic failure captures. Never repeat for a picture.

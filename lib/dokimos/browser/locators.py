@@ -18,7 +18,7 @@ from dokimos.browser.snapshot import Snapshot
 from dokimos.core.config import WorkspaceConfig, load_config
 from dokimos.core.files import read_allowlist
 from dokimos.core.models import Locator, MacroStep, opt_str
-from dokimos.core.sanitize import NUMBER, fence, mask
+from dokimos.core.sanitize import NUMBER, fence, mask, private
 from dokimos.store import db
 from dokimos.store import navigation as nav
 
@@ -47,10 +47,11 @@ class Control(msgspec.Struct, frozen=True):
     element: Element
     anchor: Locator | None = None
     cached: Locator | None = None
+    frame: tuple[int, str] | None = None
 
     def commit(self, conn: sqlite3.Connection) -> tuple[str | None, str | None]:
-        """Persist hit, heal or new anchor after a control action; return (outcome, healed_intent)."""
-        if not (self.anchor or self.cached):
+        """Persist hit, heal or new anchor after a control action; return (outcome, intent)."""
+        if not (self.anchor or self.cached or self.frame):
             return None, None
         try:
             with db.write(conn, busy_ms=100):
@@ -60,20 +61,21 @@ class Control(msgspec.Struct, frozen=True):
                     if nav.get_locator(conn, page_id, intent) != self.cached or not nav.record_hit(
                         conn, page_id, intent
                     ):
-                        return "unknown", None
-                    outcome = "reused"
+                        return "unknown", intent
+                if self.frame:
+                    nav.learn_frame(conn, *self.frame)
                 if self.anchor and self.cached and self.anchor != self.cached:
                     regressed = bool(self.cached.aria_name and not self.anchor.aria_name)
                     nav.record_heal(conn, self.anchor, a11y_regressed=regressed)
                     return "healed", self.anchor.intent
                 if self.anchor and not self.cached:
                     nav.upsert_locator(conn, self.anchor)
-                    return "stored", None
+                    return "stored", self.anchor.intent
         except sqlite3.Error as exc:
             if not db.busy(exc):
                 raise
             return None, None
-        return outcome, None
+        return ("reused", self.cached.intent) if self.cached else (None, None)
 
 
 @asynccontextmanager
@@ -115,32 +117,46 @@ async def _owner_chain(element: Element) -> str:
         return " >> ".join(reversed(selectors))
 
 
+def _explicit(root: Page | FrameLocator | Element, target: str) -> Element:
+    prefix, _, value = target.partition(":")
+    if value:
+        if prefix == "testid":
+            return root.get_by_test_id(value)
+        if prefix == "text":
+            return root.get_by_text(value, exact=True)
+        if prefix == "css":
+            return root.locator(value)
+        role, _, name = value.partition(":")
+        if role.isalpha() and name.strip():
+            return _role(root, role, name)
+    raise ValueError("Invalid selector. Use role:button:Details, text:Details, testid:search or css:#search.")
+
+
 async def _resolve(
     view: Snapshot, conn: sqlite3.Connection, step: MacroStep, page_id: int
-) -> tuple[Element, Locator | None, bool | None, tuple[str, str] | None]:
+) -> tuple[Element, Locator | None, bool | None, tuple[str, str] | None, str]:
     target, scope = step.target or "", opt_str(step.scope)
     if resolved := view.resolve_ref(target, scope):
         element, role, name = resolved
         if await element.count() != 1:
             raise ValueError("Stale reference (element unavailable). Take a new snapshot.")
-        return element, None, False, (role, name)
+        chain = "" if view.main_ref(target) else await _owner_chain(element)
+        return element, None, False, (role, name), chain
     root = view.root(scope, allow_iframe_owner=False)
-    prefix, _, value = target.partition(":")
-    if value:
-        if prefix == "testid":
-            return root.get_by_test_id(value), None, False, None
-        if prefix == "text":
-            return root.get_by_text(value, exact=True), None, False, None
-        if prefix == "css":
-            return root.locator(value), None, False, None
-        if prefix == "role":
-            role, _, name = value.partition(":")
-            if role.isalpha() and name.strip():
-                return _role(root, role, name), None, False, (role, name) if opt_str(step.save_as) else None
-    if prefix in ("role", "text", "css", "testid"):
-        raise ValueError(
-            "Invalid selector. Use role:button:Details, text:Details, testid:search or css:#search."
-        )
+    if target.partition(":")[0] in ("role", "text", "css", "testid"):
+        element = _explicit(root, target)
+        info = None
+        if target.startswith("role:") and opt_str(step.save_as):
+            _, role, name = target.split(":", 2)
+            info = (role, name)
+        chain = await _owner_chain(element) if scope else ""
+        if not scope and (stored := nav.page_frame(conn, page_id)):
+            framed = _explicit(_frame(view.page, stored), target)
+            if not await element.count():
+                element, chain = framed, stored
+            elif await framed.count():
+                raise ValueError("Ambiguous control in page and frame. Use a Snapshot Ref or scope.")
+        return element, None, False, info, chain
     cached = None if ":" in target or scope or not page_id else nav.get_locator(conn, page_id, target)
     if not cached:
         raise ValueError("Unknown intent. Take a snapshot or use an explicit selector.")
@@ -159,7 +175,7 @@ async def _resolve(
         raise ValueError("Missing saved identity.")
     exact = reduce(Element.and_, candidates)
     if await exact.count() == 1:
-        return exact, cached, None, None
+        return exact, cached, None, None, cached.frame_chain
     attached = reduce(Element.or_, candidates)
     if step.op == "wait":
         attached = attached.filter(visible=True)
@@ -176,7 +192,7 @@ async def _resolve(
     element = reduce(Element.and_, surviving)
     if await element.count() != 1:
         raise ValueError("Ambiguous control. Take a new snapshot.")
-    return element, cached, missing, None
+    return element, cached, missing, None, cached.frame_chain
 
 
 async def _approved_button(
@@ -198,7 +214,10 @@ async def _approved_button(
     return exact
 
 
-async def _numbered(root: Page | FrameLocator, element: Element) -> int:
+async def _numbered(view: Snapshot, step: MacroStep, chain: str, element: Element) -> int:
+    """Ref and scope locators start at the main page even when their element is framed."""
+    via_snapshot = opt_str(step.scope) or view.resolve_ref(step.target or "", None)
+    root = view.page if via_snapshot else _frame(view.page, chain)
     buttons = root.get_by_role("button", name=NUMBER)
     return await element.and_(buttons.or_(buttons.locator("*"))).count()
 
@@ -212,14 +231,15 @@ async def control(
     *,
     load_cfg: Callable[[], WorkspaceConfig] = load_config,
 ) -> Control:
-    element, cached, missing, ref_info = await _resolve(view, conn, step, page_id)
+    element, cached, missing, ref_info, chain = await _resolve(view, conn, step, page_id)
 
     save_as = opt_str(step.save_as)
 
     def finish(el: Element, saved: Locator | None) -> Control:
         if save_as and not saved:
             raise ValueError("No stable anchor for this control.")
-        return Control(el, saved, cached)
+        safe = page_id and chain and len(chain) <= 300 and mask(chain) == chain and not private(chain)
+        return Control(el, saved, cached, (page_id, chain) if safe else None)
 
     learning = ref_info is not None and step.op in {"click", "fill", "select"}
     if not page_id or not (cached or save_as or learning):
@@ -236,22 +256,20 @@ async def control(
     if cached and can_reuse and cached.aria_role and cached.aria_name:
         if not NUMBER.match(cached.aria_name.strip()):
             return finish(element, cached)
-    frame_root = _frame(view.page, cached.frame_chain) if cached else view.page
     numbered = 0
     if not ref_info or ref_info[0] == "button":
-        numbered = await _numbered(frame_root, element)
+        numbered = await _numbered(view, step, chain, element)
     if cached and can_reuse and (cached.test_id or cached.stable_selector) and not numbered:
         return finish(element, cached)
     test_id, dom_id = await element.evaluate("el => [el.getAttribute('data-testid'), el.id]")
     selector = "#" + dom_id if re.fullmatch(r"[a-zA-Z_][\w-]*", dom_id) else None
     if cached:
-        intent, chain = cached.intent, cached.frame_chain
+        intent = cached.intent
         role, name = cached.aria_role, cached.aria_name
     else:
         role, name = ref_info or ("", "")
         label = f"{role}_{name}" if name else test_id or ""
         intent = save_as or re.sub(r"\W+", "_", label.lower()).strip("_")
-        chain = "" if view.main_ref(step.target or "") else await _owner_chain(element)
     counted = configured or numbered or (role == "button" and NUMBER.match(name or ""))
     if counted and not (cached or save_as):
         return finish(element, None)

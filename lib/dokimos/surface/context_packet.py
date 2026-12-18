@@ -6,7 +6,6 @@ from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Literal, NamedTuple
-from urllib.parse import urljoin
 
 from dokimos.codemap import map_metadata
 from dokimos.codemap.sync import GitRunner, MapChanged, git, sync_repos
@@ -17,7 +16,7 @@ from dokimos.jira.client import Ticket, read_ticket, ticket_key
 from dokimos.store import codemap_store as store
 from dokimos.store import db
 from dokimos.store.findings import open_findings_for_page
-from dokimos.store.navigation import existing_tests, list_route_samples, packet_controls
+from dokimos.store.navigation import existing_tests, page_hints
 from dokimos.surface import CAPABILITIES, browser_settings
 
 _TESTS = 450
@@ -270,17 +269,15 @@ def _page_details(
             else " · Existing Tests (0 indexed)",
             max_chars=_TESTS // len(impact.pages),
         )
-        locators = packet_controls(conn, page.page_id)
-        regressed += sum(flag for _, _, flag in locators)
-        frames = sorted({f for f in [page.frame_chain, *(frame for _, frame, _ in locators)] if f})
-        samples = [urljoin(config.app.base_url, "/" + s.lstrip("/")) for s in list_route_samples(conn, route)]
-        if samples or frames:
-            extra = "\n  " + " ".join([*samples, *frames])
+        hints, locators, lost = page_hints(conn, page.page_id, route, page.frame_chain, config.app.base_url)
+        regressed += lost
+        if hints:
+            extra = "\n  " + " ".join(hints)
             if (size := len(evidence_text(extra))) <= room:
                 lines[i] += extra
                 room -= size
         if locators:
-            controls.append(f"{route}  intents [{', '.join(intent for intent, _, _ in locators[:25])}]")
+            controls.extend((route, *locators))
         bugs.extend(f"{route} {ident} {title}" for ident, title in open_findings_for_page(conn, page.page_id))
     if regressed:
         controls.insert(0, f"Warning: a11y_regressed={regressed} (Intent Locators lost accessible names)")

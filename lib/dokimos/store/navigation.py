@@ -1,12 +1,13 @@
 """Local navigation memory. The caller groups related writes with db.write()."""
 
 import sqlite3
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import msgspec
 
 from dokimos.core.endpoints import declared_page_route, normalize_route
 from dokimos.core.models import Locator
+from dokimos.core.sanitize import evidence_text, mask, private, shown
 from dokimos.store.db import meta, now_ms, put
 
 
@@ -54,6 +55,16 @@ def learn_route_sample(conn: sqlite3.Connection, route: str, sample: str, source
                )""",
             (route, route),
         )
+
+
+def page_frame(conn: sqlite3.Connection, page_id: int) -> str:
+    row = conn.execute("SELECT frame_chain FROM pages WHERE page_id=?", (page_id,)).fetchone()
+    return row[0] if row else ""
+
+
+def learn_frame(conn: sqlite3.Connection, page_id: int, chain: str) -> None:
+    conn.execute("UPDATE pages SET frame_chain=? WHERE page_id=? AND frame_chain=''", (chain, page_id))
+    conn.execute("DELETE FROM meta WHERE key=? AND value=?", (f"source:frame:{page_id}", chain))
 
 
 def _adopt(conn: sqlite3.Connection, page_id: int, intent: str) -> None:
@@ -117,10 +128,44 @@ def list_locators(conn: sqlite3.Connection, page_id: int) -> list[Locator]:
     return [Locator(**dict(row)) for row in rows]
 
 
-def packet_controls(conn: sqlite3.Connection, page_id: int) -> list[tuple[str, str, bool]]:
-    sql = """SELECT intent, frame_chain, a11y_regressed FROM locator_cache
-             WHERE page_id=? ORDER BY hit_count DESC, intent"""
-    return [(name, frame, bool(regressed)) for name, frame, regressed in conn.execute(sql, (page_id,))]
+def _hint(value: str) -> str:
+    if private(value) or mask(value) != value or len(value) > 180:
+        return "[withheld]"
+    return " ".join(value.split())
+
+
+def _control_hint(item: sqlite3.Row, seeds: set[str], handlers: dict[str, str]) -> str:
+    intent = item["intent"]
+    fields = [_hint(intent), "source" if intent in seeds else "browser"]
+    if role := item["aria_role"]:
+        fields.append(f"role:{_hint(role)}:{_hint(item['aria_name'] or '')}")
+    elif name := item["aria_name"]:
+        fields.append(f"name:{_hint(name)}")
+    elif (selector := item["stable_selector"]) and selector.startswith(("label:", "text:")):
+        fields.append(_hint(selector))
+    if test_id := item["test_id"]:
+        fields.append(f"testid:{_hint(test_id)}")
+    if chain := item["frame_chain"]:
+        fields.append(f"frame:{_hint(chain)}")
+    if handler := handlers.get(intent):
+        fields.append(_hint(handler))
+    return " ".join(fields)
+
+
+def page_hints(
+    conn: sqlite3.Connection, page_id: int, route: str, frame: str, base_url: str = ""
+) -> tuple[list[str], list[str], int]:
+    hints = [urljoin(base_url, "/" + s.lstrip("/")) for s in list_route_samples(conn, route) if shown(s) == s]
+    if frame:
+        hints.append(f"frame:{_hint(frame)}")
+    sources = control_sources(conn, page_id)
+    rows = conn.execute(
+        """SELECT intent,frame_chain,aria_role,aria_name,test_id,stable_selector,
+                  sum(a11y_regressed) OVER () AS regressed
+           FROM locator_cache WHERE page_id=? ORDER BY hit_count DESC, intent LIMIT 25""",
+        (page_id,),
+    ).fetchall()
+    return hints, [_control_hint(r, *sources) for r in rows], rows[0]["regressed"] if rows else 0
 
 
 def record_hit(conn: sqlite3.Connection, page_id: int, intent: str) -> bool:
@@ -139,13 +184,18 @@ def list_route_samples(conn: sqlite3.Connection, route: str, limit: int = 2) -> 
     return [r[0] for r in conn.execute(sql, (route, limit))]
 
 
-def list_locator_intents(conn: sqlite3.Connection, route: str, limit: int = 8) -> tuple[list[str], bool]:
-    row = conn.execute("SELECT page_id FROM pages WHERE route_pattern=?", (route,)).fetchone()
+def page_memories(conn: sqlite3.Connection, route: str) -> tuple[list[str], bool]:
+    row = conn.execute("SELECT page_id,frame_chain FROM pages WHERE route_pattern=?", (route,)).fetchone()
     if not row:
         return [], False
-    sql = "SELECT intent FROM locator_cache WHERE page_id=? ORDER BY intent LIMIT ?"
-    names = [r[0] for r in conn.execute(sql, (row[0], limit + 1))]
-    return names[:limit], len(names) > limit
+    hints, controls, _ = page_hints(conn, row[0], route, row[1])
+    lines = [*hints, *controls]
+    kept: list[str] = []
+    for line in lines[:8]:
+        if len(evidence_text(", ".join([*kept, line])).encode()) > 320:
+            break
+        kept.append(line)
+    return kept, len(kept) < len(lines)
 
 
 def refresh_pages(conn: sqlite3.Connection) -> None:

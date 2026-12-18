@@ -31,7 +31,7 @@ def check_usage(text: str) -> str:
 
 async def test_usage_boundaries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     tree = "<untrusted_evidence>\nもしもし\nusage bytes=3 ms=9\n</untrusted_evidence>"
-    result = StepResult(False, 1, "", error='Example "é"\n', cache=((1, "stored"),))
+    result = StepResult(False, 1, "", error='Example "é"\n', cache=((1, "stored", "sample"),))
 
     class FakeBrowser:
         async def execute(self, command: Command) -> Outcome:
@@ -105,7 +105,19 @@ async def test_act_reply_leaves_out_empty_fields(tmp_path: Path) -> None:
         "cache": [],
     }
     full = StepResult(
-        True, 1, "/a", "/a", ("x",), ("e",), "s.png", False, None, ("1",), {}, ((1, "k"),), snapshot="t"
+        True,
+        1,
+        "/a",
+        "/a",
+        ("x",),
+        ("e",),
+        "s.png",
+        False,
+        None,
+        ("1",),
+        {},
+        ((1, "reused", "sample"),),
+        snapshot="t",
     )
     assert await act(full) == {
         "ok": True,
@@ -117,7 +129,7 @@ async def test_act_reply_leaves_out_empty_fields(tmp_path: Path) -> None:
         "screenshot_path": "s.png",
         "eval_results": ["1"],
         "evidence": {},
-        "cache": [[1, "k"]],
+        "cache": [[1, "reused", "sample"]],
         "snapshot": "t",
     }
 
@@ -775,6 +787,9 @@ async def test_map_query_is_read_only_and_starts_no_browser(tmp_path: Path) -> N
         # Sync via CLI, then snapshot DB state.
         routes = tmp_path / "web/routes.tsx"
         routes.write_text(routes.read_text().replace("/other", "/items/:itemId"))
+        routes.write_text(
+            routes.read_text().replace("<div/>", '<button data-testid="apply" onClick={apply}>Apply</button>')
+        )
         spec = tmp_path / "specs/main.spec.ts"
         spec.write_text(spec.read_text().replace("/orders?private", "/items/42"))
         command(tmp_path, "map", "sync")
@@ -782,7 +797,18 @@ async def test_map_query_is_read_only_and_starts_no_browser(tmp_path: Path) -> N
         with closing(db.connect(db_path)) as conn:
             before_dump = list(conn.iterdump())
 
-        assert "button_save" in await client.tool("map_query", mode="trace", target="/items/:itemId")
+        for mode in ("trace", "context"):
+            reply = await client.tool("map_query", mode=mode, target="/items/:itemId")
+            for hint in (
+                "button_save",
+                "role:button:Save",
+                "frame:#form",
+                "testid:apply",
+                "Other.onClick → apply",
+                "/items/42",
+                "source",
+            ):
+                assert hint in reply, reply
 
         settings = tmp_path / ".dokimos/config.toml"
         with settings.open("a") as f:

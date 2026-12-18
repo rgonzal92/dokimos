@@ -14,7 +14,7 @@ If no attempt is identifiable, say “No run available”. Give only available i
 Accept only this project's visible launcher audit line with version, status=readable and nonnegative files, pages, controls, hits and repairs. Report a positive `a11y_regressed` as the number of Intent Locators that lost an accessible name during repair. Never attribute inventory to this run.
 ## Check the choices available at the time
 1. Database — Separate reads, commits and explicit failures, even if recovered. Missing inventory, counters or results are unknown.
-2. Intent Locators — Match cache events to unique one-based request positions. Count stored, reused and healed (one repaired reuse).
+2. Intent Locators — Match `[position, outcome, intent]` cache events to unique one-based request positions. Count stored, reused and healed (one repaired reuse).
    Separate waits from interactions and commits from completed steps. Ignore unknown, invalid or duplicate events and duplicate repair labels.
    Missing cache differs from []. A completed unscoped saved-name step supports use. Names or save requests alone cannot prove commits or origin.
    Require two proven missed saves or uses of the same stable, safe, eligible control in the same frame and Agency. Allow automatic saves.
