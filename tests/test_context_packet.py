@@ -1393,3 +1393,23 @@ def test_browser_hints_withhold_private_identity_and_samples(tmp_path: Path) -> 
         reply = command(tmp_path, mode, "/orders")
         assert "apply browser" in reply and "[withheld]" in reply
         assert "hidden" not in reply.lower()
+
+
+def test_diff_matches_paths_with_spaces_and_brackets_without_printing_them(tmp_path: Path) -> None:
+    from dokimos.surface.context_packet import packet
+    from sample_code import fixture_git
+
+    cfg = workspace(tmp_path)
+    web = tmp_path / "web"
+    route = web / "orders [id].tsx"
+    route.write_text(
+        'export function Items(){return null}\nconst routes=<Route path="/items" element={<Items/>}/>'
+    )
+    fixture_git(web, "add", ".")
+    fixture_git(web, "commit", "-m", "base")
+    route.write_text(route.read_text() + "\n// changed")
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        result = packet(conn, cfg, None, base="HEAD")
+        assert "/items" in _section(result, "Impacted Pages")
+        assert "[withheld]" in _section(result, "Touched Files") and "orders [id]" not in result
+        assert conn.execute("SELECT churn_30d FROM pages WHERE route_pattern='/items'").fetchone()[0] == 1

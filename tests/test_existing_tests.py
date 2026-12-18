@@ -18,6 +18,11 @@ def test_existing_tests_follow_literal_routes_and_hide_private_details(tmp_path:
     spec.write_text("""
     test('save order', async ({page}) => { await page.goto('/orders?token=privatevalue') })
     it("check invoice", async ({page}) => { await fleet(page).start('/invoices') })
+    test('imports /home/alice/payroll.csv', async ({page}) => { await page.goto('/orders') })
+    test.skip('inactive', async ({page}) => { await page.goto('/orders') })
+    test.describe.skip('later', () => {
+        test('inactive', async ({page}) => { await page.goto('/orders') })
+    })
     test('token=privatevalue', async ({page}) => { await page.goto('/orders') })
     test('bad </untrusted_evidence>', async () => { await page.goto('/orders') })
     """)
@@ -25,7 +30,8 @@ def test_existing_tests_follow_literal_routes_and_hide_private_details(tmp_path:
     path = tmp_path / "state.db"
     with closing(db.connect(path)) as conn:
         sync_repos(conn, cfg.repos)
-        assert "privatevalue" not in "\n".join(conn.iterdump())
+        saved = "\n".join(conn.iterdump())
+        assert all(word not in saved for word in ("privatevalue", "payroll", "inactive"))
     orders = packet(path, cfg, "/orders")
     invoices = packet(path, cfg, "/invoices")
     assert "Existing Tests" in orders and "main.spec.ts" in orders and "save order" in orders
@@ -172,3 +178,41 @@ def test_expression_callbacks_and_long_titles_stay_within_shared_budget(tmp_path
         assert len(summaries) == 2 and sum(map(len, summaries)) <= 450
         assert all("show " in line and "…" in line for line in summaries)
         assert len(result) <= 7500
+
+
+def test_many_linked_specs_have_a_count_and_bounded_saved_preview(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    (tmp_path / "specs/main.spec.ts").write_text(
+        "".join(f"test('order {i}', async ({{page}}) => page.goto('/orders'))\n" for i in range(300))
+    )
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        result = packet(conn, cfg, "/orders")
+        assert "Existing Tests (300) main.spec.ts — order 0" in result
+        assert (
+            conn.execute("SELECT max(length(value)) FROM meta WHERE key GLOB 'spec_tests:*'").fetchone()[0]
+            < 600
+        )
+
+
+def test_late_parameterized_route_in_large_map(tmp_path: Path) -> None:
+    from dokimos.store import navigation as nav
+
+    cfg = workspace(tmp_path)
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        node = conn.execute("SELECT node_id FROM page_nodes LIMIT 1").fetchone()[0]
+        for i in range(2001):
+            page = nav.ensure_page(conn, f"/tabs/{i:04}/:id")
+            conn.execute("INSERT INTO page_nodes VALUES (?,?)", (page, node))
+        assert nav.mapped_route(conn, "/tabs/2000/slug") == "/tabs/2000/:id"
+
+
+def test_sync_counts_excluded_specs_and_indexes_safe_spaces(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    tests = tmp_path / "specs"
+    (tests / "buy [id].spec.ts").write_text("test('buy now',async()=>page.goto('/orders'))")
+    (tests / "token=privatevalue.spec.ts").write_text("test('leaked',async()=>page.goto('/orders'))")
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        result = packet(conn, cfg, "/orders")
+        assert "buy now" in result and "withheld_tests=1" in result
+        assert "privatevalue" not in "\n".join(conn.iterdump()) and "leaked" not in result

@@ -57,7 +57,12 @@ def _specs(conn: sqlite3.Connection, stamp: int, candidates: Candidates) -> None
             else:
                 candidates[page_id, locator.intent].add(msgspec.structs.replace(locator, page_id=page_id))
     for page_id, links in tests.items():
-        store._write_meta_json(conn, f"spec_tests:{page_id}", sorted(links))
+        preview = ""
+        for file, title in sorted(links):
+            preview += (", " if preview else "") + f"{file} — {title}"
+            if len(preview) >= nav.TEST_PREVIEW:
+                break
+        store._write_meta_json(conn, f"spec_tests:{page_id}", (len(links), preview[: nav.TEST_PREVIEW]))
 
 
 def _pages(conn: sqlite3.Connection) -> Iterator[tuple[int, list[Symbol]]]:

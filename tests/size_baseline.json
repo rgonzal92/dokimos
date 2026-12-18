@@ -50,7 +50,7 @@
  },
  "lib/dokimos/codemap/sync.py::sync_repos": {
   "complexity": 40,
-  "lines": 209,
+  "lines": 202,
   "params": 7
  },
  "lib/dokimos/codemap/trace/__init__.py::_execute": {
@@ -197,7 +197,7 @@
  },
  "lib/dokimos/store/codemap_store/__init__.py::commit_sync": {
   "complexity": 16,
-  "lines": 120,
+  "lines": 119,
   "params": 7
  },
  "lib/dokimos/store/codemap_store/__init__.py::load_sync_cursor": {

@@ -22,7 +22,18 @@ type Constants = dict[tuple[SgNode | None, str], SgNode | None]
 
 
 def _scope(node: SgNode) -> SgNode | None:
-    return next((a for a in node.ancestors() if a.kind() in ("statement_block", "arrow_function")), None)
+    boundaries = (
+        "statement_block",
+        "arrow_function",
+        "if_statement",
+        "ternary_expression",
+        "binary_expression",
+        "for_statement",
+        "for_in_statement",
+        "while_statement",
+        "switch_case",
+    )
+    return next((a for a in node.ancestors() if a.kind() in boundaries), None)
 
 
 def _args(node: SgNode) -> list[str]:
@@ -113,7 +124,8 @@ def _constants(root: SgNode) -> Constants:
 
 class _Test:
     def __init__(self, title: str, constants: Constants, imports: Methods):
-        self.title = "[withheld]" if private(title) else mask(" ".join(title.split()))
+        path = re.search(r"(?:^|[\s=(\"'])(?:~|[A-Za-z]:|\.\.?)?/[^/\s]+/", title)
+        self.title = "[withheld]" if path or private(title) else mask(" ".join(title.split()))
         self.constants = constants
         self.imports = imports
         self.routes: dict[str, str] = {}
@@ -154,12 +166,11 @@ class _Test:
             self.navigate(page, fixed)
         elif method == "goto":
             first = self.literal(args[0], call) if args else ""
-            target = (
-                page
-                if origin in self.imports or origin != receiver or not first and receiver not in self.routes
-                else receiver
-            )
-            self.navigate(target, first if re.fullmatch(r"[\w$]+", target) else "")
+            if receiver != "page" and receiver not in self.direct and receiver not in self.routes:
+                self.routes.clear()
+                self.bound.clear()
+            else:
+                self.navigate(receiver, first)
         elif method in ("start", "visit", "open", "navigate"):
             if args and (args[0] == "page" or args[0] in self.routes):
                 page = args.pop(0)
@@ -241,7 +252,13 @@ class _Test:
         callback = block.parent()
         params = callback.field("parameters") if callback else None
         self.shadow = set(re.findall(r"\w+", params.text())) if params else set()
-        for call in block.find_all(kind="call_expression"):
+        calls = block.find_all(kind="call_expression")
+        self.direct = {
+            fn.text().partition(".")[0]
+            for call in calls
+            if (fn := call.field("function")) and fn.text().rpartition(".")[2] in _SELECTORS
+        }
+        for call in calls:
             if _scope(call) not in (block, callback):
                 self.routes.clear()
                 self.bound.clear()
@@ -285,7 +302,14 @@ def extract(root: SgNode, imports: Methods) -> tuple[store.Seeds, int]:
     ]
     for call in calls:
         fn = call.field("function")
-        if not fn or not re.fullmatch(r"(?:test|it)(?:\.(?:only|skip))?", fn.text()):
+        if not fn or not re.fullmatch(r"(?:test|it)(?:\.only)?", fn.text()):
+            continue
+        if any(
+            a.kind() == "call_expression"
+            and (outer := a.field("function"))
+            and outer.text() in ("test.describe.skip", "describe.skip", "test.describe.fixme")
+            for a in call.ancestors()
+        ):
             continue
         args = _args(call)
         block = _body(call)
