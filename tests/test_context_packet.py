@@ -1323,8 +1323,11 @@ def test_packet_points_to_editor_of_prerequisite_setting(tmp_path: Path) -> None
     assert "web:Policy.tsx:4" in body and "approved && refreshed" in body
 
 
-def test_packet_includes_unlinked_non_get_requests_without_click_noise(tmp_path: Path) -> None:
+def test_packet_includes_unlinked_non_get_requests_without_click_noise(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     workspace(tmp_path)
+    monkeypatch.chdir(tmp_path)
     (tmp_path / "api/Linked.cs").write_text("""
 [Route("api")] class LinkedController {
   [HttpPost("linked")] public string Create() => "ok";
@@ -1341,24 +1344,29 @@ def test_packet_includes_unlinked_non_get_requests_without_click_noise(tmp_path:
  if (ready) fetch("/api/save?key=private", {method: "POST"})
  axios.put("/api/status")
  fetch(dynamicPath, {method: "PATCH"})
- axios.delete("/api/remove")
+ if (user123456) axios.delete("/api/linked")
  axios.post("/api/linked")
  return""",
         )
     )
-    packet = command(tmp_path, "context", "/settings")
+    assert cli.main(argv=["context", "/settings"]) == 0
+    packet = capsys.readouterr().out
     body = _prerequisites(packet)
-    assert "POST /api/save if ready" in body and "PUT /api/status" in body, body
-    assert "PATCH ?" in body and "DELETE /api/remove" in body and "web:Settings.tsx:7" in body
+    assert "POST /api/save if ready" in body and "PUT /api/status (web:Settings.tsx:6)" in body, body
+    assert "PATCH ? (web:Settings.tsx:7)" in body and "DELETE /api/linked if condition withheld" in body
+    assert "user123456" not in packet and len(body.splitlines()) == 4, body
     assert not any(word in packet for word in ("private", "/api/read", "/api/unknown"))
     assert "onClick" not in packet.split("## Cached Locators")[0]
     assert "Settings.onClick → approve" in _section(packet, "Cached Locators")
-    assert "/api/linked POST" in packet and "/api/linked" not in body
+    assert "/api/linked POST" in packet and "POST /api/linked" not in body
     assert "button.onClick approve" in command(tmp_path, "trace", "/settings")
 
 
-def test_packet_and_trace_seed_literal_html_validation_cases(tmp_path: Path) -> None:
+def test_packet_and_trace_seed_literal_html_validation_cases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     workspace(tmp_path)
+    monkeypatch.chdir(tmp_path)
     _settings_page(
         tmp_path,
         """
@@ -1367,10 +1375,14 @@ def test_packet_and_trace_seed_literal_html_validation_cases(tmp_path: Path) -> 
       <input name="website" type="url" />
       <input name="zone" pattern="[A-Z]{2}[0-9]+" />
       <input name="runtime" min={secretAmount} pattern="token=private" />
+      <input name="contact" pattern=".*@example.test" />
+      <input name="scale" min="1e-3" max="2E4" />
+      <input name="invalid" type="text" min="any" step="fast" />
       <Chart id="ignored" min={123} type="number" />
     """,
     )
-    packet = command(tmp_path, "context", "/settings")
+    assert cli.main(argv=["context", "/settings"]) == 0
+    packet = capsys.readouterr().out
     for body in (_section(packet, "Candidate Rules"), command(tmp_path, "trace", "/settings")):
         for rule in (
             "fee min -1",
@@ -1380,9 +1392,13 @@ def test_packet_and_trace_seed_literal_html_validation_cases(tmp_path: Path) -> 
             "mail type email",
             "website type url",
             "zone pattern [A-Z]{2}[0-9]+",
+            "contact pattern [withheld]",
+            "scale min 1e-3",
+            "scale max 2E4",
         ):
             assert rule in body, body
-        assert not any(value in body for value in ("secretAmount", "private", "ignored min"))
+        for value in ("runtime pattern", "secretAmount", "private", "ignored min", "invalid "):
+            assert value not in body, body
 
 
 def test_browser_hints_withhold_private_identity_and_samples(tmp_path: Path) -> None:
