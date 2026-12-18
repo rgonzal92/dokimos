@@ -56,4 +56,4 @@ Never edit counted.allow. For changing counts only, confirm the route and stable
 Only the user creates a missing file after doctor passes, using `sh -c 'umask 077 && set -C && : > "$HOME/.local/share/dokimos/counted.allow"'`
 The user adds the displayed SHA-256 on its own line to approve or removes it to revoke. Keep mode 0600.
 
-Only after successful verification of sign-in and Agency, finish with “Dokimos is ready. Use `/dokimos:test <ticket>` to test a ticket or `/dokimos:bug-hunt <route>` to look for defects on a page.” Do not run either command.
+Only after successful verification of sign-in and Agency, finish with “Dokimos is ready. You can now use `/dokimos:test <ticket>` to test a ticket or `/dokimos:bug-hunt <route>` to look for defects on a Page.” Do not run either command.
