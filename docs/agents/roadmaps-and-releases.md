@@ -38,6 +38,8 @@ Begin implementation only when the user asks to implement.
 ## CI checks
 
 Pull requests and pushes to main run the release checks and the test jobs in parallel.
+A draft pull request skips only the version bump and runtime record checks. Marking it ready
+reruns CI with both. Push work in progress as a draft, and bump the version before marking it ready.
 `batches_for` in `tests/run_parallel.py` decides which tests each job runs. Each job warms Chrome
 before its timed MCP or CLI checks. Guard and CLI timings appear in the job summary. Functional
 checks and subprocess timeouts still fail the job.

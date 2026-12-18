@@ -182,6 +182,7 @@ def raw_file(rev: str, name: str) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--working-tree", action="store_true", help="Preview the production line budget")
+    parser.add_argument("--draft", action="store_true", help="Skip the version bump for a draft pull request")
     parser.add_argument("base", nargs="?")
     parser.add_argument("candidate", nargs="?")
     args = parser.parse_args()
@@ -210,10 +211,11 @@ def main() -> None:
         changed = git(
             "diff-tree", "-r", "--no-relative", "--no-renames", "--name-only", base, candidate, "--", *paths
         )
-        if changed and new == old:
+        # A draft may push work in progress; the bump and its record are checked when it is ready.
+        if changed and new == old and not args.draft:
             raise ValueError(f"increase the plugin version for changes to {changed.splitlines()[0]}")
         expected = runtime_record({name: raw_file(candidate, name) for name in (PROJECT, LOCK)})
-        if (
+        if not args.draft and (
             not git("ls-tree", "--full-tree", candidate, "--", RECORD)
             or raw_file(candidate, RECORD) != expected
         ):
