@@ -176,9 +176,11 @@ def test_review_requires_report_for_the_pr_in_the_command_worktree(
     gh.write_text(f"""#!{sys.executable}
 import json, os, sys
 if sys.argv[1:3] == ['repo', 'view']:
-    print(json.dumps(dict(nameWithOwner='demo/example', defaultBranchRef=dict(name='main'))))
+    print(json.dumps(dict(nameWithOwner='demo/example', url='https://example.test/demo/example',
+                          defaultBranchRef=dict(name='main'))))
 else:
-    assert sys.argv[1:4] == ['pr', 'view', '42']
+    assert sys.argv[1:3] == ['pr', 'view']
+    assert sys.argv[3] in ('42', 'https://example.test/demo/example/pull/42')
     print(json.dumps(dict(baseRefName='main', baseRefOid=os.getenv('BASE', '{base}'),
                           headRefName='fix/answer', headRefOid=os.getenv('HEAD_SHA', '{head}'),
                           isCrossRepository=False)))
@@ -218,6 +220,7 @@ else:
         "echo start # comment\ngh pr ready 42",
         "gh pr create --draft --draft=false",
         "gh pr merge --rebase 42",
+        "gh pr ready https://example.test/demo/example/pull/42",
         "gh pr create --base main -H fix/answer",
         "true && gh pr create --draft=false --title 'quoted --draft'",
     )

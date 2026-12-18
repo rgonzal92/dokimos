@@ -55,9 +55,12 @@ def verify(cwd: Path, action: str, args: list[str], override: bool) -> None:
     if not branch or read(root, "git", "status", "--porcelain"):
         raise Blocked("Use a clean worktree on the PR branch.")
     head = read(root, "git", "rev-parse", "HEAD")
-    repo = json.loads(read(root, "gh", "repo", "view", "--json", "nameWithOwner,defaultBranchRef"))
+    repo = json.loads(read(root, "gh", "repo", "view", "--json", "nameWithOwner,defaultBranchRef,url"))
     name = repo["nameWithOwner"]
-    if options.repo and options.repo.removeprefix("github.com/").lower() != name.lower():
+    if options.repo and options.repo.lower() not in (
+        name.lower(),
+        repo["url"].removeprefix("https://").lower(),
+    ):
         raise Blocked("Run the command from the PR repository.")
     base, base_sha, head_sha = pr_refs(root, branch, repo, creating, options, rest)
     if head != head_sha:
@@ -86,9 +89,7 @@ def pr_refs(
         remote = {ref: sha for sha, ref in (line.split() for line in refs.splitlines())}
         return base, remote.get(f"refs/heads/{base}", ""), remote.get(f"refs/heads/{branch}", "")
     selectors = [arg for arg in rest if not arg.startswith("-")]
-    if len(selectors) > 1 or any(
-        "://" in s and not s.startswith(f"https://github.com/{name}/pull/") for s in selectors
-    ):
+    if len(selectors) > 1 or any("://" in s and not s.startswith(repo["url"] + "/pull/") for s in selectors):
         raise Blocked("Specify one PR in the current repository.")
     fields = "baseRefName,baseRefOid,headRefName,headRefOid,isCrossRepository"
     pr = json.loads(read(root, "gh", "pr", "view", *selectors, "--json", fields))
