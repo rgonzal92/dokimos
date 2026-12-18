@@ -73,7 +73,7 @@ def _memories(run: Run, g: store.SourceGraph, path: str) -> list[str]:
     names, truncated = g.page_memories(path)
     if truncated:
         run.add_gap("Page hints truncated.")
-    return ["Page memory, effects unknown: " + ", ".join(safe(name) for name in names)] if names else []
+    return ["Page memory, effects unknown: " + ", ".join(names)] if names else []
 
 
 def _substitute(text: str, args: dict[str, str]) -> str:

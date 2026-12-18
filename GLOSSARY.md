@@ -153,7 +153,8 @@ _Avoid_: bare ref, element ID, reference
 A paging token that continues the same Snapshot. Any action cancels it.
 
 **Intent Locator**:
-A saved name for a control, together with the information needed to find it again.
+A name and identity for finding a control on a Page. A source seed comes from mapped code or tests.
+It becomes browser-verified after a successful live match. Neither proves a Live Effect or grants approval.
 _Avoid_: saved control, cached control, cached locator, saved intent, anchor
 
 **Frame Chain**:

@@ -129,7 +129,7 @@ def test_busy_writes_degrade(tmp_path: Path, conn: sqlite3.Connection) -> None:
             assert Control(cast(Any, None), locator, None).commit(conn) == (None, None)
     with db.write(conn):
         navigation.upsert_locator(conn, locator)
-    assert Control(cast(Any, None), locator, locator).commit(conn) == ("reused", None)
+    assert Control(cast(Any, None), locator, locator).commit(conn) == ("reused", "save")
 
 
 def test_findings(conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch) -> None:

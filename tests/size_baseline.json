@@ -4,12 +4,12 @@
   "lines": 70
  },
  "lib/dokimos/browser/locators.py::_resolve": {
-  "complexity": 21,
-  "lines": 58
+  "complexity": 19,
+  "lines": 57
  },
  "lib/dokimos/browser/locators.py::control": {
   "complexity": 17,
-  "lines": 59
+  "lines": 57
  },
  "lib/dokimos/browser/monitors.py::Monitor._response": {
   "complexity": 12

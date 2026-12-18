@@ -371,7 +371,7 @@ async def test_heal_frame_and_replay(app: Harness, monkeypatch: pytest.MonkeyPat
     submit = ref(current, "button Submit")
     result = await app.act([Step("click", submit, save_as="submit_order"), Step("click", details)])
     assert result.ok
-    assert result.cache == ((1, "stored"), (2, "stored"))
+    assert result.cache == ((1, "stored", "submit_order"), (2, "stored", "button_details"))
     saved = (Step("click", "submit_order"), Step("click", "button_details"))
     assert "submit_order" in await app.snapshot()
     page_id = nav.ensure_page(app.conn, "/items/:id")
@@ -385,7 +385,7 @@ async def test_heal_frame_and_replay(app: Harness, monkeypatch: pytest.MonkeyPat
         monkeypatch.setattr(cls, "aria_snapshot", blocked)
     result = await app.act([Step("goto", "/items/2?private"), *saved])
     assert result.ok and result.healed_locators == ("submit_order",)
-    assert result.cache == ((2, "healed"), (3, "reused"))
+    assert result.cache == ((2, "healed", "submit_order"), (3, "reused", "button_details"))
     assert "private" not in result.current_url
     assert await app.page.frame_locator("#form").locator("#save").get_attribute("title") == "sent"
     assert (await app.act(list(saved))).healed_locators == ()
@@ -422,7 +422,7 @@ async def test_changed_during_action(
     monkeypatch.setattr(Locator, "click", concurrent_change)
     result = await app.act([Step("click", "race")])
     assert result.ok and result.steps_completed == calls == 1
-    assert result.cache == ((1, "unknown"),) and not result.healed_locators
+    assert result.cache == ((1, "unknown", "race"),) and not result.healed_locators
     assert nav.get_locator(app.conn, page, "race") == current
     assert not app.conn.execute(
         "SELECT 1 FROM locator_cache WHERE intent='race' AND (hit_count OR heal_count)"
@@ -435,11 +435,11 @@ async def test_cache_partial_and_late_failure(app: Harness, monkeypatch: pytest.
         [HOME, save, Step("goto", "/items/2"), Step("wait", "visible"), Step("click", "absent")]
     )
     assert not result.ok and result.steps_completed == 4
-    assert result.cache == ((2, "stored"), (4, "reused"))
+    assert result.cache == ((2, "stored", "visible"), (4, "reused", "visible"))
     monkeypatch.setattr(Monitor, "settle", AsyncMock(side_effect=ValueError("late failure")))
     result = await app.act([Step("fill", "visible", "private")])
     assert not result.ok and result.steps_completed == 0 and result.error == "late failure"
-    assert result.cache == ((1, "reused"),)
+    assert result.cache == ((1, "reused", "visible"),)
     assert app.conn.execute("SELECT hit_count FROM locator_cache WHERE intent='visible'").fetchone()[0] == 2
 
 
@@ -1672,8 +1672,8 @@ async def test_filtered_view_registry(app: Harness) -> None:
 async def test_frame_diagnostics(app: Harness) -> None:
     page = app.page
     assert (await app.act([HOME])).ok
-    for _ in range(2):
-        assert (await app.act([HOME])).ok
+    for path in ("/fresh-a", "/fresh-b"):
+        assert (await app.act([Step("goto", path)])).ok
         tree = await app.snapshot()
         (owner, outer), (_, inner) = re.findall(r"(s\d+:(?:f\d+)?e\d+) (s\d+:f\d+) iframe", long_refs(tree))
         inferred = owner.partition("e")[0]
@@ -2391,3 +2391,52 @@ async def test_text_seed_cannot_bypass_approval_on_nested_counted_label(app: Har
     }""")
     result = await app.act([Step("click", "text_alerts")])
     assert not result.ok and await app.page.evaluate("wrong") == 0
+
+
+async def test_mapped_record_and_literal_navigation(app: Harness, tmp_path: Path) -> None:
+    from dokimos.codemap.sync import sync_repos
+    from sample_code import workspace
+
+    cfg = workspace(tmp_path)
+    (tmp_path / "web/routes.tsx").write_text("""
+        const routes = [{path:"/devices/:deviceId",Component:Device},
+                        {path:"/devices/1",Component:New}]
+        export function Device() {return <button data-testid="check">Check</button>}
+        export function New() {return <input id="note"/>}
+    """)
+    sync_repos(app.conn, cfg.repos)
+    result = await app.act([Step("goto", "/devices/WL-1073"), Step("wait", "check")])
+    assert result.ok and result.matched_route == "/devices/:id"
+    result = await app.act([Step("goto", "/devices/1"), Step("wait", "note")])
+    assert result.ok and result.matched_route == "/devices/1"
+
+
+async def test_mapped_frame_on_first_visit(app: Harness, tmp_path: Path) -> None:
+    from dokimos.codemap.sync import sync_repos
+    from sample_code import workspace
+
+    cfg = workspace(tmp_path)
+    source = tmp_path / "web/Orders.tsx"
+    source.write_text('export const Orders = () => <iframe id="form" />')
+    sync_repos(app.conn, cfg.repos)
+    visit = Step("goto", "/orders")
+    result = await app.act([visit, Step("click", "role:button:Submit")])
+    assert result.ok, result.error
+    assert await app.page.frame_locator("#form").locator("#save").get_attribute("title") == "sent"
+    source.write_text("export const Orders = () => <div/>")
+    sync_repos(app.conn, cfg.repos)
+    assert (await app.act([visit, Step("wait", "testid:vorders"), Step("wait", "css:#save")])).ok
+    await app.page.evaluate("document.body.insertAdjacentHTML('beforeend', '<button>Submit</button>')")
+    ambiguous = await app.act([Step("click", "text:Submit")])
+    assert not ambiguous.ok and "Ambiguous" in str(ambiguous.error)
+    scope = frame_scopes(await app.snapshot())[0]
+    assert (await app.act([Step("click", "text:Submit", scope=scope)])).ok
+
+
+async def test_learn_frame_from_scoped_action_without_save(app: Harness) -> None:
+    visit = Step("goto", "/learn-frame")
+    assert (await app.act([visit])).ok
+    outer, inner = frame_scopes(await app.snapshot())
+    assert (await app.act([Step("click", "text:Submit", scope=outer)])).ok
+    assert (await app.act([Step("click", "text:Details", scope=inner)])).ok
+    assert (await app.act([visit, Step("wait", "text:Submit"), Step("wait", "text:Open")])).ok

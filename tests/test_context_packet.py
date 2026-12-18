@@ -1344,7 +1344,9 @@ def test_packet_includes_unlinked_non_get_requests_without_click_noise(tmp_path:
     body = _prerequisites(packet)
     assert "POST /api/save if ready" in body and "PUT /api/status" in body, body
     assert "PATCH ?" in body and "DELETE /api/remove" in body and "web:Settings.tsx:7" in body
-    assert not any(word in packet for word in ("private", "/api/read", "/api/unknown", "onClick"))
+    assert not any(word in packet for word in ("private", "/api/read", "/api/unknown"))
+    assert "onClick" not in packet.split("## Cached Locators")[0]
+    assert "Settings.onClick → approve" in _section(packet, "Cached Locators")
     assert "/api/linked POST" in packet and "/api/linked" not in body
     assert "button.onClick approve" in command(tmp_path, "trace", "/settings")
 
@@ -1375,3 +1377,19 @@ def test_packet_and_trace_seed_literal_html_validation_cases(tmp_path: Path) -> 
         ):
             assert rule in body, body
         assert not any(value in body for value in ("secretAmount", "private", "ignored min"))
+
+
+def test_browser_hints_withhold_private_identity_and_samples(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    command(tmp_path, "map", "sync")
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        page = navigation.ensure_page(conn, "/orders")
+        navigation.upsert_locator(
+            conn, Locator(page, "apply", "#tokenHidden", "hidden12345678", "button", "password=hidden")
+        )
+        navigation.record_hit(conn, page, "apply")
+        navigation.learn_route_sample(conn, "/orders", "/orders/secretHidden", "browser")
+    for mode in ("trace", "context"):
+        reply = command(tmp_path, mode, "/orders")
+        assert "apply browser" in reply and "[withheld]" in reply
+        assert "hidden" not in reply.lower()
