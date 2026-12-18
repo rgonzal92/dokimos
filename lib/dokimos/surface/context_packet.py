@@ -98,6 +98,32 @@ def _git_paths(repo: Repo, key: str, base: str | None, git_fn: GitRunner) -> tup
     return changed, ", ".join(problems)
 
 
+def _git_gaps(gaps: list[tuple[str, str]], size: int = SECTIONS[1][1]) -> list[str]:
+    """Group long lists by reason, preserving each reason even when IDs no longer fit."""
+    header = [f"Git Gaps: {len(gaps)} repositories"] if len(gaps) > 1 else []
+    lines = header.copy()
+    for repo, reason in gaps:
+        lines.append(f"Gap: {repo} {reason}")
+        if len("\n".join(lines).encode()) > size:
+            break
+    else:
+        return lines
+    groups = {reason: f"Gap: {reason}" for _, reason in gaps}
+    room = size - len("\n".join([*header, *groups.values()]).encode())
+    if sum(len(repo.encode()) + 1 for repo, _ in gaps) > room:
+        room -= len(f"\n{len(gaps)} IDs omitted")
+    omitted = 0
+    for repo, reason in gaps:
+        cost = len(repo.encode()) + 1
+        if cost > room:
+            omitted += 1
+        else:
+            groups[reason] += " " + repo
+            room -= cost
+    notice = [f"{omitted} IDs omitted"] if omitted else []
+    return [*header, *groups.values(), *notice]
+
+
 # Filler words that would match code by chance.
 _STOPWORDS = frozenset(
     """about above after again all also and any are because been before being below but can cannot
@@ -228,11 +254,11 @@ def packet(
                     found, problem = fut.result()
                     paths.update(found)
                     if problem:
-                        gaps.append(f"Gap: {shown(repo.id)} {problem}")
+                        gaps.append((shown(repo.id), problem))
                 if base is not None and len(gaps) == len(config.repos):
                     raise SettingsError(
                         "No complete --diff comparison. Fetch the base or check repository access and retry. "
-                        + " ".join(gaps)
+                        + " ".join(_git_gaps(gaps))
                     )
                 touched = sorted(paths)
             except BaseException:
@@ -310,7 +336,7 @@ def _render(
     wording: bool,
     touched: list[str] | None,
     map_state: _MapState,
-    gaps: list[str] | None = None,
+    gaps: list[tuple[str, str]] | None = None,
 ) -> str:
     targets = touched if touched is not None else [target]
     query = _keywords(ticket) if wording and not ticket.failed else ""
@@ -320,20 +346,16 @@ def _render(
     impact = result.impact if result else store.Impact()
     pages, controls, bugs = _page_details(conn, config, impact, target) if conn and result else ([], [], [])
     touched = [shown(p) for p in touched or ()]
-    gaps = gaps or []
-    if len(gaps) > 1:
-        gaps = [f"Git Gaps: {len(gaps)} repositories", *gaps]
-    files = [*gaps, *touched]
+    files: list[str] = []
     if result and result.keyword:
-        gap = "Gap: additional keyword matches omitted" if result.more_matches else ""
-        files = [
-            "Keyword matches only. Impact is tentative.",
-            gap,
-            *gaps,
-            *map(shown, result.targets),
-            "Git paths without Page matches" if touched else "",
-            *touched,
-        ]
+        files.append("Keyword matches only. Impact is tentative.")
+        if result.more_matches:
+            files.append("Gap: additional keyword matches omitted")
+        label = ["Git paths without Page matches"] if touched else []
+        touched = [*map(shown, result.targets), *label, *touched]
+    room = SECTIONS[1][1] - len("\n".join([*files, "Additional lines omitted.\n"]).encode())
+    files.extend(_git_gaps(gaps or [], room))
+    files.extend(touched)
     rules = _candidate_rules(map_state.warning, impact, SECTIONS[4][1])
     prerequisites = _fit_rules([result.notice if result else "", *impact.prerequisites], SECTIONS[5][1])
     bodies = (files, pages, impact.chain, rules, prerequisites, controls, bugs)
