@@ -32,6 +32,8 @@ Use this policy for new roadmaps. It supersedes older instructions to run the fu
 When a correction could recur, add a check first: a test in `tests/test_core_and_budgets.py`,
 a ruff rule or a hook in `.claude/settings.json`. Add prose to `CODING_STANDARDS.md` only for judgement calls.
 Lower a `*_LIMIT` when the count falls. Raising one asks the user first.
+Split code the size check flags. Delete dead code vulture finds; `tests/vulture_whitelist.py` holds only
+false positives, and adding one asks the user first.
 
 ## Practice app
 

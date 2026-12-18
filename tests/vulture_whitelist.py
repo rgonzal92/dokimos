@@ -1,0 +1,36 @@
+"""Vulture whitelist: names vulture reports that are used in ways it cannot see.
+
+Only false positives belong here: delete real dead code. New entries need approval (scripts/budget-guard).
+msgspec fields, sqlite3 row_factory, the GraphQL visitor and signal handler arguments are false positives.
+"""
+
+_.enter_fragment_spread  # unused method (lib/dokimos/codemap/graphql.py:27)
+revision  # unused variable (lib/dokimos/core/config.py:143)
+symptom  # unused variable (lib/dokimos/core/models.py:77)
+severity  # unused variable (lib/dokimos/core/models.py:78)
+screenshot_path  # unused variable (lib/dokimos/core/models.py:82)
+editable  # unused variable (lib/dokimos/core/models.py:87)
+focused  # unused variable (lib/dokimos/core/models.py:89)
+min_present  # unused variable (lib/dokimos/core/models.py:90)
+max_present  # unused variable (lib/dokimos/core/models.py:91)
+aria_invalid  # unused variable (lib/dokimos/core/models.py:92)
+group_start  # unused variable (lib/dokimos/core/models.py:93)
+group_end  # unused variable (lib/dokimos/core/models.py:94)
+steps_completed  # unused variable (lib/dokimos/core/models.py:99)
+current_url  # unused variable (lib/dokimos/core/models.py:100)
+matched_route  # unused variable (lib/dokimos/core/models.py:101)
+healed_locators  # unused variable (lib/dokimos/core/models.py:102)
+errors_observed  # unused variable (lib/dokimos/core/models.py:103)
+screenshot_path  # unused variable (lib/dokimos/core/models.py:104)
+auth_expired  # unused variable (lib/dokimos/core/models.py:105)
+eval_results  # unused variable (lib/dokimos/core/models.py:107)
+evidence  # unused variable (lib/dokimos/core/models.py:108)
+prior_activity  # unused variable (lib/dokimos/core/models.py:111)
+history_refreshed  # unused variable (lib/dokimos/store/codemap_store/__init__.py:162)
+skipped_unbound  # unused variable (lib/dokimos/store/codemap_store/__init__.py:165)
+_.row_factory  # unused attribute (lib/dokimos/store/codemap_store/__init__.py:776)
+_.row_factory  # unused attribute (lib/dokimos/store/codemap_store/_graph.py:677)
+_.row_factory  # unused attribute (lib/dokimos/store/codemap_store/_impact.py:92)
+_.row_factory  # unused attribute (lib/dokimos/store/db.py:67)
+_.row_factory  # unused attribute (lib/dokimos/store/db.py:153)
+signum  # unused variable (lib/dokimos/surface/pdf_check.py:295)

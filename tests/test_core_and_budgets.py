@@ -1,6 +1,7 @@
 """TEST-001 and TEST-002. Check the public files as well as runtime output."""
 
 import ast
+import json
 import re
 import shutil
 import subprocess
@@ -12,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+import size_budget
 from check_release import LINE_LIMIT, code_lines
 from dokimos.core import SettingsError
 from dokimos.core.config import load_config
@@ -173,6 +175,51 @@ def test_patching_does_not_grow() -> None:
         f"Tests patch {count} times, limit {PATCH_LIMIT}. Inject a fake instead (CODING_STANDARDS 3 and 15)."
     )
     assert count >= PATCH_LIMIT, f"Patching fell to {count}. Lower PATCH_LIMIT to {count}."
+
+
+def test_size_budget() -> None:
+    sizes, where = size_budget.measure_all()
+    frozen = size_budget.load()
+    problems = size_budget.violations(sizes, where, frozen)
+    assert not problems, "\n".join(problems)
+    shrunk = size_budget.stale(sizes, frozen)
+    assert not shrunk, f"Frozen code shrank. Run `python tests/size_budget.py --shrink`: {shrunk}"
+
+
+def test_size_budget_freezes_offenders_and_catches_new_ones(tmp_path: Path) -> None:
+    probe = ROOT / f"zz_size_probe_{tmp_path.name}.py"
+    body = "".join(f"    x{n} = {n}\n" for n in range(size_budget.FUNCTION_LINE_LIMIT + 1))
+    probe.write_text(f"def long():\n{body}")
+    try:
+        sizes, where = size_budget.measure(probe)
+    finally:
+        probe.unlink()
+    key = f"{probe.name}::long"
+    limit = size_budget.FUNCTION_LINE_LIMIT
+    over = limit + 1
+    assert size_budget.violations(sizes, where, {}) == [
+        f"{probe.name}:1 long: {over} code lines > {limit}. Split it into smaller pieces."
+    ]
+    assert size_budget.violations(sizes, where, {key: {"lines": over}}) == []
+    assert len(size_budget.violations(sizes, where, {key: {"lines": over - 1}})) == 1
+    assert size_budget.stale(sizes, {key: {"lines": over + 5}}) == [f"{key} lines"]
+
+
+def test_no_dead_code() -> None:
+    result = subprocess.run(
+        [sys.executable, "-m", "vulture"], cwd=ROOT, capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 0, f"Delete the unused code vulture found:\n{result.stdout}"
+
+
+def test_duplicate_code_does_not_grow() -> None:
+    command = [sys.executable, "-m", "pylint", "--disable=all", "--enable=duplicate-code"]
+    command += ["--min-similarity-lines=8", "--output-format=json", "lib", "hooks"]
+    result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=120)  # noqa: S603 - fixed pylint run
+    found = [
+        " + ".join(re.findall(r"^==(.+)$", m["message"], re.MULTILINE)) for m in json.loads(result.stdout)
+    ]
+    assert not found, f"Define each rule once (CODING_STANDARDS 2). Copied blocks: {found}"
 
 
 def test_installed_packages() -> None:
