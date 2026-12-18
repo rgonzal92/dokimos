@@ -10,11 +10,15 @@ from dokimos.core.models import Locator
 from dokimos.core.sanitize import evidence_text, mask, private, shown
 from dokimos.store.db import meta, now_ms, put
 
+AMBIGUOUS_PAGE = "Page unknown. Multiple route patterns match."
+
 
 def mapped_route(conn: sqlite3.Connection, url: str) -> str | None:
     """Prefer a literal declaration. Decline ambiguous pattern matches."""
     path = declared_page_route(urlsplit(url).path)
     exact = "SELECT 1 FROM pages JOIN page_nodes USING(page_id) WHERE route_pattern=?"
+    if url.startswith("/") and "?" in url and conn.execute(exact, (declared_page_route(url),)).fetchone():
+        return declared_page_route(url)
     if conn.execute(exact, (path,)).fetchone():
         return path
     parts = path.split("/")
@@ -198,8 +202,21 @@ def page_memories(conn: sqlite3.Connection, route: str) -> tuple[list[str], bool
     return kept, len(kept) < len(lines)
 
 
+def _legacy_routes(conn: sqlite3.Connection) -> set[str]:
+    """Old numeric or UUID grouping could have folded these declarations into a record Page."""
+    routes = conn.execute("SELECT DISTINCT route_pattern FROM pages JOIN page_nodes USING(page_id)")
+    return {key for (route,) in routes if "?" not in route and (key := normalize_route(route)) != route}
+
+
+def legacy_routes(conn: sqlite3.Connection) -> str:
+    """Maps from before this check have no history yet."""
+    return meta(conn, "finding:legacy") or msgspec.json.encode(sorted(_legacy_routes(conn))).decode()
+
+
 def refresh_pages(conn: sqlite3.Connection) -> None:
     """Finish a map refresh after stale source seeds and samples have been reconciled."""
+    previous = msgspec.json.decode(meta(conn, "finding:legacy") or "[]", type=set[str])
+    put(conn, "finding:legacy", msgspec.json.encode(sorted(previous | _legacy_routes(conn))).decode())
     conn.execute("CREATE INDEX IF NOT EXISTS samples_by_path ON route_samples(sample_path,route_pattern)")
     conn.execute(
         """DELETE FROM pages WHERE frame_chain=''

@@ -135,6 +135,7 @@ def test_plugin_contract(tmp_path: Path) -> None:
             assert "BLOCKED" in text
             assert "missing criteria" not in text
         if name in ("run", "bug-hunt"):
+            assert "Finding ID" in text and "Page unknown" in text and "each observation" in text
             assert "cursor" in text and "never replay" in text.lower()
             assert "graphql_checked" in text and "none observed" in text and "incomplete" in text
             for required in ("errors_observed", "screenshot=true", "BLOCKED", "save_as", ".dokimos/runs/"):

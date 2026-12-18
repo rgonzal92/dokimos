@@ -49,7 +49,7 @@ disable-model-invocation: true
    Never repeat a live trigger. A popup or extra tab blocks its case. Then reset the run's own page with `reload_auth=true`, verify sign-in and Agency again and continue. Never replay. Required unseen content or missing evidence means BLOCKED.
 6. Save each confirmed Finding locally. Omit `--ticket` for hunts without a ticket. When known, add optional `--severity`, `--endpoint` (omit private data) and `--http-status` to distinguish Findings.
    `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" finding add --route <path> --ticket <ticket> --title <title> --symptom <observed> --screenshot <path>`.
-   Append only to this private report. Finish each row PASS, FAIL or BLOCKED with proof or reason. Preserve failures. With gaps never give overall PASS.
+   Append only to this private report. Record each observation with its Finding ID and any “Page unknown” warning, even when the ID repeats. Finish each row PASS, FAIL or BLOCKED with proof or reason. Preserve failures. With gaps never give overall PASS.
    PASS or FAIL needs prior expectation, actual result, screenshot path and passive error counts. Otherwise BLOCKED. Date later acceptance as user-directed with no retroactive verdict.
    For rechecks, refresh Prerequisites and Affected Views in a new dated report. Repeat only affected safe cases. Never replay live actions.
    Report popup and download as events only. Never infer cause or content, follow a tab or access a file. Cite manual observations separately by session and checkpoint.

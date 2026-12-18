@@ -6,12 +6,12 @@ from collections.abc import Callable, Sequence
 
 import msgspec
 
-from dokimos.core.endpoints import declared_page_route, normalize_route
+from dokimos.core.endpoints import declared_page_route
 from dokimos.core.endpoints import matches as endpoint_matches
 from dokimos.core.models import Symbol
 from dokimos.core.sanitize import access_check, describe_effect, describe_rule, operation_kind, shown
 from dokimos.store import codemap_store as store
-from dokimos.store import db
+from dokimos.store import db, navigation
 from dokimos.store.codemap_store import _impact_edges as edges
 from dokimos.store.codemap_store import _pages
 from dokimos.store.codemap_store._evidence import Entry
@@ -56,13 +56,15 @@ class _ImpactNode(msgspec.Struct, frozen=True):
 
 
 class _ImpactRun:
-    def __init__(self, conn: sqlite3.Connection, targets: list[str], names: set[str]) -> None:
-        self.conn, self.targets, self.names = conn, targets, names
+    def __init__(self, conn: sqlite3.Connection, targets: list[str]) -> None:
+        routes = {navigation.mapped_route(conn, x) if x.startswith("/") else x for x in targets}
+        self.conn, self.targets = conn, targets
+        self.names = {x for x in routes if x is not None}
         self.nodes: dict[int, _ImpactNode] = {}
         self.symbols: dict[int, Symbol] = {}
         self.cur = conn.cursor()
         self.cur.row_factory = None
-        self.targets_lower = {s.lower() for s in names}
+        self.targets_lower = {s.lower() for s in self.names}
         self.labels, self.anchors, self.reasons, self.annotated = (dict[int, str]() for _ in range(4))
         self.roots: dict[int, int] = {}
         # Each start node's earliest target, for ranked targets.
@@ -70,7 +72,7 @@ class _ImpactRun:
         self.first = {x.lower(): i for i, x in reversed(list(enumerate(targets)))}
         self.declarations: Counter[int] = Counter()
         self.primary, self.reachable = (dict[int, tuple[int, ...]]() for _ in range(2))
-        self.notes: set[str] = set()
+        self.notes = {navigation.AMBIGUOUS_PAGE} if None in routes else set()
         self.gates: dict[int, list[str]] = defaultdict(list)
         self.near: dict[int, tuple[int, ...]] = {}
         self.start, self.components, self.operations, self.hidden_helpers = (set[int]() for _ in range(4))
@@ -361,17 +363,12 @@ def compute_impact(
     """`ranked` targets list the most relevant first, and Pages reached from them rank higher."""
     targets = [target] if isinstance(target, str) else target
     # A route names its Page, never a row filed by its old name (test_named_id_route_joins_browser_knowledge).
-    names = {
-        x
-        for x in targets
-        for x in ((declared_page_route(x), normalize_route(x)) if x.startswith("/") else (x,))
-    }
-    t = _ImpactRun(conn, targets, names)
+    t = _ImpactRun(conn, targets)
     t.match_targets()
     pages = conn.execute(
         "SELECT p.*,pn.node_id FROM pages p LEFT JOIN page_nodes pn USING(page_id)"
     ).fetchall()
-    matched = bool(t.start) or any(p["route_pattern"] in names for p in pages)
+    matched = bool(t.start) or any(p["route_pattern"] in t.names for p in pages)
     has_links = conn.execute("SELECT 1 FROM meta WHERE key GLOB 'source:links:*'").fetchone()
     # Rejected resolvers and failed aliases can warn even outside the matched paths.
     alias_links: dict[int, store._Links] = {}
@@ -390,7 +387,7 @@ def compute_impact(
             )
         return Impact(chain=tuple(sorted(t.notes)))
 
-    t.roots = {p["node_id"]: p["page_id"] for p in pages if p["route_pattern"] in names and p["node_id"]}
+    t.roots = {p["node_id"]: p["page_id"] for p in pages if p["route_pattern"] in t.names and p["node_id"]}
     # A record URL reaches its declared route through the Page, not by the route's written name.
     t.start.update(t.roots)
     walk = edges.Walk(t.cur, t.start)
@@ -560,7 +557,7 @@ def compute_impact(
         )
         hits = t.start & paths.keys()
         choices = [(1, len(paths[hit]) - 1, paths[hit], hit) for hit in hits]
-        if p["route_pattern"] in names:
+        if p["route_pattern"] in t.names:
             choices.append((0, 0, (root,) if root else (), root))
         for hit, path_to in shared.get(root, {}).items():
             choices.append((2, len(path_to) + len(forward[hit]) - 2, path_to, hit))
