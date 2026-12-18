@@ -44,7 +44,8 @@ auth_timeout_seconds = 5
 # route = "/items/:id"
 # intent = "pending"
 
-# Optional. Setup writes this only after you confirm the exact text. A Shared Browser ignores it.
+# Optional. Confirm the exact text in the Guard's edit diff along with your other settings.
+# A Shared Browser ignores this approval.
 # Allows these Live Effects without asking in one staging Agency, for changes the Test Plan names.
 # Only save, create and edit are accepted. Deletes, messages and equipment commands always ask.
 # [standing_approval]

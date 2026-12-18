@@ -13,7 +13,7 @@ claude plugin marketplace add --scope local rgonzal92/dokimos
 claude plugin install --scope local dokimos@dokimos
 ```
 
-Start Claude Code there and run `/dokimos:setup`. Approve the Python packages, confirm your staging settings and sign in through the browser. If the browser tools are disconnected, select Reconnect for Dokimos in `/mcp`.
+Start Claude Code there and run `/dokimos:setup`. If prompted, approve the Python packages. In the same conversation, enter your staging settings in one reply and review the proposed edit to `.dokimos/config.toml`. Setup checks those settings before browser sign-in. If the browser tools are disconnected, select Reconnect for Dokimos in `/mcp`.
 
 The sign-in profile in `~/.local/share/dokimos/profiles/` can retain cookies and browsing history. Keep it private.
 
@@ -31,7 +31,7 @@ Use a direct plugin data path without symbolic links. Keep the data folder, its 
 - If your saved map comes from 0.1.9 through 0.1.18, run `/dokimos:map` once. A normal sync refreshes the saved definitions and links.
 - If your saved map comes from 0.1.38 or earlier, run `/dokimos:map` once. Routes that name their ID part, such as `/orders/:orderId`, then share one page with visited records, shown as `/orders/:id`.
 - `/dokimos:explore` is now `/dokimos:bug-hunt`. Old reports in `.dokimos/runs/` stay readable.
-- Runs now ask once, at the end, about anything that needs you. To let them save, create and edit in one staging agency without asking, run `/dokimos:setup` and confirm the Standing Approval it shows you.
+- Runs now ask once, at the end, about anything that needs you. To let runs save, create or edit records in one staging agency without asking, run `/dokimos:setup`. Confirm the exact Standing Approval in the Guard's edit prompt along with your other settings.
 - `/dokimos:map <phrase>` still works for this release. Use `/dokimos:explain <phrase>` instead.
 - If browser tools still show an older release, save drafts before reconnecting through `/mcp`. Checking the version alone never needs a browser reset or sign-in.
 
