@@ -4,8 +4,10 @@ from contextlib import closing
 from pathlib import Path
 
 import msgspec
+import pytest
 
 from dokimos.codemap.sync import sync_repos
+from dokimos.codemap.trace import explain
 from dokimos.core.models import Locator
 from dokimos.store import db
 from dokimos.store import navigation as nav
@@ -90,9 +92,18 @@ def test_static_controls_follow_render_links_and_refresh_without_relinking(tmp_p
             assert not nav.list_locators(conn, nav.ensure_page(conn, "/other"))
 
 
-def test_dynamic_and_ambiguous_controls_stay_gaps(tmp_path: Path) -> None:
-    from dokimos.codemap.trace import explain
+@pytest.mark.parametrize("attribute", ["id", "data-testid", "role"])
+def test_dynamic_attribute_alone_leaves_a_control_gap(tmp_path: Path, attribute: str) -> None:
+    cfg = workspace(tmp_path)
+    (tmp_path / "specs/main.spec.ts").write_text("")
+    (tmp_path / "web/Orders.tsx").write_text(f"export const Orders = () => <div {attribute}={{value}} />")
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        assert not nav.list_locators(conn, nav.ensure_page(conn, "/orders"))
+        assert "dynamic control" in explain(conn, cfg, "/orders")
 
+
+def test_dynamic_and_ambiguous_controls_stay_gaps(tmp_path: Path) -> None:
     cfg = workspace(tmp_path)
     (tmp_path / "specs/main.spec.ts").write_text("")
     (tmp_path / "web/Orders.tsx").write_text("""
