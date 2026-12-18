@@ -119,7 +119,7 @@ def _argument_error(name: str, args: object, exc: msgspec.ValidationError) -> st
     return "Expected only the listed tool fields in an object."
 
 
-# Act reply fields left out while they hold their own default. All others always stay.
+# Fields left out at their default; all others stay (test_act_reply_leaves_out_empty_fields).
 _OPTIONAL = ("matched_route", "healed_locators", "screenshot_path", "auth_expired", "error", "eval_results")
 _DEFAULTS = {f.name: f.default for f in msgspec.structs.fields(StepResult) if f.name in _OPTIONAL}
 

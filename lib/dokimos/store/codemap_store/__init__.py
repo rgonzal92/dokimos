@@ -773,7 +773,7 @@ def _load_symbols(
         kind = item.kind
         if kind in _SEARCH_ONLY_KINDS:
             continue
-        # Never group a forwarding call that has evidence attached to its own definition.
+        # Never group a forwarder with evidence on its own definition (test_forwarding_preserves_evidence).
         if item.forwards and f"{repo}:{path}#{item.name}" in anchors:
             item.forwards = False
         for slot, effect in enumerate(item.effects):
@@ -879,8 +879,8 @@ def _candidates(state: _LinkState, file: tuple[str, str], target: str, kind: str
         return set()
     pool: Iterable[int] = state.by_repo_import.get((repo, low), ())
     if source != "member":
-        # Configured paths already resolved above. Legacy package-like workspace
-        # leads require an exported peer module, never private or distant UI names.
+        # Configured paths already resolved above. Legacy package-like workspace leads
+        # need an exported peer, never private or distant UI (test_scoped_package_cannot_borrow_a_widget).
         pool = [n for n in pool if nodes[n].exported and not nodes[n].ambiguous]
         if package_import(target):
             peer = posixpath.join(posixpath.dirname(path), name)
@@ -1008,8 +1008,8 @@ def _link_references(
                     alias = aliases.get(file, {}).get(target)
                     reason = error or ("multiple candidates" if targets else "unknown")
                     if not error and not targets:
-                        # A value can have a known definition without a proven callable body.
-                        # Trace retains the unresolved use. Don't report a second, failed import.
+                        # A known value may lack a proven callable body: Trace keeps the unresolved use, so
+                        # no second failure (test_calling_imported_value_keeps_binding_and_call_uncertainty).
                         if kind in {"call", "event", "render"} and len(resolve(file, target, "import")) == 1:
                             continue
                         base = _rel_module(path, source)

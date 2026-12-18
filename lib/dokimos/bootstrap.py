@@ -237,7 +237,7 @@ def select(data: Path, project: Path, mode: str, lock: str) -> str:
         return f"APPROVAL_REQUIRED {lock}"
     if mode != "--install":
         raise SystemExit("Run /dokimos:setup to prepare the plugin.")
-    # Never relocate an environment. Its entry points contain absolute paths.
+    # Never relocate an environment: entry points hold absolute paths (test_marketplace_setup).
     folder = Path(tempfile.mkdtemp(prefix="runtime-", dir=data))
     release(lock)
     status = subprocess.run(  # noqa: S603 - only the approved, frozen package set

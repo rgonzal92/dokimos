@@ -394,7 +394,7 @@ def compute_impact(
         raise ValueError("Expected a positive page limit")
     store.check_workspace(conn, cfg)
     targets = [target] if isinstance(target, str) else target
-    # A route target names its Page, never an old row filed under the route's written name.
+    # A route names its Page, never a row filed by its old name (test_named_id_route_joins_browser_knowledge).
     names = {
         x
         for x in targets
