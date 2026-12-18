@@ -10,6 +10,7 @@ import sys
 import time
 from collections.abc import Callable
 from contextlib import closing
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -18,6 +19,7 @@ from dokimos.codemap.trace import explain
 from dokimos.core.config import load_config
 from dokimos.core.models import Locator
 from dokimos.store import db, navigation
+from dokimos.store.codemap_store import compute_impact
 from runtime_fixture import prepared_runtime
 from test_knowledge import QUESTION, signals
 
@@ -232,6 +234,20 @@ def benchmark(app: Path, args: argparse.Namespace) -> None:
             if args.depth:
                 assert "remote.eligible" in output
             return output
+
+    def impact(target: str) -> int:
+        with db.snapshot(path) as reader:
+            result = compute_impact(reader, cfg, target)
+            assert result.pages and result.visited
+            return result.visited
+
+    targets = ["SidePanel", "/signals"]
+    if args.depth:
+        targets.append("step0")
+    if args.files > 1000:
+        targets.append("Feature1000Part0")
+    for target in targets:
+        report(f"impact {target} visited={impact(target)}", partial(impact, target), args.runs)
 
     print("evidence bytes", len(ask().encode()))
     report("phrase", ask, args.runs)

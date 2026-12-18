@@ -5,6 +5,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
+import msgspec
 import pytest
 
 from dokimos.codemap.sync import sync_repos
@@ -14,10 +15,13 @@ from dokimos.store.codemap_store import compute_impact
 from sample_code import command, history, noisy_workspace, workspace
 
 
-def test_shared_rule_needs_source_inventory(tmp_path: Path) -> None:
+def test_shared_rule_resolved_helpers_and_intermediate_limit(tmp_path: Path) -> None:
     cfg = workspace(tmp_path)
     web = tmp_path / "web"
-    (web / "labels.ts").write_text("export function formatLabel() {return 'Sample'}")
+    (web / "labels.ts").write_text(
+        'import {getLabel} from "./data"\nexport function formatLabel(){return getLabel()}'
+    )
+    (web / "data.ts").write_text("export function getLabel(){return localStorage.getItem('labelKey')}")
     (web / "cell.ts").write_text('import {formatLabel as fmt} from "./labels"\nexport const cellText=fmt')
     (web / "columns.ts").write_text('import {cellText} from "./cell"\nexport const columns=[cellText]')
     (web / "Catalog.tsx").write_text(
@@ -38,13 +42,23 @@ def test_shared_rule_needs_source_inventory(tmp_path: Path) -> None:
         ]
     views.append('const grid=<Route path="/catalog" element={<Catalog/>}/>')
     (web / "views.tsx").write_text("\n".join(views))
-    with closing(db.connect(tmp_path / "index.db")) as conn:
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
         sync_repos(conn, cfg.repos)
-        assert not compute_impact(conn, cfg, "formatLabel", 50).pages
+        for target in ("formatLabel", "web:labels.ts"):
+            result = compute_impact(conn, cfg, target)
+            assert len(result.pages) == 10 and len(result.more) == 2
+            assert {p.route_pattern for p in result.pages} | set(result.more) == paths
+            assert "Gap:" not in str(result.chain)
+            assert "storage_key labelKey" in str(result.rules)
+        blocked = compute_impact(conn, cfg, "getLabel")
+        assert not blocked.pages and "Gap: formatLabel has more than 10 callers" in str(blocked.chain)
+        caller = compute_impact(conn, cfg, "/list0")
+        assert "Gap: formatLabel" in str(caller.chain) and not caller.rules
         assert len(compute_impact(conn, cfg, "web:views.tsx").pages) == 10
         found = {p.route_pattern for p in compute_impact(conn, cfg, "web:views.tsx", 50).pages}
         assert found == paths | {"/catalog"}
         assert [p.route_pattern for p in compute_impact(conn, cfg, "Catalog").pages] == ["/catalog"]
+    assert "Gaps: affected Pages not shown (2)" in command(tmp_path, "impact", "formatLabel")
 
 
 def test_shared_impact(tmp_path: Path) -> None:
@@ -425,7 +439,8 @@ def test_wide_fallback_matches_the_bounded_walk(tmp_path: Path) -> None:
             results.append(compute_impact(conn, cfg, "Leaf"))
     bounded, wide = results
     assert [(p.route_pattern, p.reason) for p in bounded.pages] == [("/home", "Home → Panel → Leaf")]
-    assert wide == bounded
+    assert wide.visited > 1000 > bounded.visited
+    assert msgspec.structs.replace(wide, visited=bounded.visited) == bounded
 
 
 @pytest.mark.parametrize("target", ["/orders", "/api/status"])
@@ -489,3 +504,81 @@ def test_standalone_readers_reject_invalid_workspaces(tmp_path: Path, change: st
             codemap_store.read_declarations(conn, cfg)
         with pytest.raises(ValueError, match=reason):
             compute_impact(conn, cfg, "/orders")
+
+
+def test_resolved_call_and_event_bring_helper_rules_into_impact_and_context(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    web = tmp_path / "web"
+    (web / "validate.ts").write_text("""
+export function validate(){
+ const form = z.object({label: z.string().max(18)})
+ const policy = readSetting("tenant.policy")
+ return localStorage.getItem("draftLabel")
+}
+export function persistLabel(){return validate()}
+""")
+    (web / "Edit.tsx").write_text("""
+import {persistLabel as save} from './validate'
+export function Edit(){return <button onClick={save}>Submit</button>}
+const edit=<Route path="/edit" element={<Edit/>}/>
+""")
+    (web / "Guess.tsx").write_text("""
+import {client} from './validate'
+export function Guess(){return client.persistLabel()}
+const guess=<Route path="/guess" element={<Guess/>}/>
+""")
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        impact = compute_impact(conn, cfg, "validate")
+        assert [(p.route_pattern, p.reason) for p in impact.pages] == [
+            ("/edit", "Edit → persistLabel → validate")
+        ]
+        assert "/edit reads tenant.policy" in impact.prerequisites
+        assert not compute_impact(conn, cfg, "/guess").rules
+    for cmd in ("context", "impact"):
+        output = command(tmp_path, cmd, "/edit")
+        assert "label max 18" in output and "storage_key draftLabel" in output, output
+        assert "reads tenant.policy" in output
+    (tmp_path / "ticket.txt").write_text("persistLabel")
+    ticket = command(tmp_path, "context", "PROJ-23", "--paste", "@ticket.txt")
+    assert "web:validate.ts" in ticket and "/edit" in ticket and "/guess" not in ticket
+
+
+def test_ten_distinct_resolved_callers_do_not_block_a_helper(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    web = tmp_path / "web"
+    (web / "validate.ts").write_text("export function validate(){return localStorage.getItem('draft')}\n")
+    (web / "views.tsx").write_text(
+        "import {validate} from './validate'\n"
+        + "".join(
+            f"function View{i}(){{validate();return <button onClick={{validate}}/>}}\n"
+            f"const page{i}=<Route path='/view{i}' element={{<View{i}/>}}/>\n"
+            for i in range(10)
+        )
+    )
+    extra = web / "extra.ts"
+    extra.write_text("import {client} from './validate'\nexport function extra(){client.validate()}")
+    with closing(db.connect(tmp_path / "index.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        assert len(compute_impact(conn, cfg, "draft").pages) == 10
+        extra.write_text("import {validate} from './validate'\nexport function extra(){validate()}")
+        sync_repos(conn, cfg.repos)
+        blocked = compute_impact(conn, cfg, "draft")
+        assert not blocked.pages and "Gap: validate has more than 10 callers" in str(blocked.chain)
+
+
+def test_exact_spelling_separates_helpers_from_components(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    (tmp_path / "web/summary.tsx").write_text("""
+function statusBadge(){return 'active'}
+function Summary(){return statusBadge()}
+const report=<Route path="/summary" element={<Summary/>}/>
+""")
+    with closing(db.connect(tmp_path / "index.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        assert {p.route_pattern for p in compute_impact(conn, cfg, "StatusBadge").pages} == {
+            "/invoices",
+            "/orders",
+        }
+        assert [p.route_pattern for p in compute_impact(conn, cfg, "statusBadge").pages] == ["/summary"]
+        assert [p.route_pattern for p in compute_impact(conn, cfg, "summary").pages] == ["/summary"]

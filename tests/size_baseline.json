@@ -226,15 +226,15 @@
   "params": 7
  },
  "lib/dokimos/store/codemap_store/_impact.py": {
-  "lines": 700
+  "lines": 641
  },
  "lib/dokimos/store/codemap_store/_impact.py::_ImpactRun.format_chain": {
-  "complexity": 17,
-  "lines": 60
+  "complexity": 14,
+  "lines": 57
  },
  "lib/dokimos/store/codemap_store/_impact.py::_ImpactRun.match_targets": {
-  "complexity": 19,
-  "lines": 74
+  "complexity": 15,
+  "lines": 57
  },
  "lib/dokimos/store/codemap_store/_impact.py::_ImpactRun.prerequisites": {
   "complexity": 16,
@@ -242,7 +242,7 @@
  },
  "lib/dokimos/store/codemap_store/_impact.py::compute_impact": {
   "complexity": 43,
-  "lines": 217
+  "lines": 214
  },
  "lib/dokimos/surface/cli.py::_doctor": {
   "complexity": 12,
