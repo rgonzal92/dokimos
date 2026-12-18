@@ -8,6 +8,9 @@ automatically, so they are not repeated here:
   and the cap on patching in tests, all in `tests/test_core_and_budgets.py`.
 - The Claude Code hooks in `.claude/settings.json`: ruff on each edited Python file, the quick checks before
   an agent finishes, and your approval before any `*_LIMIT` or `*_BUDGET` in `tests/` goes up.
+- Small code: functions of at most 40 code lines, 10 branches and 6 parameters, and modules of at most 500 lines
+  (`tests/size_budget.py`). Larger code from before the check is frozen in `tests/size_baseline.json`.
+- No dead code (vulture) and no copied blocks of 8 or more lines (pylint), in `tests/test_core_and_budgets.py`.
 - The tool-definition budgets in `tests/test_mcp_server.py`.
 - The skill rules in `tests/test_e2e_workflow.py`.
 - The schema hash in `store/db.py`.
@@ -51,6 +54,7 @@ Paths below are under `lib/dokimos/` unless they start with `tests/`. Use the te
 
 6. **Prefer deleting code to raising the line budget.**
    - A change that grows production code should look for dead or write-only code to remove first (ADR-0011).
+   - When frozen code gets smaller, run `python tests/size_budget.py --shrink` so it cannot grow back.
 
 ## Safety
 
@@ -110,4 +114,5 @@ Paths below are under `lib/dokimos/` unless they start with `tests/`. Use the te
 
 Code written before these standards that breaks them, to fix in later work:
 
+- Every entry in `tests/size_baseline.json` is over a size limit (rule 6). Shrink an entry when you touch it.
 - `store/codemap_store/__init__.py` holds 1,581 lines of logic in a package interface (rule 1).

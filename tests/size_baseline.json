@@ -1,0 +1,294 @@
+{
+ "lib/dokimos/bootstrap.py::select": {
+  "complexity": 17,
+  "lines": 70
+ },
+ "lib/dokimos/browser/locators.py::_resolve": {
+  "complexity": 21,
+  "lines": 58
+ },
+ "lib/dokimos/browser/locators.py::control": {
+  "complexity": 19,
+  "lines": 81
+ },
+ "lib/dokimos/browser/monitors.py::Monitor._response": {
+  "complexity": 12
+ },
+ "lib/dokimos/browser/session.py": {
+  "lines": 576
+ },
+ "lib/dokimos/browser/session.py::LivePage.__init__": {
+  "params": 7
+ },
+ "lib/dokimos/browser/session.py::LivePage._execute.run_steps": {
+  "complexity": 21,
+  "lines": 75
+ },
+ "lib/dokimos/browser/shared/owner.py": {
+  "lines": 639
+ },
+ "lib/dokimos/browser/shared/owner.py::Owner.handle": {
+  "complexity": 12
+ },
+ "lib/dokimos/browser/shared/owner.py::Owner.perform": {
+  "complexity": 12
+ },
+ "lib/dokimos/browser/shared/protocol.py::Client.call": {
+  "complexity": 15
+ },
+ "lib/dokimos/browser/snapshot.py::Snapshot._walk": {
+  "complexity": 11
+ },
+ "lib/dokimos/browser/snapshot.py::Snapshot.capture": {
+  "complexity": 18,
+  "lines": 48,
+  "params": 7
+ },
+ "lib/dokimos/codemap/csharp.py::extract": {
+  "complexity": 23,
+  "lines": 118
+ },
+ "lib/dokimos/codemap/graphql.py::extract": {
+  "complexity": 12,
+  "lines": 52
+ },
+ "lib/dokimos/codemap/pwtest.py::extract": {
+  "complexity": 27,
+  "lines": 91
+ },
+ "lib/dokimos/codemap/sync.py::_walk_scandir": {
+  "complexity": 12
+ },
+ "lib/dokimos/codemap/sync.py::sync_repos": {
+  "complexity": 40,
+  "lines": 212,
+  "params": 7
+ },
+ "lib/dokimos/codemap/trace/__init__.py::_execute": {
+  "lines": 49,
+  "params": 7
+ },
+ "lib/dokimos/codemap/trace/__init__.py::explain": {
+  "params": 7
+ },
+ "lib/dokimos/codemap/trace/_explain.py": {
+  "lines": 907
+ },
+ "lib/dokimos/codemap/trace/_explain.py::_Explanation._collect": {
+  "complexity": 34,
+  "lines": 138
+ },
+ "lib/dokimos/codemap/trace/_explain.py::_Explanation.expand": {
+  "complexity": 22,
+  "lines": 86
+ },
+ "lib/dokimos/codemap/trace/_explain.py::_Explanation.parent_inputs": {
+  "complexity": 18,
+  "lines": 50
+ },
+ "lib/dokimos/codemap/trace/_explain.py::_Explanation.render": {
+  "complexity": 22,
+  "lines": 75
+ },
+ "lib/dokimos/codemap/trace/_explain.py::_find_phrase": {
+  "complexity": 25,
+  "lines": 99
+ },
+ "lib/dokimos/codemap/trace/_explain.py::_paths": {
+  "complexity": 16,
+  "lines": 56
+ },
+ "lib/dokimos/codemap/trace/_explain.py::lookup": {
+  "complexity": 15,
+  "lines": 68
+ },
+ "lib/dokimos/codemap/trace/_explain.py::subject": {
+  "complexity": 14,
+  "lines": 52
+ },
+ "lib/dokimos/codemap/trace/_format.py::format_reply": {
+  "complexity": 20,
+  "lines": 77,
+  "params": 9
+ },
+ "lib/dokimos/codemap/ts/__init__.py::analyze_repo": {
+  "complexity": 15,
+  "lines": 72,
+  "params": 8
+ },
+ "lib/dokimos/codemap/ts/_behavior.py::called": {
+  "complexity": 16,
+  "lines": 62,
+  "params": 7
+ },
+ "lib/dokimos/codemap/ts/_behavior.py::conditions": {
+  "complexity": 11
+ },
+ "lib/dokimos/codemap/ts/_behavior.py::expression": {
+  "complexity": 12
+ },
+ "lib/dokimos/codemap/ts/_behavior.py::forwarding_route": {
+  "complexity": 12,
+  "lines": 43
+ },
+ "lib/dokimos/codemap/ts/_extract.py": {
+  "lines": 711
+ },
+ "lib/dokimos/codemap/ts/_extract.py::extract_root": {
+  "complexity": 27,
+  "lines": 99
+ },
+ "lib/dokimos/codemap/ts/_extract.py::extract_root.walk": {
+  "complexity": 102,
+  "lines": 403,
+  "params": 13
+ },
+ "lib/dokimos/codemap/ts/_modules.py": {
+  "lines": 555
+ },
+ "lib/dokimos/codemap/ts/_modules.py::Resolver.bind.resolve": {
+  "complexity": 17,
+  "lines": 56
+ },
+ "lib/dokimos/codemap/ts/_modules.py::Resolver.follow": {
+  "complexity": 17,
+  "lines": 51
+ },
+ "lib/dokimos/codemap/ts/_modules.py::describe_root": {
+  "complexity": 56,
+  "lines": 156
+ },
+ "lib/dokimos/codemap/ts/_projects.py::Projects._find_owner": {
+  "complexity": 12
+ },
+ "lib/dokimos/codemap/ts/_projects.py::Projects._resolve_uncached": {
+  "complexity": 14,
+  "lines": 43
+ },
+ "lib/dokimos/codemap/ts/_projects.py::Projects.options": {
+  "complexity": 13
+ },
+ "lib/dokimos/codemap/ts/_projects.py::_seg_regex": {
+  "complexity": 11
+ },
+ "lib/dokimos/store/codemap_store/__init__.py": {
+  "lines": 1584
+ },
+ "lib/dokimos/store/codemap_store/__init__.py::_candidates": {
+  "complexity": 11
+ },
+ "lib/dokimos/store/codemap_store/__init__.py::_delta_candidates": {
+  "lines": 50
+ },
+ "lib/dokimos/store/codemap_store/__init__.py::_delta_relink_file": {
+  "complexity": 22,
+  "lines": 105
+ },
+ "lib/dokimos/store/codemap_store/__init__.py::_forwarding": {
+  "lines": 43
+ },
+ "lib/dokimos/store/codemap_store/__init__.py::_link_fragments": {
+  "complexity": 11
+ },
+ "lib/dokimos/store/codemap_store/__init__.py::_link_references": {
+  "complexity": 36,
+  "lines": 114
+ },
+ "lib/dokimos/store/codemap_store/__init__.py::_load_symbols": {
+  "complexity": 17,
+  "lines": 62
+ },
+ "lib/dokimos/store/codemap_store/__init__.py::_prepare_symbols": {
+  "complexity": 11
+ },
+ "lib/dokimos/store/codemap_store/__init__.py::_try_delta_commit": {
+  "complexity": 17,
+  "lines": 106,
+  "params": 8
+ },
+ "lib/dokimos/store/codemap_store/__init__.py::commit_sync": {
+  "complexity": 16,
+  "lines": 126,
+  "params": 7
+ },
+ "lib/dokimos/store/codemap_store/__init__.py::load_sync_cursor": {
+  "lines": 50
+ },
+ "lib/dokimos/store/codemap_store/_graph.py": {
+  "lines": 806
+ },
+ "lib/dokimos/store/codemap_store/_graph.py::SourceGraph.find_route": {
+  "complexity": 11
+ },
+ "lib/dokimos/store/codemap_store/_graph.py::SourceGraph.get": {
+  "complexity": 15,
+  "lines": 52
+ },
+ "lib/dokimos/store/codemap_store/_graph.py::SourceGraph.neighbors": {
+  "complexity": 45,
+  "lines": 145
+ },
+ "lib/dokimos/store/codemap_store/_graph.py::SourceGraph.search_ids": {
+  "complexity": 14,
+  "lines": 49
+ },
+ "lib/dokimos/store/codemap_store/_graph.py::open_workspace": {
+  "params": 7
+ },
+ "lib/dokimos/store/codemap_store/_impact.py": {
+  "lines": 752
+ },
+ "lib/dokimos/store/codemap_store/_impact.py::_ImpactRun.format_chain": {
+  "complexity": 20,
+  "lines": 79
+ },
+ "lib/dokimos/store/codemap_store/_impact.py::_ImpactRun.match_targets": {
+  "complexity": 19,
+  "lines": 74
+ },
+ "lib/dokimos/store/codemap_store/_impact.py::_ImpactRun.prerequisites": {
+  "complexity": 17,
+  "lines": 63
+ },
+ "lib/dokimos/store/codemap_store/_impact.py::compute_impact": {
+  "complexity": 44,
+  "lines": 243
+ },
+ "lib/dokimos/surface/cli.py::_doctor": {
+  "complexity": 12,
+  "lines": 55
+ },
+ "lib/dokimos/surface/cli.py::_parser": {
+  "lines": 100
+ },
+ "lib/dokimos/surface/cli.py::main": {
+  "complexity": 23,
+  "lines": 80
+ },
+ "lib/dokimos/surface/context_packet.py::_render": {
+  "complexity": 12,
+  "lines": 70,
+  "params": 9
+ },
+ "lib/dokimos/surface/context_packet.py::packet": {
+  "complexity": 15,
+  "lines": 63,
+  "params": 8
+ },
+ "lib/dokimos/surface/map_lookup.py::_invalid": {
+  "complexity": 12
+ },
+ "lib/dokimos/surface/map_lookup.py::lookup": {
+  "complexity": 14,
+  "lines": 51
+ },
+ "lib/dokimos/surface/map_report.py::unresolved_report": {
+  "complexity": 17,
+  "lines": 56,
+  "params": 7
+ },
+ "lib/dokimos/surface/mcp_server.py::Server.reply": {
+  "complexity": 15,
+  "lines": 47
+ }
+}
