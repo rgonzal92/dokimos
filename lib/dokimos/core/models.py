@@ -39,6 +39,9 @@ class AliasOrigin(msgspec.Struct, frozen=True):
     handle: str
 
 
+WEB_STORAGE = ("localStorage", "sessionStorage")
+
+
 class Effect(msgspec.Struct, omit_defaults=True):
     line: int
     action: str
@@ -47,6 +50,13 @@ class Effect(msgspec.Struct, omit_defaults=True):
     when: str = ""
     binding: str = ""
     guards: tuple[str, ...] = ()
+    storage: str = ""
+
+    @property
+    def setting_key(self) -> str:
+        if self.action not in {"reads", "writes"} or self.subject == "?":
+            return ""
+        return f"{self.storage}:{self.subject}" if self.storage else self.subject
 
 
 class Symbol(msgspec.Struct, omit_defaults=True):

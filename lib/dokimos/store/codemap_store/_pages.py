@@ -144,7 +144,7 @@ def setting_writers(conn: sqlite3.Connection, keys: set[str]) -> list[str]:
             editor = ", ".join(sorted({shown(path) for path in routes.values()})) or "unmapped"
             owner = graph.nodes[node]
             for effect in owner.item.effects:
-                if effect.action == "writes" and effect.subject in keys:
+                if effect.action == "writes" and effect.setting_key in keys:
                     source = shown(f"{owner.repo}:{owner.path}:{effect.line}")
                     lines.append(f"Possible editor {editor} {describe_effect(effect)[0]} ({source})")
     except store.Partial:

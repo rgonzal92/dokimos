@@ -211,8 +211,8 @@ class _ImpactRun:
                 flags.add(item.name)
                 reads[node].add(item.name)
             for effect in symbol.effects if symbol else ():
-                if effect.action in {"reads", "writes"} and effect.subject != "?":
-                    keys.add(effect.subject)
+                if setting := effect.setting_key:
+                    keys.add(setting)
                     if effect.action == "reads":
                         reads[node].add(effect.subject)
                 elif effect.action == "requests":

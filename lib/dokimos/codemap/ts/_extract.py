@@ -108,7 +108,7 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
             ):
                 result.append(Symbol("value", name, ident.range().start.line + 1))
             continue
-        if name in bindings.documents:
+        if name in bindings.documents or (block and fn.kind() in {"string", "template_string"}):
             continue
         kind = "store" if name.endswith("Store") else "component" if name[0].isupper() else "symbol"
         if kind == "symbol" and not name.startswith("use") and not name.endswith("Schema"):

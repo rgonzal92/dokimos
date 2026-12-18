@@ -751,8 +751,8 @@ def _load_symbols(
                 hits = guards[key]
                 if len(hits) <= 5:
                     hits.append((idx, slot) if len(hits) < 5 else (-1, -1))  # Overflow marker.
-            if effect.action in {"reads", "writes"} and effect.subject != "?":
-                settings[effect.subject].append((idx, effect.action))
+            if setting := effect.setting_key:
+                settings[setting].append((idx, effect.action))
         if item.issues:
             links[idx].issues.extend(item.issues)
         nodes[idx] = item
@@ -1033,9 +1033,7 @@ def _module_paths(base: str) -> str:
 
 
 def _symbol_settings(item: Symbol) -> list[tuple[str, str]]:
-    return [
-        (e.subject, e.action) for e in item.effects if e.action in {"reads", "writes"} and e.subject != "?"
-    ]
+    return [(key, e.action) for e in item.effects if (key := e.setting_key)]
 
 
 def _symbol_guards(item: Symbol) -> list[tuple[int, str]]:
