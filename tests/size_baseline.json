@@ -8,8 +8,8 @@
   "lines": 58
  },
  "lib/dokimos/browser/locators.py::control": {
-  "complexity": 19,
-  "lines": 81
+  "complexity": 17,
+  "lines": 59
  },
  "lib/dokimos/browser/monitors.py::Monitor._response": {
   "complexity": 12

@@ -1713,7 +1713,7 @@ async def test_stale_wait_and_mount(app: Harness) -> None:
     }""")
     old = ref(await app.snapshot(), "button Change")
     result = await app.act([Step("click", old, save_as="change"), Step("wait", old)])
-    assert result.steps_completed == 1 and "Stale" in str(result.error)
+    assert result.steps_completed == 2 and result.ok
     assert (await app.act([Step("wait", "role:button:Change")])).ok
     assert await app.page.evaluate("clicks") == 1
     current = ref(await app.snapshot(), "button Change")
@@ -2237,3 +2237,76 @@ async def test_short_refs_travel_with_snapshot_id(app: Harness) -> None:
     with pytest.raises(ValueError, match="Use cursor alone"):
         await app.snapshot(scope="e1", cursor=cursor, snapshot_id="x")
     assert (await app.snapshot(cursor=cursor, snapshot_id="x")).splitlines()[0] == pages.splitlines()[0]
+
+
+async def test_save_role_identity(app: Harness) -> None:
+    await app.act([Step("goto", "/counts")])
+    await app.page.evaluate("""document.body.innerHTML =
+        '<button>Van 12</button><button id="choice">Choice 0</button><button>Leave</button>'""")
+    page = nav.ensure_page(app.conn, "/counts")
+    for intent, name, stable in (("van", "Van 12", None), ("choice", "Choice 0", "#choice")):
+        assert (await app.act([Step("click", f"role:button:{name}", save_as=intent)])).ok
+        saved = nav.get_locator(app.conn, page, intent)
+        assert saved and (saved.aria_role, saved.aria_name, saved.stable_selector) == ("button", name, stable)
+    assert (await app.act([Step("click", "role:button:Leave")])).ok
+    assert not nav.get_locator(app.conn, page, "button_leave")
+
+
+async def test_testid_seed_reuse(app: Harness) -> None:
+    await app.act([Step("goto", "/counts")])
+    page = nav.ensure_page(app.conn, "/counts")
+    seed = SavedLocator(page, "seed_van", test_id="seed_van")
+    nav.upsert_locator(app.conn, seed)
+    await app.page.evaluate("""document.body.innerHTML =
+        '<button data-testid="seed_van" id="van42">Van 12</button>'""")
+    result = await app.act([Step("click", "seed_van")])
+    assert result.ok and not result.healed_locators
+    assert nav.get_locator(app.conn, page, "seed_van") == seed
+
+
+async def test_slow_mount_seed(app: Harness) -> None:
+    await app.act([Step("goto", "/counts")])
+    page = nav.ensure_page(app.conn, "/counts")
+    nav.upsert_locator(app.conn, SavedLocator(page, "later", test_id="later"))
+    await app.page.evaluate("""() => setTimeout(() => {
+        document.body.innerHTML = '<button data-testid="later" id="delayed">Later</button>'
+    }, 1500)""")
+    result = await app.act([Step("click", "later")])
+    assert result.ok and not result.healed_locators
+
+
+async def test_main_frame_ref_shortcuts(app: Harness) -> None:
+    from dokimos.browser.snapshot import Snapshot as View
+
+    browser = Mock(spec=Page, frames=[])
+    browser.aria_snapshot_json.return_value = [{"ref": "e1", "role": "textbox", "name": "Search"}]
+    textbox = browser.get_by_ref.return_value = Mock(spec=Locator)
+    textbox.count.return_value = 1
+    textbox.evaluate.return_value = [None, ""]
+    view = View(browser, count(1))
+    search = ref(await view.capture([], None, 55, None), "textbox Search")
+    page = nav.ensure_page(app.conn, "/counts")
+    control = await locators.control(view, app.conn, Step("fill", search, "van"), "/counts", page)
+    textbox.element_handle.assert_not_called()
+    browser.get_by_role.assert_not_called()
+    control.commit(app.conn)
+    assert nav.get_locator(app.conn, page, "textbox_search") == SavedLocator(
+        page, "textbox_search", aria_role="textbox", aria_name="Search"
+    )
+
+
+async def test_document_and_frame_lifetime(app: Harness) -> None:
+    await app.act([HOME])
+    tree = await app.snapshot()
+    main = ref(tree, "button Open")
+    nested = ref(tree, "button Submit")
+    await app.page.evaluate("history.replaceState({}, '', '?filter=blue')")
+    await app.page.frame_locator("#form").locator("body").evaluate("() => history.pushState({}, '', '?q=x')")
+    assert (await app.act([Step("wait", main), Step("wait", nested)])).ok
+    await app.page.locator("#form").evaluate("el => el.remove()")
+    assert "Stale reference" in str((await app.act([Step("wait", main)])).error)
+    await app.act([Step("goto", "/counts")])
+    old = ref(await app.snapshot(), "button 1 New")
+    await app.page.reload()
+    assert "Stale reference" in str((await app.act([Step("click", old)])).error)
+    assert await app.page.evaluate("count") == 1

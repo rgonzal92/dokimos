@@ -201,10 +201,31 @@ class Snapshot:
         self._cursor: str | None = None
         self._cancelled: str | None = None
         self._generation, self._previous, self._reason = "", "", "unknown"
-        page.on("framenavigated", self._on_navigate)
+        self._documents: dict[Frame, JSHandle] = {}
+        self._navigated: set[Frame] = set()
+        page.on("framenavigated", self._navigated.add)
+        page.on("framedetached", self._detach)
 
-    def _on_navigate(self, _: object) -> None:
+    def _detach(self, frame: Frame) -> None:
+        self._navigated.discard(frame)
+        self._documents.pop(frame, None)
         self.clear()
+
+    async def check_documents(self) -> None:
+        """Keep Refs on history updates while rejecting replaced documents (ADR-0004)."""
+        while self._navigated:
+            frame = self._navigated.pop()
+            if handle := self._documents.get(frame):
+                try:
+                    if await handle.evaluate("doc => doc === document"):
+                        continue
+                except asyncio.CancelledError:
+                    self._navigated.add(frame)
+                    raise
+                except Error:
+                    pass
+            self._documents.pop(frame, None)
+            self.clear()
 
     def describe_root(self, scope: str | None, target: str | None = None) -> str:
         if (target or "") in self._refs or ":" not in (target or ""):
@@ -234,7 +255,12 @@ class Snapshot:
 
     async def close(self) -> None:
         with suppress(AttributeError, Error):
-            self.page.remove_listener("framenavigated", self._on_navigate)
+            self.page.remove_listener("framenavigated", self._navigated.add)
+            self.page.remove_listener("framedetached", self._detach)
+        for handle in self._documents.values():
+            with suppress(Error):
+                await handle.dispose()
+        self._documents.clear()
         self.clear()
         if self._cleanup:
             await asyncio.gather(*self._cleanup)
@@ -265,6 +291,9 @@ class Snapshot:
         if steps != cmd.steps and cmd.snapshot_id and cmd.snapshot_id != self._generation:
             raise self._invalid(cmd.snapshot_id)
         return msgspec.structs.replace(cmd, steps=steps)
+
+    def main_ref(self, target: str) -> bool:
+        return target in self._refs and _split(target)[1].startswith("e")
 
     def resolve_ref(self, target: str, scope: str | None) -> tuple[Locator, str, str] | None:
         if target in self._refs:
@@ -387,6 +416,9 @@ class Snapshot:
             self.clear("exhausted")
             raise ValueError("Snapshot generations exhausted. Reconnect.")
         root = self.root(scope)
+        for frame in self.page.frames:
+            if frame not in self._documents:
+                self._documents[frame] = await frame.evaluate_handle("document")
         pin = await _FieldPin.capture(self.page, rule) if rule else None
         try:
             tree = await root.aria_snapshot_json(mode="ai")
