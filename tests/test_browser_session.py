@@ -2436,6 +2436,7 @@ async def test_mapped_frame_on_first_visit(app: Harness, tmp_path: Path) -> None
 async def test_learn_frame_from_scoped_action_without_save(app: Harness) -> None:
     visit = Step("goto", "/learn-frame")
     assert (await app.act([visit])).ok
+    await app.page.frame_locator("#form").frame_locator("iframe").get_by_text("Details").wait_for()
     outer, inner = frame_scopes(await app.snapshot())
     assert (await app.act([Step("click", "text:Submit", scope=outer)])).ok
     assert (await app.act([Step("click", "text:Details", scope=inner)])).ok
