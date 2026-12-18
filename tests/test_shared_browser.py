@@ -21,7 +21,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import msgspec
 import pytest
 import pytest_asyncio
-from playwright.async_api import BrowserContext
+from playwright.async_api import BrowserContext, Route
 
 from diagnostics import check_offline_status
 from dokimos.browser import auth
@@ -523,6 +523,27 @@ async def test_swap_stops_and_prior_activity() -> None:
         finally:
             a.close()
             b.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [401, 500])
+async def test_shared_idle_401_verifies_before_detach(status: int) -> None:
+    async with attached_owner() as session:
+        client = Client(session.host.cfg, build_info(), host=_NO_START)
+        try:
+            assert (await client.call(act(MacroStep("goto", "/items/1")))).result
+
+            async def verify(route: Route) -> None:
+                await route.fulfill(status=status, body="synthetic")
+
+            await session.context.route(session.host.cfg.app.base_url + "/", verify)
+            await session.page.evaluate("fetch('/401').then(() => null)")
+            reply = await client.call(Request("snapshot"))
+            assert reply.detach == (status == 401)
+            assert ("HTTP 401 during idle" if status == 401 else "inconclusive") in reply.error
+            assert session.context.pages == [session.page]
+        finally:
+            client.close()
 
 
 @pytest.mark.asyncio

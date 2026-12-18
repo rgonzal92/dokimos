@@ -202,6 +202,10 @@ class LivePage:
             raise ValueError(LOCAL_401)
         await self._monitor.watch_windows(self.page)
         await self._view.check_documents()
+        if reason := self.health_error(check_tab=check_tab):
+            raise ValueError(reason)
+        if self._monitor.pending_401:
+            raise ValueError(LOCAL_401)
 
     def _current_location(self) -> tuple[str, str | None, int]:
         if not self.cfg.app.allowed(self.page.url):
@@ -387,7 +391,7 @@ class LivePage:
             fields = "input, textarea, [contenteditable], [autocomplete]"
             masks = [frame.locator(fields) for frame in self.page.frames]
             png = await self.page.screenshot(mask=masks)
-            if not self.health_error(check_tab=False):
+            if not self._monitor.pending_401 and not self.health_error(check_tab=False):
                 return await asyncio.to_thread(_save_png, run_id, "fail" if error else "step", png)
         return None
 
@@ -506,7 +510,7 @@ class LivePage:
                 self._view.clear()
 
         _, errors, counts = await self._monitor.run(run_steps)
-        if post := self.health_error(check_url=False):
+        if post := (await self._resolve_401()) or self.health_error(check_url=False):
             error = post
             check_failed = False
             snap_text = msgspec.UNSET

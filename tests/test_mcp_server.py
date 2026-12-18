@@ -600,12 +600,13 @@ async def test_profile_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
             assert saved.splitlines()[0] == temporary.splitlines()[0]
             await status("VALID")
             failed = msgspec.json.decode(await client.tool("browser_act", steps=protected, error=True))
-            assert failed["auth_expired"] and "Temporary" in failed["error"]
-            assert "screenshot_path" not in failed
+            assert "auth_expired" not in failed and "Sign-in verified" in failed["error"]
+            assert failed["screenshot_path"]
+            assert "Protected" in await client.tool("browser_snapshot")
         await client.tool("browser_reset")
         await client.tool("browser_act", steps=protected)
         assert "Protected" in await client.tool("browser_snapshot")
-        failure = await client.tool("browser_act", steps=[{"op": "goto", "target": "/session"}], error=True)
+        failure = await client.tool("browser_act", steps=[{"op": "goto", "target": "/login"}], error=True)
         expired = msgspec.json.decode(failure)
         assert expired["auth_expired"] and "auth status --live" in expired["error"]
         await status("VALID")

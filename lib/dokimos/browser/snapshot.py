@@ -246,8 +246,10 @@ class Snapshot:
         try:
             await element.fill(value)
             if not private(value) and mask(value) == value and len(value) <= 1000:
-                frame = await element.owner_frame()
-                if frame is not None:
+                with suppress(Error):
+                    frame = await element.owner_frame()
+                    if frame is None:
+                        return
                     if frame not in self._documents:
                         self._documents[frame] = await frame.evaluate_handle("document")
                     probe = await element.evaluate_handle(_FILL_PROBE, [value, PRIVATE.pattern])
