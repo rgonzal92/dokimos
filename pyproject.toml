@@ -68,7 +68,7 @@ select = [
 # Run by scripts/mutate-changed, which links src -> lib for the run: mutmut finds packages only under src/.
 source_paths = ["src/dokimos"]
 also_copy = [
-    "lib", ".claude", ".claude-plugin", ".mcp.json", "AGENTS.md", "CLAUDE.md", "CODING_STANDARDS.md", "GLOSSARY.md",
+    "lib", ".claude", ".claude-plugin", ".codex", ".mcp.json", "AGENTS.md", "CLAUDE.md", "CODING_STANDARDS.md", "GLOSSARY.md",
     "README.md", "config.example.toml", "docs", "hooks", "scripts", "skills", "uv.lock",
 ]
 # Left out: browser tests (slow, need Chrome); tests that run the installed dokimos in another process, which
