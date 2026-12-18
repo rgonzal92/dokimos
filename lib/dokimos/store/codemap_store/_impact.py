@@ -9,7 +9,7 @@ import msgspec
 from dokimos.core.config import WorkspaceConfig
 from dokimos.core.endpoints import declared_page_route, normalize_route
 from dokimos.core.endpoints import matches as endpoint_matches
-from dokimos.core.sanitize import describe_effect, describe_rule, shown
+from dokimos.core.sanitize import access_check, describe_effect, describe_rule, shown
 from dokimos.store import codemap_store as store
 from dokimos.store import db
 from dokimos.store.codemap_store._evidence import CODE_LEAD, OBSERVED, Entry, format_claim
@@ -213,13 +213,23 @@ class _ImpactRun:
         near = self.near
         actions: list[tuple[tuple[bool, bool, int, int], str]] = []
         reads: dict[int, set[str]] = defaultdict(set)
+        # Role and permission checks: route conditions and condition nodes.
+        gates: dict[int, list[str]] = defaultdict(list)
         flags: set[str] = set()
         keys: set[str] = set()
-        for node, kind, name, repo, path, attrs in self.cur.execute(
-            """SELECT node_id,kind,name,repo_id,rel_path,attrs FROM code_nodes
+        for node, kind, name, repo, path, line, attrs in self.cur.execute(
+            """SELECT node_id,kind,name,repo_id,rel_path,line,attrs FROM code_nodes
             WHERE node_id IN (SELECT value FROM json_each(?)) ORDER BY node_id""",
-            (store._ids(self.reachable),),
+            (store._ids(self.reachable.keys() | pages.keys()),),
         ):
+            for effect in symbol.effects if node in pages and (symbol := store._safe_symbol(attrs)) else ():
+                if effect.action == "renders" and access_check(effect.when):
+                    anchor = shown(f"{repo}:{path}:{effect.line}")
+                    gates[node].append(f"{describe_effect(effect)[0]} ({anchor})")
+            if node not in self.reachable:
+                continue
+            if kind == "guard" and access_check(name):
+                gates[node].append(f"{describe_rule('', 'guard', name)} ({shown(f'{repo}:{path}:{line}')})")
             keys.add(f"{repo}:{path}#{name}")
             if kind == "flag":
                 flags.add(name)
@@ -251,6 +261,8 @@ class _ImpactRun:
                 lines.append(
                     f"{route} reads " + ", ".join(("flag " if x in flags else "") + shown(x) for x in names)
                 )
+            if gated := list(dict.fromkeys(x for n in seen for x in gates.get(n, ()))):
+                lines.append(f"{route} gated by " + "; ".join(gated))
         # Follow requires and depends from what the Pages define, read or write, as Trace does.
         chosen: dict[int, tuple[Entry, str]] = {}
         while found := [
