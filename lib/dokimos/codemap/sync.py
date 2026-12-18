@@ -2,10 +2,8 @@
 
 import os
 import re
-import shutil
 import sqlite3
 import stat
-import subprocess
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
@@ -15,7 +13,10 @@ from pathlib import Path
 import msgspec
 from blake3 import blake3
 
-from dokimos.codemap import pwtest, ts
+from dokimos.codemap import _git, pwtest, ts
+from dokimos.codemap._git import GitListingError as GitListingError
+from dokimos.codemap._git import GitRunner as GitRunner
+from dokimos.codemap._git import git as git
 from dokimos.core.config import KnowledgeInput, Repo
 from dokimos.core.files import regular_file
 from dokimos.core.models import Symbol
@@ -25,10 +26,7 @@ from dokimos.store import db
 from dokimos.store.codemap_store import MapChanged as MapChanged
 from dokimos.store.codemap_store import SyncResult as SyncResult
 
-type GitRunner = Callable[..., str | None]
-
 EXTRACTION_REVISION = 8
-_GIT_INPUTS = ("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ".")
 _HISTORY = ("log", "--since=30 days ago", "--format=", "--name-only", "-z", "--relative", "--", ".")
 SKIP = {".git", ".dokimos", "node_modules", "dist", "build", "bin", "obj", ".venv"}
 SUFFIXES = {".ts", ".tsx", ".js", ".jsx", ".cs", ".graphql", ".gql"}
@@ -36,7 +34,6 @@ _TS_SUFFIXES = frozenset({".ts", ".tsx", ".js", ".jsx"})
 ASSETS = {".json", ".svg", ".png"}
 _CONFIG_FILE = re.compile(r"(ts|js)config(?:\..+)?\.json")
 _RACY_WINDOW_NS = 2_000_000_000
-_UNSET = object()
 _MOD_DECODER = msgspec.json.Decoder(ts.Module)
 
 
@@ -93,20 +90,6 @@ def _parallel_map[K, V](items: list[K], fn: Callable[[K], V]) -> list[V]:
         return list(pool.map(fn, items))
 
 
-def git(root: Path, *args: str) -> str | None:
-    exe = shutil.which("git")
-    if exe:
-        try:
-            result = subprocess.run(  # noqa: S603 - callers supply fixed read-only Git operations
-                [exe, *args], cwd=root, capture_output=True, timeout=15, encoding="utf-8", errors="replace"
-            )
-            if not result.returncode:
-                return result.stdout
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-    return None
-
-
 def _walk_scandir(root_str: str) -> Iterator[tuple[str, str, os.stat_result]]:
     root_real = os.path.realpath(root_str)
     sep = os.sep
@@ -153,12 +136,9 @@ def _present(file: Path) -> bool:
         return False
 
 
-def _scan(
-    root: Path, run_git: GitRunner | None = None, *, tracked: str | None | object = _UNSET
-) -> Iterator[tuple[str, str, os.stat_result]]:
-    raw = (run_git or git)(root, *_GIT_INPUTS) if tracked is _UNSET else tracked
+def _scan(root: Path, raw: str | None) -> Iterator[tuple[str, str, os.stat_result]]:
     root_str = str(root)
-    if not isinstance(raw, str):
+    if raw is None:
         yield from _walk_scandir(root_str)
         return
     # Recheck directories on the pre-commit scan, including replacements during parsing.
@@ -191,7 +171,7 @@ def _scan(
 
 
 def _inputs(root: Path, run_git: GitRunner | None = None) -> Iterator[str]:
-    return (path for path, _, _ in _scan(root, run_git))
+    return (path for path, _, _ in _scan(root, _git.inputs(root, run_git or git)))
 
 
 def _test(path: str, role: str) -> bool:
@@ -203,7 +183,7 @@ def _withheld(path: str) -> bool:
 
 
 def untracked_sources(root: Path, role: str, raw: str) -> Iterator[str]:
-    for path, _, _ in _scan(root.resolve(), tracked=raw):
+    for path, _, _ in _scan(root.resolve(), raw):
         if os.path.splitext(path)[1] in SUFFIXES and not (_test(path, role) and _withheld(path)):
             yield path
 
@@ -277,9 +257,14 @@ def sync_repos(
         resolved.append((repo, root))
 
     def _repo_git(item: tuple[Repo, Path]) -> tuple[str | None, str | None]:
-        _, root = item
+        """Reserve a null head for non-Git roots. A listed tree without a commit uses an empty head."""
+        repo, root = item
+        prior = cursor.previous_repos.get(repo.id)
+        was_git = prior is not None and prior.root == str(root) and prior.head_sha is not None
         head = git_fn(root, "rev-parse", "HEAD")
-        tracked = git_fn(root, *_GIT_INPUTS)
+        tracked = _git.inputs(root, git_fn, known_git=was_git or head is not None)
+        if tracked is not None and head is None:
+            head = ""
         return head, tracked
 
     for (repo, root), (head_sha, tracked) in zip(resolved, _parallel_map(resolved, _repo_git), strict=True):
@@ -308,7 +293,7 @@ def sync_repos(
         ts_unchanged: list[str] = []
         ts_digests: dict[str, str] = {}
         specs: dict[str, store.SpecStats | None] = {}
-        for path, file, info in _scan(root, git_fn, tracked=tracked):
+        for path, file, info in _scan(root, tracked):
             cur_stat = (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
             versions[file] = cur_stat
             ext = os.path.splitext(path)[1]
@@ -481,9 +466,11 @@ def sync_repos(
 
         # Check inputs after the slow parse/history pass and serialize competing publications.
         def _scan_versions(state: store.RepoState) -> dict[str, store.FileStat]:
+            root = Path(state.root)
+            tracked = _git.inputs(root, git_fn, known_git=state.head_sha is not None)
             return {
                 file: (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-                for _, file, info in _scan(Path(state.root), git_fn)
+                for _, file, info in _scan(root, tracked)
             }
 
         current: dict[str, store.FileStat] = {}

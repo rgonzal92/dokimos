@@ -190,6 +190,26 @@ def test_ticket_and_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     assert "[WARN]" in result and "--paste @file" in result and "web:Orders.tsx" in result
 
 
+def test_git_listing_failure_reports_refresh_gap_and_historical_map(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workspace(tmp_path)
+    history(tmp_path / "web")
+    monkeypatch.chdir(tmp_path)
+    with monkeypatch.context() as offline:
+        offline.setenv("PATH", "")
+        assert cli.main(argv=["map", "sync"]) == 1
+        message = capsys.readouterr().err.strip()
+        assert "Map refresh failed" in message and "Git" in message and "retry map sync" in message
+        missing = command(tmp_path, "context", "/orders")
+        assert message in missing and "No compatible saved map" in missing and "StatusBadge" not in missing
+    command(tmp_path, "map", "sync")
+    (tmp_path / "web/Badge.tsx").write_text("")
+    monkeypatch.setenv("PATH", "")
+    historical = command(tmp_path, "context", "/orders")
+    assert message in historical and "Historical results only." in historical and "StatusBadge" in historical
+
+
 def test_offline_and_keyword_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     workspace(tmp_path)
     monkeypatch.setenv("PATH", "")
