@@ -1,6 +1,7 @@
 """Shared browser policy and protocol. No detached Chrome on developer machines."""
 
 import asyncio
+import errno
 import os
 import re
 import select
@@ -299,7 +300,7 @@ def test_registry_permissions_and_replacement() -> None:
         original.rename(reg.record)
     reg.lock.unlink()
     reg.lock.symlink_to(SETTINGS.absolute())
-    with pytest.raises(OSError), reg.gate():
+    with pytest.raises(OSError, match=rf"\[Errno {errno.ELOOP}\]"), reg.gate():
         pytest.fail("linked lock accepted")
     assert load_config().browser.shared
 
@@ -314,8 +315,12 @@ def test_handshake_and_foreign_peer() -> None:
         altered = msgspec.structs.replace(ident, **{key: 2 if key == "protocol" else "other"})
         with pytest.raises(ValueError, match="release"):
             host.authenticate(os.getpid(), Hello(reg.project, altered))
-    for bad in (Hello("wrong", ident), Hello(reg.project, ident, protocol=20), Hello(reg.project, None)):
-        with pytest.raises(ValueError):
+    for bad, message in (
+        (Hello("wrong", ident), "LOCK_PRESENT"),
+        (Hello(reg.project, ident, protocol=20), "LOCK_PRESENT"),
+        (Hello(reg.project, None), "BUSY"),
+    ):
+        with pytest.raises(ValueError, match=message):
             host.authenticate(os.getpid(), bad)
     with pytest.raises(ValueError, match="BUSY"):
         host.authenticate(os.getpid() + 1, real)
@@ -837,7 +842,7 @@ async def test_owner_roundtrip_and_exclusion() -> None:
 
 
 async def value_error(client: Client, request: Request) -> ValueError:
-    with pytest.raises(ValueError) as exc:
+    with pytest.raises(ValueError, match="Shared Browser settings or build changed") as exc:
         await client.call(request)
     return exc.value
 

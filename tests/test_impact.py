@@ -79,7 +79,7 @@ def test_shared_impact(tmp_path: Path) -> None:
                 assert expected in "\n".join(impact.rules)
         assert [p.route_pattern for p in compute_impact(conn, config, "/other").pages] == ["/other"]
         assert not compute_impact(conn, config, "absent").pages
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="positive page limit"):
             compute_impact(conn, config, "/orders", 0)
 
 

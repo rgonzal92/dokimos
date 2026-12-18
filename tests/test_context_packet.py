@@ -191,7 +191,7 @@ def test_offline_and_keyword_fallback(tmp_path: Path, monkeypatch: pytest.Monkey
 def test_ticket_format_and_timeout(tmp_path: Path) -> None:
     assert ticket_key("proj-2", Jira()) == "PROJ-2"
     assert not ticket_key("number; other", Jira())
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=r"Set jira\.project_key"):
         ticket_key("1", Jira())
     raw = {
         "content": [
@@ -312,7 +312,7 @@ def test_no_criteria(tmp_path: Path) -> None:
     with patch("shutil.which", side_effect=AssertionError):
         for raw in ("", "{", '{"fields":[]}', "{}"):
             path.write_text(raw)
-            with pytest.raises(ValueError):
+            with pytest.raises(ValueError, match="Empty ticket copy"):
                 read_ticket("PROJ-23", Jira(), str(path))
         with pytest.raises(FileNotFoundError):
             read_ticket("PROJ-23", Jira(), str(tmp_path / "absent"))

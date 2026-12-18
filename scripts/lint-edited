@@ -12,6 +12,7 @@ CHECKS = (
     ((), ["ruff", "check", "--quiet", "--output-format=concise"]),
     ((), ["ruff", "format", "--check", "--quiet"]),
     (("lib/", "hooks/"), ["python", "tests/size_budget.py"]),
+    (("tests/",), ["python", "tests/weak_tests.py"]),
 )
 
 

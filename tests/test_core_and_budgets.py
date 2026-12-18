@@ -1,6 +1,7 @@
 """TEST-001 and TEST-002. Check the public files as well as runtime output."""
 
 import ast
+import errno
 import json
 import re
 import shutil
@@ -14,6 +15,7 @@ from pathlib import Path
 import pytest
 
 import size_budget
+import weak_tests
 from check_release import LINE_LIMIT, code_lines
 from dokimos.core import SettingsError
 from dokimos.core.config import load_config
@@ -222,9 +224,35 @@ def test_duplicate_code_does_not_grow() -> None:
     assert not found, f"Define each rule once (CODING_STANDARDS 2). Copied blocks: {found}"
 
 
+def test_tests_check_behavior() -> None:
+    found = [line for path in sorted((ROOT / "tests").glob("test_*.py")) for line in weak_tests.weak(path)]
+    assert not found, "Each test must check a result that would change if the code broke:\n" + "\n".join(
+        found
+    )
+
+
+def test_weak_test_check_tells_real_checks_from_hollow_ones(tmp_path: Path) -> None:
+    probe = ROOT / f"zz_weak_probe_{tmp_path.name}.py"
+    probe.write_text(
+        "import pytest\n"
+        "def helper(x):\n    assert x == 1\n"
+        "def test_hollow():\n    run()\n"
+        "def test_trivial():\n    assert run() is not None\n"
+        "def test_mock_only(m):\n    m.assert_called_once()\n"
+        "def test_via_helper():\n    helper(run())\n"
+        "def test_raises():\n    with pytest.raises(ValueError, match='bad'):\n        run()\n"
+        "def test_flag():\n    done = run()\n    assert done\n"
+    )
+    try:
+        found = [line.split(" ", 1)[1].split(":")[0] for line in weak_tests.weak(probe)]
+    finally:
+        probe.unlink()
+    assert found == ["test_hollow", "test_trivial", "test_mock_only"]
+
+
 def test_installed_packages() -> None:
     for name in ("msgspec", "blake3", "ast_grep_py", "playwright", "graphql"):
-        import_module(name)
+        assert import_module(name).__name__ == name
 
 
 def test_settings(tmp_path: Path) -> None:
@@ -261,7 +289,7 @@ def test_settings(tmp_path: Path) -> None:
 def test_invalid_config(tmp_path: Path, invalid: str) -> None:
     path = tmp_path / "config.toml"
     path.write_text("[app]\n" + invalid)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Check settings in"):
         load_config(path)
 
 
@@ -301,7 +329,7 @@ def test_untrusted_evidence_and_limits() -> None:
     assert "hidden" not in output
     assert cap_lines("one\ntwo\nthree", 2) == "one\n... (+2 lines)"
     assert len(cap_lines("X" * 6001)) == 6000
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Output limits must be positive"):
         cap_lines("x", 0)
     assert shown("web:Orders.tsx#Orders") == "web:Orders.tsx#Orders"
     assert shown("/orders/123456") == "[withheld]"
@@ -378,7 +406,7 @@ def test_docs_cite_existing_code() -> None:
 def test_invalid_deadline(tmp_path: Path, setting: str) -> None:
     path = tmp_path / "settings"
     path.write_text('[app]\nbase_url="https://app.example.test"\n[jira]\n' + setting)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Check settings in jira"):
         load_config(path)
 
 
@@ -393,7 +421,7 @@ def test_invalid_counted_control(tmp_path: Path, route: str, intent: str) -> Non
         + entry
         + (entry if route == "/items" and intent == "save" else "")
     )
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Check settings in"):
         load_config(config)
 
 
@@ -447,12 +475,18 @@ position=1
     assert field and field.error_slot is None
     link = tmp_path / "link"
     link.symlink_to(path)
-    with pytest.raises(OSError):
+    with pytest.raises(OSError, match=rf"\[Errno {errno.ELOOP}\]"):
         load_config(link)
-    for bad in ("position=0", 'group="dialog "]', 'frame_origin="https://elsewhere.test"', 'route="*"'):
+    in_section, whole_file = "Check settings in field_state", r"Check settings in \.dokimos"
+    for bad, message in (
+        ("position=0", in_section),
+        ('group="dialog "]', whole_file),
+        ('frame_origin="https://elsewhere.test"', whole_file),
+        ('route="*"', in_section),
+    ):
         key = bad.split("=")[0]
         path.write_text(base + re.sub(key + r"=.*", bad, rule))
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match=message):
             load_config(path)
     path.write_text(base)
     assert not load_config(path).field_state

@@ -166,7 +166,7 @@ def test_findings(conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch) -> 
     assert len(findings.list_findings(conn)) == 5
     conn.execute("DELETE FROM findings WHERE finding_id = ?", (key,))
     assert not findings.search_findings(conn, "spinner")
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="A route, title, symptom and severity are required"):
         findings.add_finding(conn, Finding("/items", "  ", "Missing"))
     with pytest.raises(ValueError, match="HTTP"):
         findings.add_finding(conn, msgspec.structs.replace(first, http_status=999))
@@ -502,7 +502,7 @@ def test_settings_update_preserves_choices_and_hides_errors(workspace: Path) -> 
     # Exercise a possible spelling change only in the fixture. No released key has been renamed.
     before = old.replace("headless=false", "hidden_window=false")
     cli.CONFIG.write_text(before)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Check settings in browser"):
         load_config()
     cli.CONFIG.write_text(before.replace("hidden_window=", "headless="))
     assert load_config() == cfg

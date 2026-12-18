@@ -474,7 +474,7 @@ async def test_blocked_before_navigation(app: Harness, monkeypatch: pytest.Monke
         assert stat.S_IMODE(shot.stat().st_mode) == 0o600
     forbidden.assert_not_called()
     for steps, run_id in (([], "demo"), ([HOME] * 21, "demo"), ([HOME], "../outside")):
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="Use 1 to 20 steps"):
             await app.act(steps, run_id)
 
 
@@ -555,7 +555,7 @@ async def test_snapshots_actions_and_storage(app: Harness) -> None:
     result = await app.act([Step("eval", value="({password:'hidden', choice:region.value})")])
     assert "hidden" not in result.eval_results[0] and '"B"' in result.eval_results[0]
     await app.act([Step("goto", "/long")])
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Stale reference"):
         await app.snapshot(ref(snapshot, "button Open"))
     output = await app.snapshot()
     assert len(output.splitlines()[2:-1]) == 55 and "pass scope=" not in output
@@ -1534,9 +1534,9 @@ async def test_grid_continuation(app: Harness) -> None:
     first = await app.snapshot(max_lines=1)
     cursor = first.split("next=")[1].split()[0]
     assert len(first.splitlines()) == 4
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Invalid cursor combination"):
         await app.snapshot("bad", cursor=cursor)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=r"Invalid cursor \(consumed or unlisted\)"):
         await app.snapshot(cursor=cursor + "0")
     items: list[int] = []
     cache_rows = 0
@@ -1597,13 +1597,14 @@ async def test_filtered_view_registry(app: Harness) -> None:
     tree = await app.snapshot(find="dEtAiLs", max_lines=1)
     assert "next=" in tree and "Unrelated" not in tree and "Details" not in tree
     cursor = tree.split("next=")[1].split()[0]
-    for bad in (
-        {"find": " "},
-        {"find": "x" * 81},
-        {"cursor": cursor, "find": "valid"},
-        {"scope": old, "find": "x"},
+    find, combined = "nonblank characters for find", "Invalid cursor combination"
+    for bad, message in (
+        ({"find": " "}, find),
+        ({"find": "x" * 81}, find),
+        ({"cursor": cursor, "find": "valid"}, combined),
+        ({"scope": old, "find": "x"}, "Stale reference"),
     ):
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match=message):
             await app.snapshot(scope=bad.get("scope"), cursor=bad.get("cursor"), find=bad.get("find"))
     generation = cursor.partition(":")[0]
     excluded = generation + ":" + old.partition(":")[2]

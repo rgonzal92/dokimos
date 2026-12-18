@@ -143,7 +143,7 @@ def test_search_and_read_only(tmp_path: Path) -> None:
     cfg = load_config(tmp_path / ".dokimos/config.toml")
     with db.snapshot(saved) as conn:
         for text in ("https://example.test", "//example", "/example?x", "/example with space"):
-            with pytest.raises(ValueError):
+            with pytest.raises(ValueError, match="Expected a local pattern"):
                 explain(conn, cfg, text)
         for phrase in ('" OR * NEAR(', "-1", "é", "unknown phrase"):
             assert len(explain(conn, cfg, phrase, kind="phrase")) <= 1200
@@ -504,7 +504,7 @@ def test_search_scope_and_limits(tmp_path: Path) -> None:
         assert "No mapped render" in first and "Focus web:Panel.tsx" in first
         assert "partial:" in ask("footer")
         assert "Specify" in ask("open the")
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="Narrow the phrase"):
             ask("f" * 161)
         for phrase in (QUESTION + " delete", "SidePanelStore"):
             choices = ask(phrase)
@@ -1021,7 +1021,7 @@ def test_constraint_conflict_and_review_boundaries(tmp_path: Path, monkeypatch: 
         assert "Code max 6" in after and "maximum Code 8" in after and "Potential conflict" in after
         from dokimos.store import codemap_store
 
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="Expected a local review proposal"):
             codemap_store.propose_evidence(conn, cfg, tmp_path / "web" / cfg.knowledge[0].file)
         with pytest.raises(ValueError, match="inputs changed"):
             explain(conn, initial, "/orders")
