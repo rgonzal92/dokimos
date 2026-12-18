@@ -15,7 +15,18 @@ dependencies = [
 dokimos = "dokimos.surface.cli:main"
 
 [dependency-groups]
-dev = ["pytest", "pytest-asyncio", "mypy", "ruff"]
+dev = [
+    "pytest",
+    "pytest-asyncio",
+    "mypy",
+    "ruff",
+    "vulture>=2.16",
+    "pylint>=4.2.0",
+]
+
+[tool.vulture]
+paths = ["lib", "hooks", "tests/vulture_whitelist.py"]
+min_confidence = 60
 
 [build-system]
 requires = ["hatchling"]
@@ -32,6 +43,7 @@ asyncio_default_fixture_loop_scope = "function"
 strict = true
 python_version = "3.12"
 files = ["lib", "tests", "hooks"]
+exclude = ["tests/vulture_whitelist\\.py"]
 
 [tool.ruff]
 target-version = "py312"
@@ -47,3 +59,4 @@ select = [
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "ASYNC"]  # pytest asserts; fakes may block inside async tests
 "lib/dokimos/store/codemap_store/__init__.py" = ["E402"]  # re-exports follow the body; see Known drift in CODING_STANDARDS.md
+"tests/vulture_whitelist.py" = ["F821", "B018"]  # vulture whitelist format: bare names, never run
