@@ -12,11 +12,11 @@ from playwright.async_api import Error, Frame, JSHandle, Locator, Page
 
 from dokimos.core.config import FieldRule
 from dokimos.core.models import Act, FieldState
-from dokimos.core.sanitize import evidence_text, fence, mask
+from dokimos.core.sanitize import SHORT_REF, evidence_text, fence, mask
 
 # A snapshot ID is "s" and the generation number, as captures write it.
 _SNAPSHOT_ID = r"s\d+"
-_REF_TOKEN = re.compile(rf"(?:{_SNAPSHOT_ID}:)?(?:f\d+(?:e\d+)?|e\d+)")
+_REF_TOKEN = re.compile(rf"(?:{_SNAPSHOT_ID}:)?(?:{SHORT_REF.pattern})")
 
 
 def _split(token: str) -> tuple[str, str]:
@@ -284,6 +284,10 @@ class Snapshot:
 
     def qualify(self, cmd: Act) -> Act:
         """Give short refs in the steps the call's snapshot ID, which must then be the current snapshot."""
+        for step in cmd.steps:
+            name = step.save_as
+            if isinstance(name, str) and (":" in name or SHORT_REF.fullmatch(name)):
+                raise ValueError("Use an intent name without a colon or Snapshot Ref syntax.")
         steps = [
             msgspec.structs.replace(
                 step,

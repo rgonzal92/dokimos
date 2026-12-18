@@ -230,3 +230,17 @@ def test_unknown_page_object_navigation_drops_setup_and_bound_locators(tmp_path:
     """)
     with closing(db.connect(tmp_path / "state.db")) as conn:
         assert sync_repos(conn, cfg.repos).locators == 0
+
+
+def test_source_intent_cannot_look_like_a_ref(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    (tmp_path / "specs/main.spec.ts").write_text("""
+        test('update', async ({page}) => {
+            await page.goto('/orders')
+            await page.getByTestId('e24').click()
+        })
+    """)
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        item = nav.get_locator(conn, nav.ensure_page(conn, "/orders"), "control_e24")
+        assert item and item.test_id == "e24"

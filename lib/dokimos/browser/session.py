@@ -90,6 +90,7 @@ class LivePage:
         self.cfg, self.conn, self.page = cfg, conn, page
         self.expiry_hint, self._reset_hint, self._load_cfg = expiry_hint, reset_hint, load_cfg
         self.expired, self._sticky_reset = False, False
+        self._data_version = None
         self._location: tuple[str, str | None, int] = ("", None, 0)
         page.set_default_timeout(4000)
         page.set_default_navigation_timeout(30000)
@@ -150,7 +151,8 @@ class LivePage:
         if not self.cfg.app.allowed(self.page.url):
             return "", None, 0
         url = mask(urlsplit(self.page.url)._replace(query="", fragment="").geturl())
-        if self._location[0] == url:
+        version = self.conn.execute("PRAGMA data_version").fetchone()[0]
+        if self._location[0] == url and self._data_version == version:
             return self._location
         route = nav.mapped_route(self.conn, url)
         if route is None:
@@ -166,6 +168,7 @@ class LivePage:
             if not row:
                 return url, route, 0
             page_id = int(row[0])
+        self._data_version = version
         self._location = url, route, page_id
         return self._location
 
