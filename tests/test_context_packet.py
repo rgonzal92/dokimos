@@ -1212,28 +1212,26 @@ def test_rules_and_prerequisites_list_each_page_role_and_permission_gates(tmp_pa
     assert "busy" not in gates and len(body) <= dict(SECTIONS)["Rules and Prerequisites"]
 
 
-@pytest.mark.asyncio
-async def test_missing_workspace_evidence_gap_reaches_fresh_saved_and_mcp_context(tmp_path: Path) -> None:
-    from mcp_client import connect
+def test_missing_workspace_evidence_gap_reaches_fresh_and_saved_context(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     from test_knowledge import declaration, signals
 
     signals(tmp_path)
+    monkeypatch.chdir(tmp_path)
     file = declaration(tmp_path, "contract")
     missing = file.rename(file.with_suffix(".away"))
-    fresh = command(tmp_path, "context", "/signals")
-    saved = command(tmp_path, "context", "--no-sync", "/signals")
-    assert "stale" in command(tmp_path, "trace", "/signals")
-    for packet in (fresh, saved):
+    for args in ((), ("--no-sync",)):
+        assert cli.main(argv=["context", *args, "/signals"]) == 0
+        packet = capsys.readouterr().out
         assert _prerequisites(packet).count("Gap: Workspace evidence") == 1
         assert "LatestStatus" not in packet and "R1" not in packet
-    async with connect(tmp_path, Path.home()) as client:
-        await client.request("initialize", protocolVersion="2024-11-05", capabilities={})
-        client.send(method="notifications/initialized")
-        assert await client.tool("map_query", mode="context", target="/signals") == saved.rstrip("\n")
-        missing.rename(file)
-        recovered = command(tmp_path, "context", "/signals")
-        for packet in (recovered, await client.tool("map_query", mode="context", target="/signals")):
-            assert "Gap: Workspace evidence" not in packet and "LatestStatus" in packet
+    assert cli.main(argv=["trace", "/signals"]) == 0
+    assert "stale" in capsys.readouterr().out
+    missing.rename(file)
+    assert cli.main(argv=["context", "/signals"]) == 0
+    recovered = capsys.readouterr().out
+    assert "Gap: Workspace evidence" not in recovered and "LatestStatus" in recovered
 
 
 def test_workspace_gap_follows_approval_before_and_after_sync(tmp_path: Path) -> None:

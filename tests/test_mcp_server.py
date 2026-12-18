@@ -14,7 +14,7 @@ from dokimos import __version__
 from dokimos.browser.connection import Browser, BrowserInfo
 from dokimos.core.models import Act, Command, MacroStep, Outcome, Snapshot, StepResult
 from dokimos.surface import mcp_server
-from mcp_client import launch
+from mcp_client import connect, launch
 from profile_lock import simulated_lock
 from synthetic_app import snapshot_id_of
 
@@ -826,6 +826,29 @@ async def test_info_only_rechecks_install_without_rereading_unchanged_files(tmp_
     await check("match")
     (tmp_path / "uv.lock").unlink()
     await check("changed")
+
+
+async def test_map_query_matches_saved_context_when_workspace_evidence_returns(tmp_path: Path) -> None:
+    from sample_code import command
+    from test_knowledge import declaration, signals
+
+    signals(tmp_path)
+    file = declaration(tmp_path, "contract")
+    missing = file.rename(file.with_suffix(".away"))
+    command(tmp_path, "context", "/signals")
+    async with connect(tmp_path, Path.home()) as client:
+        await client.request("initialize", protocolVersion="2024-11-05", capabilities={})
+        client.send(method="notifications/initialized")
+        saved = command(tmp_path, "context", "--no-sync", "/signals").rstrip("\n")
+        packet = await client.tool("map_query", mode="context", target="/signals")
+        assert packet == saved
+        assert "Gap: Workspace evidence" in packet and "LatestStatus" not in packet and "R1" not in packet
+        missing.rename(file)
+        command(tmp_path, "context", "/signals")
+        saved = command(tmp_path, "context", "--no-sync", "/signals").rstrip("\n")
+        recovered = await client.tool("map_query", mode="context", target="/signals")
+        assert recovered == saved
+        assert "Gap: Workspace evidence" not in recovered and "LatestStatus" in recovered
 
 
 async def test_map_query_is_read_only_and_starts_no_browser(tmp_path: Path) -> None:
