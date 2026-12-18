@@ -2965,3 +2965,22 @@ async def test_burst_hover_waits_for_final_request(app: Harness) -> None:
     for step in (Step("eval", value="42"), Step("press", value="Enter")):
         rejected = (await app.browser.execute(Act([step], burst=True))).result
         assert rejected and rejected.error and "Burst" in rejected.error
+
+
+async def test_burst_401_overrides_check_failure_after_final_settle(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""
+        <button onclick="fetch('/delayed')">Search</button>
+        <p>Old results</p>
+    """)
+
+    async def delayed(route: Route) -> None:
+        await asyncio.sleep(0.2)
+        await route.fulfill(status=401, body="synthetic")
+
+    await app.page.route("**/delayed", delayed)
+    steps = [Step("click", "role:button:Search"), Step("check", "css:p", "text=New results")]
+    result = (await app.browser.execute(Act(steps, burst=True))).result
+    assert result and result.error and "Sign-in verified" in result.error
+    assert result.check_failed is msgspec.UNSET and result.steps_completed == 1
+    assert result.screenshot_path
