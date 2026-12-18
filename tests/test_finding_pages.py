@@ -8,6 +8,7 @@ import pytest
 from dokimos.core.models import Finding
 from dokimos.store import db, findings, navigation
 from dokimos.surface import cli
+from dokimos.surface.context_packet import packet as context_packet
 from sample_code import command, workspace
 
 
@@ -145,10 +146,11 @@ def test_upgrade_remembers_removed_fixed_step(tmp_path: Path, flags: tuple[str, 
         conn.execute("DELETE FROM meta WHERE key GLOB 'finding:*'")
         db.put(conn, "knowledge:revision", "10")
     assert "Page unknown" in command(tmp_path, "finding", "show", old)
+    before_refresh = save(tmp_path, "/step/4", "Before refresh")
     source.write_text(record)
     command(tmp_path, "map", "sync", *flags)
     new = save(tmp_path, "/step/2", "New record")
-    assert old != new
+    assert old != new == before_refresh
     shown = command(tmp_path, "finding", "show", old)
     assert "Page unknown" in shown and "Historical symptom" in shown
     assert new == save(tmp_path, "/step/3", "Next record")
@@ -180,6 +182,18 @@ def test_optional_pattern_and_distinct_fragments(tmp_path: Path) -> None:
     key = save(tmp_path, sensitive, "Lost tab")
     results = command(tmp_path, "finding", "list", "--route", sensitive)
     assert key in results and "hidden" not in results
+
+
+def test_shared_component_keeps_omission_notice_when_the_next_page_has_room(tmp_path: Path) -> None:
+    config = workspace(tmp_path)
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        order = findings.add_finding(conn, Finding("/orders", "Save", "x"))
+        ids = [findings.add_finding(conn, Finding("/invoices", f"Bug {i}", "x")) for i in range(5)]
+        preview = context_packet(conn, config, "StatusBadge")
+        assert all(key in preview for key in [order, *ids]) and "finding list --route" not in preview
+        latest = findings.add_finding(conn, Finding("/invoices", "New", "x"))
+        preview = context_packet(conn, config, "StatusBadge")
+        assert latest in preview and ids[0] not in preview and "finding list --route" in preview
 
 
 def test_follow_open_findings_across_tied_sightings(tmp_path: Path) -> None:
