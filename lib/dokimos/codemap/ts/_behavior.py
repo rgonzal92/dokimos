@@ -81,9 +81,11 @@ def expression(node: SgNode | None, depth: int = 0, members: set[str] | None = N
             "" if value is not None else expression(side, depth + 1, members)
             for side, value in zip(sides, values, strict=True)
         ]
-        # A compared value shows only beside a field that shows, so `authToken === "abc"` stays hidden.
+        # A compared value shows only beside a role- or state-like field that shows, so
+        # `authToken === "abc"` and `user.name === "alice"` stay hidden.
         if op.text() in _EQUALITY and "?" not in "".join(texts):
-            texts = [text or literal(value or "") for text, value in zip(texts, values, strict=True)]
+            field = "".join(texts)
+            texts = [text or literal(value or "", field) for text, value in zip(texts, values, strict=True)]
         left, right = (text or "?" for text in texts)
         return f"({left} {op.text()} {right})" if len(left) + len(right) < 160 else "?"
     if kind == "unary_expression" and (arg := node.field("argument")):

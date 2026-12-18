@@ -119,6 +119,32 @@ def test_constraint_conditions_read_the_same_in_trace_and_impact(tmp_path: Path)
         assert "guard present" not in output.lower() and "check owner" not in output
 
 
+def test_role_and_permission_values_show_in_rules(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    status = tmp_path / "api/Status.cs"
+    status.write_text(status.read_text().replace("[Authorize]", '[Authorize(Roles = "Admin")]'))
+    badge = tmp_path / "web/Badge.tsx"
+    badge.write_text(
+        badge.read_text().replace(
+            " return <span>",
+            " const allowed = usePermission('alarms.manage')\n"
+            " const mine = auth.can('edit', post)\n"
+            ' const admin = user.role === "Admin"\n'
+            " return <span>",
+        )
+    )
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        rules = "\n".join(compute_impact(conn, cfg, "/orders").rules)
+    for expected in (
+        'authorization required: Roles = "Admin" (api:Status.cs:3)',
+        'checks usePermission("alarms.manage") (web:Badge.tsx:10)',
+        'checks auth.can("edit", post) (web:Badge.tsx:11)',
+        'checks user.role === "Admin" (web:Badge.tsx:12)',
+    ):
+        assert expected in rules, rules
+
+
 def test_impact_skips_unrelated_links(tmp_path: Path) -> None:
     cfg = workspace(tmp_path)
     (tmp_path / "web/Unused.tsx").write_text("function Unused(){return <StatusBadge/>}")

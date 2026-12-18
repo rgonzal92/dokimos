@@ -1338,6 +1338,7 @@ export function label(user) { return user.name }""",
 export function App() {
   const allowed = usePermission('alarms.manage')
   const mine = auth.can('edit', post)
+  const admin = user.role === "Admin", label = user.name + "!"
   return <Routes>
     <Route path="/alarms" element={<Alarms canManage={canManageAlarms(page.role)}/>} />
   </Routes>
@@ -1347,7 +1348,8 @@ export function App() {
     assert guards == {
         ("(usePermission('alarms.manage'))", 3),
         ("(auth.can('edit', post))", 4),
-        ("(canManageAlarms(page.role))", 6),
+        ('(user.role === "Admin")', 5),
+        ("(canManageAlarms(page.role))", 7),
     }
     route = next(item for item in symbols if item.kind == "route")
     assert {("guard", "(canManageAlarms(page.role))"), ("call", "./accounts#canManageAlarms")} <= set(
