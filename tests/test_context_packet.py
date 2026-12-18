@@ -440,6 +440,18 @@ def test_oversized_details_do_not_cut_criteria_that_fit(tmp_path: Path, criteria
     assert len(packet.encode()) <= 7500
 
 
+def test_ticket_masks_before_deciding_what_fits(tmp_path: Path) -> None:
+    from dokimos.jira.client import Ticket
+    from dokimos.surface.context_packet import packet
+
+    cfg = workspace(tmp_path)
+    criteria = "password=" + "hidden" * 500 + " Show the ETA"
+    ticket = Ticket("Dispatch", "Details", criteria, "")
+    body = packet(tmp_path / "state.db", cfg, "PROJ-12", fetch_ticket=lambda *_: ticket)
+    assert "[masked] Show the ETA" in body and "hidden" not in body
+    assert "Ticket clipped" not in body
+
+
 def test_clipped_ticket_with_similar_key(tmp_path: Path) -> None:
     workspace(tmp_path)
     history(tmp_path / "web")
