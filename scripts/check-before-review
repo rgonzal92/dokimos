@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""PreToolUse hook for local GitHub CLI review and merge commands."""
+
+import argparse
+import json
+import re
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+
+def read(cwd: Path, *args: str) -> str:
+    result = subprocess.run(  # noqa: S603 - fixed read-only commands, no shell
+        args, cwd=cwd, capture_output=True, text=True, timeout=15, check=True
+    )
+    return result.stdout.strip()
+
+
+def verify(cwd: Path, action: str, args: list[str]) -> None:
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    parser.add_argument("-R", "--repo")
+    parser.add_argument("-B", "--base")
+    parser.add_argument("-H", "--head")
+    # A quoted title or body can itself look like a flag or PR number.
+    for short, name in (("b", "body"), ("F", "body-file"), ("t", "title"), ("A", "author-email")):
+        parser.add_argument("-" + short, "--" + name)
+    parser.add_argument("--match-head-commit")
+    options, rest = parser.parse_known_args(args)
+    creating = action in {"create", "new"}
+    drafts = [x for x in rest if x.split("=")[0] in ("--draft", "-d")]
+    if "--help" in rest or (creating and drafts and drafts[-1].partition("=")[2] in ("", "true", "1")):
+        return
+    if action == "ready" and "--undo" in rest:
+        return
+    root = Path(read(cwd, "git", "rev-parse", "--show-toplevel"))
+    branch = read(root, "git", "branch", "--show-current")
+    if not branch or read(root, "git", "status", "--porcelain"):
+        raise ValueError("Use a clean worktree on the PR branch.")
+    head = read(root, "git", "rev-parse", "HEAD")
+    repo = json.loads(read(root, "gh", "repo", "view", "--json", "nameWithOwner,defaultBranchRef"))
+    name = repo["nameWithOwner"]
+    if options.repo and options.repo.removeprefix("github.com/").lower() != name.lower():
+        raise ValueError("Run the command from the PR repository.")
+    if creating:
+        configured = read(root, "git", "config", "--default", "", "--get", f"branch.{branch}.gh-merge-base")
+        base = options.base or configured or repo["defaultBranchRef"]["name"]
+        target = options.head or branch
+        if target not in (branch, f"{name.split('/')[0]}:{branch}"):
+            raise ValueError("Check out the requested PR head first.")
+        refs = read(
+            root, "git", "ls-remote", "--refs", "origin", f"refs/heads/{base}", f"refs/heads/{branch}"
+        )
+        remote = {ref: sha for sha, ref in (line.split() for line in refs.splitlines())}
+        base_sha = remote.get(f"refs/heads/{base}")
+        head_sha = remote.get(f"refs/heads/{branch}")
+    else:
+        selectors = [arg for arg in rest if not arg.startswith("-")]
+        if len(selectors) > 1 or any(
+            "://" in s and not s.startswith(f"https://github.com/{name}/pull/") for s in selectors
+        ):
+            raise ValueError("Specify one PR in the current repository.")
+        fields = "baseRefName,baseRefOid,headRefName,headRefOid,isCrossRepository"
+        pr = json.loads(read(root, "gh", "pr", "view", *selectors, "--json", fields))
+        if pr["isCrossRepository"] or pr["headRefName"] != branch:
+            raise ValueError("Check out the PR branch in its repository first.")
+        base, base_sha, head_sha = pr["baseRefName"], pr["baseRefOid"], pr["headRefOid"]
+    if head != head_sha:
+        raise ValueError("PR head differs from HEAD. Sync the branch and push the tested commit.")
+    if not base_sha or read(root, "git", "rev-parse", "--verify", f"refs/remotes/origin/{base}") != base_sha:
+        raise ValueError("PR base differs from the local base. Fetch origin and recheck.")
+    try:
+        read(root, sys.executable, "-I", "scripts/mutate-changed", "--check", f"origin/{base}")
+    except subprocess.CalledProcessError as error:
+        raise ValueError(error.stderr.strip() or f"Run scripts/mutate-changed origin/{base}.") from error
+
+
+def main() -> None:
+    event = json.load(sys.stdin)
+    tool = event["tool_input"]
+    command = tool.get("command") or tool.get("cmd", "")
+    if not re.search(r"\bgh\b", command):
+        return
+    cwd = Path(event.get("cwd") or ".") / (tool.get("workdir") or ".")
+    command = re.sub(r"""(?ms)<<-?\s*(['"]?)(\w+)\1[ \t]*\n.*?^\t*\2$""", "", command)
+    lexer = shlex.shlex(command.replace("\\\n", ""), posix=True, punctuation_chars=";&|()\n")
+    lexer.whitespace = " \t\r"
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    words: list[str] = []
+    for token in [*lexer, ";"]:
+        if not re.fullmatch(r"[;&|()\n]+", token):
+            if words or not re.match(r"^(?:env|command|exec|sudo|--)$|^\w+=", token):
+                words.append(token)
+            continue
+        if not words:
+            continue
+        cmd, *args = words
+        words.clear()
+        if cmd == "cd" and args:
+            cwd = cwd / args[-1]
+        if Path(cmd).name == "gh" and "pr" in args:
+            i = args.index("pr")
+            if i + 1 < len(args) and args[i + 1] in {"create", "new", "ready", "merge"}:
+                verify(cwd, args[i + 1], args[:i] + args[i + 2 :])
+
+
+try:
+    main()
+except (OSError, ValueError, KeyError, subprocess.SubprocessError, SystemExit) as error:
+    reason = str(error) if isinstance(error, ValueError) else "Check Git, gh authentication and PR arguments."
+    print(
+        f"Cannot verify mutations. {reason} Fetch origin and retry from the PR worktree, or create a draft.",
+        file=sys.stderr,
+    )
+    sys.exit(2)

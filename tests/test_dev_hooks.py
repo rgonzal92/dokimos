@@ -288,6 +288,7 @@ def test_damaged_mutation_report_runs_again(mutation_project: Path) -> None:
     (report,) = (mutation_project / ".git/dokimos-mutations").iterdir()
     assert not report.stat().st_mode & 0o077
     report.write_bytes(report.read_bytes()[:-1])
+    assert check_report(mutation_project).returncode
     retried = run_mutation(mutation_project)
     assert "Reusing test discovery" in retried
     assert first.splitlines()[-1] in retried
@@ -302,18 +303,22 @@ def test_mutation_targets_in_the_same_file_share_discovery_only(mutation_project
     fixture_git(mutation_project, "commit", "-m", "add quiet")
     module.write_text("def quiet(): return 1\ndef answer(): return 1\n")
     assert "x_quiet" not in run_mutation(mutation_project)
+    assert check_report(mutation_project, "HEAD^").returncode
     both = run_mutation(mutation_project, "HEAD^")
     assert "Reusing test discovery" in both
     assert "No in-process test reaches:\n  dokimos.x_quiet" in both
 
 
-@pytest.mark.parametrize("state", ["partial", "stopped", "disagree", "not checked", "missing-diff"])
+@pytest.mark.parametrize(
+    "state", ["partial", "stopped", "disagree", "not checked", "missing-diff", "timeout"]
+)
 def test_incomplete_mutation_runs_are_retried(
     mutation_project: Path, monkeypatch: pytest.MonkeyPatch, state: str
 ) -> None:
     monkeypatch.setenv("FAKE_STATE", state)
     with pytest.raises(subprocess.CalledProcessError):
         run_mutation(mutation_project)
+    assert check_report(mutation_project).returncode
     monkeypatch.delenv("FAKE_STATE")
     assert "Discovering tests" in run_mutation(mutation_project)
 
@@ -326,3 +331,34 @@ def test_mutation_probe_explains_setup_failure(
         run_mutation(mutation_project)
     error = capfd.readouterr().err
     assert "scripts/check-env" in error and "Traceback" not in error
+
+
+def check_report(root: Path, base: str = "HEAD") -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603 - isolated script with a local uv stand-in
+        [sys.executable, "-I", "scripts/mutate-changed", "--check", base],
+        cwd=root,
+        text=True,
+        capture_output=True,
+        timeout=10,
+    )
+
+
+def test_check_requires_a_verified_report_without_starting_mutations(
+    mutation_project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = mutation_project
+    missing = check_report(root)
+    assert missing.returncode and "scripts/mutate-changed HEAD" in missing.stderr
+    assert not (root / "mutants").exists()
+    monkeypatch.setenv("FAKE_STATE", "survived")
+    run_mutation(root)
+    assert check_report(root).returncode == 0
+    for rel in ("lib/dokimos/__init__.py", "tests/test_answer.py", "pyproject.toml"):
+        path = root / rel
+        original = path.read_text()
+        path.write_text(original + "# changed\n")
+        assert check_report(root).returncode
+        path.write_text(original)
+    assert check_report(root).returncode == 0
+    (root / "lib/dokimos/__init__.py").unlink()
+    assert "No changed functions" in check_report(root).stdout
