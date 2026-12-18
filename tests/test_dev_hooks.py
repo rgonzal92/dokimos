@@ -1,4 +1,4 @@
-"""The Claude Code hooks in `.claude/settings.json`, run the way Claude Code runs them."""
+"""The Claude Code hooks in `.claude/settings.json`, mirrored for Codex in `.codex/hooks.json`."""
 
 import json
 import re
@@ -73,6 +73,20 @@ def test_lint_hook_returns_ruff_errors_to_the_agent() -> None:
         probe.unlink()
     assert result.returncode == 2
     assert "F401" in result.stderr
+
+
+def test_codex_runs_the_same_project_hooks_as_claude() -> None:
+    def scripts(path: str) -> dict[str, list[str]]:
+        events = json.loads((ROOT / path).read_text())["hooks"]
+        commands = {
+            event: [h["command"] for group in groups for h in group["hooks"]]
+            for event, groups in events.items()
+        }
+        return {
+            event: [re.findall(r"scripts/[\w-]+", c)[0] for c in found] for event, found in commands.items()
+        }
+
+    assert scripts(".codex/hooks.json") == scripts(".claude/settings.json")
 
 
 def test_mutation_report_targets_only_changed_functions(tmp_path: Path) -> None:
