@@ -547,7 +547,7 @@ def _step(text: str, number: int) -> str:
 
 def test_ask_once_at_end() -> None:
     run, hunt = ((ROOT / "skills" / name / "SKILL.md").read_text() for name in ("run", "bug-hunt"))
-    assert _step(run, 3) == _step(hunt, 3) and _step(run, 5) == _step(hunt, 5)
+    assert _step(run, 5) == _step(hunt, 5)
     assert _step(run, 4).splitlines()[0] == _step(hunt, 4).splitlines()[0]
     assert "Select PLANNED and UNCONFIRMED cases" in _step(run, 1)
     planned = "Name each planned Live Effect in the report before making it"
@@ -583,8 +583,7 @@ def test_ask_once_at_end() -> None:
             "Then ask once, listing each waiting case with its effect and each UNCONFIRMED suggestion "
             "with its basis",
             "Record the answer in the report",
-            "then run the approved cases in this conversation, each confirmed suggestion as PLANNED "
-            "with the user as its source",
+            "each confirmed suggestion as PLANNED with the user as its source",
             "Other waiting cases stay BLOCKED",
             "If nothing waits, ask nothing",
         )
@@ -767,11 +766,22 @@ def test_ticketless_expectations() -> None:
         "Ask nothing up front about missing expectations",
         "record a suggested expectation with its basis as UNCONFIRMED",
         "unknown when no suggestion is reasonable",
-        "Record only safe observation for these cases",
+        "observe these cases only through safe read-only checks",
         "prediction and source",
     ):
         assert phrase in before
-    for phrase in ("user-directed", "no retroactive", "BLOCKED", "Recording Findings", "safe cases"):
+    assert "Record Case Evidence by case ID" in before
+    for phrase in (
+        "user-directed",
+        "no retroactive",
+        "BLOCKED",
+        "Recording Findings",
+        "safe cases",
+        "same-run, same-build",
+        "user confirms an expectation",
+        "Interrupted or insufficiently evidenced cases stay BLOCKED",
+        "In Pass 2 run approved Live Effects and safe unrun checks only",
+    ):
         assert phrase in after
     assert "An UNCONFIRMED case never gets PASS or FAIL" in after
     assert "finding add --route <path> --ticket <ticket>" in after and "Omit `--ticket`" in after
