@@ -2615,3 +2615,12 @@ async def test_live_page_updates_after_source_sync(app: Harness, tmp_path: Path)
     routes.write_text(routes.read_text().replace(":deviceId", "new"))
     sync_repos(app.conn, cfg.repos)
     assert (await app.act([Step("wait", "testid:check")])).matched_route == "/devices/new"
+
+
+async def test_ui_check_counts_all_matches_of_saved_selector(app: Harness) -> None:
+    await app.act([Step("goto", "/count-matches")])
+    await app.page.set_content('<button>Buy</button><button>Buy</button>')
+    page = nav.ensure_page(app.conn, "/count-matches")
+    nav.upsert_locator(app.conn, SavedLocator(page, "buy", aria_role="button", aria_name="Buy"))
+    result = await app.act([Step("check", "buy", "count=2")])
+    assert result.ok and not result.cache
