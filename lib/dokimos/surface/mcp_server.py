@@ -28,8 +28,9 @@ ARGUMENTS: dict[str, type[Act] | type[Snapshot] | type[Reset] | type[MapQuery]] 
 STRING = {"type": "string"}
 INT = {"type": "integer"}
 BOOL = {"type": "boolean"}
+OPERATIONS = get_args(msgspec.structs.fields(MacroStep)[0].type)
 STEP = {
-    "op": {"enum": get_args(msgspec.structs.fields(MacroStep)[0].type)},
+    "op": {"enum": OPERATIONS},
     **{name: STRING.copy() for name in ("target", "value", "scope", "save_as")},
 }
 STEPS = {
@@ -109,7 +110,8 @@ def _argument_error(name: str, exc: msgspec.ValidationError) -> str:
         if match[2] in STEP and match[2] != "op":
             return f"Expected steps[i].{match[2]} (string)."
         fields = [name for name in STEP if name != "op"]
-        return f"Expected steps[i].op from the listed operations. Use {_one_of(fields)}."
+        ops = _one_of(OPERATIONS)
+        return f"Required steps[i].op must be one of {ops}. Other fields: {_one_of(fields)}."
     properties = next(t["inputSchema"]["properties"] for t in TOOLS if t["name"] == name)
     if match and match[2] in properties and match[2] != "steps":
         if match[2] == "mode":

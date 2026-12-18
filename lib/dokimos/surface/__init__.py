@@ -10,7 +10,7 @@ if TYPE_CHECKING:
     from dokimos.core.config import WorkspaceConfig
 
 CAPABILITIES = (
-    "act=field_state,check,snapshot,snapshot_id,scope,find map=query"
+    "act=field_state,check,scroll,snapshot,snapshot_id,scope,find map=query"
     " snapshot=scope,cursor,max_lines,find,info_only,snapshot_id"
 )
 

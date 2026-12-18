@@ -277,11 +277,10 @@ class Owner:
             return RESET
         if self._live is None or self._reset_error:
             return self._reset_error or RESET
-        if reason := self._live.health_error():
-            if reason == RESET:
-                self._reset_error = RESET
-            return reason
-        return None
+        reason = self._live.health_error()
+        if reason == RESET:
+            self._reset_error = RESET
+        return reason
 
     async def start_page(self, login: bool, notice: Callable[[str], None]) -> None:
         if self._env.database.is_symlink() or self._env.database.parent.is_symlink():
@@ -386,10 +385,10 @@ class Owner:
                     guard.check(tab, [self._live.page])
                 finally:
                     self._boundary()
-        if status == "VALID":
-            self._login_required = False
-            if login or self.stopped() == SAVED_EXPIRY:
-                self._verified_reset = True
+        self._login_required = status != "VALID"
+        if not self._login_required:
+            self.stopped()
+            self._verified_reset |= login or self._live.expired
         return status
 
     async def _tool(self, request: Request, cfg: WorkspaceConfig) -> Reply:

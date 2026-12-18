@@ -14,6 +14,7 @@ import msgspec
 from playwright.async_api import ElementHandle, Error, FrameLocator, Page
 from playwright.async_api import Locator as Element
 
+from dokimos.browser._refs import absence
 from dokimos.browser.snapshot import Snapshot
 from dokimos.core.config import WorkspaceConfig, load_config
 from dokimos.core.files import read_allowlist
@@ -141,7 +142,7 @@ async def _explicit(root: Page | FrameLocator | Element, target: str, step: Macr
     if role:
         safe += ",:is(input:not([type=submit],[type=button],[type=reset]),textarea,select,[aria-label])"
     safe = f":is({safe}):not({fields} *)"
-    if re.fullmatch(r"hidden|count=0+", opt_str(step.value) or ""):
+    if absence(step):
         if role:
             excluded = _role(root, target.split(":")[1]).and_(root.locator(f":not({safe})"))
         else:

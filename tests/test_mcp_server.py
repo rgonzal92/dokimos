@@ -217,7 +217,7 @@ async def test_conversation(tmp_path: Path) -> None:
         advertised = reset.splitlines()[0].split(" snapshot=")[1].split(",")
         expected = ["scope", "cursor", "max_lines", "find", "info_only", "snapshot_id"]
         assert advertised == list(schema["properties"]) == expected
-        assert "act=field_state,check,snapshot,snapshot_id,scope,find " in reset
+        assert "act=field_state,check,scroll,snapshot,snapshot_id,scope,find " in reset
         assert "Inside" not in await client.tool("browser_snapshot")
         await client.tool("browser_act", steps=steps[:1])
         assert "warm" not in await client.tool("browser_act", steps=read)
@@ -478,6 +478,15 @@ async def test_scope_and_partial_grid_evidence(tmp_path: Path) -> None:
         rows = "() => Array.from(document.querySelectorAll('[data-row]'), el => el.textContent)"
         query = {"op": "eval", "value": rows}
         ready = {"op": "wait", "target": "text:Details", "scope": inner}
+        missing = await client.request(
+            "tools/call", name="browser_act", arguments={"steps": [{"scope": inner}]}
+        )
+        assert "steps[i].op" in missing["error"]["message"] and "scroll" in missing["error"]["message"]
+        invalid = await client.tool("browser_act", steps=[{**ready, "scope": "css:#private"}], error=True)
+        assert "Unsupported scope" in invalid and "private" not in invalid and "Stale" not in invalid
+        invalid = await client.tool("browser_snapshot", scope="main", error=True)
+        assert "Unsupported scope" in invalid
+        assert (await client.request("tools/list"))["result"]["tools"]
         results = msgspec.json.decode(
             await client.tool(
                 "browser_act",

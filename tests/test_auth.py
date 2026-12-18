@@ -66,10 +66,29 @@ async def test_login_route_detection() -> None:
         assert await check(valid) == "VALID"
     for expired in (
         "https://app.example.test/login",
+        "https://app.example.test/LOGIN",
         "https://app.example.test/logout/confirm",
         "https://app.example.test/sign_in",
     ):
         assert await check(expired) == "EXPIRED"
+
+
+def test_idle_expiry_records_first_navigation_without_page_data() -> None:
+    from dokimos.browser.monitors import Monitor
+
+    page = MagicMock()
+    page.context.pages = [page]
+    monitor = Monitor(page, APP, testing=True, clock=lambda: 42)
+    listeners = {event: callback for (event, callback), _ in page.on.call_args_list}
+    navigate = listeners["framenavigated"]
+    navigate(MagicMock(url="https://login.example.test/"))
+    assert not monitor.expired and not monitor.stopped
+    page.main_frame.url = "https://login.example.test/?private"
+    navigate(page.main_frame)
+    assert monitor.expiry == "login navigation during idle, no action started at 1970-01-01 00:00:42 UTC"
+    monitor.expire("later")
+    assert "later" not in monitor.expiry
+    monitor.close()
 
 
 def test_profile_identity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
