@@ -56,6 +56,7 @@ def test_shared_impact(tmp_path: Path) -> None:
             "StatusBadge",
             "StatusValidator",
             "web:Badge.tsx",
+            ["web:Invoices.tsx", "web:Orders.tsx"],
             "useOrderStore",
             "/api/status",
             "/orders",
