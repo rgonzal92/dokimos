@@ -78,6 +78,18 @@ def test_requires_bump(tmp_path: Path, base: str, path: str, change: str) -> Non
     check(tmp_path, base, bumped)
 
 
+def test_draft_skips_only_the_bump(tmp_path: Path, base: str) -> None:
+    put(tmp_path, SERVER, 'tool("browser_snapshot")')
+    put(tmp_path, "uv.lock", '[[package]]\nname = "dokimos"\nversion = "0.1.9"\n# change')
+    unbumped = commit(tmp_path)
+    check(tmp_path, base, unbumped, error="increase")
+    assert "Production lines" in check(tmp_path, "--draft", base, unbumped)
+    other = fixture_git(tmp_path, "commit-tree", "HEAD^{tree}", "-m", "unrelated")
+    check(tmp_path, "--draft", base, other, error="ancestor")
+    version(tmp_path, "0.1.8")
+    check(tmp_path, "--draft", base, commit(tmp_path), error="decrease")
+
+
 def test_tracked_changes(tmp_path: Path, base: str) -> None:
     check(tmp_path, base, commit(tmp_path))
     for path in ("tests/test_example.py", "README.md", "scripts/setup.sh"):
