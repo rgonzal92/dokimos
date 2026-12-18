@@ -12,7 +12,8 @@ Plan only. Never refresh the map, open the browser, run checks, write findings o
    List several candidates and ask before planning if the match is ambiguous. Never guess a feature from an unrelated file.
    For a route or symbol, including one matched route, use `map_query` with `mode="context"` and `target="<target>"` when MCP is connected.
    For a ticket or when MCP is offline, run `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" context --no-sync "<target>"`
-   For changes since a branch or commit, use `context --no-sync --diff "<base>"` instead, with the same launcher. Stop if --diff fails and report the reason.
+   For changes since a branch or commit, use `context --no-sync --diff "<base>"` instead, with the same launcher.
+   For every target, follow Context Packet Gaps in `${CLAUDE_PLUGIN_ROOT}/skills/test/verification.md`.
    Allow the Jira deadline. Record live or --paste @file (approved local copy).
    On `Ticket clipped`, run `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" ticket "<KEY>"` for the original ticket. Keep the same `--paste @file` if used. Follow `--page` hints outside the evidence only.
    Ask nothing about rules before the plan is saved. Ignore ticket status claims. A paste, example or symptom alone proves nothing. Never invent rules.
@@ -24,7 +25,6 @@ Plan only. Never refresh the map, open the browser, run checks, write findings o
 2. Trace each feature to its source rule. Use only authorized local context or a supplied copy for linked stories.
    Review Existing Tests on each Page to avoid duplicating automated checks. Record uncertain coverage under Gaps.
    Write Prerequisites from the context's Rules and Prerequisites first. Read source only for Gaps. Define terms, cite requirements and source separately, and label assumptions and conflicts.
-   Record every Context Packet Gap in the Test Plan, including incomplete Git comparisons, missing history and Workspace warnings. Keep keyword-only matches tentative. If a Context Packet Gap leaves a case without a confirmed rule or prerequisite, withhold its verdict. Continue independent cases.
    Record missing links, stale sources, staging Agency, role, sign-in, flags, safe data, route, effects and a unique ready marker.
    Follow the lookup limits and smoke guidance in `${CLAUDE_PLUGIN_ROOT}/skills/test/verification.md`. Skip the Affected Views table.
    Use the Risk Priority and category checklist in `${CLAUDE_PLUGIN_ROOT}/skills/run/plan-format.md`.

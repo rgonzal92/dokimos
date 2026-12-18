@@ -136,7 +136,6 @@ def test_plugin_contract(tmp_path: Path) -> None:
             assert "BLOCKED" in text
             assert "missing criteria" not in text
         if name in ("run", "bug-hunt"):
-            assert "Finding ID" in text and "Page unknown" in text and "each observation" in text
             assert "cursor" in text and "never replay" in text.lower()
             assert "graphql_checked" in text and "none observed" in text and "incomplete" in text
             for required in ("errors_observed", "screenshot=true", "BLOCKED", "save_as", ".dokimos/runs/"):
@@ -391,12 +390,13 @@ PLANNING = (
 )
 
 
-@pytest.mark.parametrize("skill", [*PLANNERS, "bug-hunt"])
+@pytest.mark.parametrize("skill", [*PLANNERS, "bug-hunt", "run"])
 def test_planning_keeps_incomplete_evidence_visible(skill: str) -> None:
     text = (ROOT / "skills" / skill / "SKILL.md").read_text()
-    assert "Stop if --diff fails" in _step(text, 1)
-    assert "every Context Packet Gap" in text and "Git" in text
-    assert "independent cases" in text and "confirmed rule or prerequisite" in text
+    guide = "`${CLAUDE_PLUGIN_ROOT}/skills/test/verification.md`"
+    assert f"Context Packet Gaps in {guide}" in _step(text, 2 if skill == "run" else 1)
+    if skill in ("run", "bug-hunt"):
+        assert f"Recording Findings in {guide}" in _step(text, 6)
 
 
 @pytest.mark.parametrize("skill", PLANNERS)
@@ -478,9 +478,7 @@ def test_research_before_browser_use(skill: str) -> None:
         ):
             assert part in before
     else:
-        assert (
-            "Gaps" in before and "independent cases" in before and "confirmed rule or prerequisite" in before
-        )
+        assert "Gaps" in before
         assert "skills/run/plan-format.md" in before and "The plan grants no approval" in before
         assert before.index(".dokimos/plans/") < note and "Never refresh the map" in before
         assert "Only after the end question" in before and "Never add or delete rows" in before
@@ -539,7 +537,6 @@ def test_research_before_browser_use(skill: str) -> None:
         "unexpected `dialog`",
         "unexplained `http_failed`",
         "block PASS",
-        "never give overall PASS",
     ):
         assert rule in text
 
@@ -715,6 +712,18 @@ def test_verification_reference() -> None:
     assert "View tools" not in before and "operation list" not in before
     assert "View tools" in fallback and "browser_act" in fallback and "Stop on uncertainty" in fallback
     for phrase in (
+        "## Context Packet Gaps",
+        "Stop if `--diff` fails and report the reason",
+        "every Context Packet Gap",
+        "incomplete Git comparisons, missing history and Workspace warnings",
+        "keyword-only matches tentative",
+        "confirmed rule or prerequisite",
+        "Continue independent cases",
+        "never give overall PASS",
+        "## Recording Findings",
+        "each observation with its Finding ID",
+        "Page unknown",
+        "even when the ID repeats",
         "If MCP is connected, use `map_query`",
         "If MCP is offline, use the launcher forms in `${CLAUDE_PLUGIN_ROOT}/skills/explain/SKILL.md`",
         "5 lookups and 50 unique locations",
@@ -762,7 +771,7 @@ def test_ticketless_expectations() -> None:
         "prediction and source",
     ):
         assert phrase in before
-    for phrase in ("user-directed", "no retroactive", "BLOCKED", "never give overall PASS", "safe cases"):
+    for phrase in ("user-directed", "no retroactive", "BLOCKED", "Recording Findings", "safe cases"):
         assert phrase in after
     assert "An UNCONFIRMED case never gets PASS or FAIL" in after
     assert "finding add --route <path> --ticket <ticket>" in after and "Omit `--ticket`" in after
