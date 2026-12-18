@@ -12,6 +12,7 @@ from typing import Literal
 import msgspec
 
 from dokimos.browser import auth
+from dokimos.browser.auth import require_native
 from dokimos.browser.shared.registry import (
     BLOCKED,
     BUSY,
@@ -21,7 +22,6 @@ from dokimos.browser.shared.registry import (
     Process,
     Registry,
     peer,
-    require_native,
 )
 from dokimos.core.config import WorkspaceConfig
 from dokimos.core.models import Act, Command, Reset, Snapshot, StepResult

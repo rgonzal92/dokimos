@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import stat
+import sys
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import (
@@ -37,9 +38,16 @@ type Sleeper = Callable[[float], Awaitable[None]]
 LOGIN_TIMEOUT = 600
 LOGIN = "Run /dokimos:setup for personal auth login, then call browser_reset(reload_auth=true)."
 SETUP = "Run /dokimos:setup and check .dokimos/config.toml."
+UNAVAILABLE = "Cannot verify native Linux. Use default mode."
+WSL = "Shared Browser not available on WSL. Use default mode."
+DISPLAY = "Shared Browser requires a display and headless=false. Check /dokimos:setup."
 SAVED_WRITE_QUIET = 0.1
 SAVED_WRITE_DRAIN = 8.0
 SAVED_WRITE_GRACE = 0.3
+
+
+class _ProfileBlocked(ValueError):
+    """Normal offline states that prevent using the profile."""
 
 
 class ControlResult(NamedTuple):
@@ -80,7 +88,7 @@ def profile(cfg: WorkspaceConfig, create: bool = False) -> Iterator[Path]:
         try:
             info = part.lstat()
         except FileNotFoundError as exc:
-            raise ValueError("MISSING. " + LOGIN) from exc
+            raise _ProfileBlocked("MISSING. " + LOGIN) from exc
         if info.st_uid != os.getuid() or info.st_mode != stat.S_IFDIR | 0o700:
             raise PermissionError(f"Unsafe ownership, type or permissions on {part.name}")
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -88,9 +96,9 @@ def profile(cfg: WorkspaceConfig, create: bool = False) -> Iterator[Path]:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
-            raise ValueError("BUSY. Dokimos profile is in use. Ask its owner to release it.") from exc
+            raise _ProfileBlocked("BUSY. Dokimos profile is in use. Ask its owner to release it.") from exc
         if os.path.lexists(path / "SingletonLock"):
-            raise ValueError("LOCK_PRESENT. Owner unknown. Stop and use /dokimos:setup.")
+            raise _ProfileBlocked("LOCK_PRESENT. Owner unknown. Stop and use /dokimos:setup.")
         yield path
     finally:
         os.close(fd)
@@ -128,6 +136,29 @@ def browser_available(channel: str, executable: str | None) -> bool:
         "msedge": ("microsoft-edge", "microsoft-edge-stable", "/opt/microsoft/msedge/msedge"),
     }
     return any(shutil.which(name) for name in candidates[channel])
+
+
+def require_native(cfg: WorkspaceConfig, *, read_proc: Callable[[str], str] | None = None) -> None:
+    if sys.platform != "linux" or not cfg.browser.shared:
+        raise ValueError(UNAVAILABLE)
+    if any(key in os.environ for key in ("WSL_INTEROP", "WSL_DISTRO_NAME", "WSLENV")):
+        raise ValueError(WSL)
+    read_text = read_proc or (lambda path: Path(path).read_text())
+    try:
+        kernel = read_text("/proc/sys/kernel/osrelease") + read_text("/proc/version")
+        boot = read_text("/proc/cmdline")
+        if re.search(r"microsoft|wsl", kernel + boot, re.I) or any(
+            os.path.lexists(p) for p in ("/run/WSL", "/proc/sys/fs/binfmt_misc/WSLInterop", "/mnt/wslg")
+        ):
+            raise ValueError(WSL)
+        roots = [s for s in boot.split() if s.startswith("root=")]
+        if len(roots) != 1 or not re.fullmatch("root=(/dev/|UUID=|PARTUUID=|LABEL=).+", roots[0]):
+            raise ValueError(UNAVAILABLE)
+        os.close(os.pidfd_open(os.getpid()))
+    except (OSError, AttributeError, UnicodeError) as exc:
+        raise ValueError(UNAVAILABLE) from exc
+    if cfg.browser.headless or not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
+        raise ValueError(DISPLAY)
 
 
 def launch_options(cfg: WorkspaceConfig, *, headless: bool) -> dict[str, Any]:
@@ -275,6 +306,14 @@ async def check_session(
         return await verify_page(page, cfg.app)
 
 
+def offline_status(cfg: WorkspaceConfig) -> str:
+    try:
+        with profile(cfg):
+            return "UNCHECKED"
+    except _ProfileBlocked as exc:
+        return str(exc)
+
+
 def control(
     action: Literal["login", "status"],
     cfg: WorkspaceConfig,
@@ -284,14 +323,14 @@ def control(
 ) -> ControlResult:
     login = action == "login"
     try:
+        if not login and not live:
+            return ControlResult(offline_status(cfg), False)
         with profile(cfg, login) as path:
             if login and driver.on_notice:
                 driver.on_notice("Sign in personally and close the browser when ready. You have 10 minutes.")
-            status = "UNCHECKED"
-            if login or live:
-                import asyncio
+            import asyncio
 
-                status = asyncio.run(check_session(cfg, path, login=login, driver=driver))
+            status = asyncio.run(check_session(cfg, path, login=login, driver=driver))
     except (ValueError, PermissionError) as exc:
         status = str(exc)
     except TimeoutError:

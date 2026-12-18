@@ -18,6 +18,7 @@ import msgspec
 from playwright.async_api import BrowserContext, CDPSession, Error, Page, Playwright, async_playwright
 
 from dokimos.browser import auth
+from dokimos.browser.auth import require_native
 from dokimos.browser.monitors import activity_summary
 from dokimos.browser.session import SAVED_EXPIRY, TAB_STOP, LivePage
 from dokimos.browser.shared.protocol import LIMIT, LOST, STARTUP, Hello, Reply, Request, receive, send
@@ -31,7 +32,6 @@ from dokimos.browser.shared.registry import (
     Record,
     Registry,
     peer,
-    require_native,
 )
 from dokimos.core.config import App, WorkspaceConfig, load_config
 from dokimos.core.models import Act, Snapshot

@@ -85,11 +85,14 @@ def test_profile_and_offline_status() -> None:
 
     check("MISSING")
     probe = (
-        "import sys; from dokimos.surface.cli import main; "
-        "sys.argv=['dokimos', 'auth', 'status']; assert main() == 1; "
+        "import sys; sys.path.insert(0, sys.argv[1]); from dokimos.surface.cli import main; "
+        "assert main(argv=['auth', 'status']) == 1; "
+        "main(argv=['doctor']); "
         "assert not {'asyncio', 'playwright', 'dokimos.browser.shared'} & sys.modules.keys()"
     )
-    subprocess.run([sys.executable, "-IB", "-c", probe], check=True, capture_output=True)  # noqa: S603 - this interpreter, fixed probe
+    subprocess.run(  # noqa: S603 - this interpreter and checkout, fixed probe
+        [sys.executable, "-IB", "-c", probe, Path(auth.__file__).parents[2]], check=True, capture_output=True
+    )
     assert not (personal_storage(create=True) / "profiles").exists()
     with auth.profile(cfg, True) as path:
         check("BUSY")
@@ -115,23 +118,23 @@ async def test_unsupported_host(monkeypatch: pytest.MonkeyPatch) -> None:
     host_port = shared.HostPort(start_owner=start)
     with patch.object(asyncio, "open_unix_connection") as attach:
         for request in (Request("login"), Request("status"), Request("snapshot")):
-            with pytest.raises(ValueError, match=registry.WSL):
+            with pytest.raises(ValueError, match=auth.WSL):
                 await Client(cfg, host=host_port).call(request)
         server = mcp_server.Server(owner.DATABASE)
         reply = await server.call(Reset())
-        assert reply["isError"] and registry.WSL in str(reply)
+        assert reply["isError"] and auth.WSL in str(reply)
         assert not (personal_storage(create=True) / "profiles").exists() and not Registry().lock.exists()
         monkeypatch.delenv("WSL_INTEROP")
         no_root = shared.HostPort(
             start_owner=start, check_host=lambda c: require_native(c, read_proc=lambda _: "no root info")
         )
-        with pytest.raises(ValueError, match=registry.UNAVAILABLE):
+        with pytest.raises(ValueError, match=auth.UNAVAILABLE):
             await Client(cfg, host=no_root).call(Request("login"))
         wsl_proc = shared.HostPort(
             start_owner=start,
             check_host=lambda c: require_native(c, read_proc=lambda _: "Linux Microsoft WSL2 root=UUID=test"),
         )
-        with pytest.raises(ValueError, match=registry.WSL):
+        with pytest.raises(ValueError, match=auth.WSL):
             await Client(cfg, host=wsl_proc).call(Request("login"))
         start.assert_not_called()
         attach.assert_not_called()
@@ -243,7 +246,7 @@ def test_shared_config_and_doctor(
 
     monkeypatch.setenv("WSL_INTEROP", "fixture")
     assert cli.main(argv=["doctor"]) == 1
-    assert registry.WSL in capsys.readouterr().out and not Registry().lock.exists()
+    assert auth.WSL in capsys.readouterr().out and not Registry().lock.exists()
     monkeypatch.delenv("WSL_INTEROP")
     monkeypatch.setenv("DISPLAY", ":98")
     cfg = load_config()
