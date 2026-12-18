@@ -84,7 +84,9 @@ def test_mutation_report_targets_only_changed_functions(tmp_path: Path) -> None:
     package = tmp_path / "lib" / "dokimos" / "core"
     package.mkdir(parents=True)
     init = package / "__init__.py"
-    init.write_text("def kept():\n    # old note\n    return 1\n")
+    init.write_text(
+        "def kept():\n    # old note\n    return 1\n\ndef quiet():\n    return 2  # pragma: no mutate\n"
+    )
     module = package / "rules.py"
     module.write_text(
         "def kept():\n    return 1\n\n\nclass Rule:\n    def check(self):\n        x = 1\n        return x\n"
@@ -92,14 +94,15 @@ def test_mutation_report_targets_only_changed_functions(tmp_path: Path) -> None:
     git("init", "-q", "-b", "main")
     git("add", ".")
     git("-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-qm", "code")
-    init.write_text(init.read_text().replace("old note", "updated note"))
+    init.write_text(init.read_text().replace("old note", "updated note\n    # more detail"))
     module.write_text(module.read_text().replace("        x = 1\n", ""))
     (package / "new.py").write_text("async def fresh():\n    return 2\n")
     command = [sys.executable, "-I", str(tmp_path / "scripts" / "mutate-changed"), "--list", "HEAD"]
     listed = subprocess.run(command, capture_output=True, text=True, check=True).stdout.split()  # noqa: S603 - temp copy
     assert listed == ["dokimos.core.new.x_fresh__mutmut_*", "dokimos.core.rules.xǁRuleǁcheck__mutmut_*"]
     init.write_text(init.read_text().replace("updated note", "pragma: no mutate"))
-    assert "dokimos.core.x_kept__mutmut_*" in subprocess.check_output(command, text=True)  # noqa: S603 - temp copy
+    updated = subprocess.check_output(command, text=True).split()  # noqa: S603 - temp copy
+    assert updated == ["dokimos.core.x_kept__mutmut_*", *listed]
 
 
 def test_mutation_retries_use_only_matching_inputs(tmp_path: Path) -> None:
