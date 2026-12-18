@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Claude Code PostToolUse hook: check the edited Python file and send failures back to the agent."""
+"""PostToolUse hook: check edited Python files and send failures back to the agent."""
 
 import json
 import subprocess
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # Python -I omits the script directory.
+from hook_edits import edits
 
 ROOT = Path(__file__).resolve().parents[1]
 # (path prefixes the check applies to, or () for every file; command run on the file)
@@ -17,11 +20,7 @@ CHECKS = (
 )
 
 
-def main() -> int:
-    try:
-        path = Path(json.load(sys.stdin)["tool_input"]["file_path"]).resolve()
-    except (ValueError, KeyError, TypeError):
-        return 0
+def lint(path: Path) -> int:
     if path.suffix != ".py" or not path.is_relative_to(ROOT) or not path.is_file():
         return 0
     name = path.relative_to(ROOT).as_posix()
@@ -43,6 +42,14 @@ def main() -> int:
     print(f"Checks found problems in {name}. Fix them now:", file=sys.stderr)
     print("\n".join(failures), file=sys.stderr)
     return 2
+
+
+def main() -> int:
+    try:
+        paths = dict.fromkeys(path for path, _ in edits(json.load(sys.stdin)))
+    except (ValueError, KeyError, TypeError):
+        return 0
+    return max(map(lint, paths), default=0)
 
 
 if __name__ == "__main__":
