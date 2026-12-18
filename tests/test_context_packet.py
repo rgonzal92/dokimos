@@ -882,14 +882,24 @@ def test_diff_base_lists_changed_files_and_their_pages(tmp_path: Path) -> None:
     fixture_git(web, "commit", "-am", "change invoices")
     # Uncommitted edits to tracked files count as changes too.
     (web / "Orders.tsx").write_text((web / "Orders.tsx").read_text() + "\n// editing\n")
+    (web / "New.tsx").write_text(
+        'export function New(){return null}\nconst routes=<Route path="/new" element={<New/>}/>'
+    )
+    (web / ".gitignore").write_text("Ignored.tsx\n")
+    (web / "Ignored.tsx").touch()
+    (web / "Linked.tsx").symlink_to(web / "New.tsx")
+    (web / "dist").mkdir()
+    (web / "dist/Bundle.js").touch()
     packet = command(tmp_path, "context", "--diff", "start")
     assert _section(packet, "Touched Files").splitlines() == [
         "web:Invoices.tsx",
+        "web:New.tsx",
         "web:Orders.tsx",
         "Base not found in api, specs",
     ], packet
     pages = _section(packet, "Impacted Pages & Iframes (with sample URLs)")
     assert "/invoices Invoices · component web:Invoices.tsx:2" in pages, pages
+    assert "/new · component web:New.tsx:1" in pages, pages
     assert "## Ticket" in packet and "changes since start" in packet
 
     def fails(*args: str) -> str:

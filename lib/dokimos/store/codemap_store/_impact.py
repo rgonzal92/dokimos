@@ -543,14 +543,7 @@ def compute_impact(
     rev_forward = store._paths_from(rev_business, shared_targets, overflow=overflow) if shared_targets else {}
     rev_start_keys = set(rev_start)
     rev_forward_keys = set(rev_forward)
-    shared = {
-        p["node_id"]: store._paths_from(business, {p["node_id"]}, allowed=rev_forward_keys, overflow=overflow)
-        for p in pages
-        if p["node_id"] in rev_forward
-    }
-    consumers = Counter(
-        node for _, node in {(p["page_id"], n) for p in pages for n in shared.get(p["node_id"], {})}
-    )
+    shared, capped = edges.shared_paths(pages, business, rev_forward_keys, forward, overflow)
     found = []
     for i, p in enumerate(pages):
         root = p["node_id"]
@@ -570,8 +563,7 @@ def compute_impact(
         if p["route_pattern"] in names:
             choices.append((0, 0, (root,) if root else (), root))
         for hit, path_to in shared.get(root, {}).items():
-            if hit in forward and consumers[hit] < 5 and len(path_to) + len(forward[hit]) <= 8:
-                choices.append((2, len(path_to) + len(forward[hit]) - 2, path_to, hit))
+            choices.append((2, len(path_to) + len(forward[hit]) - 2, path_to, hit))
         if choices:
             tier, length, steps, via = min(choices)
             # A Page reaching more of the leading ranked targets comes first.
@@ -582,6 +574,7 @@ def compute_impact(
     more: list[str] = []
     for tier, _, _, _, route, i, steps, via in sorted(found):
         page = pages[i]
+        capped.discard(page["page_id"])
         if len(chosen) == top:
             if page["page_id"] not in t.reasons:
                 more.append(route)
@@ -634,6 +627,8 @@ def compute_impact(
     include_details = declared is not None
     visible, shown_pages = t.choose(chosen, more, include_details, packet)
     chain, rules = t.format_chain(markers, shown_pages, packet)
+    if capped:
+        chain = ("Gap: shared dependency with at least 5 consumers. Some Pages omitted.", *chain)
     prerequisites = t.prerequisites(shown_pages, declared or ()) if include_details else ()
     rule_lines = tuple(line for _, line in rules)
     rule_pages = tuple(route for route, _ in rules)

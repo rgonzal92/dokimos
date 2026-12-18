@@ -533,12 +533,15 @@ const guess=<Route path="/guess" element={<Guess/>}/>
         assert [(p.route_pattern, p.reason) for p in impact.pages] == [
             ("/edit", "Edit → persistLabel → validate")
         ]
-        assert "/edit reads tenant.policy" in impact.prerequisites
+        assert "/edit reads draftLabel, tenant.policy" in impact.prerequisites
         assert not compute_impact(conn, cfg, "/guess").rules
     for cmd in ("context", "impact"):
         output = command(tmp_path, cmd, "/edit")
         assert "label max 18" in output and "storage_key draftLabel" in output, output
-        assert "reads tenant.policy" in output
+        if cmd == "context":
+            assert "/edit reads draftLabel, tenant.policy" in output
+        else:
+            assert "reads tenant.policy" in output and "reads draftLabel" in output
     (tmp_path / "ticket.txt").write_text("persistLabel")
     ticket = command(tmp_path, "context", "PROJ-23", "--paste", "@ticket.txt")
     assert "web:validate.ts" in ticket and "/edit" in ticket and "/guess" not in ticket
@@ -582,3 +585,74 @@ const report=<Route path="/summary" element={<Summary/>}/>
         }
         assert [p.route_pattern for p in compute_impact(conn, cfg, "statusBadge").pages] == ["/summary"]
         assert [p.route_pattern for p in compute_impact(conn, cfg, "summary").pages] == ["/summary"]
+
+
+def test_shared_page_gap_only_when_five_consumers_exclude_pages(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    routes = tmp_path / "web/more.tsx"
+    routes.write_text(
+        'import {StatusBadge} from "./Badge"\n'
+        + "".join(f'const r{i}=<Route path="/also{i}" element={{<StatusBadge/>}}/>\n' for i in range(3))
+    )
+    below = command(tmp_path, "context", "/orders")
+    assert "/also1" in below and "Gap:" not in below
+    routes.write_text(routes.read_text() + 'const r3=<Route path="/also3" element={<StatusBadge/>}/>\n')
+    packet = command(tmp_path, "context", "/orders")
+    for result in (packet, command(tmp_path, "impact", "/orders")):
+        assert "/orders" in result and "/also1" not in result
+        assert "Gap: shared dependency with at least 5 consumers" in result
+    assert "Gap:" not in command(tmp_path, "impact", "StatusBadge")
+
+
+def test_inline_graphql_operations_link_only_their_enclosing_pages(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    (tmp_path / "web/Orders.tsx").write_text(r"""
+export function Orders() {
+  useTrackers(`query Orders { trackers { id } }`)
+  send("mutation Update { update(id: \"x\") }")
+  subscribe('subscription WatchOrders { orders }')
+  notify("query results {not valid!")
+  send(`query Dynamic { name ${field} }`)
+  send("query { anonymous }")
+}
+""")
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        stats = sync_repos(conn, cfg.repos)
+        assert stats.warnings == 1  # sample_code's nonliteral import
+        orders = compute_impact(conn, cfg, "/orders")
+        chain = "\n".join(orders.chain)
+        for expected in ("Orders [query]", "Update [mutation]", "WatchOrders [subscription]"):
+            assert "operation " + expected in chain, chain
+        assert "Dynamic" not in chain and "anonymous" not in chain
+        assert [p.route_pattern for p in compute_impact(conn, cfg, "Update").pages] == ["/orders"]
+        assert "Update [mutation]" in explain(conn, cfg, "/orders")
+
+
+@pytest.mark.parametrize("storage", ["localStorage", "sessionStorage"])
+def test_storage_reads_link_to_editors_without_exposing_private_keys(tmp_path: Path, storage: str) -> None:
+    cfg = workspace(tmp_path)
+    (tmp_path / "web/Orders.tsx").write_text(f"""
+export function Orders() {{
+  const active = {storage}.getItem("panel-size")
+  {storage}.getItem("sessionId")
+  {storage}.getItem("prefix" + key)
+  return active
+}}
+""")
+    (tmp_path / "web/Invoices.tsx").write_text(f"""
+export function Invoices() {{
+  {storage}.setItem("panel-size", width)
+  {storage}.setItem("apiToken", key)
+}}
+""")
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        result = compute_impact(conn, cfg, "/orders")
+        rules = "\n".join(result.prerequisites)
+        assert "/orders reads panel-size" in rules, rules
+        assert "Possible editor /invoices writes panel-size width" in rules
+        trace = command(tmp_path, "trace", "--setting", "panel-size")
+        assert "reads panel-size" in trace and "writes panel-size" in trace, trace
+        assert "/orders" in trace and "/invoices" in trace
+        for secret in ("sessionId", "apiToken", "prefix"):
+            assert secret not in trace + str(result)

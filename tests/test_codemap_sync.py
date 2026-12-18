@@ -586,7 +586,7 @@ def test_constructed_store_imports(tmp_path: Path) -> None:
             assert not links()
         main_store.write_text(source)
         assert sync.sync_repos(conn, cfg.repos).unresolved == 0
-        db.put(conn, "knowledge:revision", "3")
+        db.put(conn, "knowledge:revision", "9")
         stats = sync.sync_repos(conn, cfg.repos)
         assert stats.parsed == stats.files - stats.test_files
         assert stats.unresolved == 0 and len(links()) == 2

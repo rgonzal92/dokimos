@@ -5,9 +5,8 @@ from collections import Counter
 
 from ast_grep_py import SgNode
 
-from dokimos.codemap import graphql
 from dokimos.codemap.ts import _behavior as behavior
-from dokimos.codemap.ts import _controls, _fields
+from dokimos.codemap.ts import _controls, _documents, _fields
 from dokimos.codemap.ts._modules import (
     LITERAL_IMPORT,
     Bindings,
@@ -27,7 +26,6 @@ READS = {
     "query_param": re.compile(
         r"""(?:params|searchParams|query|URLSearchParams\([^)]*\))\.get\(['"]([\w.-]+)""", re.I
     ),
-    "storage_key": re.compile(r"""(?:local|session)Storage\.getItem\(['"]([\w.-]+)""", re.I),
     "store": re.compile(r"\buse(\w*Store)\(", re.I),
 }
 _JSX_TAG_NAME = re.compile(r"[A-Z]\w*")
@@ -35,7 +33,6 @@ _ZOD_RULE = re.compile(r"(?<!\bMath)\.(min|max|regex|required|nonempty|email|pos
 _FORM_RULE = re.compile(r"\b(required|min|max|pattern)\s*:\s*([^,}]+)")
 _DECL_NAME_RE = re.compile(r"(?:[A-Z]|use[A-Z]).*|\w+(?:Schema|Store)")
 _FORWARD_RE = re.compile(r"\{\s*return\s+\w+\([\w,\s]*\)\s*;?\s*\}")
-_HOOK_RE = re.compile(r"use([A-Z]\w*?)(?:LazyQuery|SuspenseQuery|Query|Mutation|Subscription)")
 _STORE_MEM_RE = re.compile(r"(\w*[Ss]tore)\.")
 _ZOD_CALL_RE = re.compile(r"z\.\w+\(")
 _ROLE_CHECK = re.compile(r"\broles?\s*[!=]==?|[!=]==?\s*[\w.]*\broles?\b", re.I)
@@ -52,40 +49,6 @@ _OWNER_KINDS = frozenset({"function_declaration", "class_declaration", "variable
 _DECL_KINDS = (
     "function_declaration class_declaration abstract_class_declaration variable_declarator enum_declaration"
 ).split()
-
-
-def _extract_graphql_literal(node: SgNode, literal: SgNode, imports: dict[str, str]) -> list[Symbol]:
-    lit_text = literal.text()
-    lit_line = literal.range().start.line + 1
-    substitutions = []
-    if literal.kind() == "template_string":
-        parts = list(lit_text[1:-1])
-        for sub in literal.children():
-            if sub.kind() == "template_substitution":
-                expr = [x for x in sub.children() if x.is_named()]
-                substitutions.append(
-                    expr[0].text() if len(expr) == 1 and expr[0].kind() == "identifier" else "?"
-                )
-                start = sub.range().start.index - literal.range().start.index - 1
-                for i in range(start, start + len(sub.text())):
-                    if parts[i] != "\n":
-                        parts[i] = " "
-        source_doc = "".join(parts)
-    else:
-        source_doc = lit_text[1:-1].replace("\\n", "\n").replace("\\r", "\r").replace("\\t", "\t")
-    doc = node.parent()
-    var = doc.field("name") if doc and doc.kind() == "variable_declarator" else None
-    found = []
-    for document in graphql.extract(source_doc, lit_line - 1):
-        if document.kind in ("operation", "fragment"):
-            document.owner = str(lit_line)
-            if var:
-                document.aliases = [var.text()]
-            document.fragments = [imports.get(x, x) for x in substitutions]
-            if "?" in substitutions:
-                document.issues.append("unsupported fragment interpolation")
-        found.append(document)
-    return found
 
 
 def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]:
@@ -330,13 +293,16 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
                         route.effects.append(Effect(line, "renders", ref.rpartition("#")[2], when=when))
                 result.append(route)
 
+        elif kind in {"string", "template_string"}:
+            result.extend(_documents.inline(node, owner))
+
         elif kind == "call_expression":
             line = node.range().start.line + 1
+            fn_node = node.field("function")
+            called = fn_node.text() if fn_node else ""
             if literal := gql_literal(node):
-                result.extend(_extract_graphql_literal(node, literal, imports))
+                result.extend(_documents.tagged(node, literal, imports))
             else:
-                fn_node = node.field("function")
-                called = fn_node.text() if fn_node else ""
                 if has_owner and not skip_route and PERMISSION_CALL.fullmatch(called):
                     add_condition(owner, node)
                 if _MESSAGE_SINK.fullmatch(called) and (args := behavior.arguments(node)):
@@ -351,24 +317,7 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
                     owner.issues.append("computed operation document")
                     computed.add(behavior.arguments(node)[0].range().start.index)
                 else:
-                    if doc_arg or called in bindings.operations:
-                        owner.clients.append((line, called))
-                    if doc_arg:
-                        ref = (
-                            "./#" + doc_arg
-                            if doc_arg in bindings.documents
-                            else imports.get(doc_arg, doc_arg)
-                        )
-                        owner.refs.append(("operation", ref))
-                    elif called in bindings.operations:
-                        owner.refs.append(("operation", bindings.operations[called]))
-                    elif hook := _HOOK_RE.fullmatch(called):
-                        if called not in imports and called not in declared:
-                            owner.refs.append(("operation", hook[1]))
-                        elif called in imports and imports[called] in bindings.errors:
-                            owner.refs.append(("operation", imports[called]))
-                        else:
-                            owner.issues.append("unresolved operation document")
+                    _documents.client(owner, line, called, doc_arg, bindings, declared)
                     ntext = node.text()
                     if ntext.startswith("import("):
                         if dyn_target := LITERAL_IMPORT.fullmatch(ntext):
@@ -391,10 +340,13 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
                             owner.refs.append((key, reference))
                             if key != "store":
                                 result.append(Symbol(key, match[1], line))
-            if has_owner:
+            if has_owner or called in behavior.STORAGE_READ or called in behavior.STORAGE_WRITE:
                 fact = behavior.called(
                     node, owner, imports, declared, lambda: format_when(cond_parts), scopes, bindings.bases
                 )
+                if fact and called in behavior.STORAGE_READ and fact.subject != "?":
+                    owner.refs.append(("storage_key", fact.subject))
+                    result.append(Symbol("storage_key", fact.subject, line))
                 if fact and fact.action in {"calls", "requests"} and call_binding:
                     fact.binding = call_binding
                 emit(owner, fact, cond_members)
@@ -650,7 +602,7 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
                 )
 
     walk(root, module_symbol, False, False, False, False, False, (), frozenset(), (), "", "", "")
-    if module_symbol.refs or module_symbol.rules:
+    if module_symbol.refs or module_symbol.rules or module_symbol.effects:
         result.append(module_symbol)
     if bindings.project_error:
         for symbol in result:

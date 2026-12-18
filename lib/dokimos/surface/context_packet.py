@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Literal, NamedTuple
 
 from dokimos.codemap import map_metadata
-from dokimos.codemap.sync import GitRunner, MapChanged, git, sync_repos
+from dokimos.codemap.sync import GitRunner, MapChanged, git, sync_repos, untracked_sources
 from dokimos.core import SettingsError
 from dokimos.core.config import Repo, WorkspaceConfig
 from dokimos.core.sanitize import MAX_LINES, cap_lines, evidence_text, fence, shown
@@ -77,7 +77,7 @@ def _touched_repo(repo: Repo, args: tuple[str, ...], git_fn: GitRunner) -> set[s
 
 
 def _changed_repo(repo: Repo, base: str, git_fn: GitRunner) -> set[str] | None:
-    """Files changed since `base`, including uncommitted edits to tracked files.
+    """Files changed since `base`, including uncommitted edits and untracked sources.
 
     None when the repository lacks that commit.
     """
@@ -88,7 +88,9 @@ def _changed_repo(repo: Repo, base: str, git_fn: GitRunner) -> set[str] | None:
     fork = git_fn(root, "merge-base", commit.strip(), "HEAD")
     if not fork or not fork.strip().isalnum():
         return None
-    return _touched_repo(repo, ("diff", "--name-only", "-z", "--relative", fork.strip()), git_fn)
+    changed = _touched_repo(repo, ("diff", "--name-only", "-z", "--relative", fork.strip()), git_fn)
+    changed.update(f"{repo.id}:{path}" for path in untracked_sources(repo, git_fn))
+    return changed
 
 
 # Filler words that would match code by chance.

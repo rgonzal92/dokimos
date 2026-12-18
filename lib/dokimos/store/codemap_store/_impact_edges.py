@@ -101,3 +101,34 @@ class Walk:
             for node in ids:
                 for helper in links.get(node, ()):
                     yield f"Gap: {labels[helper]} has more than {_LIMIT} callers. Check it directly."
+
+
+def shared_paths(
+    pages: list[sqlite3.Row],
+    business: dict[int, list[int]],
+    rev_forward_keys: set[int],
+    forward: dict[int, tuple[int, ...]],
+    overflow: set[int],
+) -> tuple[dict[int, dict[int, tuple[int, ...]]], set[int]]:
+    candidates: dict[int, list[tuple[int, int, tuple[int, ...]]]] = defaultdict(list)
+    for page in pages:
+        root = page["node_id"]
+        if root not in rev_forward_keys:
+            continue
+        paths = store._paths_from(business, {root}, allowed=rev_forward_keys, overflow=overflow)
+        for hit, path in paths.items():
+            if hit in forward:
+                candidates[hit].append((root, page["page_id"], path))
+
+    shared: dict[int, dict[int, tuple[int, ...]]] = defaultdict(dict)
+    capped = set()
+    for hit, routes in candidates.items():
+        common = len({page_id for _, page_id, _ in routes}) >= 5
+        for root, page_id, path in routes:
+            if len(path) + len(forward[hit]) > 8:
+                continue
+            if common:
+                capped.add(page_id)
+            else:
+                shared[root][hit] = path
+    return shared, capped

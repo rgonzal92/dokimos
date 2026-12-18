@@ -6,7 +6,7 @@ from collections.abc import Callable, Iterator
 from ast_grep_py import SgNode
 
 from dokimos.core.models import Effect, Symbol, package_import
-from dokimos.core.sanitize import LONG_NUM, PRIVATE, literal
+from dokimos.core.sanitize import LONG_NUM, PRIVATE, literal, private
 
 IDENT = re.compile(r"[A-Za-z_][\w.]{0,79}")
 _MEMBER = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+", re.ASCII)
@@ -28,8 +28,17 @@ _OPAQUE_KINDS = frozenset(
     "do_statement while_statement catch_clause".split()
 )
 _OWNER_KINDS = frozenset({"function_declaration", "class_declaration", "variable_declarator"})
-READ = {"useFeatureFlag", "useFlag", "readSetting", "getSetting", "settings.get", "hasPermission"}
-WRITE = {"writeSetting", "setSetting", "settings.set"}
+STORAGE_READ = {"localStorage.getItem", "sessionStorage.getItem"}
+STORAGE_WRITE = {"localStorage.setItem", "sessionStorage.setItem"}
+READ = STORAGE_READ | {
+    "useFeatureFlag",
+    "useFlag",
+    "readSetting",
+    "getSetting",
+    "settings.get",
+    "hasPermission",
+}
+WRITE = STORAGE_WRITE | {"writeSetting", "setSetting", "settings.set"}
 _EQUALITY = {"==", "===", "!=", "!=="}
 OPS = {"&&", "||", "??", "==", "===", "!=", "!==", ">", "<", "<=", ">="}
 
@@ -47,8 +56,10 @@ def arguments(node: SgNode) -> list[SgNode]:
 
 def key(node: SgNode) -> str:
     args = arguments(node)
-    if args and args[0].kind() == "string":
-        return identifier(args[0].text()[1:-1])
+    if args and args[0].kind() in {"string", "template_string"}:
+        name = args[0].text()[1:-1]
+        if re.fullmatch(r"[\w.-]{1,80}", name) and not private(name):
+            return name
     return "?"
 
 
