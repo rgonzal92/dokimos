@@ -13,6 +13,8 @@ automatically, so they are not repeated here:
 - No dead code (vulture) and no copied blocks of 8 or more lines (pylint), in `tests/test_core_and_budgets.py`.
 - Every test checks something: no test without an assertion, with only `is not None` or `isinstance` checks, or
   with only mock-call checks (`tests/weak_tests.py`), and `pytest.raises` names its message (ruff `PT011`).
+- New production comments neither excuse a shortcut nor state an uncited rule (`tests/comment_rules.py`), cited
+  tests and ADRs exist, and the comment count cannot grow (`COMMENT_LIMIT`).
 - The tool-definition budgets in `tests/test_mcp_server.py`.
 - The skill rules in `tests/test_e2e_workflow.py`.
 - The schema hash in `store/db.py`.
@@ -77,6 +79,8 @@ Paths below are under `lib/dokimos/` unless they start with `tests/`. Use the te
 
 10. **Give every `shortcut:` comment a reason, and make `noqa` and `type: ignore` reasons true.**
     - State why the case is safe or when to upgrade. A test checks that the reason exists; review checks it holds.
+    - A comment that states a rule ("never", "always") cites the test or ADR that enforces it: `# Never X (test_y)`.
+      Rules nothing enforces go stale and mislead the next agent.
     - Example: the `subprocess.Popen` call in `surface/pdf_check.py`.
 
 ## Output for agents and users
