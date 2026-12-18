@@ -32,7 +32,6 @@ WORK = ROOT / "mutants" / "changed"
 STAMP = WORK / ".dokimos-inputs"
 UV = ["uv", "run", "--no-sync", "--project", str(ROOT)]
 SHOWN = 20
-INTERVAL = 30
 START = time.monotonic()
 VERDICTS = {"killed": "🎉", "survived": "🙁", "no tests": "🫥"}
 
@@ -174,7 +173,7 @@ def progress(phase: str, output: bytes = b"") -> None:
     print(f"{phase} — {int(time.monotonic() - START)}s elapsed", file=sys.stderr, flush=True)
 
 
-def mutmut(locks: tuple[int, int], *args: str) -> subprocess.CompletedProcess[str]:
+def mutmut(locks: tuple[int, int], interval: float, *args: str) -> subprocess.CompletedProcess[str]:
     command = [*UV, "mutmut", *args]
     # The worker keeps both locks even if the script itself is killed.
     with subprocess.Popen(  # noqa: S603 - fixed command
@@ -194,7 +193,9 @@ def mutmut(locks: tuple[int, int], *args: str) -> subprocess.CompletedProcess[st
             }[args[0]]
             while True:
                 try:
-                    stdout, stderr = process.communicate(timeout=INTERVAL)
+                    # Keep the cadence across successive survivor diffs.
+                    remaining = interval - (time.monotonic() - START) % interval
+                    stdout, stderr = process.communicate(timeout=remaining)
                     break
                 except subprocess.TimeoutExpired as pending:
                     progress(phase, pending.output or b"")
@@ -206,10 +207,12 @@ def mutmut(locks: tuple[int, int], *args: str) -> subprocess.CompletedProcess[st
         return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
 
-def report(wanted: list[str], workers: str, locks: tuple[int, int], cache: Path, key: str) -> int:
+def report(
+    wanted: list[str], workers: str, locks: tuple[int, int], cache: Path, key: str, interval: float
+) -> int:
     count = f"{len(wanted)} changed function" + ("s" if len(wanted) != 1 else "")
     print(f"Mutating {count}.", flush=True)
-    run = mutmut(locks, "run", "--max-children", workers, *wanted)
+    run = mutmut(locks, interval, "run", "--max-children", workers, *wanted)
     if "Stopping..." in run.stdout:
         sys.exit("Mutation run interrupted. Rerun scripts/mutate-changed.")
     if run.returncode:
@@ -219,7 +222,7 @@ def report(wanted: list[str], workers: str, locks: tuple[int, int], cache: Path,
         print(run.stdout[-2000:], run.stderr[-2000:], sep="\n")
         print("mutmut could not run. Check the failing test or configuration above.")
         return 1
-    result = mutmut(locks, "results", "--all", "true")
+    result = mutmut(locks, interval, "results", "--all", "true")
     if result.returncode:
         print(result.stdout[-2000:], result.stderr[-2000:], sep="\n")
         print("Could not read mutation results. Check the error above and rerun scripts/mutate-changed.")
@@ -247,7 +250,7 @@ def report(wanted: list[str], workers: str, locks: tuple[int, int], cache: Path,
     untested = sorted({name.rsplit("__mutmut_", 1)[0] for name, state in mine if state == "no tests"})
     lines = [f"{len(mine)} changes in {count}, {len(survived)} survived."]
     for name in survived[:SHOWN]:
-        detail = mutmut(locks, "show", name)
+        detail = mutmut(locks, interval, "show", name)
         if detail.returncode or not detail.stdout.startswith(f"# {name}: survived\n"):
             sys.exit(f"Could not read the mutation diff for {name}. Rerun scripts/mutate-changed.")
         lines.extend([detail.stdout.strip(), ""])
@@ -290,15 +293,11 @@ def acquire(common: Path, stack: ExitStack) -> tuple[int, int]:
         waiting = "Waiting for another worktree's mutation check to finish"
         print(f"{waiting}.", flush=True)
         signal.signal(signal.SIGALRM, lambda *_: progress(waiting))
-        signal.setitimer(signal.ITIMER_REAL, INTERVAL, INTERVAL)
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-        finally:
-            signal.setitimer(signal.ITIMER_REAL, 0)
+        fcntl.flock(lock, fcntl.LOCK_EX)
     return local.fileno(), lock.fileno()
 
 
-def main(args: list[str]) -> int:
+def main(args: list[str], interval: float = 30) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--list", action="store_true")
@@ -312,7 +311,11 @@ def main(args: list[str]) -> int:
     common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir").strip())
     with ExitStack() as stack:
         if not options.check:
+            signal.signal(signal.SIGALRM, lambda *_: progress("Acquiring mutation locks"))
+            signal.setitimer(signal.ITIMER_REAL, interval, interval)
+            stack.callback(signal.setitimer, signal.ITIMER_REAL, 0)
             locks = acquire(common, stack)
+            signal.signal(signal.SIGALRM, lambda *_: progress("Checking mutation inputs"))
             files, wanted = targets(options.base)
         workers = git("config", "--local", "--default", "4", "--get", "dokimos.mutationWorkers").strip()
         if not workers.isascii() or not workers.isdecimal() or not workers.strip("0"):
@@ -337,7 +340,8 @@ def main(args: list[str]) -> int:
         if options.check:
             sys.exit(f"No current verified mutation report. Run scripts/mutate-changed {options.base}.")
         prepare(key, config, sources)
-        return report(wanted, workers, locks, cache, key)
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        return report(wanted, workers, locks, cache, key, interval)
 
 
 if __name__ == "__main__":

@@ -3,11 +3,16 @@
 
 import argparse
 import json
+import os
 import re
 import shlex
 import subprocess
 import sys
 from pathlib import Path
+
+
+class Blocked(ValueError):
+    """A recovery instruction safe to show to the agent."""
 
 
 def read(cwd: Path, *args: str) -> str:
@@ -17,7 +22,15 @@ def read(cwd: Path, *args: str) -> str:
     return result.stdout.strip()
 
 
-def verify(cwd: Path, action: str, args: list[str]) -> None:
+def enabled(args: list[str], flag: str) -> bool:
+    for arg in reversed(args):
+        key, _, value = arg.partition("=")
+        if key == flag or (flag == "--draft" and re.fullmatch("-[fewd]*d[fewd]*", key)):
+            return value.lower() in ("", "true", "t", "1")
+    return False
+
+
+def verify(cwd: Path, action: str, args: list[str], override: bool) -> None:
     parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     parser.add_argument("-R", "--repo")
     parser.add_argument("-B", "--base")
@@ -28,51 +41,60 @@ def verify(cwd: Path, action: str, args: list[str]) -> None:
     parser.add_argument("--match-head-commit")
     options, rest = parser.parse_known_args(args)
     creating = action in {"create", "new"}
-    drafts = [x for x in rest if x.split("=")[0] in ("--draft", "-d")]
-    if "--help" in rest or (creating and drafts and drafts[-1].partition("=")[2] in ("", "true", "1")):
+    if enabled(rest, "--help") or (creating and (enabled(rest, "--draft") or enabled(rest, "--dry-run"))):
         return
-    if action == "ready" and "--undo" in rest:
+    if action == "ready" and enabled(rest, "--undo"):
         return
+    if override:
+        raise Blocked("Remove the repository override and run gh from the PR worktree.")
     root = Path(read(cwd, "git", "rev-parse", "--show-toplevel"))
+    common = ("git", "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if read(root, *common) != read(Path(__file__).resolve().parent, *common):
+        raise Blocked("Use a worktree of this repository.")
     branch = read(root, "git", "branch", "--show-current")
     if not branch or read(root, "git", "status", "--porcelain"):
-        raise ValueError("Use a clean worktree on the PR branch.")
+        raise Blocked("Use a clean worktree on the PR branch.")
     head = read(root, "git", "rev-parse", "HEAD")
     repo = json.loads(read(root, "gh", "repo", "view", "--json", "nameWithOwner,defaultBranchRef"))
     name = repo["nameWithOwner"]
     if options.repo and options.repo.removeprefix("github.com/").lower() != name.lower():
-        raise ValueError("Run the command from the PR repository.")
+        raise Blocked("Run the command from the PR repository.")
+    base, base_sha, head_sha = pr_refs(root, branch, repo, creating, options, rest)
+    if head != head_sha:
+        raise Blocked("PR head differs from HEAD. Sync the branch and push the tested commit.")
+    if not base_sha or read(root, "git", "rev-parse", "--verify", f"refs/remotes/origin/{base}") != base_sha:
+        raise Blocked("PR base differs from the local base. Fetch origin and recheck.")
+    try:
+        read(root, sys.executable, "-I", "scripts/mutate-changed", "--check", f"origin/{base}")
+    except subprocess.CalledProcessError as error:
+        raise Blocked(f"Run scripts/mutate-changed origin/{base} to completion.") from error
+
+
+def pr_refs(
+    root: Path, branch: str, repo: dict, creating: bool, options: argparse.Namespace, rest: list[str]
+) -> tuple[str, str, str]:
+    name = repo["nameWithOwner"]
     if creating:
         configured = read(root, "git", "config", "--default", "", "--get", f"branch.{branch}.gh-merge-base")
         base = options.base or configured or repo["defaultBranchRef"]["name"]
         target = options.head or branch
         if target not in (branch, f"{name.split('/')[0]}:{branch}"):
-            raise ValueError("Check out the requested PR head first.")
+            raise Blocked("Check out the requested PR head first.")
         refs = read(
             root, "git", "ls-remote", "--refs", "origin", f"refs/heads/{base}", f"refs/heads/{branch}"
         )
         remote = {ref: sha for sha, ref in (line.split() for line in refs.splitlines())}
-        base_sha = remote.get(f"refs/heads/{base}")
-        head_sha = remote.get(f"refs/heads/{branch}")
-    else:
-        selectors = [arg for arg in rest if not arg.startswith("-")]
-        if len(selectors) > 1 or any(
-            "://" in s and not s.startswith(f"https://github.com/{name}/pull/") for s in selectors
-        ):
-            raise ValueError("Specify one PR in the current repository.")
-        fields = "baseRefName,baseRefOid,headRefName,headRefOid,isCrossRepository"
-        pr = json.loads(read(root, "gh", "pr", "view", *selectors, "--json", fields))
-        if pr["isCrossRepository"] or pr["headRefName"] != branch:
-            raise ValueError("Check out the PR branch in its repository first.")
-        base, base_sha, head_sha = pr["baseRefName"], pr["baseRefOid"], pr["headRefOid"]
-    if head != head_sha:
-        raise ValueError("PR head differs from HEAD. Sync the branch and push the tested commit.")
-    if not base_sha or read(root, "git", "rev-parse", "--verify", f"refs/remotes/origin/{base}") != base_sha:
-        raise ValueError("PR base differs from the local base. Fetch origin and recheck.")
-    try:
-        read(root, sys.executable, "-I", "scripts/mutate-changed", "--check", f"origin/{base}")
-    except subprocess.CalledProcessError as error:
-        raise ValueError(error.stderr.strip() or f"Run scripts/mutate-changed origin/{base}.") from error
+        return base, remote.get(f"refs/heads/{base}", ""), remote.get(f"refs/heads/{branch}", "")
+    selectors = [arg for arg in rest if not arg.startswith("-")]
+    if len(selectors) > 1 or any(
+        "://" in s and not s.startswith(f"https://github.com/{name}/pull/") for s in selectors
+    ):
+        raise Blocked("Specify one PR in the current repository.")
+    fields = "baseRefName,baseRefOid,headRefName,headRefOid,isCrossRepository"
+    pr = json.loads(read(root, "gh", "pr", "view", *selectors, "--json", fields))
+    if pr["isCrossRepository"] or pr["headRefName"] != branch:
+        raise Blocked("Check out the PR branch in its repository first.")
+    return pr["baseRefName"], pr["baseRefOid"], pr["headRefOid"]
 
 
 def main() -> None:
@@ -83,15 +105,21 @@ def main() -> None:
         return
     cwd = Path(event.get("cwd") or ".") / (tool.get("workdir") or ".")
     command = re.sub(r"""(?ms)<<-?\s*(['"]?)(\w+)\1[ \t]*\n.*?^\t*\2$""", "", command)
-    lexer = shlex.shlex(command.replace("\\\n", ""), posix=True, punctuation_chars=";&|()\n")
-    lexer.whitespace = " \t\r"
-    lexer.whitespace_split = True
-    lexer.commenters = ""
+    # Preserve newlines after shell comments and keep quoted PR titles and bodies together.
+    tokens = re.findall(
+        r"""#[^\n]*|[;&|()\n]+|(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^;&|()\s'"\\])+""",
+        command.replace("\\\n", ""),
+    )
+    override = bool(os.getenv("GH_REPO"))
     words: list[str] = []
-    for token in [*lexer, ";"]:
-        if not re.fullmatch(r"[;&|()\n]+", token):
-            if words or not re.match(r"^(?:env|command|exec|sudo|--)$|^\w+=", token):
-                words.append(token)
+    for token in [*tokens, ";"]:
+        if token.startswith("#"):
+            continue
+        if token[0] not in ";&|()\n":
+            if not words and token.startswith(("GH_REPO=", "GIT_DIR=", "GIT_WORK_TREE=")):
+                override = True
+            if words or not re.match(r"^(?:then|if|elif|else|do|!|env|command|exec|sudo|--)$|^\w+=", token):
+                words.extend(shlex.split(token))
             continue
         if not words:
             continue
@@ -102,13 +130,21 @@ def main() -> None:
         if Path(cmd).name == "gh" and "pr" in args:
             i = args.index("pr")
             if i + 1 < len(args) and args[i + 1] in {"create", "new", "ready", "merge"}:
-                verify(cwd, args[i + 1], args[:i] + args[i + 2 :])
+                verify(cwd, args[i + 1], args[:i] + args[i + 2 :], override)
 
 
 try:
     main()
-except (OSError, ValueError, KeyError, subprocess.SubprocessError, SystemExit) as error:
-    reason = str(error) if isinstance(error, ValueError) else "Check Git, gh authentication and PR arguments."
+except (
+    OSError,
+    ValueError,
+    KeyError,
+    TypeError,
+    AttributeError,
+    subprocess.SubprocessError,
+    SystemExit,
+) as error:
+    reason = str(error) if isinstance(error, Blocked) else "Check Git, gh authentication and PR arguments."
     print(
         f"Cannot verify mutations. {reason} Fetch origin and retry from the PR worktree, or create a draft.",
         file=sys.stderr,

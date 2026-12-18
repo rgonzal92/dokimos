@@ -22,7 +22,8 @@ COMMAND = [sys.executable, "-I", "scripts/mutate-changed", "HEAD"]
 def worktrees(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
     main, linked = tmp_path / "main", tmp_path / "linked"
     (main / "scripts").mkdir(parents=True)
-    (main / "scripts/mutate-changed").write_bytes((ROOT / "scripts/mutate-changed").read_bytes())
+    for script in ("mutate-changed", "check-before-review"):
+        (main / "scripts" / script).write_bytes((ROOT / "scripts" / script).read_bytes())
     (main / ".gitignore").write_text("mutants/\n")
     (main / "pyproject.toml").write_text(
         '[tool.mutmut]\nalso_copy = ["lib"]\n'
@@ -90,14 +91,16 @@ def test_worktrees_wait_for_running_check(worktrees: tuple[Path, Path], outcome:
     (linked / "lib/dokimos/__init__.py").write_text("def answer(): return 2\n")
     marker = main / "worker"
     env = dict(os.environ, HOLD_MUTATION=str(marker))
+    command = COMMAND
     if outcome in {"progress", "counts"}:
-        for root in worktrees:
-            script = root / "scripts/mutate-changed"
-            script.write_text(script.read_text().replace("INTERVAL = 30", "INTERVAL = 0.1"))
+        fast = (
+            "import runpy; raise SystemExit(runpy.run_path('scripts/mutate-changed')['main'](['HEAD'], 0.2))"
+        )
+        command = [sys.executable, "-I", "-c", fast]
         if outcome == "counts":
             env["STATS"] = "yes"
     with ExitStack() as stack:
-        first = subprocess.Popen(COMMAND, cwd=main, env=env, stdin=subprocess.PIPE, stderr=subprocess.PIPE)  # noqa: S603 - fixed script in temp repo
+        first = subprocess.Popen(command, cwd=main, env=env, stdin=subprocess.PIPE, stderr=subprocess.PIPE)  # noqa: S603 - fixed script in temp repo
         stack.enter_context(first)
         stack.callback(first.kill)
         deadline = time.monotonic() + 10
@@ -110,7 +113,7 @@ def test_worktrees_wait_for_running_check(worktrees: tuple[Path, Path], outcome:
             again = subprocess.run(COMMAND, cwd=main, capture_output=True, timeout=10)  # noqa: S603 - fixed script in temp repo
             assert again.returncode and b"this checkout" in again.stderr
 
-        second = subprocess.Popen(COMMAND, cwd=linked, stdout=subprocess.PIPE, stderr=subprocess.PIPE)  # noqa: S603 - fixed script in temp repo
+        second = subprocess.Popen(command, cwd=linked, stdout=subprocess.PIPE, stderr=subprocess.PIPE)  # noqa: S603 - fixed script in temp repo
         stack.enter_context(second)
         stack.callback(second.kill)
         assert second.stdout and select.select([second.stdout], [], [], 10)[0]
@@ -121,9 +124,13 @@ def test_worktrees_wait_for_running_check(worktrees: tuple[Path, Path], outcome:
                 (first, b"2/5" if outcome == "counts" else b"Mutating"),
                 (second, b"Waiting"),
             ):
-                assert child.stderr and select.select([child.stderr], [], [], 3)[0]
-                progress = child.stderr.readline()
-                assert phase in progress and b"elapsed" in progress and child.poll() is None
+                deadline = time.monotonic() + 5
+                while True:
+                    assert child.stderr and select.select([child.stderr], [], [], 3)[0]
+                    progress = child.stderr.readline()
+                    assert b"elapsed" in progress and child.poll() is None and time.monotonic() < deadline
+                    if phase in progress:
+                        break
             second.terminate()
             assert second.wait(timeout=5)
             first.terminate()
@@ -154,7 +161,9 @@ def test_review_requires_report_for_the_pr_in_the_command_worktree(
 ) -> None:
     main, linked = worktrees
     groups = json.loads((ROOT / config).read_text())["hooks"]["PreToolUse"]
-    (guard,) = [h["command"] for g in groups if re.fullmatch(g["matcher"], "Bash") for h in g["hooks"]]
+    tool = "exec_command" if config == ".codex/hooks.json" else "Bash"
+    (guard,) = [h["command"] for g in groups if re.fullmatch(g["matcher"], tool) for h in g["hooks"]]
+    assert any(re.fullmatch(g["matcher"], "Bash") and g["hooks"][0]["command"] == guard for g in groups)
     assert "scripts/check-before-review" in guard
     base = fixture_git(main, "rev-parse", "HEAD")
     fixture_git(main, "update-ref", "refs/remotes/origin/main", base)
@@ -177,9 +186,11 @@ else:
     gh.chmod(0o700)
 
     def review(command: str, *, cwd: Path = linked) -> subprocess.CompletedProcess[str]:
-        event = dict(tool_name="Bash", cwd=str(cwd), tool_input=dict(command=command))
+        args = dict(cmd=command, workdir=str(cwd)) if tool == "exec_command" else dict(command=command)
+        event = dict(tool_name=tool, cwd=str(cwd), tool_input=args)
         return subprocess.run(  # noqa: S603 - local hook with a synthetic GitHub CLI
-            [sys.executable, "-I", str(ROOT / "scripts/check-before-review")],
+            ["/bin/sh", "-c", guard],
+            env=dict(os.environ, CLAUDE_PROJECT_DIR=str(main)),
             input=json.dumps(event),
             cwd=main,
             capture_output=True,
@@ -187,10 +198,23 @@ else:
             timeout=10,
         )
 
-    for command in ("gh pr create -d", "gh pr create --draft", "gh pr view 42", "echo 'gh pr merge 42'"):
+    foreign = main.parent / "other"
+    fixture_git(foreign, "status")
+    assert "worktree of this repository" in review("gh pr ready 42", cwd=foreign).stderr
+    for command in (
+        "gh pr create -d",
+        "gh pr create -fd",
+        "gh pr create --dry-run --fill",
+        "gh pr create --draft",
+        "gh pr view 42 # don't merge",
+        "echo 'gh pr merge 42'",
+    ):
         assert review(command).returncode == 0
     guarded = (
         "gh pr ready 42",
+        "if true; then gh pr ready 42; fi",
+        "gh pr create --fill # --draft",
+        "gh pr ready 42 # --undo",
         "echo start # comment\ngh pr ready 42",
         "gh pr create --draft --draft=false",
         "gh pr merge --rebase 42",
@@ -205,6 +229,7 @@ else:
         allowed = review(command)
         assert allowed.returncode == 0, allowed.stderr
     assert review(f"cd {linked} && gh pr ready 42", cwd=main).returncode == 0
+    assert review("GH_REPO=other/project gh pr ready 42").returncode == 2
     assert review("gh pr create --head main").returncode == 2
     assert review("gh pr create --base missing").returncode == 2
     monkeypatch.setenv("BASE", head)
