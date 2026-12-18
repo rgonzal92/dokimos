@@ -26,7 +26,7 @@ from dokimos.store.codemap_store import SyncResult as SyncResult
 
 type GitRunner = Callable[..., str | None]
 
-EXTRACTION_REVISION = 1
+EXTRACTION_REVISION = 2
 SKIP = {".git", ".dokimos", "node_modules", "dist", "build", "bin", "obj", ".venv"}
 SUFFIXES = {".ts", ".tsx", ".js", ".jsx", ".cs", ".graphql", ".gql"}
 _TS_SUFFIXES = frozenset({".ts", ".tsx", ".js", ".jsx"})

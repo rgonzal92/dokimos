@@ -7,9 +7,50 @@ from ast_grep_py import SgNode, SgRoot
 
 from dokimos.core.models import Effect, Symbol
 
+_REFUSAL = re.compile(
+    r"\breturn\s+(?:Forbid|Unauthorized|Challenge|BadRequest|ValidationProblem|Conflict|UnprocessableEntity)\s*\("
+)
+
 
 def _attributes(node: SgNode) -> str:
     return " ".join(c.text() for c in node.children() if c.kind() == "attribute_list")
+
+
+def _chain(statement: SgNode) -> list[tuple[str, str]]:
+    """Each `.Rule(arguments)` after `RuleFor(...)`, in source order, nested parentheses included."""
+    found = []
+    node = next((c for c in statement.children() if c.is_named()), None)
+    while node and node.kind() == "invocation_expression" and (fn := node.field("function")):
+        if fn.kind() != "member_access_expression" or not (rule := fn.field("name")):
+            break
+        value = " ".join((args.text()[1:-1] if (args := node.field("arguments")) else "").split())
+        plain = len(value) > 1 and value[0] == value[-1] == '"' and '"' not in value[1:-1]
+        found.append((rule.text(), value[1:-1] if plain else value))
+        node = fn.field("expression")
+    return found[::-1]
+
+
+def _annotations(cls: SgNode) -> list[tuple[str, str, str]]:
+    """DataAnnotations Constraints on properties, such as `[Range(1, 10)]`."""
+    found = []
+    for prop in cls.find_all(kind="property_declaration"):
+        field = (prop.field("name") or prop).text()
+        for attr in prop.find_all(kind="attribute"):
+            args = [a.text() for a in attr.find_all(kind="attribute_argument")]
+            given = [a for a in args if "=" not in a]
+            named = dict(re.findall(r"(\w+)\s*=\s*(\S+)", " ".join(args)))
+            match (attr.field("name") or attr).text(), given:
+                case "Required", _:
+                    found.append((field, "required", ""))
+                case "Range", [low, high]:
+                    found.extend([(field, "min", low), (field, "max", high)])
+                case "StringLength" | "MaxLength", [high]:
+                    found.append((field, "max", high))
+                case "MinLength", [low]:
+                    found.append((field, "min", low))
+            if "MinimumLength" in named:
+                found.append((field, "min", named["MinimumLength"]))
+    return found
 
 
 def template(attrs: str) -> str:
@@ -32,6 +73,8 @@ def extract(source: str) -> list[Symbol]:
         "Matches": "regex",
         "GreaterThanOrEqualTo": "min",
         "LessThanOrEqualTo": "max",
+        "Must": "must",
+        "When": "when",
     }
     for cls in root.find_all(kind="class_declaration"):
         name = (cls.field("name") or cls).text()
@@ -51,13 +94,17 @@ def extract(source: str) -> list[Symbol]:
             if kind == "handler":
                 item.refs.append(("validator", request))
             for call in cls.find_all(kind="expression_statement"):
-                call_text = call.text()
-                if field := re.search(r"RuleFor(?:Each)?\s*\(.*?=>\s*\w+\.([\w.]+)\)", call_text, re.S):
-                    for rule, value in re.findall(r"\.(\w+)\s*\(([^()]*)\)", call_text[field.end() :]):
-                        item.rules.append((field[1], rules.get(rule, rule), value.strip('" ')))
+                if field := re.search(r"RuleFor(?:Each)?\s*\(.*?=>\s*\w+\.([\w.]+)\)", call.text(), re.S):
+                    for rule, value in _chain(call):
+                        item.rules.append((field[1], rules.get(rule, rule), value))
             symbols.append(item)
         else:
             item = None
+        if annotated := _annotations(cls):
+            if item is None:
+                item = Symbol("input", name, cls.range().start.line + 1)
+                symbols.append(item)
+            item.rules.extend(annotated)
         for method in cls.find_all(kind="method_declaration"):
             action = (method.field("name") or method).text().removesuffix("Async")
             method_attrs = _attributes(method)
@@ -108,8 +155,13 @@ def extract(source: str) -> list[Symbol]:
                     ("access", "authorize", next(iter(re.findall(r"Authorize\((.*?)\)", attrs)), "required"))
                 )
             for guard in method.find_all(kind="if_statement"):
-                if guard.find(kind="throw_statement") and (condition := guard.field("condition")):
-                    node.rules.append(("if", "guard_branch", condition.text()))
+                if (condition := guard.field("condition")) and (
+                    guard.find(kind="throw_statement") or _REFUSAL.search(guard.text())
+                ):
+                    # Each guard is its own node, so it cites its own line.
+                    text = "blocks if " + " ".join(condition.text().split())
+                    node.refs.append(("guard", text))
+                    symbols.append(Symbol("guard", text, guard.range().start.line + 1))
             args = (
                 ",".join(
                     p.text()

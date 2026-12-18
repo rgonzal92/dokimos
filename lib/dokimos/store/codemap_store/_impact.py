@@ -74,6 +74,8 @@ _BACKWARD_SQL = {
 
 
 def _label(kind: str, name: str) -> str:
+    if kind == "guard":
+        return describe_rule("", "guard", name)
     return declared_page_route(name) if kind == "route" else name
 
 

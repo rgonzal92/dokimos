@@ -78,8 +78,8 @@ def _memories(run: Run, g: store.SourceGraph, path: str) -> list[str]:
 def _substitute(text: str, args: dict[str, str]) -> str:
     if not args:
         return text
-    # Never substitute a member name or a literal setting key.
-    return re.sub(r"\w+\([\w.]*\)|(?<![\w.])\w+(?![\w(])", lambda m: args.get(m[0], m[0]), text)
+    # Never substitute a member name, a literal setting key or a compared value.
+    return re.sub(r'"[^"]*"|\w+\([\w.]*\)|(?<![\w.])\w+(?![\w(])', lambda m: args.get(m[0], m[0]), text)
 
 
 def _paths(run: Run, g: store.SourceGraph, selected: set[int]) -> dict[int, set[tuple[str, tuple[str, ...]]]]:
@@ -211,7 +211,10 @@ class _Explanation:
             for kind, ref in item.refs:
                 if kind == "guard":
                     rule = describe_rule("", "guard", ref)
-                    facts.append(Fact(f"{name} {rule} ({at_file}:{guards.get(ref, item.line)})", tier=2))
+                    # Page gates and control states, such as a disabled button, lead a full trace.
+                    lead = item.kind == "route" or not ref.startswith("(")
+                    line = f"{name} {rule} ({at_file}:{guards.get(ref, item.line)})"
+                    facts.append(Fact(line, tier=0 if lead else 2))
                 elif kind in {"storage_key", "query_param", "flag"}:
                     facts.append(Fact(f"{kind} {safe(ref)} ({site})", tier=2))
             if item.ambiguous:

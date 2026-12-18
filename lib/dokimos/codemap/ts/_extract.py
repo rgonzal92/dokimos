@@ -20,7 +20,7 @@ from dokimos.core.models import Effect, Symbol, package_import
 
 READS = {
     "flag": re.compile(
-        r"""(?:use(?:Feature)?Flag|isEnabled|hasFeature|isFeatureEnabled)\(['"]([\w.-]+)""", re.I
+        r"""(?:\w+\.)?(?:use(?:Feature)?Flag|isEnabled|hasFeature|isFeatureEnabled)\(['"]([\w.-]+)""", re.I
     ),
     "query_param": re.compile(
         r"""(?:params|searchParams|query|URLSearchParams\([^)]*\))\.get\(['"]([\w.-]+)""", re.I
@@ -29,20 +29,62 @@ READS = {
     "store": re.compile(r"\buse(\w*Store)\(", re.I),
 }
 _JSX_TAG_NAME = re.compile(r"[A-Z]\w*")
-_ZOD_RULE = re.compile(r"\.(min|max|regex|required|nonempty)\(([^)]*)\)")
+_ZOD_RULE = re.compile(r"(?<!\bMath)\.(min|max|regex|required|nonempty|email|positive|int|url)\(([^)]*)\)")
 _FORM_RULE = re.compile(r"\b(required|min|max|pattern)\s*:\s*([^,}]+)")
 _DECL_NAME_RE = re.compile(r"(?:[A-Z]|use[A-Z]).*|\w+(?:Schema|Store)")
 _FORWARD_RE = re.compile(r"\{\s*return\s+\w+\([\w,\s]*\)\s*;?\s*\}")
 _HOOK_RE = re.compile(r"use([A-Z]\w*?)(?:LazyQuery|SuspenseQuery|Query|Mutation|Subscription)")
-_REQ_RE = re.compile(r"\brequired\b")
+_FIELD_ATTR = re.compile(r"\b(?:required|minLength|maxLength)\b")
 _FIELD_RE = re.compile(r"""(?:name|id)=['"](\w+)""")
 _STORE_MEM_RE = re.compile(r"(\w*[Ss]tore)\.")
 _ZOD_CALL_RE = re.compile(r"z\.\w+\(")
+_ROLE_CHECK = re.compile(r"\broles?\s*[!=]==?|[!=]==?\s*[\w.]*\broles?\b", re.I)
+_PERMISSION_CALL = re.compile(
+    r"(?:\w+\.)*(?:can(?:[A-Z]\w*)?|(?:use|has)Permissions?|has(?:Any)?Roles?|isAdmin\w*)"
+)
+_REGISTER_RULES = {
+    "required": "required",
+    "minLength": "min",
+    "maxLength": "max",
+    "min": "min",
+    "max": "max",
+    "pattern": "regex",
+}
+_CONTROL_STATES = frozenset({"disabled", "readOnly", "hidden"})
 _FN_KINDS = frozenset({"function_declaration", "function_expression", "arrow_function"})
 _OWNER_KINDS = frozenset({"function_declaration", "class_declaration", "variable_declarator"})
 _DECL_KINDS = (
     "function_declaration class_declaration abstract_class_declaration variable_declarator enum_declaration"
 ).split()
+
+
+def _control(element: SgNode) -> str:
+    """A control's tag and its id, name, label or own text, such as `button (Save changes)`."""
+    props = behavior.properties(element)
+    label = next(
+        (
+            v.text()[1:-1]
+            for k in ("id", "name", "aria-label")
+            if (v := props.get(k)) and v.kind() == "string"
+        ),
+        "",
+    )
+    if not label and (parent := element.parent()) and parent.kind() == "jsx_element":
+        label = " ".join(c.text() for c in parent.children() if c.kind() == "jsx_text")
+    label = " ".join(label.split())[:40]
+    tag = element.field("name")
+    return (tag.text() if tag else "?") + (f" ({label})" if label else "")
+
+
+def _register_rules(owner: Symbol, args: list[SgNode]) -> None:
+    """Form-library rules such as `register("email", {required: true, maxLength: 80})`."""
+    if len(args) < 2 or args[0].kind() != "string" or args[1].kind() != "object":
+        return
+    for key, value in behavior.properties(args[1]).items():
+        if rule := _REGISTER_RULES.get(key):
+            value = behavior.properties(value).get("value", value) if value.kind() == "object" else value
+            if value.text() != "false":
+                owner.rules.append((args[0].text()[1:-1], rule, "" if rule == "required" else value.text()))
 
 
 def _extract_graphql_literal(node: SgNode, literal: SgNode, imports: dict[str, str]) -> list[Symbol]:
@@ -199,6 +241,11 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
                 fact.guards = tuple(sorted(members))
             item.effects.append(fact)
 
+    def add_condition(item: Symbol, found: SgNode, text: str = "") -> None:
+        text = text or "(" + " ".join(found.text().split()) + ")"
+        item.refs.append(("guard", text))
+        result.append(Symbol("guard", text, found.range().start.line + 1))
+
     def walk(
         node: SgNode,
         owner: Symbol,
@@ -259,13 +306,25 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
                         reference_to(route, handle, ref)
                         if when:
                             route.effects.append(Effect(line, "renders", ref.rpartition("#")[2], when=when))
+                    for call in node.find_all(kind="call_expression"):
+                        if (fn := call.field("function")) and _PERMISSION_CALL.fullmatch(fn.text()):
+                            add_condition(route, call)
+                            reference_to(route, fn.text(), imports.get(fn.text(), fn.text()), "call")
                     result.append(route)
-                elif tag_match := _JSX_TAG_NAME.match(tname):
-                    reference_to(owner, tag_match[0], imports.get(tag_match[0], tag_match[0]))
                 else:
-                    ntext = node.text()
-                    if "required" in ntext and _REQ_RE.search(ntext) and (req_fld := _FIELD_RE.search(ntext)):
-                        owner.rules.append((req_fld[1], "required", ""))
+                    if tag_match := _JSX_TAG_NAME.match(tname):
+                        reference_to(owner, tag_match[0], imports.get(tag_match[0], tag_match[0]))
+                    if _FIELD_ATTR.search(ntext := node.text()) and (field := _FIELD_RE.search(ntext)):
+                        props = behavior.properties(node)
+                        for attr, rule in (
+                            ("required", "required"),
+                            ("minLength", "min"),
+                            ("maxLength", "max"),
+                        ):
+                            if (value := props.get(attr)) and value.text() != "false":
+                                owner.rules.append(
+                                    (field[1], rule, "" if rule == "required" else value.text())
+                                )
             if has_owner and tname and tname[0].isupper() and not package_import(imports.get(tname, "")):
                 line = node.range().start.line + 1
                 ntext = node.text()
@@ -312,6 +371,10 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
             else:
                 fn_node = node.field("function")
                 called = fn_node.text() if fn_node else ""
+                if has_owner and not skip_route and _PERMISSION_CALL.fullmatch(called):
+                    add_condition(owner, node)
+                if called.rpartition(".")[2] == "register":
+                    _register_rules(owner, behavior.arguments(node))
                 if not has_owner and (called == "fetch" or called.startswith("axios.")):
                     if request := behavior.called(node, owner, imports, declared, "", scopes, bindings.bases):
                         owner.effects.append(request)
@@ -405,6 +468,9 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
             if has_owner:
                 ch = node.children()
                 attr_name = ch[0].text()
+                if attr_name in _CONTROL_STATES and (element := node.parent()):
+                    state = " ".join(behavior.unwrap(ch[-1]).text().split()) if len(ch) > 1 else "true"
+                    add_condition(owner, node, f"{_control(element)} {attr_name} if {state}")
                 if (
                     len(ch) >= 2
                     and attr_name.startswith("on")
@@ -456,10 +522,17 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
 
         elif kind == "return_statement":
             if has_owner and len(ch := node.children()) > 1:
+                if _ROLE_CHECK.search(ch[1].text()) and behavior.unwrap(ch[1]).kind() == "binary_expression":
+                    add_condition(owner, behavior.unwrap(ch[1]))
                 res_expr = behavior.expression(ch[1])
                 if res_expr != "?":
                     line = node.range().start.line + 1
                     emit(owner, Effect(line, "returns", res_expr, when=format_when(cond_parts)), cond_members)
+
+        elif kind == "arrow_function":
+            body = node.field("body")
+            if has_owner and body and _ROLE_CHECK.search(body.text()) and body.kind() == "binary_expression":
+                add_condition(owner, body)
 
         elif kind == "throw_statement":
             if has_owner:

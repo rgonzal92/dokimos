@@ -648,7 +648,10 @@ def test_rules_and_prerequisites_list_actions_declarations_and_reads(tmp_path: P
     command(tmp_path, "map", "sync")
     packet = command(tmp_path, "context", "/signals")
     body = _prerequisites(packet)
-    assert "Signals event button.onClick approve if !(!canRead) && (role === ?) (web:Signals.tsx:12)" in body
+    assert (
+        'Signals event button.onClick approve if !(!canRead) && (role === "Admin") (web:Signals.tsx:12)'
+        in body
+    )
     assert "site.panels requires site.profile" in body and "site.profile depends site.region" in body
     assert "/signals reads flag beta.cards, signals.approve, site.panels, tenant.policy" in body, body
     assert "more rules" not in body and len(body) <= dict(SECTIONS)["Rules and Prerequisites"]
