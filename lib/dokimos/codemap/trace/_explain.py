@@ -11,7 +11,7 @@ import msgspec
 from dokimos.codemap.trace import _format as fmt
 from dokimos.codemap.trace._format import Budget, Fact, Gap
 from dokimos.core.endpoints import declared_page_route
-from dokimos.core.models import Effect
+from dokimos.core.models import WEB_STORAGE, Effect
 from dokimos.core.sanitize import describe_effect, describe_rule
 from dokimos.core.sanitize import shown as safe
 from dokimos.store import codemap_store as store
@@ -432,9 +432,7 @@ class _Explanation:
         for k in nodes:
             node = self.g.nodes[k]
             self.sites.add(node.key)
-            self.keys.update(
-                e.subject for e in node.item.effects if e.action in {"reads", "writes"} and e.subject != "?"
-            )
+            self.keys.update(key for e in node.item.effects if (key := e.setting_key))
 
     def expand(self) -> _Contexts | None:
         run, g = self.run, self.g
@@ -843,16 +841,16 @@ def subject(run: Run, g: store.SourceGraph, key: str, *, criterion: bool) -> lis
         starts = g.named(key)
         report.sites.add(key)
     else:
-        starts = {idx for idx, _ in g.setting(key)}
-        report.keys.add(key)
-        if not criterion:
-            if "." in key:
-                _possible_guards(report, key)
-            elif not starts:
-                report.head.append(
-                    "A display field or column may have no setting. Try a dotted name or component."
-                )
-    if "#" not in key:
+        names = [key] if criterion else [key, *(f"{area}:{key}" for area in WEB_STORAGE)]
+        links = {name: g.setting(name) for name in names}
+        report.keys.update({name for name in names if links[name]} or {key})
+        starts = {idx for group in links.values() for idx, _ in group}
+        if not criterion and "." in key:
+            _possible_guards(report, key)
+        elif not criterion and not starts:
+            report.head.append(
+                "A display field or column may have no setting. Try a dotted name or component."
+            )
         affected = {key}
         while True:
             more = {

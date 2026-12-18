@@ -5,7 +5,7 @@ from collections.abc import Callable, Iterator
 
 from ast_grep_py import SgNode
 
-from dokimos.core.models import Effect, Symbol, package_import
+from dokimos.core.models import WEB_STORAGE, Effect, Symbol, package_import
 from dokimos.core.sanitize import LONG_NUM, PRIVATE, literal, private
 
 IDENT = re.compile(r"[A-Za-z_][\w.]{0,79}")
@@ -28,8 +28,9 @@ _OPAQUE_KINDS = frozenset(
     "do_statement while_statement catch_clause".split()
 )
 _OWNER_KINDS = frozenset({"function_declaration", "class_declaration", "variable_declarator"})
-STORAGE_READ = {"localStorage.getItem", "sessionStorage.getItem"}
-STORAGE_WRITE = {"localStorage.setItem", "sessionStorage.setItem"}
+_STORAGE = {prefix + name for prefix in ("", "window.") for name in WEB_STORAGE}
+STORAGE_READ = {f"{name}.getItem" for name in _STORAGE}
+STORAGE_WRITE = {f"{name}.setItem" for name in _STORAGE}
 READ = STORAGE_READ | {
     "useFeatureFlag",
     "useFlag",
@@ -201,6 +202,19 @@ def scoped(node: SgNode, name: str, scopes: dict[str, dict[int, str]]) -> str:
     return name
 
 
+def _setting(node: SgNode, name: str, guard: str) -> Effect:
+    args = arguments(node)
+    value = ""
+    parent = node.parent()
+    if name in WRITE:
+        value = expression(args[1] if len(args) > 1 else None)
+    elif parent and parent.kind() == "variable_declarator" and (decl := parent.field("name")):
+        value = identifier(decl.text())
+    area = name.rpartition(".")[0].removeprefix("window.") if name in STORAGE_READ | STORAGE_WRITE else ""
+    action = "writes" if name in WRITE else "reads"
+    return Effect(node.range().start.line + 1, action, key(node), value, guard, storage=area)
+
+
 def called(
     node: SgNode,
     item: Symbol,
@@ -214,15 +228,7 @@ def called(
     name = scoped(node, fn.text(), scopes) if fn else ""
     line = node.range().start.line + 1
     if name in READ | WRITE:
-        args = arguments(node)
-        value = ""
-        parent = node.parent()
-        if name in WRITE:
-            value = expression(args[1] if len(args) > 1 else None)
-        elif parent and parent.kind() == "variable_declarator" and (decl := parent.field("name")):
-            value = identifier(decl.text())
-        guard = when() if callable(when) else when
-        return Effect(line, "writes" if name in WRITE else "reads", key(node), value, guard)
+        return _setting(node, name, when() if callable(when) else when)
     if name == "fetch" or name.startswith("axios."):
         args = arguments(node)
         path = ""

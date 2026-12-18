@@ -14,7 +14,10 @@ _OPERATION = re.compile(r"\b(?:query|mutation|subscription)\b")
 
 def inline(node: SgNode, owner: Symbol) -> list[Symbol]:
     text = node.text()[1:-1]
-    if "{" not in text or not _OPERATION.search(text):
+    if "{" not in text:
+        return []
+    text = _unescape(text)
+    if not _OPERATION.search(text):
         return []
     parent = node.parent()
     if not parent or parent.kind() == "call_expression":
@@ -24,7 +27,7 @@ def inline(node: SgNode, owner: Symbol) -> list[Symbol]:
     if any(child.kind() == "template_substitution" for child in node.children()):
         return []
     line = node.range().start.line + 1
-    documents = graphql.extract(_unescape(text), line - 1, named_only=True)
+    documents = graphql.extract(text, line - 1, named_only=True)
     operations = [d for d in documents if d.kind == "operation"]
     if not operations:
         return []
@@ -32,6 +35,7 @@ def inline(node: SgNode, owner: Symbol) -> list[Symbol]:
         owner.refs.append(("operation", "./#" + operation.aliases[0]))
     for document in documents:
         document.owner = str(line)
+        document.line = min(document.line, node.range().end.line + 1)
     return documents
 
 

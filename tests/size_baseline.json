@@ -58,7 +58,7 @@
   "params": 7
  },
  "lib/dokimos/codemap/trace/_explain.py": {
-  "lines": 905
+  "lines": 903
  },
  "lib/dokimos/codemap/trace/_explain.py::_Explanation._collect": {
   "complexity": 34,
@@ -89,7 +89,7 @@
   "lines": 66
  },
  "lib/dokimos/codemap/trace/_explain.py::subject": {
-  "complexity": 14,
+  "complexity": 12,
   "lines": 52
  },
  "lib/dokimos/codemap/trace/_format.py::format_reply": {
@@ -103,8 +103,8 @@
   "params": 8
  },
  "lib/dokimos/codemap/ts/_behavior.py::called": {
-  "complexity": 16,
-  "lines": 62,
+  "complexity": 14,
+  "lines": 54,
   "params": 7
  },
  "lib/dokimos/codemap/ts/_behavior.py::conditions": {
@@ -158,7 +158,7 @@
   "complexity": 11
  },
  "lib/dokimos/store/codemap_store/__init__.py": {
-  "lines": 1547
+  "lines": 1545
  },
  "lib/dokimos/store/codemap_store/__init__.py::_candidates": {
   "complexity": 11

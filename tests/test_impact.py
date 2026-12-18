@@ -587,18 +587,27 @@ const report=<Route path="/summary" element={<Summary/>}/>
         assert [p.route_pattern for p in compute_impact(conn, cfg, "summary").pages] == ["/summary"]
 
 
-def test_shared_page_gap_only_when_five_consumers_exclude_pages(tmp_path: Path) -> None:
+def test_shared_page_gap_only_when_five_consumers_exclude_pages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from dokimos.surface import cli
+
     workspace(tmp_path)
+    monkeypatch.chdir(tmp_path)
+
+    def context() -> str:
+        assert cli.main(argv=["context", "/orders"]) == 0
+        return capsys.readouterr().out
+
     routes = tmp_path / "web/more.tsx"
     routes.write_text(
         'import {StatusBadge} from "./Badge"\n'
         + "".join(f'const r{i}=<Route path="/also{i}" element={{<StatusBadge/>}}/>\n' for i in range(3))
     )
-    below = command(tmp_path, "context", "/orders")
+    below = context()
     assert "/also1" in below and "Gap:" not in below
     routes.write_text(routes.read_text() + 'const r3=<Route path="/also3" element={<StatusBadge/>}/>\n')
-    packet = command(tmp_path, "context", "/orders")
-    for result in (packet, command(tmp_path, "impact", "/orders")):
+    for result in (context(), command(tmp_path, "impact", "/orders")):
         assert "/orders" in result and "/also1" not in result
         assert "Gap: shared dependency with at least 5 consumers" in result
     assert "Gap:" not in command(tmp_path, "impact", "StatusBadge")
@@ -608,9 +617,11 @@ def test_inline_graphql_operations_link_only_their_enclosing_pages(tmp_path: Pat
     cfg = workspace(tmp_path)
     (tmp_path / "web/Orders.tsx").write_text(r"""
 export function Orders() {
+  const QUERY = "\nquery One { node {id} }"
+  useTrackers(QUERY)
   useTrackers(`query Orders { trackers { id } }`)
-  send("mutation Update { update(id: \"x\") }")
-  subscribe('subscription WatchOrders { orders }')
+  send("\rmutation Update { update(id: \"x\") }")
+  subscribe('\tsubscription WatchOrders { orders }')
   notify("query results {not valid!")
   send(`query Dynamic { name ${field} }`)
   send("query { anonymous }")
@@ -621,14 +632,17 @@ export function Orders() {
         assert stats.warnings == 1  # sample_code's nonliteral import
         orders = compute_impact(conn, cfg, "/orders")
         chain = "\n".join(orders.chain)
-        for expected in ("Orders [query]", "Update [mutation]", "WatchOrders [subscription]"):
+        for expected in ("One [query]", "Orders [query]", "Update [mutation]", "WatchOrders [subscription]"):
             assert "operation " + expected in chain, chain
+        assert "operation One [query] (web:Orders.tsx:3)" in chain
         assert "Dynamic" not in chain and "anonymous" not in chain
         assert [p.route_pattern for p in compute_impact(conn, cfg, "Update").pages] == ["/orders"]
         assert "Update [mutation]" in explain(conn, cfg, "/orders")
 
 
-@pytest.mark.parametrize("storage", ["localStorage", "sessionStorage"])
+@pytest.mark.parametrize(
+    "storage", ["localStorage", "sessionStorage", "window.localStorage", "window.sessionStorage"]
+)
 def test_storage_reads_link_to_editors_without_exposing_private_keys(tmp_path: Path, storage: str) -> None:
     cfg = workspace(tmp_path)
     (tmp_path / "web/Orders.tsx").write_text(f"""
@@ -656,3 +670,18 @@ export function Invoices() {{
         assert "/orders" in trace and "/invoices" in trace
         for secret in ("sessionId", "apiToken", "prefix"):
             assert secret not in trace + str(result)
+
+
+def test_storage_editor_must_write_the_same_storage_area(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    (tmp_path / "web/Orders.tsx").write_text(
+        'export function Orders(){return window.localStorage.getItem("layout")}'
+    )
+    editor = tmp_path / "web/Invoices.tsx"
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        for area in ("sessionStorage", "localStorage"):
+            editor.write_text(f'export function Invoices(){{{area}.setItem("layout", value)}}')
+            sync_repos(conn, cfg.repos)
+            impact = compute_impact(conn, cfg, "/orders")
+            for text in ("\n".join(impact.prerequisites), explain(conn, cfg, "/orders")):
+                assert ("Possible editor /invoices" in text) == (area == "localStorage"), text
