@@ -2961,13 +2961,21 @@ async def test_fill_checks_follow_the_exact_control(app: Harness) -> None:
 async def test_missing_fill_check_resolves_once(app: Harness) -> None:
     assert (await app.act([HOME])).ok
     await app.page.set_content('<input id="note">')
-    run = "many-fills"
-    assert (await app.act([Step("fill", "css:#note", "value")] * 20, run_id=run)).ok
-    await app.page.locator("#note").evaluate("el => el.remove()")
-    with patch.object(Locator, "element_handle", autospec=True, side_effect=Error("missing")) as lookup:
-        result = await app.act([Step("check", "css:#note", "retained")], run_id=run)
-    assert result.error and "unavailable" in result.error
-    assert lookup.call_count == 1 and lookup.call_args.kwargs == {"timeout": 500}
+    from dokimos.browser.snapshot import Snapshot as BrowserSnapshot
+
+    view = BrowserSnapshot(app.page, count())
+    target = app.page.locator("#note")
+    try:
+        for _ in range(20):
+            await view.fill(target, "value")
+        await target.evaluate("el => el.remove()")
+        missing = Mock(spec=Locator)
+        missing.element_handle = AsyncMock(wraps=target.element_handle)
+        with pytest.raises(ValueError, match="unavailable"):
+            await view.check_fill(missing, "retained")
+        missing.element_handle.assert_awaited_once_with(timeout=500)
+    finally:
+        view.clear_fills()
 
 
 async def test_fragment_navigation_preserves_query(app: Harness) -> None:

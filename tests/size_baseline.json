@@ -39,9 +39,6 @@
   "complexity": 12,
   "lines": 52
  },
- "lib/dokimos/codemap/sync.py::_walk_scandir": {
-  "complexity": 12
- },
  "lib/dokimos/codemap/sync.py::sync_repos": {
   "complexity": 40,
   "lines": 202,
