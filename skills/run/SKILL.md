@@ -13,7 +13,7 @@ disable-model-invocation: true
    If setup is missing, stop and use /dokimos:setup. Never write to Jira. Never refresh the map or edit the plan.
    Avoid repository-wide searches. Use `map_query` or saved find/trace for a gap. Ask for a new plan instead of planning new cases.
 2. Before any browser call, including reset or live auth, create a new private report under `.dokimos/runs/`. Use `<plan-name>-<unique>.md` with a safe name. Never follow symlinks or overwrite. Choose a fresh name on collision.
-   Copy the plan path, prerequisites, requirements, assumptions and conflicts, gaps and selected cases now. Keep the plan file unchanged.
+   Copy the plan path, Prerequisites, requirements, assumptions and conflicts, gaps and selected cases now. Keep the plan file unchanged.
    Record installed version and build from `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" doctor`. Record active build and application revision separately. Mark pending or unknown until observed. Block build-dependent claims on mismatch. Report a difference from the plan's build.
    Recheck staging Agency, role, sign-in, flags, safe data, route, effects and each case's unique ready marker. Stop if no safe case remains or reporting is unsafe.
 3. Use staging only. Judge each Live Effect by what it does. Doctor may report a Standing Approval for one Agency. A Shared Browser never has one. Run a case without asking only if every effect is a save, create or edit that it allows and the Test Plan or report names it. Deletes, messages, commands to equipment, saves that also do any of these, and every effect without a Standing Approval wait for the end question. A change that was not named, or an effect unlike the one named, blocks its case.
@@ -47,7 +47,7 @@ disable-model-invocation: true
    Omit `--ticket` when the plan has no ticket.
    Append only to this private report. Finish each row PASS, FAIL or BLOCKED with proof or reason. Preserve failures. With gaps never give overall PASS.
    Each PASS and FAIL needs expected and actual results, a screenshot path and passive error counts. Otherwise use BLOCKED.
-   For rechecks, refresh prerequisites and Affected Views in a new dated report. Repeat only affected safe cases. Never replay live actions.
+   For rechecks, refresh Prerequisites and Affected Views in a new dated report. Repeat only affected safe cases. Never replay live actions.
    Report popup and download as events only. Never infer cause or content, follow a tab or access a file. Cite manual observations separately by session and checkpoint.
 Sum each batch's `evidence` per case for console, page, HTTP and GraphQL. Null or absent counts are unknown. Keep unassigned_ counts separate, including on reset. Exclude `prior_activity` and Prior activity from this case.
 Report positive graphql_incomplete with known errors. Its incomplete_ reasons explain that total. Never add them again or clear gaps with later results.
