@@ -353,7 +353,7 @@ def _render(
             files.append("Gap: additional keyword matches omitted")
         label = ["Git paths without Page matches"] if touched else []
         touched = [*map(shown, result.targets), *label, *touched]
-    room = SECTIONS[1][1] - len("\n".join([*files, "Additional lines omitted.\n"]).encode())
+    room = SECTIONS[1][1] - len("\n".join([*files, "Additional lines omitted.\n…"]).encode())
     files.extend(_git_gaps(gaps or [], room))
     files.extend(touched)
     rules = _candidate_rules(map_state.warning, impact, SECTIONS[4][1])
