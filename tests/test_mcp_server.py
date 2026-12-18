@@ -938,6 +938,7 @@ async def test_inline_ui_check_and_filtered_scope(tmp_path: Path) -> None:
         ]
         result = msgspec.json.decode(await client.tool("browser_act", steps=steps, screenshot=True))
         assert result["ok"] and result["steps_completed"] == 2 and "snapshot" not in result
+        assert "check_failed" not in result
         assert result["evidence"] and (tmp_path / result["screenshot_path"]).is_file()
         ready = [{"op": "check", "target": "css:#form", "value": "visible"}]
         first = msgspec.json.decode(
@@ -961,6 +962,7 @@ async def test_inline_ui_check_and_filtered_scope(tmp_path: Path) -> None:
         assert "Sample" not in failed and "Wrong" not in failed
         body = msgspec.json.decode(failed)
         assert body["steps_completed"] == 0 and "text" in body["error"] and body["evidence"]
+        assert body["check_failed"] is True
         assert (tmp_path / body["screenshot_path"]).is_file()
 
 

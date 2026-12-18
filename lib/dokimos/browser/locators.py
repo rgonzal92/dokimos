@@ -381,12 +381,18 @@ async def _matches(element: Element, value: str) -> bool:
             raise ValueError("Use short, non-sensitive text for a UI check.")
         return await element.is_visible() and bool(
             await element.evaluate(
-                r"""(el, [fields, expected]) => !el.closest(fields) && !el.querySelector(fields)
-                && el.innerText?.trim().replace(/\s+/g, ' ') === expected""",
+                r"""(el, [fields, expected]) => {
+                    if (el.closest(fields) || el.querySelector(fields)) throw new Error();
+                    return el.innerText?.trim().replace(/\s+/g, ' ') === expected;
+                }""",
                 [_FIELDS, expected],
             )
         )
     raise ValueError("Invalid UI check.")
+
+
+class CheckFailed(ValueError):
+    pass
 
 
 async def check(view: Snapshot, conn: sqlite3.Connection, step: MacroStep, page_id: int) -> None:
@@ -399,4 +405,4 @@ async def check(view: Snapshot, conn: sqlite3.Connection, step: MacroStep, page_
             return
     except Error:
         raise ValueError("UI check unavailable. Verify target and readiness.") from None
-    raise ValueError(f"UI check failed ({value.partition('=')[0]}).")
+    raise CheckFailed(f"UI check failed ({value.partition('=')[0]}).")

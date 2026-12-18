@@ -575,6 +575,7 @@ async def test_batch_validation_before_input(app: Harness) -> None:
     assert (await app.act([Step("goto", "/spaces"), HOME, Step("wait", "100")])).ok
     unknown = await app.act([HOME, Step("wait", "101")])
     assert not unknown.ok and unknown.steps_completed == 1 and "Unknown intent" in str(unknown.error)
+    assert unknown.check_failed is msgspec.UNSET
 
 
 async def test_snapshots_actions_and_storage(app: Harness) -> None:
@@ -2270,13 +2271,17 @@ async def test_boundary_settle_skips_silent_fills_and_captures_debounced_xhr(
     )
     real_settle = Monitor.settle
     settle_calls = 0
+    settling = asyncio.Event()
 
     async def counted_settle(self: Monitor) -> None:
         nonlocal settle_calls
         settle_calls += 1
+        settling.set()
         await real_settle(self)
 
     monkeypatch.setattr(Monitor, "settle", counted_settle)
+    checks = [Step("check", "css:#f0", "visible"), Step("check", "css:input", "count=6")]
+    assert (await app.act(checks)).ok and settle_calls == 0
     silent_steps = [Step("fill", f"css:#f{i}", f"val{i}") for i in range(5)]
     res = await app.act(silent_steps)
     assert res.ok and res.steps_completed == 5
@@ -2289,6 +2294,24 @@ async def test_boundary_settle_skips_silent_fills_and_captures_debounced_xhr(
     assert debounced.ok and settle_calls == 1
     assert debounced.evidence and debounced.evidence["graphql_checked"] == 1
     assert debounced.evidence["graphql_errors"] == 1
+    mixed = await app.act([Step("fill", "css:#debounced", "again"), *checks])
+    assert mixed.ok and mixed.evidence and mixed.evidence["graphql_errors"] == 1
+
+    async def pending(route: Route) -> None:
+        await settling.wait()
+        await route.fulfill(status=503, body="")
+
+    await app.page.route("**/pending", pending)
+    for state in ("visible", "hidden"):
+        settling.clear()
+        async with app.page.expect_request("**/pending"):
+            await app.page.evaluate("void fetch('/pending')")
+        try:
+            busy = await app.act([Step("check", "css:#f0", state)])
+            assert busy.ok == (state == "visible")
+            assert busy.evidence and busy.evidence["unassigned_http"] == 1
+        finally:
+            settling.set()
 
 
 async def test_act_inline_snapshot_and_live_refs(app: Harness) -> None:
@@ -2523,6 +2546,7 @@ async def test_ui_check_case_evidence_and_partial_batch(app: Harness) -> None:
         [Step("click", "testid:check"), Step("check", "css:dialog", "visible"), Step("click", "text:Open")]
     )
     assert not failed.ok and failed.steps_completed == 1
+    assert failed.check_failed is True
     assert failed.error and "visible" in failed.error and "check" in failed.error
     assert failed.evidence and failed.evidence["console"] == 1 and failed.evidence["http"] == 2
     assert failed.screenshot_path and Path(failed.screenshot_path).is_file()
@@ -2584,7 +2608,8 @@ async def test_ui_check_framed_refs_and_missing_cached_control(app: Harness) -> 
     async with asyncio.timeout(2):
         outcome = await app.act(steps)
         assert outcome.ok and outcome.steps_completed == len(steps)
-        assert not (await app.act([Step("check", "never_cached", "hidden")])).ok
+        unavailable = await app.act([Step("check", "never_cached", "hidden")])
+        assert not unavailable.ok and unavailable.check_failed is msgspec.UNSET
     assert not app.conn.execute(
         "SELECT 1 FROM locator_cache WHERE intent='verify_submit' AND hit_count"
     ).fetchone()
@@ -2618,6 +2643,8 @@ async def test_ui_check_private_values_and_expected_text(app: Harness) -> None:
     ):
         failed = await app.act([Step("check", target, value)])
         assert not failed.ok and "buried" not in str(failed) and "track" not in str(failed)
+        if value == "text=buried":
+            assert failed.check_failed is msgspec.UNSET
     assert not (await app.act([Step("check", "css:h1", "visible", save_as="alias")])).ok
 
 
