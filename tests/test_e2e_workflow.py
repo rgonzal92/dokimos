@@ -319,6 +319,9 @@ def test_browser_start_after_clear(skill: str) -> None:
     assert rules.count("reload_auth=true") == 4
     assert "Never run setup or check status solely for a new task, restart or `/clear`" in continuity
     assert "`/compact`, continue without reset" in continuity
+    assert "After compaction reload tool definitions" in continuity
+    assert "Never reset or replay for schema recovery" in continuity
+    assert "On repeat expiry stop" in recovery and "never replay" in checks
     assert "Shared: take a fresh snapshot and verify sign-in and Agency" in continuity
     assert "Never reset, run setup or check live solely to reconnect" in continuity
     assert "An empty chat proves nothing" in default
@@ -616,8 +619,8 @@ def test_browser_case_selection() -> None:
     cases, outside = plan.split("**Outside browser.**")
     assert "Existing Tests" in outside and "automation" in outside
     assert (
-        "| ID | Priority | Category | Source | Prerequisites | Steps & Data | Expected | Proof | Status |"
-        in cases
+        "| ID | Intent | Priority | Category | Source | Prerequisites | "
+        "Steps & Data | Expected | Proof | Status |" in cases
     )
     for tag in ("`unit`", "`API`", "`manual`", "no browser slots"):
         assert tag in outside
@@ -711,6 +714,9 @@ def test_verification_reference() -> None:
         "dynamic uses",
         "proven exclusions",
         "Sampled frames cannot prove a sequence",
+        "Stop on repeated content, no movement, missing proof or five scrolls",
+        "Mounted off-screen matches need visual proof",
+        "Unseen rows stay BLOCKED",
         "BLOCKED",
         "manual report cannot establish",
         "preview explicitly mirrors",
@@ -1049,3 +1055,19 @@ def test_skills_capitalize_glossary_terms() -> None:
                 if not match.group().startswith(term):
                     found = match.group()
                     pytest.fail(f"{path.relative_to(ROOT)} writes {found!r}; use {term!r}", pytrace=False)
+
+
+def test_case_intent_and_comparison_evidence() -> None:
+    plan = (ROOT / "skills/run/plan-format.md").read_text()
+    run = (ROOT / "skills/run/SKILL.md").read_text()
+    for goal in ("REPRODUCE", "VERIFY FIX", "CHECK BEHAVIOR", "UNCONFIRMED"):
+        assert goal in plan and goal in run
+    for skill in ("generate-smoke", "generate-regression", "test", "run"):
+        assert "ambiguous goals" in (ROOT / f"skills/{skill}/SKILL.md").read_text()
+    assert "mixed tickets" in plan
+    assert "legacy" in run and "on resume" in run
+    assert "deployed application revision containing the fix" in run
+    for pair in ("identical", "visible-only", "name-only", "mixed", "other hidden-only"):
+        assert pair in plan
+    assert "independently verified" in run and "redacted" in run
+    assert "independent browser verdicts" in run and "hidden-only" in run
