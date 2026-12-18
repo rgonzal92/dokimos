@@ -71,29 +71,31 @@ def _touched_args(key: str) -> tuple[str, ...]:
     return ("log", "--extended-regexp", grep, "--format=", "--name-only", "-z", "--relative")
 
 
-def _touched_repo(repo: Repo, args: tuple[str, ...], git_fn: GitRunner) -> set[str]:
-    log = git_fn(Path(repo.root).expanduser(), *args)
-    return {f"{repo.id}:{p}" for p in (log or "").split("\0") if p}
-
-
-def _changed_repo(repo: Repo, base: str, git_fn: GitRunner) -> set[str] | None:
-    """Files changed since `base`, including uncommitted edits and untracked sources.
-
-    None when the repository lacks that commit.
-    """
+def _git_paths(repo: Repo, key: str, base: str | None, git_fn: GitRunner) -> tuple[set[str], str]:
+    """Return verified paths and the reason for any incomplete coverage."""
     root = Path(repo.root).expanduser()
+    if base is None:
+        log = git_fn(root, *_touched_args(key))
+        if log is None:
+            return set(), "ticket history unavailable"
+        return {f"{repo.id}:{p}" for p in log.split("\0") if p}, ""
     commit = git_fn(root, "rev-parse", "--verify", "--quiet", "--end-of-options", base + "^{commit}")
     if not commit or not commit.strip().isalnum():
-        return None
+        return set(), "base unavailable"
     fork = git_fn(root, "merge-base", commit.strip(), "HEAD")
     if not fork or not fork.strip().isalnum():
-        return None
-    changed = _touched_repo(repo, ("diff", "--name-only", "-z", "--relative", fork.strip()), git_fn)
+        return set(), "merge base unavailable"
+    diff = git_fn(root, "diff", "--name-only", "-z", "--relative", fork.strip())
     raw = git_fn(root, "ls-files", "-z", "--others", "--exclude-standard", "--", ".")
+    changed = {f"{repo.id}:{p}" for p in (diff or "").split("\0") if p}
+    problems = []
+    if diff is None:
+        problems.append("could not compare tracked files")
     if raw is None:
-        raise SettingsError("Git could not list untracked sources. Check repository access and retry --diff.")
-    changed.update(f"{repo.id}:{path}" for path in untracked_sources(root, repo.role, raw))
-    return changed
+        problems.append("could not list untracked sources")
+    else:
+        changed.update(f"{repo.id}:{path}" for path in untracked_sources(root, repo.role, raw))
+    return changed, ", ".join(problems)
 
 
 # Filler words that would match code by chance.
@@ -188,6 +190,7 @@ def packet(
     if target is None:
         raise ValueError("Expected a target or a base")
     key = "" if base is not None else ticket_key(target, config.jira)
+    # Pasted text without a key is matched like a ticket.
     need_ticket = bool(key or paste is not None)
     git_fn = git if run_git is None else run_git
     sync_kwargs: dict[str, object] = {"knowledge": config.knowledge}
@@ -200,17 +203,16 @@ def packet(
         return _sync(source, config, sync, **sync_kwargs)
 
     workers = int(need_ticket) + (len(config.repos) if key or base is not None else 0)
-    missing: str | None = None
+    gaps = []
+    if base is not None and not config.repos:
+        raise SettingsError("Configure a source repository before using --diff.")
     if workers:
-        args = _touched_args(key) if key else ()
         with ThreadPoolExecutor(max_workers=min(8, workers)) as pool:
             ticket_fut: Future[Ticket] | None = (
                 pool.submit(fetch_ticket, key, config.jira, paste) if need_ticket else None
             )
-            git_futs: list[Future[set[str] | None]] = [
-                pool.submit(_changed_repo, repo, base, git_fn)
-                if base is not None
-                else pool.submit(_touched_repo, repo, args, git_fn)
+            git_futs = [
+                pool.submit(_git_paths, repo, key, base, git_fn)
                 for repo in config.repos
                 if key or base is not None
             ]
@@ -219,19 +221,16 @@ def packet(
                 synced = run_sync()
                 ticket = ticket_fut.result() if ticket_fut is not None else Ticket(target, "", "", "")
                 paths: set[str] = set()
-                absent = []
                 for repo, fut in zip(config.repos, git_futs, strict=False):
-                    found = fut.result()
-                    if found is None:
-                        absent.append(repo.id)
-                    paths.update(found or ())
-                if base is not None:
-                    if len(absent) == len(config.repos):
-                        raise SettingsError(
-                            "No source repository has the --diff base. Fetch it, or pass a branch or "
-                            "commit that exists locally."
-                        )
-                    missing = f"Base not found in {', '.join(absent)}" if absent else ""
+                    found, problem = fut.result()
+                    paths.update(found)
+                    if problem:
+                        gaps.append(f"Gap: {shown(repo.id)} {problem}")
+                if base is not None and len(gaps) == len(config.repos):
+                    raise SettingsError(
+                        "No complete --diff comparison. Fetch the base or check repository access and retry. "
+                        + " ".join(gaps)
+                    )
                 touched = sorted(paths)
             except BaseException:
                 if ticket_fut is not None:
@@ -242,20 +241,21 @@ def packet(
     else:
         synced = run_sync()
         ticket = Ticket(target, "", "", "")
-        touched = []
+        touched = None
 
+    wording = base is None and need_ticket
     if isinstance(source, Path):
         if not source.is_file():
-            return _render(None, config, ticket, target, key, paste, touched, _MISSING, missing)
+            return _render(None, config, ticket, target, key, wording, touched, _MISSING, gaps)
         with db.snapshot(source, seconds=1.0) as snap:
-            return _render(snap, config, ticket, target, key, paste, touched, synced, missing)
+            return _render(snap, config, ticket, target, key, wording, touched, synced, gaps)
     with db.read(source):
-        return _render(source, config, ticket, target, key, paste, touched, synced, missing)
+        return _render(source, config, ticket, target, key, wording, touched, synced, gaps)
 
 
 def saved_context(conn: sqlite3.Connection, config: WorkspaceConfig, target: str) -> str:
     """Render a route, symbol or file using only the caller's read-only snapshot."""
-    return _render(conn, config, Ticket(target, "", "", ""), target, "", None, [], _MapState("saved"))
+    return _render(conn, config, Ticket(target, "", "", ""), target, "", False, None, _MapState("saved"))
 
 
 def _page_details(
@@ -296,28 +296,29 @@ def _render(
     ticket: Ticket,
     target: str,
     key: str,
-    paste: str | None,
-    touched: list[str],
+    wording: bool,
+    touched: list[str] | None,
     map_state: _MapState,
-    missing: str | None = None,
+    gaps: list[str] | None = None,
 ) -> str:
-    """`missing` is None except for changes since a base; then it names repositories without it."""
-    # Pasted text without a key is matched like a ticket.
-    wording = bool(key) or paste is not None and missing is None
-    targets = touched if wording or missing is not None else [target]
+    targets = touched if touched is not None else [target]
     query = _keywords(ticket) if wording and not ticket.failed else ""
     result = None
     if conn is not None and (config.repos or map_state.kind != "synced"):
         map_state, result = _read_map(conn, config, map_state, targets, query)
     impact = result.impact if result else store.Impact()
     pages, controls, bugs = _page_details(conn, config, impact) if conn else ([], [], [])
-    touched = [shown(p) for p in touched]
-    files = [*touched, missing or ""]
+    touched = [shown(p) for p in touched or ()]
+    gaps = gaps or []
+    if len(gaps) > 1:
+        gaps = [f"Git Gaps: {len(gaps)} repositories", *gaps]
+    files = [*gaps, *touched]
     if result and result.keyword:
         gap = "Gap: additional keyword matches omitted" if result.more_matches else ""
         files = [
             "Keyword matches only. Impact is tentative.",
             gap,
+            *gaps,
             *map(shown, result.targets),
             "Git paths without Page matches" if touched else "",
             *touched,
@@ -330,7 +331,7 @@ def _render(
         + fence(
             "\n".join(filter(None, lines)) or "None",
             max_bytes=size,
-            whole_lines=lines is pages or lines is impact.chain,
+            whole_lines=lines is files or lines is pages or lines is impact.chain,
         )
         for (title, size), lines in zip(SECTIONS[1:], bodies, strict=True)
     )

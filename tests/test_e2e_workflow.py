@@ -390,6 +390,14 @@ PLANNING = (
 )
 
 
+@pytest.mark.parametrize("skill", [*PLANNERS, "bug-hunt"])
+def test_planning_keeps_incomplete_evidence_visible(skill: str) -> None:
+    text = (ROOT / "skills" / skill / "SKILL.md").read_text()
+    assert "Stop if --diff fails" in _step(text, 1)
+    assert "every Context Packet Gap" in text and "Git" in text
+    assert "independent cases" in text and "confirmed rule or prerequisite" in text
+
+
 @pytest.mark.parametrize("skill", PLANNERS)
 def test_research_before_plan(skill: str) -> None:
     text = (ROOT / "skills" / skill / "SKILL.md").read_text()
@@ -469,6 +477,9 @@ def test_research_before_browser_use(skill: str) -> None:
         ):
             assert part in before
     else:
+        assert (
+            "Gaps" in before and "independent cases" in before and "confirmed rule or prerequisite" in before
+        )
         assert "skills/run/plan-format.md" in before and "The plan grants no approval" in before
         assert before.index(".dokimos/plans/") < note and "Never refresh the map" in before
         assert "Only after the end question" in before and "Never add or delete rows" in before
