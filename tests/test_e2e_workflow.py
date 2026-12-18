@@ -145,7 +145,12 @@ def test_plugin_contract(tmp_path: Path) -> None:
         if name == "findings":
             assert "Never treat an unreadable store as empty" in text and "Never open, copy or upload" in text
         if name in PLANNERS:
-            assert "--no-sync" in text and ".dokimos/plans/" in text and "skills/run/plan-format.md" in text
+            first = _step(text, 1)
+            assert 'If MCP is connected, use `map_query` with `mode="find"` and `target="<phrase>"`' in first
+            assert f'If MCP is offline, run `{prefix} find -- "<phrase>"`' in first
+            assert "For one matched route, run `context --no-sync`" in first
+            assert f'`{prefix} context --no-sync "<target>"`' in first
+            assert ".dokimos/plans/" in text and "skills/run/plan-format.md" in text
         if name in (*PLANNERS, "test"):
             assert "BLOCKED" in text
             assert ("missing criteria" in text) == (name == "test")
@@ -519,6 +524,8 @@ def test_verification_reference() -> None:
     guide = (ROOT / "skills/test/verification.md").read_text()
     assert "info_only=true" in guide
     for phrase in (
+        "If MCP is connected, use `map_query`",
+        "If MCP is offline, use the launcher forms in `${CLAUDE_PLUGIN_ROOT}/skills/explain/SKILL.md`",
         "5 lookups and 50 unique locations",
         "5 binding checks",
         "up to 2",
