@@ -119,7 +119,9 @@ _Avoid_: suggested criterion, derived requirement
 
 **Unconfirmed Case**:
 A Test Case whose expected result is only a suggestion with a stated basis. It gets no verdict until the
-user confirms it, which makes the user its source.
+user confirms it, which makes the user its source. In a bug hunt, once confirmed at the end question,
+same-run, same-build Case Evidence already gathered safely can support its verdict without re-running
+read-only steps; earlier runs or builds never receive retroactive verdicts.
 
 **Affected Views**:
 The table in a regression plan linking each changed rule, through its code path, to every view that shows it
@@ -144,7 +146,9 @@ _Avoid_: bug, issue
 **UI Check**:
 A read-only step in a browser batch that checks one live condition on an Intent Locator, Ref or explicit
 selector. A mismatch stops the batch as an assertion failure. Other read-only Test Cases on the same
-record can continue unless an action remains incomplete or unconfirmed. It cannot verify a field value.
+record can continue if all actions completed with confirmed effects. For a non-sensitive input filled
+in the current run, a check can report browser validity or whether the input kept the entered value.
+The field value itself stays in the browser.
 
 **Snapshot**:
 A bounded view of the controls and text currently exposed on a page or frame. It prints its Snapshot ID once
@@ -194,6 +198,7 @@ _Avoid_: persistent browser
 **Passive Monitor**:
 A listener that records browser errors, failed or pending requests and dismissed dialogs without
 changing traffic or recording dialog text. Late HTTP errors stay separate from the next Test Case.
+On a non-redirect HTTP 401, Dokimos verifies whether sign-in expired before ending the browser session.
 
 ## Safety and approval
 
