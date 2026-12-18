@@ -115,7 +115,7 @@ class Monitor:
         self._report("page", f"pageerror {error.message}")
 
     def _on_download(self, _: object) -> None:
-        self._document("download")
+        self._report("download")
 
     def _listen(self) -> None:
         if self._context is not None and not self._listening and not self._closed:
@@ -183,7 +183,7 @@ class Monitor:
         self._popup_pending = False
         self.stopped = True
         self._changed.set()
-        self._document("popup")
+        self._report("popup")
 
         def detach(_: Page) -> None:
             child.remove_listener("framenavigated", observe)
@@ -192,18 +192,12 @@ class Monitor:
         def observe(frame: Frame) -> None:
             if frame is child.main_frame and frame.url.startswith("blob:"):
                 detach(child)
-                self._document("popup_blob_seen")
+                self._report("popup_blob_seen")
 
         # An immediate blob can already be loaded. A blank popup can navigate after the reply.
         child.on("framenavigated", observe)
         child.on("close", detach)
         observe(child.main_frame)
-
-    def _document(self, event: str) -> None:
-        if self._executing:
-            self._counts[event] = self._counts.get(event, 0) + 1
-        else:
-            self._unassigned["unassigned_" + event] += 1
 
     def take_documents(self) -> dict[str, int]:
         keys = ("unassigned_popup", "unassigned_download", "unassigned_popup_blob_seen")
@@ -221,9 +215,13 @@ class Monitor:
         counts["incomplete_requests"] = pending
         return {k: v for k, v in counts.items() if v}
 
-    def _report(self, kind: str, text: str, n: int = 1) -> None:
+    def _report(self, kind: str, text: str | None = None, n: int = 1) -> None:
+        if not self._executing:
+            self._unassigned["unassigned_" + kind] += n
+            return
         self._counts[kind] = self._counts.get(kind, 0) + n
-        self._errors.append(fence(text, 3, 300))
+        if text is not None:
+            self._errors.append(fence(text, 3, 300))
 
     def _console(self, message: ConsoleMessage) -> None:
         # Chrome also logs HTTP failures, including ignored ones, without a URL.

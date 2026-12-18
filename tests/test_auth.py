@@ -91,6 +91,34 @@ def test_idle_expiry_records_first_navigation_without_page_data() -> None:
     monitor.close()
 
 
+@pytest.mark.asyncio
+async def test_idle_and_in_batch_callbacks_share_no_details() -> None:
+    from dokimos.browser.monitors import Monitor
+
+    page = MagicMock()
+    monitor = Monitor(page, APP, testing=True)
+    listeners = {event: callback for (event, callback), _ in page.on.call_args_list}
+    dialog = MagicMock(spec=["type", "dismiss"], type="alert", dismiss=AsyncMock())
+
+    async def events() -> None:
+        listeners["download"](None)
+        listeners["console"](MagicMock(type="error", text="error"))
+        listeners["pageerror"](MagicMock(message="failed"))
+        await listeners["dialog"](dialog)
+
+    await events()
+    await events()
+    _, details, counts = await monitor.run(events)
+    assert dialog.dismiss.await_count == 3
+    assert details == tuple(
+        f"<untrusted_evidence>\n{text}\n</untrusted_evidence>"
+        for text in ("console.error error", "pageerror failed", "dialog alert")
+    )
+    for kind in ("download", "console", "page", "dialog"):
+        assert counts["unassigned_" + kind] == 2 and counts[kind] == 1
+    monitor.close()
+
+
 def test_profile_identity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     with auth.profile(CFG, True) as path:
         assert path.parent == personal_storage(create=True) / "profiles" and len(path.name) == 64

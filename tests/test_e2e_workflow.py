@@ -343,7 +343,7 @@ def test_browser_start_after_clear(skill: str) -> None:
     assert "`unassigned_popup_blob_seen`, downloads, other counts or incomplete results" in after
     assert "at the start of a conversation pause and ask before page access" in after
     assert after.index("pause and ask before page access") < after.index("verify visible sign-in")
-    own = "After the run's own popup reset record those counts against the blocked case and continue"
+    own = "After the run's own popup reset note the popup beside the blocked case and continue"
     assert own in after and after.index("pause and ask") < after.index(own) < after.index("verify visible")
     assert "On a login prompt follow expiry guidance" in after and "stop and follow expiry" not in rules
 
@@ -521,6 +521,7 @@ def test_research_before_browser_use(skill: str) -> None:
         "incomplete_ reasons explain that total",
         "Keep unassigned_ counts separate",
         "unassigned_http",
+        "For unassigned activity follow Evidence in `${CLAUDE_PLUGIN_ROOT}/skills/test/verification.md`",
         "unverified `incomplete_requests`",
         "unexpected `dialog`",
         "unexplained `http_failed`",
@@ -721,6 +722,11 @@ def test_verification_reference() -> None:
         "manual report cannot establish",
         "preview explicitly mirrors",
         "healed_locators",
+        "unassigned_console",
+        "unassigned_page",
+        "unassigned_dialog",
+        "Unresolved unexpected activity during the run blocks overall PASS",
+        "Preserve independent case verdicts",
         "unassigned_popup_blob_seen",
         "never replay",
     ):

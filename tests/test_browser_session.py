@@ -1065,6 +1065,28 @@ async def test_busy_route_memory_does_not_fail_action(app: Harness) -> None:
             other.execute("ROLLBACK")
 
 
+async def test_idle_errors_stay_outside_the_next_case(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    events = "console.error('idle'); reportError(new Error('idle')); alert('private')"
+    await app.page.evaluate(events)
+    await app.snapshot()
+    result = await app.act([Step("wait", "css:h1")])
+    assert result.ok and result.evidence
+    assert {k: v for k, v in result.evidence.items() if v} == {
+        "unassigned_console": 1,
+        "unassigned_page": 1,
+        "unassigned_dialog": 1,
+    }
+    assert result.evidence["console"] == result.evidence["page"] == 0
+    assert not result.errors_observed
+    quiet = await app.act([Step("wait", "css:h1")])
+    assert quiet.ok and quiet.evidence and not any(quiet.evidence.values()) and not quiet.errors_observed
+
+    await app.page.evaluate(events)
+    assert (await app.reset(False)).endswith("\nunassigned_console=1 unassigned_dialog=1 unassigned_page=1")
+    assert "unassigned_" not in await app.reset(False)
+
+
 async def test_between_batch_events(app: Harness) -> None:
     assert (await app.act([HOME])).ok
     await app.page.set_content("""
@@ -2147,7 +2169,7 @@ async def test_field_observation(numbers: Harness) -> None:
     assert result.field_state == FieldState(
         "number", True, True, True, True, True, "false", "visible", "inactive"
     )
-    assert result.evidence and result.evidence["console"] >= 1
+    assert result.evidence and result.evidence["console"] == 0 and result.evidence["unassigned_console"] == 1
     assert not result.errors_observed and not result.current_url and not result.screenshot_path
     assert not any(s in str(result) for s in ["5273", "1734", "9817", "hidden-sentinel"])
     assert await frame.evaluate("edits") == 0

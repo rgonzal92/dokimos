@@ -37,7 +37,7 @@ A conflict blocks that expectation. An observed pass cannot settle it.
 - The user alone can run the offline `pdf-check` command in a separate terminal. Never ask for a path, file or text. Record a relayed page count or outcome separately as user-provided file evidence. It cannot identify the triggering click or change a browser verdict.
 - Report `popup_blob_seen` separately. It counts popup windows observed at a blob address once each. A missing count is unknown. A blob can hold any content. Never infer a PDF, a successful export or a failed export from the stop.
 - A stopped batch may have completed the click. Check `steps_completed` and never replay. Record `unassigned_popup_blob_seen` outside cases if it arrives later on a blocked action or approved reset. Never trigger an action or reset just to collect it.
-- Timing alone cannot tie an event to a click. Record unassigned counts outside cases. Missing reason or event support on older builds and lost replies leave evidence unknown.
+- Timing alone cannot tie an event to a click. Record `unassigned_console`, `unassigned_page`, `unassigned_dialog` and other unassigned counts once outside cases, including on reset. Unresolved unexpected activity during the run blocks overall PASS. Preserve independent case verdicts. Missing reason or event support on older builds and lost replies leave evidence unknown.
 
 ## Bounded scrolling
 
