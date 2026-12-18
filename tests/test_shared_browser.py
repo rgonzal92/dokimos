@@ -484,13 +484,15 @@ async def test_swap_stops_and_prior_activity() -> None:
             await a.call(act(MacroStep("goto", "/items/1")))
             await session.page.evaluate("console.error('synthetic')")
             await session.page.evaluate("document.cookie='session=ok; path=/'")
-            async with session.page.expect_request("**/never"):
-                await session.page.evaluate("void fetch('/never')")
+            for path in ("/never", "/graphql/never"):
+                async with session.page.expect_request("**" + path):
+                    await session.page.evaluate("path => void fetch(path)", path)
             a.close()
             await detached(host)
             snapshot = await b.call(Request("snapshot"))
             assert PRIOR in snapshot.text and "console=1" in snapshot.text
-            assert "synthetic" not in snapshot.text and "incomplete_requests=1" in snapshot.text
+            assert "synthetic" not in snapshot.text and "incomplete_requests=2" in snapshot.text
+            assert "unassigned_graphql=1" in snapshot.text
             await context.new_page()
             assert "Popup" in (await b.call(Request("snapshot"))).error
             for _ in range(3):

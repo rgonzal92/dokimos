@@ -230,7 +230,7 @@ async def serve() -> AsyncIterator[str]:
         try:
             request = await reader.readuntil(b"\r\n\r\n")
             path = urlsplit(request.split()[1].decode()).path
-            if path == "/never":
+            if path in {"/never", "/graphql/never"}:
                 await reader.read()
                 return
             status, headers, body = reply(path, port, frame_port)

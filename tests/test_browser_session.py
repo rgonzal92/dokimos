@@ -1439,6 +1439,65 @@ async def test_expiry_and_http_counts(path: str, status: int, expired: bool, err
     monitor.close()  # Safe even when testing=False.
 
 
+async def test_transport_failures_exclude_cancellations_and_graphql(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+
+    async def fail(route: Route) -> None:
+        await route.abort("aborted" if "/cancel" in route.request.url else "connectionreset")
+
+    await app.page.route("**/*", fail)
+    script = """() => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('GET', '/xhr?secret'); xhr.send();
+        for (const url of ['/fetch?secret', '/cancel', '/ignored', '/graphql'])
+            fetch(url).catch(() => {});
+        new Image().src = '/image';
+    }"""
+    result = await app.act([Step("eval", value=script)])
+    assert result.ok and result.evidence and result.evidence["http_failed"] == 2
+    assert result.evidence["graphql_incomplete"] == result.evidence["incomplete_failed"] == 1
+    assert not result.evidence["http"]
+    assert len(result.errors_observed) == 2 and "secret" not in str(result.errors_observed)
+    assert all(error.startswith("<untrusted_evidence>") for error in result.errors_observed)
+
+
+async def test_requests_outlive_batch(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    release = asyncio.Event()
+
+    async def hold(route: Route) -> None:
+        if route.request.url.endswith("/release"):
+            release.set()
+            await route.fulfill(body="")
+            return
+        await release.wait()
+        if "/reset" in route.request.url:
+            await route.abort("connectionreset")
+        else:
+            await route.fulfill(status=404 if "/missing" in route.request.url else 503, body="")
+
+    await app.page.route("**/slow/*", hold)
+    script = """() => {
+        window.pending = Promise.allSettled(['missing', 'broken', 'graphql', 'reset']
+            .map(path => fetch('/slow/'+path)));
+    }"""
+    try:
+        result = await app.act([Step("eval", value=script)])
+        async with app.page.expect_request("**/slow/reset-between"):
+            await app.page.evaluate("void (window.between = fetch('/slow/reset-between').catch(() => {}))")
+        finish = "Promise.all([fetch('/slow/release'), pending, between]).then(() => true)"
+        following = await app.act([Step("eval", value=finish)])
+    finally:
+        release.set()
+    assert result.ok and result.evidence and result.evidence["incomplete_requests"] == 3
+    assert result.evidence["graphql_incomplete"] == result.evidence["incomplete_pending"] == 1
+    assert following.ok and following.evidence and following.evidence["unassigned_http"] == 5
+    assert "http_failed" not in following.evidence
+    assert not following.errors_observed and not following.evidence["http"]
+    quiet = await app.act([HOME])
+    assert quiet.evidence and len(quiet.evidence) == 6 and not any(quiet.evidence.values())
+
+
 async def test_observation_batches() -> None:
     from unittest.mock import MagicMock
 
@@ -1450,7 +1509,7 @@ async def test_observation_batches() -> None:
 
     def response(path: str, body: object = None, kind: str = "xhr", method: str = "POST") -> MagicMock:
         url = base + path if path.startswith("/") else path
-        req = MagicMock(url=url, resource_type=kind, method=method)
+        req = MagicMock(url=url, resource_type=kind, method=method, failure=None)
         listeners["request"](req)
         return MagicMock(
             request=req,
@@ -1468,6 +1527,7 @@ async def test_observation_batches() -> None:
         response("/graphql", method="OPTIONS"),
     ):
         await listeners["response"](ignored)
+        listeners["requestfinished"](ignored.request)
         ignored.json.assert_not_called()
     for _ in range(35):
         listeners["console"](MagicMock(type="error", text="token=hidden"))

@@ -962,3 +962,23 @@ async def test_inline_ui_check_and_filtered_scope(tmp_path: Path) -> None:
         body = msgspec.json.decode(failed)
         assert body["steps_completed"] == 0 and "text" in body["error"] and body["evidence"]
         assert (tmp_path / body["screenshot_path"]).is_file()
+
+
+async def test_dialogs_dismissed_without_leaking_messages(tmp_path: Path) -> None:
+    async with launch(tmp_path) as client:
+        await client.tool("browser_reset", reload_auth=False)
+        steps = [
+            {"op": "goto", "target": "/items/1"},
+            {"op": "eval", "value": "alert('private'); [confirm('private'), prompt('private','secret')]"},
+            {"op": "check", "target": "css:h1", "value": "text=Sample"},
+        ]
+        raw = await client.tool("browser_act", steps=steps, screenshot=True)
+        result = msgspec.json.decode(raw)
+        assert result["ok"] and result["steps_completed"] == 3 and "[false,null]" in result["eval_results"][0]
+        assert (tmp_path / result["screenshot_path"]).is_file()
+        assert "private" not in raw and "secret" not in raw
+        assert result["evidence"]["dialog"] == 3
+        assert result["errors_observed"] == [
+            f"<untrusted_evidence>\ndialog {kind}\n</untrusted_evidence>"
+            for kind in ("alert", "confirm", "prompt")
+        ]

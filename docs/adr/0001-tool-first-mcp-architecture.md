@@ -27,7 +27,16 @@ Intent Locators reduce repeated page inspection. Dynamic references may still re
 
 The browser is observed, never intercepted. The Passive Monitor listens to browser events and never routes or
 changes requests. After an action, the browser waits for a short quiet period on those events, with a fixed cap,
-instead of a fixed sleep. Requests still pending are counted as incomplete, not hidden.
+instead of a fixed sleep. The wait lasts at most two seconds. Each batch reports unfinished fetch and XHR
+requests as `incomplete_requests` and transport failures as `http_failed`, excluding normal browser
+cancellations. GraphQL keeps its own incomplete counts and reasons. Late transport failures, HTTP 5xx and
+first-party HTTP 4xx count as `unassigned_http` outside the next case. At handoff, a Shared Browser reports
+all pending requests once in prior activity, including GraphQL.
+
+The monitor dismisses alerts, confirmations, prompts and beforeunload dialogs without reading their text.
+It records only the kind and a `dialog` count so the batch can continue and capture a screenshot. These four
+optional counters appear only when positive. Unverified pending requests, unexplained failures and unexpected
+dialogs block PASS.
 
 With the `map_query` amendment above, the connection serves four tools: `browser_act`, `browser_snapshot`,
 `browser_reset` and `map_query`.
