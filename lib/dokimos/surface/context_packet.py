@@ -2,6 +2,7 @@
 
 import re
 import sqlite3
+from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
@@ -294,8 +295,42 @@ def saved_context(conn: sqlite3.Connection, config: WorkspaceConfig, target: str
     return _render(conn, config, Ticket(target, "", "", ""), target, "", False, None, _MapState("saved"))
 
 
+def _test_previews(conn: sqlite3.Connection, impact: store.Impact, query: str) -> list[str]:
+    indexed = [existing_tests(conn, page.page_id) for page in impact.pages]
+    counts = [
+        f"\n  Existing Tests ({count})" if count else " · Existing Tests (0 indexed)" for count, _ in indexed
+    ]
+    omitted = [count for count, _ in indexed]
+    marker = " …"
+    room = TEST_PREVIEW - sum(
+        len((label + (marker if count else "")).encode())
+        for label, count in zip(counts, omitted, strict=True)
+    )
+    terms = store.words(query) - _STOPWORDS - {"show", "change", "check", "find"}
+    matches = [
+        (i, file, title, terms & store.words(title))
+        for i, (_, pairs) in enumerate(indexed)
+        for file, title in pairs
+        if title != "[withheld]"
+    ]
+    frequency = Counter(term for _, _, _, words in matches for term in words)
+    ranked = [
+        (not (words and i > 0), -sum(1 / frequency[term] for term in sorted(words)), i, file, title)
+        for i, file, title, words in matches
+    ]
+    for _, _, i, file, title in sorted(ranked):
+        separator = " " if omitted[i] == indexed[i][0] else "; "
+        entry = evidence_text(f"{separator}{file.rsplit('/', 1)[-1]} — {title}")
+        size = len(entry.encode())
+        if size <= room:
+            counts[i] += entry
+            room -= size
+            omitted[i] -= 1
+    return [label + (marker if count else "") for label, count in zip(counts, omitted, strict=True)]
+
+
 def _page_details(
-    conn: sqlite3.Connection, config: WorkspaceConfig, impact: store.Impact, target: str
+    conn: sqlite3.Connection, config: WorkspaceConfig, impact: store.Impact, target: str, query: str
 ) -> tuple[list[str], list[str], list[str]]:
     selected = finding_route(conn, mask(target)) if target.startswith("/") and "#" in target else None
     lines = impact.page_lines()
@@ -304,15 +339,9 @@ def _page_details(
     bugs: list[str] = []
     more = False
     regressed = 0
-    for i, page in enumerate(impact.pages):
+    for i, (page, preview) in enumerate(zip(impact.pages, _test_previews(conn, impact, query), strict=True)):
         route = page.route_pattern
-        count, details = existing_tests(conn, page.page_id)
-        lines[i] += cap_lines(
-            f"\n  Existing Tests ({count}) {evidence_text(details)}"
-            if count
-            else " · Existing Tests (0 indexed)",
-            max_bytes=TEST_PREVIEW // len(impact.pages),
-        )
+        lines[i] += preview
         hints, locators, lost = page_hints(conn, page.page_id, route, page.frame_chain, config.app.base_url)
         regressed += lost
         if hints:
@@ -351,7 +380,11 @@ def _render(
     if conn is not None and (config.repos or map_state.kind != "synced"):
         map_state, result = _read_map(conn, config, map_state, targets, query)
     impact = result.impact if result else store.Impact()
-    pages, controls, bugs = _page_details(conn, config, impact, target) if conn and result else ([], [], [])
+    pages, controls, bugs = (
+        _page_details(conn, config, impact, target, ticket.summary if query else "")
+        if conn and result
+        else ([], [], [])
+    )
     touched = [shown(p) for p in touched or ()]
     files: list[str] = []
     if result and result.keyword:
