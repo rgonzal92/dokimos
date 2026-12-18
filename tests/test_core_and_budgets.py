@@ -20,6 +20,7 @@ from dokimos.core.sanitize import cap_lines, clean, fence, mask, shown, shown_pa
 ROOT = Path(__file__).resolve().parents[1]
 LIB = ROOT / "lib" / "dokimos"
 HOOKS = ROOT / "hooks"
+GUARD_LINE_LIMIT = 60
 LEVEL = {"__version__": 0, "core": 0, "store": 1, "browser": 2, "codemap": 2, "jira": 2, "surface": 3}
 
 
@@ -137,7 +138,7 @@ def test_production_line_budget() -> None:
             source = path.read_text()
             total += code_lines(source)
             if path.name == "guard.py":
-                assert len(source.splitlines()) <= 60
+                assert len(source.splitlines()) <= GUARD_LINE_LIMIT
     assert 0 < total <= LINE_LIMIT
 
 

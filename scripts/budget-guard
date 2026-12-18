@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+"""Claude Code PreToolUse hook: ask the user before an agent raises a budget or edits a frozen baseline."""
+
+import json
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+BUDGET = re.compile(r"^([A-Z][A-Z_]*_(?:LIMIT|BUDGET)) = ([\d_]+)\b", re.MULTILINE)
+FROZEN = {"tests/size_baseline.json", "tests/vulture_whitelist.py"}
+
+
+def budgets(text: str) -> dict[str, int]:
+    return {name: int(value) for name, value in BUDGET.findall(text)}
+
+
+def new_text(tool: str, args: dict[str, object], old: str) -> str:
+    if tool == "Write":
+        return str(args.get("content", ""))
+    before, after = str(args.get("old_string", "")), str(args.get("new_string", ""))
+    return old.replace(before, after) if args.get("replace_all") else old.replace(before, after, 1)
+
+
+def reason(event: dict[str, object]) -> str | None:
+    args = event.get("tool_input")
+    if not isinstance(args, dict):
+        return None
+    path = Path(str(args.get("file_path", ""))).resolve()
+    if not path.is_relative_to(ROOT):
+        return None
+    name = path.relative_to(ROOT).as_posix()
+    if name in FROZEN:
+        return f"{name} freezes today's offenders. Shrink code instead of adding entries; approve only a real exception."
+    if not name.startswith("tests/"):
+        return None
+    old = path.read_text() if path.is_file() else ""
+    before, after = budgets(old), budgets(new_text(str(event.get("tool_name")), args, old))
+    raised = [f"{key} from {before[key]} to {value}" for key, value in after.items() if value > before.get(key, value)]
+    if raised:
+        return f"Raising {', '.join(raised)}. ADR-0011: delete or shrink code before raising a budget."
+    return None
+
+
+def main() -> int:
+    try:
+        why = reason(json.load(sys.stdin))
+    except (ValueError, OSError):
+        return 0
+    if why:
+        decision = {"hookEventName": "PreToolUse", "permissionDecision": "ask", "permissionDecisionReason": why}
+        print(json.dumps({"hookSpecificOutput": decision}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
