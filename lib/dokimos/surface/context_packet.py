@@ -9,6 +9,7 @@ from typing import Literal, NamedTuple
 from urllib.parse import urljoin
 
 from dokimos.codemap.sync import GitRunner, MapChanged, git, sync_repos
+from dokimos.core import SettingsError
 from dokimos.core.config import Repo, WorkspaceConfig
 from dokimos.core.sanitize import cap_lines, evidence_text, fence
 from dokimos.jira.client import Ticket, read_ticket, ticket_key
@@ -20,12 +21,12 @@ from dokimos.store.navigation import list_locators, list_route_samples
 SECTIONS = (
     ("Ticket & Acceptance Criteria", 1500),
     ("Touched Files", 450),
-    ("Impacted Pages & Iframes (with sample URLs)", 600),
-    ("Component-to-Backend Chain (repo:path:line)", 1100),
+    ("Impacted Pages & Iframes (with sample URLs)", 1000),
+    ("Component-to-Backend Chain (repo:path:line)", 1000),
     ("Validation Constraints, Guards & Feature Flags (Edge-Case Seeds)", 850),
-    ("Rules and Prerequisites", 1440),
-    ("Cached Locators (effects unknown)", 500),
-    ("Known Open Findings", 350),
+    ("Rules and Prerequisites", 1340),
+    ("Cached Locators (effects unknown)", 400),
+    ("Known Open Findings", 250),
 )
 
 
@@ -40,6 +41,20 @@ def _fit_rules(lines: list[str], size: int) -> list[str]:
     return lines
 
 
+def _fit_pages(entries: list[tuple[str, list[str]]], more: tuple[str, ...], size: int) -> list[str]:
+    """Keep whole Pages within `size` and list every other affected Page as a Gap."""
+    lines: list[str] = []
+    for keep in range(len(entries), -1, -1):
+        lines = [line for _, page in entries[:keep] for line in page]
+        rest = ", ".join([*(route for route, _ in entries[keep:]), *more])
+        if rest:
+            listed = rest if len(rest) <= 300 else rest[:300].rpartition(", ")[0] + " and others"
+            lines.append(f"Gaps: affected Pages not shown ({len(entries) - keep + len(more)}): {listed}")
+        if len(evidence_text("\n".join(lines))) <= size:
+            break
+    return lines
+
+
 def _touched_args(key: str) -> tuple[str, ...]:
     grep = f"--grep=(^|[^[:alnum:]]){key}([^[:alnum:]]|$)"
     return ("log", "--extended-regexp", grep, "--format=", "--name-only", "-z", "--relative")
@@ -48,6 +63,17 @@ def _touched_args(key: str) -> tuple[str, ...]:
 def _touched_repo(repo: Repo, args: tuple[str, ...], git_fn: GitRunner) -> set[str]:
     log = git_fn(Path(repo.root).expanduser(), *args)
     return {f"{repo.id}:{p}" for p in (log or "").split("\0") if p}
+
+
+def _changed_repo(repo: Repo, base: str, git_fn: GitRunner) -> set[str] | None:
+    """Files changed on HEAD since `base`, or None when the repository lacks that commit."""
+    root = Path(repo.root).expanduser()
+    commit = git_fn(root, "rev-parse", "--verify", "--quiet", "--end-of-options", base + "^{commit}")
+    if not commit or not commit.strip().isalnum():
+        return None
+    return _touched_repo(
+        repo, ("diff", "--name-only", "-z", "--relative", f"{commit.strip()}...HEAD"), git_fn
+    )
 
 
 def _touched(config: WorkspaceConfig, key: str, run_git: GitRunner | None = None) -> list[str]:
@@ -114,15 +140,20 @@ def _check_saved(
 def packet(
     source: sqlite3.Connection | Path,
     config: WorkspaceConfig,
-    target: str,
+    target: str | None,
     paste: str | None = None,
     *,
+    base: str | None = None,
     sync: Callable[..., store.SyncResult] = sync_repos,
     fetch_ticket: Callable[..., Ticket] = read_ticket,
     run_git: GitRunner | None = None,
 ) -> str:
-    """Brief `target`; a connection is synced first, a database file is only read."""
-    key = ticket_key(target, config.jira)
+    """Brief `target` or the changes since `base`; a connection is synced first, a file only read."""
+    if base is not None:
+        target = f"changes since {base}"
+    if target is None:
+        raise ValueError("Expected a target or a base")
+    key = "" if base is not None else ticket_key(target, config.jira)
     need_ticket = bool(key or paste is not None)
     git_fn = git if run_git is None else run_git
     sync_kwargs: dict[str, object] = {"knowledge": config.knowledge}
@@ -132,23 +163,36 @@ def packet(
     def run_sync() -> _MapState | None:
         return _sync(source, config, sync, **sync_kwargs) if isinstance(source, sqlite3.Connection) else None
 
-    workers = int(need_ticket) + (len(config.repos) if key else 0)
+    workers = int(need_ticket) + (len(config.repos) if key or base is not None else 0)
+    missing: str | None = None
     if workers:
         args = _touched_args(key) if key else ()
         with ThreadPoolExecutor(max_workers=min(8, workers)) as pool:
             ticket_fut: Future[Ticket] | None = (
                 pool.submit(fetch_ticket, key, config.jira, paste) if need_ticket else None
             )
-            git_futs = (
-                [pool.submit(_touched_repo, repo, args, git_fn) for repo in config.repos] if key else []
-            )
+            git_futs: list[Future[set[str] | None]] = [
+                pool.submit(_changed_repo, repo, base, git_fn)
+                if base is not None
+                else pool.submit(_touched_repo, repo, args, git_fn)
+                for repo in config.repos
+                if key or base is not None
+            ]
             try:
                 # SQLite connection stays strictly on the main thread while I/O overlaps in workers.
                 synced = run_sync()
                 ticket = ticket_fut.result() if ticket_fut is not None else Ticket(target, "", "", "")
                 paths: set[str] = set()
-                for fut in git_futs:
-                    paths.update(fut.result())
+                absent = []
+                for repo, fut in zip(config.repos, git_futs, strict=False):
+                    found = fut.result()
+                    if found is None:
+                        absent.append(repo.id)
+                    paths.update(found or ())
+                if base is not None:
+                    if len(absent) == len(config.repos):
+                        raise SettingsError("No source repository has the --diff base.")
+                    missing = f"Base not found in {', '.join(absent)}" if absent else ""
                 touched = sorted(paths)
             except BaseException:
                 if ticket_fut is not None:
@@ -163,14 +207,14 @@ def packet(
 
     if isinstance(source, Path):
         if not source.is_file():
-            return _render(None, config, ticket, target, key, paste, touched, _MISSING)
+            return _render(None, config, ticket, target, key, paste, touched, _MISSING, missing)
         with db.snapshot(source, seconds=1.0) as snap:
             state = _check_saved(snap, config)
-            return _render(snap, config, ticket, target, key, paste, touched, state)
+            return _render(snap, config, ticket, target, key, paste, touched, state, missing)
     with db.read(source):
         if synced is None or synced.kind == "fallback":
             synced = _check_saved(source, config, synced)
-        return _render(source, config, ticket, target, key, paste, touched, synced)
+        return _render(source, config, ticket, target, key, paste, touched, synced, missing)
 
 
 def _render(
@@ -182,12 +226,14 @@ def _render(
     paste: str | None,
     touched: list[str],
     map_state: _MapState,
+    missing: str | None = None,
 ) -> str:
+    """`missing` is None except for changes since a base; then it names repositories without it."""
     has_map = map_state.kind in ("synced", "saved", "fallback") and conn is not None and bool(config.repos)
     targets = touched or (
         _matches(conn, ticket) if has_map and conn is not None and key and not ticket.failed else []
     )
-    if not key:
+    if not key and missing is None:
         targets = [target]
     impact, unread = store.Impact(), ""
     if has_map and conn is not None:
@@ -212,7 +258,8 @@ def _render(
     ):
         if body:
             brief.append(f"{label}\n{cap_lines(body, 24, limit)}")
-    pages, controls = [], []
+    shown: list[tuple[str, list[str]]] = []
+    controls: list[str] = []
     bugs: list[str] = []
     if conn is not None:
         for page in impact.pages:
@@ -222,19 +269,22 @@ def _render(
             samples = [
                 urljoin(config.app.base_url, "/" + s.lstrip("/")) for s in list_route_samples(conn, route)
             ]
-            pages.append(f"{route} {page.reason}")
+            component = f" · component {page.component}" if page.component else ""
+            reason = "" if page.reason == route else f" {page.reason}"
+            shown.append((route, [f"{route}{reason}{component}"]))
             if samples or frames:
-                pages.append("  " + " ".join([*samples, *frames]))
+                shown[-1][1].append("  " + " ".join([*samples, *frames]))
             if locators:
                 controls.append(f"{route}  intents [{', '.join(x.intent for x in locators[:25])}]")
             bugs.extend(
                 f"{route} {ident} {title}" for ident, title in open_findings_for_page(conn, page.page_id)
             )
-    files = touched
+    files = [*touched, missing or ""]
     if key and targets and not touched:
         files = ["Keyword matches only. Impact is tentative.", *dict.fromkeys(targets)]
     rules = _fit_rules([map_state.warning, *impact.rules], SECTIONS[4][1])
     prerequisites = _fit_rules([unread, *impact.prerequisites], SECTIONS[5][1])
+    pages = _fit_pages(shown, impact.more, SECTIONS[2][1])
     bodies = (brief, files, pages, impact.chain, rules, prerequisites, controls, bugs)
     body = "\n\n".join(
         f"## {title}\n"
