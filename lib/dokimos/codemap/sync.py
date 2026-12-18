@@ -202,11 +202,9 @@ def _withheld(path: str) -> bool:
     return private(path) or mask(path) != path or ".." in Path(path).parts
 
 
-def untracked_sources(repo: Repo, run_git: GitRunner) -> Iterator[str]:
-    root = Path(repo.root).expanduser().resolve()
-    raw = run_git(root, "ls-files", "-z", "--others", "--exclude-standard", "--", ".")
-    for path, _, _ in _scan(root, tracked=raw or ""):
-        if os.path.splitext(path)[1] in SUFFIXES and not (_test(path, repo.role) and _withheld(path)):
+def untracked_sources(root: Path, role: str, raw: str) -> Iterator[str]:
+    for path, _, _ in _scan(root.resolve(), tracked=raw):
+        if os.path.splitext(path)[1] in SUFFIXES and not (_test(path, role) and _withheld(path)):
             yield path
 
 

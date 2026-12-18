@@ -6,6 +6,8 @@ from collections.abc import Iterable
 
 from dokimos.store import codemap_store as store
 
+_SHARED_CONSUMERS = 5
+SHARED_GAP = f"Gap: shared dependency with at least {_SHARED_CONSUMERS} consumers. Some Pages omitted."
 Edge = tuple[int, int, str]
 BUSINESS = frozenset({"render", "store", "operation", "api", "inner", "call", "event"})
 _RESOLVED = """NOT EXISTS (
@@ -123,7 +125,7 @@ def shared_paths(
     shared: dict[int, dict[int, tuple[int, ...]]] = defaultdict(dict)
     capped = set()
     for hit, routes in candidates.items():
-        common = len({page_id for _, page_id, _ in routes}) >= 5
+        common = len({page_id for _, page_id, _ in routes}) >= _SHARED_CONSUMERS
         for root, page_id, path in routes:
             if len(path) + len(forward[hit]) > 8:
                 continue

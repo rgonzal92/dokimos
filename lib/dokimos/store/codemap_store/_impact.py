@@ -628,7 +628,7 @@ def compute_impact(
     visible, shown_pages = t.choose(chosen, more, include_details, packet)
     chain, rules = t.format_chain(markers, shown_pages, packet)
     if capped:
-        chain = ("Gap: shared dependency with at least 5 consumers. Some Pages omitted.", *chain)
+        chain = (edges.SHARED_GAP, *chain)
     prerequisites = t.prerequisites(shown_pages, declared or ()) if include_details else ()
     rule_lines = tuple(line for _, line in rules)
     rule_pages = tuple(route for route, _ in rules)
