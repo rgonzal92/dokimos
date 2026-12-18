@@ -1,6 +1,9 @@
-from functools import cache
+import stat
+from functools import cache, lru_cache
 from hashlib import sha256
 from pathlib import Path
+
+PLUGIN_ROOT = Path(__file__).resolve().parents[3]
 
 
 @cache
@@ -10,13 +13,28 @@ def running_build() -> str:
 
 
 def build_hash(root: Path | None = None) -> str:
-    root = root or Path(__file__).resolve().parents[3]
-    digest = sha256()
+    root = root or PLUGIN_ROOT
     files = ["scripts/dokimos", ".mcp.json", "uv.lock", "pyproject.toml"]
     for folder in ("lib", ".claude-plugin", "skills", "hooks"):
-        for p in (root / folder).rglob("*"):
-            if p.suffix in {".py", ".json", ".toml", ".sql", ".md"} and p.is_file():
-                files.append(p.relative_to(root).as_posix())
+        for directory, _, names in (root / folder).walk():
+            prefix = directory.relative_to(root).as_posix()
+            files.extend(
+                f"{prefix}/{name}"
+                for name in names
+                if name.endswith((".py", ".json", ".toml", ".sql", ".md"))
+            )
+    inventory = []
     for name in sorted(files):
+        info = (root / name).stat()
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError("Expected a regular plugin file")
+        inventory.append((name, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+    return _digest(root, tuple(inventory))
+
+
+@lru_cache(maxsize=1)
+def _digest(root: Path, inventory: tuple[tuple[str, int, int, int, int, int], ...]) -> str:
+    digest = sha256()
+    for name, *_ in inventory:
         digest.update(name.encode() + b"\0" + sha256((root / name).read_bytes()).digest())
     return digest.hexdigest()

@@ -156,7 +156,7 @@ class SyncPlan(msgspec.Struct, frozen=True):
     cursor: SyncCursor
     batch: SyncBatch
     prepared: _evidence.Prepared
-    fingerprint: str
+    publication: _evidence.Publication
     refresh: bool
 
 
@@ -175,6 +175,7 @@ class SyncResult(msgspec.Struct, frozen=True):
     alias: int = 0
     warnings: int = 0
     withheld_tests: int = 0
+    publication: _evidence.Publication | None = None
 
 
 class HistoryStatus(msgspec.Struct, frozen=True):
@@ -430,7 +431,7 @@ def prepare_sync(
         or fingerprint != cursor.generation
         or not conn.execute("SELECT 1 FROM sqlite_master WHERE name='samples_by_path'").fetchone()
     )
-    return SyncPlan(cursor, b, p, fingerprint, refresh)
+    return SyncPlan(cursor, b, p, _evidence.Publication(fingerprint, roots, p.active), refresh)
 
 
 def _load_links(conn: sqlite3.Connection, keys: set[int]) -> dict[int, _Links]:
@@ -1411,19 +1412,17 @@ def commit_sync(
     parsed_count = len(batch.changes)
     if plan.refresh:
         with db.write(conn):
-            clock = db.now_ms if now is None else now
-            roots = {k: Path(v.root) for k, v in batch.updated_repos.items()}
             if (
                 db.meta(conn, _evidence.GENERATION) != cursor.generation
-                or _evidence.publish(conn, prepared.entries, env) != prepared.published
+                or _evidence.publish(conn, prepared.entries, env) != prepared.active
             ):
                 raise MapChanged("Concurrent map update")
-            if not _evidence.verify_entries(prepared.entries, batch.repos, roots, env):
+            if not _evidence.verify_entries(prepared.entries, batch.repos, plan.publication.roots, env):
                 raise MapChanged("Evidence changed")
             prev_knowledge = db.meta(conn, "knowledge:inputs")
             prev_published = db.meta(conn, _evidence.PUBLISHED)
-            saved = clock()
-            db.put(conn, _evidence.GENERATION, plan.fingerprint)
+            saved = (now or db.now_ms)()
+            db.put(conn, _evidence.GENERATION, plan.publication.generation)
             db.put(conn, "knowledge:revision", str(_evidence.REVISION))
             db.put(conn, "knowledge:inputs", db.fingerprint(batch.knowledge))
             db.put(conn, _evidence.PUBLISHED, prepared.published)
@@ -1526,6 +1525,7 @@ def commit_sync(
         u,
         a,
         u + a,
+        publication=plan.publication,
     )
 
 

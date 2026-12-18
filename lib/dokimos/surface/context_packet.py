@@ -115,6 +115,7 @@ class _MapState(NamedTuple):
     kind: Literal["synced", "saved", "fallback", "stale", "missing"]
     warning: str = ""
     counts: str = ""
+    synced: store.SyncResult | None = None
 
     def footer(self, saved_ms: int | None, cfg: WorkspaceConfig) -> str:
         return (
@@ -146,14 +147,14 @@ def _sync(
     if stats.withheld_tests:
         counts += f" withheld_tests={stats.withheld_tests}"
     warning = counts if stats.warnings or stats.withheld_tests else ""
-    return _MapState("synced", warning, f"parsed={stats.parsed} reused={stats.reused}")
+    return _MapState("synced", warning, f"parsed={stats.parsed} reused={stats.reused}", stats)
 
 
 def _read_map(
     conn: sqlite3.Connection, config: WorkspaceConfig, state: _MapState, targets: list[str], query: str
 ) -> tuple[_MapState, store.PacketMap | None]:
     try:
-        result = store.read_packet(conn, config, targets, query=query)
+        result = store.read_packet(conn, config, targets, query=query, synced=state.synced)
     except (store.MapRefreshRequired, store.IncompatibleMap) as exc:
         if state.kind == "synced":
             raise
@@ -248,7 +249,7 @@ def packet(
 
 
 def saved_context(conn: sqlite3.Connection, config: WorkspaceConfig, target: str) -> str:
-    """Render a route or symbol using only the caller's read-only snapshot."""
+    """Render a route, symbol or file using only the caller's read-only snapshot."""
     return _render(conn, config, Ticket(target, "", "", ""), target, "", None, [], _MapState("saved"))
 
 

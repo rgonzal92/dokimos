@@ -31,7 +31,9 @@ def test_multilanguage_sync(tmp_path: Path) -> None:
     history(tmp_path / "web")
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
         counts = sync.sync_repos(conn, cfg.repos)
+        assert counts.publication and counts.publication.roots == {r.id: Path(r.root) for r in cfg.repos}
         assert counts == store.SyncResult(
+            publication=counts.publication,
             parsed=8,
             history_refreshed=True,
             reused=0,

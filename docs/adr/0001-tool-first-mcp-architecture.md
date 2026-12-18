@@ -20,7 +20,7 @@ Intent Locators reduce repeated page inspection. Dynamic references may still re
 
 ## Amendment (2026-12-17)
 
-`dokimos mcp` also exposes one strictly read-only `map_query` tool (`find`, `trace`, `impact`, `unresolved`, `context`) over the existing stdio connection so warm lookup queries avoid repeated Python and launcher startup overhead. `map_query` reads saved map data exclusively through bounded `db.snapshot()` connections on a worker thread, never mutates `state.db`, and never launches Playwright (which remains lazy until a `browser_*` call arrives). For routes and symbols, `context` renders the same Context Packet as the offline command
+`dokimos mcp` also exposes one strictly read-only `map_query` tool (`find`, `trace`, `impact`, `unresolved`, `context`) over the existing stdio connection so warm lookup queries avoid repeated Python and launcher startup overhead. `map_query` reads saved map data exclusively through bounded `db.snapshot()` connections on a worker thread, never mutates `state.db`, and never launches Playwright (which remains lazy until a `browser_*` call arrives). For routes, symbols and relative or repository-qualified file paths, `context` renders the same Context Packet as the offline command
 `context --no-sync`. It never syncs, starts Git or contacts Jira. Ticket and diff requests stay on the CLI.
 
 ## Amendment: passive observation

@@ -7,8 +7,9 @@ import msgspec
 
 from dokimos.core.config import WorkspaceConfig
 from dokimos.store import codemap_store as store
-from dokimos.store.codemap_store import _graph, _impact
-from dokimos.store.codemap_store._evidence import DEFAULT_ENV, Entry
+from dokimos.store import db
+from dokimos.store.codemap_store import _impact
+from dokimos.store.codemap_store._evidence import GENERATION, Entry, read_entries
 from dokimos.store.codemap_store._pages import Impact
 
 
@@ -52,11 +53,21 @@ def compute_impact(
 
 
 def read_packet(
-    conn: sqlite3.Connection, cfg: WorkspaceConfig, targets: list[str], *, query: str = ""
+    conn: sqlite3.Connection,
+    cfg: WorkspaceConfig,
+    targets: list[str],
+    *,
+    query: str = "",
+    synced: store.SyncResult | None = None,
 ) -> PacketMap:
     """Read together under the caller's snapshot, including any ranked keyword lookup."""
+    publication = synced.publication if synced else None
+    published = None
     try:
-        _, roots = store.check_workspace(conn, cfg)
+        if publication and publication.generation == db.meta(conn, GENERATION):
+            roots, published = publication.roots, publication.active
+        else:
+            _, roots = store.check_workspace(conn, cfg)
     except store.MapRefreshRequired:
         raise
     except (ValueError, OSError, sqlite3.Error) as exc:
@@ -65,7 +76,7 @@ def read_packet(
         raise IncompatibleMap("No compatible saved map") from exc
     notice = ""
     try:
-        entries = _graph._declarations(conn, cfg, roots, DEFAULT_ENV)[0]
+        entries = read_entries(conn, cfg, roots, published=published)[0]
     except (ValueError, OSError):
         entries, notice = [], "Declarations unreadable. Run trace."
     impact = _impact.compute_impact(conn, targets, declared=entries, packet=True) if targets else Impact()
