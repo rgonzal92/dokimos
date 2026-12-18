@@ -13,7 +13,7 @@ import subprocess
 import sys
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -34,6 +34,7 @@ from dokimos.core.files import personal_storage
 from dokimos.core.models import Act, MacroStep, Reset, Snapshot
 from dokimos.surface import build_info, mcp_server
 from mcp_client import connect, plugin_command
+from profile_lock import simulated_lock
 from synthetic_app import serve, snapshot_id_of, system_browser
 
 SETTINGS = Path(".dokimos/config.toml")
@@ -100,14 +101,10 @@ def test_profile_and_offline_status() -> None:
         with auth.profile(normal, True) as other:
             assert path != other
     check("UNCHECKED")
-    marker = path / "SingletonLock"
-    marker.symlink_to("inert-test-marker")
-    try:
+    with simulated_lock(path, "inert-test-marker") as marker:
         check("LOCK_PRESENT")
         with auth.profile(normal) as other:
             assert other != path and marker.is_symlink()
-    finally:
-        marker.unlink()
 
 
 @pytest.mark.asyncio
@@ -166,14 +163,10 @@ async def test_uncertain_start_and_release(monkeypatch: pytest.MonkeyPatch) -> N
     with auth.profile(cfg, True) as path:
         with pytest.raises(ValueError, match="BUSY"):
             await Client(cfg, host=no_start).call(Request("status"))
-    marker = path / "SingletonLock"
-    marker.symlink_to("fixture")
-    try:
+    with simulated_lock(path, "fixture") as marker:
         with pytest.raises(ValueError, match="LOCK_PRESENT"):
             await Client(cfg, host=no_start).call(Request("status"))
         assert marker.readlink() == Path("fixture")
-    finally:
-        marker.unlink()
     record = Record(Identity.current(cfg, "build"), Process.read(os.getpid()))
     for observed in (True, False):
         reg.publish(msgspec.structs.replace(record, chrome_exit_observed=observed))
@@ -1010,9 +1003,7 @@ async def test_shutdown_requires_observed_exit_and_absent_marker() -> None:
             await host.start_page(True, print)
             assert fake.profile is not None
             marker = fake.profile / "SingletonLock"
-            if leftover:
-                marker.symlink_to("test-only")
-            try:
+            with simulated_lock(fake.profile, "test-only") if leftover else nullcontext():
                 if observed and not leftover:
                     await host.shutdown()
                     assert not reg.record.exists()
@@ -1024,9 +1015,6 @@ async def test_shutdown_requires_observed_exit_and_absent_marker() -> None:
                     assert marker.is_symlink() == leftover
                     reg.forget()
                 assert fake.closed
-            finally:
-                if leftover:
-                    marker.unlink()
 
 
 async def command(*args: str) -> tuple[int, str]:

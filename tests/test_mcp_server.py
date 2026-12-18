@@ -15,6 +15,7 @@ from dokimos.browser.connection import Browser, BrowserInfo
 from dokimos.core.models import Act, Command, MacroStep, Outcome, Snapshot, StepResult
 from dokimos.surface import mcp_server
 from mcp_client import launch
+from profile_lock import simulated_lock
 from synthetic_app import snapshot_id_of
 
 pytestmark = pytest.mark.asyncio
@@ -543,7 +544,7 @@ async def test_profile_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         old.parent.mkdir()
         old.write_text("preserved")
         with auth.profile(settings, True) as path:
-            marker = path / "SingletonLock"
+            pass
 
         async def status(expected: str) -> None:
             proc = await asyncio.create_subprocess_exec(
@@ -559,15 +560,12 @@ async def test_profile_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
             assert proc.returncode == int(expected != "VALID")
 
         await client.tool("browser_reset", reload_auth=False)
-        marker.symlink_to("synthetic-99999999")
-        try:
+        with simulated_lock(path, "synthetic-99999999") as marker:
             await status("LOCK_PRESENT. Owner unknown.")
             error = await client.tool("browser_reset", error=True)
             assert error.startswith("LOCK_PRESENT. Owner unknown.")
             assert "synthetic" not in error and "BUSY" not in error
             assert str(marker.readlink()) == "synthetic-99999999"
-        finally:
-            marker.unlink()
         saved = await client.tool("browser_reset")
         assert "Saved profile" in saved and "Agency selection" in saved
         info = check_usage(await client.tool("browser_snapshot", info_only=True))

@@ -7,6 +7,7 @@ import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -16,6 +17,7 @@ from playwright.async_api import BrowserContext, Error
 from dokimos.browser import auth, locators
 from dokimos.core.config import App, Browser, WorkspaceConfig
 from dokimos.core.files import personal_storage
+from profile_lock import simulated_lock
 
 APP = App("https://app.example.test", auth_hosts=("login.example.test",))
 CFG = WorkspaceConfig(APP)
@@ -145,25 +147,48 @@ def test_offline_cli() -> None:
         assert not auth.control("status", CFG, live=True, driver=driver).ok
         assert not opened
     check("UNCHECKED")
-    lock = path / "SingletonLock"
-    lock.symlink_to("external")
-    try:
+    with simulated_lock(path, "external") as lock:
         check("LOCK_PRESENT")
         assert lock.is_symlink()
         assert lock.readlink() == Path("external")
-    finally:
-        lock.unlink()
+
+
+@pytest.mark.parametrize("target", ["external", None])
+def test_simulated_lock_cleanup(tmp_path: Path, target: str | None) -> None:
+    marker = tmp_path / "SingletonLock"
+    with pytest.raises(AssertionError, match="deliberate failure"), simulated_lock(tmp_path, target):
+        assert marker.exists(follow_symlinks=False)
+        raise AssertionError("deliberate failure")
+    assert not marker.exists(follow_symlinks=False)
+
+    with simulated_lock(tmp_path, target):
+        before = marker.lstat()
+        with pytest.raises(FileExistsError), simulated_lock(tmp_path, None):
+            pytest.fail("overwrote a pre-existing lock")
+        assert marker.lstat() == before
+    assert not marker.exists(follow_symlinks=False)
+
+
+@pytest.mark.parametrize("target", ["external", None])
+def test_simulated_lock_preserves_replacement(tmp_path: Path, target: str | None) -> None:
+    with TemporaryDirectory(dir=tmp_path) as folder:
+        with simulated_lock(Path(folder), target) as marker:
+            marker.unlink()
+            if target is None:
+                marker.write_text("external")
+            else:
+                marker.symlink_to(target)
+        if target is None:
+            assert marker.read_text() == "external"
+        else:
+            assert marker.readlink() == Path(target)
 
 
 @pytest.mark.parametrize("target", ["foreign-12345", "malformed", None])
 def test_unverified_lock(target: str | None) -> None:
     with auth.profile(CFG, True) as path:
-        lock = path / "SingletonLock"
-    if target is None:
-        lock.write_text("private")
-    else:
-        lock.symlink_to(target)
-    try:
+        pass
+    with simulated_lock(path, target) as lock:
         opened, driver = _fail_if_opened()
         for action in ("status", "login"):
             result = auth.control(action, CFG, live=True, driver=driver)
@@ -176,8 +201,6 @@ def test_unverified_lock(target: str | None) -> None:
             assert lock.read_text() == "private"
         else:
             assert str(lock.readlink()) == target
-    finally:
-        lock.unlink()
 
 
 def test_status_rejects_unsafe_profile() -> None:

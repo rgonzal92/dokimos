@@ -19,6 +19,7 @@ from diagnostics import record
 from dokimos.core.models import Finding, Locator
 from dokimos.store import db, findings, navigation
 from dokimos.surface import cli
+from profile_lock import simulated_lock
 
 
 @pytest.fixture
@@ -411,12 +412,8 @@ def test_doctor_saved_profile(workspace: Path) -> None:
     with profile(load_config(), create=True) as folder:
         assert "Saved Profile BUSY" in run("doctor")
     assert "Saved Profile UNCHECKED" in run("doctor")
-    lock = folder / "SingletonLock"
-    lock.symlink_to("external")
-    try:
+    with simulated_lock(folder, "external"):
         assert "Saved Profile LOCK_PRESENT" in run("doctor")
-    finally:
-        lock.unlink()
 
 
 @pytest.mark.parametrize("symlink", [True, False])
