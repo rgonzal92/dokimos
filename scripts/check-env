@@ -1,0 +1,50 @@
+#!/bin/sh
+set -eu
+CDPATH='' cd -P "$(dirname "$0")/.."
+env=${UV_PROJECT_ENVIRONMENT:-.venv}
+bin=$env/bin
+fail() {
+    echo "$1" >&2
+    echo "Choose an unused UV_PROJECT_ENVIRONMENT for this checkout and run uv sync --locked." >&2
+    exit 1
+}
+
+for tool in uv git python3; do
+    command -v "$tool" >/dev/null || { echo "Install $tool and put it on PATH." >&2; exit 1; }
+done
+for tool in python pytest ruff mypy pylint vulture mutmut dokimos; do
+    [ -f "$bin/$tool" ] && [ -x "$bin/$tool" ] || fail "Missing executable $bin/$tool."
+done
+
+export PYTHONDONTWRITEBYTECODE=1
+unset PYTHONPATH PYTEST_ADDOPTS
+"$bin/python" -I -B -c 'import sys; sys.exit(sys.version_info < (3, 12))' ||
+    fail "Expected Python 3.12+ at $bin/python."
+uv sync --check --locked --offline --no-python-downloads --inexact --dev --no-cache ||
+    fail "Check the locked dependencies in $env against uv.lock."
+for browser in google-chrome google-chrome-stable microsoft-edge chromium chromium-browser; do
+    command -v "$browser" >/dev/null && break
+done
+command -v "$browser" >/dev/null || { echo "Install Chrome, Edge or Chromium for browser tests." >&2; exit 1; }
+"$bin/pytest" -q -p no:cacheprovider tests/test_core_and_budgets.py::test_tests_import_this_checkout ||
+    fail "$bin/pytest could not verify this checkout in tests and subprocesses."
+
+# Observe the installed launcher's own imports without putting this checkout on its search path.
+probe=$(mktemp -d)
+trap 'rm -f "$probe/sitecustomize.py" "$probe/source"; rmdir "$probe"' EXIT
+cat > "$probe/sitecustomize.py" <<'PY'
+import atexit
+import sys
+from pathlib import Path
+
+@atexit.register
+def report():
+    module = sys.modules.get("dokimos.surface.cli")
+    if module:
+        Path(__file__).with_name("source").write_text(str(Path(module.__file__).resolve()))
+PY
+PYTHONPATH="$probe" "$bin/dokimos" --help >/dev/null || fail "Cannot run $bin/dokimos."
+[ -s "$probe/source" ] || fail "Could not verify which checkout $bin/dokimos loads."
+source=$(cat "$probe/source")
+[ "$source" = "$PWD/lib/dokimos/surface/cli.py" ] || fail "$bin/dokimos loads $source instead of $PWD."
+echo "$env is ready for $PWD."
