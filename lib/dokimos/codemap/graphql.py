@@ -3,7 +3,7 @@
 from dokimos.core.models import Symbol
 
 
-def extract(source: str, offset: int = 0) -> list[Symbol]:
+def extract(source: str, offset: int = 0, *, named_only: bool = False) -> list[Symbol]:
     from graphql import (
         EnumTypeDefinitionNode,
         FieldNode,
@@ -34,7 +34,7 @@ def extract(source: str, offset: int = 0) -> list[Symbol]:
         return [Symbol("unresolved", "GraphQL", offset + 1, reason="GraphQL parse failure")]
     for definition in document.definitions:
         line = offset + (definition.loc.start_token.line if definition.loc else 1)
-        if isinstance(definition, OperationDefinitionNode):
+        if isinstance(definition, OperationDefinitionNode) and (definition.name or not named_only):
             name = definition.name.value if definition.name else f"anonymous_{line}"
             item = Symbol(
                 "operation", name, line, aliases=[name + "Document"], category=definition.operation.value

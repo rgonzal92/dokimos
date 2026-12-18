@@ -28,11 +28,13 @@ from dokimos.store.codemap_store import SyncResult as SyncResult
 type GitRunner = Callable[..., str | None]
 
 EXTRACTION_REVISION = 6
+_GIT_INPUTS = ("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ".")
 _HISTORY = ("log", "--since=30 days ago", "--format=", "--name-only", "-z", "--relative", "--", ".")
 SKIP = {".git", ".dokimos", "node_modules", "dist", "build", "bin", "obj", ".venv"}
 SUFFIXES = {".ts", ".tsx", ".js", ".jsx", ".cs", ".graphql", ".gql"}
 _TS_SUFFIXES = frozenset({".ts", ".tsx", ".js", ".jsx"})
 ASSETS = {".json", ".svg", ".png"}
+_CONFIG_FILE = re.compile(r"(ts|js)config(?:\..+)?\.json")
 _RACY_WINDOW_NS = 2_000_000_000
 _UNSET = object()
 _MOD_DECODER = msgspec.json.Decoder(ts.Module)
@@ -136,14 +138,10 @@ def _walk_scandir(root_str: str) -> Iterator[tuple[str, str, os.stat_result]]:
             except OSError:
                 continue
             mode = info.st_mode
-            if stat.S_ISREG(mode) or (stat.S_ISLNK(mode) and config_file(name)):
+            if stat.S_ISREG(mode) or (stat.S_ISLNK(mode) and _CONFIG_FILE.fullmatch(name)):
                 yield prefix + name, entry.path, info
         for item in reversed(dirs):
             stack.append(item)
-
-
-def config_file(name: str) -> bool:
-    return bool(re.fullmatch(r"(ts|js)config(?:\..+)?\.json", name))
 
 
 def _present(file: Path) -> bool:
@@ -158,11 +156,7 @@ def _present(file: Path) -> bool:
 def _scan(
     root: Path, run_git: GitRunner | None = None, *, tracked: str | None | object = _UNSET
 ) -> Iterator[tuple[str, str, os.stat_result]]:
-    raw = (
-        (run_git or git)(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ".")
-        if tracked is _UNSET
-        else tracked
-    )
+    raw = (run_git or git)(root, *_GIT_INPUTS) if tracked is _UNSET else tracked
     root_str = str(root)
     if not isinstance(raw, str):
         yield from _walk_scandir(root_str)
@@ -192,7 +186,7 @@ def _scan(
         except FileNotFoundError:
             continue
         mode = info.st_mode
-        if stat.S_ISREG(mode) or (stat.S_ISLNK(mode) and config_file(os.path.basename(file))):
+        if stat.S_ISREG(mode) or (stat.S_ISLNK(mode) and _CONFIG_FILE.fullmatch(os.path.basename(file))):
             yield path, file, info
 
 
@@ -202,6 +196,18 @@ def _inputs(root: Path, run_git: GitRunner | None = None) -> Iterator[str]:
 
 def _test(path: str, role: str) -> bool:
     return not path.endswith((".cs", ".graphql", ".gql")) and (role == "tests" or ".spec." in path)
+
+
+def _withheld(path: str) -> bool:
+    return private(path) or mask(path) != path or ".." in Path(path).parts
+
+
+def untracked_sources(repo: Repo, run_git: GitRunner) -> Iterator[str]:
+    root = Path(repo.root).expanduser().resolve()
+    raw = run_git(root, "ls-files", "-z", "--others", "--exclude-standard", "--", ".")
+    for path, _, _ in _scan(root, tracked=raw or ""):
+        if os.path.splitext(path)[1] in SUFFIXES and not (_test(path, repo.role) and _withheld(path)):
+            yield path
 
 
 def parse_file(path: str, role: str, source: str) -> tuple[list[Symbol], store.Seeds, int]:
@@ -275,7 +281,7 @@ def sync_repos(
     def _repo_git(item: tuple[Repo, Path]) -> tuple[str | None, str | None]:
         _, root = item
         head = git_fn(root, "rev-parse", "HEAD")
-        tracked = git_fn(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ".")
+        tracked = git_fn(root, *_GIT_INPUTS)
         return head, tracked
 
     for (repo, root), (head_sha, tracked) in zip(resolved, _parallel_map(resolved, _repo_git), strict=True):
@@ -308,7 +314,7 @@ def sync_repos(
             cur_stat = (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
             versions[file] = cur_stat
             ext = os.path.splitext(path)[1]
-            if ext in ASSETS and not config_file(os.path.basename(path)):
+            if ext in ASSETS and not _CONFIG_FILE.fullmatch(os.path.basename(path)):
                 assets.add(path)
                 batch.configs.append((repo.id, path, "asset"))
                 repo_configs.append((path, "asset"))
@@ -324,7 +330,7 @@ def sync_repos(
                 settings[path] = data if len(data) <= 262144 else b""
                 continue
             test = _test(path, repo.role)
-            if test and (private(path) or mask(path) != path or ".." in Path(path).parts):
+            if test and _withheld(path):
                 withheld_tests += 1
                 continue
             repo_stats[path] = cur_stat

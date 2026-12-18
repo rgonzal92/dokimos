@@ -121,15 +121,15 @@
   "lines": 43
  },
  "lib/dokimos/codemap/ts/_extract.py": {
-  "lines": 660
+  "lines": 612
  },
  "lib/dokimos/codemap/ts/_extract.py::extract_root": {
   "complexity": 27,
   "lines": 99
  },
  "lib/dokimos/codemap/ts/_extract.py::extract_root.walk": {
-  "complexity": 97,
-  "lines": 390,
+  "complexity": 93,
+  "lines": 378,
   "params": 13
  },
  "lib/dokimos/codemap/ts/_modules.py": {
@@ -222,7 +222,7 @@
   "params": 7
  },
  "lib/dokimos/store/codemap_store/_impact.py": {
-  "lines": 640
+  "lines": 635
  },
  "lib/dokimos/store/codemap_store/_impact.py::_ImpactRun.format_chain": {
   "complexity": 14,
@@ -238,7 +238,7 @@
  },
  "lib/dokimos/store/codemap_store/_impact.py::compute_impact": {
   "complexity": 43,
-  "lines": 214
+  "lines": 209
  },
  "lib/dokimos/surface/cli.py::_doctor": {
   "complexity": 12,
