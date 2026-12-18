@@ -593,3 +593,13 @@ position=1
             load_config(path)
     path.write_text(base)
     assert not load_config(path).field_state
+
+
+def test_settings_cache_rejects_file_after_oversized_edit(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text('[app]\nbase_url="https://app.example.test"\n')
+    load_config(path)
+    with path.open("a") as stream:
+        stream.write("#" * 1_048_576)
+    with pytest.raises(ValueError, match="too large"):
+        load_config(path)
