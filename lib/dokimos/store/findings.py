@@ -31,6 +31,12 @@ def _fingerprint(conn: sqlite3.Connection, route: str | None, values: dict[str, 
     return blake3(msgspec.json.encode(key)).hexdigest()
 
 
+def finding_route(conn: sqlite3.Connection, value: str) -> str | None:
+    path, _, fragment = value.partition("#")
+    route = mapped_route(conn, path)
+    return route + "#" + fragment if route and fragment else route
+
+
 def add_finding(conn: sqlite3.Connection, finding: Finding) -> str:
     values = {
         k: mask(v).strip() if isinstance(v, str) else v for k, v in msgspec.structs.asdict(finding).items()
@@ -39,10 +45,7 @@ def add_finding(conn: sqlite3.Connection, finding: Finding) -> str:
         raise ValueError("A route, title, symptom and severity are required")
     if finding.http_status is not None and not 100 <= finding.http_status <= 599:
         raise ValueError("Expected an HTTP status between 100 and 599")
-    path, _, fragment = values["route"].partition("#")
-    route = mapped_route(conn, path)
-    if route and fragment:
-        route += "#" + fragment
+    route = finding_route(conn, values["route"])
     if values["endpoint"]:
         values["endpoint"] = _endpoint(values["endpoint"])
     fingerprint = _fingerprint(conn, route, values)
@@ -98,8 +101,13 @@ def search_findings(conn: sqlite3.Connection, query: str) -> list[sqlite3.Row]:
     ).fetchall()
 
 
-def open_findings_for_page(conn: sqlite3.Connection, page_id: int, limit: int = 5) -> list[tuple[str, str]]:
-    sql = _FINDINGS + " WHERE p.page_id=? AND status='OPEN' ORDER BY last_seen_ms DESC LIMIT ?"
-    return [
-        (row["finding_id"], row["title"]) for row in conn.execute(sql, (legacy_routes(conn), page_id, limit))
-    ]
+def open_findings_for_page(
+    conn: sqlite3.Connection, route: str, limit: int, offset: int = 0
+) -> list[sqlite3.Row]:
+    sql = (
+        _FINDINGS
+        + """
+        WHERE p.route_pattern=? AND status='OPEN'
+        ORDER BY last_seen_ms DESC, f.id DESC LIMIT ? OFFSET ?"""
+    )
+    return conn.execute(sql, (legacy_routes(conn), route, limit, offset)).fetchall()
