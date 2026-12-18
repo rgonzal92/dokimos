@@ -180,7 +180,10 @@ async def test_conversation(tmp_path: Path) -> None:
         act_properties = tools[0]["inputSchema"]["properties"]
         for key in ("snapshot_id", "scope", "find"):
             assert act_properties[key] == {"type": "string"}
-        assert "check" in act_properties["steps"]["items"]["properties"]["op"]["enum"]
+        assert {"check", "hover", "back", "reload"} <= set(
+            act_properties["steps"]["items"]["properties"]["op"]["enum"]
+        )
+        assert act_properties["burst"] == {"type": "boolean"}
         assert len(msgspec.json.encode(tools)) < TOOL_BUDGET
         info = check_usage(await client.tool("browser_snapshot", info_only=True))
         assert "info_only" in info and info.endswith("\npage=none")
@@ -217,7 +220,9 @@ async def test_conversation(tmp_path: Path) -> None:
         advertised = reset.splitlines()[0].split(" snapshot=")[1].split(",")
         expected = ["scope", "cursor", "max_lines", "find", "info_only", "snapshot_id"]
         assert advertised == list(schema["properties"]) == expected
-        assert "act=field_state,check,scroll,snapshot,snapshot_id,scope,find " in reset
+        assert (
+            "act=field_state,check,scroll,snapshot,snapshot_id,scope,find,hover,back,reload,burst " in reset
+        )
         assert "Inside" not in await client.tool("browser_snapshot")
         await client.tool("browser_act", steps=steps[:1])
         assert "warm" not in await client.tool("browser_act", steps=read)

@@ -9,7 +9,7 @@ from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, suppress
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import parse_qsl, urljoin, urlsplit
 
 import msgspec
 from playwright.async_api import Error, Page
@@ -20,7 +20,7 @@ from dokimos.browser.monitors import Monitor
 from dokimos.browser.snapshot import Snapshot as View
 from dokimos.core.config import FieldRule, WorkspaceConfig, load_config
 from dokimos.core.models import Act, MacroStep, Outcome, Snapshot, StepResult, opt_str
-from dokimos.core.sanitize import fence, mask
+from dokimos.core.sanitize import fence, mask, private
 from dokimos.store import db
 from dokimos.store import navigation as nav
 
@@ -52,6 +52,10 @@ def validate_act(cmd: Act) -> str | None:
         raise ValueError("Use 1 to 20 steps and a simple run ID.")
     if not cmd.snapshot and (cmd.scope is not None or cmd.find is not None):
         return "Use snapshot=true for find or scope. For actions use steps[i].scope."
+    if cmd.burst and any(
+        step.op == "eval" or (step.op == "press" and not (step.target or "").strip()) for step in cmd.steps
+    ):
+        return "Burst requires scoped actions. Omit scripts and unscoped keys."
     if any(step.op == "scroll" for step in cmd.steps):
         step = cmd.steps[0]
         if (
@@ -82,6 +86,8 @@ def _validate_steps(steps: list[MacroStep]) -> str | None:
         blank, scope, val = not (step.target or "").strip(), opt_str(step.scope), opt_str(step.value)
         if step.op == "goto" and (blank or scope is not None or val is not None):
             return "Put goto URL in target. Omit scope and value."
+        if step.op in ("back", "reload") and step != MacroStep(step.op):
+            return "Use back or reload without target, value, scope or save_as."
         if blank:
             if step.op == "wait":
                 return "Give wait a visible target like text:Details."
@@ -334,6 +340,8 @@ class LivePage:
             await target.element.wait_for(state="visible")
         elif step.op == "click":
             await target.element.click()
+        elif step.op == "hover":
+            await target.element.hover()
         elif val is None:
             raise ValueError("This step requires a value.")
         elif step.op == "fill":
@@ -363,7 +371,7 @@ class LivePage:
     async def _settle(self, op: str, steps: list[MacroStep], *, last: bool) -> None:
         if op != "wait" and (
             self._monitor.busy
-            or op in ("goto", "click", "press", "eval")
+            or op in ("goto", "click", "press", "eval", "hover", "back", "reload")
             or (last and any(step.op != "check" for step in steps))
         ):
             await self._monitor.settle()
@@ -382,6 +390,37 @@ class LivePage:
             if not self.health_error(check_tab=False):
                 return await asyncio.to_thread(_save_png, run_id, "fail" if error else "step", png)
         return None
+
+    async def _history_action(self, op: str) -> None:
+        destination = self.page.url
+        if op == "back":
+            cdp = await self.page.context.new_cdp_session(self.page)
+            try:
+                history = await cdp.send("Page.getNavigationHistory", timeout=4000)
+            finally:
+                await cdp.detach()
+            index = history["currentIndex"]
+            destination = history["entries"][index - 1]["url"] if index else ""
+        if not self.cfg.app.allowed(destination):
+            raise ValueError("Navigation blocked. Destination must be inside the configured application.")
+        await self._check_page()
+        if op == "back":
+            await self.page.go_back(wait_until="domcontentloaded")
+        else:
+            await self.page.reload(wait_until="domcontentloaded")
+
+    def _query_keys(self) -> tuple[str, ...] | msgspec.UnsetType:
+        if not self.cfg.app.allowed(self.page.url):
+            return msgspec.UNSET
+        query = urlsplit(self.page.url).query
+        if len(query) > 8192:
+            return msgspec.UNSET
+        keys = {
+            key
+            for key, _ in parse_qsl(query, keep_blank_values=True)
+            if re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,49}", key) and not private(key) and mask(key) == key
+        }
+        return tuple(sorted(keys)) or msgspec.UNSET
 
     async def _execute(self, cmd: Act) -> StepResult:
         self._view.begin_fill_batch(cmd.run_id)
@@ -408,6 +447,8 @@ class LivePage:
                         if not step.target or not self.cfg.app.allowed(dest):
                             raise ValueError("Navigation blocked. Use a configured application URL.")
                         await self.page.goto(dest, wait_until="domcontentloaded")
+                    elif step.op in ("back", "reload"):
+                        await self._history_action(step.op)
                     elif step.op == "eval":
                         script = val or step.target
                         if not script:
@@ -424,7 +465,8 @@ class LivePage:
                             cache.append((position, outcome, mask(intent)))
                             if outcome == "healed":
                                 healed.append(intent)
-                    await self._settle(step.op, cmd.steps, last=position == len(cmd.steps))
+                    if not cmd.burst:
+                        await self._settle(step.op, cmd.steps, last=position == len(cmd.steps))
                     await self._check_page(check_tab=False)
                     url, route, page_id = self._current_location()
                     completed += 1
@@ -433,7 +475,7 @@ class LivePage:
             except ValueError as exc:
                 error = str(exc)
                 check_failed = isinstance(exc, locators.CheckFailed)
-                if check_failed:
+                if check_failed and not cmd.burst:
                     await self._settle("check", cmd.steps[:completed], last=True)
             except (BrowserTimeout, TimeoutError):
                 error = self._timeout_hint(step)
@@ -443,6 +485,9 @@ class LivePage:
                     if "selector" in str(exc).lower()
                     else "Browser step failed. Take a new snapshot."
                 )
+            if cmd.burst:
+                await self._monitor.settle()
+                await self._view.check_documents()
             error = (
                 (await self._resolve_401()) or self.health_error(check_url=False, check_tab=False) or error
             )
@@ -480,4 +525,5 @@ class LivePage:
             cache=tuple(cache),
             snapshot=snap_text,
             check_failed=check_failed or msgspec.UNSET,
+            query_keys=self._query_keys() if url and not self.expired else msgspec.UNSET,
         )
