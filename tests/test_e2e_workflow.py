@@ -1109,3 +1109,24 @@ def test_case_intent_and_comparison_evidence() -> None:
         assert pair in plan
     assert "independently verified" in run and "redacted" in run
     assert "independent browser verdicts" in run and "hidden-only" in run
+
+
+def test_ticket_planning_checks_for_missing_views_before_selecting_cases() -> None:
+    skills = ROOT / "skills"
+    shortcut = (skills / "test/SKILL.md").read_text()
+    planner = (skills / "generate-regression/SKILL.md").read_text()
+    guide = (skills / "test/verification.md").read_text().split("## Missing ticket screens", 1)[1]
+    assert "follow it for this ticket" in shortcut
+    assert planner.index("compare each named screen and critical behavior") < planner.index(
+        "Rank all Test Cases"
+    )
+    for requirement in (
+        "spend zero extra lookups",
+        "at most one of the existing lookups",
+        "highest-risk omission",
+        "Trace an explicit route, or Find a distinctive screen name",
+        "Count failures",
+        "application citation",
+        "ambiguous and budget-exhausted omissions as Gaps",
+    ):
+        assert requirement in guide

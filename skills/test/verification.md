@@ -13,6 +13,10 @@ Read this once for ticket tests and cross-view exploration. Count the read as ov
 | Confirmed R1 via alias → wrapper → column | /catalog, detail open | Short label in the ready cell | C1 PLANNED |
 | R1 via dynamic lookup | Unknown route | Same if applicable | C2 BLOCKED |
 
+## Missing ticket screens
+
+If Affected Views covers the named screens and critical behaviors, spend zero extra lookups. Otherwise use at most one of the existing lookups on the highest-risk omission. Trace an explicit route, or Find a distinctive screen name when no route is known. Count failures against the same budget. Add a screen or a restriction only when the result gives a defensible application citation. Record unresolved, ambiguous and budget-exhausted omissions as Gaps. Keep the existing case, lookup and source-read limits.
+
 ## Context Packet Gaps
 
 Stop if `--diff` fails and report the reason. Otherwise record every Context Packet Gap in the Test Plan or Run Report, including incomplete Git comparisons, missing history and Workspace warnings. Keep keyword-only matches tentative. If a Gap leaves a Test Case without a confirmed rule or prerequisite, withhold its verdict. Continue independent cases. With unresolved Gaps, never give overall PASS.
