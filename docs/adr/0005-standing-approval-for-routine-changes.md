@@ -12,10 +12,15 @@ Every other Live Effect still needs a live answer. That includes deleting, sendi
 save that also does one of these. The run finishes every other case first, then asks once about the rest. An
 unexpected change blocks its case.
 
-Setup shows the exact text and writes it to the private project settings after the user confirms. Planning and
-runs never change it.
+Setup saves the approval in the private project settings after the user confirms. Planning and runs never change it.
 
 A shared browser has no Standing Approval, because ADR-0002 says later clients inherit no approvals.
+
+## Amendment (2026-12-18)
+
+Setup gathers the optional Standing Approval with the other Workspace settings and proposes one edit to
+`.dokimos/config.toml`. The Guard asks before every settings edit. Its edit diff lets the user confirm the
+exact `[standing_approval]` text, so setup skips the duplicate confirmation in chat.
 
 ## Considered options
 

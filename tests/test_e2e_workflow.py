@@ -58,8 +58,7 @@ def test_plugin_contract(tmp_path: Path) -> None:
     setup = (ROOT / "skills/setup/SKILL.md").read_text()
     assert "disable-model-invocation: true" in setup and len(setup.splitlines()) < 60
     assert LAUNCHER in setup and "allowed-tools" not in setup
-    assert setup.index("--check") < setup.index("explicit approval") < setup.index("--install")
-    assert setup.index("--install") < setup.index("new conversation") < setup.index("`doctor`")
+    assert setup.index("--install") < setup.index("`init`") < setup.index("`doctor`")
     assert setup.index("`doctor`") < setup.index("reload_auth=false")
     assert setup.index("View tools") < setup.index("Stop on continued mismatch")
     for rule in (
@@ -182,6 +181,20 @@ def test_plugin_contract(tmp_path: Path) -> None:
     }
 
 
+def test_setup_installation() -> None:
+    setup = (ROOT / "skills/setup/SKILL.md").read_text()
+    install, local = setup.split("## 2.")
+    assert install.count("--check") == 1
+    before, after = install.split("--install <hash>")
+    assert (
+        before.index("--check") < before.index("APPROVAL_REQUIRED <hash>") < before.index("explicit approval")
+    )
+    assert "fresh approval" in after and "`READY`" in after and "same conversation" in after
+    assert "new conversation" not in setup.split("## 3.")[0]
+    assert "WSLg" not in install and "executable" not in install
+    assert "browser executable" in local and "native Linux" in local
+
+
 def test_setup_verification_scope() -> None:
     setup = (ROOT / "skills/setup/SKILL.md").read_text()
     before = setup.split("reload_auth=false")[0]
@@ -195,14 +208,28 @@ def test_setup_verification_scope() -> None:
     assert "It proves no sign-in." in setup and "proves no sign-in or page state" not in setup
 
 
-def test_setup_standing_approval() -> None:
+def test_setup_workspace_settings() -> None:
     setup = (ROOT / "skills/setup/SKILL.md").read_text()
     example = (ROOT / "lib/dokimos/config.example.toml").read_text()
-    step = setup[setup.index("Standing Approval") : setup.index("`doctor`")]
-    for phrase in ("Agency", "role", "save, create or edit", "exact `[standing_approval]` text", "confirms"):
-        assert phrase in step
-    assert step.index("exact") < step.index("confirms") < step.index("write")
+    step = setup.split("## 2.")[1].split("## 3.")[0]
+    assert step.index("`init`") < step.index("Git excludes .dokimos/") < step.index("one turn")
+    assert "git check-ignore" not in step
+    settings, edit = step.split("one edit")
+    assert "staging URL, sign-in hosts, browser, source folders and roles" in settings
+    for phrase in (
+        "Shared Browser",
+        "Jira key",
+        "Standing Approval",
+        "Agency",
+        "optional test role",
+        "save, create or edit",
+    ):
+        assert phrase in settings
+    assert ".dokimos/config.toml" in edit and "Guard" in edit and "edit diff" in edit
+    assert "exact `[standing_approval]` text" in edit and "Skip separate chat confirmation" in edit
     assert "Never widen it" in step and "Shared Browser ignores" in step
+    assert "Run one check, `doctor --jira` if the user requested Jira, otherwise `doctor`" in edit
+    assert "edit diff" in example
     assert '# [standing_approval]\n# agency = "' in example and "# allow = [" in example
 
 
