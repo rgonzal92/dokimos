@@ -2547,3 +2547,71 @@ async def test_ui_check_private_values_and_expected_text(app: Harness) -> None:
         failed = await app.act([Step("check", target, value)])
         assert not failed.ok and "buried" not in str(failed) and "track" not in str(failed)
     assert not (await app.act([Step("check", "css:h1", "visible", save_as="alias")])).ok
+
+
+async def test_ui_check_private_seeds_and_absence(app: Harness) -> None:
+    await app.act([Step("goto", "/check-draft")])
+    await app.page.set_content("""
+        <form aria-label="Order"><input><input type="submit" value="Send"></form>
+        <div contenteditable><h2>Draft</h2></div>
+    """)
+    page = nav.ensure_page(app.conn, "/check-draft")
+    nav.upsert_locator(app.conn, SavedLocator(page, "draft", stable_selector="text:Draft"))
+    for target, value in (
+        ("draft", "visible"),
+        ("draft", "count=1"),
+        ("role:form:Order", "hidden"),
+        ("role:button:Send", "count=0"),
+        ("role:button:Other", "count=0"),
+    ):
+        assert not (await app.act([Step("check", target, value)])).ok
+    assert (await app.act([Step("check", "role:form:Order", "visible")])).ok
+
+
+async def test_ui_check_rejects_replaced_and_conflicting_identity(app: Harness) -> None:
+    await app.act([Step("goto", "/check-button")])
+    page = nav.ensure_page(app.conn, "/check-button")
+    nav.upsert_locator(
+        app.conn, SavedLocator(page, "save", test_id="save", aria_role="button", aria_name="Save")
+    )
+    await app.page.set_content('<button data-testid="save">Delete</button>')
+    assert not (await app.act([Step("check", "save", "visible")])).ok
+    await app.page.set_content('<button data-testid="save">Delete</button><button>Save</button>')
+    for value in ("hidden", "count=0"):
+        assert not (await app.act([Step("check", "save", value)])).ok
+
+
+async def test_ambiguous_frame_is_never_learned(app: Harness) -> None:
+    await app.act([Step("goto", "/ambiguous-frames")])
+    await app.page.set_content("""
+      <iframe srcdoc="<button>First</button>"></iframe>
+      <iframe srcdoc="<button>Second</button>"></iframe>
+    """)
+    await app.page.frame_locator("iframe").first.get_by_text("First").wait_for()
+    result = await app.act([Step("click", ref(await app.snapshot(), "button First"))])
+    assert result.ok and not result.cache
+    page = nav.ensure_page(app.conn, "/ambiguous-frames")
+    assert not nav.page_frame(app.conn, page) and not nav.list_locators(app.conn, page)
+
+
+async def test_reserved_ref_names_cannot_be_saved(app: Harness) -> None:
+    await app.act([Step("goto", "/save-control")])
+    await app.page.set_content('<button data-testid="e24" onclick="this.remove()">Save</button>')
+    result = await app.act([Step("click", "testid:e24", save_as="f1")])
+    assert not result.ok and await app.page.locator("button").count() == 1
+
+
+async def test_live_page_updates_after_source_sync(app: Harness, tmp_path: Path) -> None:
+    from dokimos.codemap.sync import sync_repos
+    from sample_code import workspace
+
+    cfg = workspace(tmp_path)
+    routes = tmp_path / "web/routes.tsx"
+    routes.write_text(
+        'const routes = [{path:"/devices/:deviceId",Component:Device}]; export function Device() {}'
+    )
+    sync_repos(app.conn, cfg.repos)
+    assert (await app.act([Step("goto", "/devices/new")])).matched_route == "/devices/:id"
+    routes.write_text(routes.read_text().replace(":deviceId", "new"))
+    sync_repos(app.conn, cfg.repos)
+    assert (await app.act([Step("wait", "testid:check")])).matched_route == "/devices/new"

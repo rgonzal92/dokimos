@@ -18,7 +18,7 @@ from dokimos.browser.snapshot import Snapshot
 from dokimos.core.config import WorkspaceConfig, load_config
 from dokimos.core.files import read_allowlist
 from dokimos.core.models import Locator, MacroStep, opt_str
-from dokimos.core.sanitize import NUMBER, fence, mask, private
+from dokimos.core.sanitize import NUMBER, fence, intent_name, mask, private
 from dokimos.store import db
 from dokimos.store import navigation as nav
 
@@ -98,7 +98,7 @@ def _frame(page: Page, chain: str) -> Page | FrameLocator:
     return root
 
 
-async def _owner_chain(element: Element) -> str:
+async def _owner_chain(element: Element) -> str | None:
     async with _disposed(await element.element_handle()) as handle:
         frame = await handle.owner_frame()
         selectors = []
@@ -112,6 +112,8 @@ async def _owner_chain(element: Element) -> str:
                     }
                     return 'iframe';
                 }""")
+                if await frame.parent_frame.locator(css).count() != 1:
+                    return None
             selectors.append(css)
             frame = frame.parent_frame
         return " >> ".join(reversed(selectors))
@@ -123,19 +125,33 @@ _SAFE_CSS = re.compile(
 )
 
 
-def _explicit(root: Page | FrameLocator | Element, target: str, checking: bool) -> Element:
-    if checking and target.startswith("css:") and not _SAFE_CSS.fullmatch(target[4:]):
+async def _explicit(root: Page | FrameLocator | Element, target: str, step: MacroStep) -> Element:
+    if step.op != "check":
+        return _target(root, target)
+    if target.startswith("css:") and not _SAFE_CSS.fullmatch(target[4:]):
         raise ValueError("Use a simple CSS selector for a UI check.")
     element = _target(root, target)
-    if checking and target.startswith(("text:", "role:")):
-        if mask(target) != target:
-            raise ValueError("Use a non-sensitive selector for a UI check.")
-        fields = f":is({_FIELDS})"
-        safe = f":not({fields}):not(:has({fields}))"
-        if target.startswith("role:"):
-            safe += ",:is(input:not([type=submit],[type=button],[type=reset]),textarea,select)"
-        return element.and_(root.locator(f":is({safe}):not({fields} *)"))
-    return element
+    if not target.startswith(("text:", "role:")):
+        return element
+    if mask(target) != target:
+        raise ValueError("Use a non-sensitive selector for a UI check.")
+    fields = f":is({_FIELDS})"
+    safe = f":not({fields}):not(:has({fields}))"
+    role = target.startswith("role:")
+    if role:
+        safe += ",:is(input:not([type=submit],[type=button],[type=reset]),textarea,select,[aria-label])"
+    safe = f":is({safe}):not({fields} *)"
+    if re.fullmatch(r"hidden|count=0+", opt_str(step.value) or ""):
+        if role:
+            excluded = _role(root, target.split(":")[1]).and_(root.locator(f":not({safe})"))
+        else:
+            excluded = root.locator(
+                "textarea,select,[contenteditable],[role=textbox],[role=spinbutton],"
+                "input:is([type=submit],[type=button],[type=reset])"
+            )
+        if await excluded.count():
+            raise ValueError("Use a test ID or simple CSS to check absence around private fields.")
+    return element.and_(root.locator(safe))
 
 
 def _target(root: Page | FrameLocator | Element, target: str) -> Element:
@@ -155,7 +171,7 @@ def _target(root: Page | FrameLocator | Element, target: str) -> Element:
 
 async def _resolve(
     view: Snapshot, conn: sqlite3.Connection, step: MacroStep, page_id: int
-) -> tuple[Element, Locator | None, bool | None, tuple[str, str] | None, str]:
+) -> tuple[Element, Locator | None, bool | None, tuple[str, str] | None, str | None]:
     target, scope = step.target or "", opt_str(step.scope)
     checking = step.op == "check"
     if resolved := view.resolve_ref(target, scope):
@@ -167,15 +183,15 @@ async def _resolve(
     root = view.root(scope, allow_iframe_owner=False)
     if checking and isinstance(root, Element) and await root.count() != 1:
         raise ValueError("UI check scope unavailable. Take a new snapshot.")
-    if target.partition(":")[0] in ("role", "text", "css", "testid"):
-        element = _explicit(root, target, checking)
+    if target.startswith(("role:", "text:", "css:", "testid:")):
+        element = await _explicit(root, target, step)
         info = None
         if target.startswith("role:") and opt_str(step.save_as):
             _, role, name = target.split(":", 2)
             info = (role, name)
         chain = await _owner_chain(element) if scope and not checking else ""
         if not scope and (stored := nav.page_frame(conn, page_id)):
-            framed = _explicit(_frame(view.page, stored), target, checking)
+            framed = await _explicit(_frame(view.page, stored), target, step)
             if not await element.count():
                 element, chain = framed, stored
             elif await framed.count():
@@ -192,7 +208,7 @@ async def _resolve(
 async def _cached(
     frame: Page | FrameLocator, cached: Locator, step: MacroStep
 ) -> tuple[Element, bool | None]:
-    candidates, named = _candidates(frame, cached)
+    candidates, named = await _candidates(frame, cached, step)
     exact = reduce(Element.and_, candidates)
     immediate = step.op == "check" and (
         step.value == "hidden" or (opt_str(step.value) or "").startswith("count=")
@@ -210,27 +226,35 @@ async def _cached(
     if not surviving:
         raise ValueError("Intent Locator unavailable. Take a new snapshot.")
     missing = None if len(surviving) == len(candidates) else named is not None and named not in surviving
+    if missing and step.op == "check":
+        raise ValueError("Cannot verify saved accessible name.")
     if missing:
         surviving.append(_role(frame, cached.aria_role))
     if missing and cached.aria_role == "button" and NUMBER.match(cached.aria_name or ""):
         suffix = re.escape(NUMBER.sub("", cached.aria_name or ""))
         surviving.append(frame.get_by_role("button", name=re.compile(NUMBER.pattern + suffix + "$")))
     element = reduce(Element.and_, surviving)
-    if not immediate and await element.count() != 1:
+    if await element.count() != 1:
         raise ValueError("Ambiguous control. Take a new snapshot.")
     return element, missing
 
 
-def _candidates(frame: Page | FrameLocator, cached: Locator) -> tuple[list[Element], Element | None]:
+async def _candidates(
+    frame: Page | FrameLocator, cached: Locator, step: MacroStep
+) -> tuple[list[Element], Element | None]:
     candidates = []
     named = None
     if cached.test_id:
         candidates.append(frame.get_by_test_id(cached.test_id))
     if cached.aria_role and cached.aria_name:
-        named = _role(frame, cached.aria_role, cached.aria_name)
+        named = await _explicit(frame, f"role:{cached.aria_role}:{cached.aria_name}", step)
         candidates.append(named)
     if cached.stable_selector:
-        candidates.append(_selector(frame, cached.stable_selector))
+        selector = cached.stable_selector
+        if selector.startswith("text:"):
+            candidates.append(await _explicit(frame, selector, step))
+        else:
+            candidates.append(_selector(frame, selector))
     if not candidates:
         raise ValueError("Missing saved identity.")
     return candidates, named
@@ -280,10 +304,10 @@ async def control(
         if save_as and not saved:
             raise ValueError("No stable anchor for this control.")
         safe = page_id and chain and len(chain) <= 300 and mask(chain) == chain and not private(chain)
-        return Control(el, saved, cached, (page_id, chain) if safe else None)
+        return Control(el, saved, cached, (page_id, chain) if safe and chain else None)
 
     learning = ref_info is not None and step.op in {"click", "fill", "select"}
-    if not page_id or not (cached or save_as or learning):
+    if chain is None or not page_id or not (cached or save_as or learning):
         return finish(element, None)
     try:
         candidates = load_cfg().counted_controls
@@ -310,7 +334,7 @@ async def control(
     else:
         role, name = ref_info or ("", "")
         label = f"{role}_{name}" if name else test_id or ""
-        intent = save_as or re.sub(r"\W+", "_", label.lower()).strip("_")
+        intent = save_as or intent_name(label)
     counted = configured or numbered or (role == "button" and NUMBER.match(name or ""))
     if counted and not (cached or save_as):
         return finish(element, None)

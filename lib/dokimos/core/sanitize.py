@@ -44,9 +44,17 @@ _PLAIN_TYPES = {"", "true", "false", "String", "Int", "Boolean", "Float", "ID"}
 NUMBER = re.compile(r"^[0-9]+\s+")
 
 
+SHORT_REF = re.compile(r"f\d+(?:e\d+)?|e\d+")
+
+
+def intent_name(identity: str) -> str:
+    name = re.sub(r"\W+", "_", identity.lower()).strip("_")
+    return "control_" + name if SHORT_REF.fullmatch(name) else name
+
+
 def source_locator(test_id: str, role: str, name: str, selector: str, chain: str = "") -> Locator | None:
     identity = test_id or selector or (f"{role}_{name}" if role and name else "")
-    intent = re.sub(r"\W+", "_", identity.lower()).strip("_")
+    intent = intent_name(identity)
     if not intent or any(
         private(s) or mask(s) != s or len(s) > 300 for s in (intent, test_id, role, name, selector, chain)
     ):
