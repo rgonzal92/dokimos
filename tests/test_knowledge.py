@@ -148,6 +148,8 @@ def test_search_and_read_only(tmp_path: Path) -> None:
         for phrase in ('" OR * NEAR(', "-1", "é", "unknown phrase"):
             assert len(explain(conn, cfg, phrase, kind="phrase")) <= 1200
         assert "partial" in explain(conn, cfg, "/signals", budget=Budget(started=0.0, clock=lambda: 1.0))
+        limited = explain(conn, cfg, "/settings", budget=Budget(max_settings=0))
+        assert "settings 1 > 0" in limited and "writes site.panels" in limited
         assert not conn.total_changes
     web.rename(tmp_path / "gone")
     assert "Historical only" in command(tmp_path, "trace", "/signals")
@@ -1157,6 +1159,9 @@ def test_sync_indexes_sample_lookups_on_existing_maps(tmp_path: Path, incrementa
             "SEARCH route_samples" in row[3] and "sample_path=?" in row[3]
             for row in conn.execute("EXPLAIN QUERY PLAN " + query)
         )
+        conn.execute("PRAGMA busy_timeout = 0")
+        with closing(db.connect(tmp_path / "state.db")) as writer, db.write(writer):
+            assert sync_repos(conn, cfg.repos).parsed == 0
 
 
 def test_trace_with_no_new_editors_finishes_within_budget(tmp_path: Path) -> None:
@@ -1194,8 +1199,9 @@ def test_trace_retains_facts_before_only_relevant_declarations(
 
         def quiet_ticks() -> int:
             ticks = iter(range(100))
-            reply = explain(conn, cfg, "/quiet", budget=Budget(clock=lambda: next(ticks) * 0.001))
-            assert "Quiet checks !canRead" in reply
+            budget = Budget(timeout=0.023, clock=lambda: next(ticks) * 0.001)
+            reply = explain(conn, cfg, "/quiet", budget=budget)
+            assert "Quiet checks !canRead" in reply and "partial:" not in reply
             return next(ticks)
 
         cfg = load_config(tmp_path / ".dokimos/config.toml")
