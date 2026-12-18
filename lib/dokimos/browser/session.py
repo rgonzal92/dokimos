@@ -433,9 +433,8 @@ class LivePage:
             if cmd.burst:
                 await self._monitor.settle()
                 await self._view.check_documents()
-            error = (
-                (await self._resolve_401()) or self.health_error(check_url=False, check_tab=False) or error
-            )
+            if interruption := (await self._resolve_401()) or self.health_error(check_url=False):
+                error, check_failed = interruption, False
             self._monitor.phase = f"evidence after {completed} completed steps"
             url, route, page_id = self._current_location()
             if (cmd.snapshot or scrolling) and not error and not self._monitor.stopped:
@@ -447,10 +446,10 @@ class LivePage:
                 path = await self._screenshot(cmd.run_id, error)
                 if not path and not error:
                     error = "Cannot save the screenshot. Check the local run folder."
-            if self.expired or self.page.is_closed():
-                self._view.clear()
 
         _, errors, counts = await self._monitor.run(run_steps)
+        if self.page.is_closed():
+            self._view.clear()
         if post := (await self._resolve_401()) or self.health_error(check_url=False):
             error = post
             check_failed = False
