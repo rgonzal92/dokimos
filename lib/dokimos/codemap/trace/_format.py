@@ -10,7 +10,7 @@ import msgspec
 
 from dokimos.core.endpoints import declared_page_route, normalize_route
 from dokimos.core.models import Effect, Symbol
-from dokimos.core.sanitize import PRIVATE, describe_rule, evidence_text, fence, shown_pattern
+from dokimos.core.sanitize import PRIVATE, describe_rule, evidence_text, fence, operation_kind, shown_pattern
 from dokimos.core.sanitize import shown as safe
 from dokimos.store.codemap_store import GapTier, StatusFlag
 from dokimos.store.db import fingerprint
@@ -53,7 +53,7 @@ class Fact(msgspec.Struct, frozen=True):
 
 def title(item: Symbol) -> str:
     if item.kind not in {"api", "route"}:
-        return safe(item.name)
+        return safe(item.name) + operation_kind(item)
     if item.kind == "route":
         return shown_pattern(declared_page_route(item.name))
     return shown_pattern(normalize_route(item.name.partition(" ")[0]))

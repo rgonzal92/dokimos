@@ -9,10 +9,11 @@ import msgspec
 from dokimos.core.endpoints import declared_page_route, normalize_route
 from dokimos.core.endpoints import matches as endpoint_matches
 from dokimos.core.models import Symbol
-from dokimos.core.sanitize import access_check, describe_effect, describe_rule, shown
+from dokimos.core.sanitize import access_check, describe_effect, describe_rule, operation_kind, shown
 from dokimos.store import codemap_store as store
 from dokimos.store import db
-from dokimos.store.codemap_store._evidence import CODE_LEAD, OBSERVED, Entry, format_claim
+from dokimos.store.codemap_store import _pages
+from dokimos.store.codemap_store._evidence import Entry
 from dokimos.store.codemap_store._pages import Impact, constraints_for, select_pages
 
 _WIDE_LIMIT = 1000
@@ -202,6 +203,7 @@ class _ImpactRun:
     def prerequisites(self, pages: dict[int, str], declared: Sequence[tuple[Entry, str]]) -> tuple[str, ...]:
         near = self.near
         actions: list[tuple[tuple[bool, bool, int, int], str]] = []
+        requests: list[str] = []
         reads: dict[int, set[str]] = defaultdict(set)
         # Role and permission checks: route conditions and condition nodes.
         gates = self.gates
@@ -225,6 +227,9 @@ class _ImpactRun:
                     keys.add(effect.subject)
                     if effect.action == "reads":
                         reads[node].add(effect.subject)
+                elif effect.action == "requests":
+                    if detail := _pages.unlinked_request(effect, self.graph.get(node, ()), self.symbols):
+                        requests.append(f"{detail} ({item.anchor(effect.line)})")
                 elif effect.when and (
                     effect.action == "event" or effect.action == "renders" and item.kind != "route"
                 ):
@@ -245,19 +250,9 @@ class _ImpactRun:
                 )
             if gated := list(dict.fromkeys(x for n in seen for x in gates.get(n, ()))):
                 lines.append(f"{route} gated by " + "; ".join(gated))
-        # Follow requires and depends from what the Pages define, read or write, as Trace does.
-        chosen: dict[int, tuple[Entry, str]] = {}
-        while found := [
-            (i, e)
-            for i, e in enumerate(declared)
-            if i not in chosen and e[0].fact.relation in {"requires", "depends"} and e[0].fact.subject in keys
-        ]:
-            for i, (entry, label) in found:
-                chosen[i] = entry, label
-                if label not in {CODE_LEAD, OBSERVED}:
-                    keys.add(entry.fact.target)
-        claims = [format_claim(entry, label) for entry, label in chosen.values()]
-        return (*claims, *lines, *(line for _, line in sorted(dict.fromkeys(actions))))
+        claims = _pages.matched_claims(keys, declared)
+        lines.extend(_pages.setting_writers(self.conn, keys))
+        return (*claims, *lines, *requests, *(line for _, line in sorted(dict.fromkeys(actions))))
 
     def choose(
         self, chosen: list[sqlite3.Row], more: list[str], details: bool, packet: bool
@@ -313,7 +308,7 @@ class _ImpactRun:
             symbol = self.symbols.get(node)
             anchor = item.anchor()
             prefix = "" if item.kind == "guard" else f"{item.kind} "
-            label = f"{prefix}{_label(item.kind, item.name)} ({anchor})"
+            label = f"{prefix}{_label(item.kind, item.name)}{operation_kind(symbol)} ({anchor})"
             if item.kind == "api" and symbol:
                 label = store._api_label(symbol, anchor)
                 if node in self.endpoints:

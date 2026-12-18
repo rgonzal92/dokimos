@@ -1,13 +1,16 @@
 """Display information shared by Impact and the Context Packet."""
 
 import sqlite3
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from typing import ClassVar
 
 import msgspec
 
-from dokimos.core.sanitize import describe_rule, evidence_text, shown
+from dokimos.core.endpoints import matches
+from dokimos.core.models import Effect, Symbol
+from dokimos.core.sanitize import describe_effect, describe_rule, evidence_text, readable, shown
 from dokimos.store import codemap_store as store
+from dokimos.store.codemap_store._evidence import CODE_LEAD, OBSERVED, Entry, format_claim
 
 
 class ImpactedPage(msgspec.Struct, frozen=True):
@@ -29,7 +32,7 @@ class Impact(msgspec.Struct, frozen=True):
     pages: tuple[ImpactedPage, ...] = ()
     chain: tuple[str, ...] = ()
     rules: tuple[str, ...] = ()
-    # Declared requires and depends, each Page's flag and setting reads, then conditioned actions.
+    # Matched declarations, Page prerequisites and effects.
     prerequisites: tuple[str, ...] = ()
     # Routes of affected Pages ranked below the top.
     more: tuple[str, ...] = ()
@@ -103,3 +106,53 @@ def constraints_for(
         else:
             constraints.append((route, detail))
     return constraints
+
+
+def matched_claims(keys: set[str], declared: Sequence[tuple[Entry, str]]) -> list[str]:
+    # As in Trace, only approved or declared prerequisites can expand the search.
+    chosen: dict[int, tuple[Entry, str]] = {}
+    while found := [(i, e) for i, e in enumerate(declared) if i not in chosen and e[0].fact.subject in keys]:
+        for i, (entry, label) in found:
+            chosen[i] = entry, label
+            if label in {CODE_LEAD, OBSERVED}:
+                continue
+            if entry.fact.when:
+                keys.update(entry.fact.when.keys())
+            if entry.fact.links_target():
+                keys.add(entry.fact.target)
+    ranked = sorted(chosen.values(), key=lambda pair: pair[0].spec.purpose != "requirement")
+    return [format_claim(entry, label) for entry, label in ranked]
+
+
+def setting_writers(conn: sqlite3.Connection, keys: set[str]) -> list[str]:
+    graph = store.SourceGraph(conn, "", max_nodes=8000, max_links=32000, check=lambda: None)
+    writers = {node for key in keys if "#" not in key for node, op in graph.setting(key) if op == "writes"}
+    lines = []
+    try:
+        for node in sorted(writers):
+            routes = graph.roots(graph.walk({node}, reverse=True))
+            editor = ", ".join(sorted({shown(path) for path in routes.values()})) or "unmapped"
+            owner = graph.nodes[node]
+            for effect in owner.item.effects:
+                if effect.action == "writes" and effect.subject in keys:
+                    source = shown(f"{owner.repo}:{owner.path}:{effect.line}")
+                    lines.append(f"Possible editor {editor} {describe_effect(effect)[0]} ({source})")
+    except store.Partial:
+        lines.append("Additional setting writers unverified. Run trace.")
+    return lines
+
+
+def unlinked_request(effect: Effect, destinations: Iterable[int], symbols: dict[int, Symbol]) -> str:
+    if effect.value not in {"POST", "PUT", "PATCH", "DELETE"}:
+        return ""
+    if any(
+        (api := symbols.get(dst))
+        and api.kind == "api"
+        and api.category == effect.value
+        and matches(api.name, effect.subject)
+        for dst in destinations
+    ):
+        return ""
+    path = "?" if effect.subject == "?" else shown(effect.subject)
+    condition = f" if {readable(effect.when) or 'condition withheld'}" if effect.when else ""
+    return f"Unlinked request {effect.value} {path}{condition}"

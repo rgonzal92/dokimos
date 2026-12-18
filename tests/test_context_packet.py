@@ -1197,3 +1197,138 @@ def test_packet_only_fetches_details_for_pages_that_fit(tmp_path: Path) -> None:
     for i, route in enumerate(routes):
         if route not in kept:
             assert f"field{i}" not in body and f"missing_{i}" not in body and f"inspect_{i}" not in body
+
+
+@pytest.mark.parametrize(
+    "relations",
+    [
+        "displays allows denies clears changes",
+        "minimum maximum precedes maps activates",
+        "fails observed returns requires depends",
+    ],
+)
+def test_packet_surfaces_matched_declarations_after_approved_requirements(
+    tmp_path: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch, relations: str
+) -> None:
+    import json
+
+    from test_knowledge import declaration, signals
+
+    signals(tmp_path)
+    home = tmp_path_factory.mktemp("approver")
+    monkeypatch.setenv("HOME", str(home))
+    file = declaration(tmp_path)
+    fact = json.loads(file.read_bytes())
+    del fact["when"]
+    config = tmp_path / ".dokimos/config.toml"
+    before, required = config.read_text().split("[[knowledge]]")
+    config.write_text(before)
+    with config.open("a") as out:
+        for index, relation in enumerate(relations.split() * 2):
+            name = f"C{index}"
+            out.write("[[knowledge]]" + required.replace("R1", name).replace("requirement", "contract"))
+            claim = file.with_name(name + ".json")
+            bound = 5 if relation in {"minimum", "maximum"} else None
+            claim.write_text(json.dumps(dict(fact, relation=relation, bound=bound)))
+            claim.chmod(0o600)
+        out.write("[[knowledge]]" + required)
+    command(tmp_path, "map", "sync")
+    grant = command(tmp_path, "knowledge", "record", "--", str(file)).split()[-1]
+    allow = home / ".local/share/dokimos/knowledge.allow"
+    allow.parent.mkdir(parents=True, mode=0o700)
+    allow.write_text(grant)
+    allow.chmod(0o600)
+    body = _prerequisites(command(tmp_path, "context", "/signals"))
+    assert body.startswith("expected [R1") and "more rules" in body, body
+    for relation in relations.split():
+        bound_text = " 5" if relation in {"minimum", "maximum"} else ""
+        assert f"SidePanel {relation} LatestStatus{bound_text}" in body, body
+
+
+def test_packet_and_trace_distinguish_graphql_operations(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    _settings_page(tmp_path, "")
+    page = tmp_path / "web/Settings.tsx"
+    page.write_text(
+        page.read_text().replace(
+            " return",
+            """
+ useQuery(StatusDocument)
+ useMutation(SaveDocument)
+ useSubscription(WatchDocument)
+ return""",
+        )
+    )
+    packet = command(tmp_path, "context", "/settings")
+    for output in [packet, command(tmp_path, "trace", "/settings")]:
+        for operation in ("Status [query]", "Save [mutation]", "Watch [subscription]"):
+            assert operation in output, output
+
+
+def test_packet_points_to_editor_of_prerequisite_setting(tmp_path: Path) -> None:
+    from test_knowledge import signals
+
+    signals(tmp_path)
+    body = _prerequisites(command(tmp_path, "context", "/signals"))
+    assert "Possible editor /settings" in body and "writes site.panels" in body, body
+    assert "web:Policy.tsx:4" in body and "approved && refreshed" in body
+
+
+def test_packet_includes_unlinked_non_get_requests_without_click_noise(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    (tmp_path / "api/Linked.cs").write_text("""
+[Route("api")] class LinkedController {
+  [HttpPost("linked")] public string Create() => "ok";
+}
+""")
+    _settings_page(tmp_path, "<button onClick={approve}>Send</button>")
+    page = tmp_path / "web/Settings.tsx"
+    page.write_text(
+        page.read_text().replace(
+            " return",
+            """
+ fetch("/api/read")
+ fetch("/api/unknown", {method})
+ if (ready) fetch("/api/save?key=private", {method: "POST"})
+ axios.put("/api/status")
+ fetch(dynamicPath, {method: "PATCH"})
+ axios.delete("/api/remove")
+ axios.post("/api/linked")
+ return""",
+        )
+    )
+    packet = command(tmp_path, "context", "/settings")
+    body = _prerequisites(packet)
+    assert "POST /api/save if ready" in body and "PUT /api/status" in body, body
+    assert "PATCH ?" in body and "DELETE /api/remove" in body and "web:Settings.tsx:7" in body
+    assert not any(word in packet for word in ("private", "/api/read", "/api/unknown", "onClick"))
+    assert "/api/linked POST" in packet and "/api/linked" not in body
+    assert "button.onClick approve" in command(tmp_path, "trace", "/settings")
+
+
+def test_packet_and_trace_seed_literal_html_validation_cases(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    _settings_page(
+        tmp_path,
+        """
+      <input name="fee" type="number" min={-1} max="5" step={0.25} />
+      <input id="mail" type={"email"} />
+      <input name="website" type="url" />
+      <input name="zone" pattern="[A-Z]{2}[0-9]+" />
+      <input name="runtime" min={secretAmount} pattern="token=private" />
+      <Chart id="ignored" min={123} type="number" />
+    """,
+    )
+    packet = command(tmp_path, "context", "/settings")
+    for body in (_section(packet, "Candidate Rules"), command(tmp_path, "trace", "/settings")):
+        for rule in (
+            "fee min -1",
+            "fee max 5",
+            "fee step 0.25",
+            "fee type number",
+            "mail type email",
+            "website type url",
+            "zone pattern [A-Z]{2}[0-9]+",
+        ):
+            assert rule in body, body
+        assert not any(value in body for value in ("secretAmount", "private", "ignored min"))

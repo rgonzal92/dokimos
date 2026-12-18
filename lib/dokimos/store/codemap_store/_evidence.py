@@ -19,7 +19,7 @@ from dokimos.core.sanitize import shown as safe
 from dokimos.store import db
 
 LABEL = re.compile(r"[a-zA-Z_][a-zA-Z0-9_.-]{0,63}")
-REVISION = 7
+REVISION = 8
 PUBLISHED = "knowledge:published"
 GENERATION = "knowledge:generation"
 CODE_LEAD = "Code Lead"
@@ -102,6 +102,9 @@ class Record(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_defau
     bound: int | None = None
     role: str = ""
     build: str = ""
+
+    def links_target(self) -> bool:
+        return self.relation in {"requires", "depends", "precedes", "maps"}
 
     def __post_init__(self) -> None:
         for value in (self.target, self.reason, self.scope, self.role or "all", self.build or "any"):

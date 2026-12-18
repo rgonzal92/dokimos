@@ -470,7 +470,7 @@ class _Explanation:
                 if label not in {store.CODE_LEAD, store.OBSERVED}:
                     if f.when:
                         self.keys.update(f.when.keys())
-                    if f.relation in {"requires", "depends", "precedes", "maps"}:
+                    if f.links_target():
                         self.keys.add(f.target)
                         dependencies.add(f.subject, f.target)
             todo = self.keys - settings
@@ -860,7 +860,7 @@ def subject(run: Run, g: store.SourceGraph, key: str, *, criterion: bool) -> lis
                 for e, label in run.entries
                 if label not in {store.OBSERVED, store.CODE_LEAD}
                 and (
-                    e.fact.relation in {"requires", "depends", "maps", "precedes"}
+                    e.fact.links_target()
                     and e.fact.target in affected
                     or e.fact.when
                     and e.fact.when.keys() & affected

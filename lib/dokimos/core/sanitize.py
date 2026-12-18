@@ -2,7 +2,7 @@
 
 import re
 
-from dokimos.core.models import Effect
+from dokimos.core.models import Effect, Symbol
 
 _CONTROL = re.compile(
     r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u00ad\u034f\u061c\u180e\u200b-\u200f"
@@ -57,6 +57,12 @@ def shown(text: str) -> str:
     return text
 
 
+def operation_kind(item: Symbol | None) -> str:
+    if item and item.kind == "operation" and item.category in {"query", "mutation", "subscription"}:
+        return f" [{item.category}]"
+    return ""
+
+
 def readable(text: str) -> str | None:
     """The privacy filter for conditions and effects: the text, or None when it must be withheld."""
     text = " ".join(text.split())
@@ -91,6 +97,13 @@ def _quoted(match: re.Match[str], authorize: bool) -> str:
 
 def describe_rule(field: str, kind: str, value: str) -> str:
     """One Constraint as Trace and the Context Packet both print it."""
+    if kind == "pattern":
+        pattern = (
+            value
+            if not private(value) and re.fullmatch(r"[\w .?+*^$|(){}\\[\],/-]{1,120}", value)
+            else "[withheld]"
+        )
+        return f"{shown(field)} pattern {pattern}"
     value = _QUOTED.sub(lambda match: _quoted(match, kind == "authorize"), value)
     if kind == "guard":
         # A TypeScript `if` condition is saved with the parentheses that wrap all of it.

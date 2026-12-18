@@ -78,8 +78,10 @@ when reading the saved map.
 **Context Packet**:
 A short briefing for a ticket, route, symbol or `--diff` base. It combines touched files, affected Pages,
 the code chain, Candidate Rules, Rules and Prerequisites, Intent Locators and open Findings.
-Role and permission gates and feature flags appear under Rules and Prerequisites. When ticket text is
-clipped, `ticket` shows it in pages of Fenced Output.
+The chain identifies GraphQL queries, mutations and subscriptions. Candidate Rules include HTML input bounds.
+Rules and Prerequisites lists approved Requirements first, then other matched declarations, role and permission
+gates, feature flags, possible setting editors and unlinked write requests. When ticket text is clipped,
+`ticket` shows it in pages of Fenced Output.
 
 ## Planning and verdicts
 
