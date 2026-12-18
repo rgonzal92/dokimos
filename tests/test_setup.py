@@ -180,8 +180,6 @@ exit "$SYNC_STATUS"
         (work / name).write_text("preserve")
     invoke("finding", "add", "--route", "/item", "--title", "Keep me", "--symptom", "Example")
 
-    from unittest.mock import patch
-
     from dokimos.surface import build_info
     from dokimos.surface.mcp_server import Server
 
@@ -238,13 +236,12 @@ exit "$SYNC_STATUS"
     assert baseline.startswith(f"Dokimos {__version__} build=")
     assert baseline.endswith("snapshot=scope,cursor,max_lines,find,info_only,snapshot_id")
     assert invoke("doctor").splitlines()[0] == baseline
-    with patch("dokimos.surface.mcp_server.build_info", side_effect=lambda: build_info(plugin)):
-        running = Server(work / "state.db")
-        (plugin / "lib/generated.pyc").write_text("ignored")
-        assert build_info(plugin) == baseline
-        with (plugin / "skills/setup/SKILL.md").open("a") as stream:
-            stream.write("\n")
-        assert running.build == baseline != Server(work / "state.db").build == build_info(plugin)
+    running = Server(work / "state.db", plugin=plugin)
+    (plugin / "lib/generated.pyc").write_text("ignored")
+    assert build_info(plugin) == baseline
+    with (plugin / "skills/setup/SKILL.md").open("a") as stream:
+        stream.write("\n")
+    assert running.build == baseline != Server(work / "state.db", plugin=plugin).build == build_info(plugin)
     plugin = plugin.rename(tmp_path / "plugin v2")
     assert invoke("--check") == "READY"
     with (plugin / "uv.lock").open("a") as stream:
