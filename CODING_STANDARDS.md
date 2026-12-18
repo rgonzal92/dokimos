@@ -1,5 +1,11 @@
 # Coding standards
 
+Before development, run `scripts/check-env` from the checkout. It checks `.venv` or
+`UV_PROJECT_ENVIRONMENT`, the locked dependencies, development tools, system browser and the checkout
+loaded by tests, child processes and the installed Dokimos command. It installs nothing and leaves the
+environment alone. For a new checkout with no environment, run `uv sync --locked` first. If another checkout
+owns the environment, set `UV_PROJECT_ENVIRONMENT` to a new directory before syncing.
+
 Reviewers apply these during code review. They are judgement calls only. These are already checked
 automatically, so they are not repeated here:
 
