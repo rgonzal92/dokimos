@@ -623,8 +623,7 @@ class SourceGraph:
     ) -> tuple[set[int], list[str]]:
         route_pattern(path)
         notes: list[str] = []
-
-        roots = "SELECT node_id FROM pages JOIN page_nodes USING(page_id) WHERE route_pattern"
+        roots = "SELECT DISTINCT node_id FROM pages JOIN page_nodes USING(page_id) WHERE route_pattern"
         found = {r[0] for r in self._conn.execute(roots + "=? LIMIT 101", (path,))}
         if found:
             return found, notes

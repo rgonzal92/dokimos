@@ -747,21 +747,19 @@ def lookup(
         ], True
     else:
         roots, notes = g.find_route(target, run.add_gap)
-        if not roots and not focus:
-            lines = g.endpoint_lines(target, run.add_gap, lambda keys: run.note_unavailable(g, keys))
-            if lines:
-                return [
-                    "Saved HTTP actions and possible callers. Runtime routing unverified.",
-                    *lines,
-                ], False
+        if (
+            not roots
+            and not focus
+            and (lines := g.endpoint_lines(target, run.add_gap, lambda keys: run.note_unavailable(g, keys)))
+        ):
+            return ["Saved HTTP actions and possible callers. Runtime routing unverified.", *lines], False
         if len(roots) != 1:
+            if len(roots) > 5:
+                run.add_gap("partial: additional roots omitted", tier=0)
             g.get(roots, headers=True)
-            leads = [safe(g.nodes[i].key) for i in roots]
-            return (
-                ["Competing roots. Check the definition."]
-                if roots
-                else ["No source root. Check nested routes or refresh."]
-            ) + sorted(leads)[:5] + notes, True
+            leads = sorted(safe(g.nodes[i].key) for i in roots)
+            missing = "No source root. Check nested routes or refresh."
+            return ["Competing roots. Check the definition." if roots else missing, *leads[:5], *notes], True
         root = next(iter(roots))
         run.stage = "page"
         g.get(roots)

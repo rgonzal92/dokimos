@@ -72,7 +72,7 @@
   "params": 7
  },
  "lib/dokimos/codemap/trace/_explain.py": {
-  "lines": 907
+  "lines": 905
  },
  "lib/dokimos/codemap/trace/_explain.py::_Explanation._collect": {
   "complexity": 34,
@@ -100,7 +100,7 @@
  },
  "lib/dokimos/codemap/trace/_explain.py::lookup": {
   "complexity": 15,
-  "lines": 68
+  "lines": 66
  },
  "lib/dokimos/codemap/trace/_explain.py::subject": {
   "complexity": 14,
@@ -215,7 +215,7 @@
   "lines": 50
  },
  "lib/dokimos/store/codemap_store/_graph.py": {
-  "lines": 793
+  "lines": 792
  },
  "lib/dokimos/store/codemap_store/_graph.py::SourceGraph.get": {
   "complexity": 15,
@@ -233,11 +233,11 @@
   "params": 7
  },
  "lib/dokimos/store/codemap_store/_impact.py": {
-  "lines": 745
+  "lines": 733
  },
  "lib/dokimos/store/codemap_store/_impact.py::_ImpactRun.format_chain": {
   "complexity": 20,
-  "lines": 70
+  "lines": 69
  },
  "lib/dokimos/store/codemap_store/_impact.py::_ImpactRun.match_targets": {
   "complexity": 19,
@@ -245,11 +245,11 @@
  },
  "lib/dokimos/store/codemap_store/_impact.py::_ImpactRun.prerequisites": {
   "complexity": 17,
-  "lines": 59
+  "lines": 56
  },
  "lib/dokimos/store/codemap_store/_impact.py::compute_impact": {
   "complexity": 43,
-  "lines": 234
+  "lines": 230
  },
  "lib/dokimos/surface/cli.py::_doctor": {
   "complexity": 12,

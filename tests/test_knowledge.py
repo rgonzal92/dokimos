@@ -289,6 +289,24 @@ def test_trace_route_with_many_samples(tmp_path: Path) -> None:
         assert "Saved /signals" in explain(conn, cfg, "/signals")
 
 
+@pytest.mark.parametrize("count", [5, 6, 102])
+def test_trace_reports_omitted_competing_roots(tmp_path: Path, count: int) -> None:
+    from dokimos.store import navigation as nav
+
+    cfg = workspace(tmp_path)
+    for i in range(count):
+        (tmp_path / f"web/Choice{i}.tsx").write_text(
+            'export function Item(){return null}\nconst r=<Route path="/items/:id" element={<Item/>}/>\n'
+        )
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        nav.learn_route_sample(conn, "/items/:id", "/items/last", "manual")
+        for target in ("/items/:id", "/items/last"):
+            reply = explain(conn, cfg, target)
+            assert "Competing roots" in reply and reply.count("web:Choice") == 5, reply
+            assert ("Gap: partial: additional roots omitted" in reply) == (count > 5)
+
+
 def test_interval_and_deep_conditions(tmp_path: Path) -> None:
     signals(tmp_path, 64)
     web = tmp_path / "web"
