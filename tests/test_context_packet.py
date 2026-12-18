@@ -32,10 +32,16 @@ def test_route_only_cached_effects(tmp_path: Path) -> None:
         heading = "## Cached Locators (effects unknown)"
         assert packet.index(heading) < packet.index("5 pending")
         assert all(name in packet for name in ("search", "enviar", "add"))
+        assert "a11y_regressed=" not in packet
+        for route in ("/orders", "/unused"):
+            for intent in ("submit", "discard"):
+                item = Locator(navigation.ensure_page(conn, route), intent, stable_selector="#private")
+                navigation.record_heal(conn, item, a11y_regressed=True)
         for i in range(25):
             navigation.upsert_locator(conn, Locator(page, f"item_{i}_" + "x" * 40, test_id=str(i)))
     clipped = command(tmp_path, "context", "/orders")
     assert heading in clipped and "item_0_" in clipped
+    assert "Warning: a11y_regressed=2" in clipped and "#private" not in clipped
     assert len(clipped) <= 7500
     brief = clipped.split("## Touched Files")[0]
     assert "/orders" in brief and "\nCriteria\n" not in brief and "BLOCKED" not in brief
@@ -65,6 +71,7 @@ def test_named_id_route_joins_browser_knowledge(tmp_path: Path) -> None:
         navigation.ensure_page(conn, "/orders/:orderId")
     command(tmp_path, "finding", "add", "--route", "/orders/123", "--title", "Refund twice", "--symptom", "x")
     for target in ("/orders/:orderId", "/orders/123"):
+        assert "button_refund" in command(tmp_path, "trace", target)
         packet = command(tmp_path, "context", target)
         chain = packet.split("## Component-to-Backend Chain")[1].split("## Validation")[0]
         assert "web:order_routes.tsx:2" in chain and "component Order" in chain, (target, packet)

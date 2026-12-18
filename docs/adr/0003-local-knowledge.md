@@ -36,3 +36,13 @@ Consistent with the ADR-0001 amendment, read-only saved-map queries (`find`,
 connection via `map_query`. It reuses the exact same `db.snapshot()` read
 queries, budgets, and fenced output formatters as the direct CLI commands
 without introducing a separate background service, schema change, or write path.
+
+## Map refresh and learned navigation (2026-12-18)
+
+A refresh reconciles source seeds and Route Samples before removing unused
+Pages. Keep Pages with a source link, Intent Locator, Route Sample, Finding,
+navigation macro or learned Frame Chain. Trace uses the same declared route
+as the Page index. A repair records the changed identity and counters in one
+write. Once a repair loses an accessible name, later repairs preserve that
+flag. Audit counts the affected Intent Locators across the Workspace, while
+a Context Packet counts them on the Pages it covers.

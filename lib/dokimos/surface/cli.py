@@ -72,7 +72,7 @@ def _init() -> None:
 
 def _audit() -> int:
     try:
-        files, pages, controls, hits, repairs = db.inventory(DATABASE)
+        files, pages, controls, hits, repairs, regressed = db.inventory(DATABASE)
     except FileNotFoundError:
         status = "missing"
     except PermissionError:
@@ -85,6 +85,7 @@ def _audit() -> int:
         print(
             f"version={__version__} status=readable files={files} pages={pages} "
             f"controls={controls} hits={hits} repairs={repairs}"
+            + (f" a11y_regressed={regressed}" if regressed else "")
         )
         return 0
     print(f"version={__version__} status={status}")

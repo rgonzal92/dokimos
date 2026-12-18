@@ -35,15 +35,27 @@ def learn_route_sample(conn: sqlite3.Connection, route: str, sample: str, source
 
 
 def upsert_locator(conn: sqlite3.Connection, locator: Locator) -> None:
+    _save_locator(conn, locator, healed=False, regressed=False)
+
+
+def record_heal(conn: sqlite3.Connection, locator: Locator, *, a11y_regressed: bool = False) -> None:
+    _save_locator(conn, locator, healed=True, regressed=a11y_regressed)
+
+
+def _save_locator(conn: sqlite3.Connection, locator: Locator, *, healed: bool, regressed: bool) -> None:
     conn.execute(
         """INSERT INTO locator_cache
-           (page_id, intent, frame_chain, test_id, aria_role, aria_name, stable_selector, updated_ms)
-           VALUES (:page_id, :intent, :frame_chain, :test_id, :aria_role, :aria_name, :stable_selector, :ts)
+           (page_id, intent, frame_chain, test_id, aria_role, aria_name, stable_selector, updated_ms,
+            heal_count, a11y_regressed)
+           VALUES (:page_id, :intent, :frame_chain, :test_id, :aria_role, :aria_name, :stable_selector, :ts,
+                   :healed, :regressed)
            ON CONFLICT(page_id, intent) DO UPDATE SET
              frame_chain = excluded.frame_chain, test_id = excluded.test_id,
              aria_role = excluded.aria_role, aria_name = excluded.aria_name,
-             stable_selector = excluded.stable_selector, updated_ms = excluded.updated_ms""",
-        {**msgspec.structs.asdict(locator), "ts": now_ms()},
+             stable_selector = excluded.stable_selector, updated_ms = excluded.updated_ms,
+             heal_count = heal_count + excluded.heal_count,
+             a11y_regressed = max(a11y_regressed, excluded.a11y_regressed)""",
+        {**msgspec.structs.asdict(locator), "ts": now_ms(), "healed": healed, "regressed": regressed},
     )
 
 
@@ -61,21 +73,18 @@ def list_locators(conn: sqlite3.Connection, page_id: int) -> list[Locator]:
     return [Locator(**dict(row)) for row in rows]
 
 
+def packet_controls(conn: sqlite3.Connection, page_id: int) -> list[tuple[str, str, bool]]:
+    sql = """SELECT intent, frame_chain, a11y_regressed FROM locator_cache
+             WHERE page_id=? ORDER BY hit_count DESC, intent"""
+    return [(name, frame, bool(regressed)) for name, frame, regressed in conn.execute(sql, (page_id,))]
+
+
 def record_hit(conn: sqlite3.Connection, page_id: int, intent: str) -> bool:
     hit = conn.execute(
         "UPDATE locator_cache SET hit_count = hit_count + 1 WHERE page_id = ? AND intent = ?",
         (page_id, intent),
     )
     return hit.rowcount == 1
-
-
-def record_heal(conn: sqlite3.Connection, locator: Locator, *, a11y_regressed: bool = False) -> None:
-    upsert_locator(conn, locator)
-    conn.execute(
-        """UPDATE locator_cache SET heal_count = heal_count + 1, a11y_regressed = max(a11y_regressed, ?)
-           WHERE page_id = ? AND intent = ?""",
-        (a11y_regressed, locator.page_id, locator.intent),
-    )
 
 
 def list_route_samples(conn: sqlite3.Connection, route: str, limit: int = 2) -> list[str]:
@@ -91,3 +100,16 @@ def list_locator_intents(conn: sqlite3.Connection, route: str, limit: int = 8) -
     sql = "SELECT intent FROM locator_cache WHERE page_id=? ORDER BY intent LIMIT ?"
     names = [r[0] for r in conn.execute(sql, (row[0], limit + 1))]
     return names[:limit], len(names) > limit
+
+
+def refresh_pages(conn: sqlite3.Connection) -> None:
+    """Finish a map refresh after stale source seeds and samples have been reconciled."""
+    conn.execute("CREATE INDEX IF NOT EXISTS samples_by_path ON route_samples(sample_path,route_pattern)")
+    conn.execute(
+        """DELETE FROM pages WHERE frame_chain=''
+           AND NOT EXISTS (SELECT 1 FROM page_nodes WHERE page_id=pages.page_id)
+           AND NOT EXISTS (SELECT 1 FROM locator_cache WHERE page_id=pages.page_id)
+           AND NOT EXISTS (SELECT 1 FROM route_samples WHERE route_pattern=pages.route_pattern)
+           AND page_id NOT IN (SELECT page_id FROM findings WHERE page_id IS NOT NULL)
+           AND page_id NOT IN (SELECT target_page_id FROM nav_macros)"""
+    )

@@ -18,7 +18,7 @@ from dokimos.jira.client import Ticket, read_ticket, ticket_key
 from dokimos.store import codemap_store as store
 from dokimos.store import db
 from dokimos.store.findings import open_findings_for_page
-from dokimos.store.navigation import list_locators, list_route_samples
+from dokimos.store.navigation import list_route_samples, packet_controls
 from dokimos.surface import _build_hash
 
 SECTIONS = (
@@ -263,6 +263,32 @@ def packet(
         return _render(source, config, ticket, target, key, paste, touched, synced, missing)
 
 
+def _page_details(
+    conn: sqlite3.Connection, config: WorkspaceConfig, pages: tuple[store.ImpactedPage, ...]
+) -> tuple[list[tuple[str, list[str]]], list[str], list[str]]:
+    shown: list[tuple[str, list[str]]] = []
+    controls: list[str] = []
+    bugs: list[str] = []
+    regressed = 0
+    for page in pages:
+        route = page.route_pattern
+        locators = packet_controls(conn, page.page_id)
+        regressed += sum(flag for _, _, flag in locators)
+        frames = sorted({f for f in [page.frame_chain, *(frame for _, frame, _ in locators)] if f})
+        samples = [urljoin(config.app.base_url, "/" + s.lstrip("/")) for s in list_route_samples(conn, route)]
+        component = f" · component {page.component}" if page.component else ""
+        reason = "" if page.reason == route else f" {page.reason}"
+        shown.append((route, [f"{route}{reason}{component}"]))
+        if samples or frames:
+            shown[-1][1].append("  " + " ".join([*samples, *frames]))
+        if locators:
+            controls.append(f"{route}  intents [{', '.join(intent for intent, _, _ in locators[:25])}]")
+        bugs.extend(f"{route} {ident} {title}" for ident, title in open_findings_for_page(conn, page.page_id))
+    if regressed:
+        controls.insert(0, f"Warning: a11y_regressed={regressed} (Intent Locators lost accessible names)")
+    return shown, controls, bugs
+
+
 def _render(
     conn: sqlite3.Connection | None,
     config: WorkspaceConfig,
@@ -299,27 +325,7 @@ def _render(
     ):
         if body:
             brief.append(f"{label}\n{cap_lines(body, 24, limit)}")
-    shown: list[tuple[str, list[str]]] = []
-    controls: list[str] = []
-    bugs: list[str] = []
-    if conn is not None:
-        for page in impact.pages:
-            route = page.route_pattern
-            locators = list_locators(conn, page.page_id)
-            frames = sorted({f for f in [page.frame_chain, *(x.frame_chain for x in locators)] if f})
-            samples = [
-                urljoin(config.app.base_url, "/" + s.lstrip("/")) for s in list_route_samples(conn, route)
-            ]
-            component = f" · component {page.component}" if page.component else ""
-            reason = "" if page.reason == route else f" {page.reason}"
-            shown.append((route, [f"{route}{reason}{component}"]))
-            if samples or frames:
-                shown[-1][1].append("  " + " ".join([*samples, *frames]))
-            if locators:
-                controls.append(f"{route}  intents [{', '.join(x.intent for x in locators[:25])}]")
-            bugs.extend(
-                f"{route} {ident} {title}" for ident, title in open_findings_for_page(conn, page.page_id)
-            )
+    shown, controls, bugs = _page_details(conn, config, impact.pages) if conn else ([], [], [])
     files = [*touched, missing or ""]
     if query and result and result.targets:
         gap = "Gap: additional keyword matches omitted" if result.more_matches else ""

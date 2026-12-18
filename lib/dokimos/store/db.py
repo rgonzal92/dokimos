@@ -90,20 +90,22 @@ def validate_map(conn: sqlite3.Connection) -> None:
         raise ValueError("Incompatible map")
 
 
-def inventory(path: Path) -> tuple[int, int, int, int, int]:
+def inventory(path: Path) -> tuple[int, int, int, int, int, int]:
     with snapshot(path) as conn:
         tables = {r[1] for r in conn.execute("PRAGMA main.table_list") if r[2] == "table" and r[5]}
         required = {"indexed_files", "page_nodes", "locator_cache"}
         if conn.execute("PRAGMA user_version").fetchone()[0] != 1 or not required <= tables:
             raise ValueError
-        counts: tuple[int, int, int, int, int] | None = conn.execute(
+        counts: tuple[int, int, int, int, int, int] | None = conn.execute(
             """SELECT (SELECT count(*) FROM indexed_files), (SELECT count(DISTINCT page_id) FROM page_nodes),
-                      count(*), coalesce(sum(hit_count),0), coalesce(sum(heal_count),0) FROM locator_cache
-               HAVING count(*) FILTER (WHERE hit_count >= 0 AND heal_count >= 0) = count(*)"""
+                      count(*), coalesce(sum(hit_count),0), coalesce(sum(heal_count),0),
+                      coalesce(sum(a11y_regressed),0) FROM locator_cache
+               HAVING count(*) FILTER (WHERE hit_count >= 0 AND heal_count >= 0
+                                       AND a11y_regressed IN (0,1)) = count(*)"""
         ).fetchone()
         if counts is None or any(type(count) is not int or count < 0 for count in counts):
             raise ValueError
-        return counts[0], counts[1], counts[2], counts[3], counts[4]
+        return counts[0], counts[1], counts[2], counts[3], counts[4], counts[5]
 
 
 def busy(exc: sqlite3.Error) -> bool:
