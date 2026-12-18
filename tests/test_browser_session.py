@@ -1431,7 +1431,7 @@ async def test_expiry_and_http_counts(path: str, status: int, expired: bool, err
     monitor = Monitor(page, App(base, ignore_noise=("/ignored",)))
     listeners = {event: callback for (event, callback), _ in page.on.call_args_list}
     url = base + path if path.startswith("/") else path
-    request = MagicMock(url=url, resource_type="fetch", method="GET")
+    request = MagicMock(url=url, redirected_from=None, resource_type="fetch", method="GET")
     listeners["request"](request)
     await listeners["response"](MagicMock(request=request, url=url, status=status, headers={}))
     listeners["requestfinished"](request)
@@ -1472,14 +1472,16 @@ async def test_requests_outlive_batch(app: Harness) -> None:
             await route.fulfill(body="")
             return
         await release.wait()
-        if "/reset" in route.request.url:
+        if "/redirect" in route.request.url:
+            await route.fulfill(status=302, headers={"Location": "/500"})
+        elif "/reset" in route.request.url:
             await route.abort("connectionreset")
         else:
             await route.fulfill(status=404 if "/missing" in route.request.url else 503, body="")
 
     await app.page.route("**/slow/*", hold)
     script = """() => {
-        window.pending = Promise.allSettled(['missing', 'broken', 'graphql', 'reset']
+        window.pending = Promise.allSettled(['missing', 'redirect', 'graphql', 'reset', 'reset-graphql']
             .map(path => fetch('/slow/'+path)));
     }"""
     try:
@@ -1491,7 +1493,7 @@ async def test_requests_outlive_batch(app: Harness) -> None:
     finally:
         release.set()
     assert result.ok and result.evidence and result.evidence["incomplete_requests"] == 3
-    assert result.evidence["graphql_incomplete"] == result.evidence["incomplete_pending"] == 1
+    assert result.evidence["graphql_incomplete"] == result.evidence["incomplete_pending"] == 2
     assert following.ok and following.evidence and following.evidence["unassigned_http"] == 5
     assert "http_failed" not in following.evidence
     assert not following.errors_observed and not following.evidence["http"]
@@ -1510,7 +1512,7 @@ async def test_observation_batches() -> None:
 
     def response(path: str, body: object = None, kind: str = "xhr", method: str = "POST") -> MagicMock:
         url = base + path if path.startswith("/") else path
-        req = MagicMock(url=url, resource_type=kind, method=method, failure=None)
+        req = MagicMock(url=url, redirected_from=None, resource_type=kind, method=method, failure=None)
         listeners["request"](req)
         return MagicMock(
             request=req,
@@ -1571,7 +1573,15 @@ async def test_observation_batches() -> None:
         incomplete_unreadable_json=1,
         incomplete_unsupported_content=1,
     )
+    assert monitor.busy
+    assert not any(monitor.drain()[1].values())
     between = response("/graphql", mixed)
+    unseen = response("/between")
+    activity = monitor.drain()[1]
+    assert activity.pop("unassigned_graphql") == 1 and not any(activity.values())
+    assert monitor.checkpoint() == {"incomplete_requests": 2}
+    assert not monitor.checkpoint()
+    listeners["requestfinished"](unseen.request)
 
     async def first_batch() -> MagicMock:
         item = response("/graphql", mixed)
@@ -1582,15 +1592,14 @@ async def test_observation_batches() -> None:
         return item
 
     pending, _, following = await monitor.run(first_batch)
-    assert (
-        following["unassigned_graphql"]
-        == following["incomplete_pending"]
-        == following["graphql_incomplete"]
-        == 1
-    )
+    assert following["incomplete_pending"] == following["graphql_incomplete"] == 1
     assert not following["graphql_checked"] and not following["graphql_errors"]
     _, _, empty = await monitor.run(lambda: listeners["response"](pending))
     assert not any(empty.values()) and counts["graphql_errors"] == 3
+    assert monitor.busy
+    for item in (bad, wrong, delayed, pending, between):
+        listeners["requestfinished"](item.request)
+    assert not monitor.busy
     assert counts["graphql_incomplete"] == sum(v for k, v in counts.items() if k.startswith("incomplete_"))
     monitor.close()
     assert page.remove_listener.call_count == len(listeners)
