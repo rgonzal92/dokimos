@@ -59,7 +59,8 @@ class Monitor:
     ):
         self.app, self._page = app, page
         self.phase = "idle, no action started"
-        self.expiry = ""
+        self.expiry = self.pending_401 = ""
+        self._verify_401 = testing
         self._clock = clock
         self.stopped = self._listening = self._closed = self._popup_pending = False
         self._errors: deque[str] = deque(maxlen=30)
@@ -97,10 +98,26 @@ class Monitor:
     def expired(self) -> bool:
         return bool(self.expiry)
 
+    def _signal(self, signal: str) -> str:
+        when = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(self._clock()))
+        return f"{signal} during {self.phase} at {when}"
+
     def expire(self, signal: str) -> None:
         if not self.expiry:
-            when = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(self._clock()))
-            self.expiry = f"{signal} during {self.phase} at {when}"
+            self.expiry = self._signal(signal)
+
+    async def verification_tab(self) -> Page:
+        context = self._page.context
+        opened: list[Page] = []
+        with self.paused():
+            context.on("page", opened.append)
+            tab = None
+            try:
+                tab = await context.new_page()
+                return tab
+            finally:
+                context.remove_listener("page", opened.append)
+                self.stopped |= any(page != tab for page in opened)
 
     def _navigation(self, frame: Frame) -> None:
         if frame == self._page.main_frame and sign_in_url(frame.url, self.app):
@@ -278,7 +295,11 @@ class Monitor:
         request = response.request
         first_party = self.app.allowed(response.url)
         if first_party and response.status == 401:
-            self.expire("HTTP 401")
+            if self._verify_401:
+                if not self.pending_401:
+                    self.pending_401 = self._signal("HTTP 401")
+            else:
+                self.expire("HTTP 401")
         elif request.resource_type == "document" and 300 <= response.status < 400:
             with suppress(Error):
                 if response.frame == self._page.main_frame and sign_in_url(response.url, self.app):
