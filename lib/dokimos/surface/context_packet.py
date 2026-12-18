@@ -22,13 +22,13 @@ from dokimos.store.navigation import list_route_samples, packet_controls
 from dokimos.surface import _build_hash
 
 SECTIONS = (
-    ("Ticket & Acceptance Criteria", 1500),
-    ("Touched Files", 450),
-    ("Impacted Pages & Iframes (with sample URLs)", 1000),
-    ("Component-to-Backend Chain (repo:path:line)", 1000),
-    ("Candidate Rules by Page (Constraints, Conditions & Flags; Edge-Case Seeds)", 850),
+    ("Ticket & Acceptance Criteria", 2700),
+    ("Touched Files", 400),
+    ("Impacted Pages & Iframes (with sample URLs)", store.Impact.PAGE_BUDGET),
+    ("Component-to-Backend Chain (repo:path:line)", 850),
+    ("Candidate Rules by Page (Constraints, Conditions & Edge-Case Seeds)", 680),
     ("Rules and Prerequisites", 1340),
-    ("Cached Locators (effects unknown)", 400),
+    ("Cached Locators (effects unknown)", 320),
     ("Known Open Findings", 250),
 )
 
@@ -66,20 +66,6 @@ def _candidate_rules(warning: str, impact: store.Impact, size: int) -> list[str]
         return out
 
     return _fit_rules(turns, size, render)
-
-
-def _fit_pages(entries: list[tuple[str, list[str]]], more: tuple[str, ...], size: int) -> list[str]:
-    """Keep whole Pages within `size` and list every other affected Page as a Gap."""
-    lines: list[str] = []
-    for keep in range(len(entries), -1, -1):
-        lines = [line for _, page in entries[:keep] for line in page]
-        rest = ", ".join([*(route for route, _ in entries[keep:]), *more])
-        if rest:
-            listed = rest if len(rest) <= 300 else rest[:300].rpartition(", ")[0] + " and others"
-            lines.append(f"Gaps: affected Pages not shown ({len(entries) - keep + len(more)}): {listed}")
-        if len(evidence_text("\n".join(lines))) <= size:
-            break
-    return lines
 
 
 def _touched_args(key: str) -> tuple[str, ...]:
@@ -264,23 +250,24 @@ def packet(
 
 
 def _page_details(
-    conn: sqlite3.Connection, config: WorkspaceConfig, pages: tuple[store.ImpactedPage, ...]
-) -> tuple[list[tuple[str, list[str]]], list[str], list[str]]:
-    shown: list[tuple[str, list[str]]] = []
+    conn: sqlite3.Connection, config: WorkspaceConfig, impact: store.Impact
+) -> tuple[list[str], list[str], list[str]]:
+    shown = impact.page_lines()
+    room = impact.PAGE_BUDGET - len(evidence_text("\n".join(shown)))
     controls: list[str] = []
     bugs: list[str] = []
     regressed = 0
-    for page in pages:
+    for i, page in enumerate(impact.pages):
         route = page.route_pattern
         locators = packet_controls(conn, page.page_id)
         regressed += sum(flag for _, _, flag in locators)
         frames = sorted({f for f in [page.frame_chain, *(frame for _, frame, _ in locators)] if f})
         samples = [urljoin(config.app.base_url, "/" + s.lstrip("/")) for s in list_route_samples(conn, route)]
-        component = f" · component {page.component}" if page.component else ""
-        reason = "" if page.reason == route else f" {page.reason}"
-        shown.append((route, [f"{route}{reason}{component}"]))
         if samples or frames:
-            shown[-1][1].append("  " + " ".join([*samples, *frames]))
+            extra = "\n  " + " ".join([*samples, *frames])
+            if (size := len(evidence_text(extra))) <= room:
+                shown[i] += extra
+                room -= size
         if locators:
             controls.append(f"{route}  intents [{', '.join(intent for intent, _, _ in locators[:25])}]")
         bugs.extend(f"{route} {ident} {title}" for ident, title in open_findings_for_page(conn, page.page_id))
@@ -304,35 +291,24 @@ def _render(
     # Pasted text without a key is matched like a ticket.
     wording = bool(key) or paste is not None and missing is None
     targets = touched if wording or missing is not None else [target]
-    query = _keywords(ticket) if wording and not touched and not ticket.failed else ""
+    query = _keywords(ticket) if wording and not ticket.failed else ""
     result = None
     if conn is not None and (config.repos or map_state.kind != "synced"):
         map_state, result = _read_map(conn, config, map_state, targets, query)
     impact = result.impact if result else store.Impact()
-    brief = []
-    if (key or paste is not None) and not ticket.failed:
-        state = (
-            "Criteria found."
-            if ticket.criteria
-            else "No formal criteria. Heading example “Acceptance Criteria: Show the summary”"
-        )
-        brief.append(f"Ticket read. {state}")
-    brief.append(cap_lines(f"{key} {ticket.summary}".strip(), 3, 240))
-    for label, body, limit in (
-        ("Criteria", ticket.criteria, 670),
-        ("Details", ticket.description, 300),
-        ("Recent comments", ticket.comments, 200),
-    ):
-        if body:
-            brief.append(f"{label}\n{cap_lines(body, 24, limit)}")
-    shown, controls, bugs = _page_details(conn, config, impact.pages) if conn else ([], [], [])
+    pages, controls, bugs = _page_details(conn, config, impact) if conn else ([], [], [])
     files = [*touched, missing or ""]
-    if query and result and result.targets:
+    if result and result.keyword:
         gap = "Gap: additional keyword matches omitted" if result.more_matches else ""
-        files = ["Keyword matches only. Impact is tentative.", gap, *result.targets]
+        files = [
+            "Keyword matches only. Impact is tentative.",
+            gap,
+            *result.targets,
+            "Git paths without Page matches" if touched else "",
+            *touched,
+        ]
     rules = _candidate_rules(map_state.warning, impact, SECTIONS[4][1])
     prerequisites = _fit_rules([result.notice if result else "", *impact.prerequisites], SECTIONS[5][1])
-    pages = _fit_pages(shown, impact.more, SECTIONS[2][1])
     bodies = (files, pages, impact.chain, rules, prerequisites, controls, bugs)
     rest = "".join(
         f"\n\n## {title}\n"
@@ -344,13 +320,43 @@ def _render(
         for (title, size), lines in zip(SECTIONS[1:], bodies, strict=True)
     )
     footer = map_state.footer(result.saved_ms if result else None)
-    return _assemble(brief, rest, footer)
+    return _assemble(ticket, key, wording, rest, footer)
 
 
-def _assemble(brief: list[str], rest: str, footer: str) -> str:
+def _brief(ticket: Ticket, key: str, wording: bool, room: int) -> str:
+    summary = f"{key} {ticket.summary}".strip()
+    if not wording or ticket.failed:
+        return summary
+    state = (
+        "Criteria found."
+        if ticket.criteria
+        else "No formal criteria. Heading example “Acceptance Criteria: Show the summary”"
+    )
+    brief = [f"Ticket read. {state}"]
+    clipped = ticket.partial
+    comments = ("[Comments omitted]\n" if ticket.partial else "") + ticket.comments
+    for label, body, lines, limit in (
+        ("", summary, 3, 240),
+        ("Criteria\n", ticket.criteria, 42, 1800),
+        ("Details\n", ticket.description, 24, 300),
+        ("Recent comments\n", comments, 24, 200),
+    ):
+        if body:
+            shown = cap_lines(body, lines, limit)
+            clipped |= shown != body
+            brief.append(label + shown)
+    text = "\n".join(brief)
+    safe = evidence_text(text)
+    if clipped or cap_lines(safe, max_chars=room) != safe:
+        return "Ticket clipped. Read ticket <KEY> for full text.\n" + text
+    return text
+
+
+def _assemble(ticket: Ticket, key: str, wording: bool, rest: str, footer: str) -> str:
     """Trim the ticket last, allowing five UTF-8 byte-count digits and the CLI newline."""
     title, limit = SECTIONS[0]
     heading = f"## {title}\n"
     room = 7500 - len(f"{heading}{fence('')}{rest}\n{footer} bytes=00000\n")
-    body = heading + fence("\n".join(filter(None, brief)) or "None", max_chars=min(limit, room)) + rest
+    room = min(limit, room)
+    body = heading + fence(_brief(ticket, key, wording, room) or "None", max_chars=room) + rest
     return f"{body}\n{footer} bytes={len(body.encode())}"

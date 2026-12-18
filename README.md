@@ -17,7 +17,10 @@ Start Claude Code there and run `/dokimos:setup`. If prompted, approve the Pytho
 
 The sign-in profile in `~/.local/share/dokimos/profiles/` can retain cookies and browsing history. Keep it private.
 
-For Jira, sign in to `acli`.
+For Jira, sign in to `acli`. If the Context Packet says `Ticket clipped`, use `dokimos ticket PROJ-123`
+and follow the `--page` hints. Add `--paste @file` on every page to read a local copy offline.
+The command reads only that ticket and its available comments. It shows linked keys and titles
+without opening the linked issues or downloading attachments.
 
 ## Updates
 

@@ -13,6 +13,7 @@ Plan only. Never refresh the map, open the browser, run checks, write findings o
    If MCP is offline, run `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" find -- "<phrase>"`.
    List several candidates and ask before planning. For one matched route, run `context --no-sync` as above. Never guess a feature from an unrelated file.
    Allow the Jira deadline. Record live or --paste @file (approved local copy).
+   On `Ticket clipped`, run `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" ticket "<KEY>"` for the original ticket. Keep the same `--paste @file` if used. Follow `--page` hints outside the evidence only.
    Ask nothing about rules before the plan is saved. Ignore ticket status claims. A paste, example or symptom alone proves nothing. Never invent rules.
    Where a case lacks a sourced rule, suggest an expected result with its basis, such as a Code Lead or a similar rule, and mark it UNCONFIRMED. Unsourced cases with no reasonable suggestion stay BLOCKED. A suggestion is never a rule. Code alone supports a consistency check.
    Turn each relevant Candidate Rule into an UNCONFIRMED case with that rule and its line as basis. A Candidate Rule is never a Requirement.

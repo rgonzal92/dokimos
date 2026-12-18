@@ -13,28 +13,7 @@ from dokimos.core.sanitize import access_check, describe_effect, describe_rule, 
 from dokimos.store import codemap_store as store
 from dokimos.store import db
 from dokimos.store.codemap_store._evidence import CODE_LEAD, OBSERVED, Entry, format_claim
-
-
-class ImpactedPage(msgspec.Struct, frozen=True):
-    page_id: int
-    route_pattern: str
-    churn_30d: int
-    frame_chain: str
-    reason: str
-    component: str = ""
-
-
-class Impact(msgspec.Struct, frozen=True):
-    pages: tuple[ImpactedPage, ...] = ()
-    chain: tuple[str, ...] = ()
-    rules: tuple[str, ...] = ()
-    # Declared requires and depends, each Page's flag and setting reads, then conditioned actions.
-    prerequisites: tuple[str, ...] = ()
-    # Routes of affected Pages ranked below the top.
-    more: tuple[str, ...] = ()
-    # The shown Page each rule sits under, or "" for none: its Candidate Rules.
-    rule_pages: tuple[str, ...] = ()
-
+from dokimos.store.codemap_store._pages import Impact, constraints_for, select_pages
 
 _WIDE_LIMIT = 1000
 _DIRECT_MAX_HOPS = 16
@@ -97,6 +76,7 @@ class _ImpactRun:
         self.declarations: Counter[int] = Counter()
         self.primary, self.reachable = (dict[int, tuple[int, ...]]() for _ in range(2))
         self.notes: set[str] = set()
+        self.gates: dict[int, list[str]] = defaultdict(list)
         self.near: dict[int, tuple[int, ...]] = {}
         self.start, self.components, self.operations, self.helpers = (set[int]() for _ in range(4))
         self.unavailable, self.endpoints, self.competing = (set[int]() for _ in range(3))
@@ -207,13 +187,13 @@ class _ImpactRun:
             elif kind == "operation":
                 self.operations.add(node)
 
-    def load_summaries(self, pages: dict[int, str], *, details: bool) -> None:
+    def load_summaries(self, nodes: set[int], *, details: bool) -> None:
         for node, kind, name, repo, path, line, attrs in self.cur.execute(
             """SELECT node_id,kind,name,repo_id,rel_path,line,
                       CASE WHEN (? OR kind IN ('api','route')) AND length(attrs) BETWEEN 1 AND ?
                            THEN attrs END FROM code_nodes
             WHERE node_id IN (SELECT value FROM json_each(?)) ORDER BY node_id""",
-            (details, store._MAX_SUMMARY, store._ids(self.reachable.keys() | pages.keys())),
+            (details, store._MAX_SUMMARY, store._ids(nodes - self.nodes.keys())),
         ):
             self.nodes[node] = _ImpactNode(kind, name, f"{repo}:{path}", line)
             if attrs:
@@ -224,7 +204,7 @@ class _ImpactRun:
         actions: list[tuple[tuple[bool, bool, int, int], str]] = []
         reads: dict[int, set[str]] = defaultdict(set)
         # Role and permission checks: route conditions and condition nodes.
-        gates: dict[int, list[str]] = defaultdict(list)
+        gates = self.gates
         flags: set[str] = set()
         keys: set[str] = set()
         for node, item in self.nodes.items():
@@ -245,7 +225,6 @@ class _ImpactRun:
                     keys.add(effect.subject)
                     if effect.action == "reads":
                         reads[node].add(effect.subject)
-                # The chain already shows each route's conditional renders.
                 elif effect.when and (
                     effect.action == "event" or effect.action == "renders" and item.kind != "route"
                 ):
@@ -258,7 +237,7 @@ class _ImpactRun:
                     actions.append(((*rank, effect.line), f"{detail} ({item.anchor(effect.line)})"))
         lines: list[str] = []
         for page, route in pages.items():
-            seen = store._paths_from(self.graph, {page}, allowed=self.reachable.keys())
+            seen = store._paths_from(self.graph, {page})
             names = sorted({x for n in seen for x in reads.get(n, ())})
             if names:
                 lines.append(
@@ -280,13 +259,38 @@ class _ImpactRun:
         claims = [format_claim(entry, label) for entry, label in chosen.values()]
         return (*claims, *lines, *(line for _, line in sorted(dict.fromkeys(actions))))
 
+    def choose(
+        self, chosen: list[sqlite3.Row], more: list[str], details: bool, packet: bool
+    ) -> tuple[Impact, dict[int, str]]:
+        if self.roots:
+            self.load_summaries(set(self.roots), details=False)
+            for node in self.roots:
+                self.exact(node, self.symbols.get(node))
+        selected = select_pages(self.conn, chosen, self.reasons, more, details, packet)
+        pages = {p["node_id"]: p["route_pattern"] for p in chosen[: len(selected.pages)] if p["node_id"]}
+        self.near = store._paths_from(self.graph, set(pages))
+        if packet and selected.more:
+            self.reachable = {n: path for n, path in self.reachable.items() if n in self.near}
+        self.load_summaries(self.reachable.keys() | pages.keys(), details=details)
+        return selected, pages
+
+    def exact(self, node: int, symbol: Symbol | None) -> None:
+        page_id = self.roots[node]
+        if not symbol:
+            self.reasons[page_id] = "exact route (declaration unverified)"
+        elif self.declarations[page_id] > 1 or symbol.ambiguous:
+            self.reasons[page_id] = "exact route (multiple declarations)"
+        else:
+            self.reasons[page_id] = f"exact route ({self.nodes[node].anchor()})"
+            if not self.renders.get(node):
+                self.reasons[page_id] += " · rendered component unconfirmed"
+
     def format_chain(
-        self, markers: Callable[..., str], pages: dict[int, str]
+        self, markers: Callable[..., str], pages: dict[int, str], packet: bool
     ) -> tuple[tuple[str, ...], tuple[tuple[str, str], ...]]:
-        included = store._ids(self.reachable)
-        chain, rules, constraints = sorted(self.notes), list[tuple[tuple[bool, int], str, str]](), []
+        chain, rules = sorted(self.notes), list[tuple[tuple[bool, int], str, str]]()
         # Conditions nearest a shown Page come first, so a full rules section keeps them.
-        near = self.near = store._paths_from(self.graph, set(pages))
+        near = self.near
 
         def distance(node: int) -> tuple[bool, int]:
             return node not in near, len(near.get(node) or self.reachable[node])
@@ -294,10 +298,17 @@ class _ImpactRun:
         def page(node: int) -> str:
             return pages[near[node][0]] if node in near else ""
 
+        skip = {
+            node
+            for node, item in self.nodes.items()
+            if packet
+            and node in near
+            and (item.kind == "flag" or item.kind == "guard" and access_check(item.name))
+        }
         direct: list[tuple[int, str]] = []
         matches: list[tuple[str, str]] = []
         for node, item in self.nodes.items():
-            if node not in self.reachable or item.kind == "function":
+            if node not in self.reachable or node in skip or item.kind == "function":
                 continue
             symbol = self.symbols.get(node)
             anchor = item.anchor()
@@ -311,25 +322,17 @@ class _ImpactRun:
                 rules.append((distance(node), page(node), label))
                 continue
             conditions = {}
-            if node in self.roots:
-                page_id = self.roots[node]
-                if not symbol:
-                    self.reasons[page_id] = "exact route (declaration unverified)"
-                elif self.declarations[page_id] > 1 or symbol.ambiguous:
-                    self.reasons[page_id] = "exact route (multiple declarations)"
-                else:
-                    self.reasons[page_id] = f"exact route ({anchor})"
+            if node in self.roots and symbol and not packet:
+                if self.declarations[self.roots[node]] == 1 and not symbol.ambiguous:
                     for effect in symbol.effects:
                         if effect.action == "renders" and effect.when:
                             conditions[effect.subject] = " if " + effect.when
-                    if not self.renders.get(node):
-                        self.reasons[page_id] += " · rendered component unconfirmed"
             prefix = self.annotated.get(node, markers(self.primary.get(node, self.reachable[node])))
             destinations = ", ".join(
                 dict.fromkeys(
                     markers((node, n)) + self.labels[n] + conditions.get(self.labels[n], "")
                     for n in self.graph.get(node, ())
-                    if n not in self.helpers
+                    if n not in self.helpers and n not in skip
                 )
             )
             line = prefix + label
@@ -346,33 +349,14 @@ class _ImpactRun:
                 chain.append(line)
         chain[len(self.notes) : len(self.notes)] = [line for _, line in sorted(matches)]
         chain[:0] = [line for _, line in sorted(direct)]
-        for node, repo, path, line, field, rule, value in self.conn.execute(
-            """SELECT node_id,repo_id,rel_path,line,field,rule,value
-            FROM schema_constraints JOIN code_nodes USING(node_id)
-            WHERE node_id IN (SELECT value FROM json_each(?)) ORDER BY repo_id,rel_path,line,field,rule""",
-            (included,),
-        ):
-            anchor = shown(f"{repo}:{path}:{line}")
-            constraints.append((page(node), f"{describe_rule(field, rule, value)} ({anchor})"))
-        # A shown Page's own route conditions, such as a role gate, lead its other rules.
+        constraints = constraints_for(self.conn, self.reachable, page, self.gates if packet else None)
         for node in sorted(pages.keys() & self.nodes.keys()):
             for effect in symbol.effects if (symbol := self.symbols.get(node)) else ():
-                if effect.action == "renders" and effect.when:
+                if effect.action == "renders" and effect.when and not (packet and access_check(effect.when)):
                     anchor = self.nodes[node].anchor(effect.line)
                     rules.append(((False, 0), pages[node], f"{describe_effect(effect)[0]} ({anchor})"))
         # Field Constraints lead: they seed validation cases.
         return tuple(chain), (*constraints, *(r[1:] for r in sorted(rules, key=lambda r: r[0])))
-
-
-def _components(conn: sqlite3.Connection, chosen: list[sqlite3.Row]) -> dict[int, str]:
-    return dict(
-        conn.execute(
-            """SELECT pn.page_id, min(n.repo_id || ':' || n.rel_path || ':' || n.line) FROM page_nodes pn
-               JOIN code_edges e ON e.src=pn.node_id AND e.kind='render' JOIN code_nodes n ON n.node_id=e.dst
-               WHERE pn.page_id IN (SELECT value FROM json_each(?)) GROUP BY pn.page_id""",
-            (store._ids(p["page_id"] for p in chosen),),
-        )
-    )
 
 
 def compute_impact(
@@ -382,6 +366,7 @@ def compute_impact(
     declared: Sequence[tuple[Entry, str]] | None = (),
     *,
     ranked: bool = False,
+    packet: bool = False,
 ) -> Impact:
     """`ranked` targets list the most relevant first, and Pages reached from them rank higher."""
     targets = [target] if isinstance(target, str) else target
@@ -711,23 +696,10 @@ def compute_impact(
         t.notes.add(f"partial: paths deeper than {_DIRECT_MAX_HOPS} links not checked. Check source.")
     if overflow:
         t.notes.add("partial: paths deeper than 6 links not checked. Check source.")
-    shown_pages = {p["node_id"]: p["route_pattern"] for p in chosen if p["node_id"]}
     include_details = declared is not None
-    t.load_summaries(shown_pages, details=include_details)
-    chain, rules = t.format_chain(markers, shown_pages)
+    visible, shown_pages = t.choose(chosen, more, include_details, packet)
+    chain, rules = t.format_chain(markers, shown_pages, packet)
     prerequisites = t.prerequisites(shown_pages, declared or ()) if include_details else ()
-    components = _components(conn, chosen) if include_details else {}
-    impacted = tuple(
-        ImpactedPage(
-            p["page_id"],
-            p["route_pattern"],
-            p["churn_30d"],
-            p["frame_chain"] or "",
-            t.reasons[p["page_id"]],
-            shown(components[p["page_id"]]) if p["page_id"] in components else "",
-        )
-        for p in chosen
-    )
     rule_lines = tuple(line for _, line in rules)
     rule_pages = tuple(route for route, _ in rules)
-    return Impact(impacted, chain, rule_lines, prerequisites, tuple(dict.fromkeys(more)), rule_pages)
+    return Impact(visible.pages, chain, rule_lines, prerequisites, visible.more, rule_pages)

@@ -73,6 +73,8 @@ and the MCP `map_query` tool answer each the same way.
 **Context Packet**:
 A short briefing for a ticket, route, symbol or `--diff` base. It combines touched files, affected Pages,
 the code chain, Candidate Rules, Rules and Prerequisites, Intent Locators and open Findings.
+Role and permission gates and feature flags appear under Rules and Prerequisites. When ticket text is
+clipped, `ticket` shows it in pages of Fenced Output.
 
 ## Planning and verdicts
 
