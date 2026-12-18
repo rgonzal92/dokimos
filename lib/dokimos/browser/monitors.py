@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from typing import Any
 from urllib.parse import urlsplit
+from weakref import WeakSet
 
 from playwright.async_api import (
     BrowserContext,
@@ -48,7 +49,6 @@ def activity_summary(counts: Mapping[str, int]) -> str:
 @dataclass
 class _Request:
     graph: bool
-    assigned: bool
     responded: bool = False
 
 
@@ -58,7 +58,9 @@ class Monitor:
         self.expired = self.stopped = self._listening = self._closed = self._popup_pending = False
         self._errors: deque[str] = deque(maxlen=30)
         self._pending: set[Request] = set()
+        self._owned: WeakSet[Request] = WeakSet()
         self._reading: set[Request] = set()
+        self._background: set[Request] = set()
         self._active: dict[Request, _Request] = {}
         self._counts = self._empty()
         self._reasons: Counter[str] = Counter()
@@ -193,7 +195,8 @@ class Monitor:
         return taken
 
     def checkpoint(self) -> dict[str, int]:
-        pending = len(self._pending | self._reading)
+        pending = len(self._background)
+        self._background.clear()
         _, counts = self.drain()
         counts["incomplete_requests"] = pending
         return {k: v for k, v in counts.items() if v}
@@ -218,13 +221,19 @@ class Monitor:
             and self.app.allowed(request.url)
             and ("graphql" in path.lower() or path in self.app.graphql_paths)
         )
-        self._active[request] = _Request(graph, self._executing)
+        previous = request.redirected_from
+        assigned = self._executing and (previous is None or previous in self._owned)
+        if assigned:
+            self._owned.add(request)
+        self._active[request] = _Request(graph)
         if fetch:
             self._pending.add(request)
+            if not assigned:
+                self._background.add(request)
             self._last = time.monotonic()
             self._changed.set()
         if graph:
-            if self._executing:
+            if assigned:
                 self._counts["graphql_incomplete"] += 1
             else:
                 self._unassigned["unassigned_graphql"] += 1
@@ -233,15 +242,16 @@ class Monitor:
         state = self._active.pop(request, None)
         if request in self._pending:
             self._pending.remove(request)
+            self._background.discard(request)
             self._last = time.monotonic()
             self._changed.set()
         if not state:
             return
         if state.graph:
-            if state.assigned and not state.responded:
+            if request in self._owned and not state.responded:
                 self._reasons["failed"] += 1
         elif request.resource_type in {"fetch", "xhr"} and request.failure not in (None, "net::ERR_ABORTED"):
-            if state.assigned:
+            if request in self._owned:
                 self._report("http_failed", f"HTTP transport failure {request.method}")
             else:
                 self._unassigned["unassigned_http"] += 1
@@ -259,11 +269,11 @@ class Monitor:
             self._end(request)
         path = urlsplit(response.url).path
         if response.status >= 500 or (first_party and response.status >= 400):
-            if not state.assigned:
+            if request not in self._owned:
                 self._unassigned["unassigned_http"] += 1
             else:
                 self._report("http", f"HTTP {response.status} {request.method} {path}")
-        if state.assigned and state.graph:
+        if request in self._owned and state.graph:
             await self._read_graphql(response, mime, path)
 
     async def _read_graphql(self, response: Response, mime: str, path: str) -> None:
@@ -303,7 +313,7 @@ class Monitor:
             if remaining <= 0:
                 return
             self._changed.clear()
-            if not self._popup_pending and not self._pending and not self._reading:
+            if not self.busy:
                 quiet_left = 0.05 - (now - max(start, self._last))
                 if quiet_left <= 0:
                     return
@@ -315,13 +325,17 @@ class Monitor:
 
     def drain(self) -> tuple[tuple[str, ...], dict[str, int]]:
         self._executing = False
-        if pending := sum(not self._active[request].graph for request in self._pending):
-            self._counts["incomplete_requests"] = pending
-        for state in self._active.values():
-            if state.assigned and state.graph and not state.responded:
+        pending = 0
+        for request in self._pending.intersection(self._owned):
+            state = self._active[request]
+            if not state.graph:
+                pending += 1
+            elif not state.responded:
                 self._reasons["pending"] += 1
-            state.assigned = False
-        self._reasons["reading"] = len(self._reading)
+        if pending:
+            self._counts["incomplete_requests"] = pending
+        self._reasons["reading"] = len(self._reading.intersection(self._owned))
+        self._owned.clear()
         self._reasons["unknown"] = self._counts["graphql_incomplete"] - self._reasons.total()
         self._counts.update({f"incomplete_{key}": n for key, n in self._reasons.items() if n > 0})
         self._counts.update(self._unassigned)
@@ -329,7 +343,5 @@ class Monitor:
         self._counts = self._empty()
         self._unassigned.clear()
         self._reasons.clear()
-        self._pending.clear()
-        self._reading.clear()
         self._errors.clear()
         return result
