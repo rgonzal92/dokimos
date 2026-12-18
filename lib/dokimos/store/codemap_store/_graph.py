@@ -609,7 +609,7 @@ class SourceGraph:
             r[0]
             for r in self._conn.execute(
                 """SELECT node_id FROM code_nodes WHERE repo_id=? AND rel_path=? AND name=?
-                   AND kind NOT IN ('unresolved','guard','flag','storage_key','query_param')""",
+                   AND kind NOT IN ('unresolved','guard','flag','storage_key','query_param','ui_text')""",
                 (repo, path, name),
             )
         }
@@ -695,7 +695,8 @@ class SourceGraph:
                                  THEN json_extract(n.attrs,'$.aliases') END
                      FROM code_fts JOIN code_nodes n ON code_fts.rowid=n.node_id
                      WHERE code_fts MATCH ?
-                       AND n.kind NOT IN ('unresolved','guard','storage_key','flag','query_param')"""
+                       AND n.kind NOT IN
+                           ('unresolved','guard','storage_key','flag','query_param','ui_text')"""
             for idx, (nid, repo, rel, kind, name, aliases_json) in enumerate(
                 cur.execute(sql, (store._MAX_SUMMARY, query))
             ):
