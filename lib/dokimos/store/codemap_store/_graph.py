@@ -774,8 +774,6 @@ def open_workspace(
     gaps: list[IssueTag] = []
     if any(not p.is_dir() for p in roots.values()):
         gaps.append(("Historical only. Source offline.", 1, "offline"))
-    if db.meta(conn, "knowledge:gaps") not in ("", "[]"):
-        gaps.append(("Missing or stale evidence input. Check declarations.", 2, "stale"))
     entries, entry_gaps = _evidence.read_entries(conn, cfg, roots, env)
     gaps.extend((g.text, 1 if g.flag == "withheld" else 2, g.flag) for g in entry_gaps)
     graph = SourceGraph(
