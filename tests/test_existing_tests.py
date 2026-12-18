@@ -127,10 +127,10 @@ def test_spec_routes_prefer_literal_then_unique_parameter_pattern(tmp_path: Path
     test("step",async({page})=>{
         await page.goto('/step/1')
         await page.getByTestId('first').click()
-        await page.goto('/step/WL-1073')
-        await page.getByTestId('later').click()
         await page.goto('/devices/new/view')
         await page.getByTestId('unclear').click()
+        await page.goto('/step/WL-1073')
+        await page.getByTestId('later').click()
     })
     """)
     with closing(db.connect(tmp_path / "state.db")) as conn:
