@@ -198,7 +198,7 @@
   "lines": 50
  },
  "lib/dokimos/store/codemap_store/_graph.py": {
-  "lines": 784
+  "lines": 782
  },
  "lib/dokimos/store/codemap_store/_graph.py::SourceGraph.get": {
   "complexity": 15,

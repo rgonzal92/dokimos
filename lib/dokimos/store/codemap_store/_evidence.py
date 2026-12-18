@@ -173,6 +173,7 @@ class WorkspaceEnv(msgspec.Struct, frozen=True):
 
 DEFAULT_ENV = WorkspaceEnv()
 _STALE_GAP = EvidenceGap("Missing or stale evidence input. Check declarations.", "stale")
+_WITHHELD_GAP = EvidenceGap("Evidence withheld. Check declarations.", "withheld")
 
 
 def _unique(items: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -325,6 +326,19 @@ def publish(conn: sqlite3.Connection, entries: list[Entry], env: WorkspaceEnv = 
     return active
 
 
+def _saved_gaps(conn: sqlite3.Connection, unpublished: int) -> dict[EvidenceGap, None]:
+    try:
+        rejected = msgspec.json.decode(db.meta(conn, "knowledge:gaps") or "[]", type=list[tuple[str, str]])
+    except msgspec.DecodeError:
+        return {_STALE_GAP: None}
+    gaps: dict[EvidenceGap, None] = {}
+    if rejected:
+        gaps[_STALE_GAP] = None
+    if unpublished > len(rejected):
+        gaps[_WITHHELD_GAP] = None
+    return gaps
+
+
 def read_entries(
     conn: sqlite3.Connection,
     cfg: WorkspaceConfig,
@@ -337,7 +351,7 @@ def read_entries(
         published = msgspec.json.decode(db.meta(conn, PUBLISHED) or "[]", type=list[Entry])
     allowed = env.grants() if published else set()
     result: list[tuple[Entry, str]] = []
-    gaps: dict[EvidenceGap, None] = {}
+    gaps = _saved_gaps(conn, len(cfg.knowledge) - len(published))
     for entry in published:
         spec = entry.spec
         if spec not in cfg.knowledge or spec.repo not in roots:
@@ -363,7 +377,7 @@ def read_entries(
         elif spec.purpose == "link":
             label = CODE_LEAD
         elif entry.grant not in allowed:
-            gaps[EvidenceGap("Reviewed evidence withheld. Check personal approvals.", "withheld")] = None
+            gaps[_WITHHELD_GAP] = None
             continue
         else:
             label = {"requirement": "expected", "observation": OBSERVED}[spec.purpose]

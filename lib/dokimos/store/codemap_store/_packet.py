@@ -74,11 +74,11 @@ def read_packet(
         if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT:
             raise
         raise IncompatibleMap("No compatible saved map") from exc
-    notice = ""
     try:
-        entries = read_entries(conn, cfg, roots, published=published)[0]
+        entries, gaps = read_entries(conn, cfg, roots, published=published)
+        notice = "Gap: Workspace evidence incomplete. Run trace." if gaps else ""
     except (ValueError, OSError):
-        entries, notice = [], "Declarations unreadable. Run trace."
+        entries, notice = [], "Gap: Workspace evidence unavailable. Declarations unreadable. Run trace."
     impact = _impact.compute_impact(conn, targets, declared=entries, packet=True) if targets else Impact()
     keyword = more_matches = False
     if query and not (impact.pages or impact.more):

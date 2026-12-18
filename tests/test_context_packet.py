@@ -1162,6 +1162,51 @@ def test_rules_and_prerequisites_list_each_page_role_and_permission_gates(tmp_pa
     assert "busy" not in gates and len(body) <= dict(SECTIONS)["Rules and Prerequisites"]
 
 
+@pytest.mark.asyncio
+async def test_missing_workspace_evidence_gap_reaches_fresh_saved_and_mcp_context(tmp_path: Path) -> None:
+    from mcp_client import connect
+    from test_knowledge import declaration, signals
+
+    signals(tmp_path)
+    file = declaration(tmp_path, "contract")
+    missing = file.rename(file.with_suffix(".away"))
+    fresh = command(tmp_path, "context", "/signals")
+    saved = command(tmp_path, "context", "--no-sync", "/signals")
+    assert "stale" in command(tmp_path, "trace", "/signals")
+    for packet in (fresh, saved):
+        assert _prerequisites(packet).count("Gap: Workspace evidence") == 1
+        assert "LatestStatus" not in packet and "R1" not in packet
+    async with connect(tmp_path, Path.home()) as client:
+        await client.request("initialize", protocolVersion="2024-11-05", capabilities={})
+        client.send(method="notifications/initialized")
+        assert await client.tool("map_query", mode="context", target="/signals") == saved.rstrip("\n")
+        missing.rename(file)
+        recovered = command(tmp_path, "context", "/signals")
+        for packet in (recovered, await client.tool("map_query", mode="context", target="/signals")):
+            assert "Gap: Workspace evidence" not in packet and "LatestStatus" in packet
+
+
+def test_workspace_gap_follows_approval_before_and_after_sync(tmp_path: Path) -> None:
+    from test_knowledge import approve, declaration, signals
+
+    signals(tmp_path)
+    file = declaration(tmp_path)
+    command(tmp_path, "map", "sync")
+    approve(tmp_path, file)
+    allow = Path.home() / ".local/share/dokimos/knowledge.allow"
+    grant = allow.read_text()
+    assert "expected [R1" in command(tmp_path, "context", "/signals")
+    allow.write_text("")
+    for args in (("--no-sync",), (), ("--no-sync",)):
+        packet = command(tmp_path, "context", *args, "/signals")
+        assert _prerequisites(packet).count("Gap: Workspace evidence") == 1
+        assert "withheld" in command(tmp_path, "trace", "/signals")
+        assert all(detail not in packet for detail in ("R1", "LatestStatus", "criteria.md", grant))
+    allow.write_text(grant)
+    clean = command(tmp_path, "context", "/signals")
+    assert "Gap: Workspace evidence" not in clean and "expected [R1" in clean
+
+
 def test_synced_packet_reuses_the_published_declarations_and_roots(tmp_path: Path) -> None:
     from dokimos.core.config import load_config
     from dokimos.surface.context_packet import packet
@@ -1180,6 +1225,10 @@ def test_synced_packet_reuses_the_published_declarations_and_roots(tmp_path: Pat
             assert "PRAGMA user_version" not in reads
             assert not any("knowledge:published" in statement for statement in reads)
             sql.clear()
+
+        db.put(conn, "knowledge:gaps", "unreadable")
+        incomplete = packet(tmp_path / "state.db", cfg, "/signals")
+        assert "Gap: Workspace evidence" in incomplete and "SidePanel displays LatestStatus" in incomplete
 
     summary = command(tmp_path, "map", "sync")
     assert "publication" not in summary and "LatestStatus" not in summary and str(tmp_path) not in summary
@@ -1202,6 +1251,13 @@ def test_packet_reloads_declarations_if_another_sync_wins_before_the_read(tmp_pa
             sync_repos(other, cfg.repos, knowledge=cfg.knowledge)
         result = packet(conn, cfg, "/signals", sync=lambda *_a, **_kw: first)
         assert "UpdatedStatus" in _prerequisites(result) and "LatestStatus" not in result
+        assert "Gap: Workspace evidence" not in result
+
+        (tmp_path / "web/Panel.tsx").write_text("export function SidePanel(){return null}")
+        with closing(db.connect(database)) as other:
+            sync_repos(other, cfg.repos, knowledge=cfg.knowledge)
+        stale = packet(conn, cfg, "/signals", sync=lambda *_a, **_kw: first)
+        assert "Gap: Workspace evidence" in _prerequisites(stale) and "LatestStatus" not in stale
 
 
 def test_saved_packet_checks_workspace_once_even_with_unreadable_declarations(tmp_path: Path) -> None:
@@ -1220,6 +1276,7 @@ def test_saved_packet_checks_workspace_once_even_with_unreadable_declarations(tm
 
         result = packet(conn, cfg, "/orders", sync=offline)
         assert "Historical results only." in result and "StatusBadge" in result
+        assert "Gap: Workspace evidence" in _prerequisites(result)
         assert "Declarations unreadable. Run trace." in _prerequisites(result)
         assert sql.count("PRAGMA user_version") == 1
 
@@ -1513,6 +1570,12 @@ def test_packet_surfaces_matched_declarations_after_approved_requirements(
     for relation in relations.split():
         bound_text = " 5" if relation in {"minimum", "maximum"} else ""
         assert f"SidePanel {relation} LatestStatus{bound_text}" in body, body
+    claim.write_text(claim.read_text().replace(fact["digest"], "0" * 64))
+    clipped = command(tmp_path, "context", "/signals")
+    warning, rules = _prerequisites(clipped).split("\n", 1)
+    assert warning.startswith("Gap: Workspace evidence") and "stale" in command(tmp_path, "trace", "/signals")
+    assert rules.startswith("expected [R1") and "more rules" in rules
+    assert len(clipped.encode()) <= 7500
 
 
 def test_packet_and_trace_distinguish_graphql_operations(tmp_path: Path) -> None:
