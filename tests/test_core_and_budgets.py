@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+import comment_rules
 import size_budget
 import weak_tests
 from check_release import LINE_LIMIT, code_lines
@@ -148,6 +149,7 @@ def test_production_line_budget() -> None:
 
 SUPPRESSION = re.compile(r"#\s*(?:noqa\b|type:\s*ignore\b)(?:\[[^]]*\])?(?::\s*[A-Z0-9, ]+)?(?P<reason>.*)")
 PATCHING = re.compile(r"\bmonkeypatch\.setattr\(|\bmock\.patch(?:\.object)?\(|\bpatch(?:\.object)?\(")
+COMMENT_LIMIT = 116
 PATCH_LIMIT = 66
 
 
@@ -248,6 +250,42 @@ def test_weak_test_check_tells_real_checks_from_hollow_ones(tmp_path: Path) -> N
     finally:
         probe.unlink()
     assert found == ["test_hollow", "test_trivial", "test_mock_only"]
+
+
+def test_comment_citations_exist() -> None:
+    tests = "\n".join(path.read_text() for path in (ROOT / "tests").glob("test_*.py"))
+    adrs = {path.name[:4] for path in (ROOT / "docs" / "adr").glob("*.md")}
+    missing = [
+        f"{path.relative_to(ROOT)}:{number} {test or 'ADR-' + adr}"
+        for path, number, text in comment_rules.production_comments()
+        for test, adr in comment_rules.CITATION.findall(text)
+        if (test and f"def {test}(" not in tests) or (adr and adr not in adrs)
+    ]
+    assert not missing, f"Comments cite checks that do not exist: {missing}"
+
+
+def test_comments_do_not_grow() -> None:
+    count = sum(1 for _ in comment_rules.production_comments())
+    assert count <= COMMENT_LIMIT, (
+        f"{count} comments, limit {COMMENT_LIMIT}. Make the code say it, or cite a test."
+    )
+    assert count >= COMMENT_LIMIT, f"Comments fell to {count}. Lower COMMENT_LIMIT to {count}."
+
+
+def test_comment_check_flags_excuses_and_unenforced_rules(tmp_path: Path) -> None:
+    probe = ROOT / f"zz_comment_probe_{tmp_path.name}.py"
+    probe.write_text(
+        "# Workaround for now until the API settles.\n"
+        "# Never retry a failed write.\n"
+        "# Never retry a failed write (test_installed_packages).\n"
+        "# Count each page once.\n"
+        "x = 1  # noqa: E501 - never mind, a marker\n"
+    )
+    try:
+        found = [line.split(" ", 1)[0].rsplit(":", 1)[1] for line in comment_rules.problems(probe, None)]
+    finally:
+        probe.unlink()
+    assert found == ["1", "2"]
 
 
 def test_installed_packages() -> None:
