@@ -129,13 +129,18 @@ class Snapshot:
             await element.dispose()
 
     async def check_fill(self, target: Locator, check: str) -> bool:
-        for probe in reversed(self._fills):
-            with suppress(Error):
-                result = await target.evaluate(
-                    "(el, [probe, check]) => probe(el, check)", [probe, check], timeout=500
-                )
-                if result is not None:
-                    return bool(result)
+        with suppress(Error):
+            element = await target.element_handle(timeout=500)
+            try:
+                for probe in reversed(self._fills):
+                    with suppress(Error):
+                        result = await element.evaluate(
+                            "(el, [probe, check]) => probe(el, check)", [probe, check]
+                        )
+                        if result is not None:
+                            return bool(result)
+            finally:
+                await element.dispose()
         raise ValueError("UI check unavailable. Fill this control in the current run first.")
 
     def clear_fills(self) -> None:

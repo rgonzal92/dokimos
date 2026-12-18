@@ -100,26 +100,20 @@ def _walk_scandir(root_str: str) -> Iterator[tuple[str, str, os.stat_result]]:
             rel = prefix[:-1] if sep == "/" else prefix[:-1].replace("/", sep)
             if os.path.realpath(folder) != root_real + sep + rel:
                 continue
-        try:
-            with os.scandir(folder) as it:
-                entries = sorted(it, key=lambda e: e.name)
-        except OSError:
-            continue
+        with os.scandir(folder) as it:
+            entries = sorted(it, key=lambda e: e.name)
         dirs: list[tuple[str, str]] = []
         for entry in entries:
             name = entry.name
             if name in SKIP:
                 continue
-            try:
-                if entry.is_dir(follow_symlinks=False):
-                    dirs.append((entry.path, prefix + name + "/"))
-                    continue
-                ext = os.path.splitext(name)[1]
-                if ext not in SUFFIXES and ext not in ASSETS:
-                    continue
-                info = entry.stat(follow_symlinks=False)
-            except OSError:
+            if entry.is_dir(follow_symlinks=False):
+                dirs.append((entry.path, prefix + name + "/"))
                 continue
+            ext = os.path.splitext(name)[1]
+            if ext not in SUFFIXES and ext not in ASSETS:
+                continue
+            info = entry.stat(follow_symlinks=False)
             mode = info.st_mode
             if stat.S_ISREG(mode) or (stat.S_ISLNK(mode) and _CONFIG_FILE.fullmatch(name)):
                 yield prefix + name, entry.path, info

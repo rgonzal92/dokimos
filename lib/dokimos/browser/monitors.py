@@ -359,13 +359,13 @@ class Monitor:
             if remaining <= 0:
                 return
             self._changed.clear()
-            if not self.busy:
+            if self._popup_pending or not self._owned.isdisjoint(self._pending | self._reading):
+                timeout = remaining
+            else:
                 quiet_left = 0.05 - (now - max(start, self._last))
                 if quiet_left <= 0:
                     return
                 timeout = min(remaining, quiet_left)
-            else:
-                timeout = remaining
             with suppress(TimeoutError):
                 await asyncio.wait_for(self._changed.wait(), timeout)
 

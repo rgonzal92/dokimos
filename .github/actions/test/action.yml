@@ -50,7 +50,6 @@ runs:
       run: |
         .venv/bin/coverage combine
         .venv/bin/coverage xml
-        .venv/bin/coverage report --include="lib/dokimos/browser/owner.py,lib/dokimos/browser/shared*.py,lib/dokimos/browser/registry.py"
     - name: Keep numeric diagnostics for this failed attempt
       if: failure() && steps.suite.outcome == 'failure'
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

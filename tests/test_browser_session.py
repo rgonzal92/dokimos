@@ -1545,6 +1545,9 @@ async def test_requests_outlive_batch(app: Harness) -> None:
         result = await app.act([Step("eval", value=script)])
         async with app.page.expect_request("**/slow/reset-between"):
             await app.page.evaluate("void (window.between = fetch('/slow/reset-between').catch(() => {}))")
+        async with asyncio.timeout(1.5):
+            quiet = await app.act([Step("eval", value="true")])
+        assert quiet.ok and not release.is_set()
         finish = "Promise.all([fetch('/slow/release'), pending, between]).then(() => true)"
         following = await app.act([Step("eval", value=finish)])
     finally:
@@ -2400,6 +2403,29 @@ async def test_act_inline_snapshot_and_live_refs(app: Harness) -> None:
     assert not failed.ok and failed.snapshot is msgspec.UNSET
 
 
+async def test_removed_panel_interrupts_requested_snapshot(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content(
+        "<section aria-label='Panel'><button onclick='this.parentElement.remove()'>Close</button></section>"
+    )
+    tree = await app.snapshot()
+    scope = next(line.split()[0] for line in tree.splitlines() if "region Panel" in line)
+    result = (
+        await app.browser.execute(
+            Act(
+                [Step("click", "role:button:Close")],
+                snapshot=True,
+                scope=scope,
+                snapshot_id=snapshot_id_of(tree),
+            )
+        )
+    ).result
+    assert result and not result.ok and result.steps_completed == 1
+    assert result.snapshot is msgspec.UNSET and result.check_failed is msgspec.UNSET
+    assert result.error and "fresh snapshot" in result.error and "Never replay" in result.error
+    assert not await app.page.get_by_role("region", name="Panel").count()
+
+
 async def test_short_refs_travel_with_snapshot_id(app: Harness) -> None:
     assert (await app.act([HOME])).ok
     await app.page.set_content(
@@ -2930,6 +2956,26 @@ async def test_fill_checks_follow_the_exact_control(app: Harness) -> None:
     assert remounted.error and "unavailable" in remounted.error
     sensitive = await app.act([Step("fill", "css:#password", "example"), check("password", "retained")])
     assert sensitive.error and "unavailable" in sensitive.error and "example" not in str(sensitive)
+
+
+async def test_missing_fill_check_resolves_once(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content('<input id="note">')
+    run = "many-fills"
+    assert (await app.act([Step("fill", "css:#note", "value")] * 20, run_id=run)).ok
+    await app.page.locator("#note").evaluate("el => el.remove()")
+    with patch.object(Locator, "element_handle", autospec=True, side_effect=Error("missing")) as lookup:
+        result = await app.act([Step("check", "css:#note", "retained")], run_id=run)
+    assert result.error and "unavailable" in result.error
+    assert lookup.call_count == 1 and lookup.call_args.kwargs == {"timeout": 500}
+
+
+async def test_fragment_navigation_preserves_query(app: Harness) -> None:
+    assert (await app.act([Step("goto", "/items/1?filter=hidden-value")])).ok
+    result = await app.act([Step("goto", "#private-fragment")])
+    assert result.ok and result.query_keys == ("filter",)
+    assert app.page.url.endswith("?filter=hidden-value#private-fragment")
+    assert "hidden-value" not in str(result) and "private-fragment" not in str(result)
 
 
 async def test_history_navigation_and_query_names(app: Harness) -> None:

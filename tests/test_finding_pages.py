@@ -196,14 +196,21 @@ def test_shared_component_keeps_omission_notice_when_the_next_page_has_room(tmp_
         assert latest in preview and ids[0] not in preview and "finding list --route" in preview
 
 
-def test_follow_open_findings_across_tied_sightings(tmp_path: Path) -> None:
+@pytest.mark.parametrize("filters", [(), ("--search", "Fault"), ("--route", "/orders")])
+def test_follow_findings_across_tied_sightings(tmp_path: Path, filters: tuple[str, ...]) -> None:
     workspace(tmp_path)
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
-        ids = [findings.add_finding(conn, Finding("/orders", f"Fault {i}", "x")) for i in range(60)]
-        findings.add_finding(conn, Finding("/orders", "Resolved", "x"))
-        conn.execute("UPDATE findings SET status='CLOSED' WHERE title='Resolved'")
+        ids = [
+            findings.add_finding(
+                conn, Finding("/unknown" if not filters and i == 0 else "/orders", f"Fault {i:02}", "x")
+            )
+            for i in range(60)
+        ]
+        if filters and filters[0] == "--route":
+            findings.add_finding(conn, Finding("/orders", "Resolved", "x"))
+            conn.execute("UPDATE findings SET status='CLOSED' WHERE title='Resolved'")
         conn.execute("UPDATE findings SET last_seen_ms=1")
-    args = ("finding", "list", "--route", "/orders")
+    args = ("finding", "list", *filters)
     result = command(tmp_path, *args)
     seen = []
     for page in range(1, 4):

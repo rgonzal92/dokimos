@@ -390,7 +390,7 @@ def test_finding_commands(workspace: Path) -> None:
     key = run(*args).strip()
     assert key and key == run(*args).strip()
     assert run("finding", "list").count(key) == 1
-    assert "--route" in run("finding", "list", "--page", "2", code=1)
+    assert "No findings." in run("finding", "list", "--page", "2")
     for page in ("0", "-1", "9" * 20):
         assert "positive" in run("finding", "list", "--route", "/items/42", "--page", page, code=1)
     assert key in run("finding", "list", "--search", "timeout")

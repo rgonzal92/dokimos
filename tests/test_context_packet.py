@@ -210,6 +210,33 @@ def test_git_listing_failure_reports_refresh_gap_and_historical_map(
     assert message in historical and "Historical results only." in historical and "StatusBadge" in historical
 
 
+def test_failed_directory_read_preserves_saved_map(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import os
+
+    workspace(tmp_path)
+    command(tmp_path, "map", "sync")
+    hidden = tmp_path / "web"
+    scandir = os.scandir
+
+    def denying(path: str) -> object:
+        if path == str(hidden):
+            raise PermissionError("unreadable")
+        return scandir(path)
+
+    with monkeypatch.context() as denied:
+        denied.chdir(tmp_path)
+        denied.setattr(os, "scandir", denying)
+        assert cli.main(argv=["map", "sync"]) == 1
+        assert "Cannot complete map (PermissionError)" in capsys.readouterr().err
+        assert cli.main(argv=["context", "/orders"]) == 0
+        historical = capsys.readouterr().out
+        assert "Historical results only." in historical and "StatusBadge" in historical
+    (hidden / "Badge.tsx").unlink()
+    assert "StatusBadge" not in command(tmp_path, "context", "/orders")
+
+
 def test_offline_and_keyword_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     workspace(tmp_path)
     monkeypatch.setenv("PATH", "")

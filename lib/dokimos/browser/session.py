@@ -361,11 +361,13 @@ class LivePage:
         return tuple(sorted(keys)) or msgspec.UNSET
 
     async def _run_step(
-        self, step: MacroStep, url: str, route: str | None, page_id: int, values: list[str]
+        self, step: MacroStep, route: str | None, page_id: int, values: list[str]
     ) -> tuple[str | None, str | None]:
         val, scope = opt_str(step.value), opt_str(step.scope)
         if step.op == "goto":
-            dest = urljoin(url or self.cfg.app.base_url, step.target or "")
+            dest = urljoin(
+                self.cfg.app.base_url if self.page.url == "about:blank" else self.page.url, step.target or ""
+            )
             if not step.target or not self.cfg.app.allowed(dest):
                 raise ValueError("Navigation blocked. Use a configured application URL.")
             await self.page.goto(dest, wait_until="domcontentloaded")
@@ -405,7 +407,7 @@ class LivePage:
                         await self._view.validate([step])
                     await self._check_page()
                     self._monitor.phase = f"step {position}, action may have run"
-                    outcome, intent = await self._run_step(step, url, route, page_id, values)
+                    outcome, intent = await self._run_step(step, route, page_id, values)
                     if outcome and intent:
                         cache.append((position, outcome, mask(intent)))
                         if outcome == "healed":
@@ -440,8 +442,8 @@ class LivePage:
             if (cmd.snapshot or scrolling) and not error and not self._monitor.stopped:
                 with suppress(Error, ValueError):
                     snap_text = await self._capture(cmd)
-                if scrolling and snap_text is msgspec.UNSET:
-                    error = "Scroll snapshot interrupted. Take a fresh snapshot. Never replay."
+                if snap_text is msgspec.UNSET:
+                    error = "Snapshot interrupted. Take a fresh snapshot. Never replay the action."
             if (cmd.screenshot or error) and url and not self.health_error(check_tab=False):
                 path = await self._screenshot(cmd.run_id, error)
                 if not path and not error:
