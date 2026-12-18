@@ -4,6 +4,8 @@ description: Refresh the local Source Map. Use /dokimos:explain to explain a sav
 disable-model-invocation: true
 ---
 
+# /dokimos:map
+
 With a phrase or route argument, first tell the user that `/dokimos:explain` replaces this form and a later release removes it.
 Then read `${CLAUDE_PLUGIN_ROOT}/skills/explain/SKILL.md` and follow it with this command's argument. Stop after the explanation.
 A file read this way keeps its placeholders. Use the plugin, data and project paths written in this file's commands instead.

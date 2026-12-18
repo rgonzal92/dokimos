@@ -2,17 +2,20 @@
 
 Status: Accepted
 
-Exported documents can hold private data, and PDF parsers are a large attack surface. The agent never runs the
-check, and never sees the file, its path or the expected text. The user runs `pdf-check` in a separate terminal.
-It reads the file through the verified-file helpers and passes its bytes to `pdfinfo` and `pdftotext` in a
-`bwrap` worker with every namespace unshared, a seccomp filter that stops new processes, and limits on input
-(5 MiB), output (256 KiB), pages (20), memory and CPU. Encrypted files are refused.
+Exported documents can hold private data, and PDF parsers are a large attack
+surface. The agent never runs the check, and never sees the file, its path or
+the expected text. The user runs `pdf-check` in a separate terminal. It reads
+the file through the verified-file helpers and passes its bytes to `pdfinfo` and
+`pdftotext` in a `bwrap` worker with every namespace unshared, a seccomp filter
+that stops new processes, and limits on input (5 MiB), output (256 KiB), pages
+(20), memory and CPU. Encrypted files are refused.
 
 ## Considered options
 
-- Parse in the plugin process or a pure-Python library: rejected, because a parser bug would run with the
-  user's full access.
-- Let the agent run it: rejected, because the document contents would enter the conversation.
+- Parse in the plugin process or a pure-Python library: rejected, because a
+  parser bug would run with the user's full access.
+- Let the agent run it: rejected, because the document contents would enter the
+  conversation.
 
 ## Consequences
 

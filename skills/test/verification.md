@@ -1,12 +1,31 @@
 # Before checking Affected Views
 
-Read this once for ticket tests and cross-view exploration. Count the read as overhead.
+Read this once for ticket tests and cross-view exploration. Count the read as
+overhead.
 
-1. Record each changed rule and definition site. A map can miss consumers. A key in Git, keyword matches and ranked impact are leads. Check clipped text at the authorized local source. Don't rebuild the map by default.
-2. Use the Context Packet’s resolved helper calls and event handlers first. Check a helper with more than 10 callers directly for Pages the map skipped. Reserve manual searches in approved source roots for remaining Gaps such as dynamic uses or disputed bindings. Prefer symbol references or an exact identifier search excluding generated files, dependencies and private data. Follow qualified members, imports, aliases, wrappers, column callbacks and configuration to the view. Break cycles by definition site.
-3. Across the chain allow one lookup per definition, at most 5 lookups and 50 unique locations. Return location, enclosing symbol if known and one hit line. Allow 5 binding checks total, one per file and definition pair, up to 2 import, export or definition lines at known locations or by exact in-file match. Clip each line to 200 characters. Count failures. Charge wider excerpts to the 3 ordinary reads.
-4. If output cannot be bounded, stop that search. Record counts, caps, missing roots, ambiguity, dynamic uses and unresolved branches. Request a focused expansion only if needed. Never count a text hit alone as a consumer.
-5. Link each consumer to a route or state, prerequisites, prior expectation, checkpoint and required evidence. Merge only equivalent cases. Record proven exclusions separately. Missing permission, conflicting rules, incomplete searches or unknown routes leave gaps.
+1. Record each changed rule and definition site. A map can miss consumers. A key
+   in Git, keyword matches and ranked impact are leads. Check clipped text at
+   the authorized local source. Don't rebuild the map by default.
+2. Use the Context Packet’s resolved helper calls and event handlers first.
+   Check a helper with more than 10 callers directly for Pages the map skipped.
+   Reserve manual searches in approved source roots for remaining Gaps such as
+   dynamic uses or disputed bindings. Prefer symbol references or an exact
+   identifier search excluding generated files, dependencies and private data.
+   Follow qualified members, imports, aliases, wrappers, column callbacks and
+   configuration to the view. Break cycles by definition site.
+3. Across the chain allow one lookup per definition, at most
+   5 lookups and 50 unique locations. Return location, enclosing symbol if known
+   and one hit line. Allow 5 binding checks total, one per file and definition
+   pair, up to 2 import, export or definition lines at known locations or by
+   exact in-file match. Clip each line to 200 characters. Count failures. Charge
+   wider excerpts to the 3 ordinary reads.
+4. If output cannot be bounded, stop that search. Record counts, caps, missing
+   roots, ambiguity, dynamic uses and unresolved branches. Request a focused
+   expansion only if needed. Never count a text hit alone as a consumer.
+5. Link each consumer to a route or state, prerequisites, prior expectation,
+   checkpoint and required evidence. Merge only equivalent cases. Record
+   proven exclusions separately. Missing permission, conflicting rules,
+   incomplete searches or unknown routes leave gaps.
 
 | Rule and path | View | Expected and proof | Case |
 | --- | --- | --- | --- |
@@ -15,50 +34,134 @@ Read this once for ticket tests and cross-view exploration. Count the read as ov
 
 ## Missing ticket screens
 
-If Affected Views covers the named screens and critical behaviors, spend zero extra lookups. Otherwise use at most one of the existing lookups on the highest-risk omission. Trace an explicit route, or Find a distinctive screen name when no route is known. Count failures against the same budget. Add a screen or a restriction only when the result gives a defensible application citation. Record unresolved, ambiguous and budget-exhausted omissions as Gaps. Keep the existing case, lookup and source-read limits.
+If Affected Views covers the named screens and critical behaviors,
+spend zero extra lookups. Otherwise use at most one of the existing lookups on
+the highest-risk omission.
+Trace an explicit route, or Find a distinctive screen name when no route is
+known. Count failures against the same budget. Add a screen or a restriction
+only when the result gives a defensible application citation. Record unresolved,
+ambiguous and budget-exhausted omissions as Gaps. Keep the existing case, lookup
+and source-read limits.
 
 ## Context Packet Gaps
 
-Stop if `--diff` fails and report the reason. Otherwise record every Context Packet Gap in the Test Plan or Run Report, including incomplete Git comparisons, missing history and Workspace warnings. Keep keyword-only matches tentative. If a Gap leaves a Test Case without a confirmed rule or prerequisite, withhold its verdict. Continue independent cases. With unresolved Gaps, never give overall PASS.
+Stop if `--diff` fails and report the reason. Otherwise record
+every Context Packet Gap in the Test Plan or Run Report, including
+incomplete Git comparisons, missing history and Workspace warnings. Keep
+keyword-only matches tentative. If a Gap leaves a Test Case without a
+confirmed rule or prerequisite, withhold its verdict.
+Continue independent cases. With unresolved Gaps, never give overall PASS.
 
 ## Recording Findings
 
-In the Run Report, record each observation with its Finding ID and any “Page unknown” warning, even when the ID repeats.
+In the Run Report, record each observation with its Finding ID and any
+“Page unknown” warning, even when the ID repeats.
 
 ## Saved evidence
 
 Use the existing Context Packet's map. If MCP is connected, use `map_query`.
 If MCP is offline, use the launcher forms in `${CLAUDE_PLUGIN_ROOT}/skills/explain/SKILL.md`.
-Count every lookup, failure and proof page toward the five above. Check cited source only for gaps,
-changes or disputed bindings within the same limits. Never grant approvals or write knowledge during a test.
-Keep reviewed requirements, code, declarations, observations and Code Leads separate. Cite each rule.
-Check current role, build, data and settings before relying on saved facts. An unknown value stays unknown.
+Count every lookup, failure and proof page toward the five above. Check cited
+source only for gaps,
+changes or disputed bindings within the same limits. Never grant approvals or
+write knowledge during a test.
+Keep reviewed requirements, code, declarations, observations and Code Leads
+separate. Cite each rule.
+Check current role, build, data and settings before relying on saved facts. An
+unknown value stays unknown.
 
-For a signal panel smoke request, follow prerequisites back to their editors. Use them for setup.
-Check selection, the required fields and switching records. Include failure or hidden states only if
-relevant and authorized. Keep unrelated configuration screens and exhaustive boundaries out of scope.
+For a signal panel smoke request, follow prerequisites back to their editors.
+Use them for setup.
+Check selection, the required fields and switching records. Include failure or
+hidden states only if
+relevant and authorized. Keep unrelated configuration screens and exhaustive
+boundaries out of scope.
 A conflict blocks that expectation. An observed pass cannot settle it.
 
 ## Evidence
 
-- Context reads ticket text only. For media ask for the smallest approved local excerpt, still, timestamped description or confirmed rule. Use approved work-side tools only. Record the private source and gaps. Sampled frames cannot prove a sequence. Unseen required behavior stays BLOCKED. Only the supported claim can proceed.
-- A fresh attributable toast may prove rejection. It cannot prove the value retained after blur. Verify a safe same-run preview explicitly mirrors the field at that checkpoint, including any replacement. A total is insufficient. A visible toggle proves only its selection. Persistence needs separately authorized proof after reopening.
-- In headless checks a manual report cannot establish the agent's actual result. Never request another export, sign-in or mode change for proof. Keep values and files local.
-- Live masked captures are independent of the map. Eligible runtime failures attempt one even if unrequested. Early rejection, expiry or a write failure can leave none. Fresh snapshots combine the live tree and cached names. Paging reuses rows. Saved identities resolve against live controls in their stored frames. `healed_locators` lists repaired intents after successful use.
-- A popup request can stop actions before the tab opens. Count only reported popup or download events. Browser-managed temporary files are possible. Do not open a child tab or read, copy or upload output. Keep unseen document contents BLOCKED.
-- The user alone can run the offline `pdf-check` command in a separate terminal. Never ask for a path, file or text. Record a relayed page count or outcome separately as user-provided file evidence. It cannot identify the triggering click or change a browser verdict.
-- Report `popup_blob_seen` separately. It counts popup windows observed at a blob address once each. A missing count is unknown. A blob can hold any content. Never infer a PDF, a successful export or a failed export from the stop.
-- A stopped batch may have completed the click. Check `steps_completed` and never replay. Record `unassigned_popup_blob_seen` outside cases if it arrives later on a blocked action or approved reset. Never trigger an action or reset just to collect it.
-- Timing alone cannot tie an event to a click. Record `unassigned_console`, `unassigned_page`, `unassigned_dialog` and other unassigned counts once outside cases, including on reset. Unresolved unexpected activity during the run blocks overall PASS. Preserve independent case verdicts. Missing reason or event support on older builds and lost replies leave evidence unknown.
+- Context reads ticket text only. For media ask for the smallest approved local
+  excerpt, still, timestamped description or confirmed rule. Use approved
+  work-side tools only. Record the private source and gaps.
+  Sampled frames cannot prove a sequence. Unseen required behavior stays
+  BLOCKED. Only the supported claim can proceed.
+- A fresh attributable toast may prove rejection. It cannot prove the value
+  retained after blur. Verify a safe same-run preview explicitly mirrors the
+  field at that checkpoint, including any replacement. A total is insufficient.
+  A visible toggle proves only its selection. Persistence needs separately
+  authorized proof after reopening.
+- In headless checks a manual report cannot establish the agent's actual result.
+  Never request another export, sign-in or mode change for proof. Keep values
+  and files local.
+- Live masked captures are independent of the map. Eligible runtime failures
+  attempt one even if unrequested. Early rejection, expiry or a write failure
+  can leave none. Fresh snapshots combine the live tree and cached names. Paging
+  reuses rows. Saved identities resolve against live controls in their stored
+  frames. `healed_locators` lists repaired intents after successful use.
+- A popup request can stop actions before the tab opens. Count only reported
+  popup or download events. Browser-managed temporary files are possible. Do not
+  open a child tab or read, copy or upload output. Keep unseen document contents
+  BLOCKED.
+- The user alone can run the offline `pdf-check` command in a separate terminal.
+  Never ask for a path, file or text. Record a relayed page count or outcome
+  separately as user-provided file evidence. It cannot identify the triggering
+  click or change a browser verdict.
+- Report `popup_blob_seen` separately. It counts popup windows observed at a
+  blob address once each. A missing count is unknown. A blob can hold any
+  content. Never infer a PDF, a successful export or a failed export from the
+  stop.
+- A stopped batch may have completed the click. Check `steps_completed` and
+  never replay. Record `unassigned_popup_blob_seen` outside cases if it arrives
+  later on a blocked action or approved reset. Never trigger an action or reset
+  just to collect it.
+- Timing alone cannot tie an event to a click. Record `unassigned_console`,
+  `unassigned_page`, `unassigned_dialog` and other unassigned counts
+  once outside cases, including on reset.
+  Unresolved unexpected activity during the run blocks overall PASS.
+  Preserve independent case verdicts. Missing reason or event support on older
+  builds and lost replies leave evidence unknown.
 
 ## Bounded scrolling
 
-Search mounted rows with find first. For deferred rows use one `{"op":"scroll","scope":"f2"}` step with the current snapshot_id and screenshot=true. Verify the frame or scrollable subtree first. Each move returns a fresh tree. Reacquire refs, verify readiness and log which region moved and whether earlier rows disappeared. Stop on repeated content, no movement, missing proof or five scrolls. Never bypass the limit. Mounted off-screen matches need visual proof. Unseen rows stay BLOCKED.
+Search mounted rows with find first. For deferred rows use one
+`{"op":"scroll","scope":"f2"}` step with the current snapshot_id and
+screenshot=true. Verify the frame or scrollable subtree first. Each move returns
+a fresh tree. Reacquire refs, verify readiness and log which region moved and
+whether earlier rows disappeared.
+Stop on repeated content, no movement, missing proof or five scrolls.
+Never bypass the limit. Mounted off-screen matches need visual proof.
+Unseen rows stay BLOCKED.
 
 ## Optional number field check
 
-1. Default off. Ask for one specific read-only check and wait for consent unless already covered. Approval relies on the agent following policy. Verify the active Agency independently. No permission to edit, blur, submit, export or reset follows from a read.
-2. Only the user should enable the commented `[field_state]` example in the private project settings. Confirm a non-sensitive native number input, exact top page path without query or fragment, approved frame origin and stable test IDs. Count rows from one. Exclude recycled rows, sensitive echoes and mixed helper/error slots. Omit `error_slot` unless it uniquely identifies a persistent error-only indicator inside the group.
-3. The settings must be an unlinked file owned by the user. After checking the path the user can run `chmod 600 .dokimos/config.toml`. Never change modes automatically. Remove the rule before downgrading to an older version. Trust matching build hashes from doctor and the Info-only Check (`browser_snapshot` with info_only=true alone) with `installed=match` and `act=field_state`. Only on build mismatch or tool error ask the user to check `/mcp` → Dokimos → View tools per setup, including `field_state` in the `browser_act` operation list. Stop on uncertainty or continued mismatch. Use an approved reset only to reload changed settings.
-4. Use a current delivered spinbutton ref. Send only one step, for example `{"steps":[{"op":"field_state","target":"f2e4"}],"snapshot_id":"s7"}`, without screenshot or Intent Locator. Never use scripts for readback. This call returns no image even on failure. Ordinary snapshots and pictures can show messages beside inputs. Stop if those could reveal private data.
-5. Report the fixed attributes and accessibility flag separately from group_start and group_end. A configured indicator is observed for two seconds. A change describes the group during that window only. Missing, unstable or shared evidence cannot prove clearance. Never infer an exact value, validity, persistence, error reason or missed change. Never repeat an edit. Report positive error counts as observed with details withheld and cause unknown. Required missing evidence still means BLOCKED.
+1. Default off. Ask for one specific read-only check and wait for consent unless
+   already covered. Approval relies on the agent following policy. Verify the
+   active Agency independently. No permission to edit, blur, submit, export or
+   reset follows from a read.
+2. Only the user should enable the commented `[field_state]` example in the
+   private project settings. Confirm a non-sensitive native number input, exact
+   top page path without query or fragment, approved frame origin and stable
+   test IDs. Count rows from one. Exclude recycled rows, sensitive echoes and
+   mixed helper/error slots. Omit `error_slot` unless it uniquely identifies a
+   persistent error-only indicator inside the group.
+3. The settings must be an unlinked file owned by the user. After checking the
+   path the user can run `chmod 600 .dokimos/config.toml`. Never change modes
+   automatically. Remove the rule before downgrading to an older version. Trust
+   matching build hashes from doctor and the Info-only Check (`browser_snapshot`
+   with info_only=true alone) with `installed=match` and `act=field_state`.
+   Only on build mismatch or tool error ask the user to check `/mcp` → Dokimos →
+   View tools per setup, including `field_state` in the `browser_act`
+   operation list. Stop on uncertainty or continued mismatch. Use an approved
+   reset only to reload changed settings.
+4. Use a current delivered spinbutton ref. Send only one step, for example
+   `{"steps":[{"op":"field_state","target":"f2e4"}],"snapshot_id":"s7"}`,
+   without screenshot or Intent Locator. Never use scripts for readback. This
+   call returns no image even on failure. Ordinary snapshots and pictures can
+   show messages beside inputs. Stop if those could reveal private data.
+5. Report the fixed attributes and accessibility flag separately from
+   group_start and group_end. A configured indicator is observed for two
+   seconds. A change describes the group during that window only. Missing,
+   unstable or shared evidence cannot prove clearance. Never infer an exact
+   value, validity, persistence, error reason or missed change. Never repeat an
+   edit. Report positive error counts as observed with details withheld and
+   cause unknown. Required missing evidence still means BLOCKED.

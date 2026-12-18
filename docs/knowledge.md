@@ -1,12 +1,13 @@
 # Explain a feature from the saved map
 
 Run `/dokimos:map` to index the configured repositories. Then try
-`/dokimos:explain side panel when clicking a signal`. This explains saved behavior offline.
-It can return several candidates or a gap. To review a particular screen use its route.
+`/dokimos:explain side panel when clicking a signal`. This explains saved
+behavior offline. It can return several candidates or a gap. To review a
+particular screen use its route.
 
 The direct commands below start in the application workspace. Use the launcher
-prefix in the [explain skill](../skills/explain/SKILL.md) in an installed plugin.
-For manual use, see the [terminal shortcut](../skills/map/terminal.md)
+prefix in the [explain skill](../skills/explain/SKILL.md) in an installed
+plugin. For manual use, see the [terminal shortcut](../skills/map/terminal.md)
 and [how to compare builds](../README.md#updates).
 
 ```sh
@@ -28,14 +29,14 @@ dokimos trace --gaps '<value>' --focus SidePanel -- /signals
 dokimos map unresolved --source 1
 ```
 
-Each continuation repeats the search against the saved map. The first lookup
-has 250 ms. A `--gaps` lookup has one second to rebuild and verify the list.
-Two runs can stop at different points even with the same saved map.
-After a timeout, the printed `--gaps` value restarts the list from the
-first group. This can repeat warnings and avoids skipping any that were
-missing from the partial result. If a retry times out, try the same
-continuation again or narrow the search with `--focus`. A changed map, query or set of results requires a fresh search.
-Citation pages use `--cite` and `--page` separately.
+Each continuation repeats the search against the saved map. The first lookup has
+250 ms. A `--gaps` lookup has one second to rebuild and verify the list. Two
+runs can stop at different points even with the same saved map. After a timeout,
+the printed `--gaps` value restarts the list from the first group. This can
+repeat warnings and avoids skipping any that were missing from the partial
+result. If a retry times out, try the same continuation again or narrow the
+search with `--focus`. A changed map, query or set of results requires a fresh
+search. Citation pages use `--cite` and `--page` separately.
 
 Trace skips a definition's saved summary when it exceeds 65,536 characters.
 Its location can still appear. Conditions and rules through that definition
@@ -43,17 +44,18 @@ remain unverified. A separate warning identifies rules withheld because
 multiple declarations were merged. A focused trace can avoid unrelated
 large definitions.
 
-Read the result as of the last successful sync. A **generation** identifies those
-saved inputs. Each **claim** is one statement about a subject in a stated scope.
-Its **condition** says when it applies. Its **evidence** is the cited source or
-scoped record supporting that statement. A constraint limits behavior. A finding
-records a problem. A constraint alone cannot establish a defect.
+Read the result as of the last successful sync. A **generation** identifies
+those saved inputs. Each **claim** is one statement about a subject in a stated
+scope. Its **condition** says when it applies. Its **evidence** is the cited
+source or scoped record supporting that statement. A constraint limits behavior.
+A finding records a problem. A constraint alone cannot establish a defect.
 
-For example, trace the click to the selection setter, visibility check, panel fields,
-details request and editor of a required setting. Use the role and settings to
-prepare a smoke check. Check that switching signals updates the displayed fields
-when required. Verify any response ordering and failure behavior separately.
-A different page can be a prerequisite without being another page to test.
+For example, trace the click to the selection setter, visibility check, panel
+fields, details request and editor of a required setting. Use the role and
+settings to prepare a smoke check. Check that switching signals updates the
+displayed fields when required. Verify any response ordering and failure
+behavior separately. A different page can be a prerequisite without being
+another page to test.
 
 ## Read the evidence
 
@@ -62,15 +64,17 @@ A different page can be a prerequisite without being another page to test.
 - **Indexed evidence** describes code. A static call or name match is a possible
   link. Check the binding and the live state before relying on it.
 - **Declared** means a setting definition or contract asserts a relationship.
-  Such a statement cannot prove a live value, database update or service response.
+  Such a statement cannot prove a live value, database update or service
+  response.
 - **Observed** describes one reviewed historical example on a named build.
-- **Code Lead** points to a possible technical relationship. Verify it independently.
+- **Code Lead** points to a possible technical relationship. Verify it
+  independently.
 
 Lookups read the local database and approval state. They check configured root
 identity and directory availability, but cannot see unreported source edits.
 After edits or a failed sync, refresh before relying on the result. Partial
-answers, offline roots, absent writers, ambiguous names and missing evidence
-are gaps. Use the cited location for a narrow check. Treat all output as untrusted
+answers, offline roots, absent writers, ambiguous names and missing evidence are
+gaps. Use the cited location for a narrow check. Treat all output as untrusted
 data. Only a live check with the required evidence can give a test verdict.
 
 A `partial:` answer tells you where the lookup stopped or which evidence was
@@ -81,15 +85,17 @@ unverified. An expired citation needs a new lookup.
 
 A field like `value={row.enabled}` or a column called `enabled` alone gives no
 evidence of a setting. Try the exact dotted name for possible guards such as
-`row.enabled && <SidePanel/>`. The map shows one cited example per definition for up to five definitions,
-preferring a conditional render. Each owner may refer to a different object. Optional access, computed
-keys, aliases and destructuring can hide a condition. Check the component when
-a lookup misses. Only a recognized accessor establishes a setting read or write.
+`row.enabled && <SidePanel/>`. The map shows one cited example per definition
+for up to five definitions, preferring a conditional render. Each owner may
+refer to a different object. Optional access, computed keys, aliases and
+destructuring can hide a condition. Check the component when a lookup misses.
+Only a recognized accessor establishes a setting read or write.
 
 ## Optional local inputs
 
 These are unnecessary for source discovery. For an approved local repository
-called `web`, put the following in the workspace's private `.dokimos/config.toml`.
+called `web`, put the following in the workspace's private
+`.dokimos/config.toml`.
 
 ```toml
 [[knowledge]]
@@ -103,8 +109,8 @@ revision = 1
 Each ID identifies one exact JSON file under that repository. Use an owner-only
 regular file (0600, at most 16 KiB). Keep inputs private and outside version
 control. Use only non-sensitive identifiers, never customer data, credentials,
-request bodies, deployment values or copied ticket text. By default the source is
-relative to this repository. It must belong to you, have a single link, be at
+request bodies, deployment values or copied ticket text. By default the source
+is relative to this repository. It must belong to you, have a single link, be at
 most 2 MB and forbid group or other writes. Avoid symbolic links.
 
 Example record with a placeholder digest. Replace it with the 64 lowercase
@@ -127,20 +133,20 @@ private Markdown reference to the approved version and section.
 }
 ```
 
-A subject can also be a qualified setting name. Give unrelated settings
-distinct names. Use a separate record for every relationship or conflicting
+A subject can also be a qualified setting name. Give unrelated settings distinct
+names. Use a separate record for every relationship or conflicting
 interpretation. The supported relations are `displays`, `requires`, `allows`,
-`denies`, `clears`, `changes`, `minimum`, `maximum`, `precedes`, `maps`, `activates`,
-`fails`, `depends`, `observed` and `returns`. Minimum and maximum require a numeric
-`bound`. Use `when` for conditional rules. Combine `eq`, `min`, `max` or `present`
-with `{"op":"all","terms":[...]}`, `any` or single-term `not`. A missing input
-stays unknown. For example, an inclusive minimum of 5 rules out 4. At 5 the
-other prerequisites still matter.
+`denies`, `clears`, `changes`, `minimum`, `maximum`, `precedes`, `maps`,
+`activates`, `fails`, `depends`, `observed` and `returns`. Minimum and maximum
+require a numeric `bound`. Use `when` for conditional rules. Combine `eq`,
+`min`, `max` or `present` with `{"op":"all","terms":[...]}`, `any` or
+single-term `not`. A missing input stays unknown. For example, an inclusive
+minimum of 5 rules out 4. At 5 the other prerequisites still matter.
 
 ### Cite code in another configured repository
 
-Keep a private declaration in `specs` and cite a file in `api`. Both must already
-be configured. The source checkout can be read-only.
+Keep a private declaration in `specs` and cite a file in `api`. Both must
+already be configured. The source checkout can be read-only.
 
 ```toml
 [[knowledge]]
@@ -181,9 +187,9 @@ These counts cannot tell you how many imports succeeded.
 Sync lists file and definition counts for the first 20 sources in configuration
 order. Count from 1. The warning list has its own limit. Up to 21 groups fit.
 For 22 or more groups, sync shows 20 and gives visible and omitted totals for
-each kind. Add the two **unresolved** numbers to check the header. Alias failures
-have their own totals. The footer lists up to five affected sources and gives
-a command for the first one.
+each kind. Add the two **unresolved** numbers to check the header. Alias
+failures have their own totals. The footer lists up to five affected sources and
+gives a command for the first one.
 
 ```sh
 dokimos map unresolved --source 1
@@ -249,11 +255,11 @@ have its own permission wrapper. Its warnings apply to that path. Check
 `trace` for more detail when output is shortened. A route match alone
 cannot establish access or which conditional section was displayed.
 
-Impact and Context follow resolved calls and event handlers to local helper functions.
-A name match alone cannot establish a call. A helper with more than ten distinct
-callers stops the search and leaves a Gap. Target that helper or its file directly
-to see up to ten Pages by default and the count omitted. The Context Packet can
-show fewer when its Page list fills up.
+Impact and Context follow resolved calls and event handlers to local helper
+functions. A name match alone cannot establish a call. A helper with more than
+ten distinct callers stops the search and leaves a Gap. Target that helper or
+its file directly to see up to ten Pages by default and the count omitted. The
+Context Packet can show fewer when its Page list fills up.
 
 A conditional `component` property can give two possible destinations.
 The saved location is the opening tag. A custom wrapper can supply a route
@@ -270,13 +276,13 @@ from a local constant. The actual server remains unverified. An endpoint
 lookup can show callers in standalone scripts even without a mapped page.
 `trace` prefers a declared page when a page and endpoint share a path.
 
-Both sync modes skip `node_modules`. Direct package imports without a local mapping
-do not by themselves create missing local link warnings. A local file that
-forwards a package export can produce `external re-export`, even if another
-star export offers a local match. Installing the package does not clear that warning.
-`reused` counts files hashed without another parse. A new local file or changed
-project settings can still update links. Use `map sync --full` to reparse
-all eligible inputs, rebuild missing indexes or retry Git history.
+Both sync modes skip `node_modules`. Direct package imports without a local
+mapping do not by themselves create missing local link warnings. A local file
+that forwards a package export can produce `external re-export`, even if another
+star export offers a local match. Installing the package does not clear that
+warning. `reused` counts files hashed without another parse. A new local file or
+changed project settings can still update links. Use `map sync --full` to
+reparse all eligible inputs, rebuild missing indexes or retry Git history.
 
 Sync and impact show **30-day File Changes**. A commit touching two reachable
 files contributes two changes. Each starting point counts distinct files within
@@ -292,14 +298,15 @@ Retry a full sync when history is available. Older maps or a change of plugin
 version can show `history status not recorded` until the next recalculation.
 `no sources` means no repositories were configured.
 
-The map scans TS, TSX, JS, JSX, C#, GraphQL and GQL. Java and Markdown
-are outside this scan. A zero file count means no eligible files were indexed.
-Git discovery includes tracked and visible untracked files. Both Git and the
-fallback walk skip build output folders such as dist, build, bin and obj.
-A generated folder is eligible under the same rules. Zero nodes can still
-mean a file supplied test controls or can support a citation. A model file with zero definitions can still support a citation. Check
-`knowledge_gaps` for rejected records. Sync lists up to five reasons. After an
-edit, check the cited line and update the digest before syncing again.
+The map scans TS, TSX, JS, JSX, C#, GraphQL and GQL. Java and Markdown are
+outside this scan. A zero file count means no eligible files were indexed. Git
+discovery includes tracked and visible untracked files. Both Git and the
+fallback walk skip build output folders such as dist, build, bin and obj. A
+generated folder is eligible under the same rules. Zero nodes can still mean a
+file supplied test controls or can support a citation. A model file with zero
+definitions can still support a citation. Check `knowledge_gaps` for rejected
+records. Sync lists up to five reasons. After an edit, check the cited line and
+update the digest before syncing again.
 
 ## Personal review
 
@@ -324,24 +331,26 @@ edit, check the cited line and update the digest before syncing again.
 
 ## Supported scope and costs
 
-The index covers selected TS/JS functions, direct JSX events and renders,
-simple setters, branch conditions, literal setting accessors and literal HTTP
-requests, plus supported C# actions, validators and GraphQL relationships.
-It recognizes literal keys in `readSetting`, `getSetting`, `settings.get`, `useFeatureFlag`,
+The index covers selected TS/JS functions, direct JSX events and renders, simple
+setters, branch conditions, literal setting accessors and literal HTTP requests,
+plus supported C# actions, validators and GraphQL relationships. It recognizes
+literal keys in `readSetting`, `getSetting`, `settings.get`, `useFeatureFlag`,
 `useFlag` and `hasPermission`. It finds writes via `writeSetting`, `setSetting`
-and `settings.set`. Constraints also come from JSX `disabled`, `readOnly` and `hidden`,
-role comparisons and helpers, permission calls such as `can(...)`, `required`, `minLength`
-and `maxLength` fields, `register` rules, Zod rules, C# DataAnnotations, `.Must()`/`.When()`
-and conditions that throw or return `Forbid()` or `BadRequest()`. A quoted value shows only
-when it reads like an identifier and names a role, permission or state: beside a field such as
-`role`, `status` or `plan` (`role !== "admin"`), or inside a permission call or `[Authorize]`.
-Values that look like hostnames and all other quoted values show as `?`.
-It does not run source or interpret arbitrary prose, callbacks, reflection,
-SQL, deployment configuration or external services. Sync resolves local imports within each configured
-root. Keep the app, its shared sources and its project configs together.
-Alias mappings come from the nearest applicable tsconfig.json or jsconfig.json.
-`trace --setting` searches application settings. Dokimos has no separate
-alias override. For example, a project may have this mapping at its root.
+and `settings.set`. Constraints also come from JSX `disabled`, `readOnly` and
+`hidden`, role comparisons and helpers, permission calls such as `can(...)`,
+`required`, `minLength` and `maxLength` fields, `register` rules, Zod rules, C#
+DataAnnotations, `.Must()`/`.When()` and conditions that throw or return
+`Forbid()` or `BadRequest()`. A quoted value shows only when it reads like an
+identifier and names a role, permission or state: beside a field such as `role`,
+`status` or `plan` (`role !== "admin"`), or inside a permission call or
+`[Authorize]`. Values that look like hostnames and all other quoted values show
+as `?`. It does not run source or interpret arbitrary prose, callbacks,
+reflection, SQL, deployment configuration or external services. Sync resolves
+local imports within each configured root. Keep the app, its shared sources and
+its project configs together. Alias mappings come from the nearest applicable
+tsconfig.json or jsconfig.json. `trace --setting` searches application settings.
+Dokimos has no separate alias override. For example, a project may have this
+mapping at its root.
 
 ```json
 {"compilerOptions":{"paths":{"ui/*":["src/ui/*"]}}}
@@ -358,63 +367,62 @@ show `no local target`.
 
 Exported abstract classes and constants initialized by an array, object, call,
 class expression or constructor can supply import links. This includes
-`const events = new Emitter(); export default events;` and TypeScript assertions.
-An imported value can still have an unresolved call in a trace.
-Named TypeScript enum exports and direct default instances such
-as `export default new MainStore()` with one local class supply import
-links only. These links do not prove a render, method call or state change.
+`const events = new Emitter(); export default events;` and TypeScript
+assertions. An imported value can still have an unresolved call in a trace.
+Named TypeScript enum exports and direct default instances such as
+`export default new MainStore()` with one local class supply import links only.
+These links do not prove a render, method call or state change.
 
-The reader supports local inheritance and project references among visible tsconfig and jsconfig
-JSON files, comments, trailing commas, baseUrl and exact or single-wildcard
-paths. Config files over 256 KiB, package configs, links, conflicting owners
-and cross-root paths can leave gaps. Dokimos never runs bundler configuration.
-Re-export lookup stops after eight hops or 64 module and name pairs.
-A failed explicit mapping prevents guesses by name. A bare package such as
-`reactstrap` cannot supply an application component by name. Unconfigured
-package paths containing a slash can give a tentative match to an exported
-definition in a same-named sibling file. Unbound tags and member calls can
-also give tentative matches within the source. Symbol lookups ignore case
+The reader supports local inheritance and project references among visible
+tsconfig and jsconfig JSON files, comments, trailing commas, baseUrl and exact
+or single-wildcard paths. Config files over 256 KiB, package configs, links,
+conflicting owners and cross-root paths can leave gaps. Dokimos never runs
+bundler configuration. Re-export lookup stops after eight hops or 64 module and
+name pairs. A failed explicit mapping prevents guesses by name. A bare package
+such as `reactstrap` cannot supply an application component by name.
+Unconfigured package paths containing a slash can give a tentative match to an
+exported definition in a same-named sibling file. Unbound tags and member calls
+can also give tentative matches within the source. Symbol lookups ignore case
 unless a helper shares the name and one spelling matches exactly. For example,
-`Status` finds the component even when a separate helper is called `status`.
-The map marks competing definitions and shows their locations when safe.
-Use `impact -- 'web:src/Item.ts'` to narrow the search to one file.
+`Status` finds the component even when a separate helper is called `status`. The
+map marks competing definitions and shows their locations when safe. Use
+`impact -- 'web:src/Item.ts'` to narrow the search to one file.
 
 Static imports and literal dynamic imports such as `import("./Schema")`
 can match a JSON file after code lookup fails. SVG paths can include `?raw`.
 Sync checks eligible asset names only.
 It skips ignored, untracked targets when Git supplies the file list.
 
-For literal lazy imports, check the actual default export. A permission
-wrapper is a tentative path. The map cannot establish access. Unsupported
-render syntax may hide a real dependency. GraphQL traces follow supported
-gql templates, direct documents and generated hooks. A spread can lead to
-a local or imported fragment. Query and mutation markers and unambiguous
-AddType registration help select C# candidates. They cannot prove that a
-field is exposed. Inspect competing definitions and missing inputs before
-relying on a result. Dynamic dispatch and complex state changes may need manual checks.
-Only simple direct
+For literal lazy imports, check the actual default export. A permission wrapper
+is a tentative path. The map cannot establish access. Unsupported render syntax
+may hide a real dependency. GraphQL traces follow supported gql templates,
+direct documents and generated hooks. A spread can lead to a local or imported
+fragment. Query and mutation markers and unambiguous AddType registration help
+select C# candidates. They cannot prove that a field is exposed. Inspect
+competing definitions and missing inputs before relying on a result. Dynamic
+dispatch and complex state changes may need manual checks. Only simple direct
 bounds and opposing access rules are compared automatically. Treat unsupported
 expressions as gaps. Always compare reviewed intent against the actual code.
 
 An explicit sync hashes sources. It reuses unchanged parses and updates affected
-bindings. Shared indexes and page counts can still require a map-wide pass.
-Maps saved by 0.1.9 through 0.1.18 need one `/dokimos:map` refresh (`map sync`).
+bindings. Shared indexes and page counts can still require a map-wide pass. Maps
+saved by 0.1.9 through 0.1.18 need one `/dokimos:map` refresh (`map sync`).
 Older maps lack a reliable generation or use earlier extraction rules. Until
-refreshed, `find`, `trace` and direct `impact` stop without scanning source files.
-Context preparation can refresh an authorized workspace. If that fails, it labels
-compatible results as historical and withholds incompatible results.
-Existing unchanged approvals carry over. For a
-missing derived index use `dokimos map sync --full`. Keep a compatible settings
-backup for older clients. See [the storage decision](adr/0003-local-knowledge.md).
+refreshed, `find`, `trace` and direct `impact` stop without scanning source
+files. Context preparation can refresh an authorized workspace. If that fails,
+it labels compatible results as historical and withholds incompatible results.
+Existing unchanged approvals carry over. For a missing derived index use
+`dokimos map sync --full`. Keep a compatible settings backup for older clients.
+See [the storage decision](adr/0003-local-knowledge.md).
 
-Run `uv run --no-sync python tests/benchmark_knowledge.py --files 2000 --controls 3000 --launch 1000 --sync 30`
-in a development checkout to replay a synthetic sample. Use `--depth 2048`
-to stress forwarding calls. Use `--planning --files 4400 --sync 30 --launch 1000`
+Run
+`uv run --no-sync python tests/benchmark_knowledge.py --files 2000 --controls 3000 --launch 1000 --sync 30`
+in a development checkout to replay a synthetic sample. Use `--depth 2048` to
+stress forwarding calls. Use `--planning --files 4400 --sync 30 --launch 1000`
 or `--planning --files 2000` to compare the same panel with and without a large
 branch attached to its page. Values are p50, p95 and p99 milliseconds, excluding
 model time. Impact also reports how many distinct map nodes it loaded, including
 all indexed definitions when a wide search triggers a full scan. Launch samples
 include the hook and launcher with a temporary runtime pointing to the
-development Python. Bytes measure output size.
-Real model tokens, accuracy on unseen applications and installed runtime
-performance need separate measurement.
+development Python. Bytes measure output size. Real model tokens, accuracy on
+unseen applications and installed runtime performance need separate measurement.

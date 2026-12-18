@@ -8,9 +8,10 @@ Use the existing SQLite transaction and schema version 1. A declaration stores
 local effects and their conditions in its optional Symbol fields. A reference
 connects summaries. Build the explanation from these links at read time. Never
 cache an answer that could outlive a change to its premises. Refresh local
-summaries by file digest and extraction revision. Rebind callers when a candidate
-is added, removed or changes. Keep settings indexes, approved evidence and the
-generation in namespaced meta entries, separate from navigation and findings.
+summaries by file digest and extraction revision. Rebind callers when a
+candidate is added, removed or changes. Keep settings indexes, approved evidence
+and the generation in namespaced meta entries, separate from navigation and
+findings.
 
 An explicit sync upgrades derived data. No user table migration, second database
 or browser release is needed. Existing readers ignore optional Symbol fields.
@@ -32,12 +33,13 @@ testing including audit and browser clients.
 ## Amendment (2026-12-17)
 
 Consistent with the ADR-0001 amendment, read-only saved-map queries (`find`,
-`trace`, `impact`, `unresolved`, `context`) may also be served over the existing stdio MCP
-connection via `map_query`. It reuses the exact same `db.snapshot()` read
-queries, budgets, and fenced output formatters as the direct CLI commands
+`trace`, `impact`, `unresolved`, `context`) may also be served over the existing
+stdio MCP connection via `map_query`. It reuses the exact same `db.snapshot()`
+read queries, budgets, and fenced output formatters as the direct CLI commands
 without introducing a separate background service, schema change, or write path.
-Context accepts a route, symbol or source file from the saved Source Map. Find, Trace and Context report
-the map time from the same snapshot as their evidence, plus the running version and build.
+Context accepts a route, symbol or source file from the saved Source Map. Find,
+Trace and Context report the map time from the same snapshot as their evidence,
+plus the running version and build.
 
 ## Map refresh and learned navigation (2026-12-18)
 

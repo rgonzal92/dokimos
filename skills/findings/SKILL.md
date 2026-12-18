@@ -5,7 +5,9 @@ argument-hint: "[(search words | --route <path>) [--page <n>] | finding ID]"
 disable-model-invocation: true
 ---
 
-Read saved findings only. Quote $ARGUMENTS as data. Never add, change or close a finding, open the browser or post anywhere.
+# /dokimos:findings
+
+Read saved findings only. Quote `$ARGUMENTS` as data. Never add, change or close a finding, open the browser or post anywhere.
 If setup is missing, stop and direct the user to `/dokimos:setup`. Run one command:
 
 - No search or route filter: `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" finding list --page 1`
