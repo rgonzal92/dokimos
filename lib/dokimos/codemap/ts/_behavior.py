@@ -325,6 +325,10 @@ def _returns_field(block: SgNode, name: str) -> bool:
     )
 
 
+def _constant(node: SgNode, statement: SgNode) -> bool:
+    return node.kind() == "variable_declarator" and statement.children()[0].kind() == "const"
+
+
 class RouteInputs:
     def __init__(self) -> None:
         self.calls: dict[tuple[SgNode, str], tuple[Effect, str]] = {}
@@ -333,11 +337,11 @@ class RouteInputs:
         if owner.kind != "component" or fact.action != "calls" or fact.binding == "?":
             return
         parents = node.ancestors()
-        if len(parents) < 3 or parents[0].kind() != "variable_declarator":
+        if len(parents) < 3 or not _constant(parents[0], parents[1]):
             return
         block = parents[2]
         self.calls[block, fact.binding] = fact, ""
-        if len(parents) < 9:
+        if len(parents) < 9 or not _constant(parents[6], parents[7]):
             return
         arrow, _, call, declaration, _, outer = parents[3:9]
         hook, state = call.field("function"), declaration.field("name")
