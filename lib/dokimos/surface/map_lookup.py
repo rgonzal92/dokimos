@@ -44,10 +44,14 @@ def _invalid(q: MapQuery, repo_count: int) -> str | None:
     if q.mode == "unresolved":
         return _unresolved_error(q, repo_count)
     if q.mode == "context":
+        from dokimos.codemap.sync import SUFFIXES
+
         target = q.target or ""
+        parts = target.replace(":", "/").split("/")
+        file = Path(target).suffix in SUFFIXES and not {"", ".", ".."}.intersection(parts)
         symbol = all(part.replace("$", "_").isidentifier() for part in target.split("."))
-        if not (target.startswith("/") or symbol) or q != MapQuery("context", target=target):
-            return "Context needs only a route or symbol. Use the launcher for tickets or changes."
+        if not (target.startswith("/") or symbol or file) or q != MapQuery("context", target=target):
+            return "Context needs only a route, symbol or file. Use the launcher for tickets or changes."
         return None
     if q.source is not None or q.reason is not None or q.after is not None or q.files or q.details:
         return f"{q.mode.capitalize()} takes no source, files, details, reason or after."

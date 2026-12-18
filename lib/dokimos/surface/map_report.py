@@ -150,7 +150,7 @@ def sync_report(conn: sqlite3.Connection, cfg: WorkspaceConfig, stats: store.Syn
     refreshed = counts.pop("history_refreshed")
     if not counts["knowledge_gaps"]:
         counts.pop("knowledge_gaps")
-    lines = [" ".join(f"{k}={v}" for k, v in counts.items())]
+    lines = [" ".join(f"{k}={v}" for k, v in counts.items() if isinstance(v, int))]
     if stats.knowledge_gaps:
         for key, reason in summary.gaps[:5]:
             lines.append(f"Declaration {shown(key)} rejected ({reason})")

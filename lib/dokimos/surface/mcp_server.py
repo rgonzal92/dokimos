@@ -14,7 +14,7 @@ import msgspec
 
 from dokimos import __version__
 from dokimos.browser.connection import Browser, BrowserPort
-from dokimos.core.build import build_hash, running_build
+from dokimos.core.build import PLUGIN_ROOT
 from dokimos.core.models import Act, Command, MacroStep, MapQuery, Reset, Snapshot, StepResult
 from dokimos.surface import browser_settings, build_info
 from dokimos.surface.map_lookup import lookup
@@ -136,8 +136,9 @@ def _measured(text: str, start: int) -> dict[str, Any]:
 
 
 class Server:
-    def __init__(self, database: Path, *, browser: BrowserPort | None = None):
-        self.build = build_info()
+    def __init__(self, database: Path, *, browser: BrowserPort | None = None, plugin: Path | None = None):
+        self.plugin = plugin or PLUGIN_ROOT
+        self.build = build_info(plugin)
         self.database = database
         self.browser: BrowserPort = browser if browser is not None else Browser(database, self.build)
 
@@ -165,7 +166,9 @@ class Server:
         info = self.browser.info()
         settings = browser_settings(info.config)
         try:
-            settings += " installed=match" if running_build() == build_hash() else " installed=changed"
+            settings += " installed=match" if self.build == build_info(self.plugin) else " installed=changed"
+        except FileNotFoundError:
+            settings += " installed=changed"
         except OSError:
             settings += " installed=unknown"
         if info.changed:

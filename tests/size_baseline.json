@@ -197,14 +197,14 @@
  },
  "lib/dokimos/store/codemap_store/__init__.py::commit_sync": {
   "complexity": 16,
-  "lines": 119,
+  "lines": 118,
   "params": 7
  },
  "lib/dokimos/store/codemap_store/__init__.py::load_sync_cursor": {
   "lines": 50
  },
  "lib/dokimos/store/codemap_store/_graph.py": {
-  "lines": 792
+  "lines": 784
  },
  "lib/dokimos/store/codemap_store/_graph.py::SourceGraph.get": {
   "complexity": 15,

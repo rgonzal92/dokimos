@@ -429,10 +429,11 @@ def test_research_before_browser_use(skill: str) -> None:
     text = (ROOT / "skills" / skill / "SKILL.md").read_text()
     assert "disable-model-invocation: true" in text
     assert text.index("info_only=true") < text.index("reload_auth=false")
-    note = text.index("Before any browser call")
-    first_tool = re.search(r"browser_(?:act|snapshot|reset)", text)
-    assert first_tool and note < first_tool.start()
-    before = text[: first_tool.start()]
+    info = text.index("browser_snapshot with info_only=true alone")
+    note = text.index("Before any browser launch, reset, live auth, navigation or live snapshot")
+    first_live = re.search(r"browser_(?:act|snapshot(?! with info_only=true alone)|reset)", text)
+    assert first_live and info < text.index("installed=match") < note < first_live.start()
+    before = text[: first_live.start()]
     for part in (
         ".dokimos/runs/",
         "-<unique>.md",
@@ -452,7 +453,9 @@ def test_research_before_browser_use(skill: str) -> None:
     ):
         assert part in before
     if skill == "bug-hunt":
-        assert text.index(' context "') < text.index("Trace each feature") < note
+        assert text.index(' context "') < text.index("Trace each feature") < info
+        assert 'use `map_query` with `mode="context"`' in before and "web:src/Panel.tsx" in before
+        assert "Never sync twice" in before
         for part in (
             *PLANNING,
             "Affected Views table",
@@ -731,6 +734,8 @@ def test_ticketless_expectations() -> None:
         assert phrase in after
     assert "An UNCONFIRMED case never gets PASS or FAIL" in after
     assert "finding add --route <path> --ticket <ticket>" in after and "Omit `--ticket`" in after
+    for option in ("--severity", "--endpoint", "--http-status"):
+        assert option in after
     for planner in PLANNERS:
         text = (ROOT / "skills" / planner / "SKILL.md").read_text()
         assert "missing criteria" not in text and "before browser use" not in text

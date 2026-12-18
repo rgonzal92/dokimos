@@ -11,7 +11,7 @@ import msgspec
 from blake3 import blake3
 
 from dokimos.core import SettingsError
-from dokimos.core.config import KnowledgeInput, Repo
+from dokimos.core.config import KnowledgeInput, Repo, WorkspaceConfig
 from dokimos.core.files import read_allowlist
 from dokimos.core.files import read_regular as _read
 from dokimos.core.sanitize import PRIVATE
@@ -250,9 +250,16 @@ def load_entry(
     return Entry(spec, fact, identity(spec, fact, root, source_root, env))
 
 
+class Publication(msgspec.Struct, frozen=True):
+    generation: str
+    roots: dict[str, Path]
+    active: list[Entry]
+
+
 class Prepared(msgspec.Struct, frozen=True):
     entries: list[Entry]
     gaps: list[tuple[str, str]]
+    active: list[Entry]
     published: str
 
 
@@ -288,7 +295,8 @@ def prepare(
                 entries.append(entry)
                 continue
         gaps.append((spec.id, reason))
-    return Prepared(entries, gaps, publish(conn, entries, env))
+    active = publish(conn, entries, env)
+    return Prepared(entries, gaps, active, msgspec.json.encode(active).decode())
 
 
 def verify_entries(
@@ -304,7 +312,7 @@ def verify_entries(
         return False
 
 
-def publish(conn: sqlite3.Connection, entries: list[Entry], env: WorkspaceEnv = DEFAULT_ENV) -> str:
+def publish(conn: sqlite3.Connection, entries: list[Entry], env: WorkspaceEnv = DEFAULT_ENV) -> list[Entry]:
     allowed = env.grants() if entries else set()
     active = []
     for entry in entries:
@@ -314,23 +322,25 @@ def publish(conn: sqlite3.Connection, entries: list[Entry], env: WorkspaceEnv = 
             entry.spec.purpose == "link" or entry.grant in allowed
         ):
             active.append(entry)
-    return msgspec.json.encode(active).decode()
+    return active
 
 
 def read_entries(
     conn: sqlite3.Connection,
+    cfg: WorkspaceConfig,
     roots: Mapping[str, Path],
-    inputs: tuple[KnowledgeInput, ...],
-    configured: Mapping[str, Path],
     env: WorkspaceEnv = DEFAULT_ENV,
+    published: list[Entry] | None = None,
 ) -> tuple[list[tuple[Entry, str]], list[EvidenceGap]]:
-    published = msgspec.json.decode(db.meta(conn, PUBLISHED) or "[]", type=list[Entry])
+    configured = {repo.id: Path(repo.root).expanduser() for repo in cfg.repos}
+    if published is None:
+        published = msgspec.json.decode(db.meta(conn, PUBLISHED) or "[]", type=list[Entry])
     allowed = env.grants() if published else set()
     result: list[tuple[Entry, str]] = []
     gaps: dict[EvidenceGap, None] = {}
     for entry in published:
         spec = entry.spec
-        if spec not in inputs or spec.repo not in roots:
+        if spec not in cfg.knowledge or spec.repo not in roots:
             raise ValueError("Unconfigured evidence")
         try:
             source = _citation_root(spec, roots, configured)

@@ -766,6 +766,51 @@ async def test_eof_does_not_cancel_slow_browser_close(
     assert closed
 
 
+async def test_info_only_rechecks_install_without_rereading_unchanged_files(tmp_path: Path) -> None:
+    import os
+
+    reads: list[Path] = []
+
+    class InstalledPlugin(Path):
+        def read_bytes(self) -> bytes:
+            reads.append(self)
+            return super().read_bytes()
+
+    module = tmp_path / "lib/dokimos/core/build.py"
+    for path in (
+        module,
+        *(tmp_path / name for name in ("scripts/dokimos", ".mcp.json", "uv.lock", "pyproject.toml")),
+    ):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("original")
+    params = {"name": "browser_snapshot", "arguments": {"info_only": True}}
+    request = msgspec.json.encode({"jsonrpc": "2.0", "method": "tools/call", "id": 1, "params": params})
+
+    async def check(expected: str) -> None:
+        reply = await server.reply(request)
+        assert reply and f"installed={expected}" in reply["result"]["content"][0]["text"]
+
+    server = mcp_server.Server(tmp_path / "unused.db", plugin=InstalledPlugin(tmp_path))
+    assert module in reads
+    reads.clear()
+    await check("match")
+    await check("match")
+    assert not reads
+    stamp = module.stat().st_mtime_ns
+    module.write_text("modified")
+    os.utime(module, ns=(stamp, stamp))
+    await check("changed")
+    module.write_text("original")
+    await check("match")
+    extra = module.with_name("extra.py")
+    extra.write_text("new")
+    await check("changed")
+    extra.unlink()
+    await check("match")
+    (tmp_path / "uv.lock").unlink()
+    await check("changed")
+
+
 async def test_map_query_is_read_only_and_starts_no_browser(tmp_path: Path) -> None:
     from contextlib import closing
 
@@ -788,7 +833,12 @@ async def test_map_query_is_read_only_and_starts_no_browser(tmp_path: Path) -> N
 
         # Sync via CLI, then snapshot DB state.
         routes = tmp_path / "web/routes.tsx"
-        routes.write_text(routes.read_text().replace("/other", "/items/:itemId"))
+        (routes.parent / "src").mkdir()
+        orders = (routes.parent / "Orders.tsx").rename(routes.parent / "src/Orders.tsx")
+        orders.write_text(orders.read_text().replace("./Badge", "../Badge"))
+        routes.write_text(
+            routes.read_text().replace("./Orders", "./src/Orders").replace("/other", "/items/:itemId")
+        )
         routes.write_text(
             routes.read_text().replace("<div/>", '<button data-testid="apply" onClick={apply}>Apply</button>')
         )
@@ -818,7 +868,7 @@ async def test_map_query_is_read_only_and_starts_no_browser(tmp_path: Path) -> N
         metadata = 'mode=default approval={"agency":"North Fleet","allow":["edit"],"role":"QA"}'
         info = await client.tool("browser_snapshot", info_only=True)
         assert metadata in info and "act=field_state" in info
-        for target in ("/orders", "StatusBadge"):
+        for target in ("/orders", "StatusBadge", "src/Orders.tsx", "web:src/Orders.tsx"):
             packet = await client.tool("map_query", mode="context", target=target)
             assert packet == command(tmp_path, "context", "--no-sync", target).rstrip("\n")
             assert "/orders" in packet and "map saved saved=" in packet

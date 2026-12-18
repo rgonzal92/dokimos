@@ -1036,6 +1036,48 @@ def test_rules_and_prerequisites_list_each_page_role_and_permission_gates(tmp_pa
     assert "busy" not in gates and len(body) <= dict(SECTIONS)["Rules and Prerequisites"]
 
 
+def test_synced_packet_reuses_the_published_declarations_and_roots(tmp_path: Path) -> None:
+    from dokimos.core.config import load_config
+    from dokimos.surface.context_packet import packet
+    from test_knowledge import declaration, signals
+
+    signals(tmp_path)
+    declaration(tmp_path, "contract")
+    cfg = load_config(tmp_path / ".dokimos/config.toml")
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sql: list[str] = []
+        conn.set_trace_callback(sql.append)
+        for _ in range(2):
+            result = packet(conn, cfg, "/signals")
+            assert "SidePanel displays LatestStatus" in _prerequisites(result)
+            reads = sql[sql.index("BEGIN") :]
+            assert "PRAGMA user_version" not in reads
+            assert not any("knowledge:published" in statement for statement in reads)
+            sql.clear()
+
+    summary = command(tmp_path, "map", "sync")
+    assert "publication" not in summary and "LatestStatus" not in summary and str(tmp_path) not in summary
+
+
+def test_packet_reloads_declarations_if_another_sync_wins_before_the_read(tmp_path: Path) -> None:
+    from dokimos.codemap.sync import sync_repos
+    from dokimos.core.config import load_config
+    from dokimos.surface.context_packet import packet
+    from test_knowledge import declaration, signals
+
+    signals(tmp_path)
+    contract = declaration(tmp_path, "contract")
+    cfg = load_config(tmp_path / ".dokimos/config.toml")
+    database = tmp_path / "state.db"
+    with closing(db.connect(database)) as conn:
+        first = sync_repos(conn, cfg.repos, knowledge=cfg.knowledge)
+        contract.write_text(contract.read_text().replace("LatestStatus", "UpdatedStatus"))
+        with closing(db.connect(database)) as other:
+            sync_repos(other, cfg.repos, knowledge=cfg.knowledge)
+        result = packet(conn, cfg, "/signals", sync=lambda *_a, **_kw: first)
+        assert "UpdatedStatus" in _prerequisites(result) and "LatestStatus" not in result
+
+
 def test_saved_packet_checks_workspace_once_even_with_unreadable_declarations(tmp_path: Path) -> None:
     from dokimos.codemap.sync import sync_repos
     from dokimos.surface.context_packet import packet
