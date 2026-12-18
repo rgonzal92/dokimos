@@ -14,22 +14,22 @@ from dokimos.store.db import meta, now_ms, put
 def mapped_route(conn: sqlite3.Connection, url: str) -> str | None:
     """Prefer a literal declaration. Decline ambiguous or incomplete pattern matches."""
     path = declared_page_route(urlsplit(url).path)
-    roots = "SELECT DISTINCT route_pattern FROM pages JOIN page_nodes USING(page_id)"
-    if conn.execute(roots + " WHERE route_pattern=?", (path,)).fetchone():
+    exact = "SELECT 1 FROM pages JOIN page_nodes USING(page_id) WHERE route_pattern=?"
+    if conn.execute(exact, (path,)).fetchone():
         return path
     parts = path.split("/")
-    match = None
-    for i, (pattern,) in enumerate(conn.execute(roots + " WHERE instr(route_pattern,'/:id') LIMIT 2001")):
-        if i == 2000:
-            return None
-        template = pattern.split("/")
-        if len(parts) == len(template) and all(
-            a == b or b == ":id" for a, b in zip(parts, template, strict=True)
-        ):
-            if match:
-                return None
-            match = pattern
-    return match or normalize_route(url)
+    patterns = """
+        SELECT DISTINCT route_pattern FROM pages JOIN page_nodes USING(page_id)
+        WHERE instr(route_pattern,'/:id')
+          AND length(route_pattern) - length(replace(route_pattern, '/', '')) = ?
+          AND NOT EXISTS (
+              SELECT 1 FROM json_each('[' || replace(json_quote(route_pattern), '/', '","') || ']')
+              WHERE value != ':id' AND value != json_extract(?, '$[' || key || ']')
+          ) LIMIT 2"""
+    matches = conn.execute(patterns, (len(parts) - 1, msgspec.json.encode(parts).decode())).fetchall()
+    if len(matches) > 1:
+        return None
+    return matches[0][0] if matches else normalize_route(url)
 
 
 def ensure_page(conn: sqlite3.Connection, route_pattern: str) -> int:
@@ -211,9 +211,12 @@ def refresh_pages(conn: sqlite3.Connection) -> None:
     )
 
 
-def existing_tests(conn: sqlite3.Connection, page_id: int) -> list[tuple[str, str]]:
+TEST_PREVIEW = 450
+
+
+def existing_tests(conn: sqlite3.Connection, page_id: int) -> tuple[int, str]:
     raw = meta(conn, f"spec_tests:{page_id}")
-    return msgspec.json.decode(raw, type=list[tuple[str, str]]) if raw else []
+    return msgspec.json.decode(raw, type=tuple[int, str]) if raw else (0, "")
 
 
 def control_sources(conn: sqlite3.Connection, page_id: int) -> tuple[set[str], dict[str, str]]:

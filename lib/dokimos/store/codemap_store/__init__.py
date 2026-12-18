@@ -174,6 +174,7 @@ class SyncResult(msgspec.Struct, frozen=True):
     unresolved: int = 0
     alias: int = 0
     warnings: int = 0
+    withheld_tests: int = 0
 
 
 class HistoryStatus(msgspec.Struct, frozen=True):
@@ -1431,9 +1432,8 @@ def commit_sync(
             stale = [(r,) for r in set(cursor.previous_repos) - batch.updated_repos.keys()]
             if refresh_history:
                 _write_meta_json(conn, "source:history", (saved, history))
-                _write_meta_json(
-                    conn, "source:churn", [[r, p, c] for (r, p), c in sorted(churn.items()) if c]
-                )
+                changes = [[r, p, c] for (r, p), c in sorted(churn.items()) if c]
+                _write_meta_json(conn, "source:churn", changes)
             _write_meta_json(conn, "source:ts-cache", batch.ts_cache)
             conn.executemany("DELETE FROM meta WHERE key=?", (("source:stat:" + r,) for (r,) in stale))
             for repo_id, stat_cache in batch.file_stats.items():

@@ -219,6 +219,16 @@ def test_unknown_page_object_navigation_drops_setup_and_bound_locators(tmp_path:
             await expect(stale).toBeVisible()
             await page.getByText("Wrong").click()
         })
+        test("literal", async ({page, app})=>{
+            const stale = page.getByLabel("Memo")
+            await app.goto('/invoices')
+            await expect(stale).toBeVisible()
+            await page.getByTestId("pay").click()
+        })
+        test("conditional literal", async ({page})=>{
+            if (flag) await page.goto('/invoices')
+            await page.getByTestId("pay").click()
+        })
         test("back", async ({page})=>{
             await app.goBack()
             await page.getByLabel("Wrong").click()

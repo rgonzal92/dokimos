@@ -19,7 +19,7 @@ from dokimos.codemap import pwtest, ts
 from dokimos.core.config import KnowledgeInput, Repo
 from dokimos.core.files import regular_file
 from dokimos.core.models import Symbol
-from dokimos.core.sanitize import shown
+from dokimos.core.sanitize import mask, private
 from dokimos.store import codemap_store as store
 from dokimos.store import db
 from dokimos.store.codemap_store import MapChanged as MapChanged
@@ -27,7 +27,8 @@ from dokimos.store.codemap_store import SyncResult as SyncResult
 
 type GitRunner = Callable[..., str | None]
 
-EXTRACTION_REVISION = 5
+EXTRACTION_REVISION = 6
+_HISTORY = ("log", "--since=30 days ago", "--format=", "--name-only", "-z", "--relative", "--", ".")
 SKIP = {".git", ".dokimos", "node_modules", "dist", "build", "bin", "obj", ".venv"}
 SUFFIXES = {".ts", ".tsx", ".js", ".jsx", ".cs", ".graphql", ".gql"}
 _TS_SUFFIXES = frozenset({".ts", ".tsx", ".js", ".jsx"})
@@ -261,6 +262,7 @@ def sync_repos(
     old = dict(cursor.old_files)
     versions: dict[str, store.FileStat] = {}
     probes: dict[Path, bool] = {}
+    withheld_tests = 0
     batch = store.SyncBatch(repos, knowledge, full)
     legacy_backfill: list[str] = []
     resolved: list[tuple[Repo, Path]] = []
@@ -322,7 +324,8 @@ def sync_repos(
                 settings[path] = data if len(data) <= 262144 else b""
                 continue
             test = _test(path, repo.role)
-            if test and shown(path) != path:
+            if test and (private(path) or mask(path) != path or ".." in Path(path).parts):
+                withheld_tests += 1
                 continue
             repo_stats[path] = cur_stat
             can_reuse = (
@@ -462,25 +465,15 @@ def sync_repos(
             for path, mod in get_legacy_interfaces().get(repo_id, {}).items():
                 batch.module_updates[repo_id, path] = msgspec.json.encode(mod).decode()
         if refresh_history:
-            log_args = (
-                "log",
-                "--since=30 days ago",
-                "--format=",
-                "--name-only",
-                "-z",
-                "--relative",
-                "--",
-                ".",
-            )
             repo_items = list(batch.updated_repos.items())
-            logs = _parallel_map(repo_items, lambda item: git_fn(Path(item[1].root), *log_args))
+            logs = _parallel_map(repo_items, lambda item: git_fn(Path(item[1].root), *_HISTORY))
             for (key, _), log in zip(repo_items, logs, strict=True):
                 if log is None:
                     history[key] = "unavailable"
                     continue
-                paths = [p for p in log.split("\0") if p and shown(p) == p]
+                paths = [p for p in log.split("\0") if p]
                 history[key] = "available" if paths else "empty"
-                churn.update((key, p) for p in paths)
+                churn.update((key, p) for p in paths if p in batch.file_stats[key][1])
 
         # Check inputs after the slow parse/history pass and serialize competing publications.
         def _scan_versions(state: store.RepoState) -> dict[str, store.FileStat]:
@@ -494,6 +487,7 @@ def sync_repos(
             current.update(part)
         if current != versions or any(_present(p) != present for p, present in probes.items()):
             raise MapChanged("Map inputs changed")
-    return store.commit_sync(
+    result = store.commit_sync(
         conn, plan, churn=churn, history=history, refresh_history=refresh_history, now=now, env=env
     )
+    return msgspec.structs.replace(result, withheld_tests=withheld_tests)

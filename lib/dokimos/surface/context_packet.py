@@ -16,14 +16,13 @@ from dokimos.jira.client import Ticket, read_ticket, ticket_key
 from dokimos.store import codemap_store as store
 from dokimos.store import db
 from dokimos.store.findings import open_findings_for_page
-from dokimos.store.navigation import existing_tests, page_hints
+from dokimos.store.navigation import TEST_PREVIEW, existing_tests, page_hints
 from dokimos.surface import CAPABILITIES, browser_settings
 
-_TESTS = 450
 SECTIONS = (
     ("Ticket & Acceptance Criteria", 2700),
     ("Touched Files", 400),
-    ("Impacted Pages & Iframes (with sample URLs)", store.Impact.PAGE_BUDGET + _TESTS),
+    ("Impacted Pages & Iframes (with sample URLs)", store.Impact.PAGE_BUDGET + TEST_PREVIEW),
     ("Component-to-Backend Chain (repo:path:line)", 850),
     ("Candidate Rules by Page (Constraints, Conditions & Edge-Case Seeds)", 680),
     ("Rules and Prerequisites", 1340),
@@ -74,7 +73,7 @@ def _touched_args(key: str) -> tuple[str, ...]:
 
 def _touched_repo(repo: Repo, args: tuple[str, ...], git_fn: GitRunner) -> set[str]:
     log = git_fn(Path(repo.root).expanduser(), *args)
-    return {f"{repo.id}:{p}" for p in (log or "").split("\0") if p and shown(p) == p}
+    return {f"{repo.id}:{p}" for p in (log or "").split("\0") if p}
 
 
 def _changed_repo(repo: Repo, base: str, git_fn: GitRunner) -> set[str] | None:
@@ -144,7 +143,9 @@ def _sync(
             raise
         return _MapState("fallback", "[WARN] Database busy. Using the last saved map.")
     counts = f"unresolved={stats.unresolved} alias={stats.alias} warnings={stats.warnings}"
-    warning = counts if stats.warnings else ""
+    if stats.withheld_tests:
+        counts += f" withheld_tests={stats.withheld_tests}"
+    warning = counts if stats.warnings or stats.withheld_tests else ""
     return _MapState("synced", warning, f"parsed={stats.parsed} reused={stats.reused}")
 
 
@@ -261,13 +262,12 @@ def _page_details(
     regressed = 0
     for i, page in enumerate(impact.pages):
         route = page.route_pattern
-        links = existing_tests(conn, page.page_id)
-        details = ", ".join(f"{shown(file)} — {title}" for file, title in links)
+        count, details = existing_tests(conn, page.page_id)
         lines[i] += cap_lines(
-            f"\n  Existing Tests ({len(links)}) {evidence_text(details)}"
-            if links
+            f"\n  Existing Tests ({count}) {evidence_text(details)}"
+            if count
             else " · Existing Tests (0 indexed)",
-            max_chars=_TESTS // len(impact.pages),
+            max_chars=TEST_PREVIEW // len(impact.pages),
         )
         hints, locators, lost = page_hints(conn, page.page_id, route, page.frame_chain, config.app.base_url)
         regressed += lost
@@ -305,13 +305,14 @@ def _render(
         map_state, result = _read_map(conn, config, map_state, targets, query)
     impact = result.impact if result else store.Impact()
     pages, controls, bugs = _page_details(conn, config, impact) if conn else ([], [], [])
+    touched = [shown(p) for p in touched]
     files = [*touched, missing or ""]
     if result and result.keyword:
         gap = "Gap: additional keyword matches omitted" if result.more_matches else ""
         files = [
             "Keyword matches only. Impact is tentative.",
             gap,
-            *result.targets,
+            *map(shown, result.targets),
             "Git paths without Page matches" if touched else "",
             *touched,
         ]
