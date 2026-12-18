@@ -12,7 +12,7 @@ from typing import Any, Literal
 import msgspec
 
 from dokimos.core.config import WorkspaceConfig
-from dokimos.core.endpoints import declared_page_route
+from dokimos.core.endpoints import OPTIONAL_PARAMETER, declared_page_route
 from dokimos.core.endpoints import matches as endpoint_matches
 from dokimos.core.models import Effect, Symbol, package_import
 from dokimos.core.sanitize import shown
@@ -126,7 +126,7 @@ def words(value: str) -> set[str]:
 
 
 def route_pattern(path: str) -> str:
-    plain = re.sub(r"(/:\w+)\?(?=/|$)", r"\1!", path)
+    plain = OPTIONAL_PARAMETER.sub(r"\1!", path)
     if not re.fullmatch(r"/(?!/)[^?\\\s\x00-\x1f\x7f]{0,511}", plain):
         raise ValueError("Expected a local pattern")
     return path

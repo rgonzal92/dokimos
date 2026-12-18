@@ -2,6 +2,7 @@
 
 import re
 
+from dokimos.core.endpoints import OPTIONAL_PARAMETER
 from dokimos.core.models import Effect, Locator, Symbol
 
 _CONTROL = re.compile(
@@ -164,7 +165,7 @@ def describe_effect(effect: Effect) -> tuple[str, bool]:
 def shown_pattern(path: str) -> str:
     # Only admit literal alternatives and named route parameters through the same redaction checks.
     plain = re.sub(r"\(\w+(?:\|\w+)+\)|\{\w+(?::\w+)?\}", lambda m: re.sub(r"[()|{}]", "_", m[0]), path)
-    plain = re.sub(r"(/:\w+)\?(?=/|$)", r"\1_", plain).removesuffix("/*")
+    plain = OPTIONAL_PARAMETER.sub(r"\1_", plain).removesuffix("/*")
     return path if shown(plain) == plain else "[withheld]"
 
 

@@ -15,7 +15,7 @@ from dokimos.core.sanitize import MAX_LINES, cap_lines, evidence_text, fence, ma
 from dokimos.jira.client import Ticket, read_ticket, ticket_key
 from dokimos.store import codemap_store as store
 from dokimos.store import db
-from dokimos.store.findings import open_findings_for_page
+from dokimos.store.findings import finding_route, open_findings_for_page
 from dokimos.store.navigation import TEST_PREVIEW, existing_tests, page_hints
 from dokimos.surface import CAPABILITIES, browser_settings
 
@@ -262,8 +262,9 @@ def saved_context(conn: sqlite3.Connection, config: WorkspaceConfig, target: str
 
 
 def _page_details(
-    conn: sqlite3.Connection, config: WorkspaceConfig, impact: store.Impact
+    conn: sqlite3.Connection, config: WorkspaceConfig, impact: store.Impact, target: str
 ) -> tuple[list[str], list[str], list[str]]:
+    selected = finding_route(conn, mask(target)) if target.startswith("/") and "#" in target else None
     lines = impact.page_lines()
     room = impact.PAGE_BUDGET - len(evidence_text("\n".join(lines)).encode())
     controls: list[str] = []
@@ -288,6 +289,8 @@ def _page_details(
                 room -= size
         if locators:
             controls.extend((route, *locators))
+        if selected and selected.partition("#")[0] == route:
+            route = selected
         rows = open_findings_for_page(conn, route, 6)
         more |= len(rows) > 5
         bugs.extend(" ".join(f"{route} {r['finding_id']} {r['title']}".split()) for r in rows[:5])
@@ -315,7 +318,7 @@ def _render(
     if conn is not None and (config.repos or map_state.kind != "synced"):
         map_state, result = _read_map(conn, config, map_state, targets, query)
     impact = result.impact if result else store.Impact()
-    pages, controls, bugs = _page_details(conn, config, impact) if conn else ([], [], [])
+    pages, controls, bugs = _page_details(conn, config, impact, target) if conn and result else ([], [], [])
     touched = [shown(p) for p in touched or ()]
     gaps = gaps or []
     if len(gaps) > 1:
