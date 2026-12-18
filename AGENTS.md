@@ -28,6 +28,11 @@ Use this policy for new roadmaps. It supersedes older instructions to run the fu
 - Run the full suite serially only to investigate a failure or verify changes to how
   the runner selects or runs tests. A serial pass cannot clear a parallel failure.
 
+## Recurring corrections
+
+When a correction could recur, add a check first: a test in `tests/test_core_and_budgets.py`,
+a ruff rule or the edit hook in `.claude/settings.json`. Add prose to `CODING_STANDARDS.md` only for judgement calls.
+
 ## Practice app
 
 If a sibling checkout `../dokimos-test-app` exists, use it to check Dokimos end to end. It is Wayline, a fictional

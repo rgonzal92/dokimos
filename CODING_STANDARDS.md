@@ -4,7 +4,9 @@ Reviewers apply these during code review. They are judgement calls only. These a
 automatically, so they are not repeated here:
 
 - `scripts/check`: ruff, mypy strict, the lock and the release check.
-- The layer boundaries, the line budget and the public-file checks in `tests/test_core_and_budgets.py`.
+- The layer boundaries, the line budget, the public-file checks, a reason on every `noqa` and `type: ignore`,
+  and the cap on patching in tests, all in `tests/test_core_and_budgets.py`.
+- Ruff on each edited Python file, through the Claude Code hook in `.claude/settings.json`.
 - The tool-definition budgets in `tests/test_mcp_server.py`.
 - The skill rules in `tests/test_e2e_workflow.py`.
 - The schema hash in `store/db.py`.
@@ -66,8 +68,8 @@ Paths below are under `lib/dokimos/` unless they start with `tests/`. Use the te
      and Standing Approval checks (ADR-0005).
    - Never infer the effect from a button label.
 
-10. **Give every `noqa`, `type: ignore` and `shortcut:` comment a reason.**
-    - State why the case is safe or when to upgrade.
+10. **Give every `shortcut:` comment a reason, and make `noqa` and `type: ignore` reasons true.**
+    - State why the case is safe or when to upgrade. A test checks that the reason exists; review checks it holds.
     - Example: the `subprocess.Popen` call in `surface/pdf_check.py`.
 
 ## Output for agents and users
