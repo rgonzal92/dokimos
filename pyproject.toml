@@ -23,6 +23,7 @@ dev = [
     "vulture>=2.16",
     "pylint>=4.2.0",
     "mutmut>=3.10.0",
+    "pytest-xdist>=3.9.0",
 ]
 
 [tool.vulture]
@@ -73,6 +74,10 @@ also_copy = [
 # Left out: browser tests (slow, need Chrome); tests that run the installed dokimos in another process, which
 # never sees a mutant; tests of the repo's own files, which mutants/ copies without their symlinks; and speed
 # checks, which mutmut's wrappers slow down.
+# The one-time runs (all tests unchanged, then which tests reach which function) use 4 processes:
+# "auto" (one per core) crashed a 24-core, 31 GB machine. 4 halves the first run (6.8 to 3.4 min).
+pytest_add_cli_args_clean_run = ["-n", "4"]
+pytest_add_cli_args_stats_run = ["-n", "4"]
 pytest_add_cli_args_test_selection = [
     "tests",
     "--ignore=tests/test_browser_session.py",
