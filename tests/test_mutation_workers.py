@@ -73,7 +73,7 @@ def test_worker_limit_applies_to_mutants_and_discovery_in_linked_checkout(
 def test_invalid_worker_limit_stops_before_starting(worktrees: tuple[Path, Path], value: str) -> None:
     main, linked = worktrees
     fixture_git(main, "config", "--local", "dokimos.mutationWorkers", value)
-    result = subprocess.run(COMMAND, cwd=linked, capture_output=True, text=True, timeout=10)  # noqa: S603
+    result = subprocess.run(COMMAND, cwd=linked, capture_output=True, text=True, timeout=10)  # noqa: S603 - fixed script in temp repo
     assert result.returncode and "dokimos.mutationWorkers" in result.stderr
     assert not (linked / "mutants/changed").exists()
 
@@ -85,7 +85,7 @@ def test_worktrees_wait_for_running_check(worktrees: tuple[Path, Path], outcome:
     marker = main / "worker"
     env = dict(os.environ, HOLD_MUTATION=str(marker))
     with ExitStack() as stack:
-        first = subprocess.Popen(COMMAND, cwd=main, env=env, stdin=subprocess.PIPE)  # noqa: S603
+        first = subprocess.Popen(COMMAND, cwd=main, env=env, stdin=subprocess.PIPE)  # noqa: S603 - fixed script in temp repo
         stack.enter_context(first)
         stack.callback(first.kill)
         deadline = time.monotonic() + 10
@@ -95,10 +95,10 @@ def test_worktrees_wait_for_running_check(worktrees: tuple[Path, Path], outcome:
         if outcome == "killed":
             first.kill()
             assert first.wait(timeout=10)
-            again = subprocess.run(COMMAND, cwd=main, capture_output=True, timeout=10)  # noqa: S603
+            again = subprocess.run(COMMAND, cwd=main, capture_output=True, timeout=10)  # noqa: S603 - fixed script in temp repo
             assert again.returncode and b"this checkout" in again.stderr
 
-        second = subprocess.Popen(COMMAND, cwd=linked, stdout=subprocess.PIPE)  # noqa: S603
+        second = subprocess.Popen(COMMAND, cwd=linked, stdout=subprocess.PIPE)  # noqa: S603 - fixed script in temp repo
         stack.enter_context(second)
         stack.callback(second.kill)
         assert second.stdout and select.select([second.stdout], [], [], 10)[0]
