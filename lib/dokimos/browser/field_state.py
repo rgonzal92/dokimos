@@ -1,0 +1,146 @@
+"""Collect fixed observations for the configured private number field."""
+
+import asyncio
+from contextlib import suppress
+from urllib.parse import urlsplit
+
+import msgspec
+from playwright.async_api import Error, Frame, JSHandle, Page
+
+from dokimos.core.config import FieldRule
+from dokimos.core.models import FieldState
+
+# The handle stays in the frame. Only booleans and fixed categories may cross back.
+_PIN = r"""
+rule => {
+    const all = (root, id) => Array.from(root.querySelectorAll('[data-testid="' + id + '"]'));
+    const unique = (root, id) => {
+        const matches = root && id ? all(root, id) : [];
+        return matches.length === 1 ? matches[0] : null;
+    };
+    const group = unique(document, rule.group);
+    if (!group) return null;
+    const rows = all(group, rule.row);
+    const row = rows[rule.position - 1];
+    const field = unique(row, rule.field);
+    if (!(field instanceof HTMLInputElement)) return null;
+    let slot = unique(group, rule.error_slot);
+    const tracked = [group, ...rows, field];
+    let intact = true;
+    const observer = new MutationObserver(changes => {
+        for (const change of changes) for (const node of change.removedNodes) {
+            if (tracked.some(item => node.contains(item))) intact = false;
+            if (slot && node.contains(slot)) slot = null;
+        }
+    });
+    observer.observe(document, {subtree:true, childList:true});
+    const rendered = node => node.checkVisibility({visibilityProperty:true, opacityProperty:true})
+        && node.getBoundingClientRect().width > 0 && node.getBoundingClientRect().height > 0;
+    const valid = () => {
+        const current = all(group, rule.row);
+        const hints = ['id','name','autocomplete','aria-label','data-testid','placeholder']
+            .map(k => field.getAttribute(k)).concat(Array.from(field.labels || [], l => l.textContent));
+        const sensitive = /password|secret|token|one.time|cc-|card|security.code|passcode|pin|otp|ssn/i;
+        return intact && field.type === 'number' && rendered(field) && !sensitive.test(hints.join(' '))
+            && unique(document, rule.group) === group && current.length === rows.length
+            && current.every((node,i) => node === rows[i]) && unique(row, rule.field) === field;
+    };
+    const sample = () => {
+        if (!valid()) return null;
+        if (slot !== unique(group, rule.error_slot)) slot = null;
+        const flag = field.getAttribute('aria-invalid');
+        return {
+            type:'number', editable:!field.matches(':disabled') && !field.readOnly,
+            required:field.required, focused:document.activeElement === field,
+            min_present:field.hasAttribute('min'), max_present:field.hasAttribute('max'),
+            aria_invalid:flag === null ? 'absent' : ['true','false'].includes(flag) ? flag : 'other',
+            group_end:!slot ? 'unknown' : rendered(slot) && !!slot.innerText.trim() ? 'visible' : 'inactive'
+        };
+    };
+    return {field, valid, sample, close: () => observer.disconnect()};
+}
+"""
+
+
+def _frame_may_match(frame: Frame, origin: str) -> bool:
+    parsed = urlsplit(frame.url)
+    if parsed.scheme in {"http", "https"} and parsed.netloc:
+        host = parsed.netloc
+        if (parsed.scheme == "http" and host.endswith(":80")) or (
+            parsed.scheme == "https" and host.endswith(":443")
+        ):
+            host = host.rsplit(":", 1)[0]
+        return f"{parsed.scheme}://{host}" == origin
+    # about:blank, srcdoc, and blob frames inherit origin dynamically; verify via JS.
+    return True
+
+
+async def _unique_frame(page: Page, rule: FieldRule) -> Frame | None:
+    url = urlsplit(page.url)
+    if url.path != rule.route or url.query or url.fragment:
+        return None
+    candidates = [frame for frame in page.frames if _frame_may_match(frame, rule.frame_origin)]
+    if not candidates:
+        return None
+
+    async def count_in(frame: Frame) -> int:
+        if await frame.evaluate("self.origin") != rule.frame_origin:
+            return 0
+        return await frame.get_by_test_id(rule.group).count()
+
+    counts = await asyncio.gather(*(count_in(frame) for frame in candidates))
+    matched = [frame for frame, count in zip(candidates, counts, strict=True) if count == 1]
+    if len(matched) != 1 or any(count > 1 for count in counts):
+        return None
+    return matched[0]
+
+
+_SAMPLE_RAF = (
+    "pin => new Promise(done => requestAnimationFrame(() => {"
+    " const a = pin.sample(); requestAnimationFrame(() => {"
+    " const b = pin.sample();"
+    " if (a && b && a.group_end !== b.group_end) b.group_end = 'unknown';"
+    " done(a && b); }); }))"
+)
+
+
+class FieldPin:
+    def __init__(self, page: Page, rule: FieldRule, frame: Frame, handle: JSHandle):
+        self.page, self.rule, self.frame, self.handle = page, rule, frame, handle
+
+    @classmethod
+    async def capture(cls, page: Page, rule: FieldRule) -> "FieldPin | None":
+        with suppress(Error, TimeoutError):
+            async with asyncio.timeout(1):
+                if frame := await _unique_frame(page, rule):
+                    handle = await frame.evaluate_handle(_PIN, msgspec.structs.asdict(rule))
+                    return cls(page, rule, frame, handle)
+        return None
+
+    async def dispose(self) -> None:
+        for op in (lambda: self.handle.evaluate("pin => pin?.close()"), self.handle.dispose):
+            with suppress(Error):
+                await op()
+
+    async def valid(self) -> bool:
+        return await _unique_frame(self.page, self.rule) is self.frame and bool(
+            await self.handle.evaluate("pin => pin && pin.valid()")
+        )
+
+    async def observe(self, raw_ref: str) -> FieldState:
+        if not await self.valid():
+            raise ValueError
+        control = self.page.get_by_ref(raw_ref)
+        if not await control.evaluate("(el,pin) => el === pin.field", self.handle, timeout=500):
+            raise ValueError
+        state = await self.handle.evaluate("pin => pin.sample()")
+        if not state:
+            raise ValueError
+        first = state["group_end"]
+        if first != "unknown":
+            await asyncio.sleep(2)
+            state = await self.handle.evaluate(_SAMPLE_RAF)
+            if not state or await _unique_frame(self.page, self.rule) is not self.frame:
+                raise ValueError
+        state["group_start"] = first
+        return msgspec.convert(state, type=FieldState)

@@ -291,15 +291,18 @@ class Monitor:
             else:
                 self._unassigned["unassigned_http"] += 1
 
+    def _unauthorized(self) -> None:
+        if self._verify_401:
+            if not self.pending_401:
+                self.pending_401 = self._signal("HTTP 401")
+        else:
+            self.expire("HTTP 401")
+
     async def _response(self, response: Response) -> None:
         request = response.request
         first_party = self.app.allowed(response.url)
         if first_party and response.status == 401:
-            if self._verify_401:
-                if not self.pending_401:
-                    self.pending_401 = self._signal("HTTP 401")
-            else:
-                self.expire("HTTP 401")
+            self._unauthorized()
         elif request.resource_type == "document" and 300 <= response.status < 400:
             with suppress(Error):
                 if response.frame == self._page.main_frame and sign_in_url(response.url, self.app):

@@ -55,6 +55,44 @@ class Impact(msgspec.Struct, frozen=True):
         return lines
 
 
+type Rule = tuple[str, str, tuple[str, str, str]]
+
+
+class ImpactNode(msgspec.Struct, frozen=True):
+    kind: str
+    name: str
+    source: str
+    line: int
+
+    def anchor(self, line: int | None = None) -> str:
+        return shown(f"{self.source}:{self.line if line is None else line}")
+
+    def reads(self, symbol: Symbol) -> list[str]:
+        return [
+            f"{self.name} {describe_effect(e)[0]} ({self.anchor(e.line)})"
+            for e in symbol.effects
+            if e.action == "reads"
+        ]
+
+
+def finish_impact(
+    visible: Impact,
+    chain: tuple[str, ...],
+    rules: tuple[Rule, ...],
+    prerequisites: tuple[str, ...],
+    visited: int,
+) -> Impact:
+    return msgspec.structs.replace(
+        visible,
+        chain=chain,
+        rules=tuple(line for _, line, _ in rules),
+        prerequisites=prerequisites,
+        rule_pages=tuple(route for route, _, _ in rules),
+        visited=visited,
+        rule_sources=tuple(source for _, _, source in rules),
+    )
+
+
 def _components(conn: sqlite3.Connection, chosen: list[sqlite3.Row]) -> dict[int, str]:
     return dict(
         conn.execute(
@@ -101,7 +139,7 @@ def constraints_for(
     included: Iterable[int],
     page: Callable[[int], str],
     gates: dict[int, list[str]] | None,
-) -> list[tuple[str, str, tuple[str, str, str]]]:
+) -> list[Rule]:
     constraints = []
     for node, repo, path, line, field, rule, value in conn.execute(
         """SELECT node_id,repo_id,rel_path,line,field,rule,value

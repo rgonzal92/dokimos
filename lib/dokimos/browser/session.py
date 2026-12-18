@@ -7,8 +7,6 @@ import re
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, suppress
-from pathlib import Path
-from tempfile import NamedTemporaryFile
 from urllib.parse import parse_qsl, urljoin, urlsplit
 
 import msgspec
@@ -16,6 +14,7 @@ from playwright.async_api import Error, Page
 from playwright.async_api import TimeoutError as BrowserTimeout
 
 from dokimos.browser import auth, locators
+from dokimos.browser._act import save_png, validate_act
 from dokimos.browser.monitors import Monitor
 from dokimos.browser.snapshot import Snapshot as View
 from dokimos.core.config import FieldRule, WorkspaceConfig, load_config
@@ -31,69 +30,6 @@ TAB_STOP = (
     "Popup request or extra page detected. Browser actions stopped. Document unverified. "
     "An approved reset closes all managed tabs. Never replay."
 )
-
-
-def _save_png(run_id: str, prefix: str, png: bytes) -> str:
-    runs = Path(".dokimos/runs")
-    folder = runs / run_id
-    for directory in (runs, folder):
-        directory.mkdir(mode=0o700, exist_ok=True)
-        if directory.is_symlink():
-            raise ValueError("Unsafe screenshot folder.")
-    with NamedTemporaryFile(
-        dir=folder, prefix=f"{prefix}-{db.now_ms()}-", suffix=".png", delete=False
-    ) as stream:
-        stream.write(png)
-        return str(folder / Path(stream.name).name)
-
-
-def validate_act(cmd: Act) -> str | None:
-    if not 1 <= len(cmd.steps) <= 20 or not re.fullmatch(r"[a-zA-Z0-9][\w.-]{0,79}", cmd.run_id):
-        raise ValueError("Use 1 to 20 steps and a simple run ID.")
-    if not cmd.snapshot and (cmd.scope is not None or cmd.find is not None):
-        return "Use snapshot=true for find or scope. For actions use steps[i].scope."
-    if cmd.burst and any(
-        step.op == "eval" or (step.op == "press" and not (step.target or "").strip()) for step in cmd.steps
-    ):
-        return "Burst requires scoped actions. Omit scripts and unscoped keys."
-    if any(step.op == "scroll" for step in cmd.steps):
-        step = cmd.steps[0]
-        if (
-            len(cmd.steps) != 1
-            or not step.scope
-            or step != MacroStep("scroll", scope=step.scope)
-            or cmd.scope is not None
-            or cmd.find is not None
-        ):
-            return "Use scroll alone with only steps[i].scope set to a frame or scrollable subtree ref."
-        return None
-    if any(step.op == "field_state" for step in cmd.steps):
-        step = cmd.steps[0]
-        if (
-            len(cmd.steps) != 1
-            or not step.target
-            or cmd.screenshot
-            or cmd.snapshot
-            or step != MacroStep("field_state", step.target)
-        ):
-            return "Use field_state alone with only a target ref and no screenshot or snapshot."
-        return None
-    return _validate_steps(cmd.steps)
-
-
-def _validate_steps(steps: list[MacroStep]) -> str | None:
-    for step in steps:
-        blank, scope, val = not (step.target or "").strip(), opt_str(step.scope), opt_str(step.value)
-        if step.op == "goto" and (blank or scope is not None or val is not None):
-            return "Put goto URL in target. Omit scope and value."
-        if step.op in ("back", "reload") and step != MacroStep(step.op):
-            return "Use back or reload without target, value, scope or save_as."
-        if blank:
-            if step.op == "wait":
-                return "Give wait a visible target like text:Details."
-            if step.op == "press" and scope is not None:
-                return "Scoped press needs a target and a key in value."
-    return None
 
 
 class LivePage:
@@ -342,10 +278,8 @@ class LivePage:
         val = opt_str(step.value)
         if step.op == "wait":
             await target.element.wait_for(state="visible")
-        elif step.op == "click":
-            await target.element.click()
-        elif step.op == "hover":
-            await target.element.hover()
+        elif step.op in ("click", "hover"):
+            await getattr(target.element, step.op)()
         elif val is None:
             raise ValueError("This step requires a value.")
         elif step.op == "fill":
@@ -392,7 +326,7 @@ class LivePage:
             masks = [frame.locator(fields) for frame in self.page.frames]
             png = await self.page.screenshot(mask=masks)
             if not self._monitor.pending_401 and not self.health_error(check_tab=False):
-                return await asyncio.to_thread(_save_png, run_id, "fail" if error else "step", png)
+                return await asyncio.to_thread(save_png, run_id, "fail" if error else "step", png)
         return None
 
     async def _history_action(self, op: str) -> None:
@@ -426,11 +360,37 @@ class LivePage:
         }
         return tuple(sorted(keys)) or msgspec.UNSET
 
+    async def _run_step(
+        self, step: MacroStep, url: str, route: str | None, page_id: int, values: list[str]
+    ) -> tuple[str | None, str | None]:
+        val, scope = opt_str(step.value), opt_str(step.scope)
+        if step.op == "goto":
+            dest = urljoin(url or self.cfg.app.base_url, step.target or "")
+            if not step.target or not self.cfg.app.allowed(dest):
+                raise ValueError("Navigation blocked. Use a configured application URL.")
+            await self.page.goto(dest, wait_until="domcontentloaded")
+        elif step.op in ("back", "reload"):
+            await self._history_action(step.op)
+        elif step.op == "eval":
+            script = val or step.target
+            if not script:
+                raise ValueError("Provide a script.")
+            async with asyncio.timeout(5):
+                result = await self._view.root(scope).evaluate(script)
+            values.append(fence(msgspec.json.encode(result).decode(), 10, 1000))
+        elif step.op == "press" and not step.target and val:
+            await self.page.keyboard.press(val)
+        else:
+            async with asyncio.timeout(4 if step.op == "wait" else None):
+                return await self._control(step, route, page_id)
+        return None, None
+
     async def _execute(self, cmd: Act) -> StepResult:
         self._view.begin_fill_batch(cmd.run_id)
         scrolling = cmd.steps[0].op == "scroll"
         self._view.cancel_cursor()
-        completed, healed, cache, values = 0, [], [], []
+        completed, healed, cache = 0, [], []
+        values: list[str] = []
         check_failed = False
         error = path = route = None
         snap_text: str | msgspec.UnsetType = msgspec.UNSET
@@ -445,30 +405,11 @@ class LivePage:
                         await self._view.validate([step])
                     await self._check_page()
                     self._monitor.phase = f"step {position}, action may have run"
-                    val, scope = opt_str(step.value), opt_str(step.scope)
-                    if step.op == "goto":
-                        dest = urljoin(url or self.cfg.app.base_url, step.target or "")
-                        if not step.target or not self.cfg.app.allowed(dest):
-                            raise ValueError("Navigation blocked. Use a configured application URL.")
-                        await self.page.goto(dest, wait_until="domcontentloaded")
-                    elif step.op in ("back", "reload"):
-                        await self._history_action(step.op)
-                    elif step.op == "eval":
-                        script = val or step.target
-                        if not script:
-                            raise ValueError("Provide a script.")
-                        async with asyncio.timeout(5):
-                            result = await self._view.root(scope).evaluate(script)
-                        values.append(fence(msgspec.json.encode(result).decode(), 10, 1000))
-                    elif step.op == "press" and not step.target and val:
-                        await self.page.keyboard.press(val)
-                    else:
-                        async with asyncio.timeout(4 if step.op == "wait" else None):
-                            outcome, intent = await self._control(step, route, page_id)
-                        if outcome and intent:
-                            cache.append((position, outcome, mask(intent)))
-                            if outcome == "healed":
-                                healed.append(intent)
+                    outcome, intent = await self._run_step(step, url, route, page_id, values)
+                    if outcome and intent:
+                        cache.append((position, outcome, mask(intent)))
+                        if outcome == "healed":
+                            healed.append(intent)
                     if not cmd.burst:
                         await self._settle(step.op, cmd.steps, last=position == len(cmd.steps))
                     await self._check_page(check_tab=False)

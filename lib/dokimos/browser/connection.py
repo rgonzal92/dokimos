@@ -15,8 +15,9 @@ from typing import TYPE_CHECKING, Literal, NamedTuple, Protocol
 from playwright.async_api import Error, Page
 
 from dokimos.browser import auth
+from dokimos.browser._act import validate_act
 from dokimos.browser.monitors import activity_summary
-from dokimos.browser.session import SAVED_EXPIRY, TAB_STOP, LivePage, validate_act
+from dokimos.browser.session import SAVED_EXPIRY, TAB_STOP, LivePage
 from dokimos.core.config import WorkspaceConfig, load_config
 from dokimos.core.models import Act, Command, Outcome, Reset, Snapshot, StepResult
 from dokimos.store import db

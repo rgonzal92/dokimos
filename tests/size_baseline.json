@@ -11,8 +11,8 @@
   "params": 7
  },
  "lib/dokimos/browser/session.py::LivePage._execute.run_steps": {
-  "complexity": 20,
-  "lines": 63
+  "complexity": 17,
+  "lines": 52
  },
  "lib/dokimos/browser/shared/owner.py": {
   "lines": 638
@@ -115,7 +115,7 @@
   "lines": 43
  },
  "lib/dokimos/codemap/ts/_extract.py": {
-  "lines": 605
+  "lines": 601
  },
  "lib/dokimos/codemap/ts/_extract.py::extract_root": {
   "complexity": 27,
@@ -123,7 +123,7 @@
  },
  "lib/dokimos/codemap/ts/_extract.py::extract_root.walk": {
   "complexity": 92,
-  "lines": 371,
+  "lines": 367,
   "params": 13
  },
  "lib/dokimos/codemap/ts/_modules.py": {
@@ -216,11 +216,11 @@
   "params": 7
  },
  "lib/dokimos/store/codemap_store/_impact.py": {
-  "lines": 632
+  "lines": 628
  },
  "lib/dokimos/store/codemap_store/_impact.py::_ImpactRun.format_chain": {
-  "complexity": 14,
-  "lines": 57
+  "complexity": 11,
+  "lines": 55
  },
  "lib/dokimos/store/codemap_store/_impact.py::_ImpactRun.match_targets": {
   "complexity": 15,
@@ -232,7 +232,7 @@
  },
  "lib/dokimos/store/codemap_store/_impact.py::compute_impact": {
   "complexity": 43,
-  "lines": 204
+  "lines": 202
  },
  "lib/dokimos/surface/cli.py::_doctor": {
   "complexity": 12,

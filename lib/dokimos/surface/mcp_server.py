@@ -159,8 +159,10 @@ class Server:
         body = {
             k: v
             for k, v in msgspec.structs.asdict(result).items()
-            if v is not msgspec.UNSET and (k not in _DEFAULTS or v != _DEFAULTS[k])
+            if k != "query_keys" and v is not msgspec.UNSET and (k not in _DEFAULTS or v != _DEFAULTS[k])
         }
+        if result.query_keys is not msgspec.UNSET:
+            body["query_keys"] = result.query_keys
         raw = msgspec.json.encode(body)
         body["usage"] = (len(raw), (monotonic_ns() - start) // 1_000_000)
         return content(msgspec.json.encode(body).decode(), not result.ok)
