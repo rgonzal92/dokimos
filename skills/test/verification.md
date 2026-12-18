@@ -13,6 +13,14 @@ Read this once for ticket tests and cross-view exploration. Count the read as ov
 | Confirmed R1 via alias → wrapper → column | /catalog, detail open | Short label in the ready cell | C1 PLANNED |
 | R1 via dynamic lookup | Unknown route | Same if applicable | C2 BLOCKED |
 
+## Context Packet Gaps
+
+Stop if `--diff` fails and report the reason. Otherwise record every Context Packet Gap in the Test Plan or Run Report, including incomplete Git comparisons, missing history and Workspace warnings. Keep keyword-only matches tentative. If a Gap leaves a Test Case without a confirmed rule or prerequisite, withhold its verdict. Continue independent cases. With unresolved Gaps, never give overall PASS.
+
+## Recording Findings
+
+In the Run Report, record each observation with its Finding ID and any “Page unknown” warning, even when the ID repeats.
+
 ## Saved evidence
 
 Use the existing Context Packet's map. If MCP is connected, use `map_query`.
