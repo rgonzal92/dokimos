@@ -78,15 +78,14 @@ class _ImpactRun:
         self.graph, self.renders = (defaultdict[int, list[int]](list) for _ in range(2))
 
     def matching_names(self) -> list[tuple[int, str, str, str, str, int, int | None]]:
-        if not self.targets_lower:
-            return []
         params = (store._MAX_SUMMARY, store._SEARCH_ONLY_JSON)
         if all(s.isascii() for s in self.targets_lower):
             names = msgspec.json.encode(sorted(self.targets_lower)).decode()
             rows = self.cur.execute(_MATCH_NAME_SQL, (*params, names)).fetchall()
         else:
             rows = [r for r in self.cur.execute(_MATCH_ALL_SQL, params) if r[2].lower() in self.targets_lower]
-        exact = {r[2].lower() for r in rows if r[2] in self.names}
+        helpers = {r[2].lower() for r in rows if r[1] == "function"}
+        exact = helpers.intersection(r[2].lower() for r in rows if r[2] in self.names)
         return [r for r in rows if r[2] in self.names or r[2].lower() not in exact]
 
     def match_targets(self) -> None:
