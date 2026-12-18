@@ -12,7 +12,7 @@ from dokimos.store.db import meta, now_ms, put
 
 
 def mapped_route(conn: sqlite3.Connection, url: str) -> str | None:
-    """Prefer a literal declaration. Decline ambiguous or incomplete pattern matches."""
+    """Prefer a literal declaration. Decline ambiguous pattern matches."""
     path = declared_page_route(urlsplit(url).path)
     exact = "SELECT 1 FROM pages JOIN page_nodes USING(page_id) WHERE route_pattern=?"
     if conn.execute(exact, (path,)).fetchone():
@@ -21,15 +21,15 @@ def mapped_route(conn: sqlite3.Connection, url: str) -> str | None:
     patterns = """
         SELECT DISTINCT route_pattern FROM pages JOIN page_nodes USING(page_id)
         WHERE instr(route_pattern,'/:id')
-          AND length(route_pattern) - length(replace(route_pattern, '/', '')) = ?
-          AND NOT EXISTS (
-              SELECT 1 FROM json_each('[' || replace(json_quote(route_pattern), '/', '","') || ']')
-              WHERE value != ':id' AND value != json_extract(?, '$[' || key || ']')
-          ) LIMIT 2"""
-    matches = conn.execute(patterns, (len(parts) - 1, msgspec.json.encode(parts).decode())).fetchall()
-    if len(matches) > 1:
-        return None
-    return matches[0][0] if matches else normalize_route(url)
+          AND length(route_pattern) - length(replace(route_pattern, '/', '')) = ?"""
+    match = None
+    for (pattern,) in conn.execute(patterns, (len(parts) - 1,)):
+        template = pattern.split("/")
+        if all(a == b or b == ":id" for a, b in zip(parts, template, strict=True)):
+            if match:
+                return None
+            match = pattern
+    return match or normalize_route(url)
 
 
 def ensure_page(conn: sqlite3.Connection, route_pattern: str) -> int:
