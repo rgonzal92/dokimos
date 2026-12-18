@@ -87,5 +87,13 @@ def test_shared_environment(tmp_path: Path) -> None:
     assert result.returncode and "dokimos" in result.stderr and "other" in result.stderr
     assert link.read_text() == str(tmp_path / "other/lib")
     link.write_text(str(intended / "lib"))
+    result = check(intended, **env, PYTHONPATH=str(tmp_path / "other/lib"))
+    assert result.returncode and "PYTHONPATH" in result.stderr and "other" in result.stderr
     result = check(intended, **env)
     assert result.returncode == 0, result.stderr
+
+
+def test_guard_python_requires_tomllib(tmp_path: Path) -> None:
+    (tmp_path / "python3").symlink_to("/bin/false")
+    result = check(ROOT, PATH=f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    assert result.returncode and "tomllib" in result.stderr
