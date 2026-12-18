@@ -1,6 +1,7 @@
 """Deduplicated findings for one local application."""
 
 import re
+import secrets
 import sqlite3
 
 import msgspec
@@ -10,7 +11,7 @@ from dokimos.core.endpoints import normalize_route
 from dokimos.core.models import Finding
 from dokimos.core.sanitize import mask
 from dokimos.store.db import now_ms
-from dokimos.store.navigation import ensure_page
+from dokimos.store.navigation import ensure_page, legacy_routes, mapped_route
 
 
 def _endpoint(value: str) -> str:
@@ -18,6 +19,16 @@ def _endpoint(value: str) -> str:
     if len(parts) == 1:
         return normalize_route(parts[0])
     return " ".join((parts[0].upper(), normalize_route(parts[1]), *parts[2:]))
+
+
+def _fingerprint(conn: sqlite3.Connection, route: str | None, values: dict[str, object]) -> str:
+    if not route:
+        return secrets.token_hex(32)
+    terms = re.findall(r"\w+", str(values["title"]).casefold())
+    key = (route, values["endpoint"], values["http_status"], terms)
+    if ":id" in route and route.partition("#")[0] in msgspec.json.decode(legacy_routes(conn), type=set[str]):
+        return blake3(msgspec.json.encode(("mapped", *key))).hexdigest() + ":mapped"
+    return blake3(msgspec.json.encode(key)).hexdigest()
 
 
 def add_finding(conn: sqlite3.Connection, finding: Finding) -> str:
@@ -28,13 +39,13 @@ def add_finding(conn: sqlite3.Connection, finding: Finding) -> str:
         raise ValueError("A route, title, symptom and severity are required")
     if finding.http_status is not None and not 100 <= finding.http_status <= 599:
         raise ValueError("Expected an HTTP status between 100 and 599")
-    route = normalize_route(values["route"])
+    path, _, fragment = values["route"].partition("#")
+    route = mapped_route(conn, path)
+    if route and fragment:
+        route += "#" + fragment
     if values["endpoint"]:
         values["endpoint"] = _endpoint(values["endpoint"])
-    terms = re.findall(r"\w+", values["title"].casefold())
-    fingerprint = blake3(
-        msgspec.json.encode((route, values["endpoint"], finding.http_status, terms))
-    ).hexdigest()
+    fingerprint = _fingerprint(conn, route, values)
     row = conn.execute(
         """INSERT INTO findings(finding_id, fingerprint, page_id, ticket_key, severity, title, symptom,
                                 endpoint, http_status, screenshot_path, first_seen_ms, last_seen_ms)
@@ -48,7 +59,7 @@ def add_finding(conn: sqlite3.Connection, finding: Finding) -> str:
            RETURNING finding_id""",
         {
             **values,
-            "page_id": ensure_page(conn, route),
+            "page_id": ensure_page(conn, route) if route else None,
             "fingerprint": fingerprint,
             "finding_id": fingerprint[:16],
             "ts": now_ms(),
@@ -57,15 +68,22 @@ def add_finding(conn: sqlite3.Connection, finding: Finding) -> str:
     return str(row[0])
 
 
-_FINDINGS = """SELECT f.*, p.route_pattern AS route FROM findings f LEFT JOIN pages p USING(page_id)"""
+_FINDINGS = """SELECT f.*, coalesce(p.route_pattern, 'Page unknown') AS route
+               FROM findings f LEFT JOIN pages p ON f.page_id=p.page_id AND
+               (f.fingerprint GLOB '*:mapped' OR substr(p.route_pattern,1,instr(p.route_pattern||'#','#')-1)
+                NOT IN (SELECT value FROM json_each(?)))"""
 
 
 def list_findings(conn: sqlite3.Connection) -> list[sqlite3.Row]:
-    return conn.execute(_FINDINGS + " ORDER BY last_seen_ms DESC, f.id DESC").fetchall()
+    return conn.execute(
+        _FINDINGS + " ORDER BY last_seen_ms DESC, f.id DESC", (legacy_routes(conn),)
+    ).fetchall()
 
 
 def get_finding(conn: sqlite3.Connection, finding_id: str) -> sqlite3.Row | None:
-    row: sqlite3.Row | None = conn.execute(_FINDINGS + " WHERE finding_id = ?", (finding_id,)).fetchone()
+    row: sqlite3.Row | None = conn.execute(
+        _FINDINGS + " WHERE finding_id = ?", (legacy_routes(conn), finding_id)
+    ).fetchone()
     return row
 
 
@@ -76,11 +94,12 @@ def search_findings(conn: sqlite3.Connection, query: str) -> list[sqlite3.Row]:
     return conn.execute(
         _FINDINGS
         + " JOIN findings_fts ON findings_fts.rowid = f.id WHERE findings_fts MATCH ? ORDER BY rank",
-        (" ".join(f'"{word}"' for word in terms),),
+        (legacy_routes(conn), " ".join(f'"{word}"' for word in terms)),
     ).fetchall()
 
 
 def open_findings_for_page(conn: sqlite3.Connection, page_id: int, limit: int = 5) -> list[tuple[str, str]]:
-    sql = """SELECT finding_id,title FROM findings WHERE page_id=? AND status='OPEN'
-             ORDER BY last_seen_ms DESC LIMIT ?"""
-    return [(ident, title) for ident, title in conn.execute(sql, (page_id, limit))]
+    sql = _FINDINGS + " WHERE p.page_id=? AND status='OPEN' ORDER BY last_seen_ms DESC LIMIT ?"
+    return [
+        (row["finding_id"], row["title"]) for row in conn.execute(sql, (legacy_routes(conn), page_id, limit))
+    ]

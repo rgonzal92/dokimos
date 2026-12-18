@@ -12,7 +12,7 @@ from typing import Any, Literal
 import msgspec
 
 from dokimos.core.config import WorkspaceConfig
-from dokimos.core.endpoints import declared_page_route, normalize_route
+from dokimos.core.endpoints import declared_page_route
 from dokimos.core.endpoints import matches as endpoint_matches
 from dokimos.core.models import Effect, Symbol, package_import
 from dokimos.core.sanitize import shown
@@ -126,7 +126,8 @@ def words(value: str) -> set[str]:
 
 
 def route_pattern(path: str) -> str:
-    if not re.fullmatch(r"/(?!/)[^?\\\s\x00-\x1f\x7f]{0,511}", path):
+    plain = re.sub(r"(/:\w+)\?(?=/|$)", r"\1!", path)
+    if not re.fullmatch(r"/(?!/)[^?\\\s\x00-\x1f\x7f]{0,511}", plain):
         raise ValueError("Expected a local pattern")
     return path
 
@@ -626,19 +627,18 @@ class SourceGraph:
         found = {r[0] for r in self._conn.execute(roots + "=? LIMIT 101", (path,))}
         if found:
             return found, notes
-        original = path
         if "#" in path:
             notes.append("Fragment not mapped separately.")
             path = path.split("#", 1)[0]
-        normalized = normalize_route(path)
+        normalized = nav.mapped_route(self._conn, path)
+        if normalized is None:
+            return set(), [*notes, nav.AMBIGUOUS_PAGE]
         candidates = """ IN (SELECT route_pattern FROM route_samples WHERE sample_path=?
-                             UNION ALL SELECT ? UNION ALL SELECT ? EXCEPT SELECT ?) LIMIT 101"""
-        found = {r[0] for r in self._conn.execute(roots + candidates, (path, path, normalized, original))}
+                             UNION ALL SELECT ? UNION ALL SELECT ?) LIMIT 101"""
+        found = {r[0] for r in self._conn.execute(roots + candidates, (path, path, normalized))}
         if found:
             return found, notes
-        rows = self._conn.execute(
-            "SELECT route_pattern FROM pages ORDER BY route_pattern LIMIT 2001"
-        ).fetchall()
+        rows = list(self._conn.execute("SELECT route_pattern FROM pages ORDER BY route_pattern LIMIT 2001"))
         if len(rows) > 2000:
             add_gap("partial pattern scan", 2, None)
         for (p,) in rows:

@@ -157,14 +157,17 @@ def _doctor(live: bool = False) -> int:
 def _finding(args: argparse.Namespace) -> int:
     from dokimos.core.models import Finding
     from dokimos.core.sanitize import fence
-    from dokimos.store import findings
+    from dokimos.store import findings, navigation
 
     with closing(db.connect(DATABASE)) as conn:
         if args.action == "add":
             finding = Finding(**{name: getattr(args, name) for name in Finding.__struct_fields__})
             with db.write(conn):
                 finding_id = findings.add_finding(conn, finding)
+                row = findings.get_finding(conn, finding_id)
             print(finding_id)
+            if row and row["page_id"] is None:
+                print(navigation.AMBIGUOUS_PAGE, "Finding saved.", file=sys.stderr)
         elif args.action == "show":
             row = findings.get_finding(conn, args.id)
             if row is None:
