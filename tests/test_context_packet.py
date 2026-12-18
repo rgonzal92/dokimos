@@ -809,3 +809,21 @@ def test_candidate_rules_start_with_the_page_role_gate(tmp_path: Path) -> None:
     page = rules.splitlines().index("/settings")
     gate = rules.splitlines()[page + 1]
     assert gate == '  renders Settings if (role === "Admin") (web:settings_routes.tsx:2)', rules
+
+
+def test_rules_and_prerequisites_list_each_page_role_and_permission_gates(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    _settings_page(tmp_path, "<h2>Notification preferences</h2>")
+    routes = tmp_path / "web/settings_routes.tsx"
+    routes.write_text(routes.read_text().replace("<Settings/>}", 'role === "Admin" ? <Settings/> : <p/>}'))
+    page = tmp_path / "web/Settings.tsx"
+    page.write_text(
+        page.read_text().replace(
+            " return", ' const allowed = usePermission("settings.edit")\n if (busy) save()\n return'
+        )
+    )
+    body = _prerequisites(command(tmp_path, "context", "/settings"))
+    gates = next(line for line in body.splitlines() if line.startswith("/settings gated by "))
+    assert 'renders Settings if (role === "Admin") (web:settings_routes.tsx:2)' in gates, body
+    assert 'checks usePermission("settings.edit") (web:Settings.tsx:2)' in gates, body
+    assert "busy" not in gates and len(body) <= dict(SECTIONS)["Rules and Prerequisites"]
