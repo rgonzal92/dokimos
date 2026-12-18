@@ -172,7 +172,7 @@
   "complexity": 11
  },
  "lib/dokimos/store/codemap_store/__init__.py": {
-  "lines": 1583
+  "lines": 1582
  },
  "lib/dokimos/store/codemap_store/__init__.py::_candidates": {
   "complexity": 11
