@@ -92,9 +92,13 @@ nothing until a run checks it. A run saves a confirmed suggestion back to its or
 with the user as its source.
 
 **Test Case**:
-One planned check with a source, steps, an expected result and a status of PLANNED, UNCONFIRMED or BLOCKED.
+One planned check with an intent, source, steps, an expected result and a status of PLANNED, UNCONFIRMED or BLOCKED.
 A run ends it as PASS, FAIL (the verdict) or BLOCKED.
 _Avoid_: scenario, test (for a single row)
+
+**Case Intent**:
+The goal for one Test Case. REPRODUCE checks a symptom, VERIFY FIX checks a deployed correction and
+CHECK BEHAVIOR checks a rule. UNCONFIRMED means the goal needs clarification independently of the rule.
 
 **Risk Priority**:
 The order for checking a risk, from P0 (critical) to P3 (minor). It does not establish a rule or grant approval.

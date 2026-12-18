@@ -39,6 +39,10 @@ A conflict blocks that expectation. An observed pass cannot settle it.
 - A stopped batch may have completed the click. Check `steps_completed` and never replay. Record `unassigned_popup_blob_seen` outside cases if it arrives later on a blocked action or approved reset. Never trigger an action or reset just to collect it.
 - Timing alone cannot tie an event to a click. Record unassigned counts outside cases. Missing reason or event support on older builds and lost replies leave evidence unknown.
 
+## Bounded scrolling
+
+Search mounted rows with find first. For deferred rows use one `{"op":"scroll","scope":"f2"}` step with the current snapshot_id and screenshot=true. Verify the frame or scrollable subtree first. Each move returns a fresh tree. Reacquire refs, verify readiness and log which region moved and whether earlier rows disappeared. Stop on repeated content, no movement, missing proof or five scrolls. Never bypass the limit. Mounted off-screen matches need visual proof. Unseen rows stay BLOCKED.
+
 ## Optional number field check
 
 1. Default off. Ask for one specific read-only check and wait for consent unless already covered. Approval relies on the agent following policy. Verify the active Agency independently. No permission to edit, blur, submit, export or reset follows from a read.
