@@ -250,7 +250,7 @@
  },
  "lib/dokimos/surface/context_packet.py::packet": {
   "complexity": 14,
-  "lines": 60,
+  "lines": 57,
   "params": 8
  },
  "lib/dokimos/surface/map_report.py::unresolved_report": {

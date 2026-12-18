@@ -197,6 +197,9 @@ def test_offline_and_keyword_fallback(tmp_path: Path, monkeypatch: pytest.Monkey
     path.write_text("StatusBadge\n## Acceptance Criteria\nCheck length\n## Notes\n" + ("detail " * 3000))
     output = command(tmp_path, "context", "PROJ-23", "--paste", "@ticket.txt")
     assert "Keyword matches only. Impact is tentative." in output and "web:Badge.tsx" in output
+    files = _section(output, "Touched Files")
+    for repo in ("web", "api", "specs"):
+        assert f"Gap: {repo} ticket history unavailable" in files
     assert "Criteria\nCheck length" in output and len(output) <= 7500
     assert "/invoices" in output and "StatusValidator" in output
     assert "Jira read unavailable" in command(tmp_path, "context", "PROJ-23")
@@ -808,6 +811,7 @@ def test_context_no_sync_read_only_missing_and_stale(
 
 
 def test_context_without_repositories_only_accepts_a_fresh_empty_map(tmp_path: Path) -> None:
+    from dokimos.core import SettingsError
     from dokimos.core.config import App, WorkspaceConfig
     from dokimos.surface.context_packet import packet
 
@@ -816,6 +820,8 @@ def test_context_without_repositories_only_accepts_a_fresh_empty_map(tmp_path: P
     with closing(db.connect(path)) as conn:
         assert "\nmap parsed=0 reused=0 saved=unknown " in packet(conn, cfg, "/orders")
     assert "\nmap stale saved=unknown " in packet(path, cfg, "/orders")
+    with pytest.raises(SettingsError, match="Configure a source repository"):
+        packet(path, cfg, None, base="start")
 
 
 def test_busy_page_keeps_field_constraint_and_counts_cut_rules(tmp_path: Path) -> None:
@@ -933,20 +939,41 @@ def test_diff_ignores_changes_unique_to_the_base_branch(tmp_path: Path) -> None:
     fixture_git(api, "symbolic-ref", "HEAD", "refs/heads/unborn")
     with closing(db.connect(tmp_path / "state.db")) as conn:
         body = packet(conn, config, None, base="base")
-    assert _section(body, "Touched Files").splitlines() == ["web:Orders.tsx", "Base not found in api, specs"]
+    assert _section(body, "Touched Files").splitlines() == [
+        "Git Gaps: 2 repositories",
+        "Gap: api merge base unavailable",
+        "Gap: specs base unavailable",
+        "web:Orders.tsx",
+    ]
 
 
-def test_diff_reports_failed_untracked_listing(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("failed", "reason"),
+    [("diff", "compare tracked"), ("ls-files", "list untracked")],
+)
+def test_diff_requires_one_complete_comparison(tmp_path: Path, failed: str, reason: str) -> None:
     from dokimos.core import SettingsError
     from dokimos.surface.context_packet import packet
 
     cfg = workspace(tmp_path)
 
-    def failed_listing(root: Path, *args: str) -> str | None:
-        return None if args[0] == "ls-files" else "abc"
+    def compare(root: Path, *args: str) -> str | None:
+        if args[0] in ("rev-parse", "merge-base"):
+            return "abc"
+        if healthy and root.name == "web":
+            return ""
+        if args[0] == failed:
+            return None
+        return "Status.cs\0" if root.name == "api" else ""
 
-    with pytest.raises(SettingsError, match="list untracked"):
-        packet(tmp_path / "state.db", cfg, None, base="start", run_git=failed_listing)
+    healthy = False
+    with pytest.raises(SettingsError, match=reason):
+        packet(tmp_path / "state.db", cfg, None, base="start", run_git=compare)
+    healthy = True
+    body = packet(tmp_path / "state.db", cfg, None, base="start", run_git=compare)
+    gaps = _section(body, "Touched Files")
+    assert reason in gaps and "Gap" in gaps and "api" in gaps and "specs" in gaps
+    assert "web" not in gaps and "api:Status.cs" in gaps
 
 
 def test_diff_base_lists_changed_files_and_their_pages(
@@ -979,10 +1006,12 @@ def test_diff_base_lists_changed_files_and_their_pages(
     assert cli.main(argv=["context", "--diff", "start"]) == 0
     packet = capsys.readouterr().out
     assert _section(packet, "Touched Files").splitlines() == [
+        "Git Gaps: 2 repositories",
+        "Gap: api base unavailable",
+        "Gap: specs base unavailable",
         "web:Invoices.tsx",
         "web:New.tsx",
         "web:Orders.tsx",
-        "Base not found in api, specs",
     ], packet
     pages = _section(packet, "Impacted Pages & Iframes (with sample URLs)")
     assert "/invoices Invoices · component web:Invoices.tsx:2" in pages, pages
@@ -995,7 +1024,7 @@ def test_diff_base_lists_changed_files_and_their_pages(
         assert result.returncode and "Traceback" not in result.stderr, result
         return result.stderr
 
-    assert "No source repository has the --diff base. Fetch it" in fails(
+    assert "No complete --diff comparison. Fetch the base" in fails(
         "context", "--diff", "x;touch${IFS}pwned`touch${IFS}pwned`"
     )
     assert not (tmp_path / "pwned").exists() and not (web / "pwned").exists()
@@ -1331,6 +1360,50 @@ def test_full_live_ticket_reads_missing_comments_only_for_original_issue(respons
         ],
         ["jira", "workitem", "comment", "list", "--key", "PROJ-10", "--json", "--paginate"],
     ]
+
+
+def test_ticket_keeps_verified_paths_and_pages_when_history_is_incomplete(tmp_path: Path) -> None:
+    from dokimos.codemap.sync import sync_repos
+    from dokimos.surface.context_packet import packet
+
+    cfg = workspace(tmp_path)
+    copy = tmp_path / "copy"
+    copy.write_text("Invoices\nAcceptance Criteria: display customer order")
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+
+    def history_for(root: Path, *args: str) -> str | None:
+        if root.name == "web":
+            return "Orders.tsx\0" + "".join(f"other{i}.tsx\0" for i in range(70))
+        return None if root.name == "api" else ""
+
+    body = packet(tmp_path / "state.db", cfg, "PROJ-42", str(copy), run_git=history_for)
+    files = _section(body, "Touched Files")
+    assert files.startswith("Gap: api ticket history unavailable") and files.count("Gap:") == 1
+    assert "web:Orders.tsx" in files and "tentative" not in files
+    assert "display customer order" in body and "/orders" in _section(body, "Impacted Pages")
+    assert len(body.encode()) < 7500
+
+
+def test_many_git_gaps_keep_the_tentative_warning(tmp_path: Path) -> None:
+    from dokimos.codemap.sync import sync_repos
+    from dokimos.core.config import Repo
+    from dokimos.surface.context_packet import packet
+
+    cfg = workspace(tmp_path)
+    extra = tuple(Repo(f"client{i}", str(tmp_path / f"client{i}"), "frontend") for i in range(15))
+    for repo in extra:
+        Path(repo.root).mkdir()
+    cfg = msgspec.structs.replace(cfg, repos=cfg.repos + extra)
+    copy = tmp_path / "copy"
+    copy.write_text("StatusBadge")
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+    body = packet(tmp_path / "state.db", cfg, "PROJ-42", str(copy), run_git=lambda *_: None)
+    files = _section(body, "Touched Files")
+    assert "Impact is tentative" in files and "18 repositories" in files
+    assert "Gap: web ticket history unavailable" in files and "Additional lines omitted" in files
+    assert len(files.encode()) <= 400 and len(body.encode()) < 7500
 
 
 def test_ticket_with_only_unmapped_changes_uses_tentative_keyword_matches(tmp_path: Path) -> None:
