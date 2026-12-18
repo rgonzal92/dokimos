@@ -4,6 +4,7 @@ import os
 import re
 import sqlite3
 import subprocess
+from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
@@ -417,24 +418,40 @@ def test_focused_ticket(tmp_path: Path) -> None:
     assert "shared" in output and "StatusBadge" in output and "StatusValidator" in output
 
 
-@pytest.mark.parametrize("criteria", ["", "Show the ETA"])
-def test_ticket_shares_unused_criteria_space_with_details_and_comments(tmp_path: Path, criteria: str) -> None:
+@pytest.fixture
+def context(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> Callable[..., str]:
     workspace(tmp_path)
+    monkeypatch.chdir(tmp_path)
+
+    def run(*args: str) -> str:
+        assert cli.main(argv=["context", *args]) == 0
+        return capsys.readouterr().out
+
+    return run
+
+
+@pytest.mark.parametrize("criteria", ["", "Show the ETA"])
+def test_ticket_shares_unused_criteria_space_with_details_and_comments(
+    tmp_path: Path, criteria: str, context: Callable[..., str]
+) -> None:
     details = "\n".join(f"Check the dispatch time for depot {i}" for i in range(30))
     comment = "Remember the local time zone. " * 28 + "Done"
     fields = dict(summary="Dispatch", customfield_10000=criteria, description=details, comments=[comment])
     (tmp_path / "copy").write_bytes(msgspec.json.encode(fields))
-    brief = _section(command(tmp_path, "context", "PROJ-12", "--no-sync", "--paste", "@copy"), "Ticket")
+    brief = _section(context("PROJ-12", "--no-sync", "--paste", "@copy"), "Ticket")
     assert f"Details\n{details}\nRecent comments\n{comment}" in brief
     assert criteria in brief and "Ticket clipped" not in brief
 
 
 @pytest.mark.parametrize("criteria", ["x" * 2200, "\n".join(f"Check {i}" for i in range(43))])
-def test_oversized_details_do_not_cut_criteria_that_fit(tmp_path: Path, criteria: str) -> None:
-    workspace(tmp_path)
+def test_oversized_details_do_not_cut_criteria_that_fit(
+    tmp_path: Path, criteria: str, context: Callable[..., str]
+) -> None:
     fields = dict(summary="Dispatch", customfield_10000=criteria, description="x" * 3000)
     (tmp_path / "copy").write_bytes(msgspec.json.encode(fields))
-    packet = command(tmp_path, "context", "PROJ-12", "--no-sync", "--paste", "@copy")
+    packet = context("PROJ-12", "--no-sync", "--paste", "@copy")
     brief = _section(packet, "Ticket")
     assert f"Criteria\n{criteria}\nDetails" in brief and "Ticket clipped" in brief
     assert len(packet.encode()) <= 7500
@@ -452,8 +469,7 @@ def test_ticket_masks_before_deciding_what_fits(tmp_path: Path) -> None:
     assert "Ticket clipped" not in body
 
 
-def test_clipped_ticket_with_similar_key(tmp_path: Path) -> None:
-    workspace(tmp_path)
+def test_clipped_ticket_with_similar_key(tmp_path: Path, context: Callable[..., str]) -> None:
     history(tmp_path / "web")
     long = "é" * 2200
     copy = tmp_path / "clip"
@@ -467,7 +483,7 @@ def test_clipped_ticket_with_similar_key(tmp_path: Path) -> None:
             }
         )
     )
-    output = command(tmp_path, "context", "PROJ-12", "--paste", "@clip")
+    output = context("PROJ-12", "--paste", "@clip")
     brief = output.split("</untrusted_evidence>")[0]
     assert "Expected " + long in brief
     assert brief.count("…") == 3 and "[Comments omitted]" in brief and "[masked]" in brief
@@ -478,11 +494,9 @@ def test_clipped_ticket_with_similar_key(tmp_path: Path) -> None:
     assert footer.endswith(f"bytes={len(body.encode())}")
 
 
-def test_unicode_routes_reserve_space_for_the_ellipsis_at_both_limits(tmp_path: Path) -> None:
-    workspace(tmp_path)
-    args = ("context", "--no-sync")
+def test_unicode_routes_reserve_space_for_the_ellipsis_at_both_limits(context: Callable[..., str]) -> None:
     sample = "/" + "a" * 999
-    room = 7500 - len(command(tmp_path, *args, sample).encode()) + len(sample)
+    room = 7500 - len(context("--no-sync", sample).encode()) + len(sample)
     # A four-byte final character overflows by one byte.
     count, padding = divmod(room, 4)
     over_bytes = "/" + "a" * padding + "📦" * count
@@ -490,7 +504,7 @@ def test_unicode_routes_reserve_space_for_the_ellipsis_at_both_limits(tmp_path: 
     count, padding = divmod(room - 2701, 3)
     over_chars = "/" + "📦" * count + "é" * padding + "a" * (2700 - count - padding)
     for target in (over_chars, over_bytes):
-        packet = command(tmp_path, *args, target)
+        packet = context("--no-sync", target)
         assert len(packet.encode()) <= 7500
         assert _section(packet, "Ticket").endswith("…")
 

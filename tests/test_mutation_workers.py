@@ -1,8 +1,9 @@
 """Exercise scripts/mutate-changed in linked worktrees with a local uv stand-in."""
 
+import json
 import os
+import re
 import select
-import signal
 import subprocess
 import sys
 import time
@@ -22,6 +23,7 @@ def worktrees(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Pa
     main, linked = tmp_path / "main", tmp_path / "linked"
     (main / "scripts").mkdir(parents=True)
     (main / "scripts/mutate-changed").write_bytes((ROOT / "scripts/mutate-changed").read_bytes())
+    (main / ".gitignore").write_text("mutants/\n")
     (main / "pyproject.toml").write_text(
         '[tool.mutmut]\nalso_copy = ["lib"]\n'
         'pytest_add_cli_args_clean_run = ["-n",  "8"]\n'
@@ -45,6 +47,9 @@ elif 'run' in sys.argv[sys.argv.index('mutmut')+1:]:
     config = tomllib.loads(Path('pyproject.toml').read_text())['tool']['mutmut']
     assert config['pytest_add_cli_args_clean_run'] == ['-n', workers]
     assert config['pytest_add_cli_args_stats_run'] == ['-n', workers]
+    if 'STATS' in os.environ:
+        print('Running mutation testing', flush=True)
+        print('⠋ 2/5  🎉 2 🫥 0', flush=True)
     if 'HOLD_MUTATION' in os.environ:
         Path(os.environ['HOLD_MUTATION']).write_text(str(os.getpid()))
         if int(sys.stdin.readline()):
@@ -79,14 +84,20 @@ def test_invalid_worker_limit_stops_before_starting(worktrees: tuple[Path, Path]
     assert not (linked / "mutants/changed").exists()
 
 
-@pytest.mark.parametrize("outcome", ["success", "failure", "interrupted", "killed", "timeout"])
+@pytest.mark.parametrize("outcome", ["success", "failure", "interrupted", "killed", "progress", "counts"])
 def test_worktrees_wait_for_running_check(worktrees: tuple[Path, Path], outcome: str) -> None:
     main, linked = worktrees
     (linked / "lib/dokimos/__init__.py").write_text("def answer(): return 2\n")
     marker = main / "worker"
     env = dict(os.environ, HOLD_MUTATION=str(marker))
+    if outcome in {"progress", "counts"}:
+        for root in worktrees:
+            script = root / "scripts/mutate-changed"
+            script.write_text(script.read_text().replace("INTERVAL = 30", "INTERVAL = 0.1"))
+        if outcome == "counts":
+            env["STATS"] = "yes"
     with ExitStack() as stack:
-        first = subprocess.Popen(COMMAND, cwd=main, env=env, stdin=subprocess.PIPE)  # noqa: S603 - fixed script in temp repo
+        first = subprocess.Popen(COMMAND, cwd=main, env=env, stdin=subprocess.PIPE, stderr=subprocess.PIPE)  # noqa: S603 - fixed script in temp repo
         stack.enter_context(first)
         stack.callback(first.kill)
         deadline = time.monotonic() + 10
@@ -105,11 +116,18 @@ def test_worktrees_wait_for_running_check(worktrees: tuple[Path, Path], outcome:
         assert second.stdout and select.select([second.stdout], [], [], 10)[0]
         assert b"Waiting" in second.stdout.readline()
         assert not (linked / "mutants/changed").exists()
-        if outcome == "timeout":
-            second.send_signal(signal.SIGALRM)
-            _, error = second.communicate(timeout=5)
-            first.communicate(b"0\n", timeout=10)
-            assert second.returncode and b"1 hour" in error
+        if outcome in {"progress", "counts"}:
+            for child, phase in (
+                (first, b"2/5" if outcome == "counts" else b"Mutating"),
+                (second, b"Waiting"),
+            ):
+                assert child.stderr and select.select([child.stderr], [], [], 3)[0]
+                progress = child.stderr.readline()
+                assert phase in progress and b"elapsed" in progress and child.poll() is None
+            second.terminate()
+            assert second.wait(timeout=5)
+            first.terminate()
+            assert first.wait(timeout=5)
             return
         if outcome == "success":
             (linked / "lib/dokimos/__init__.py").write_text("")
@@ -118,6 +136,8 @@ def test_worktrees_wait_for_running_check(worktrees: tuple[Path, Path], outcome:
         if outcome == "interrupted":
             first.terminate()
             assert first.wait(timeout=10)
+            verified = subprocess.run([*COMMAND, "--check"], cwd=main, timeout=5)  # noqa: S603 - fixture
+            assert verified.returncode
             with pytest.raises(ProcessLookupError):
                 os.kill(int(marker.read_text()), 0)
         else:
@@ -126,3 +146,72 @@ def test_worktrees_wait_for_running_check(worktrees: tuple[Path, Path], outcome:
         assert second.wait(timeout=10) == 0
         if outcome == "success":
             assert b"No changed functions" in second.stdout.read()
+
+
+@pytest.mark.parametrize("config", [".codex/hooks.json", ".claude/settings.json"])
+def test_review_requires_report_for_the_pr_in_the_command_worktree(
+    worktrees: tuple[Path, Path], config: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    main, linked = worktrees
+    groups = json.loads((ROOT / config).read_text())["hooks"]["PreToolUse"]
+    (guard,) = [h["command"] for g in groups if re.fullmatch(g["matcher"], "Bash") for h in g["hooks"]]
+    assert "scripts/check-before-review" in guard
+    base = fixture_git(main, "rev-parse", "HEAD")
+    fixture_git(main, "update-ref", "refs/remotes/origin/main", base)
+    fixture_git(main, "remote", "add", "origin", str(main))
+    fixture_git(linked, "switch", "-c", "fix/answer")
+    fixture_git(linked, "add", "lib")
+    fixture_git(linked, "commit", "-m", "change answer")
+    head = fixture_git(linked, "rev-parse", "HEAD")
+    gh = main.parent / "gh"
+    gh.write_text(f"""#!{sys.executable}
+import json, os, sys
+if sys.argv[1:3] == ['repo', 'view']:
+    print(json.dumps(dict(nameWithOwner='demo/example', defaultBranchRef=dict(name='main'))))
+else:
+    assert sys.argv[1:4] == ['pr', 'view', '42']
+    print(json.dumps(dict(baseRefName='main', baseRefOid=os.getenv('BASE', '{base}'),
+                          headRefName='fix/answer', headRefOid=os.getenv('HEAD_SHA', '{head}'),
+                          isCrossRepository=False)))
+""")
+    gh.chmod(0o700)
+
+    def review(command: str, *, cwd: Path = linked) -> subprocess.CompletedProcess[str]:
+        event = dict(tool_name="Bash", cwd=str(cwd), tool_input=dict(command=command))
+        return subprocess.run(  # noqa: S603 - local hook with a synthetic GitHub CLI
+            [sys.executable, "-I", str(ROOT / "scripts/check-before-review")],
+            input=json.dumps(event),
+            cwd=main,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+
+    for command in ("gh pr create -d", "gh pr create --draft", "gh pr view 42", "echo 'gh pr merge 42'"):
+        assert review(command).returncode == 0
+    guarded = (
+        "gh pr ready 42",
+        "echo start # comment\ngh pr ready 42",
+        "gh pr create --draft --draft=false",
+        "gh pr merge --rebase 42",
+        "gh pr create --base main -H fix/answer",
+        "true && gh pr create --draft=false --title 'quoted --draft'",
+    )
+    for command in guarded:
+        blocked = review(command)
+        assert blocked.returncode == 2 and "scripts/mutate-changed origin/main" in blocked.stderr
+    subprocess.run([*COMMAND[:-1], "origin/main"], cwd=linked, check=True, timeout=10)  # noqa: S603 - fixture
+    for command in guarded:
+        allowed = review(command)
+        assert allowed.returncode == 0, allowed.stderr
+    assert review(f"cd {linked} && gh pr ready 42", cwd=main).returncode == 0
+    assert review("gh pr create --head main").returncode == 2
+    assert review("gh pr create --base missing").returncode == 2
+    monkeypatch.setenv("BASE", head)
+    assert review("gh pr ready 42").returncode == 2
+    monkeypatch.delenv("BASE")
+    monkeypatch.setenv("HEAD_SHA", base)
+    assert review("gh pr merge 42").returncode == 2
+    monkeypatch.delenv("HEAD_SHA")
+    (linked / "lib/dokimos/__init__.py").write_text("")
+    assert review("gh pr ready 42").returncode == 2

@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""List small changes to this branch's functions that no test notices (mutation testing). Report only.
+"""List small changes to this branch's functions that no test notices (mutation testing).
 
-Usage: scripts/mutate-changed [--list] [BASE]
+Usage: scripts/mutate-changed [--list | --check] [BASE]
 BASE defaults to origin/main. --list only prints the functions it would test.
+--check requires a complete saved report for these inputs and never runs mutmut.
 Worktrees take turns with 4 workers by default. Set with git config --local dokimos.mutationWorkers N.
 mutmut works in mutants/changed/, changes one thing at a time (`<` to `<=`, a string to "XX") and runs the
 tests that reach that function. A change no test fails ("survived") is a behavior nothing checks.
 """
 
+import argparse
 import ast
 import fcntl
 import fnmatch
@@ -20,8 +22,9 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,6 +32,8 @@ WORK = ROOT / "mutants" / "changed"
 STAMP = WORK / ".dokimos-inputs"
 UV = ["uv", "run", "--no-sync", "--project", str(ROOT)]
 SHOWN = 20
+INTERVAL = 30
+START = time.monotonic()
 VERDICTS = {"killed": "🎉", "survived": "🙁", "no tests": "🫥"}
 
 
@@ -117,7 +122,7 @@ def snapshot(files: list[str], workers: str) -> tuple[str, str, dict[str, tuple[
         sys.exit("Cannot inspect the mutation environment. Run scripts/check-env and retry.")
     env = {k: v for k, v in os.environ.items() if k.startswith(("PYTHON", "PYTEST", "MUTMUT", "UV_PYTHON"))}
     env["UV_PROJECT_ENVIRONMENT"] = os.getenv("UV_PROJECT_ENVIRONMENT", "")
-    digest = hashlib.sha256(json.dumps([config, workers, env], sort_keys=True).encode() + runtime)
+    digest = hashlib.sha256(json.dumps([project, config, workers, env], sort_keys=True).encode() + runtime)
     paths = git("ls-files", "-co", "--exclude-standard", "-z", "--", "tests", *inputs)
     sources = {}
     for rel in sorted(set(paths.split("\0")) - {""}):
@@ -153,6 +158,22 @@ def prepare(key: str, config: str, sources: dict[str, tuple[bytes, int]]) -> Non
     print("Discovering tests.")
 
 
+def progress(phase: str, output: bytes = b"") -> None:
+    # mutmut's spinner reports totals for all generated files, including unselected functions.
+    for line in reversed(output.decode(errors="replace").splitlines()):
+        if match := re.search(r"(\d+/\d+) +🎉", line):
+            phase = f"Mutation testing ({match[1]} checked across generated files)"
+            break
+        if match := re.search(
+            r"Generating mutants|Listing all tests|Filtering mutations with type checker|"
+            r"Running (?:stats|clean tests|forced fail test|mutation testing)",
+            line,
+        ):
+            phase = match[0]
+            break
+    print(f"{phase} — {int(time.monotonic() - START)}s elapsed", file=sys.stderr, flush=True)
+
+
 def mutmut(locks: tuple[int, int], *args: str) -> subprocess.CompletedProcess[str]:
     command = [*UV, "mutmut", *args]
     # The worker keeps both locks even if the script itself is killed.
@@ -166,7 +187,17 @@ def mutmut(locks: tuple[int, int], *args: str) -> subprocess.CompletedProcess[st
         pass_fds=locks,
     ) as process:
         try:
-            stdout, stderr = process.communicate()
+            phase = {
+                "run": "Mutating changed functions",
+                "results": "Reading results",
+                "show": "Reading survivor diffs",
+            }[args[0]]
+            while True:
+                try:
+                    stdout, stderr = process.communicate(timeout=INTERVAL)
+                    break
+                except subprocess.TimeoutExpired as pending:
+                    progress(phase, pending.output or b"")
         except BaseException:
             if process.returncode is None:
                 with suppress(ProcessLookupError):
@@ -184,7 +215,7 @@ def report(wanted: list[str], workers: str, locks: tuple[int, int], cache: Path,
     if run.returncode:
         if "Stopping early, because we could not find any test case for any mutant." in run.stdout:
             print("No mutations could be matched to tests. Check coverage and mutation directives.")
-            return 0
+            return 1
         print(run.stdout[-2000:], run.stderr[-2000:], sep="\n")
         print("mutmut could not run. Check the failing test or configuration above.")
         return 1
@@ -225,12 +256,14 @@ def report(wanted: list[str], workers: str, locks: tuple[int, int], cache: Path,
     if untested:
         lines.append("\n  ".join(["No in-process test reaches:", *untested]))
     if survived or untested:
-        lines.append("For each that matters, add a test that fails on it. Say in the PR why the rest do not matter.")
+        lines.append(
+            "For each that matters, add a test that fails on it. Say in the PR why the rest do not matter."
+        )
     output = "\n".join(lines)
     print(output)
     if not footer or any(state not in VERDICTS for _, state in mine):
         print("Could not confirm all mutations completed. Results will not be reused.")
-        return 0
+        return 1
     payload = output.encode()
     with tempfile.NamedTemporaryFile(dir=cache.parent, delete=False) as tmp:
         tmp.write(hashlib.sha256(cache.name.encode() + payload).digest() + payload)
@@ -239,55 +272,72 @@ def report(wanted: list[str], workers: str, locks: tuple[int, int], cache: Path,
     return 0
 
 
-def main(args: list[str]) -> int:
-    base = next((arg for arg in args if arg != "--list"), "origin/main")
-    files, wanted = targets(base)
-    if "--list" in args:
-        print(*wanted, sep="\n")
-        return 0
+def acquire(common: Path, stack: ExitStack) -> tuple[int, int]:
     WORK.parent.mkdir(exist_ok=True)
     if WORK.parent.is_symlink():
         sys.exit("Expected a local mutants directory.")
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda signum, _: sys.exit(128 + signum))
-    common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir").strip())
-    with (
-        (WORK.parent / ".changed.lock").open("a") as local,
-        (common / "dokimos-mutation.lock").open("a") as lock,
-    ):
+    local = stack.enter_context((WORK.parent / ".changed.lock").open("a"))
+    lock = stack.enter_context((common / "dokimos-mutation.lock").open("a"))
+    try:
+        fcntl.flock(local, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit("Another mutation check is running in this checkout. Retry after it finishes.")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        waiting = "Waiting for another worktree's mutation check to finish"
+        print(f"{waiting}.", flush=True)
+        signal.signal(signal.SIGALRM, lambda *_: progress(waiting))
+        signal.setitimer(signal.ITIMER_REAL, INTERVAL, INTERVAL)
         try:
-            fcntl.flock(local, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            sys.exit("Another mutation check is running in this checkout. Retry after it finishes.")
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            signal.signal(
-                signal.SIGALRM, lambda *_: sys.exit("Waited 1 hour for another mutation check. Retry later.")
-            )
-            signal.alarm(3600)
-            print("Waiting for another worktree's mutation check to finish.", flush=True)
             fcntl.flock(lock, fcntl.LOCK_EX)
-            signal.alarm(0)
-            files, wanted = targets(base)
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+    return local.fileno(), lock.fileno()
+
+
+def main(args: list[str]) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--list", action="store_true")
+    mode.add_argument("--check", action="store_true")
+    parser.add_argument("base", nargs="?", default="origin/main")
+    options = parser.parse_args(args)
+    files, wanted = targets(options.base)
+    if options.list:
+        print(*wanted, sep="\n")
+        return 0
+    common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir").strip())
+    with ExitStack() as stack:
+        if not options.check:
+            locks = acquire(common, stack)
+            files, wanted = targets(options.base)
         workers = git("config", "--local", "--default", "4", "--get", "dokimos.mutationWorkers").strip()
         if not workers.isascii() or not workers.isdecimal() or not workers.strip("0"):
             sys.exit("Set dokimos.mutationWorkers to a positive integer with git config --local.")
         directory = common / "dokimos-mutations"
-        directory.mkdir(mode=0o700, exist_ok=True)
-        if directory.is_symlink() or directory.stat().st_mode & 0o077:
+        if not options.check:
+            directory.mkdir(mode=0o700, exist_ok=True)
+        if directory.is_symlink() or (directory.exists() and directory.stat().st_mode & 0o077):
             sys.exit(f"Expected a private mutation cache directory: {directory}")
         key, config, sources = snapshot(files, workers)
         cache = directory / hashlib.sha256(json.dumps([key, wanted]).encode()).hexdigest()
         if not cache.is_symlink() and cache.is_file():
             data = cache.read_bytes()
             payload = data[32:]
-            if data[:32] == hashlib.sha256(cache.name.encode() + payload).digest():
+            if payload and data[:32] == hashlib.sha256(cache.name.encode() + payload).digest():
+                if options.check:
+                    print("Verified complete mutation report.")
+                    return 0
                 print("Reusing mutation results.")
                 print(payload.decode())
                 return 0
+        if options.check:
+            sys.exit(f"No current verified mutation report. Run scripts/mutate-changed {options.base}.")
         prepare(key, config, sources)
-        return report(wanted, workers, (local.fileno(), lock.fileno()), cache, key)
+        return report(wanted, workers, locks, cache, key)
 
 
 if __name__ == "__main__":

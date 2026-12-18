@@ -35,22 +35,35 @@ Lower a `*_LIMIT` when the count falls. Raising one asks the user first.
 Split code the size check flags. Delete dead code vulture finds; `tests/vulture_whitelist.py` holds only
 false positives, and adding one asks the user first.
 Add a test only for behavior that could break, never to raise coverage (CODING_STANDARDS rule 17).
-Before a PR that changes `lib/` goes to review, run `scripts/mutate-changed`. Add a test for each surviving change
-that matters; say in the PR why the rest do not.
 Treat code comments as hints: when one conflicts with a test or an ADR, trust the check and fix the comment.
+
+## Mutation checks
+
+- During development use `scripts/mutate-changed --list`. After integrating all tickets, review fixes and
+  version changes, run `scripts/mutate-changed` to completion. Repeat when inputs change. Both commands
+  default to `origin/main`. Pass the fetched PR base as the last argument for another target.
+- Keep waiting through the 30-second progress updates, including when another worktree has the lock.
+  An interrupted or unverified run needs a retry. A timeout never counts as a pass.
+- Add a regression test for each survivor that matters. Explain the remaining survivors in the PR.
+- Push the tested commit. From its clean worktree run `scripts/mutate-changed --check` before opening a
+  non-draft PR, marking it ready or merging. This verifies the saved report without running mutations.
+  No report is needed if there are no eligible functions. Local Codex and Claude hooks check these
+  GitHub CLI actions against the PR base and head. Website actions are outside the hooks.
 
 ## Practice app
 
 If a sibling checkout `../dokimos-test-app` exists, use it to check Dokimos end to end. It is Wayline, a fictional
 fleet app with nine practice tickets. Its `scenarios/evaluation.md` explains the checks and expected results.
 
-Before merging a change to mapping, tracing, browser control or the skills, run from that folder:
+Before merging a change to mapping, tracing, browser control or the skills, run `uv sync --locked` and
+`export DOKIMOS_CHECKOUT="$(git rev-parse --show-toplevel)"` in the Dokimos worktree under test.
+Then enter Wayline in the same shell and run:
 
 1. `npm run dev` in the background. Keep ports 5173, 3100, 3200 and 3300 free.
 2. `python3 scenarios/check_source.py`, then `python3 scenarios/check_browser.py`.
 
-The scripts run `../dokimos/.venv/bin/dokimos`, the code checked out in the sibling `dokimos` folder. Confirm the
-revision they print is the one under test. `check_source.py` fails when its gaps differ from
+Confirm the scripts print the revision under test. Unset `DOKIMOS_CHECKOUT` when finished.
+`check_source.py` fails when its gaps differ from
 `scenarios/source_baseline.json`. Use `--update-baseline` there only when your change explains every difference,
 and report each one. Skip these checks for unrelated changes.
 
