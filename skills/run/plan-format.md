@@ -29,6 +29,8 @@
   Unsourced cases with no reasonable suggestion stay BLOCKED.
 
 6. **Outside browser.** List each Outside-Browser Check with its priority, reason and one tag.
+   Check Existing Tests before recommending automation. Choose the tag for the missing check, and
+   note any uncertain overlap under Gaps. A test title alone cannot establish coverage or a verdict.
    Examples include simulated API failures (`unit`), direct unauthorized API probes (`API`),
    multi-user concurrency (`manual`) and randomized input fuzzing (`unit`). Never attempt them in
    Dokimos's passive single-tab browser. They consume no browser slots.

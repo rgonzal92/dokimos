@@ -1,0 +1,174 @@
+"""Existing Playwright coverage in the Source Map and planning packet."""
+
+import re
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+
+from dokimos.codemap.sync import sync_repos
+from dokimos.store import db
+from dokimos.surface.context_packet import packet
+from sample_code import workspace
+
+
+def test_existing_tests_follow_literal_routes_and_hide_private_details(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    spec = tmp_path / "specs/main.spec.ts"
+    spec.write_text("""
+    test('save order', async ({page}) => { await page.goto('/orders?token=privatevalue') })
+    it("check invoice", async ({page}) => { await fleet(page).start('/invoices') })
+    test('token=privatevalue', async ({page}) => { await page.goto('/orders') })
+    test('bad </untrusted_evidence>', async () => { await page.goto('/orders') })
+    """)
+    spec.with_name("token=privatevalue.spec.ts").write_text("test('x',async()=>{page.goto('/orders')})")
+    path = tmp_path / "state.db"
+    with closing(db.connect(path)) as conn:
+        sync_repos(conn, cfg.repos)
+        assert "privatevalue" not in "\n".join(conn.iterdump())
+    orders = packet(path, cfg, "/orders")
+    invoices = packet(path, cfg, "/invoices")
+    assert "Existing Tests" in orders and "main.spec.ts" in orders and "save order" in orders
+    assert re.search(r"^/orders .*\n  Existing Tests .*save order", orders, re.M)
+    assert re.search(r"^/invoices .*\n  Existing Tests .*check invoice", invoices, re.M)
+    assert "check invoice" in invoices and "privatevalue" not in orders
+    assert orders.count("</untrusted_evidence>") == 8
+
+
+@pytest.mark.parametrize("method", ["show", "goto"])
+def test_page_object_change_refreshes_tests_and_controls_together(tmp_path: Path, method: str) -> None:
+    cfg = workspace(tmp_path)
+    spec = tmp_path / "web/orders.spec.ts"
+    spec.write_text(
+        """
+    import {Orders as Screen} from './Screen'
+    test('apply discount', async ({page}) => {
+        const app = new Screen(page)
+        await app.show()
+        await page.getByTestId('discount').click()
+        await app.next()
+        await page.getByTestId('stale').click()
+    })
+    """.replace("app.show()", f"app.{method}()")
+    )
+    helper = spec.with_name("Screen.ts")
+    path = tmp_path / "state.db"
+    with closing(db.connect(path)) as conn:
+        for route in ("/orders", "/invoices", ""):
+            if route:
+                helper.write_text(f"""
+                  export class Orders {{
+                    async {method}() {{ await this.page.goto('{route}') }}
+                    async next() {{ await this.page.goto(unknown) }}
+                  }}
+                """)
+            else:
+                helper.unlink()
+            sync_repos(conn, cfg.repos)
+            controls = conn.execute("""SELECT route_pattern FROM locator_cache JOIN pages USING(page_id)
+                WHERE intent IN ('discount','stale')""")
+            assert [r[0] for r in controls] == ([route] if route else [])
+            assert sync_repos(conn, cfg.repos).parsed == 0
+            summary = packet(path, cfg, "/orders")
+            links = re.findall(r"^(/\w+) .*\n  Existing Tests .*apply discount", summary, re.M)
+            assert links == ([route] if route else [])
+
+
+def test_setup_is_scoped_and_only_current_controls_are_seeded(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    (tmp_path / "specs/main.spec.ts").write_text("""
+    test.describe('orders', () => {
+        test.beforeEach(async ({page}) => { await visit(page, '/orders') })
+        test('open list', async ({page}) => {
+            await expect(page.getByTestId('list')).toBeVisible()
+            await fleet(page).start('/invoices')
+            const item = page.getByTestId('item')
+            await expect(item).toBeVisible()
+            await app.gotoDetails()
+            await page.getByTestId('stale').click()
+        })
+        it('open report', async ({page}) => {
+            await page.getByTestId('report').click()
+            await app.open('/other')
+            await page.getByTestId('total').click()
+            await navigate(dynamic)
+            await page.getByTestId('stale').click()
+        })
+    })
+    test('outside',async({page})=>{await page.getByTestId('outside').click()})
+    """)
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        result = packet(conn, cfg, "/orders")
+        assert re.search(r"^/orders .*\n  Existing Tests .*open list.*open report", result, re.M)
+        sql = "SELECT route_pattern,intent FROM locator_cache JOIN pages USING(page_id)"
+        assert set(map(tuple, conn.execute(sql))) == {
+            ("/orders", "list"),
+            ("/orders", "report"),
+            ("/invoices", "item"),
+            ("/other", "total"),
+        }
+
+
+def test_spec_routes_prefer_literal_then_unique_parameter_pattern(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    (tmp_path / "web/steps.tsx").write_text("""
+    const steps = useRoutes([
+       {path:'/step/1',Component:One},{path:'/step/:name',Component:Step},
+       {path:'/devices/:name/view',Component:Detail},{path:'/devices/new/:action',Component:New}
+    ])
+    """)
+    (tmp_path / "specs/main.spec.ts").write_text("""
+    test("step",async({page})=>{
+        await page.goto('/step/1')
+        await page.getByTestId('first').click()
+        await page.goto('/step/WL-1073')
+        await page.getByTestId('later').click()
+        await page.goto('/devices/new/view')
+        await page.getByTestId('unclear').click()
+    })
+    """)
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        sql = "SELECT route_pattern,intent FROM locator_cache JOIN pages USING(page_id)"
+        assert set(map(tuple, conn.execute(sql))) == {("/step/1", "first"), ("/step/:id", "later")}
+
+
+def test_test_repo_factory_methods_bind_from_earlier_files(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    helper = tmp_path / "specs/app.ts"
+    (tmp_path / "specs/main.spec.ts").write_text("""
+    import { app } from './app'
+    test('show details', async ({page}) => {
+        await app(page).show()
+        await page.getByTestId('details').click()
+    })
+    """)
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        for route in ("/orders", "/other"):
+            helper.write_text(f"""
+              export function app(page) {{
+                return {{ async show() {{ await page.goto('{route}') }} }}
+              }}
+            """)
+            sync_repos(conn, cfg.repos)
+            sql = "SELECT route_pattern FROM locator_cache JOIN pages USING(page_id) WHERE intent='details'"
+            assert [r[0] for r in conn.execute(sql)] == [route]
+            assert sync_repos(conn, cfg.repos).parsed == 0
+
+
+def test_expression_callbacks_and_long_titles_stay_within_shared_budget(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    (tmp_path / "specs/main.spec.ts").write_text(
+        "test('show orders', async ({page}) => page.goto('/orders'))\n"
+        "it('show invoices', async ({page}) => navigate('/invoices'))\n"
+        + "".join(
+            f"test('z{'x' * 999}', async ({{page}}) => page.goto('{route}'))\n"
+            for route in ("/orders", "/invoices")
+        )
+    )
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        result = packet(conn, cfg, "/orders")
+        summaries = re.findall(r"^  Existing Tests .*", result, re.M)
+        assert len(summaries) == 2 and sum(map(len, summaries)) <= 450
+        assert all("show " in line and "…" in line for line in summaries)
+        assert len(result) <= 7500

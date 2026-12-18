@@ -52,16 +52,12 @@
   "complexity": 12,
   "lines": 52
  },
- "lib/dokimos/codemap/pwtest.py::extract": {
-  "complexity": 27,
-  "lines": 91
- },
  "lib/dokimos/codemap/sync.py::_walk_scandir": {
   "complexity": 12
  },
  "lib/dokimos/codemap/sync.py::sync_repos": {
   "complexity": 40,
-  "lines": 212,
+  "lines": 209,
   "params": 7
  },
  "lib/dokimos/codemap/trace/__init__.py::_execute": {
@@ -172,7 +168,7 @@
   "complexity": 11
  },
  "lib/dokimos/store/codemap_store/__init__.py": {
-  "lines": 1579
+  "lines": 1547
  },
  "lib/dokimos/store/codemap_store/__init__.py::_candidates": {
   "complexity": 11

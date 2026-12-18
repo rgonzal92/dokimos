@@ -5,8 +5,30 @@ from urllib.parse import urlsplit
 
 import msgspec
 
+from dokimos.core.endpoints import declared_page_route, normalize_route
 from dokimos.core.models import Locator
-from dokimos.store.db import now_ms
+from dokimos.store.db import meta, now_ms
+
+
+def mapped_route(conn: sqlite3.Connection, url: str) -> str | None:
+    """Prefer a literal declaration. Decline ambiguous or incomplete pattern matches."""
+    path = declared_page_route(urlsplit(url).path)
+    roots = "SELECT DISTINCT route_pattern FROM pages JOIN page_nodes USING(page_id)"
+    if conn.execute(roots + " WHERE route_pattern=?", (path,)).fetchone():
+        return path
+    parts = path.split("/")
+    match = None
+    for i, (pattern,) in enumerate(conn.execute(roots + " WHERE instr(route_pattern,'/:id') LIMIT 2001")):
+        if i == 2000:
+            return None
+        template = pattern.split("/")
+        if len(parts) == len(template) and all(
+            a == b or b == ":id" for a, b in zip(parts, template, strict=True)
+        ):
+            if match:
+                return None
+            match = pattern
+    return match or normalize_route(url)
 
 
 def ensure_page(conn: sqlite3.Connection, route_pattern: str) -> int:
@@ -113,3 +135,8 @@ def refresh_pages(conn: sqlite3.Connection) -> None:
            AND page_id NOT IN (SELECT page_id FROM findings WHERE page_id IS NOT NULL)
            AND page_id NOT IN (SELECT target_page_id FROM nav_macros)"""
     )
+
+
+def existing_tests(conn: sqlite3.Connection, page_id: int) -> list[tuple[str, str]]:
+    raw = meta(conn, f"spec_tests:{page_id}")
+    return msgspec.json.decode(raw, type=list[tuple[str, str]]) if raw else []

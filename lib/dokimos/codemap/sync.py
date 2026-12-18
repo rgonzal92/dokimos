@@ -15,10 +15,11 @@ from pathlib import Path
 import msgspec
 from blake3 import blake3
 
-from dokimos.codemap import ts
+from dokimos.codemap import pwtest, ts
 from dokimos.core.config import KnowledgeInput, Repo
 from dokimos.core.files import regular_file
 from dokimos.core.models import Symbol
+from dokimos.core.sanitize import shown
 from dokimos.store import codemap_store as store
 from dokimos.store import db
 from dokimos.store.codemap_store import MapChanged as MapChanged
@@ -26,7 +27,7 @@ from dokimos.store.codemap_store import SyncResult as SyncResult
 
 type GitRunner = Callable[..., str | None]
 
-EXTRACTION_REVISION = 3
+EXTRACTION_REVISION = 4
 SKIP = {".git", ".dokimos", "node_modules", "dist", "build", "bin", "obj", ".venv"}
 SUFFIXES = {".ts", ".tsx", ".js", ".jsx", ".cs", ".graphql", ".gql"}
 _TS_SUFFIXES = frozenset({".ts", ".tsx", ".js", ".jsx"})
@@ -205,15 +206,29 @@ def _test(path: str, role: str) -> bool:
 def parse_file(path: str, role: str, source: str) -> tuple[list[Symbol], store.Seeds, int]:
     from ast_grep_py import SgRoot
 
-    from dokimos.codemap import csharp, graphql, pwtest
+    from dokimos.codemap import csharp, graphql
 
     if path.endswith(".cs"):
         return csharp.extract(source), [], 0
     if path.endswith((".graphql", ".gql")):
         return graphql.extract(source), [], 0
     if _test(path, role):
-        return [], *pwtest.extract(SgRoot(source, "tsx").root())
+        return [], *pwtest.extract(SgRoot(source, "tsx").root(), {})
     return ts.extract_source(source), [], 0
+
+
+def _digest(
+    file: str,
+    current: store.FileStat,
+    previous: store.FileStat | None,
+    cutoff: int | None,
+    cached: str | None,
+) -> tuple[str, bytes | None]:
+    if cached and cutoff and current == previous and max(current[2:]) <= cutoff:
+        return cached, None
+    with open(file, "rb") as stream:
+        data = stream.read()
+    return blake3(data).hexdigest(), data
 
 
 def sync_repos(
@@ -286,6 +301,7 @@ def sync_repos(
         ts_changed: dict[str, str] = {}
         ts_unchanged: list[str] = []
         ts_digests: dict[str, str] = {}
+        specs: dict[str, store.SpecStats | None] = {}
         for path, file, info in _scan(root, git_fn, tracked=tracked):
             cur_stat = (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
             versions[file] = cur_stat
@@ -305,35 +321,25 @@ def sync_repos(
                 repo_configs.append((path, cfg_digest))
                 settings[path] = data if len(data) <= 262144 else b""
                 continue
-            repo_stats[path] = cur_stat
             test = _test(path, repo.role)
+            if test and shown(path) != path:
+                continue
+            repo_stats[path] = cur_stat
             can_reuse = (
                 not full
                 and (test or not cursor.upgrade)
                 and same_repo
                 and (not test or path in prev_test_files)
             )
-            file_data: bytes | None = None
-            if (
-                can_reuse
-                and prev_cutoff is not None
-                and prev_stats.get(path) == cur_stat
-                and max(info.st_mtime_ns, info.st_ctime_ns) <= prev_cutoff
-                and (repo.id, path) in old
-            ):
-                digest = old[repo.id, path]
-                same = True
-            else:
-                with open(file, "rb") as stream:
-                    file_data = stream.read()
-                digest = blake3(file_data).hexdigest()
-                same = can_reuse and old.get((repo.id, path)) == digest
+            cached = old.get((repo.id, path)) if can_reuse else None
+            digest, file_data = _digest(file, cur_stat, prev_stats.get(path), prev_cutoff, cached)
+            same = digest == cached
             batch.manifest.append((repo.id, path, digest))
             if test:
-                counts = batch.test_files.setdefault(repo.id, {})
-                if same:
-                    counts[path] = prev_test_files[path]
-            elif ext in _TS_SUFFIXES:
+                specs[path] = prev_test_files[path] if same else None
+                ts_digests[path] = digest
+                continue
+            if ext in _TS_SUFFIXES:
                 ts_digests[path] = digest
                 if same and (cached_meta is not None or (repo_cached is not None and path in repo_cached)):
                     ts_unchanged.append(path)
@@ -350,12 +356,18 @@ def sync_repos(
             if file_data is None:
                 with open(file, "rb") as stream:
                     file_data = stream.read()
-            symbols, seeds, skipped = parse_file(
-                path, repo.role, file_data.decode("utf-8-sig", errors="replace")
-            )
-            if test:
-                batch.test_files[repo.id][path] = skipped
-            batch.changes.append(store.FileExtract(repo.id, path, digest, ext[1:], symbols, seeds))
+            symbols, _, _ = parse_file(path, repo.role, file_data.decode("utf-8-sig", errors="replace"))
+            batch.changes.append(store.FileExtract(repo.id, path, digest, ext[1:], symbols))
+        for path, stats, seeds in pwtest.analyze(specs, ts_digests, settings, root):
+            batch.test_files.setdefault(repo.id, {})[path] = stats
+            digest = ts_digests.pop(path)
+            if seeds is None:
+                del old[repo.id, path]
+                batch.reused += 1
+            else:
+                batch.changes.append(
+                    store.FileExtract(repo.id, path, digest, Path(path).suffix[1:], [], seeds)
+                )
         batch.file_stats[repo.id] = (scan_start_ns, repo_stats)
 
         repo_probes: dict[str, bool] = {}
@@ -466,7 +478,7 @@ def sync_repos(
                 if log is None:
                     history[key] = "unavailable"
                     continue
-                paths = [p for p in log.split("\0") if p]
+                paths = [p for p in log.split("\0") if p and shown(p) == p]
                 history[key] = "available" if paths else "empty"
                 churn.update((key, p) for p in paths)
 

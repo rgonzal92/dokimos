@@ -341,6 +341,7 @@ def test_research_before_plan(skill: str) -> None:
     selection = _step(text, 2)
     assert "skills/run/plan-format.md" in selection and "Before saving" in selection
     assert "Risk Priority" in selection and "Gaps" in selection
+    assert "Existing Tests" in selection and "avoid duplicating" in selection
     if skill == "generate-smoke":
         assert "3 to 7" in selection and "P0–P1" in selection
     else:
@@ -534,6 +535,7 @@ def test_ask_once_at_end() -> None:
 def test_browser_case_selection() -> None:
     plan = (ROOT / "skills/run/plan-format.md").read_text()
     cases, outside = plan.split("**Outside browser.**")
+    assert "Existing Tests" in outside and "automation" in outside
     assert (
         "| ID | Priority | Category | Source | Prerequisites | Steps & Data | Expected | Proof | Status |"
         in cases
@@ -948,7 +950,7 @@ def test_skills_capitalize_glossary_terms() -> None:
     glossary = (ROOT / "GLOSSARY.md").read_text()
     # Single words like Page are plain English. Skills write Unconfirmed Case as its UNCONFIRMED status.
     terms = {t for t in re.findall(r"\*\*([^*]+)\*\*", glossary) if " " in t} - {"Unconfirmed Case"}
-    assert {"Live Effect", "Outside-Browser Check", "Risk Priority"} <= terms
+    assert {"Existing Tests", "Live Effect", "Outside-Browser Check", "Risk Priority"} <= terms
     for path in sorted((ROOT / "skills").rglob("*.md")):
         text = path.read_text()
         for term in terms:

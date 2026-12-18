@@ -11,7 +11,7 @@ from dokimos.codemap.ts._modules import Bindings, Module, Resolver, describe_roo
 from dokimos.codemap.ts._projects import Projects
 from dokimos.core.models import AliasOrigin, Symbol
 
-__all__ = ["Module", "RepoExtraction", "analyze_repo", "extract_source"]
+__all__ = ["Module", "Projects", "describe_root", "RepoExtraction", "analyze_repo", "extract_source"]
 
 
 class RepoExtraction(msgspec.Struct):

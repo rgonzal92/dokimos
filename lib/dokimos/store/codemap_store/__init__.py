@@ -12,9 +12,9 @@ from typing import Any, Literal
 import msgspec
 
 from dokimos.core.config import KnowledgeInput, Repo, WorkspaceConfig
-from dokimos.core.endpoints import declared_page_route, normalize_route
+from dokimos.core.endpoints import declared_page_route
 from dokimos.core.endpoints import matches as endpoint_matches
-from dokimos.core.models import AliasOrigin, Locator, Symbol, package_import
+from dokimos.core.models import AliasOrigin, Symbol, package_import
 from dokimos.core.sanitize import evidence_text, shown, shown_pattern
 from dokimos.store import db
 from dokimos.store import navigation as nav
@@ -28,8 +28,10 @@ from dokimos.store.codemap_store._evidence import Record as Record
 from dokimos.store.codemap_store._evidence import WorkspaceEnv as WorkspaceEnv
 from dokimos.store.codemap_store._evidence import check_label as check_label
 from dokimos.store.codemap_store._evidence import format_claim as format_claim
+from dokimos.store.codemap_store._seeds import Seeds as Seeds
+from dokimos.store.codemap_store._seeds import seed_navigation as _seed_navigation
 
-type Seeds = list[tuple[str, Locator]]
+type SpecStats = tuple[int, dict[str, str]]
 type TsCache = dict[str, tuple[str, int, dict[str, bool]]]
 type FileStat = tuple[int, int, int, int]
 type RepoStatCache = tuple[int, dict[str, FileStat]]
@@ -127,7 +129,7 @@ class SyncBatch(msgspec.Struct):
     module_updates: dict[tuple[str, str], str] = {}
     ts_cache: TsCache = {}
     file_stats: dict[str, RepoStatCache] = {}
-    test_files: dict[str, dict[str, int]] = {}
+    test_files: dict[str, dict[str, SpecStats]] = {}
     reused: int = 0
     delta_alias_clean: bool = True
 
@@ -137,7 +139,7 @@ class SyncCursor(msgspec.Struct, frozen=True):
     upgrade: bool
     old_files: dict[tuple[str, str], str]
     previous_repos: dict[str, RepoState]
-    test_files: dict[str, dict[str, int]]
+    test_files: dict[str, dict[str, SpecStats]]
     test_revision_ok: bool
     extraction_revision: int
     seeded_controls: int
@@ -617,40 +619,6 @@ def _index_file(conn: sqlite3.Connection, entry: FileExtract, saved: int) -> Non
                 "INSERT INTO page_nodes VALUES(?,?)",
                 (nav.ensure_page(conn, declared_page_route(item.name)), node_id),
             )
-
-
-def _seed_navigation(conn: sqlite3.Connection, stamp: int) -> int:
-    # Retire only untouched seeds. Browser hits and healed locators belong to the user.
-    for seed in _read_meta_json(conn, "spec_seeds", [], schema=list[Locator]):
-        if nav.get_locator(conn, seed.page_id, seed.intent) == seed:
-            conn.execute(
-                "DELETE FROM locator_cache WHERE page_id=? AND intent=? AND hit_count=0 AND heal_count=0",
-                (seed.page_id, seed.intent),
-            )
-    conn.execute("DELETE FROM route_samples WHERE source='playwright'")
-    candidates: dict[tuple[int, str], set[Locator]] = defaultdict(set)
-    seeds = []
-    pages: dict[str, int] = {}
-    for row in conn.execute("SELECT module_json FROM indexed_files WHERE module_json LIKE '[%' ORDER BY 1"):
-        for path, locator in msgspec.json.decode(row[0], type=Seeds):
-            route = normalize_route(path)
-            if route not in pages:
-                pages[route] = nav.ensure_page(conn, route)
-            page_id = pages[route]
-            if not locator.intent:
-                conn.execute(
-                    "INSERT OR IGNORE INTO route_samples VALUES(?,?,'playwright',?)",
-                    (route, path, stamp),
-                )
-            else:
-                candidates[page_id, locator.intent].add(msgspec.structs.replace(locator, page_id=page_id))
-    for (page_id, intent), options in candidates.items():
-        if len(options) == 1 and not nav.get_locator(conn, page_id, intent):
-            saved = options.pop()
-            nav.upsert_locator(conn, saved)
-            seeds.append(saved)
-    _write_meta_json(conn, "spec_seeds", seeds)
-    return len(seeds)
 
 
 def _paths_from(
@@ -1551,7 +1519,7 @@ def commit_sync(
         plan.refresh and refresh_history,
         batch.reused,
         sum(map(len, batch.test_files.values())),
-        sum(sum(d.values()) for d in batch.test_files.values()),
+        sum(count for files in batch.test_files.values() for count, _ in files.values()),
         seeded,
         f,
         p,
