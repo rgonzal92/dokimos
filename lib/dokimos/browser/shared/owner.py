@@ -306,7 +306,7 @@ class Owner:
         )
 
     async def swap(self, cfg: WorkspaceConfig) -> None:
-        assert self._context is not None and self._live is not None and self._conn is not None  # noqa: S101
+        assert self._context is not None and self._live is not None and self._conn is not None  # noqa: S101 - set when the owner starts
         reason = self.stopped()
         if self._login_required or (self._live.expired and not self._verified_reset):
             raise ValueError(reason or SAVED_EXPIRY)
@@ -339,7 +339,7 @@ class Owner:
 
     async def _personal_login(self, guard: _Guard, notice: Callable[[str], None]) -> None:
         context, live = self._context, self._live
-        assert context is not None and live is not None  # noqa: S101
+        assert context is not None and live is not None  # noqa: S101 - set when the owner starts
         tab = await context.new_page()
         try:
             guard.check(tab, [live.page, tab])
@@ -363,7 +363,7 @@ class Owner:
                 await tab.close()
 
     async def verify(self, login: bool, notice: Callable[[str], None]) -> str:
-        assert self._context is not None and self._live is not None  # noqa: S101
+        assert self._context is not None and self._live is not None  # noqa: S101 - set when the owner starts
         if self._login_required and not login:
             raise ValueError(LOGIN)
         if self._context.pages != [self._live.page]:
@@ -393,7 +393,7 @@ class Owner:
         return status
 
     async def _tool(self, request: Request, cfg: WorkspaceConfig) -> Reply:
-        assert self._live is not None  # noqa: S101
+        assert self._live is not None  # noqa: S101 - set when the owner starts
         if request.action == "reset":
             await self.swap(cfg)
             reply = Reply("Shared Browser. Replaced managed tabs. Verify sign-in and Agency selection.")

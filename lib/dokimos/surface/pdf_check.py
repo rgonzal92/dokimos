@@ -79,7 +79,7 @@ def _filter(fd: int) -> None:
 def _command(tool: Literal["pdfinfo", "pdftotext"], info: int, policy: int, deadline: float) -> list[str]:
     binary = _trusted("/usr/bin/" + tool)
     # Inspect only the fixed, system-owned parser. Bind each library at its loader path.
-    deps = subprocess.check_output(  # noqa: S603
+    deps = subprocess.check_output(  # noqa: S603 - fixed system ldd on a trusted binary
         [_trusted("/usr/bin/ldd"), binary],
         cwd="/",
         env={"PATH": "/usr/bin", "LC_ALL": "C"},

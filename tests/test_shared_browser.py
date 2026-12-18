@@ -77,7 +77,7 @@ def test_profile_and_offline_status() -> None:
     def check(expected: str) -> None:
         cmd = Path(sys.executable).with_name("dokimos")
         start = time.monotonic()
-        result = subprocess.run([cmd, "auth", "status"], capture_output=True, timeout=2)  # noqa: S603
+        result = subprocess.run([cmd, "auth", "status"], capture_output=True, timeout=2)  # noqa: S603 - this venv's dokimos
         assert time.monotonic() - start < 0.1
         assert result.returncode == 1 and result.stdout.startswith(expected.encode()) and not result.stderr
         assert not Registry().lock.exists()
@@ -88,7 +88,7 @@ def test_profile_and_offline_status() -> None:
         "sys.argv=['dokimos', 'auth', 'status']; assert main() == 1; "
         "assert not {'asyncio', 'playwright', 'dokimos.browser.shared'} & sys.modules.keys()"
     )
-    subprocess.run([sys.executable, "-IB", "-c", probe], check=True, capture_output=True)  # noqa: S603
+    subprocess.run([sys.executable, "-IB", "-c", probe], check=True, capture_output=True)  # noqa: S603 - this interpreter, fixed probe
     assert not (personal_storage(create=True) / "profiles").exists()
     with auth.profile(cfg, True) as path:
         check("BUSY")
@@ -134,7 +134,7 @@ async def test_unsupported_host(monkeypatch: pytest.MonkeyPatch) -> None:
             await Client(cfg, host=wsl_proc).call(Request("login"))
         start.assert_not_called()
         attach.assert_not_called()
-    ok_proc = lambda _: "root=UUID=test"  # noqa: E731
+    ok_proc = lambda _: "root=UUID=test"  # noqa: E731 - one-line fake
     require_native(cfg, read_proc=ok_proc)
     with pytest.raises(ValueError, match="headless=false"):
         require_native(WorkspaceConfig(cfg.app, Browser(shared=True)), read_proc=ok_proc)

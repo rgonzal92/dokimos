@@ -120,12 +120,12 @@ def benchmark(app: Path, args: argparse.Namespace) -> None:
     def invoke(*tail: str) -> bytes:
         command = launch + list(tail)
         event = json.dumps({"tool_name": "Bash", "tool_input": {"command": shlex.join(command)}}).encode()
-        response = subprocess.check_output(  # noqa: S603
+        response = subprocess.check_output(  # noqa: S603 - the repo's own Guard
             [sys.executable, "-IS", str(ROOT / "hooks/guard.py")], input=event, cwd=app
         )
         if response:
             raise ValueError("Guard denied benchmark")
-        return subprocess.check_output(command, cwd=app)  # noqa: S603
+        return subprocess.check_output(command, cwd=app)  # noqa: S603 - command the Guard just allowed
 
     def report(label: str, fn: Callable[[], object], runs: int) -> None:
         print(label, runs, measure(fn, runs), flush=True)
