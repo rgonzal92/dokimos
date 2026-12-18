@@ -1,112 +1,200 @@
 # Dokimos
 
-Test a staging site from Claude Code. Dokimos connects tickets to affected pages, remembers browser controls and saves evidence locally.
+Test a staging site from Claude Code. Dokimos connects tickets to affected
+pages, remembers browser controls and saves evidence locally.
 
 ## Install
 
-Use native Linux or Ubuntu on WSL2 with Python 3.12+, uv, Git, Claude Code and Linux Chrome or Edge. WSL2 needs WSLg for sign-in and supports only the default, per-connection browser.
+Use native Linux or Ubuntu on WSL2 with Python 3.12+, uv, Git, Claude Code and
+Linux Chrome or Edge. WSL2 needs WSLg for sign-in and supports only the default,
+per-connection browser.
 
-Run these commands in your application folder to enable Dokimos just for you in this project.
+Run these commands in your application folder to enable Dokimos just for you in
+this project.
 
 ```sh
 claude plugin marketplace add --scope local rgonzal92/dokimos
 claude plugin install --scope local dokimos@dokimos
 ```
 
-Start Claude Code there and run `/dokimos:setup`. If prompted, approve the Python packages. In the same conversation, enter your staging settings in one reply and review the proposed edit to `.dokimos/config.toml`. Setup checks those settings before browser sign-in. If the browser tools are disconnected, select Reconnect for Dokimos in `/mcp`.
+Start Claude Code there and run `/dokimos:setup`. If prompted, approve the
+Python packages. In the same conversation, enter your staging settings in one
+reply and review the proposed edit to `.dokimos/config.toml`. Setup checks those
+settings before browser sign-in. If the browser tools are disconnected, select
+Reconnect for Dokimos in `/mcp`.
 
-Before your first sign-in, setup asks once to create a private profile, let you sign in personally and load the verified session. The profile in `~/.local/share/dokimos/profiles/` can retain cookies and browsing history without OS keyring protection. In default mode with no open page, repeat setup checks saved sign-in without asking. It asks before a new login or closing an open page.
+Before your first sign-in, setup asks once to create a private profile, let you
+sign in personally and load the verified session. The profile in
+`~/.local/share/dokimos/profiles/` can retain cookies and browsing history
+without OS keyring protection. In default mode with no open page, repeat setup
+checks saved sign-in without asking. It asks before a new login or closing an
+open page.
 
-For Jira, sign in to `acli`. If the Context Packet says `Ticket clipped`, use `dokimos ticket PROJ-123`
-and follow the `--page` hints. Add `--paste @file` on every page to read a local copy offline.
-The command reads only that ticket and its available comments. It shows linked keys and titles
-without opening the linked issues or downloading attachments.
+For Jira, sign in to `acli`. If the Context Packet says `Ticket clipped`, use
+`dokimos ticket PROJ-123` and follow the `--page` hints. Add `--paste @file` on
+every page to read a local copy offline. The command reads only that ticket and
+its available comments. It shows linked keys and titles without opening the
+linked issues or downloading attachments.
 
 ## Updates
 
-Update Dokimos in Claude Code and keep working. If Claude Code still shows a pending update, save open work and use `/reload-plugins` or start a new session. For a shared browser, [release it first](#keep-a-shared-browser-open-native-linux-only).
+Update Dokimos in Claude Code and keep working. If Claude Code still shows a
+pending update, save open work and use `/reload-plugins` or start a new session.
+For a shared browser,
+[release it first](#keep-a-shared-browser-open-native-linux-only).
 
-Dokimos keeps your settings, reports, approvals and Intent Locators. It checks compatible packages on first use and reuses them in place. Keep Git, Python and uv available to Claude Code. We tested with uv 0.13.15. Older projects may still need their own packages, so Dokimos leaves them alone.
+Dokimos keeps your settings, reports, approvals and Intent Locators. It checks
+compatible packages on first use and reuses them in place. Keep Git, Python and
+uv available to Claude Code. We tested with uv 0.13.15. Older projects may still
+need their own packages, so Dokimos leaves them alone.
 
-Use a direct plugin data path without symbolic links. Keep the data folder, its parents, Python and package files protected from other writers. If setup flags shared write access, check the named location before removing group and other write access with `chmod go-w`. Never change a shared folder without its owner's agreement.
+Use a direct plugin data path without symbolic links. Keep the data folder, its
+parents, Python and package files protected from other writers. If setup flags
+shared write access, check the named location before removing group and other
+write access with `chmod go-w`. Never change a shared folder without its owner's
+agreement.
 
-- If packages changed or the installation cannot be verified, run `/dokimos:setup`. Installing a separate copy requires your approval. Declining leaves the old copy intact.
-- If your saved map comes from 0.1.9 through 0.1.18, run `/dokimos:map` once. A normal sync refreshes the saved definitions and links.
-- If your saved map comes from 0.1.38 or earlier, run `/dokimos:map` once. Routes that name their ID part, such as `/orders/:orderId`, then share one page with visited records, shown as `/orders/:id`.
-- `/dokimos:explore` is now `/dokimos:bug-hunt`. Old reports in `.dokimos/runs/` stay readable.
-- Runs now ask once, at the end, about anything that needs you. To let runs save, create or edit records in one staging agency without asking, run `/dokimos:setup`. Confirm the exact Standing Approval in the Guard's edit prompt along with your other settings.
-- `/dokimos:map <phrase>` still works for this release. Use `/dokimos:explain <phrase>` instead.
-- If browser tools still show an older release, save drafts before reconnecting through `/mcp`. Checking the version alone never needs a browser reset or sign-in.
+- If packages changed or the installation cannot be verified, run
+  `/dokimos:setup`. Installing a separate copy requires your approval. Declining
+  leaves the old copy intact.
+- If your saved map comes from 0.1.9 through 0.1.18, run `/dokimos:map` once. A
+  normal sync refreshes the saved definitions and links.
+- If your saved map comes from 0.1.38 or earlier, run `/dokimos:map` once.
+  Routes that name their ID part, such as `/orders/:orderId`, then share one
+  page with visited records, shown as `/orders/:id`.
+- `/dokimos:explore` is now `/dokimos:bug-hunt`. Old reports in `.dokimos/runs/`
+  stay readable.
+- Runs now ask once, at the end, about anything that needs you. To let runs
+  save, create or edit records in one staging agency without asking, run
+  `/dokimos:setup`. Confirm the exact Standing Approval in the Guard's edit
+  prompt along with your other settings.
+- `/dokimos:map <phrase>` still works for this release. Use
+  `/dokimos:explain <phrase>` instead.
+- If browser tools still show an older release, save drafts before reconnecting
+  through `/mcp`. Checking the version alone never needs a browser reset or
+  sign-in.
 
 When comparing an external wrapper with the plugin, run both from the same
-application folder. Compare the version and build hash in doctor. Matching hashes
-mean the checked files match. Different installations can share that hash.
-Check the wrapper locally for the launcher it calls and the data and project
-folders it passes. A wrapper using the current directory changes workspaces when
-you change folders. Keep local paths private. Old cached copies need no cleanup.
+application folder. Compare the version and build hash in doctor. Matching
+hashes mean the checked files match. Different installations can share that
+hash. Check the wrapper locally for the launcher it calls and the data and
+project folders it passes. A wrapper using the current directory changes
+workspaces when you change folders. Keep local paths private. Old cached copies
+need no cleanup.
 
 ## Use
 
-Type these commands yourself in Claude Code and check the Dokimos tools in `/mcp` when prompted.
+Type these commands yourself in Claude Code and check the Dokimos tools in
+`/mcp` when prompted.
 
 Understand the code. These read the saved map and never open the browser.
 
 - `/dokimos:map` refreshes the Source Map.
-- `/dokimos:explain side panel` [explains saved behavior](docs/knowledge.md) without refreshing the map.
+- `/dokimos:explain side panel` [explains saved behavior](docs/knowledge.md)
+  without refreshing the map.
 - `/dokimos:impact src/Panel.tsx` lists the pages and rules a change can affect.
 
-Plan checks. These save a private Test Plan in `.dokimos/plans/` that you can read and edit.
-Where a ticket lacks a rule, the plan suggests an expected result marked `UNCONFIRMED`.
-After saving, the command asks you once to confirm or correct every suggestion. A run never passes or fails an unconfirmed case.
+Plan checks. These save a private Test Plan in `.dokimos/plans/` that you can
+read and edit. Where a ticket lacks a rule, the plan suggests an expected result
+marked `UNCONFIRMED`. After saving, the command asks you once to confirm or
+correct every suggestion. A run never passes or fails an unconfirmed case.
 
 - `/dokimos:generate-smoke PROJ-123` plans 3 to 7 core browser checks (P0–P1).
-- `/dokimos:generate-regression PROJ-123` ranks checks from P0 to P3 and keeps up to 20 browser cases.
+- `/dokimos:generate-regression PROJ-123` ranks checks from P0 to P3 and keeps
+  up to 20 browser cases.
 
-Both accept a ticket, route, symbol, feature phrase or `--diff <base>` (for example, `--diff main`).
-The Context Packet lists Existing Tests by Page so both plans can focus on gaps. A Playwright title alone
-cannot prove coverage. Dynamic routes or helpers may leave tests unlisted.
-Plans list uncovered risks under Gaps. Checks that require a unit test, an API test or manual work appear
-under Outside browser and don't count toward the limit.
+Both accept a ticket, route, symbol, feature phrase or `--diff <base>` (for
+example, `--diff main`). The Context Packet lists Existing Tests by Page so both
+plans can focus on gaps. A Playwright title alone cannot prove coverage. Dynamic
+routes or helpers may leave tests unlisted. Plans list uncovered risks under
+Gaps. Checks that require a unit test, an API test or manual work appear under
+Outside browser and don't count toward the limit.
 
 Run checks on staging. These use the browser and save evidence.
 
-- `/dokimos:run .dokimos/plans/<plan>.md C1 C3` runs a saved plan. Leave out case IDs to run every planned case.
-- `/dokimos:test PROJ-123` plans regression cases and runs them in one step. Jira access is read-only.
+- `/dokimos:run .dokimos/plans/<plan>.md C1 C3` runs a saved plan. Leave out
+  case IDs to run every planned case.
+- `/dokimos:test PROJ-123` plans regression cases and runs them in one step.
+  Jira access is read-only.
 - `/dokimos:bug-hunt /orders` hunts for defects on a route.
 
-A UI Check can verify a live control and save screenshot and error evidence in one browser call.
-A failed check stops the remaining steps. Text checks exclude form values.
+A UI Check can verify a live control and save screenshot and error evidence in
+one browser call. A failed check stops the remaining steps. Text checks exclude
+form values.
 
-Both `/dokimos:test` and `/dokimos:run` save any suggestions you confirm or correct in the original plan.
-Only those rows change. Later runs reuse your answers. You still control which actions can change staging.
+Both `/dokimos:test` and `/dokimos:run` save any suggestions you confirm or
+correct in the original plan. Only those rows change. Later runs reuse your
+answers. You still control which actions can change staging.
 
-A run finishes every case it can, then asks you once about the rest. Without your answer, those cases stay BLOCKED. A [Standing Approval](docs/adr/0005-standing-approval-for-routine-changes.md) lets runs save, create and edit in your named agency without asking. Deletes, messages and commands to equipment always wait for you. Claude Code asks you before anything edits `.dokimos/config.toml`.
+A run finishes every case it can, then asks you once about the rest. Without
+your answer, those cases stay BLOCKED. A
+[Standing Approval](docs/adr/0005-standing-approval-for-routine-changes.md) lets
+runs save, create and edit in your named agency without asking. Deletes,
+messages and commands to equipment always wait for you. Claude Code asks you
+before anything edits `.dokimos/config.toml`.
 
 Review results.
 
-- `/dokimos:findings` lists saved defects. Add words to search or an ID for details.
-  Use `/dokimos:findings --route /orders` for open Findings on one Page. Add `--page 2` to continue when prompted.
-- `/dokimos:audit` reviews tool use, cache reuse and avoidable work in your latest run.
-- `/dokimos:debrief` prepares a redacted summary of Dokimos issues for you to review and copy.
+- `/dokimos:findings` lists saved defects. Add words to search or an ID for
+  details. Use `/dokimos:findings --route /orders` for open Findings on one
+  Page. Add `--page 2` to continue when prompted.
+- `/dokimos:audit` reviews tool use, cache reuse and avoidable work in your
+  latest run.
+- `/dokimos:debrief` prepares a redacted summary of Dokimos issues for you to
+  review and copy.
 
-You can also [check an exported PDF privately](skills/setup/pdf-check.md) in a separate terminal.
+You can also [check an exported PDF privately](skills/setup/pdf-check.md) in a
+separate terminal.
 
-Browser actions can change staging data. Keep `.dokimos/` private, including plans in `.dokimos/plans/` and reports and screenshots in `.dokimos/runs/`.
+Browser actions can change staging data. Keep `.dokimos/` private, including
+plans in `.dokimos/plans/` and reports and screenshots in `.dokimos/runs/`.
 
 ## Start after `/clear`
 
-When you run `/dokimos:test` or `/dokimos:bug-hunt` in a new conversation, the previous browser page may still be open. In default mode Dokimos asks before closing a page that is still open, so save your work first. In default mode, resetting a healthy Saved Profile opens one clean tab in the same browser. This clears drafts and keeps session-only sign-in until you disconnect. Expiry, a crash, a reset after a popup stop or a switch to temporary mode closes the browser and can end your sign-in. Declining stops the task before it reads or changes the old page. When no page is open, the run starts without asking, and each run closes its own page when it finishes. The next run can reuse the untouched saved tab on this connection. Site data, history and Agency choices can persist.
+When you run `/dokimos:test` or `/dokimos:bug-hunt` in a new conversation, the
+previous browser page may still be open. In default mode Dokimos asks before
+closing a page that is still open, so save your work first. In default mode,
+resetting a healthy Saved Profile opens one clean tab in the same browser. This
+clears drafts and keeps session-only sign-in until you disconnect. Expiry, a
+crash, a reset after a popup stop or a switch to temporary mode closes the
+browser and can end your sign-in. Declining stops the task before it reads or
+changes the old page. When no page is open, the run starts without asking, and
+each run closes its own page when it finishes. The next run can reuse the
+untouched saved tab on this connection. Site data, history and Agency choices
+can persist.
 
-Continuing the same task after `/compact` keeps the current page if the connection is unchanged. Shared mode keeps the draft and checks the visible account and Agency again. You don't need to rerun setup just because you cleared the chat.
+Continuing the same task after `/compact` keeps the current page if the
+connection is unchanged. Shared mode keeps the draft and checks the visible
+account and Agency again. You don't need to rerun setup just because you cleared
+the chat.
 
-After changing browser settings, save open drafts before reconnecting through `/mcp`. In default mode with no page or a blank tab, setup can load the new settings without reconnecting.
+After changing browser settings, save open drafts before reconnecting through
+`/mcp`. In default mode with no page or a blank tab, setup can load the new
+settings without reconnecting.
 
 ## Keep a shared browser open (native Linux only)
 
-By default, closing a tool connection closes its browser. To keep one visible Chrome window per project between connections, set `shared = true` and `headless = false` under `[browser]` in `.dokimos/config.toml`. Run `/dokimos:setup` to check support and sign in personally to a separate profile. Close the sign-in tab, not the whole window. This requires a graphical desktop and a working Chrome sandbox. It is unavailable on WSL and systems where Dokimos cannot verify native Linux.
+By default, closing a tool connection closes its browser. To keep one visible
+Chrome window per project between connections, set `shared = true` and
+`headless = false` under `[browser]` in `.dokimos/config.toml`. Run
+`/dokimos:setup` to check support and sign in personally to a separate profile.
+Close the sign-in tab, not the whole window. This requires a graphical desktop
+and a working Chrome sandbox. It is unavailable on WSL and systems where Dokimos
+cannot verify native Linux.
 
-**Later sessions can see earlier drafts, history and Agency choices.** Use only a trusted project and account. One client controls the page at a time, even while idle. Disconnect that client before taking over. A temporary reset uses a different browser; an approved saved reset replaces the shared tabs and can discard unsaved work.
+**Later sessions can see earlier drafts, history and Agency choices.** Use only
+a trusted project and account. One client controls the page at a time, even
+while idle. Disconnect that client before taking over. A temporary reset uses a
+different browser; an approved saved reset replaces the shared tabs and can
+discard unsaved work.
 
-The browser stays open after an ordinary tool disconnect. Real Claude Code exit and `/clear` are unverified. A host that stops the entire session may also stop the browser. Save drafts and request `browser release` through `/dokimos:setup` before logout, shutdown or a plugin update.
+The browser stays open after an ordinary tool disconnect.
+Real Claude Code exit and `/clear` are unverified. A host that stops the entire
+session may also stop the browser. Save drafts and request `browser release`
+through `/dokimos:setup` before logout, shutdown or a plugin update.
 
-Even an ordinary shutdown can permanently block sharing if cleanup is interrupted. Never remove a lock or force a process to stop. Set `shared = false` and reconnect to use the separate default profile. This does not close a remaining window or repair the shared profile. Confirm shutdown and remove the `shared` setting before downgrading.
+Even an ordinary shutdown can permanently block sharing if cleanup is
+interrupted. Never remove a lock or force a process to stop. Set
+`shared = false` and reconnect to use the separate default profile. This does
+not close a remaining window or repair the shared profile. Confirm shutdown and
+remove the `shared` setting before downgrading.

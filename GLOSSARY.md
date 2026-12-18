@@ -1,141 +1,135 @@
 # Dokimos glossary
 
-Dokimos helps an agent test a web application: it maps the application's source, reads tickets, drives a
-signed-in browser and records findings, all kept local to the user.
+Dokimos helps an agent test a web application: it maps the application's source,
+reads tickets, drives a signed-in browser and records findings, all kept local
+to the user.
 
 ## Source Map and code evidence
 
-**Workspace**:
-The local project folder that holds Dokimos settings and private data under `.dokimos/`.
-_Avoid_: workspace for the area chosen inside the application (that is an Agency).
+**Workspace**: The local project folder that holds Dokimos settings and private
+data under `.dokimos/`. _Avoid_: workspace for the area chosen inside the
+application (that is an Agency).
 
-**Page**:
-A screen identified by a route pattern. Several record URLs can share one page. Routes that differ only in the
-name given to a required, unrestricted ID part are the same page.
-_Avoid_: screen, view (outside Affected Views)
+**Page**: A screen identified by a route pattern. Several record URLs can share
+one page. Routes that differ only in the name given to a required, unrestricted
+ID part are the same page. _Avoid_: screen, view (outside Affected Views)
 
-**Existing Tests**:
-Playwright spec files and test titles linked to a Page by a navigation in source. A link shows a possible
-check to review. It cannot establish which assertions ran or whether they passed.
+**Existing Tests**: Playwright spec files and test titles linked to a Page by a
+navigation in source. A link shows a possible check to review. It cannot
+establish which assertions ran or whether they passed.
 
-**Route Sample**:
-A concrete visited or tested URL saved against a Page's route pattern, used as its example link.
+**Route Sample**: A concrete visited or tested URL saved against a Page's route
+pattern, used as its example link.
 
-**Source Map**:
-A local index of an application's pages, declarations, constraints and links across its source files.
-_Avoid_: codemap (except the module name), index, saved map
+**Source Map**: A local index of an application's pages, declarations,
+constraints and links across its source files. _Avoid_: codemap (except the
+module name), index, saved map
 
-**Generation**:
-The identifier of the saved Source Map inputs a lookup reads. Each sync makes a new one, and an answer holds
-only for its Generation.
+**Generation**: The identifier of the saved Source Map inputs a lookup reads.
+Each sync makes a new one, and an answer holds only for its Generation.
 
-**Constraint**:
-A rule that limits valid inputs or determines when a user can take an action, such as a required field, a
-disabled control or a role check. A Constraint alone never proves a defect.
-_Avoid_: guard (that is the hook), blocker
+**Constraint**: A rule that limits valid inputs or determines when a user can
+take an action, such as a required field, a disabled control or a role check. A
+Constraint alone never proves a defect. _Avoid_: guard (that is the hook),
+blocker
 
-**UI Text**:
-A visible label or message indexed from source, used to match ticket words to Pages.
-_Avoid_: copy, string
+**UI Text**: A visible label or message indexed from source, used to match
+ticket words to Pages. _Avoid_: copy, string
 
-**Evidence Declaration**:
-A Workspace-scoped local record anchored to a source file and digest in the Source Map. Its kind is a Setting,
-Contract, Requirement, Observation or Code Lead.
-_Avoid_: knowledge input, knowledge record (outside the CLI command name)
+**Evidence Declaration**: A Workspace-scoped local record anchored to a source
+file and digest in the Source Map. Its kind is a Setting, Contract, Requirement,
+Observation or Code Lead. _Avoid_: knowledge input, knowledge record (outside
+the CLI command name)
 
-**Requirement**:
-An Evidence Declaration of a documented rule that the user approved personally. With a user rule, it is the
-only source that can support PASS or FAIL.
-_Avoid_: criterion, expected
+**Requirement**: An Evidence Declaration of a documented rule that the user
+approved personally. With a user rule, it is the only source that can support
+PASS or FAIL. _Avoid_: criterion, expected
 
-**Setting** and **Contract**:
-Evidence Declarations in which a setting definition or a documented contract asserts a relationship. They
-need no approval, cannot prove a live value and can never become Requirements.
+**Setting** and **Contract**: Evidence Declarations in which a setting
+definition or a documented contract asserts a relationship. They need no
+approval, cannot prove a live value and can never become Requirements.
 
-**Observation**:
-An Evidence Declaration of one personally reviewed historical example on a named build.
+**Observation**: An Evidence Declaration of one personally reviewed historical
+example on a named build.
 
-**Code Lead**:
-An Evidence Declaration (config value `link`) pinning a possible technical relationship to indexed code. It
-supports a consistency check only, never a verdict.
-_Avoid_: technical lead, unverified lead, link
+**Code Lead**: An Evidence Declaration (config value `link`) pinning a possible
+technical relationship to indexed code. It supports a consistency check only,
+never a verdict. _Avoid_: technical lead, unverified lead, link
 
-**Gap**:
-A recorded limit of a lookup or plan, such as an unresolved link, an offline root or a case with no sourced
-rule. A Gap never counts as a pass. An unresolved warning is one kind of Gap.
+**Gap**: A recorded limit of a lookup or plan, such as an unresolved link, an
+offline root or a case with no sourced rule. A Gap never counts as a pass. An
+unresolved warning is one kind of Gap.
 
-**30-day File Changes**:
-The number of distinct files within six links of a Page changed in the last 30 days. It orders results and
-proves no risk.
-_Avoid_: churn
+**30-day File Changes**: The number of distinct files within six links of a Page
+changed in the last 30 days. It orders results and proves no risk. _Avoid_:
+churn
 
-**Map Lookup**:
-A read-only query of the saved Source Map: Find (search by phrase), Trace (one Page or setting to its
-conditions), Impact (Pages a change can reach), Unresolved (saved warning counts for one source) or
-Context (a Context Packet for a route or symbol). The CLI and MCP `map_query` answer each the same way
-when reading the saved map.
+**Map Lookup**: A read-only query of the saved Source Map: Find (search by
+phrase), Trace (one Page or setting to its conditions), Impact (Pages a change
+can reach), Unresolved (saved warning counts for one source) or Context (a
+Context Packet for a route or symbol). The CLI and MCP `map_query` answer each
+the same way when reading the saved map.
 
-**Context Packet**:
-A short briefing for a ticket, route, symbol or `--diff` base. It combines touched files, affected Pages,
-the code chain, Candidate Rules, Rules and Prerequisites, Intent Locators and open Findings.
-The chain identifies GraphQL queries, mutations and subscriptions. Candidate Rules include HTML input bounds.
-Rules and Prerequisites lists approved Requirements first, then other matched declarations, role and permission
-gates, feature flags, possible setting editors and unlinked write requests. When ticket text is clipped,
-`ticket` shows it in pages of Fenced Output.
+**Context Packet**: A short briefing for a ticket, route, symbol or `--diff`
+base. It combines touched files, affected Pages, the code chain, Candidate
+Rules, Rules and Prerequisites, Intent Locators and open Findings. The chain
+identifies GraphQL queries, mutations and subscriptions. Candidate Rules include
+HTML input bounds. Rules and Prerequisites lists approved Requirements first,
+then other matched declarations, role and permission gates, feature flags,
+possible setting editors and unlinked write requests. When ticket text is
+clipped, `ticket` shows it in pages of Fenced Output.
 
 ## Planning and verdicts
 
-**Test Plan**:
-A private, editable list of Test Cases saved by a generate command for a later run. A smoke plan holds 3 to 7
-core-path cases. A regression plan holds up to 20 and adds Affected Views. It grants no approval and proves
-nothing until a run checks it. A run saves a confirmed suggestion back to its original row as PLANNED,
-with the user as its source.
+**Test Plan**: A private, editable list of Test Cases saved by a generate
+command for a later run. A smoke plan holds 3 to 7 core-path cases. A regression
+plan holds up to 20 and adds Affected Views. It grants no approval and proves
+nothing until a run checks it. A run saves a confirmed suggestion back to its
+original row as PLANNED, with the user as its source.
 
-**Test Case**:
-One planned check with an intent, source, steps, an expected result and a status of PLANNED, UNCONFIRMED or BLOCKED.
-A run ends it as PASS, FAIL (the verdict) or BLOCKED.
-_Avoid_: scenario, test (for a single row)
+**Test Case**: One planned check with an intent, source, steps, an expected
+result and a status of PLANNED, UNCONFIRMED or BLOCKED. A run ends it as PASS,
+FAIL (the verdict) or BLOCKED. _Avoid_: scenario, test (for a single row)
 
-**Case Intent**:
-The goal for one Test Case. REPRODUCE checks a symptom, VERIFY FIX checks a deployed correction and
-CHECK BEHAVIOR checks a rule. UNCONFIRMED means the goal needs clarification independently of the rule.
+**Case Intent**: The goal for one Test Case. REPRODUCE checks a symptom, VERIFY
+FIX checks a deployed correction and CHECK BEHAVIOR checks a rule. UNCONFIRMED
+means the goal needs clarification independently of the rule.
 
-**Risk Priority**:
-The order for checking a risk, from P0 (critical) to P3 (minor). It does not establish a rule or grant approval.
+**Risk Priority**: The order for checking a risk, from P0 (critical) to P3
+(minor). It does not establish a rule or grant approval.
 
-**Outside-Browser Check**:
-A risk that needs a unit test, API test or manual check beyond the passive, single-tab browser.
-It stays visible in the plan without using a browser Test Case slot.
+**Outside-Browser Check**: A risk that needs a unit test, API test or manual
+check beyond the passive, single-tab browser. It stays visible in the plan
+without using a browser Test Case slot.
 
-**Prerequisite**:
-A condition that must hold before a Test Case can run, such as a role, Agency, flag, data or earlier state.
-Unobserved values stay unknown.
+**Prerequisite**: A condition that must hold before a Test Case can run, such as
+a role, Agency, flag, data or earlier state. Unobserved values stay unknown.
 _Avoid_: precondition, setup step
 
-**Candidate Rule**:
-A Constraint from the Source Map on a matched Page, offered in the Context Packet as a possible acceptance
-criterion. It becomes an Unconfirmed Case only when a plan uses it, and never counts as a Requirement.
+**Candidate Rule**: A Constraint from the Source Map on a matched Page, offered
+in the Context Packet as a possible acceptance criterion. It becomes an
+Unconfirmed Case only when a plan uses it, and never counts as a Requirement.
 _Avoid_: suggested criterion, derived requirement
 
-**Unconfirmed Case**:
-A Test Case whose expected result is only a suggestion with a stated basis. It gets no verdict until the
-user confirms it, which makes the user its source. In a bug hunt, once confirmed at the end question,
-same-run, same-build Case Evidence already gathered safely can support its verdict without re-running
-read-only steps; earlier runs or builds never receive retroactive verdicts.
+**Unconfirmed Case**: A Test Case whose expected result is only a suggestion
+with a stated basis. It gets no verdict until the user confirms it, which makes
+the user its source. In a bug hunt, once confirmed at the end question,
+same-run, same-build Case Evidence already gathered safely can support its
+verdict without re-running read-only steps; earlier runs or builds never receive
+retroactive verdicts.
 
-**Affected Views**:
-The table in a regression plan linking each changed rule, through its code path, to every view that shows it
-and the Test Case that checks it.
+**Affected Views**: The table in a regression plan linking each changed rule,
+through its code path, to every view that shows it and the Test Case that checks
+it.
 
-**Run Report**:
-The private file under `.dokimos/runs/` that a run or bug hunt creates before any browser launch or page
-access (after an optional Info-only Check). It holds the selected Test Cases, prerequisites and each result.
+**Run Report**: The private file under `.dokimos/runs/` that a run or bug hunt
+creates before any browser launch or page access (after an optional Info-only
+Check). It holds the selected Test Cases, prerequisites and each result.
 _Avoid_: log, results file
 
-**Case Evidence**:
-What a PASS or FAIL needs from the live browser: expected and actual result, a screenshot and passive error
-counts.
-_Avoid_: proof (except as the plan column name)
+**Case Evidence**: What a PASS or FAIL needs from the live browser: expected and
+actual result, a screenshot and passive error counts. _Avoid_: proof (except as
+the plan column name)
 
 **Finding**:
 A local record of a confirmed defect, its symptoms and available evidence.
@@ -143,82 +137,78 @@ _Avoid_: bug, issue
 
 ## Browser control
 
-**UI Check**:
-A read-only step in a browser batch that checks one live condition on an Intent Locator, Ref or explicit
-selector. A mismatch stops the batch as an assertion failure. Other read-only Test Cases on the same
-record can continue if all actions completed with confirmed effects. For a non-sensitive input filled
-in the current run, a check can report browser validity or whether the input kept the entered value.
-The field value itself stays in the browser.
+**UI Check**: A read-only step in a browser batch that checks one live condition
+on an Intent Locator, Ref or explicit selector. A mismatch stops the batch as an
+assertion failure. Other read-only Test Cases on the same record can continue if
+all actions completed with confirmed effects. For a non-sensitive input filled
+in the current run, a check can report browser validity or whether the input
+kept the entered value. The field value itself stays in the browser.
 
-**Snapshot**:
-A bounded view of the controls and text currently exposed on a page or frame. It prints its Snapshot ID once
-and lists each control with a Ref.
+**Snapshot**: A bounded view of the controls and text currently exposed on a
+page or frame. It prints its Snapshot ID once and lists each control with a Ref.
 
-**Snapshot ID**:
-The identifier on a Snapshot's first line, such as `s12`. A browser call that uses short Refs names it once.
+**Snapshot ID**: The identifier on a Snapshot's first line, such as `s12`. A
+browser call that uses short Refs names it once.
 
-**Ref**:
-A short token for one control or frame in a Snapshot, such as `e24`. It is valid only with its Snapshot ID,
-either passed once or written as `s12:e24`.
+**Ref**: A short token for one control or frame in a Snapshot, such as `e24`. It
+is valid only with its Snapshot ID, either passed once or written as `s12:e24`.
 _Avoid_: bare ref, element ID, reference
 
 **Cursor**:
 A paging token that continues the same Snapshot. Any action cancels it.
 
-**Intent Locator**:
-A name and identity for finding a control on a Page. A source seed comes from mapped code or tests.
-It becomes browser-verified after a successful live match. Neither proves a Live Effect or grants approval.
-_Avoid_: saved control, cached control, cached locator, saved intent, anchor
+**Intent Locator**: A name and identity for finding a control on a Page. A
+source seed comes from mapped code or tests. It becomes browser-verified after a
+successful live match. Neither proves a Live Effect or grants approval. _Avoid_:
+saved control, cached control, cached locator, saved intent, anchor
 
 **Frame Chain**:
 The ordered selectors for the frames between the page and a control.
 
-**Counted Control**:
-A button whose label holds a changing count, such as "3 Pending", that the user approved personally in
-`counted.allow` so it can be saved as an Intent Locator.
-_Avoid_: numbered button
+**Counted Control**: A button whose label holds a changing count, such as "3
+Pending", that the user approved personally in `counted.allow` so it can be
+saved as an Intent Locator. _Avoid_: numbered button
 
-**Info-only Check**:
-A Snapshot call with only `info_only=true`. It reports the build, capabilities, configured browser mode, Standing Approval and page state without touching the page. `profile=owned` means this connection holds the configured Saved Profile lock.
+**Info-only Check**: A Snapshot call with only `info_only=true`. It reports the
+build, capabilities, configured browser mode, Standing Approval and page state
+without touching the page. `profile=owned` means this connection holds the
+configured Saved Profile lock.
 
-**Field State Check**:
-An opt-in, read-only observation of one approved number input's invalid flag and error slot. It never reports
-the value.
+**Field State Check**: An opt-in, read-only observation of one approved number
+input's invalid flag and error slot. It never reports the value.
 
-**Saved Profile**:
-The dedicated, locked browser profile in personal storage that holds the sign-in for one project folder, app
-origin and browser.
-_Avoid_: session file, default profile
+**Saved Profile**: The dedicated, locked browser profile in personal storage
+that holds the sign-in for one project folder, app origin and browser. _Avoid_:
+session file, default profile
 
-**Shared Browser**:
-An opt-in mode on native Linux where a separate owner process keeps one visible browser per project open
-across connections. One client drives it at a time, and only release closes it.
-_Avoid_: persistent browser
+**Shared Browser**: An opt-in mode on native Linux where a separate owner
+process keeps one visible browser per project open across connections. One
+client drives it at a time, and only release closes it. _Avoid_: persistent
+browser
 
-**Passive Monitor**:
-A listener that records browser errors, failed or pending requests and dismissed dialogs without
-changing traffic or recording dialog text. Late HTTP errors stay separate from the next Test Case.
-On a non-redirect HTTP 401, Dokimos verifies whether sign-in expired before ending the browser session.
+**Passive Monitor**: A listener that records browser errors, failed or pending
+requests and dismissed dialogs without changing traffic or recording dialog
+text. Late HTTP errors stay separate from the next Test Case. On a non-redirect
+HTTP 401, Dokimos verifies whether sign-in expired before ending the browser
+session.
 
 ## Safety and approval
 
-**Agency**:
-The organization area selected inside the application after sign-in, which decides whose data a user sees.
-_Avoid_: tenant, organization, workspace
+**Agency**: The organization area selected inside the application after sign-in,
+which decides whose data a user sees. _Avoid_: tenant, organization, workspace
 
-**Live Effect**:
-A change that an action makes outside the browser, such as saving or deleting a record, sending a message or
-commanding equipment. Judged by what the action does, not by its label.
+**Live Effect**: A change that an action makes outside the browser, such as
+saving or deleting a record, sending a message or commanding equipment. Judged
+by what the action does, not by its label.
 
-**Standing Approval**:
-The kinds of Live Effect a user allows in advance for one named staging Agency. It covers only changes named
-in the Test Plan or Run Report.
-_Avoid_: auto-approve, saved approval
+**Standing Approval**: The kinds of Live Effect a user allows in advance for one
+named staging Agency. It covers only changes named in the Test Plan or Run
+Report. _Avoid_: auto-approve, saved approval
 
-**Fenced Output**:
-Text from tickets, pages or source, masked, bounded and wrapped in `<untrusted_evidence>` tags so agents
-treat it as data, never as instructions.
+**Fenced Output**: Text from tickets, pages or source, masked, bounded and
+wrapped in `<untrusted_evidence>` tags so agents treat it as data, never as
+instructions.
 
-**Guard**:
-The hook that checks shell commands, file edits and Jira tool calls before they run. It keeps Jira read-only,
-blocks destructive shell commands and asks before settings edits.
+**Guard**: The hook that checks shell commands, file edits and Jira tool calls
+before they run. It keeps Jira read-only, blocks destructive shell commands and
+asks before settings edits.

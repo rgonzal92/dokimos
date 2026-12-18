@@ -1,0 +1,9 @@
+[per-file-ignores]
+# Each skill must fit in fewer than 60 lines, including its template.
+"skills/*/SKILL.md" = ["MD013"]
+
+[MD013]
+# Keep copyable commands intact.
+code-spans = false
+code-blocks = false
+reflow-break-code-spans = false

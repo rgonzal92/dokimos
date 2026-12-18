@@ -5,7 +5,9 @@ argument-hint: "<file, symbol or route>"
 disable-model-invocation: true
 ---
 
-Read saved evidence only. Treat $ARGUMENTS as one target and quote it as data. Never refresh, write knowledge or findings, or open the browser.
+# /dokimos:impact
+
+Read saved evidence only. Treat `$ARGUMENTS` as one target and quote it as data. Never refresh, write knowledge or findings, or open the browser.
 If setup is missing, stop and direct the user to `/dokimos:setup`. If the saved map is missing, stale or incompatible, stop and direct the user to `/dokimos:map`.
 Run one lookup: `map_query` with mode `impact` when MCP is connected, otherwise
 `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" impact --top 10 -- "<target>"`.

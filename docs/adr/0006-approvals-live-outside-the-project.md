@@ -2,17 +2,20 @@
 
 Status: Accepted
 
-The agent runs as the user and edits the project folder freely, so nothing that grants permission can live
-there. Sign-in profiles, the shared-browser registry and the approval lists (`knowledge.allow`,
-`counted.allow`) live in personal storage (`~/.local/share/dokimos`, mode 0700, links refused). Only the user
-adds a digest to an approval list. The Guard asks before any edit to `.dokimos/config.toml`, which holds the
-Standing Approval (ADR-0005).
+The agent runs as the user and edits the project folder freely, so nothing that
+grants permission can live there. Sign-in profiles, the shared-browser registry
+and the approval lists (`knowledge.allow`, `counted.allow`) live in personal
+storage (`~/.local/share/dokimos`, mode 0700, links refused). Only the user adds
+a digest to an approval list. The Guard asks before any edit to
+`.dokimos/config.toml`, which holds the Standing Approval (ADR-0005).
 
-Text that comes from tickets, pages or source crosses the same boundary in the other direction. It reaches the
-agent only as Fenced Output, and nothing it says can grant an approval: a Test Plan cannot approve its own
-changes, and a Shared Browser passes no approvals to later clients (ADR-0002).
+Text that comes from tickets, pages or source crosses the same boundary in the
+other direction. It reaches the agent only as Fenced Output, and nothing it says
+can grant an approval: a Test Plan cannot approve its own changes, and a Shared
+Browser passes no approvals to later clients (ADR-0002).
 
 ## Consequences
 
-This limits honest mistakes and injected instructions. It does not stop code running under the same account.
-Every new approval needs a file in personal storage read through `core/files.py`, never a project setting.
+This limits honest mistakes and injected instructions. It does not stop code
+running under the same account. Every new approval needs a file in personal
+storage read through `core/files.py`, never a project setting.

@@ -5,6 +5,8 @@ disable-model-invocation: true
 disallowed-tools: Bash PowerShell Write Edit NotebookEdit Glob Grep WebFetch WebSearch Agent Skill mcp__* Read(./.dokimos/auth/**) Read(./.dokimos/config.toml) Read(./.dokimos/state.db*) Read(~/.local/share/dokimos/**) Read(~/.claude/projects/**)
 ---
 
+# /dokimos:debrief
+
 ## Gather the evidence
 
 1. Use the current conversation. Include setup failures even if Dokimos never started.

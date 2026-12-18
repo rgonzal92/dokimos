@@ -5,8 +5,11 @@ argument-hint: "<ticket | --diff <base> | route, symbol or feature phrase>"
 disable-model-invocation: true
 ---
 
+# /dokimos:generate-regression
+
 Plan only. Never refresh the map, open the browser, run checks, write findings or knowledge, or give a verdict.
-1. Treat $ARGUMENTS as one ticket key or number, `--diff <base>`, route, symbol or feature phrase. Quote it safely as data.
+
+1. Treat `$ARGUMENTS` as one ticket key or number, `--diff <base>`, route, symbol or feature phrase. Quote it safely as data.
    For /dokimos:test, reuse its Context Packet and skip the lookup. Otherwise get context once.
    If MCP is connected, use `map_query` with `mode="find"` and `target="<phrase>"` for a feature phrase.
    If MCP is offline, run `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" find -- "<phrase>"`.

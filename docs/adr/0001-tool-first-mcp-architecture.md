@@ -4,48 +4,75 @@ Status: Accepted
 
 ## Context
 
-Testing one page can require several actions across a dialog and nested frames. Reopening the page loses that state. Source indexing and ticket reads need to work even when a browser is unavailable.
+Testing one page can require several actions across a dialog and nested frames.
+Reopening the page loses that state. Source indexing and ticket reads need to
+work even when a browser is unavailable.
 
 ## Decision
 
-Claude Code starts `dokimos mcp` over standard input and output. It keeps one browser session for `browser_act`, `browser_snapshot` and `browser_reset`. Closing the connection closes the session. This removes the need for a separate socket service. ADR-0002 adds an opt-in exception on native Linux.
+Claude Code starts `dokimos mcp` over standard input and output. It keeps one
+browser session for `browser_act`, `browser_snapshot` and `browser_reset`.
+Closing the connection closes the session. This removes the need for a separate
+socket service. ADR-0002 adds an opt-in exception on native Linux.
 
-Direct commands read tickets, map code and store findings. They share a local SQLite database with the browser. A human signs in through the installed browser. Passive listeners let the browser handle redirects, cookies and network requests without a proxy.
+Direct commands read tickets, map code and store findings. They share a local
+SQLite database with the browser. A human signs in through the installed
+browser. Passive listeners let the browser handle redirects, cookies and network
+requests without a proxy.
 
-One agent uses the source map to plan checks and evaluates observed results against acceptance criteria. A static JSX prediction cannot establish what the user actually saw. Each pass or failure needs a screenshot and an error summary.
+One agent uses the source map to plan checks and evaluates observed results
+against acceptance criteria. A static JSX prediction cannot establish what the
+user actually saw. Each pass or failure needs a screenshot and an error summary.
 
 ## Consequences
 
-Intent Locators reduce repeated page inspection. Dynamic references may still require a scoped snapshot or a targeted source read. The application workspace owns configuration and evidence. Keep these private. Any feedback sent to the plugin builder requires manual review and redaction.
+Intent Locators reduce repeated page inspection. Dynamic references may still
+require a scoped snapshot or a targeted source read. The application workspace
+owns configuration and evidence. Keep these private. Any feedback sent to the
+plugin builder requires manual review and redaction.
 
 ## Amendment (2026-12-17)
 
-`dokimos mcp` also exposes one strictly read-only `map_query` tool (`find`, `trace`, `impact`, `unresolved`, `context`) over the existing stdio connection so warm lookup queries avoid repeated Python and launcher startup overhead. `map_query` reads saved map data exclusively through bounded `db.snapshot()` connections on a worker thread, never mutates `state.db`, and never launches Playwright (which remains lazy until a `browser_*` call arrives). For routes, symbols and relative or repository-qualified file paths, `context` renders the same Context Packet as the offline command
-`context --no-sync`. It never syncs, starts Git or contacts Jira. Ticket and diff requests stay on the CLI.
+`dokimos mcp` also exposes one strictly read-only `map_query` tool (`find`,
+`trace`, `impact`, `unresolved`, `context`) over the existing stdio connection
+so warm lookup queries avoid repeated Python and launcher startup overhead.
+`map_query` reads saved map data exclusively through bounded `db.snapshot()`
+connections on a worker thread, never mutates `state.db`, and never launches
+Playwright (which remains lazy until a `browser_*` call arrives). For routes,
+symbols and relative or repository-qualified file paths, `context` renders the
+same Context Packet as the offline command `context --no-sync`. It never syncs,
+starts Git or contacts Jira. Ticket and diff requests stay on the CLI.
 
 ## Amendment: passive observation
 
-The browser is observed, never intercepted. The Passive Monitor listens to browser events and never routes or
-changes requests. After an action, the browser waits for a short quiet period on those events, with a fixed cap,
-instead of a fixed sleep. The wait lasts at most two seconds. Each batch reports its unfinished REST fetch and XHR
-requests as `incomplete_requests` and REST transport failures as `http_failed`, excluding normal browser
-cancellations. GraphQL keeps its own incomplete counts and reasons. Late REST transport failures, HTTP 5xx and
-first-party HTTP 4xx count as `unassigned_http` outside the next case. At handoff, a Shared Browser reports
-all pending requests once in prior activity, including GraphQL.
+The browser is observed, never intercepted. The Passive Monitor listens to
+browser events and never routes or changes requests. After an action, the
+browser waits for a short quiet period on those events, with a fixed cap,
+instead of a fixed sleep. The wait lasts at most two seconds. Each batch reports
+its unfinished REST fetch and XHR requests as `incomplete_requests` and REST
+transport failures as `http_failed`, excluding normal browser cancellations.
+GraphQL keeps its own incomplete counts and reasons. Late REST transport
+failures, HTTP 5xx and first-party HTTP 4xx count as `unassigned_http` outside
+the next case. At handoff, a Shared Browser reports all pending requests once in
+prior activity, including GraphQL.
 
-The monitor dismisses alerts, confirmations, prompts and beforeunload dialogs without reading their text.
-It records only the kind and a `dialog` count so the batch can continue and capture a screenshot. These four
-optional counters appear only when positive. Unverified pending requests, unexplained failures and unexpected
-dialogs block PASS.
+The monitor dismisses alerts, confirmations, prompts and beforeunload dialogs
+without reading their text. It records only the kind and a `dialog` count so the
+batch can continue and capture a screenshot. These four optional counters appear
+only when positive. Unverified pending requests, unexplained failures and
+unexpected dialogs block PASS.
 
-With the `map_query` amendment above, the connection serves four tools: `browser_act`, `browser_snapshot`,
-`browser_reset` and `map_query`.
+With the `map_query` amendment above, the connection serves four tools:
+`browser_act`, `browser_snapshot`, `browser_reset` and `map_query`.
 
 ## Amendment on UI Checks
 
-A read-only `check` step in `browser_act` can verify a live state without returning a Snapshot. For example,
-`{"op":"check","target":"testid:save","value":"disabled"}` checks the Save control. Use a readiness marker
-before testing absence. Text checks compare short, non-sensitive rendered text outside fields. The reply
-omits both expected and actual text. Failure stops the batch and triggers its usual screenshot. A passing
-batch needs `screenshot=true` for Case Evidence. Both paths keep the Passive Monitor counts.
-When a tree is needed, `snapshot=true` accepts the same `find` and `scope` as `browser_snapshot`.
+A read-only `check` step in `browser_act` can verify a live state without
+returning a Snapshot. For example,
+`{"op":"check","target":"testid:save","value":"disabled"}` checks the Save
+control. Use a readiness marker before testing absence. Text checks compare
+short, non-sensitive rendered text outside fields. The reply omits both expected
+and actual text. Failure stops the batch and triggers its usual screenshot. A
+passing batch needs `screenshot=true` for Case Evidence. Both paths keep the
+Passive Monitor counts. When a tree is needed, `snapshot=true` accepts the same
+`find` and `scope` as `browser_snapshot`.
