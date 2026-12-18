@@ -86,6 +86,13 @@ One planned check with a source, steps, an expected result and a status of PLANN
 A run ends it as PASS, FAIL (the verdict) or BLOCKED.
 _Avoid_: scenario, test (for a single row)
 
+**Risk Priority**:
+The order for checking a risk, from P0 (critical) to P3 (minor). It does not establish a rule or grant approval.
+
+**Outside-Browser Check**:
+A risk that needs a unit test, API test or manual check beyond the passive, single-tab browser.
+It stays visible in the plan without using a browser Test Case slot.
+
 **Prerequisite**:
 A condition that must hold before a Test Case can run, such as a role, Agency, flag, data or earlier state.
 Unobserved values stay unknown.
