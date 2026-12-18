@@ -40,27 +40,28 @@ _WIDE_LIMIT = 1000
 _DIRECT_MAX_HOPS = 16
 _DIRECT_NODE_LIMIT = 8000
 _BIZ_KINDS = frozenset({"render", "store", "operation", "api", "inner"})
+# Each takes the summary limit and store._SEARCH_ONLY_JSON first.
 _MATCH_ALL_SQL = (
     "SELECT node_id,kind,name,repo_id,rel_path,line,"
     "CASE WHEN kind='resolver' THEN coalesce(length(attrs),0) NOT BETWEEN 1 AND ? END "
-    "FROM code_nodes WHERE kind NOT IN ('unresolved','ui_text')"
+    "FROM code_nodes WHERE kind NOT IN (SELECT value FROM json_each(?))"
 )
 _MATCH_NAME_SQL = (
     "SELECT node_id,kind,name,repo_id,rel_path,line,"
     "CASE WHEN kind='resolver' THEN coalesce(length(attrs),0) NOT BETWEEN 1 AND ? END "
-    "FROM code_nodes WHERE kind NOT IN ('unresolved','ui_text')"
+    "FROM code_nodes WHERE kind NOT IN (SELECT value FROM json_each(?))"
     " AND name COLLATE NOCASE IN (SELECT value FROM json_each(?))"
 )
 _MATCH_PATH_SQL = (
     "SELECT node_id,kind,name,repo_id,rel_path,line,"
     "CASE WHEN kind='resolver' THEN coalesce(length(attrs),0) NOT BETWEEN 1 AND ? END "
-    "FROM code_nodes WHERE kind NOT IN ('unresolved','ui_text')"
+    "FROM code_nodes WHERE kind NOT IN (SELECT value FROM json_each(?))"
     " AND rel_path IN (SELECT value FROM json_each(?))"
 )
 _MATCH_REPO_PATH_SQL = (
     "SELECT node_id,kind,name,repo_id,rel_path,line,"
     "CASE WHEN kind='resolver' THEN coalesce(length(attrs),0) NOT BETWEEN 1 AND ? END "
-    "FROM code_nodes WHERE kind NOT IN ('unresolved','ui_text')"
+    "FROM code_nodes WHERE kind NOT IN (SELECT value FROM json_each(?))"
     " AND repo_id=? AND rel_path=?"
 )
 _BACKWARD_SQL = {
@@ -115,22 +116,30 @@ class _ImpactRun:
                 matched_rows.extend(
                     self.cur.execute(
                         _MATCH_NAME_SQL,
-                        (store._MAX_SUMMARY, msgspec.json.encode(sorted(self.targets_lower)).decode()),
+                        (
+                            store._MAX_SUMMARY,
+                            store._SEARCH_ONLY_JSON,
+                            msgspec.json.encode(sorted(self.targets_lower)).decode(),
+                        ),
                     )
                 )
             else:
-                for row in self.cur.execute(_MATCH_ALL_SQL, (store._MAX_SUMMARY,)):
+                for row in self.cur.execute(_MATCH_ALL_SQL, (store._MAX_SUMMARY, store._SEARCH_ONLY_JSON)):
                     if row[2].lower() in self.targets_lower:
                         matched_rows.append(row)
         if plain_paths:
             matched_rows.extend(
                 self.cur.execute(
                     _MATCH_PATH_SQL,
-                    (store._MAX_SUMMARY, msgspec.json.encode(plain_paths).decode()),
+                    (store._MAX_SUMMARY, store._SEARCH_ONLY_JSON, msgspec.json.encode(plain_paths).decode()),
                 )
             )
         for repo, rel in repo_paths:
-            matched_rows.extend(self.cur.execute(_MATCH_REPO_PATH_SQL, (store._MAX_SUMMARY, repo, rel)))
+            matched_rows.extend(
+                self.cur.execute(
+                    _MATCH_REPO_PATH_SQL, (store._MAX_SUMMARY, store._SEARCH_ONLY_JSON, repo, rel)
+                )
+            )
         if slash_targets:
             for node, name, prefix in self.cur.execute(
                 """SELECT node_id,name,
@@ -193,10 +202,10 @@ class _ImpactRun:
 
     def hydrate_all(self) -> None:
         for node, kind, name, unavail in self.cur.execute(
-            """SELECT node_id,kind,name,
-               CASE WHEN kind='resolver' THEN coalesce(length(attrs),0) NOT BETWEEN 1 AND ? END
-               FROM code_nodes WHERE kind NOT IN ('unresolved','ui_text')""",
-            (store._MAX_SUMMARY,),
+            "SELECT node_id,kind,name,"
+            "CASE WHEN kind='resolver' THEN coalesce(length(attrs),0) NOT BETWEEN 1 AND ? END "
+            "FROM code_nodes WHERE kind NOT IN (SELECT value FROM json_each(?))",
+            (store._MAX_SUMMARY, store._SEARCH_ONLY_JSON),
         ):
             if unavail:
                 self.unavailable.add(node)

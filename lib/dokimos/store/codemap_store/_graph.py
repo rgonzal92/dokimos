@@ -28,6 +28,7 @@ type IssueTag = tuple[str, GapTier, StatusFlag | None]
 
 FOCUS = {"fragment", "component", "store", "operation", "symbol", "function"}
 EXCLUDED = {"guard", "query_param", "storage_key", "flag", "unresolved"}
+_UNLINKED_JSON = msgspec.json.encode(sorted(EXCLUDED | store._SEARCH_ONLY_KINDS)).decode()
 _NON_EDGE = "e.kind NOT IN ('guard','flag','storage_key','query_param','import','inner')"
 _WALK = (
     "WITH RECURSIVE walk(id) AS (SELECT value FROM json_each(?) "
@@ -608,9 +609,9 @@ class SourceGraph:
         return {
             r[0]
             for r in self._conn.execute(
-                """SELECT node_id FROM code_nodes WHERE repo_id=? AND rel_path=? AND name=?
-                   AND kind NOT IN ('unresolved','guard','flag','storage_key','query_param','ui_text')""",
-                (repo, path, name),
+                "SELECT node_id FROM code_nodes WHERE repo_id=? AND rel_path=? AND name=?"
+                " AND kind NOT IN (SELECT value FROM json_each(?))",
+                (repo, path, name, _UNLINKED_JSON),
             )
         }
 
@@ -695,10 +696,9 @@ class SourceGraph:
                                  THEN json_extract(n.attrs,'$.aliases') END
                      FROM code_fts JOIN code_nodes n ON code_fts.rowid=n.node_id
                      WHERE code_fts MATCH ?
-                       AND n.kind NOT IN
-                           ('unresolved','guard','storage_key','flag','query_param','ui_text')"""
+                       AND n.kind NOT IN (SELECT value FROM json_each(?))"""
             for idx, (nid, repo, rel, kind, name, aliases_json) in enumerate(
-                cur.execute(sql, (store._MAX_SUMMARY, query))
+                cur.execute(sql, (store._MAX_SUMMARY, query, _UNLINKED_JSON))
             ):
                 if idx & 127 == 0:
                     self.check()
