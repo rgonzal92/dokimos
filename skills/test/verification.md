@@ -15,7 +15,8 @@ Read this once for ticket tests and cross-view exploration. Count the read as ov
 
 ## Saved evidence
 
-Use the launcher forms in `${CLAUDE_PLUGIN_ROOT}/skills/explain/SKILL.md` with the existing Context Packet's map.
+Use the existing Context Packet's map. If MCP is connected, use `map_query`.
+If MCP is offline, use the launcher forms in `${CLAUDE_PLUGIN_ROOT}/skills/explain/SKILL.md`.
 Count every lookup, failure and proof page toward the five above. Check cited source only for gaps,
 changes or disputed bindings within the same limits. Never grant approvals or write knowledge during a test.
 Keep reviewed requirements, code, declarations, observations and Code Leads separate. Cite each rule.
