@@ -31,6 +31,44 @@ def test_failed_measurement_omits_paths_and_parameters(
     assert path.read_text() == "failed test_example call seconds=0.137\n"
 
 
+def test_offline_profile_timings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from diagnostics import check_offline_status
+
+    path = tmp_path / "metrics"
+    monkeypatch.setenv("DOKIMOS_TEST_METRICS", str(path))
+    clock = iter([1.0, 1.023, 2.0, 2.137]).__next__
+    run = Mock(return_value=subprocess.CompletedProcess(["dokimos"], 1, "BUSY. Private /path", ""))
+    check_offline_status("default", "BUSY. Private", clock, run)
+    with pytest.raises(AssertionError, match="137.0 ms"):
+        check_offline_status("shared", "BUSY", clock, run)
+    assert path.read_text() == "offline default BUSY seconds=0.023\noffline shared BUSY seconds=0.137\n"
+
+
+def test_timing_summary(tmp_path: Path) -> None:
+    path = tmp_path / "metrics"
+    path.write_text(
+        "guard seconds=0.015\n"
+        "offline default MISSING seconds=0.023\n"
+        "offline shared UNCHECKED seconds=0.036\n"
+        "offline default LOCK_PRESENT seconds=0.137\n"
+        "offline shared BUSY seconds=0.098\n"
+        "offline shared /private seconds=1\n"
+        "guard seconds=0.025\n"
+    )
+    awk = shutil.which("awk")
+    assert awk
+    summary = subprocess.run(  # noqa: S603 - same awk script as CI
+        [awk, "-f", runner.ROOT / "tests/summarize.awk", path], capture_output=True, text=True, check=True
+    )
+    assert summary.stdout.splitlines() == [
+        "- Saved Profile (default) MISSING — 23.0 ms",
+        "- Saved Profile (shared) UNCHECKED — 36.0 ms",
+        "- Saved Profile (default) LOCK_PRESENT — 137.0 ms",
+        "- Saved Profile (shared) BUSY — 98.0 ms",
+        "- guard — 2 calls, 20.0 ms average, 25.0 ms maximum",
+    ]
+
+
 def test_selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     tests = tmp_path / "tests"
     tests.mkdir()

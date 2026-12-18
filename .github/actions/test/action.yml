@@ -36,23 +36,13 @@ runs:
         command -v xauth
         DOKIMOS_VISIBLE_TESTS=1 xvfb-run -a -s "-screen 0 1280x720x24 -nolisten tcp" \
           .venv/bin/python tests/run_parallel.py --hosted "$GROUP"
-    - name: Summarize guard and CLI timings
+    - name: Summarize guard, CLI and offline Saved Profile timings
       if: always()
       shell: bash
       run: |
         metrics="$RUNNER_TEMP/test-metrics.txt"
         if [[ -f "$metrics" ]]; then
-          awk -F '[ =]' '
-            /^(guard|cli) seconds=/ {
-              count[$1]++
-              total[$1] += $3
-              if ($3 > peak[$1]) peak[$1] = $3
-            }
-            END {
-              for (name in count)
-                printf "- %s — %d calls, %.1f ms average, %.1f ms maximum\n", name, count[name], 1000*total[name]/count[name], 1000*peak[name]
-            }
-          ' "$metrics" >> "$GITHUB_STEP_SUMMARY"
+          awk -f tests/summarize.awk "$metrics" >> "$GITHUB_STEP_SUMMARY"
         fi
     - name: Combine coverage
       if: inputs.group == 'coverage'
