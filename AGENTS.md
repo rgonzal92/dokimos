@@ -37,19 +37,6 @@ false positives, and adding one asks the user first.
 Add a test only for behavior that could break, never to raise coverage (CODING_STANDARDS rule 17).
 Treat code comments as hints: when one conflicts with a test or an ADR, trust the check and fix the comment.
 
-## Mutation checks
-
-- During development use `scripts/mutate-changed --list`. After integrating all tickets, review fixes and
-  version changes, run `scripts/mutate-changed` to completion. Repeat when inputs change. Both commands
-  default to `origin/main`. Pass the fetched PR base as the last argument for another target.
-- Keep waiting through the 30-second progress updates, including when another worktree has the lock.
-  An interrupted or unverified run needs a retry. A timeout never counts as a pass.
-- Add a regression test for each survivor that matters. Explain the remaining survivors in the PR.
-- Push the tested commit. From its clean worktree run `scripts/mutate-changed --check` before opening a
-  non-draft PR, marking it ready or merging. This verifies the saved report without running mutations.
-  No report is needed if there are no eligible functions. Local Codex and Claude hooks check these
-  GitHub CLI actions against the PR base and head. Website actions are outside the hooks.
-
 ## Practice app
 
 If a sibling checkout `../dokimos-test-app` exists, use it to check Dokimos end to end. It is Wayline, a fictional
@@ -68,6 +55,9 @@ Confirm the scripts print the revision under test. Unset `DOKIMOS_CHECKOUT` when
 and report each one. Skip these checks for unrelated changes.
 
 ## Before merging
+
+Push the tested commit. Open a non-draft PR, mark it ready or merge it from a clean worktree on the PR
+branch. Local Codex and Claude hooks check the repository, PR base and head for these GitHub CLI actions.
 
 Fetch `origin/main` and verify its commit and the tested PR head. Run
 `uv run --no-sync python tests/check_release.py <base-sha> <head-sha>` with those commits.

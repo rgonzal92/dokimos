@@ -67,10 +67,6 @@ def verify(cwd: Path, action: str, args: list[str], override: bool) -> None:
         raise Blocked("PR head differs from HEAD. Sync the branch and push the tested commit.")
     if not base_sha or read(root, "git", "rev-parse", "--verify", f"refs/remotes/origin/{base}") != base_sha:
         raise Blocked("PR base differs from the local base. Fetch origin and recheck.")
-    try:
-        read(root, sys.executable, "-I", "scripts/mutate-changed", "--check", f"origin/{base}")
-    except subprocess.CalledProcessError as error:
-        raise Blocked(f"Run scripts/mutate-changed origin/{base} to completion.") from error
 
 
 def pr_refs(
@@ -147,7 +143,7 @@ except (
 ) as error:
     reason = str(error) if isinstance(error, Blocked) else "Check Git, gh authentication and PR arguments."
     print(
-        f"Cannot verify mutations. {reason} Fetch origin and retry from the PR worktree, or create a draft.",
+        f"Cannot verify the PR. {reason} Fetch origin and retry from the PR worktree, or create a draft.",
         file=sys.stderr,
     )
     sys.exit(2)

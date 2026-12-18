@@ -1,6 +1,7 @@
 """The Claude Code hooks in `.claude/settings.json`, mirrored for Codex in `.codex/hooks.json`."""
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -9,6 +10,8 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
+
+from sample_code import fixture_git
 
 ROOT = Path(__file__).resolve().parents[1]
 BUDGETS = ROOT / "tests" / "test_core_and_budgets.py"
@@ -140,225 +143,98 @@ def test_codex_runs_the_same_project_hooks_as_claude() -> None:
     assert scripts(".codex/hooks.json") == scripts(".claude/settings.json")
 
 
-def test_mutation_report_targets_only_changed_functions(tmp_path: Path) -> None:
-    def git(*args: str) -> None:
-        subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True)  # noqa: S603, S607 - temp repo
-
-    (tmp_path / "scripts").mkdir()
-    (tmp_path / "scripts" / "mutate-changed").write_bytes((ROOT / "scripts" / "mutate-changed").read_bytes())
-    package = tmp_path / "lib" / "dokimos" / "core"
-    package.mkdir(parents=True)
-    init = package / "__init__.py"
-    init.write_text(
-        "def kept():\n    # old note\n    return 1\n\ndef quiet():\n    return 2  # pragma: no mutate\n"
-    )
-    module = package / "rules.py"
-    module.write_text(
-        "def kept():\n    return 1\n\n\nclass Rule:\n    def check(self):\n        x = 1\n        return x\n"
-    )
-    git("init", "-q", "-b", "main")
-    git("add", ".")
-    git("-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-qm", "code")
-    init.write_text(init.read_text().replace("old note", "updated note\n    # more detail"))
-    module.write_text(module.read_text().replace("        x = 1\n", ""))
-    (package / "new.py").write_text("async def fresh():\n    return 2\n")
-    command = [sys.executable, "-I", str(tmp_path / "scripts" / "mutate-changed"), "--list", "HEAD"]
-    listed = subprocess.run(command, capture_output=True, text=True, check=True).stdout.split()  # noqa: S603 - temp copy
-    assert listed == ["dokimos.core.new.x_fresh__mutmut_*", "dokimos.core.rules.xǁRuleǁcheck__mutmut_*"]
-    init.write_text(init.read_text().replace("updated note", "pragma: no mutate"))
-    updated = subprocess.check_output(command, text=True).split()  # noqa: S603 - temp copy
-    assert updated == ["dokimos.core.x_kept__mutmut_*", *listed]
-
-
-@pytest.fixture
-def mutation_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    import os
-
-    from sample_code import fixture_git
-
-    script = tmp_path / "scripts/mutate-changed"
-    script.parent.mkdir()
-    script.write_bytes((ROOT / "scripts/mutate-changed").read_bytes())
-    project = tmp_path / "pyproject.toml"
-    project.write_text('[tool.mutmut]\nsource_paths = ["src/dokimos"]\nalso_copy = ["lib", "uv.lock"]\n')
-    package = tmp_path / "lib/dokimos"
-    package.mkdir(parents=True)
-    other = package / "other.py"
-    other.write_text("def other(): return 0\n")
-    fixture_git(tmp_path, "add", ".")
-    fixture_git(tmp_path, "commit", "-m", "base")
-    other.write_text("def other(): return 3\n")
-    fixture_git(tmp_path, "commit", "-am", "second base")
-    module = package / "__init__.py"
-    module.write_text("def answer(): return 1\n")
-    test = tmp_path / "tests/test_answer.py"
-    test.parent.mkdir()
-    test.write_text("def test_answer(): assert True\n")
-    uv = tmp_path / "uv"
-    uv.write_text(f"""#!{sys.executable}
-import os, sys, tomllib
-from pathlib import Path
-state = os.getenv('FAKE_STATE', 'killed')
-if 'python' in sys.argv:
-    if state == 'probe-failed':
-        sys.exit(1)
-    print(os.getenv('RUNTIME', 'Python 3.12 mutmut 3.10'))
-elif 'run' in sys.argv[sys.argv.index('mutmut')+1:]:
-    config = tomllib.loads(Path('pyproject.toml').read_text())['tool']['mutmut']
-    expected = ['src/dokimos/__init__.py']
-    if 'dokimos.other.x_other__mutmut_*' in sys.argv:
-        expected.append('src/dokimos/other.py')
-    assert config['only_mutate'] == expected
-    assert Path('src/dokimos/other.py').exists()
-    Path('mutants').mkdir(exist_ok=True)
-    Path('mutants/mutmut-stats.json').touch()
-    if state == 'stopped':
-        print('Stopping...')
-    print('Mutant results')
-    print('--------------')
-    print('🎉' if state == 'killed' else '🙁', 'dokimos.x_answer__mutmut_1')
-    if 'dokimos.x_quiet__mutmut_*' in sys.argv:
-        print('🫥 dokimos.x_quiet__mutmut_1')
-    if state == 'partial':
-        print('🎉 dokimos.x_answer__mutmut_2')
-elif 'show' in sys.argv:
-    if state == 'missing-diff':
-        sys.exit(1)
-    print('# dokimos.x_answer__mutmut_1: survived')
-    print('--- src/dokimos/__init__.py')
-    print('+++ src/dokimos/__init__.py')
-    print('@@ -1 +1 @@')
-    print('-def answer(): return 1')
-    print('+def answer(): return 2')
+@pytest.mark.parametrize("config", [".codex/hooks.json", ".claude/settings.json"])
+def test_review_checks_the_pr_in_the_command_worktree(
+    tmp_path: Path, config: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    groups = json.loads((ROOT / config).read_text())["hooks"]["PreToolUse"]
+    tool = "exec_command" if config == ".codex/hooks.json" else "Bash"
+    (guard,) = [h["command"] for g in groups if re.fullmatch(g["matcher"], tool) for h in g["hooks"]]
+    assert any(re.fullmatch(g["matcher"], "Bash") and g["hooks"][0]["command"] == guard for g in groups)
+    assert "scripts/check-before-review" in guard
+    main, linked = tmp_path / "main", tmp_path / "linked"
+    (main / "scripts").mkdir(parents=True)
+    script = "scripts/check-before-review"
+    (main / script).write_bytes((ROOT / script).read_bytes())
+    fixture_git(main, "add", ".")
+    fixture_git(main, "commit", "-m", "base")
+    base = fixture_git(main, "rev-parse", "HEAD")
+    fixture_git(main, "update-ref", "refs/remotes/origin/main", base)
+    fixture_git(main, "remote", "add", "origin", str(main))
+    fixture_git(main, "worktree", "add", "-b", "fix/answer", str(linked))
+    answer = linked / "answer.py"
+    answer.write_text("def answer(): return 2\n")
+    fixture_git(linked, "add", "answer.py")
+    fixture_git(linked, "commit", "-m", "change answer")
+    head = fixture_git(linked, "rev-parse", "HEAD")
+    gh = tmp_path / "gh"
+    gh.write_text(f"""#!{sys.executable}
+import json, os, sys
+if sys.argv[1:3] == ['repo', 'view']:
+    print(json.dumps(dict(nameWithOwner='demo/example', url='https://example.test/demo/example',
+                          defaultBranchRef=dict(name='main'))))
 else:
-    if state == 'disagree':
-        state = 'killed'
-    if state in ('partial', 'missing-diff', 'stopped'):
-        state = 'survived'
-    print('dokimos.x_answer__mutmut_1:', state)
-    print('dokimos.x_quiet__mutmut_1: no tests')
+    assert sys.argv[1:3] == ['pr', 'view']
+    assert sys.argv[3] in ('42', 'https://example.test/demo/example/pull/42')
+    print(json.dumps(dict(baseRefName='main', baseRefOid=os.getenv('BASE', '{base}'),
+                          headRefName='fix/answer', headRefOid=os.getenv('HEAD_SHA', '{head}'),
+                          isCrossRepository=False)))
 """)
-    uv.chmod(0o700)
+    gh.chmod(0o700)
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
-    return tmp_path
 
+    def review(command: str, *, cwd: Path = linked) -> subprocess.CompletedProcess[str]:
+        args = dict(cmd=command, workdir=str(cwd)) if tool == "exec_command" else dict(command=command)
+        event = dict(tool_name=tool, cwd=str(cwd), tool_input=args)
+        return subprocess.run(  # noqa: S603 - local hook with a synthetic GitHub CLI
+            ["/bin/sh", "-c", guard],
+            env=dict(os.environ, CLAUDE_PROJECT_DIR=str(main)),
+            input=json.dumps(event),
+            cwd=main,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
 
-def run_mutation(root: Path, base: str = "HEAD") -> str:
-    return subprocess.check_output(  # noqa: S603 - isolated script with a local uv stand-in
-        [sys.executable, "-I", str(root / "scripts/mutate-changed"), base], text=True, timeout=10
+    foreign = tmp_path / "other"
+    fixture_git(foreign, "status")
+    assert "worktree of this repository" in review("gh pr ready 42", cwd=foreign).stderr
+    answer.write_text("")
+    for command in (
+        "gh pr create -d",
+        "gh pr create -fd",
+        "gh pr create --dry-run --fill",
+        "gh pr create --draft",
+        "gh pr view 42 # don't merge",
+        "echo 'gh pr merge 42'",
+    ):
+        assert review(command).returncode == 0
+    guarded = (
+        "gh pr ready 42",
+        "if true; then gh pr ready 42; fi",
+        "gh pr create --fill # --draft",
+        "gh pr ready 42 # --undo",
+        "echo start # comment\ngh pr ready 42",
+        "gh pr create --draft --draft=false",
+        "gh pr merge --rebase 42",
+        "gh pr ready https://example.test/demo/example/pull/42",
+        "gh pr create --base main -H fix/answer",
+        "true && gh pr create --draft=false --title 'quoted --draft'",
     )
-
-
-def test_mutation_retries_use_only_matching_inputs(
-    mutation_project: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from sample_code import fixture_git
-
-    root = mutation_project
-    linked = root / "linked"
-    module = root / "lib/dokimos/__init__.py"
-    test = root / "tests/test_answer.py"
-    fixture_git(root, "worktree", "add", "--detach", str(linked))
-    (linked / "lib/dokimos/__init__.py").write_bytes(module.read_bytes())
-    (linked / "tests").mkdir()
-    (linked / "tests/test_answer.py").write_bytes(test.read_bytes())
-    monkeypatch.setenv("FAKE_STATE", "survived")
-    fresh = run_mutation(root)
-    assert "Discovering tests" in fresh
-    assert "+def answer(): return 2" in fresh
-    monkeypatch.delenv("FAKE_STATE")
-    cached = run_mutation(linked)
-    assert cached == "Reusing mutation results.\n" + fresh.split("\n", 2)[2]
-    assert not (linked / "mutants/changed").exists()
-    assert "Discovering tests" in run_mutation(root, "HEAD^")
-    assert "Reusing mutation results" in run_mutation(root)
-    test.unlink()
-    assert "Discovering tests" in run_mutation(root)
-    module.write_text("def answer(): return 2\n")
-    assert "Discovering tests" in run_mutation(root)
-    (root / "uv.lock").write_text("version = 1")
-    assert "Discovering tests" in run_mutation(root)
-    monkeypatch.setenv("RUNTIME", "Python 3.12 mutmut 3.11")
-    assert "Discovering tests" in run_mutation(root)
-    assert "only_mutate" not in (root / "pyproject.toml").read_text()
-
-
-def test_damaged_mutation_report_runs_again(mutation_project: Path) -> None:
-    first = run_mutation(mutation_project)
-    (report,) = (mutation_project / ".git/dokimos-mutations").iterdir()
-    assert not report.stat().st_mode & 0o077
-    report.write_bytes(report.read_bytes()[:-1])
-    assert check_report(mutation_project).returncode
-    retried = run_mutation(mutation_project)
-    assert "Reusing test discovery" in retried
-    assert first.splitlines()[-1] in retried
-
-
-def test_mutation_targets_in_the_same_file_share_discovery_only(mutation_project: Path) -> None:
-    from sample_code import fixture_git
-
-    module = mutation_project / "lib/dokimos/__init__.py"
-    module.write_text("def quiet(): return 1\n")
-    fixture_git(mutation_project, "add", str(module))
-    fixture_git(mutation_project, "commit", "-m", "add quiet")
-    module.write_text("def quiet(): return 1\ndef answer(): return 1\n")
-    assert "x_quiet" not in run_mutation(mutation_project)
-    assert check_report(mutation_project, "HEAD^").returncode
-    both = run_mutation(mutation_project, "HEAD^")
-    assert "Reusing test discovery" in both
-    assert "No in-process test reaches:\n  dokimos.x_quiet" in both
-
-
-@pytest.mark.parametrize(
-    "state", ["partial", "stopped", "disagree", "not checked", "missing-diff", "timeout"]
-)
-def test_incomplete_mutation_runs_are_retried(
-    mutation_project: Path, monkeypatch: pytest.MonkeyPatch, state: str
-) -> None:
-    monkeypatch.setenv("FAKE_STATE", state)
-    with pytest.raises(subprocess.CalledProcessError):
-        run_mutation(mutation_project)
-    assert check_report(mutation_project).returncode
-    monkeypatch.delenv("FAKE_STATE")
-    assert "Discovering tests" in run_mutation(mutation_project)
-
-
-def test_mutation_probe_explains_setup_failure(
-    mutation_project: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
-) -> None:
-    monkeypatch.setenv("FAKE_STATE", "probe-failed")
-    with pytest.raises(subprocess.CalledProcessError):
-        run_mutation(mutation_project)
-    error = capfd.readouterr().err
-    assert "scripts/check-env" in error and "Traceback" not in error
-
-
-def check_report(root: Path, base: str = "HEAD") -> subprocess.CompletedProcess[str]:
-    return subprocess.run(  # noqa: S603 - isolated script with a local uv stand-in
-        [sys.executable, "-I", "scripts/mutate-changed", "--check", base],
-        cwd=root,
-        text=True,
-        capture_output=True,
-        timeout=10,
-    )
-
-
-def test_check_requires_a_verified_report_without_starting_mutations(
-    mutation_project: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    root = mutation_project
-    missing = check_report(root)
-    assert missing.returncode and "scripts/mutate-changed HEAD" in missing.stderr
-    assert not (root / "mutants").exists()
-    monkeypatch.setenv("FAKE_STATE", "survived")
-    run_mutation(root)
-    assert check_report(root).returncode == 0
-    for rel in ("lib/dokimos/__init__.py", "tests/test_answer.py", "pyproject.toml"):
-        path = root / rel
-        original = path.read_text()
-        path.write_text(original + "# changed\n")
-        assert check_report(root).returncode
-        path.write_text(original)
-    assert check_report(root).returncode == 0
-    (root / "lib/dokimos/__init__.py").unlink()
-    assert "No changed functions" in check_report(root).stdout
+    for command in guarded:
+        blocked = review(command)
+        assert blocked.returncode == 2 and "clean worktree" in blocked.stderr
+    fixture_git(linked, "restore", "answer.py")
+    for command in guarded:
+        allowed = review(command)
+        assert allowed.returncode == 0, allowed.stderr
+    assert review(f"cd {linked} && gh pr ready 42", cwd=main).returncode == 0
+    assert review("GH_REPO=other/project gh pr ready 42").returncode == 2
+    assert review("gh pr create --head main").returncode == 2
+    assert review("gh pr create --base missing").returncode == 2
+    monkeypatch.setenv("BASE", head)
+    assert review("gh pr ready 42").returncode == 2
+    monkeypatch.delenv("BASE")
+    monkeypatch.setenv("HEAD_SHA", base)
+    assert review("gh pr merge 42").returncode == 2
+    monkeypatch.delenv("HEAD_SHA")

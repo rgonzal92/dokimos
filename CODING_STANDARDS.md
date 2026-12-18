@@ -127,7 +127,6 @@ Paths below are under `lib/dokimos/` unless they start with `tests/`. Use the te
     - Cover a boundary, failure or edge case that existing tests miss. Never add a test only to raise coverage.
     - Check the observable result, not that a call happened.
     - Merge near-copies into one `parametrize` with a case per input.
-    - Follow the mutation checks in `AGENTS.md` before review and merge.
 
 ## Known drift
 

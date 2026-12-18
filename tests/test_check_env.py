@@ -42,7 +42,7 @@ def test_incomplete_environment(tmp_path: Path) -> None:
 def synthetic_environment(env: Path) -> Path:
     venv.EnvBuilder(symlinks=True).create(env)
     tools = env / "bin"
-    for tool in ("pytest", "ruff", "mypy", "pylint", "vulture", "mutmut", "dokimos"):
+    for tool in ("pytest", "ruff", "mypy", "pylint", "vulture", "dokimos"):
         (tools / tool).symlink_to("/bin/true")
     return tools
 
