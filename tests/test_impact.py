@@ -686,3 +686,88 @@ def test_storage_editor_must_write_the_same_storage_area(tmp_path: Path) -> None
             impact = compute_impact(conn, cfg, "/orders")
             for text in ("\n".join(impact.prerequisites), explain(conn, cfg, "/orders")):
                 assert ("Possible editor /invoices" in text) == (area == "localStorage"), text
+
+
+def test_shared_parent_input_cites_one_call_without_adding_pages(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    (tmp_path / "web/App.tsx").write_text("""function readThreshold(){return 5}
+function canManageAlarms(){return true}
+function audit(){return 0}
+function Devices(){return null}
+function Alarms(){return null}
+function Direct(){return readThreshold()}
+function ModulePage(){
+  const threshold = readThreshold()
+  const unused = audit()
+  return <Routes>
+    <Route path="/devices" element={<Devices limit={threshold}/>}/>
+    <Route path="/alarms" element={<Alarms limit={threshold} canManage={canManageAlarms()}/>}/>
+    <Route path="/direct" element={<Direct/>}/>
+  </Routes>
+}""")
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        for target, expected in (
+            ("readThreshold", ["/direct"]),
+            ("canManageAlarms", ["/alarms"]),
+            ("audit", []),
+        ):
+            result = compute_impact(conn, cfg, target)
+            assert [p.route_pattern for p in result.pages] == expected and not result.more
+            if target != "readThreshold":
+                assert "Possible input" not in str(result.chain)
+    for mode in ("impact", "context"):
+        output = command(tmp_path, mode, "readThreshold")
+        assert output.count("Possible input") == 1, output
+        assert "Possible input threshold from readThreshold in ModulePage (web:App.tsx:8)" in output
+
+
+def test_parent_input_follows_a_returned_state_field_only(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    (tmp_path / "web/State.tsx").write_text("""function readLimit(){return 5}
+function unrelated(){return 1}
+function View(){return null}
+function Shell({other}){
+  const [page, setPage] = useState(() => {
+    const limit = readLimit()
+    const ignored = unrelated()
+    const skipped = omitted()
+    return {limit, ignored}
+  })
+  return <Routes>
+    <Route path="/one" element={<View limit={page.limit} unused={other.ignored} foo={page.skipped}/>}/>
+    <Route path="/two" element={<View limit={page.limit} unused={other.ignored} foo={page.skipped}/>}/>
+  </Routes>
+}
+function omitted(){return false}""")
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        result = compute_impact(conn, cfg, "readLimit")
+        assert not result.pages and not result.more
+        assert "Possible input limit from readLimit in Shell (web:State.tsx:6)" in result.chain
+        for helper in ("unrelated", "omitted"):
+            assert "Possible input" not in str(compute_impact(conn, cfg, helper).chain)
+
+
+def test_parent_input_is_masked_and_bounded(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    (tmp_path / "web/secret.tsx").write_text("""function loadLimit(){return 5}
+function View(){return null}
+function TokenPanel(){
+  const first = loadLimit()
+  const second = loadLimit()
+  const local = forOne()
+  return <Routes>
+    <Route path="/one" element={<View x={first} y={second} a={local} b={local}/>}/>
+    <Route path="/two" element={<View x={first} y={second}></View>}/>
+  </Routes>
+}
+function forOne(){return 1}""")
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        chain = compute_impact(conn, cfg, "loadLimit").chain
+        assert [line for line in chain if line.startswith("Possible input")] == [
+            "Possible input first from loadLimit in [withheld] ([withheld])"
+        ]
+        assert "Gap: additional parent inputs omitted" in chain
+        assert "Possible input" not in str(compute_impact(conn, cfg, "forOne").chain)

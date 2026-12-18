@@ -27,7 +27,7 @@ from dokimos.store.codemap_store import SyncResult as SyncResult
 
 type GitRunner = Callable[..., str | None]
 
-EXTRACTION_REVISION = 7
+EXTRACTION_REVISION = 8
 _GIT_INPUTS = ("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ".")
 _HISTORY = ("log", "--since=30 days ago", "--format=", "--name-only", "-z", "--relative", "--", ".")
 SKIP = {".git", ".dokimos", "node_modules", "dist", "build", "bin", "obj", ".venv"}

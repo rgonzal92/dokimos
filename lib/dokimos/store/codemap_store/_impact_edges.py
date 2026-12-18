@@ -4,6 +4,7 @@ import sqlite3
 from collections import defaultdict
 from collections.abc import Iterable
 
+from dokimos.core.sanitize import shown
 from dokimos.store import codemap_store as store
 
 _SHARED_CONSUMERS = 5
@@ -31,6 +32,29 @@ _CALLERS = """SELECT n.node_id FROM code_nodes n NOT INDEXED
     WHERE n.node_id IN (SELECT value FROM json_each(?)) AND n.kind='function'
     AND EXISTS (SELECT 1 FROM code_edges e WHERE e.dst=n.node_id AND e.kind IN ('call','event') AND """
 _COMMON = _CALLERS + _RESOLVED + " GROUP BY e.src LIMIT 1 OFFSET ?)"
+_INPUT = """SELECT p.name,p.repo_id,p.rel_path,h.name,
+              json_extract(f.value,'$.binding'),json_extract(f.value,'$.line')
+       FROM code_edges e JOIN code_nodes p NOT INDEXED ON p.node_id=e.src
+       JOIN code_nodes h ON h.node_id=e.dst,
+            json_each(p.attrs,'$.effects') f
+       WHERE e.dst IN (SELECT value FROM json_each(?)) AND e.kind='call'
+         AND p.kind='component' AND length(p.attrs) BETWEEN 1 AND ?
+         AND json_extract(f.value,'$.shared_input') AND json_extract(f.value,'$.subject')=h.name AND """
+_FIRST_INPUT = _INPUT + _RESOLVED + " ORDER BY p.repo_id,p.rel_path,p.line,f.key LIMIT 2"
+
+
+def possible_inputs(cur: sqlite3.Cursor, helpers: set[int]) -> set[str]:
+    if not helpers:
+        return set()
+    rows = cur.execute(_FIRST_INPUT, (store._ids(helpers), store._MAX_SUMMARY)).fetchall()
+    if not rows:
+        return set()
+    parent, repo, path, helper, binding, line = rows[0]
+    anchor = shown(f"{repo}:{path}:{line}")
+    notes = {f"Possible input {shown(binding)} from {shown(helper)} in {shown(parent)} ({anchor})"}
+    if len(rows) > 1:
+        notes.add("Gap: additional parent inputs omitted")
+    return notes
 
 
 class Walk:

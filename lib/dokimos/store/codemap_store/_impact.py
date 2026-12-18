@@ -92,7 +92,6 @@ class _ImpactRun:
 
     def match_targets(self) -> None:
         definitions: dict[str, set[int]] = defaultdict(set)
-        slash_targets = [x for x in self.targets if x.startswith("/")]
         path_names = [x for x in self.names if not x.startswith("/")]
         repo_paths = [x.split(":", 1) for x in path_names if ":" in x]
         plain_paths = [x for x in path_names if ":" not in x]
@@ -110,7 +109,7 @@ class _ImpactRun:
                     _MATCH_REPO_PATH_SQL, (store._MAX_SUMMARY, store._SEARCH_ONLY_JSON, repo, rel)
                 )
             )
-        if slash_targets:
+        if slash_targets := [x for x in self.targets if x.startswith("/")]:
             for node, name, prefix in self.cur.execute(
                 """SELECT node_id,name,
                    CASE WHEN length(attrs) BETWEEN 1 AND ? THEN json_extract(attrs,'$.owner') END
@@ -145,6 +144,7 @@ class _ImpactRun:
                 self.start.add(node)
                 keys = (low, path.lower(), f"{repo}:{path}".lower())
                 self.order[node] = min(self.first.get(k, len(self.targets)) for k in keys)
+        self.notes |= edges.possible_inputs(self.cur, self.hidden_helpers)
         self.competing = {i for group in definitions.values() if len(group) > 1 for i in group}
         for node in self.competing:
             self.labels[node] += f" ({self.anchors[node]})"

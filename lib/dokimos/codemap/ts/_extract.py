@@ -145,7 +145,6 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
         result.append(item)
     declared = {item.name for item in owners.values()}
     module_symbol, has_imports = Symbol("module", "module", 1), bool(imports)
-    has_route_wrappers = bool(bindings.routes)
     has_scopes = bool(scopes)
     computed: set[int] = set()
 
@@ -171,6 +170,7 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
             item.effects.append(fact)
 
     texts, controls = list[Symbol](), _controls.Controls()
+    inputs = behavior.RouteInputs()
 
     def add_text(text: str, found: SgNode) -> None:
         text = _controls.public_text(text)
@@ -229,13 +229,14 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
             if not skip_route:
                 found_route = (
                     behavior.route_info(node, bindings.routes)
-                    if tname == "Route" or (has_route_wrappers and tname in bindings.routes)
+                    if tname == "Route" or tname in bindings.routes
                     else None
                 )
                 if found_route:
                     route_matched = True
                     line = node.range().start.line + 1
                     path, branches, note = found_route
+                    inputs.render(node, path)
                     route = Symbol("route", path, line)
                     if note:
                         route.issues.append(note)
@@ -256,15 +257,6 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
                     controls.add(owner, node, tname)
             if has_owner and tname and tname[0].isupper() and not package_import(imports.get(tname, "")):
                 line = node.range().start.line + 1
-                ntext = node.text()
-                if "{" in ntext:
-                    bound = " ".join(
-                        behavior.identifier(n.text())
-                        for n in node.find_all(kind="identifier")
-                        if in_jsx_expr or n.inside(kind="jsx_expression")
-                    )[:256]
-                else:
-                    bound = behavior.identifier(tname.partition(".")[0])[:256] if in_jsx_expr else ""
                 emit(
                     owner,
                     Effect(
@@ -272,7 +264,7 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
                         "renders",
                         behavior.identifier(imports.get(tname, tname).rpartition("#")[-1]),
                         when=format_when(cond_parts),
-                        binding=bound,
+                        binding=behavior.render_binding(node, tname, in_jsx_expr),
                     ),
                     cond_members,
                 )
@@ -349,6 +341,7 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
                     result.append(Symbol("storage_key", fact.subject, line))
                 if fact and fact.action in {"calls", "requests"} and call_binding:
                     fact.binding = call_binding
+                    inputs.remember(owner, node, fact)
                 emit(owner, fact, cond_members)
                 if fact and fact.action == "sets" and event_attr:
                     owner.effects.append(

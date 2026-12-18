@@ -51,6 +51,7 @@ class Effect(msgspec.Struct, omit_defaults=True):
     binding: str = ""
     guards: tuple[str, ...] = ()
     storage: str = ""
+    shared_input: bool = False
 
     @property
     def setting_key(self) -> str:
