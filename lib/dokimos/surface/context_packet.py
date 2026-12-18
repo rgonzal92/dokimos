@@ -104,15 +104,6 @@ def _changed_repo(repo: Repo, base: str, git_fn: GitRunner) -> set[str] | None:
     return _touched_repo(repo, ("diff", "--name-only", "-z", "--relative", fork.strip()), git_fn)
 
 
-def _touched(config: WorkspaceConfig, key: str, run_git: GitRunner | None = None) -> list[str]:
-    git_fn = git if run_git is None else run_git
-    args = _touched_args(key)
-    paths: set[str] = set()
-    for repo in config.repos:
-        paths.update(_touched_repo(repo, args, git_fn))
-    return sorted(paths)
-
-
 # Filler words that would match code by chance.
 _STOPWORDS = frozenset(
     """about above after again all also and any are because been before being below but can cannot
