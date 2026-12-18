@@ -11,7 +11,7 @@ from urllib.parse import urljoin
 from dokimos.codemap.sync import GitRunner, MapChanged, git, sync_repos
 from dokimos.core import SettingsError
 from dokimos.core.config import Repo, WorkspaceConfig
-from dokimos.core.sanitize import cap_lines, evidence_text, fence
+from dokimos.core.sanitize import MAX_LINES, cap_lines, evidence_text, fence
 from dokimos.jira.client import Ticket, read_ticket, ticket_key
 from dokimos.store import codemap_store as store
 from dokimos.store import db
@@ -36,11 +36,11 @@ def _fit_rules[T](
     """Keep whole leading rules within `size` and say how many were left out."""
     shown = render or (lambda kept: [str(x) for x in kept])
     lines = [x for x in lines if x]
-    for keep in range(min(len(lines), 54), -1, -1):
+    for keep in range(min(len(lines), MAX_LINES - 1), -1, -1):
         notice = [f"{len(lines) - keep} more rules: run trace"] if keep < len(lines) else []
         out = [*shown(lines[:keep]), *notice]
-        # fence also stops at 55 lines.
-        if len(out) < 55 and len("\n".join(map(evidence_text, out))) <= size:
+        # fence also stops at MAX_LINES lines.
+        if len(out) < MAX_LINES and len("\n".join(map(evidence_text, out))) <= size:
             return out
     return []
 

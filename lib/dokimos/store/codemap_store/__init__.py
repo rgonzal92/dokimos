@@ -43,7 +43,9 @@ _LOCAL_KINDS = frozenset("guard flag storage_key query_param".split())
 _FILE_ONLY_KINDS = frozenset("component function store symbol ts_enum value".split())
 _VALUE_KINDS = frozenset({"ts_enum", "value"})
 # Rows that only help keyword search and never link to code.
-_SEARCH_ONLY_KINDS = frozenset({"unresolved", "ui_text"})
+_SEARCH_ONLY_KINDS: frozenset[str] = frozenset({"unresolved", "ui_text"})
+# Bind as `kind NOT IN (SELECT value FROM json_each(?))`.
+_SEARCH_ONLY_JSON = msgspec.json.encode(sorted(_SEARCH_ONLY_KINDS)).decode()
 _DELTA_SKIP_KINDS = frozenset({"operation", "fragment", "resolver", "registration", "api"})
 _SOURCE_EXTS = (".ts", ".tsx", ".js", ".jsx", ".cs", ".graphql", ".gql")
 _CODE_NODE_TRIGGERS = (
@@ -837,7 +839,7 @@ def _match_pool(
     matches = set()
     for n in pool:
         dest = nodes[n]
-        if dest.kind == "ui_text":
+        if dest.kind in _SEARCH_ONLY_KINDS:
             continue
         if instance and dest.kind not in {"component", "store"}:
             continue

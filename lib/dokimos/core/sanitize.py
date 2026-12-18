@@ -139,7 +139,11 @@ def mask(text: str) -> str:
     return _SECRET.sub("[masked]", clean(text))
 
 
-def cap_lines(text: str, max_lines: int = 55, max_chars: int = 6000) -> str:
+# Lines of untrusted text shown in one block at most.
+MAX_LINES = 55
+
+
+def cap_lines(text: str, max_lines: int = MAX_LINES, max_chars: int = 6000) -> str:
     if max_lines < 1 or max_chars < 1:
         raise ValueError("Output limits must be positive")
     lines = text.splitlines()
@@ -153,7 +157,7 @@ def evidence_text(text: str) -> str:
     return _TAG.sub("&lt;", mask(text))
 
 
-def fence(text: str, max_lines: int = 55, max_chars: int = 6000, *, whole_lines: bool = False) -> str:
+def fence(text: str, max_lines: int = MAX_LINES, max_chars: int = 6000, *, whole_lines: bool = False) -> str:
     safe = evidence_text(text)
     if whole_lines and len(safe) > max_chars:
         notice = "Additional lines omitted."
