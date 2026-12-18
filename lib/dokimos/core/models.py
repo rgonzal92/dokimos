@@ -67,6 +67,8 @@ class Symbol(msgspec.Struct, omit_defaults=True):
     category: str = ""
     owner: str = ""
     issues: list[str] = []
+    controls: list[tuple[Locator, str]] = []
+    frames: list[str] = []
     spreads: list[str] = []
     fragments: list[str] = []
 

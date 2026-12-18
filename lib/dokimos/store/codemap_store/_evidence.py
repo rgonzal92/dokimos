@@ -19,7 +19,7 @@ from dokimos.core.sanitize import shown as safe
 from dokimos.store import db
 
 LABEL = re.compile(r"[a-zA-Z_][a-zA-Z0-9_.-]{0,63}")
-REVISION = 8
+REVISION = 9
 PUBLISHED = "knowledge:published"
 GENERATION = "knowledge:generation"
 CODE_LEAD = "Code Lead"

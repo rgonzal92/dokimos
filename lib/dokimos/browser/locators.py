@@ -18,11 +18,17 @@ from dokimos.browser.snapshot import Snapshot
 from dokimos.core.config import WorkspaceConfig, load_config
 from dokimos.core.files import read_allowlist
 from dokimos.core.models import Locator, MacroStep, opt_str
-from dokimos.core.sanitize import fence, mask
+from dokimos.core.sanitize import NUMBER, fence, mask
 from dokimos.store import db
 from dokimos.store import navigation as nav
 
-NUMBER = re.compile(r"^[0-9]+\s+")
+
+def _selector(root: Page | FrameLocator, selector: str) -> Element:
+    if selector.startswith("label:"):
+        return root.get_by_label(selector[6:], exact=True)
+    if selector.startswith("text:"):
+        return root.get_by_text(selector[5:], exact=True)
+    return root.locator(selector)
 
 
 def require_approval(identity: tuple[object, ...], description: str) -> None:
@@ -148,7 +154,7 @@ async def _resolve(
         named = _role(frame, cached.aria_role, cached.aria_name)
         candidates.append(named)
     if cached.stable_selector:
-        candidates.append(frame.locator(cached.stable_selector))
+        candidates.append(_selector(frame, cached.stable_selector))
     if not candidates:
         raise ValueError("Missing saved identity.")
     exact = reduce(Element.and_, candidates)
@@ -182,7 +188,7 @@ async def _approved_button(
     if test_id:
         exact = exact.and_(frame_root.get_by_test_id(test_id))
     if selector:
-        exact = exact.and_(frame_root.locator(selector))
+        exact = exact.and_(_selector(frame_root, selector))
     async with _disposed(await element.element_handle()) as node:
         if await exact.count() != 1 or not await exact.evaluate("(el,ref)=>el===ref", node):
             raise ValueError("Ambiguous control.")
@@ -190,6 +196,11 @@ async def _approved_button(
     stable = msgspec.structs.replace(anchor, page_id=0, aria_name=NUMBER.sub("", name))
     require_approval((origin, route, stable), fence(f"{route} / {anchor.intent} ({name})"))
     return exact
+
+
+async def _numbered(root: Page | FrameLocator, element: Element) -> int:
+    buttons = root.get_by_role("button", name=NUMBER)
+    return await element.and_(buttons.or_(buttons.locator("*"))).count()
 
 
 async def control(
@@ -228,8 +239,8 @@ async def control(
     frame_root = _frame(view.page, cached.frame_chain) if cached else view.page
     numbered = 0
     if not ref_info or ref_info[0] == "button":
-        numbered = await element.and_(frame_root.get_by_role("button", name=NUMBER)).count()
-    if cached and can_reuse and cached.test_id and not cached.aria_name and not numbered:
+        numbered = await _numbered(frame_root, element)
+    if cached and can_reuse and (cached.test_id or cached.stable_selector) and not numbered:
         return finish(element, cached)
     test_id, dom_id = await element.evaluate("el => [el.getAttribute('data-testid'), el.id]")
     selector = "#" + dom_id if re.fullmatch(r"[a-zA-Z_][\w-]*", dom_id) else None

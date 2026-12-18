@@ -12,8 +12,10 @@ from ast_grep_py import SgNode, SgRoot
 from dokimos.codemap import ts
 from dokimos.core.files import regular_file
 from dokimos.core.models import Locator
-from dokimos.core.sanitize import mask, private
+from dokimos.core.sanitize import NUMBER, mask, private, source_locator
 from dokimos.store import codemap_store as store
+
+_SELECTORS = ("getByTestId", "getByRole", "getByLabel", "getByText", "locator")
 
 type Methods = dict[str, dict[str, str]]
 type Constants = dict[tuple[SgNode | None, str], SgNode | None]
@@ -151,47 +153,64 @@ class _Test:
         if fixed := self.imports.get(origin, {}).get(method):
             self.navigate(page, fixed)
         elif method == "goto":
-            target = page if origin in self.imports or origin != receiver else receiver
             first = self.literal(args[0], call) if args else ""
+            target = (
+                page
+                if origin in self.imports or origin != receiver or not first and receiver not in self.routes
+                else receiver
+            )
             self.navigate(target, first if re.fullmatch(r"[\w$]+", target) else "")
         elif method in ("start", "visit", "open", "navigate"):
             if args and (args[0] == "page" or args[0] in self.routes):
                 page = args.pop(0)
             self.navigate(page, self.literal(args[0], call) if args else "")
-        elif receiver in self.routes or method in ("goBack", "goForward"):
+        elif receiver in self.routes:
             self.navigate(receiver)
         elif receiver and re.fullmatch(r"[\w$]+", origin):
             self.navigate(page)
-        else:
-            for arg in args:
-                if arg in self.routes:
-                    self.navigate(arg)
+        elif (
+            method != "expect"
+            and not receiver.startswith("expect(")
+            and origin.rpartition(".")[2] not in _SELECTORS
+            and not any("." + s + "(" in receiver for s in _SELECTORS)
+        ):
+            for active in list(self.routes):
+                self.navigate(active)
 
     def control(self, call: SgNode, method: str, first: str, frames: list[str]) -> Locator | None:
-        test_id = role = name = None
+        if not first:
+            return None
+        test_id = role = name = selector = ""
         if method == "getByTestId":
             test_id = first
-        elif method == "getByRole" and (args := call.field("arguments")):
+        elif method == "getByRole":
+            role, name = first, self.role_name(call)
+        elif method in ("getByLabel", "getByText"):
+            if NUMBER.match(first.strip()) or re.search(r"\bexact\s*:\s*false|\.\.\.", call.text()):
+                return None
+            selector = ("label:" if method == "getByLabel" else "text:") + first
+        elif re.fullmatch(r"#[a-zA-Z_][\w-]*", first):
+            selector = first
+        elif match := re.fullmatch(r"""\[data-testid\s*=\s*['"]?([\w.-]+)['"]?\]""", first):
+            test_id = match[1]
+        chain = [self.literal(f[:-1].strip(), call) for f in frames if f.endswith(")")]
+        if len(chain) != len(frames) or not all(chain):
+            return None
+        return source_locator(test_id, role, name, selector, " >> ".join(chain))
+
+    def role_name(self, call: SgNode) -> str:
+        if args := call.field("arguments"):
             arguments = [n for n in args.children() if n.is_named() and n.kind() != "comment"]
             if (
                 len(arguments) != 2
                 or arguments[1].kind() != "object"
                 or re.search(r"\bexact\s*:\s*false|\.\.\.", arguments[1].text())
             ):
-                return None
-            role = first
+                return ""
             for pair in arguments[1].children():
                 if re.match(r"name\s*:", pair.text()) and (value := pair.field("value")):
-                    name = self.literal(value.text(), call)
-                    break
-        elif match := re.fullmatch(r"""\[data-testid\s*=\s*['"]?([\w.-]+)['"]?\]""", first):
-            test_id = match[1]
-        chain = [self.literal(f[:-1].strip(), call) for f in frames if f.endswith(")")]
-        if not (test_id or role and name) or len(chain) != len(frames) or not all(chain):
-            return None
-        intent = re.sub(r"\W+", "_", (test_id or f"{role}_{name}").lower()).strip("_")
-        control = Locator(0, intent, " >> ".join(chain), test_id, role, name)
-        return control if intent and mask(str(control)) == str(control) else None
+                    return self.literal(value.text(), call)
+        return ""
 
     def selector(self, call: SgNode, receiver: str, method: str, args: list[str]) -> None:
         page, *frames = receiver.split(".frameLocator(")
@@ -223,7 +242,11 @@ class _Test:
         params = callback.field("parameters") if callback else None
         self.shadow = set(re.findall(r"\w+", params.text())) if params else set()
         for call in block.find_all(kind="call_expression"):
-            if _scope(call) not in (block, callback) or not (fn := call.field("function")):
+            if _scope(call) not in (block, callback):
+                self.routes.clear()
+                self.bound.clear()
+                continue
+            if not (fn := call.field("function")):
                 continue
             receiver, _, method = fn.text().rpartition(".")
             args = _args(call)
@@ -233,7 +256,7 @@ class _Test:
             if target in self.bound:
                 owner, control = self.bound[target]
                 self.seeds.append((self.routes[owner], control))
-            elif method in ("getByTestId", "getByRole", "locator"):
+            elif method in _SELECTORS:
                 self.selector(call, receiver, method, args)
             elif not (parent := call.parent()) or parent.kind() != "member_expression":
                 self.helper(receiver, method, args, call)
