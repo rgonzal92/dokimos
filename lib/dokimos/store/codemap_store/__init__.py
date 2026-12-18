@@ -384,15 +384,6 @@ def load_sync_cursor(conn: sqlite3.Connection, *, full: bool, extraction_revisio
     )
 
 
-def load_repo_module_paths(conn: sqlite3.Connection, repo_id: str) -> set[str]:
-    return {
-        r[0]
-        for r in conn.execute(
-            "SELECT rel_path FROM indexed_files WHERE repo_id=? AND module_json LIKE '{%'", (repo_id,)
-        )
-    }
-
-
 def load_repo_module_raw(conn: sqlite3.Connection, repo_id: str, rel_path: str) -> str | None:
     row = conn.execute(
         "SELECT module_json FROM indexed_files WHERE repo_id=? AND rel_path=? AND module_json LIKE '{%'",
