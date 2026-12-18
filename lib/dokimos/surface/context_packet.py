@@ -46,15 +46,22 @@ def _fit_rules[T](
     return []
 
 
-def _candidate_rules(warning: str, impact: store.Impact, size: int) -> list[str]:
+def _candidate_rules(warning: str, impact: store.Impact, size: int, query: str) -> list[str]:
     """Candidate Rules under each shown Page. Higher-ranked Pages keep more of theirs."""
+    terms = store.words(query) - {"or"}
     groups: dict[str, list[str]] = {page.route_pattern: [] for page in impact.pages}
-    for route, line in zip(impact.rule_pages, impact.rules, strict=True):
-        groups.setdefault(route, []).append(line)
-    # Page j's rule i takes turn i + j, so each Page keeps one more rule than the next.
-    order = sorted((i + j, j, i) for j, g in enumerate(groups.values()) for i in range(len(g)))
-    routes = list(groups)
-    turns = [(routes[j], groups[routes[j]][i]) for _, j, i in order]
+    sources = impact.rule_sources or (("", "", ""),) * len(impact.rules)
+    turns = []
+    for route, line, (kind, control, path) in zip(impact.rule_pages, impact.rules, sources, strict=True):
+        group = groups.setdefault(route, [])
+        priority = kind in {"disabled", "hidden", "readOnly", "field"}
+        named = len(terms & store.words(control))
+        context = len(terms & (store.words(path.rsplit(".", 1)[0]) | store.words(route)))
+        turns.append((not (priority and (named or context)), -named if priority else 0, route, len(group)))
+        group.append(line)
+    routes = {route: j for j, route in enumerate(groups)}
+    turns.sort(key=lambda rank: (rank[0], rank[1], routes[rank[2]] + rank[3], routes[rank[2]]))
+    selected = [(route, groups[route][i]) for _, _, route, i in turns]
 
     def render(kept: list[tuple[str, str]]) -> list[str]:
         out = [warning] if warning else []
@@ -63,7 +70,7 @@ def _candidate_rules(warning: str, impact: store.Impact, size: int) -> list[str]
                 out += [route or "Other matched code", *lines]
         return out
 
-    return _fit_rules(turns, size, render)
+    return _fit_rules(selected, size, render)
 
 
 def _touched_args(key: str) -> tuple[str, ...]:
@@ -356,7 +363,7 @@ def _render(
     room = SECTIONS[1][1] - len("\n".join([*files, "Additional lines omitted.\n…"]).encode())
     files.extend(_git_gaps(gaps or [], room))
     files.extend(touched)
-    rules = _candidate_rules(map_state.warning, impact, SECTIONS[4][1])
+    rules = _candidate_rules(map_state.warning, impact, SECTIONS[4][1], query)
     prerequisites = _fit_rules([result.notice if result else "", *impact.prerequisites], SECTIONS[5][1])
     bodies = (files, pages, impact.chain, rules, prerequisites, controls, bugs)
     rest = "".join(

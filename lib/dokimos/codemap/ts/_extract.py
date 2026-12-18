@@ -179,10 +179,10 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
         if len(texts) < _TEXT_LIMIT and re.search(r"[^\W\d_]", text):
             texts.append(Symbol("ui_text", text, found.range().start.line + 1))
 
-    def add_condition(item: Symbol, found: SgNode, text: str = "") -> None:
+    def add_condition(item: Symbol, found: SgNode, text: str = "", category: str = "") -> None:
         text = text or "(" + " ".join(found.text().split()) + ")"
         item.refs.append(("guard", text))
-        result.append(Symbol("guard", text, found.range().start.line + 1))
+        result.append(Symbol("guard", text, found.range().start.line + 1, category=category))
 
     def walk(
         node: SgNode,
@@ -388,7 +388,9 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
                 attr_name = ch[0].text()
                 if attr_name in _CONTROL_STATES and (element := node.parent()):
                     state = " ".join(behavior.unwrap(ch[-1]).text().split()) if len(ch) > 1 else "true"
-                    add_condition(owner, node, f"{_controls.describe(element)} {attr_name} if {state}")
+                    add_condition(
+                        owner, node, f"{_controls.describe(element)} {attr_name} if {state}", attr_name
+                    )
                 if (
                     len(ch) >= 2
                     and attr_name.startswith("on")
