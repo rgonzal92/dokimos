@@ -15,7 +15,7 @@ claude plugin install --scope local dokimos@dokimos
 
 Start Claude Code there and run `/dokimos:setup`. If prompted, approve the Python packages. In the same conversation, enter your staging settings in one reply and review the proposed edit to `.dokimos/config.toml`. Setup checks those settings before browser sign-in. If the browser tools are disconnected, select Reconnect for Dokimos in `/mcp`.
 
-The sign-in profile in `~/.local/share/dokimos/profiles/` can retain cookies and browsing history. Keep it private.
+Before your first sign-in, setup asks once to create a private profile, let you sign in personally and load the verified session. The profile in `~/.local/share/dokimos/profiles/` can retain cookies and browsing history without OS keyring protection. In default mode with no open page, repeat setup checks saved sign-in without asking. It asks before a new login or closing an open page.
 
 For Jira, sign in to `acli`. If the Context Packet says `Ticket clipped`, use `dokimos ticket PROJ-123`
 and follow the `--page` hints. Add `--paste @file` on every page to read a local copy offline.
@@ -95,7 +95,7 @@ When you run `/dokimos:test` or `/dokimos:bug-hunt` in a new conversation, the p
 
 Continuing the same task after `/compact` keeps the current page if the connection is unchanged. Shared mode keeps the draft and checks the visible account and Agency again. You don't need to rerun setup just because you cleared the chat.
 
-If you changed browser settings while connected, save your drafts before reconnecting through `/mcp`. The running browser may still use the old settings.
+After changing browser settings, save open drafts before reconnecting through `/mcp`. In default mode with no page or a blank tab, setup can load the new settings without reconnecting.
 
 ## Keep a shared browser open (native Linux only)
 

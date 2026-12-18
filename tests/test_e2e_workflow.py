@@ -60,17 +60,7 @@ def test_plugin_contract(tmp_path: Path) -> None:
     assert LAUNCHER in setup and "allowed-tools" not in setup
     assert setup.index("--install") < setup.index("`init`") < setup.index("`doctor`")
     assert setup.index("`doctor`") < setup.index("reload_auth=false")
-    assert setup.index("View tools") < setup.index("Stop on continued mismatch")
     for rule in (
-        "scope and cursor (strings)",
-        "max_lines (integer)",
-        "find (string)",
-        "info_only (boolean)",
-        "all optional",
-        "permission to reconnect once",
-        "/mcp` → Dokimos → View tools → `browser_snapshot",
-        "match, mismatch or unknown",
-        "Never infer required fields from bullets",
         "one approval",
         "Never ask twice",
         "Never remove a lock or stop a process tree",
@@ -80,27 +70,10 @@ def test_plugin_contract(tmp_path: Path) -> None:
         "this connection",
     ):
         assert rule in setup
-    assert (
-        setup.index("`doctor`")
-        < setup.index("Doctor checks local readiness only")
-        < setup.index("failure cached")
-    )
-    assert setup.index("failure cached") < setup.index("permission to reconnect once") < setup.index("/mcp")
-    assert "Offline map queries remain available" in setup
-    assert setup.index("/mcp") < setup.index("Recheck all three") < setup.index("Stop if declined, missing")
-    assert "duplicate or uncertain" in setup and "Never poll" in setup
-    assert setup.index("Stop if declined, missing") < setup.index("permission to close")
-    assert setup.index("permission to close") < setup.index("reload_auth=false") < setup.rindex("/mcp")
-    assert setup.rindex("/mcp") < setup.index("Stop on continued mismatch")
-    assert setup.index("Stop on continued mismatch") < setup.index("auth status --live")
     for step in ("`init`", "`doctor`", "`auth login`", "`auth status --live`", "/mcp", "browser_reset"):
         assert step in setup
     assert "doctor --jira" in setup and "usage:" in command(tmp_path, "doctor", "--jira", "--help")
-    assert setup.index("keyring") < setup.index("explicit permission") < setup.index("`auth login`")
     assert "Never remove a lock" in setup and "symlinks" in setup.lower()
-    login = setup.index("`auth login`")
-    assert setup.index("auth status --live") < login < setup.rindex("auth status --live")
-    assert setup.rindex("auth status --live") < setup.index("reload_auth=true")
     for skill in ("setup", "run", "bug-hunt"):
         rules = (ROOT / "skills" / skill / "SKILL.md").read_text()
         assert (
@@ -204,6 +177,66 @@ def test_setup_installation() -> None:
     assert "browser executable" in local and "native Linux" in local
 
 
+def test_setup_reconnect_before_new_conversation() -> None:
+    setup = (ROOT / "skills/setup/SKILL.md").read_text().split("## 3.")[1]
+    checks, fallback = setup.split("Only on build mismatch or tool error")
+    assert checks.index("Doctor checks local readiness only") < checks.index("info_only=true alone")
+    assert "matching build hashes" in checks and "installed=match" in checks
+    assert "View tools" not in checks
+    reasons, retry = checks.split("permission to reconnect once")
+    assert "absent" in reasons and "failure is cached" in reasons and "--install" in reasons
+    assert "settings=changed" in reasons and "only on `page=open` or `page=unknown`" in reasons
+    assert "drafts and session-only sign-in" in reasons
+    assert retry.index("/mcp") < retry.index("Reconnect") < retry.index("Recheck all three")
+    assert retry.index("Recheck all three") < retry.index("new conversation")
+    assert "Stop if declined, missing, duplicate or uncertain" in retry
+    assert "Never poll" in retry and "Offline map queries remain available" in retry
+    for rule in (
+        "/mcp` → Dokimos → View tools → `browser_snapshot",
+        "match, mismatch or unknown",
+        "scope and cursor (strings)",
+        "max_lines (integer)",
+        "find (string)",
+        "info_only (boolean)",
+        "all optional",
+        "Never infer required fields from bullets",
+    ):
+        assert rule in fallback
+    assert fallback.index("View tools") < fallback.index("Stop on continued mismatch")
+    assert fallback.index("Stop on continued mismatch") < fallback.index("reload_auth=false")
+
+
+def test_setup_sign_in_consent() -> None:
+    setup = (ROOT / "skills/setup/SKILL.md").read_text().split("## 3.")[1]
+    quiet, rest = setup.split("On `page=open` or `page=unknown`")
+    assert "doctor" in quiet and "Saved Profile" in quiet
+    assert "BUSY" in quiet and "LOCK_PRESENT" in quiet and "Never force release" in quiet
+    assert "On `page=none` or `page=blank` skip the close prompt and temporary reset" in quiet
+    assert "On BUSY stop unless the Info-only Check confirms `profile=owned`" in quiet
+    owned = quiet.split("On blank with `profile=owned`")[1]
+    assert "without a live check" in owned and "settings=changed" in owned
+    assert quiet.index("MISSING") < quiet.index("skip the live check") < quiet.index("keyring")
+    prompt, sign_in = rest.split("reload_auth=false")
+    assert "drafts" in prompt and "visible browser" in prompt and "ask once" in prompt
+    assert "login" in prompt and "reload" in prompt
+    before, login = sign_in.split("`auth login`")
+    assert "UNCHECKED" in before and "headless" in before and "without asking" in before
+    assert setup.count("auth status --live") == before.count("auth status --live") == 1
+    assert before.index("EXPIRED") < before.index("explicit permission") < before.index("reload")
+    assert "personally" in login and "VALID after closing" in login
+    assert login.index("VALID after closing") < login.index("reload_auth=true")
+    assert "without asking again" in login
+
+
+def test_setup_switches_only_to_the_approved_agency() -> None:
+    setup = (ROOT / "skills/setup/SKILL.md").read_text().split("Verify visible sign-in")[1]
+    approved, manual = setup.split("Without Standing Approval")
+    assert approved.index("active selection") < approved.index("[standing_approval].agency")
+    assert "switch" in approved and "exact unique visible name" in approved
+    assert "authorize" in manual and "Re-read independently" in manual
+    assert "missing, duplicated or uncertain" in manual and "BLOCKED" in manual
+
+
 def test_setup_verification_scope() -> None:
     setup = (ROOT / "skills/setup/SKILL.md").read_text()
     before = setup.split("reload_auth=false")[0]
@@ -211,7 +244,6 @@ def test_setup_verification_scope() -> None:
     assert "conversation switch invalidates prior verification" in before
     assert "Never start setup or check status solely for a new task, restart or `/clear`" in before
     assert "Do not reset a healthy shared page just to reconnect" in before
-    assert before.index("settings may have changed") < before.index("permission to reconnect once")
     assert "Expect one blank tab in default mode. Stop on failure or mismatch" in setup
     assert "beyond background `unassigned_graphql` pause and ask before page access" in setup
     assert "It proves no sign-in." in setup and "proves no sign-in or page state" not in setup
@@ -624,7 +656,12 @@ def test_plan_handoff() -> None:
 
 def test_verification_reference() -> None:
     guide = (ROOT / "skills/test/verification.md").read_text()
-    assert "info_only=true" in guide
+    field = guide.split("## Optional number field check")[1]
+    before, fallback = field.split("Only on build mismatch or tool error")
+    assert "consent" in before and "doctor" in before and "info_only=true alone" in before
+    assert "matching build hashes" in before and "act=field_state" in before
+    assert "View tools" not in before and "operation list" not in before
+    assert "View tools" in fallback and "browser_act" in fallback and "Stop on uncertainty" in fallback
     for phrase in (
         "If MCP is connected, use `map_query`",
         "If MCP is offline, use the launcher forms in `${CLAUDE_PLUGIN_ROOT}/skills/explain/SKILL.md`",
