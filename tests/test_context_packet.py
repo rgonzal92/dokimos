@@ -1136,12 +1136,12 @@ def test_offline_ticket_distinguishes_recent_comments_from_missing_ones(
     assert "[Comments omitted]" in full and "First\nSecond\nThird\nLast [masked]" in full
 
 
-@pytest.mark.parametrize("response", ["complete", "partial", "short-list", "timeout"])
+@pytest.mark.parametrize("response", ["complete", "partial", "short-list", "overlap", "timeout"])
 def test_full_live_ticket_reads_missing_comments_only_for_original_issue(response: str) -> None:
     fields = {
         "summary": "Delivery",
         "customfield_12345": "Show ETA",
-        "comment": {"total": 5, "comments": [{"body": "First"}]},
+        "comment": {"total": 5, "comments": [{"id": "100", "body": "First"}]},
         "issuelinks": [{"outwardIssue": {"key": "ACME-2", "fields": {"summary": "Depot"}}}],
     }
     calls = []
@@ -1154,6 +1154,8 @@ def test_full_live_ticket_reads_missing_comments_only_for_original_issue(respons
         if response == "timeout":
             raise subprocess.TimeoutExpired("private", timeout)
         if response == "short-list":
+            return subprocess.CompletedProcess(args, 0, '[{"body":"Second"}]')
+        if response == "overlap":
             return subprocess.CompletedProcess(args, 0, '[{"body":"First"},{"body":"Second"}]')
         if response == "partial":
             return subprocess.CompletedProcess(args, 0, '{"total":5,"comments":[{"body":"Second"}]}')
@@ -1165,7 +1167,7 @@ def test_full_live_ticket_reads_missing_comments_only_for_original_issue(respons
     assert ticket.criteria == "Show ETA" and ticket.links == "ACME-2 Depot"
     if response == "complete":
         assert ticket.partial is False and ticket.comments == "First\nSecond\nThird\nFourth\nLast [masked]"
-    elif response == "short-list":
+    elif response in ("partial", "short-list", "overlap"):
         assert ticket.partial and ticket.comments == "First\nSecond"
     else:
         assert ticket.partial and ticket.comments == "First"

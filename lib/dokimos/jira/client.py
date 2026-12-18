@@ -65,23 +65,52 @@ def _links(links: object) -> str:
     return mask("\n".join(titles))
 
 
-def _comments(data: object, full: bool) -> tuple[str, bool, int]:
+class _Comments(NamedTuple):
+    rows: list[tuple[str, str]]
+    total: int
+
+    def text(self) -> str:
+        return mask("\n".join(body for _, body in self.rows)).strip()
+
+    def partial(self) -> bool:
+        return len(self.rows) < self.total
+
+    def merge(self, reply: "_Comments") -> "_Comments":
+        total = max(self.total, reply.total)
+        if len(reply.rows) >= total:
+            return reply
+        ids = {ident for ident, _ in self.rows if ident}
+        bodies = {body for _, body in self.rows}
+        unnamed = {body for ident, body in self.rows if not ident}
+        extra = [
+            (ident, body)
+            for ident, body in reply.rows
+            if ident not in ids and body not in (unnamed if ident else bodies)
+        ]
+        return _Comments(self.rows + extra, total)
+
+
+def _comments(data: object, full: bool) -> _Comments:
     total = data.get("total") if isinstance(data, dict) else None
     rows = data.get("comments") if isinstance(data, dict) else data
     if not isinstance(rows, list):
-        return "", True, 0
+        return _Comments([], 1)
     kept = rows if full else rows[-3:]
-    text = "\n".join(_flatten_adf(c.get("body", c) if isinstance(c, dict) else c) for c in kept)
+    items = [
+        (str(c.get("id", "")), _flatten_adf(c.get("body", c)))
+        if isinstance(c, dict)
+        else ("", _flatten_adf(c))
+        for c in kept
+    ]
     expected = max(total, len(rows)) if isinstance(total, int) else len(rows)
-    return mask(text).strip(), len(kept) < expected, expected
+    return _Comments(items, expected)
 
 
-def _parse(raw: str, jira: Jira, *, live: bool = False, full: bool = False) -> tuple[Ticket, int]:
+def _parse(raw: str, jira: Jira, *, live: bool = False, full: bool = False) -> tuple[Ticket, _Comments]:
     if not raw.strip():
         raise ValueError("Empty ticket copy")
-    partial = False
     links = ""
-    total = 0
+    comments = _Comments([], 0)
     if live or raw.lstrip().startswith("{"):
         doc = msgspec.json.decode(raw, type=dict[str, Any])
         fields = doc.get("fields", doc)
@@ -92,14 +121,14 @@ def _parse(raw: str, jira: Jira, *, live: bool = False, full: bool = False) -> t
         criteria = _flatten_adf(fields.get(jira.acceptance_criteria_field))
         if not (summary + description + criteria).strip() and not fields.get("attachment"):
             raise ValueError("Invalid response")
-        recent, partial, total = _comments(fields.get("comment") or fields.get("comments") or [], full)
+        comments = _comments(fields.get("comment") or fields.get("comments") or [], full)
         if full:
             links = _links(fields.get("issuelinks"))
     else:
         summary, _, description = raw.strip().partition("\n")
         if re.match(r"(?i)^[ #*]*acceptance criteria\b", summary):
             summary, description = "", raw.strip()
-        criteria = recent = ""
+        criteria = ""
     if not criteria.strip() and (
         heading := re.search(r"(?im)^[ \t#*]*acceptance criteria\b[ \t:*]*(?:\n|$|(?=\S))", description)
     ):
@@ -110,11 +139,11 @@ def _parse(raw: str, jira: Jira, *, live: bool = False, full: bool = False) -> t
         mask(summary).strip(),
         mask(description).strip(),
         mask(criteria).strip(),
-        recent,
+        comments.text(),
         links=links,
-        partial=partial,
+        partial=comments.partial(),
     )
-    return ticket, total
+    return ticket, comments
 
 
 def _call(args: list[str], timeout: int, run: Runner | None) -> tuple[str | None, str]:
@@ -167,9 +196,9 @@ def read_ticket(
         raw, reason = _call(cmd, jira.ticket_timeout_seconds, run)
         if raw is not None:
             try:
-                ticket, total = _parse(raw, jira, live=True, full=full)
+                ticket, comments = _parse(raw, jira, live=True, full=full)
                 if full and ticket.partial:
-                    return _complete_comments(key, jira, run, ticket, total)
+                    return _complete_comments(key, jira, run, ticket, comments)
                 return ticket
             except (ValueError, TypeError):
                 reason = "invalid response"
@@ -178,14 +207,17 @@ def read_ticket(
     return Ticket(f"[WARN] Jira read unavailable ({reason}). Use --paste @file.", "", "", "", True)
 
 
-def _complete_comments(key: str, jira: Jira, run: Runner | None, ticket: Ticket, total: int) -> Ticket:
+def _complete_comments(
+    key: str, jira: Jira, run: Runner | None, ticket: Ticket, original: _Comments
+) -> Ticket:
     cmd = ["jira", "workitem", "comment", "list", "--key", key, "--json", "--paginate"]
     raw, _ = _call(cmd, jira.ticket_timeout_seconds, run)
     if raw:
         try:
-            comments, partial, count = _comments(msgspec.json.decode(raw), True)
+            comments = _comments(msgspec.json.decode(raw), True)
         except ValueError:
             return ticket
-        if comments and not partial:
-            return ticket._replace(comments=comments, partial=count < total)
+        if comments.rows:
+            comments = original.merge(comments)
+            return ticket._replace(comments=comments.text(), partial=comments.partial())
     return ticket
