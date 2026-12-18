@@ -3,97 +3,143 @@
 
 Usage: scripts/mutate-changed [--list] [BASE]
 BASE defaults to origin/main. --list only prints the functions it would test.
-mutmut copies the code to mutants/, changes one thing at a time (`<` to `<=`, a string to "XX") and runs the
+mutmut works in mutants/changed/, changes one thing at a time (`<` to `<=`, a string to "XX") and runs the
 tests that reach that function. A change no test fails ("survived") is a behavior nothing checks.
 """
 
 import ast
+import fcntl
 import fnmatch
-import re
+import hashlib
+import json
+import os
+import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+WORK = ROOT / "mutants" / "changed"
 SHOWN = 20
 
 
 def git(*args: str) -> str:
-    return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, check=False).stdout  # noqa: S603, S607 - fixed read-only Git commands
+    result = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, check=False)  # noqa: S603, S607 - fixed read-only Git commands
+    if result.returncode and args[0] != "show":
+        sys.exit(result.stderr.strip() or "Cannot determine the comparison base.")
+    return result.stdout
 
 
-def changed_lines(base: str) -> dict[str, set[int]]:
-    """Changed line numbers per lib/ file since the merge base, counting uncommitted and new files."""
-    start = git("merge-base", base, "HEAD").strip() or base
-    found: dict[str, set[int]] = {}
-    path = ""
-    for line in git("diff", "-U0", start, "--", "lib").splitlines():
-        if line.startswith("+++ "):
-            path = line.removeprefix("+++ b/")
-        elif line.startswith("@@") and (hunk := re.match(r"@@ [^+]*\+(\d+)(?:,(\d+))?", line)):
-            first, count = int(hunk[1]), int(hunk[2] or 1)
-            found.setdefault(path, set()).update(range(first, first + max(count, 1)))
-    for path in git("ls-files", "--others", "--exclude-standard", "lib").split():
-        found[path] = set(range(1, len((ROOT / path).read_text().splitlines()) + 1))
+def functions(source: str) -> dict[str, str]:
+    """Compare function bodies without line positions or ordinary comments."""
+    found = {}
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            found[f"x_{node.name}"] = ast.dump(node)
+        elif isinstance(node, ast.ClassDef):
+            for item in node.body:
+                if isinstance(item, ast.FunctionDef | ast.AsyncFunctionDef):
+                    found[f"xǁ{node.name}ǁ{item.name}"] = ast.dump(item)
     return found
 
 
-def patterns(changed: dict[str, set[int]]) -> list[str]:
-    """mutmut names for the changed top-level functions and methods: x_name and xǁClassǁname."""
-    found = []
-    for rel, lines in sorted(changed.items()):
+def directives(source: str) -> list[tuple[int, str]]:
+    return [
+        (i, line) for i, line in enumerate(source.splitlines()) if "# pragma:" in line and "no mutate" in line
+    ]
+
+
+def targets(base: str) -> dict[str, list[str]]:
+    start = git("merge-base", "--", base, "HEAD").strip()
+    changed = git("diff", "--no-renames", "--name-only", "-z", start, "--", "lib")
+    new = git("ls-files", "--others", "--exclude-standard", "-z", "lib")
+    found = {}
+    for rel in sorted(set((changed + new).split("\0"))):
         path = ROOT / rel
         if path.suffix != ".py" or not path.is_file():
             continue
+        before = git("show", f"{start}:{rel}")
+        source = path.read_text()
+        # Mutation directives can change which lines are tested without changing Python's syntax tree.
+        old = functions(before) if directives(before) == directives(source) else {}
         module = ".".join(path.relative_to(ROOT / "lib").with_suffix("").parts).removesuffix(".__init__")
-        for node in ast.parse(path.read_text()).body:
-            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-                targets = [(node, f"x_{node.name}")]
-            elif isinstance(node, ast.ClassDef):
-                targets = [
-                    (item, f"xǁ{node.name}ǁ{item.name}")
-                    for item in node.body
-                    if isinstance(item, ast.FunctionDef | ast.AsyncFunctionDef)
-                ]
-            else:
-                continue
-            found += [
-                f"{module}.{name}__mutmut_*"
-                for item, name in targets
-                if lines & set(range(item.lineno, (item.end_lineno or item.lineno) + 1))
-            ]
+        names = [name for name, body in functions(source).items() if old.get(name) != body]
+        if names:
+            found["src/" + rel.removeprefix("lib/")] = [f"{module}.{name}__mutmut_*" for name in names]
     return found
 
 
+def prepare(files: list[str]) -> str:
+    """Keep a single isolated mutmut project. Deleted inputs must disappear on the next run."""
+    project = (ROOT / "pyproject.toml").read_text()
+    inputs = tomllib.loads(project)["tool"]["mutmut"]["also_copy"]
+    config = project.replace("[tool.mutmut]", f"[tool.mutmut]\nonly_mutate = {json.dumps(files)}", 1)
+    digest = hashlib.sha256(config.encode())
+    for name in ("UV_PROJECT_ENVIRONMENT", "UV_PYTHON", "PYTHONPATH", "PYTEST_ADDOPTS"):
+        digest.update(os.getenv(name, "").encode() + b"\0")
+    paths = git("ls-files", "-co", "--exclude-standard", "-z", "--", "tests", *inputs)
+    sources = {}
+    for rel in sorted(set(paths.split("\0")) - {""}):
+        path = ROOT / rel
+        if path.is_file():
+            if not path.resolve().is_relative_to(ROOT):
+                sys.exit(f"Refusing to copy a file outside the checkout: {rel}")
+            data = path.read_bytes()
+            digest.update(
+                rel.encode() + b"\0" + path.stat().st_mode.to_bytes(4) + hashlib.sha256(data).digest()
+            )
+            sources[rel] = data
+    key = digest.hexdigest()
+    stamp = WORK / ".dokimos-inputs"
+    if WORK.exists():
+        if WORK.is_symlink() or stamp.is_symlink() or not stamp.is_file():
+            sys.exit(f"Refusing to replace an unknown directory: {WORK}")
+        if stamp.read_text() == key and (WORK / "mutants/mutmut-stats.json").is_file():
+            print("Reusing test discovery.")
+            return key
+        shutil.rmtree(WORK)
+    WORK.mkdir(mode=0o700)
+    stamp.touch()
+    for rel, data in sources.items():
+        target = WORK / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        shutil.copymode(ROOT / rel, target)
+    (WORK / "pyproject.toml").write_text(config)
+    (WORK / "src").symlink_to("lib")
+    print("Discovering tests.")
+    return key
+
+
 def mutmut(*args: str) -> subprocess.CompletedProcess[str]:
-    command = ["uv", "run", "--no-sync", "mutmut", *args]
-    return subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=False)  # noqa: S603 - fixed command
+    command = ["uv", "run", "--no-sync", "--project", str(ROOT), "mutmut", *args]
+    return subprocess.run(command, cwd=WORK, capture_output=True, text=True, check=False)  # noqa: S603 - fixed command
 
 
 def report(wanted: list[str]) -> int:
-    print(
-        f"Mutating {len(wanted)} changed functions. The first run takes about 7 minutes, later ones about 1.",
-        flush=True,
-    )
+    count = f"{len(wanted)} changed function" + ("s" if len(wanted) != 1 else "")
+    print(f"Mutating {count}.", flush=True)
     run = mutmut("run", *wanted)
     if run.returncode:
+        if "Stopping early, because we could not find any test case for any mutant." in run.stdout:
+            print("No in-process test reaches:", *(w.split("__mutmut_")[0] for w in wanted), sep="\n  ")
+            return 0
         print(run.stdout[-2000:], run.stderr[-2000:], sep="\n")
-        print(
-            "mutmut could not run. If a test failed above, it reads repo files or runs the installed dokimos:"
-        )
-        print("add it to pytest_add_cli_args_test_selection in pyproject.toml.")
+        print("mutmut could not run. Check the failing test or configuration above.")
         return 1
-    results = [
-        line.strip().rsplit(": ", 1) for line in mutmut("results", "--all", "true").stdout.splitlines()
-    ]
+    result = mutmut("results", "--all", "true")
+    result.check_returncode()
+    results = [line.strip().rsplit(": ", 1) for line in result.stdout.splitlines()]
     mine = [(name, state) for name, state in results if any(fnmatch.fnmatch(name, w) for w in wanted)]
     survived = [name for name, state in mine if state == "survived"]
     untested = sorted({name.rsplit("__mutmut_", 1)[0] for name, state in mine if state == "no tests"})
-    print(f"{len(mine)} changes tried in {len(wanted)} functions, {len(survived)} survived.")
+    print(f"{len(mine)} changes in {count}, {len(survived)} survived.")
     for name in survived[:SHOWN]:
         print(mutmut("show", name).stdout.strip(), end="\n\n")
     if len(survived) > SHOWN:
-        print(f"... {len(survived) - SHOWN} more: `uv run mutmut results`.")
+        print(f"... {len(survived) - SHOWN} more. Run this from the project root:")
+        print("uv run --no-sync --directory mutants/changed --project ../.. mutmut results")
     if untested:
         print("No in-process test reaches:", *untested, sep="\n  ")
     if survived or untested:
@@ -104,19 +150,21 @@ def report(wanted: list[str]) -> int:
 def main(args: list[str]) -> int:
     listing = "--list" in args
     rest = [arg for arg in args if arg != "--list"]
-    wanted = patterns(changed_lines(rest[0] if rest else "origin/main"))
+    files = targets(rest[0] if rest else "origin/main")
+    wanted = [name for names in files.values() for name in names]
     if listing or not wanted:
         print(*wanted, sep="\n") if wanted else print("No changed functions in lib/.")
         return 0
-    link = ROOT / "src"
-    made = not link.exists()
-    if made:
-        link.symlink_to("lib")  # mutmut finds packages only under src/; removed again below.
-    try:
-        return report(wanted)
-    finally:
-        if made:
-            link.unlink()
+    WORK.parent.mkdir(exist_ok=True)
+    if WORK.parent.is_symlink():
+        sys.exit("Expected a local mutants directory.")
+    with (WORK.parent / ".changed.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        key = prepare(list(files))
+        status = report(wanted)
+        if not status:
+            (WORK / ".dokimos-inputs").write_text(key)
+        return status
 
 
 if __name__ == "__main__":
