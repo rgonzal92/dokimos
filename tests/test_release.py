@@ -9,6 +9,7 @@ import pytest
 
 from bump_version import bump
 from check_release import RECORD, VERSION_FILES, code_lines, runtime_record
+from dokimos.surface import build_info
 from sample_code import fixture_git
 
 CHECK = Path(__file__).with_name("check_release.py")
@@ -52,6 +53,27 @@ def base(tmp_path: Path) -> str:
     put(tmp_path, SERVER, 'tool("browser_snapshot", cursor=STRING)')
     put(tmp_path, "scripts/dokimos", "launcher")
     return commit(tmp_path)
+
+
+def test_build_hash_of_shipped_files(tmp_path: Path) -> None:
+    for name in (
+        "scripts/dokimos",
+        ".mcp.json",
+        "uv.lock",
+        "pyproject.toml",
+        MANIFEST,
+        SERVER,
+        "lib/schema.sql",
+        "lib/config.toml",
+        "hooks/guard.py",
+        "skills/setup/SKILL.md",
+        "lib/folder.py/ignored.pyc",
+        "tests/ignored.py",
+    ):
+        put(tmp_path, name, "fixture")
+    # Recorded with build_info from d4d22c1.
+    expected = "fadc8e816176314c15b8d9091506ffa2f9f01327df82839bae3f06e0535dd5bc"
+    assert f"build={expected}" in build_info(tmp_path).split()
 
 
 @pytest.mark.parametrize(
