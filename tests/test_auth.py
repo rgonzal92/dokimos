@@ -38,6 +38,15 @@ def test_application_origins() -> None:
     assert not APP.allowed("https://app.example.test:invalid/")
     assert not APP.allowed("http://app.example.test/")
     assert not APP.allowed("https://login.example.test/")
+    # Each unsafe character is refused on its own, and the first printable one is not.
+    assert not APP.allowed("https://app.example.test\\page")
+    assert not APP.allowed("https://app.example.test/a b")
+    assert not APP.allowed("https://app.example.test/\x00")
+    assert APP.allowed("https://app.example.test/!")
+    assert not APP.allowed("https://user@app.example.test/")
+    extra = App("https://app.example.test", allowed_hosts=("cdn.example.test",))
+    assert extra.allowed("https://cdn.example.test/a.js")
+    assert not extra.allowed("ftp://cdn.example.test/a.js")
 
 
 @pytest.mark.asyncio
@@ -239,6 +248,14 @@ def test_private_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         unsafe.setenv("HOME", str(home))
         with pytest.raises(ValueError, match="shared"):
             personal_storage(create=True)
+        for bad_home in ("relative-home", str(tmp_path / "a" / ".." / "home")):
+            unsafe.setenv("HOME", bad_home)
+            with pytest.raises(ValueError, match="outside the application"):
+                personal_storage()
+        unsafe.setenv("HOME", str(tmp_path))
+        unsafe.chdir(tmp_path)
+        with pytest.raises(ValueError, match="outside the application"):
+            personal_storage()
     (root / "counted.allow").symlink_to(tmp_path / "unrelated")
     with pytest.raises(ValueError, match="0600"):
         locators.require_approval(("button",), "sample")

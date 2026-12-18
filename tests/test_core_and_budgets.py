@@ -19,8 +19,9 @@ import size_budget
 import weak_tests
 from check_release import LINE_LIMIT, code_lines
 from dokimos.core import SettingsError
-from dokimos.core.config import load_config
-from dokimos.core.sanitize import cap_lines, clean, fence, mask, shown, shown_pattern
+from dokimos.core.config import App, KnowledgeInput, Repo, WorkspaceConfig, load_config
+from dokimos.core.files import safe_file
+from dokimos.core.sanitize import access_check, cap_lines, clean, fence, literal, mask, shown, shown_pattern
 
 ROOT = Path(__file__).resolve().parents[1]
 LIB = ROOT / "lib" / "dokimos"
@@ -286,6 +287,64 @@ def test_comment_check_flags_excuses_and_unenforced_rules(tmp_path: Path) -> Non
     finally:
         probe.unlink()
     assert found == ["1", "2"]
+
+
+@pytest.mark.parametrize(
+    ("mode", "private", "size", "limit", "safe"),
+    [
+        (0o600, True, 10, 10, True),
+        (0o600, True, 11, 10, False),
+        (0o640, True, 1, None, False),
+        (0o755, False, 1, None, True),
+        (0o645, False, 1, None, True),
+        (0o664, False, 1, None, False),
+        (0o646, False, 1, None, False),
+    ],
+)
+def test_safe_file_checks_mode_and_size(
+    tmp_path: Path, mode: int, private: bool, size: int, limit: int | None, safe: bool
+) -> None:
+    path = tmp_path / "file"
+    path.write_bytes(b"x" * size)
+    path.chmod(mode)
+    assert safe_file(path.stat(), private=private, limit=limit) is safe
+
+
+@pytest.mark.parametrize("name", ["SECRET.json", "Tokens.json", "app/Auth.json", "PRIVATE.json"])
+def test_knowledge_refuses_secret_file_names_in_any_case(name: str) -> None:
+    item = KnowledgeInput("K1", "web", name, "setting", 1)
+    with pytest.raises(ValueError, match="Invalid knowledge input"):
+        WorkspaceConfig(
+            App("https://app.example.test"), repos=(Repo("web", "web", "frontend"),), knowledge=(item,)
+        )
+
+
+@pytest.mark.parametrize(
+    ("content", "field", "permission", "shown_as"),
+    [
+        ("admin", "user.role", False, '"admin"'),
+        ("admin", "ctx.user.role", False, '"admin"'),
+        ("admin", "user.name", False, "?"),
+        ("admin", "", True, '"admin"'),
+        ("example.com", "user.role", False, "?"),
+        ("example.com", "", True, '"example.com"'),
+    ],
+)
+def test_literal_shows_only_rule_values(content: str, field: str, permission: bool, shown_as: str) -> None:
+    assert literal(content, field, permission=permission) == shown_as
+
+
+@pytest.mark.parametrize(
+    ("condition", "checks_access"),
+    [
+        ("user.role === 'admin'", True),
+        ("hasPermission(user, 'edit')", True),
+        ("user.name === 'x'", False),
+        ("roleplay === true", False),
+    ],
+)
+def test_access_check_finds_roles_and_permissions(condition: str, checks_access: bool) -> None:
+    assert access_check(condition) is checks_access
 
 
 def test_installed_packages() -> None:
