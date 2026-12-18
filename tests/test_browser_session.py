@@ -2929,3 +2929,38 @@ async def test_fill_checks_follow_the_exact_control(app: Harness) -> None:
     assert remounted.error and "unavailable" in remounted.error
     sensitive = await app.act([Step("fill", "css:#password", "example"), check("password", "retained")])
     assert sensitive.error and "unavailable" in sensitive.error and "example" not in str(sensitive)
+
+
+async def test_history_navigation_and_query_names(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    result = await app.act([Step("goto", "/items/1?z=private&token=secret&a=&z=other")])
+    assert result.ok and result.query_keys == ("a", "z")
+    assert "?" not in result.current_url and "secret" not in str(result)
+    assert (await app.act([Step("reload")])).query_keys == ("a", "z")
+    assert (await app.act([Step("back")])).ok
+    denied = await app.act([Step("back")])
+    assert denied.error and "Destination" in denied.error
+    invalid = await app.act([Step("reload", "/items/1")])
+    assert invalid.error and "without target" in invalid.error
+
+
+async def test_burst_hover_waits_for_final_request(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""
+      <button onmouseenter="fetch('/delayed').then(() => {
+        document.body.insertAdjacentHTML('beforeend', '<p>Ready result</p>');
+      })">Search</button>
+    """)
+
+    async def delayed(route: Route) -> None:
+        await asyncio.sleep(0.2)
+        await route.fulfill(status=200, body="ready")
+
+    await app.page.route("**/delayed", delayed)
+    result = (
+        await app.browser.execute(Act([Step("hover", "role:button:Search")], snapshot=True, burst=True))
+    ).result
+    assert result and result.ok and "Ready result" in str(result.snapshot)
+    for step in (Step("eval", value="42"), Step("press", value="Enter")):
+        rejected = (await app.browser.execute(Act([step], burst=True))).result
+        assert rejected and rejected.error and "Burst" in rejected.error

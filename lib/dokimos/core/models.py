@@ -16,7 +16,21 @@ class Locator(msgspec.Struct, frozen=True):
 
 
 class MacroStep(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    op: Literal["goto", "click", "fill", "select", "press", "wait", "eval", "field_state", "check", "scroll"]
+    op: Literal[
+        "goto",
+        "click",
+        "fill",
+        "select",
+        "press",
+        "wait",
+        "eval",
+        "field_state",
+        "check",
+        "scroll",
+        "hover",
+        "back",
+        "reload",
+    ]
     target: str | None = None
     value: str | None | msgspec.UnsetType = msgspec.UNSET
     scope: str | None | msgspec.UnsetType = msgspec.UNSET
@@ -124,6 +138,7 @@ class StepResult(msgspec.Struct, frozen=True):
     prior_activity: str | msgspec.UnsetType = msgspec.UNSET
     snapshot: str | msgspec.UnsetType = msgspec.UNSET
     check_failed: bool | msgspec.UnsetType = msgspec.UNSET
+    query_keys: tuple[str, ...] | msgspec.UnsetType = msgspec.UNSET
 
 
 class Act(msgspec.Struct, forbid_unknown_fields=True):
@@ -134,6 +149,7 @@ class Act(msgspec.Struct, forbid_unknown_fields=True):
     snapshot_id: str | None = None
     scope: str | None = None
     find: str | None = None
+    burst: bool = False
 
 
 class Snapshot(msgspec.Struct, forbid_unknown_fields=True):

@@ -42,8 +42,8 @@ STEPS = {
 MAP_MODES = {"enum": get_args(msgspec.structs.fields(MapQuery)[0].type)}
 
 
-ASK = "Ask user to run /dokimos:test or /dokimos:bug-hunt."
-ASK_FIRST = ASK + " Record prerequisites first."
+ASK = "Per user /dokimos:test or /dokimos:bug-hunt."
+ASK_FIRST = ASK + " Record prerequisites."
 
 
 def tool(name: str, description: str, *required: str, **properties: Any) -> dict[str, Any]:
@@ -59,6 +59,7 @@ TOOLS = [
         "steps",
         steps=STEPS,
         run_id=STRING,
+        burst=BOOL,
         screenshot=BOOL,
         snapshot=BOOL,
         snapshot_id=STRING,
