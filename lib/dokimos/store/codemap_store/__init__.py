@@ -422,11 +422,11 @@ def prepare_sync(
         _evidence.REVISION, repo_tuples, b.manifest, b.configs, b.knowledge, p.published, p.gaps, b.probes
     )
     refresh = (
-        bool(b.changes or b.deleted_files)
+        bool(b.full or b.changes or b.deleted_files)
         or b.updated_repos != cursor.previous_repos
-        or b.full
         or not cursor.test_revision_ok
         or fingerprint != cursor.generation
+        or not conn.execute("SELECT 1 FROM sqlite_master WHERE name='samples_by_path'").fetchone()
     )
     return SyncPlan(cursor, b, p, fingerprint, refresh)
 
