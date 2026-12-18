@@ -83,7 +83,8 @@ def test_mutation_report_targets_only_changed_functions(tmp_path: Path) -> None:
     (tmp_path / "scripts" / "mutate-changed").write_bytes((ROOT / "scripts" / "mutate-changed").read_bytes())
     package = tmp_path / "lib" / "dokimos" / "core"
     package.mkdir(parents=True)
-    (package / "__init__.py").write_text("def kept():\n    return 1\n")
+    init = package / "__init__.py"
+    init.write_text("def kept():\n    # old note\n    return 1\n")
     module = package / "rules.py"
     module.write_text(
         "def kept():\n    return 1\n\n\nclass Rule:\n    def check(self):\n        x = 1\n        return x\n"
@@ -91,8 +92,69 @@ def test_mutation_report_targets_only_changed_functions(tmp_path: Path) -> None:
     git("init", "-q", "-b", "main")
     git("add", ".")
     git("-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-qm", "code")
+    init.write_text(init.read_text().replace("old note", "updated note"))
     module.write_text(module.read_text().replace("        x = 1\n", ""))
     (package / "new.py").write_text("async def fresh():\n    return 2\n")
     command = [sys.executable, "-I", str(tmp_path / "scripts" / "mutate-changed"), "--list", "HEAD"]
     listed = subprocess.run(command, capture_output=True, text=True, check=True).stdout.split()  # noqa: S603 - temp copy
     assert listed == ["dokimos.core.new.x_fresh__mutmut_*", "dokimos.core.rules.xǁRuleǁcheck__mutmut_*"]
+    init.write_text(init.read_text().replace("updated note", "pragma: no mutate"))
+    assert "dokimos.core.x_kept__mutmut_*" in subprocess.check_output(command, text=True)  # noqa: S603 - temp copy
+
+
+def test_mutation_retries_use_only_matching_inputs(tmp_path: Path) -> None:
+    import os
+
+    from sample_code import fixture_git
+
+    script = tmp_path / "scripts/mutate-changed"
+    script.parent.mkdir()
+    script.write_bytes((ROOT / "scripts/mutate-changed").read_bytes())
+    project = tmp_path / "pyproject.toml"
+    project.write_text('[tool.mutmut]\nsource_paths = ["src/dokimos"]\nalso_copy = ["lib"]\n')
+    package = tmp_path / "lib/dokimos"
+    package.mkdir(parents=True)
+    other = package / "other.py"
+    other.write_text("def other(): return 0\n")
+    fixture_git(tmp_path, "add", ".")
+    fixture_git(tmp_path, "commit", "-m", "base")
+    other.write_text("def other(): return 3\n")
+    fixture_git(tmp_path, "commit", "-am", "second base")
+    module = package / "__init__.py"
+    module.write_text("def answer(): return 1\n")
+    test = tmp_path / "tests/test_answer.py"
+    test.parent.mkdir()
+    test.write_text("def test_answer(): assert True\n")
+    uv = tmp_path / "uv"
+    uv.write_text(f"""#!{sys.executable}
+import sys, tomllib
+from pathlib import Path
+if 'run' in sys.argv[sys.argv.index('mutmut')+1:]:
+    config = tomllib.loads(Path('pyproject.toml').read_text())['tool']['mutmut']
+    expected = ['src/dokimos/__init__.py']
+    if 'dokimos.other.x_other__mutmut_*' in sys.argv:
+        expected.append('src/dokimos/other.py')
+    assert config['only_mutate'] == expected
+    assert Path('src/dokimos/other.py').exists()
+    Path('mutants').mkdir(exist_ok=True)
+    Path('mutants/mutmut-stats.json').touch()
+else:
+    print('dokimos.x_answer__mutmut_1: killed')
+""")
+    uv.chmod(0o700)
+
+    def run(base: str = "HEAD") -> str:
+        env = dict(os.environ, PATH=f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+        return subprocess.check_output(  # noqa: S603 - isolated script with a local uv stand-in
+            [sys.executable, "-I", str(script), base], env=env, text=True, timeout=10
+        )
+
+    assert "Discovering tests" in run()
+    assert "Reusing test discovery" in run()
+    assert "Discovering tests" in run("HEAD^")
+    assert "Discovering tests" in run()
+    test.unlink()
+    assert "Discovering tests" in run()
+    module.write_text("def answer(): return 2\n")
+    assert "Discovering tests" in run()
+    assert "only_mutate" not in project.read_text()

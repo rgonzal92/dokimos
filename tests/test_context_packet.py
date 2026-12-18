@@ -685,6 +685,29 @@ def _section(packet: str, heading: str) -> str:
     return section.split("<untrusted_evidence>\n")[1].split("\n</untrusted_evidence>")[0]
 
 
+def test_diff_ignores_changes_unique_to_the_base_branch(tmp_path: Path) -> None:
+    from dokimos.surface.context_packet import packet
+    from sample_code import fixture_git
+
+    config = workspace(tmp_path)
+    web = tmp_path / "web"
+    fixture_git(web, "add", ".")
+    fixture_git(web, "commit", "-m", "common")
+    fixture_git(web, "switch", "-c", "base")
+    (web / "Invoices.tsx").write_text("// base branch only")
+    fixture_git(web, "commit", "-am", "base change")
+    fixture_git(web, "switch", "main")
+    (web / "Orders.tsx").write_text("// uncommitted")
+    # The API has the base but no commit on its current branch.
+    api = tmp_path / "api"
+    fixture_git(api, "commit", "--allow-empty", "-m", "api")
+    fixture_git(api, "branch", "base")
+    fixture_git(api, "symbolic-ref", "HEAD", "refs/heads/unborn")
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        body = packet(conn, config, None, base="base")
+    assert _section(body, "Touched Files").splitlines() == ["web:Orders.tsx", "Base not found in api, specs"]
+
+
 def test_diff_base_lists_changed_files_and_their_pages(tmp_path: Path) -> None:
     import sys
 
