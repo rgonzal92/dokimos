@@ -253,7 +253,7 @@
  },
  "lib/dokimos/surface/cli.py::_doctor": {
   "complexity": 12,
-  "lines": 55
+  "lines": 54
  },
  "lib/dokimos/surface/cli.py::_parser": {
   "lines": 100

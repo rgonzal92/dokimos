@@ -333,12 +333,13 @@ def test_developer_usage(workspace: Path, monkeypatch: pytest.MonkeyPatch) -> No
 
 def test_init_and_doctor(workspace: Path) -> None:
     assert "init" in run("finding", "list", code=2)
-    run("init")
+    output = run("init")
+    assert "Git excludes .dokimos/" in output and "Workspace ready" in output
     assert cli.DATABASE.exists()
     assert cli.WORK.stat().st_mode & 0o077 == 0
     local = cli.CONFIG.read_text() + '\n[[repos]]\nid="web"\nroot="."\nrole="frontend"\n'
     cli.CONFIG.write_text(local)
-    run("init")
+    assert "Git excludes .dokimos/" in run("init")
     assert cli.CONFIG.read_text() == local
     assert (workspace / ".git/info/exclude").read_text().splitlines() == ["keep-this", ".dokimos/"]
     status = run("doctor")
@@ -391,6 +392,35 @@ def test_finding_commands(workspace: Path) -> None:
     assert key in run("finding", "list")
 
 
+def test_doctor_saved_profile(workspace: Path) -> None:
+    from dokimos.browser.auth import profile
+    from dokimos.core.config import load_config
+    from dokimos.core.files import personal_storage
+
+    run("init")
+    assert "Saved Profile MISSING" in run("doctor")
+    assert not (personal_storage() / "profiles").exists()
+    with profile(load_config(), create=True) as folder:
+        assert "Saved Profile BUSY" in run("doctor")
+    assert "Saved Profile UNCHECKED" in run("doctor")
+    (folder / "SingletonLock").symlink_to("external")
+    assert "Saved Profile LOCK_PRESENT" in run("doctor")
+
+
+@pytest.mark.parametrize("symlink", [True, False])
+def test_doctor_rejects_unsafe_profile(workspace: Path, symlink: bool) -> None:
+    from dokimos.core.files import personal_storage
+
+    run("init")
+    folder = personal_storage(create=True) / "profiles"
+    if symlink:
+        folder.symlink_to(workspace)
+    else:
+        folder.mkdir()
+        folder.chmod(0o755)
+    assert "FAIL  Saved Profile" in run("doctor", code=1)
+
+
 def test_doctor_custom_browser(workspace: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     run("init")
     path = cli.CONFIG.read_text().replace("[browser]", '[browser]\nexecutable_path="missing"')
@@ -419,6 +449,13 @@ def test_doctor_standing_approval(workspace: Path) -> None:
     assert "standing_approval in .dokimos/config.toml" in hint and "delete" not in hint
 
 
+def test_init_verifies_exclusion(workspace: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (workspace / ".gitignore").write_text("!.dokimos/\n")
+    assert cli.main(argv=["init"]) == 0
+    result = capsys.readouterr()
+    assert "Git excludes" not in result.out and "Git did not exclude" in result.err
+
+
 def test_init_refuses_links(workspace: Path) -> None:
     cli.WORK.symlink_to(workspace / "bin")
     assert "symbolic links" in run("init", code=2)
@@ -427,8 +464,11 @@ def test_init_refuses_links(workspace: Path) -> None:
 
 def test_local_workspace_without_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
+    output = run("init")
+    assert "No Git repository" in output and "Git excludes" not in output
     monkeypatch.setenv("PATH", str(tmp_path))
-    assert "Git unavailable" in run("init")
+    output = run("init")
+    assert "Git unavailable" in output and "Git excludes" not in output
     assert "No findings" in run("finding", "list")
     assert "between 100 and 599" in run(
         "finding",

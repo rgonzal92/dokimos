@@ -2,11 +2,9 @@
 
 import fcntl
 import os
-import re
 import socket
 import stat
 import struct
-import sys
 import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -22,33 +20,7 @@ from dokimos.core.files import personal_storage
 BUSY = "BUSY. Shared Browser in use. Wait for the current client or operation to finish."
 BLOCKED = "LOCK_PRESENT. Shared owner or exit uncertain. Do not remove locks. Use /dokimos:setup."
 MISMATCH = "Shared Browser settings or build changed. Request release via /dokimos:setup."
-UNAVAILABLE = "Cannot verify native Linux. Use default mode."
-WSL = "Shared Browser not available on WSL. Use default mode."
-DISPLAY = "Shared Browser requires a display and headless=false. Check /dokimos:setup."
 PROTOCOL = 1
-
-
-def require_native(cfg: WorkspaceConfig, *, read_proc: Callable[[str], str] | None = None) -> None:
-    if sys.platform != "linux" or not cfg.browser.shared:
-        raise ValueError(UNAVAILABLE)
-    if any(key in os.environ for key in ("WSL_INTEROP", "WSL_DISTRO_NAME", "WSLENV")):
-        raise ValueError(WSL)
-    read_text = read_proc or (lambda path: Path(path).read_text())
-    try:
-        kernel = read_text("/proc/sys/kernel/osrelease") + read_text("/proc/version")
-        boot = read_text("/proc/cmdline")
-        if re.search(r"microsoft|wsl", kernel + boot, re.I) or any(
-            os.path.lexists(p) for p in ("/run/WSL", "/proc/sys/fs/binfmt_misc/WSLInterop", "/mnt/wslg")
-        ):
-            raise ValueError(WSL)
-        roots = [s for s in boot.split() if s.startswith("root=")]
-        if len(roots) != 1 or not re.fullmatch("root=(/dev/|UUID=|PARTUUID=|LABEL=).+", roots[0]):
-            raise ValueError(UNAVAILABLE)
-        os.close(os.pidfd_open(os.getpid()))
-    except (OSError, AttributeError, UnicodeError) as exc:
-        raise ValueError(UNAVAILABLE) from exc
-    if cfg.browser.headless or not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
-        raise ValueError(DISPLAY)
 
 
 class Identity(msgspec.Struct, frozen=True, forbid_unknown_fields=True):

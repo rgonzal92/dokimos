@@ -50,6 +50,13 @@ def _exclude_workspace() -> None:
         content = stream.read()
         if b".dokimos/" not in content.splitlines():
             stream.write(b"\n.dokimos/\n")
+    ignored = subprocess.run(  # noqa: S603 - fixed read-only Git arguments
+        [git, "check-ignore", "--quiet", ".dokimos/"], capture_output=True, timeout=2
+    )
+    if ignored.returncode:
+        print("Warning: Git did not exclude .dokimos/. Keep it private.", file=sys.stderr)
+    else:
+        print("Git excludes .dokimos/")
 
 
 def _init() -> None:
@@ -93,7 +100,8 @@ def _doctor(live: bool = False) -> int:
     }
     # Loading the pure Python GraphQL parser dominates startup. The install test also imports it.
     checks["graphql package"] = find_spec("graphql") is not None
-    for name in ("msgspec", "blake3", "ast_grep_py", "playwright"):
+    checks["playwright"] = find_spec("playwright") is not None
+    for name in ("msgspec", "blake3", "ast_grep_py"):
         try:
             import_module(name)
             checks[name] = True
@@ -101,21 +109,18 @@ def _doctor(live: bool = False) -> int:
             checks[name] = False
 
     try:
-        from dokimos.browser.auth import browser_available
+        from dokimos.browser.auth import browser_available, offline_status, require_native
         from dokimos.core.config import load_config
-        from dokimos.core.files import personal_storage
 
-        try:
-            personal_storage(create=True)
-        except (ValueError, PermissionError) as exc:
-            checks[str(exc)] = False
         config = load_config(CONFIG)
+        try:
+            print("WARN  Saved Profile", offline_status(config))
+        except (ValueError, PermissionError) as exc:
+            checks[f"Saved Profile {exc}"] = False
         timeout = config.jira.auth_timeout_seconds
         checks[str(CONFIG)] = True
         checks["System browser"] = browser_available(config.browser.channel, config.browser.executable_path)
         if config.browser.shared:
-            from dokimos.browser.shared import require_native
-
             try:
                 require_native(config)
                 checks["Shared Browser configured. Later sessions can see earlier work."] = True
