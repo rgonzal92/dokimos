@@ -29,6 +29,7 @@ WORK = ROOT / "mutants" / "changed"
 STAMP = WORK / ".dokimos-inputs"
 UV = ["uv", "run", "--no-sync", "--project", str(ROOT)]
 SHOWN = 20
+VERDICTS = {"killed": "🎉", "survived": "🙁", "no tests": "🫥"}
 
 
 def git(*args: str) -> str:
@@ -70,7 +71,7 @@ def functions(source: str) -> dict[str, tuple[str, list[tuple[int, str]]]]:
     return found
 
 
-def targets(base: str) -> dict[str, list[str]]:
+def targets(base: str) -> tuple[list[str], list[str]]:
     start = git("merge-base", "--", base, "HEAD").strip()
     changed = git("diff", "--no-renames", "--name-only", "-z", start, "--", "lib")
     new = git("ls-files", "--others", "--exclude-standard", "-z", "lib")
@@ -86,7 +87,10 @@ def targets(base: str) -> dict[str, list[str]]:
         names = [name for name, body in functions(source).items() if old.get(name) != body]
         if names:
             found["src/" + rel.removeprefix("lib/")] = [f"{module}.{name}__mutmut_*" for name in names]
-    return found
+    if not found:
+        print("No changed functions in lib/.")
+        sys.exit(0)
+    return list(found), [name for names in found.values() for name in names]
 
 
 def snapshot(files: list[str], workers: str) -> tuple[str, str, dict[str, tuple[bytes, int]]]:
@@ -107,7 +111,10 @@ def snapshot(files: list[str], workers: str) -> tuple[str, str, dict[str, tuple[
         "import sys, platform, importlib.metadata as m; "
         "print(sys.version, platform.platform(), sorted((d.name, d.version) for d in m.distributions()))"
     )
-    runtime = subprocess.check_output([*UV, "python", "-c", probe], cwd=ROOT)  # noqa: S603 - fixed probe
+    try:
+        runtime = subprocess.check_output([*UV, "python", "-c", probe], cwd=ROOT)  # noqa: S603 - fixed probe
+    except (OSError, subprocess.CalledProcessError):
+        sys.exit("Cannot inspect the mutation environment. Run scripts/check-env and retry.")
     env = {k: v for k, v in os.environ.items() if k.startswith(("PYTHON", "PYTEST", "MUTMUT", "UV_PYTHON"))}
     env["UV_PROJECT_ENVIRONMENT"] = os.getenv("UV_PROJECT_ENVIRONMENT", "")
     digest = hashlib.sha256(json.dumps([config, workers, env], sort_keys=True).encode() + runtime)
@@ -172,6 +179,8 @@ def report(wanted: list[str], workers: str, locks: tuple[int, int], cache: Path,
     count = f"{len(wanted)} changed function" + ("s" if len(wanted) != 1 else "")
     print(f"Mutating {count}.", flush=True)
     run = mutmut(locks, "run", "--max-children", workers, *wanted)
+    if "Stopping..." in run.stdout:
+        sys.exit("Mutation run interrupted. Rerun scripts/mutate-changed.")
     if run.returncode:
         if "Stopping early, because we could not find any test case for any mutant." in run.stdout:
             print("No mutations could be matched to tests. Check coverage and mutation directives.")
@@ -190,12 +199,19 @@ def report(wanted: list[str], workers: str, locks: tuple[int, int], cache: Path,
     mine = [(name, state) for name, state in results if any(fnmatch.fnmatch(name, w) for w in wanted)]
     # mutmut can exit zero on interruption. Match its selected mutants against the saved verdicts.
     footer = run.stdout.partition("Mutant results\n--------------\n")[2]
-    expected = [line.partition(" ")[2] for line in footer.strip().splitlines()]
+    expected = [line.partition(" ") for line in footer.strip().splitlines()]
+    verdicts = {name: icon for icon, _, name in expected}
     names = {name for name, _ in mine}
-    if not mine or len(names) != len(mine) or (footer and sorted(names) != sorted(expected)):
+    if (
+        not mine
+        or len(names) != len(mine)
+        or (footer and (names != verdicts.keys() or len(names) != len(expected)))
+    ):
         sys.exit("Incomplete mutation results. Rerun scripts/mutate-changed.")
     if any(state in {"not checked", "check was interrupted by user"} for _, state in mine):
         sys.exit("Mutation run interrupted. Rerun scripts/mutate-changed.")
+    if footer and any(state in VERDICTS and verdicts[name] != VERDICTS[state] for name, state in mine):
+        sys.exit("Conflicting mutation results. Rerun scripts/mutate-changed.")
     survived = [name for name, state in mine if state == "survived"]
     untested = sorted({name.rsplit("__mutmut_", 1)[0] for name, state in mine if state == "no tests"})
     lines = [f"{len(mine)} changes in {count}, {len(survived)} survived."]
@@ -212,7 +228,7 @@ def report(wanted: list[str], workers: str, locks: tuple[int, int], cache: Path,
         lines.append("For each that matters, add a test that fails on it. Say in the PR why the rest do not matter.")
     output = "\n".join(lines)
     print(output)
-    if not footer or any(state not in {"killed", "survived", "no tests"} for _, state in mine):
+    if not footer or any(state not in VERDICTS for _, state in mine):
         print("Could not confirm all mutations completed. Results will not be reused.")
         return 0
     payload = output.encode()
@@ -224,12 +240,10 @@ def report(wanted: list[str], workers: str, locks: tuple[int, int], cache: Path,
 
 
 def main(args: list[str]) -> int:
-    listing = "--list" in args
-    rest = [arg for arg in args if arg != "--list"]
-    files = targets(rest[0] if rest else "origin/main")
-    wanted = [name for names in files.values() for name in names]
-    if listing or not wanted:
-        print(*wanted, sep="\n") if wanted else print("No changed functions in lib/.")
+    base = next((arg for arg in args if arg != "--list"), "origin/main")
+    files, wanted = targets(base)
+    if "--list" in args:
+        print(*wanted, sep="\n")
         return 0
     WORK.parent.mkdir(exist_ok=True)
     if WORK.parent.is_symlink():
@@ -248,8 +262,14 @@ def main(args: list[str]) -> int:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
+            signal.signal(
+                signal.SIGALRM, lambda *_: sys.exit("Waited 1 hour for another mutation check. Retry later.")
+            )
+            signal.alarm(3600)
             print("Waiting for another worktree's mutation check to finish.", flush=True)
             fcntl.flock(lock, fcntl.LOCK_EX)
+            signal.alarm(0)
+            files, wanted = targets(base)
         workers = git("config", "--local", "--default", "4", "--get", "dokimos.mutationWorkers").strip()
         if not workers.isascii() or not workers.isdecimal() or not workers.strip("0"):
             sys.exit("Set dokimos.mutationWorkers to a positive integer with git config --local.")
@@ -257,7 +277,7 @@ def main(args: list[str]) -> int:
         directory.mkdir(mode=0o700, exist_ok=True)
         if directory.is_symlink() or directory.stat().st_mode & 0o077:
             sys.exit(f"Expected a private mutation cache directory: {directory}")
-        key, config, sources = snapshot(list(files), workers)
+        key, config, sources = snapshot(files, workers)
         cache = directory / hashlib.sha256(json.dumps([key, wanted]).encode()).hexdigest()
         if not cache.is_symlink() and cache.is_file():
             data = cache.read_bytes()
