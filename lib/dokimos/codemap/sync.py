@@ -145,7 +145,7 @@ def config_file(name: str) -> bool:
 
 
 def _present(file: Path) -> bool:
-    # Only verify an explicit mapped filename. Never follow links or read excluded data.
+    # Check only the mapped name; never follow links or read excluded data (test_generated_enum_alias_counts).
     try:
         with regular_file(file):
             return True
