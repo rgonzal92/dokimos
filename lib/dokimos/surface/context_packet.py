@@ -18,6 +18,7 @@ from dokimos.store import codemap_store as store
 from dokimos.store import db
 from dokimos.store.findings import open_findings_for_page
 from dokimos.store.navigation import existing_tests, list_route_samples, packet_controls
+from dokimos.surface import CAPABILITIES, browser_settings
 
 _TESTS = 450
 SECTIONS = (
@@ -117,8 +118,10 @@ class _MapState(NamedTuple):
     warning: str = ""
     counts: str = ""
 
-    def footer(self, saved_ms: int | None) -> str:
-        return f"map {self.counts or self.kind} {map_metadata(saved_ms)}"
+    def footer(self, saved_ms: int | None, cfg: WorkspaceConfig) -> str:
+        return (
+            f"map {self.counts or self.kind} {map_metadata(saved_ms)} {CAPABILITIES} {browser_settings(cfg)}"
+        )
 
 
 _MISSING = _MapState("missing", "[WARN] No saved map. Run /dokimos:map.")
@@ -327,7 +330,7 @@ def _render(
         )
         for (title, size), lines in zip(SECTIONS[1:], bodies, strict=True)
     )
-    footer = map_state.footer(result.saved_ms if result else None)
+    footer = map_state.footer(result.saved_ms if result else None, config)
     return _assemble(ticket, key, wording, rest, footer)
 
 

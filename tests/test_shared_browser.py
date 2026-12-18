@@ -947,7 +947,7 @@ async def test_control_lease_and_mcp_usage() -> None:
 
 @pytest.mark.asyncio
 async def test_shared_invalid_act_rejected_before_dialing_owner() -> None:
-    from dokimos.browser.session import Browser as BrowserSession
+    from dokimos.browser.connection import Browser as BrowserSession
 
     transport = MagicMock(lost=False, call=AsyncMock())
     cfg = load_config()

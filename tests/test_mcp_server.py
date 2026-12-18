@@ -11,7 +11,7 @@ import msgspec
 import pytest
 
 from dokimos import __version__
-from dokimos.browser.session import Browser, PageState
+from dokimos.browser.connection import Browser, BrowserInfo
 from dokimos.core.models import Act, Command, MacroStep, Outcome, Snapshot, StepResult
 from dokimos.surface import mcp_server
 from mcp_client import launch
@@ -37,8 +37,8 @@ async def test_usage_boundaries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
         async def execute(self, command: Command) -> Outcome:
             return Outcome(text=tree) if isinstance(command, Snapshot) else Outcome(result=result)
 
-        def page_state(self) -> PageState:
-            return "none"
+        def info(self) -> BrowserInfo:
+            return BrowserInfo("none", None)
 
         async def close(self) -> None:
             pass
@@ -68,8 +68,8 @@ async def test_act_reply_leaves_out_empty_fields(tmp_path: Path) -> None:
         async def execute(self, command: Command) -> Outcome:
             return Outcome(result=results.pop())
 
-        def page_state(self) -> PageState:
-            return "none"
+        def info(self) -> BrowserInfo:
+            return BrowserInfo("none", None)
 
         async def close(self) -> None:
             pass
@@ -168,6 +168,8 @@ async def test_conversation(tmp_path: Path) -> None:
         assert len(msgspec.json.encode(tools)) < TOOL_BUDGET
         info = check_usage(await client.tool("browser_snapshot", info_only=True))
         assert "info_only" in info and info.endswith("\npage=none")
+        assert "mode=default approval=none" in info and "profile=owned" not in info
+        assert "installed=match" in info
         assert not descendants(client.proc.pid)
         assert not (tmp_path / ".dokimos/state.db").exists()
         assert "MISSING" in await client.tool("browser_reset", error=True)
@@ -307,8 +309,8 @@ async def test_argument_hints_do_not_echo_input(tmp_path: Path) -> None:
             called.append(command)
             return Outcome(text="unexpected")
 
-        def page_state(self) -> PageState:
-            return "none"
+        def info(self) -> BrowserInfo:
+            return BrowserInfo("none", None)
 
         async def close(self) -> None:
             pass
@@ -552,6 +554,8 @@ async def test_profile_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
             marker.unlink()
         saved = await client.tool("browser_reset")
         assert "Saved profile" in saved and "Agency selection" in saved
+        info = check_usage(await client.tool("browser_snapshot", info_only=True))
+        assert "profile=owned" in info and info.endswith("\npage=blank")
         await status("BUSY. Dokimos")
         await client.tool(
             "browser_act",
@@ -603,7 +607,7 @@ async def test_mode_change_requires_new_connection(tmp_path: Path, monkeypatch: 
 
     from dokimos.browser import auth
     from dokimos.browser.shared import Reply
-    from dokimos.core.config import App, WorkspaceConfig
+    from dokimos.core.config import App, StandingApproval, WorkspaceConfig
     from dokimos.core.config import Browser as BrowserCfg
     from dokimos.surface import build_info
     from synthetic_app import system_browser
@@ -644,13 +648,20 @@ async def test_mode_change_requires_new_connection(tmp_path: Path, monkeypatch: 
         await page.set_content('<input value="draft">')
         assert not (await server.call(Act([MacroStep("eval", value="1")])))["isError"]
 
-        cfg = WorkspaceConfig(cfg.app, BrowserCfg(shared=True, headless=False))
+        cfg = WorkspaceConfig(
+            cfg.app,
+            BrowserCfg(shared=True, headless=False),
+            standing_approval=StandingApproval("North", ("edit",)),
+        )
         params = {"name": "browser_snapshot", "arguments": {"info_only": True}}
         reply = await server.reply(
             msgspec.json.encode({"jsonrpc": "2.0", "method": "tools/call", "id": 1, "params": params})
         )
         assert reply and server.build in reply["result"]["content"][0]["text"]
-        assert "\npage=open\n" in reply["result"]["content"][0]["text"]
+        info_text = reply["result"]["content"][0]["text"]
+        assert "\npage=open\n" in info_text
+        assert "mode=shared approval=none" in info_text and "settings=changed" in info_text
+        assert "North" not in info_text
         next_snap = await server.call(Snapshot())
         assert not next_snap["isError"]
         assert context.pages == [page] and await page.input_value("input") == "draft"
@@ -685,8 +696,8 @@ async def test_status_preserves_failed_connection(tmp_path: Path) -> None:
             calls.append(command)
             return Outcome(error="pending")
 
-        def page_state(self) -> PageState:
-            return "none"
+        def info(self) -> BrowserInfo:
+            return BrowserInfo("none", None)
 
         async def close(self) -> None:
             pass
@@ -725,8 +736,8 @@ async def test_eof_does_not_cancel_slow_browser_close(
         async def execute(self, command: Command) -> Outcome:
             return Outcome(text="ok")
 
-        def page_state(self) -> PageState:
-            return "none"
+        def info(self) -> BrowserInfo:
+            return BrowserInfo("none", None)
 
         async def close(self) -> None:
             nonlocal closed
@@ -773,10 +784,18 @@ async def test_map_query_is_read_only_and_starts_no_browser(tmp_path: Path) -> N
 
         assert "button_save" in await client.tool("map_query", mode="trace", target="/items/:itemId")
 
+        settings = tmp_path / ".dokimos/config.toml"
+        with settings.open("a") as f:
+            f.write('[standing_approval]\nagency="North Fleet"\nrole="QA"\nallow=["edit"]\n')
+        metadata = 'mode=default approval={"agency":"North Fleet","allow":["edit"],"role":"QA"}'
+        info = await client.tool("browser_snapshot", info_only=True)
+        assert metadata in info and "act=field_state" in info
         for target in ("/orders", "StatusBadge"):
             packet = await client.tool("map_query", mode="context", target=target)
             assert packet == command(tmp_path, "context", "--no-sync", target).rstrip("\n")
             assert "/orders" in packet and "map saved saved=" in packet
+            footer = packet.rsplit("\n", 1)[1]
+            assert metadata in footer and "act=field_state" in footer and "info_only" in footer
 
         # Each mode reaches the shared Map Lookup module unchanged.
         from dokimos.core.models import MapQuery

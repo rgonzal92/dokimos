@@ -1,4 +1,4 @@
-"""Keep one browser session per connection and route commands cleanly across local or shared modes."""
+"""Manage one live tab for either the shared or local browser host."""
 
 from __future__ import annotations
 
@@ -6,68 +6,30 @@ import asyncio
 import re
 import sqlite3
 from collections.abc import Callable, Iterator
-from contextlib import AbstractContextManager, AsyncExitStack, suppress
-from itertools import count
+from contextlib import AbstractContextManager, suppress
 from pathlib import Path
-from secrets import randbits
 from tempfile import NamedTemporaryFile
-from typing import TYPE_CHECKING, Literal, NamedTuple, Protocol
 from urllib.parse import urljoin, urlsplit
 
 import msgspec
 from playwright.async_api import Error, Page
 from playwright.async_api import TimeoutError as BrowserTimeout
 
-from dokimos.browser import auth, locators
-from dokimos.browser.monitors import Monitor, activity_summary
+from dokimos.browser import locators
+from dokimos.browser.monitors import Monitor
 from dokimos.browser.snapshot import Snapshot as View
 from dokimos.core.config import FieldRule, WorkspaceConfig, load_config
 from dokimos.core.endpoints import normalize_route
-from dokimos.core.models import Act, Command, MacroStep, Outcome, Reset, Snapshot, StepResult, opt_str
+from dokimos.core.models import Act, MacroStep, Outcome, Snapshot, StepResult, opt_str
 from dokimos.core.sanitize import fence, mask
 from dokimos.store import db
 from dokimos.store import navigation as nav
 
-if TYPE_CHECKING:
-    from dokimos.browser.shared import Reply, Request
-
 SAVED_EXPIRY = "Saved sign-in unverified. Check auth status --live."
-RESET_FAILED = "Reset failed. Get approval before retrying browser_reset."
-TEMP_EXPIRY = "Temporary browser. Check saved sign-in."
-CONNECTION_ERROR = "Run /dokimos:setup to check the browser connection."
 TAB_STOP = (
     "Popup request or extra page detected. Browser actions stopped. Document unverified. "
     "An approved reset closes all managed tabs. Never replay."
 )
-
-PageState = Literal["none", "blank", "open", "unknown"]
-
-
-class _Blocked(NamedTuple):
-    """Why a connection refuses browser work until a reset succeeds.
-
-    A failed reset or setup is returned as a plain error and lifts once a later reset gets past setup.
-    A stopped tab or expired sign-in is returned as an act result and lifts only when a local page opens.
-    """
-
-    reason: str
-    cause: Literal["reset", "tab", "sign_in"] = "reset"
-
-
-class BrowserPort(Protocol):
-    async def execute(self, command: Command) -> Outcome: ...
-
-    def page_state(self) -> PageState: ...
-
-    async def close(self) -> None: ...
-
-
-class SharedTransport(Protocol):
-    lost: bool
-
-    async def call(self, request: Request) -> Reply: ...
-
-    def close(self) -> None: ...
 
 
 def _save_png(run_id: str, prefix: str, png: bytes) -> str:
@@ -132,6 +94,14 @@ class LivePage:
         page.set_default_navigation_timeout(30000)
         self._view = View(page, generations)
         self._monitor = Monitor(page, cfg.app, testing=True)
+
+    def clean_blank(self) -> bool:
+        return (
+            self.page.url == "about:blank"
+            and self.page.context.pages == [self.page]
+            and not self._monitor.expired
+            and not self._monitor.stopped
+        )
 
     def suspend_tab_watch(self) -> AbstractContextManager[None]:
         return self._monitor.paused()
@@ -379,198 +349,3 @@ class LivePage:
             cache=tuple(cache),
             snapshot=snap_text,
         )
-
-
-def _default_shared(cfg: WorkspaceConfig, build: str) -> SharedTransport:
-    from dokimos.browser.shared import Client
-
-    return Client(cfg, build)
-
-
-class Browser:
-    """Unified BrowserPort managing local browser lifecycle and shared-owner routing."""
-
-    def __init__(
-        self,
-        database: Path,
-        build: str = "",
-        *,
-        load_cfg: Callable[[], WorkspaceConfig] = load_config,
-        make_shared: Callable[[WorkspaceConfig, str], SharedTransport] = _default_shared,
-        driver: auth.BrowserDriver = auth.DEFAULT_DRIVER,
-    ) -> None:
-        self.database, self.build = database, build
-        self._load_cfg, self._make_shared, self._driver = load_cfg, make_shared, driver
-        self._generations = count(randbits(40) + 1)
-        self._conn: sqlite3.Connection | None = None
-        self._cfg: WorkspaceConfig | None = None
-        self._resources: AsyncExitStack | None = None
-        self._live: LivePage | None = None
-        self._shared: SharedTransport | None = None
-        self._reload_auth, self._acted = True, False
-        self._blocked: _Blocked | None = None
-        self._pending_unassigned: dict[str, int] = {}
-
-    def page_state(self) -> PageState:
-        """Report none, blank, open or unknown (shared) without launching a browser."""
-        if self._live:
-            page = self._live.page
-            blank = not self._acted and page.url == "about:blank" and len(page.context.pages) == 1
-            return "blank" if blank else "open"
-        if self._shared is None and self._cfg is None:
-            try:
-                return "unknown" if self._load_cfg().browser.shared else "none"
-            except (OSError, ValueError):
-                return "unknown"
-        return "unknown" if self._shared else "none"
-
-    async def _close_live(self, *, keep_unassigned: bool = False) -> None:
-        if self._live:
-            taken = self._live.drain_background()
-            if keep_unassigned:
-                for key, value in taken.items():
-                    self._pending_unassigned[key] = self._pending_unassigned.get(key, 0) + value
-            self._live = None
-        if self._resources:
-            stack, self._resources = self._resources, None
-            await stack.aclose()
-
-    async def close(self) -> None:
-        if self._shared:
-            self._shared.close()
-            self._shared = None
-        try:
-            await self._close_live()
-        finally:
-            if self._conn:
-                self._conn.close()
-                self._conn = None
-
-    async def _prepare(self, command: Command) -> None:
-        if not isinstance(command, Reset) and (self._cfg is not None or self._shared is not None):
-            return
-        if self._live or self._resources:
-            self._blocked = _Blocked(RESET_FAILED)
-            await self._close_live(keep_unassigned=True)
-        cfg = self._load_cfg()
-        if cfg.browser.shared and (not isinstance(command, Reset) or command.reload_auth):
-            if self._conn:
-                self._conn.close()
-            self._conn, self._cfg = None, None
-            if not self._shared or self._shared.lost:
-                self._shared = self._make_shared(cfg, self.build)
-        else:
-            if self._shared:
-                self._shared.close()
-            self._shared, self._cfg = None, cfg
-            if self._conn is None:
-                self._conn = db.connect(self.database)
-
-    async def _open_local(self, reload_auth: bool) -> str:
-        assert self._cfg is not None and self._conn is not None  # noqa: S101 - established by _prepare
-        self._blocked = _Blocked(RESET_FAILED)
-        self._reload_auth = reload_auth
-        await self._close_live(keep_unassigned=True)
-        async with AsyncExitStack() as stack:
-            path = stack.enter_context(auth.profile(self._cfg)) if reload_auth else ""
-            ctx = auth.browser_page(self._cfg, path, self._cfg.browser.headless, driver=self._driver)
-            page = await stack.enter_async_context(ctx)
-            live = LivePage(
-                self._cfg,
-                self._conn,
-                page,
-                self._generations,
-                expiry_hint=SAVED_EXPIRY if reload_auth else TEMP_EXPIRY,
-                load_cfg=self._load_cfg,
-            )
-            stack.push_async_callback(live.close)
-            self._live, self._resources, self._acted = live, stack.pop_all(), False
-        self._blocked = None
-        if not self._pending_unassigned:
-            return ""
-        pending = "\n" + activity_summary(self._pending_unassigned)
-        self._pending_unassigned.clear()
-        return pending
-
-    def _local_blocked(self) -> str | None:
-        if self._blocked:
-            return self._blocked.reason
-        if self._live and self._live.health_error(check_url=False) == TAB_STOP:
-            return TAB_STOP
-        return None
-
-    async def _execute_shared(self, command: Command) -> Outcome:
-        from dokimos.browser.shared import Request
-
-        assert self._shared is not None  # noqa: S101 - established by _prepare
-        if isinstance(command, Reset):
-            self._blocked = _Blocked("Shared reset failed. Ask before retrying browser_reset.")
-        reply = await self._shared.call(Request.tool(command))
-        if reply.error:
-            return Outcome(error=reply.error)
-        self._blocked = None
-        if isinstance(command, (Reset, Snapshot)):
-            text = f"{self.build}\n{reply.text}" if isinstance(command, Reset) and self.build else reply.text
-            return Outcome(text=text)
-        return Outcome(error=auth.SETUP) if reply.result is None else Outcome(result=reply.result)
-
-    async def _finish_live_call(self) -> None:
-        if self._live and (self._live.expired or self._live.page.is_closed()):
-            if self._live.expired:
-                self._blocked = _Blocked(self._live.expiry_hint, "sign_in")
-            elif self._live.health_error(check_url=False) == TAB_STOP:
-                self._blocked = _Blocked(TAB_STOP, "tab")
-            await self._close_live()
-
-    async def _execute_local(self, command: Command) -> Outcome:
-        assert self._cfg is not None  # noqa: S101 - established by _prepare
-        if isinstance(command, Reset):
-            pending = await self._open_local(command.reload_auth)
-            mode = "Saved profile" if command.reload_auth else "Temporary browser without saved sign-in"
-            head = (
-                "Detached from shared mode."
-                if self._cfg.browser.shared
-                else "Closed any prior session on this connection."
-            )
-            text = (
-                f"{head} {mode} opened. Verify sign-in and Agency selection before protected actions."
-                f"{pending}"
-            )
-            return Outcome(text=f"{self.build}\n{text}" if self.build else text)
-        if isinstance(command, Snapshot):
-            if reason := self._local_blocked():
-                return Outcome(error=reason)
-        elif not self._live and command.steps[0].op == "field_state":
-            return Outcome(result=StepResult(False, 0, "", error="Field state needs a current snapshot."))
-        if not self._live:
-            await self._open_local(self._reload_auth)
-        assert self._live is not None  # noqa: S101 - opened above
-        self._acted |= isinstance(command, Act)
-        try:
-            return await self._live.execute(command)
-        finally:
-            await self._finish_live_call()
-
-    async def execute(self, command: Command) -> Outcome:
-        if self._blocked and self._blocked.cause == "reset" and not isinstance(command, Reset):
-            return Outcome(error=self._blocked.reason)
-        try:
-            await self._prepare(command)
-        except (OSError, sqlite3.Error, ValueError):
-            if self._cfg is not None or self._shared is not None or self._pending_unassigned:
-                self._blocked = _Blocked(auth.SETUP)
-            return Outcome(error=auth.SETUP)
-        try:
-            if self._blocked and self._blocked.cause == "reset":
-                self._blocked = None
-            if isinstance(command, Act) and self._live is None:
-                blocked = self._blocked if self._shared is None else None
-                reason = (blocked.reason if blocked else None) or validate_act(command)
-                if reason:
-                    expired = blocked is not None and blocked.cause == "sign_in"
-                    return Outcome(result=StepResult(False, 0, "", auth_expired=expired, error=reason))
-            return await (self._execute_shared(command) if self._shared else self._execute_local(command))
-        except ValueError as exc:
-            return Outcome(error=str(exc))
-        except (Error, OSError, sqlite3.Error):
-            return Outcome(error=CONNECTION_ERROR)
