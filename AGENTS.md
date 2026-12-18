@@ -30,7 +30,8 @@ Use this policy for new roadmaps. It supersedes older instructions to run the fu
 ## Recurring corrections
 
 When a correction could recur, add a check first: a test in `tests/test_core_and_budgets.py`,
-a ruff rule or the edit hook in `.claude/settings.json`. Add prose to `CODING_STANDARDS.md` only for judgement calls.
+a ruff rule or a hook in `.claude/settings.json`. Add prose to `CODING_STANDARDS.md` only for judgement calls.
+Lower a `*_LIMIT` when the count falls. Raising one asks the user first.
 
 ## Practice app
 

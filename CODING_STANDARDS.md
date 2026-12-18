@@ -6,7 +6,8 @@ automatically, so they are not repeated here:
 - `scripts/check`: ruff, mypy strict, the lock and the release check.
 - The layer boundaries, the line budget, the public-file checks, a reason on every `noqa` and `type: ignore`,
   and the cap on patching in tests, all in `tests/test_core_and_budgets.py`.
-- Ruff on each edited Python file, through the Claude Code hook in `.claude/settings.json`.
+- The Claude Code hooks in `.claude/settings.json`: ruff on each edited Python file, the quick checks before
+  an agent finishes, and your approval before any `*_LIMIT` or `*_BUDGET` in `tests/` goes up.
 - The tool-definition budgets in `tests/test_mcp_server.py`.
 - The skill rules in `tests/test_e2e_workflow.py`.
 - The schema hash in `store/db.py`.
