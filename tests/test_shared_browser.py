@@ -138,7 +138,7 @@ async def test_unsupported_host(monkeypatch: pytest.MonkeyPatch) -> None:
             await Client(cfg, host=wsl_proc).call(Request("login"))
         start.assert_not_called()
         attach.assert_not_called()
-    ok_proc = lambda _: "root=UUID=test"  # noqa: E731 - one-line fake
+    ok_proc = MagicMock(return_value="root=UUID=test")
     require_native(cfg, read_proc=ok_proc)
     with pytest.raises(ValueError, match="headless=false"):
         require_native(WorkspaceConfig(cfg.app, Browser(shared=True)), read_proc=ok_proc)
@@ -146,6 +146,7 @@ async def test_unsupported_host(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
     with pytest.raises(ValueError, match="display"):
         require_native(cfg, read_proc=ok_proc)
+    assert ok_proc.call_count == 3
 
 
 @pytest.mark.asyncio

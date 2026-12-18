@@ -17,6 +17,7 @@ from contextlib import (
     contextmanager,
     suppress,
 )
+from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
@@ -138,22 +139,27 @@ def browser_available(channel: str, executable: str | None) -> bool:
     return any(shutil.which(name) for name in candidates[channel])
 
 
+@lru_cache(maxsize=1)
+def _check_kernel(read_proc: Callable[[str], str] | None) -> None:
+    read_text = read_proc or (lambda path: Path(path).read_text())
+    kernel = read_text("/proc/sys/kernel/osrelease") + read_text("/proc/version")
+    boot = read_text("/proc/cmdline")
+    if re.search(r"microsoft|wsl", kernel + boot, re.I):
+        raise ValueError(WSL)
+    roots = [s for s in boot.split() if s.startswith("root=")]
+    if len(roots) != 1 or not re.fullmatch("root=(/dev/|UUID=|PARTUUID=|LABEL=).+", roots[0]):
+        raise ValueError(UNAVAILABLE)
+
+
 def require_native(cfg: WorkspaceConfig, *, read_proc: Callable[[str], str] | None = None) -> None:
     if sys.platform != "linux" or not cfg.browser.shared:
         raise ValueError(UNAVAILABLE)
     if any(key in os.environ for key in ("WSL_INTEROP", "WSL_DISTRO_NAME", "WSLENV")):
         raise ValueError(WSL)
-    read_text = read_proc or (lambda path: Path(path).read_text())
     try:
-        kernel = read_text("/proc/sys/kernel/osrelease") + read_text("/proc/version")
-        boot = read_text("/proc/cmdline")
-        if re.search(r"microsoft|wsl", kernel + boot, re.I) or any(
-            os.path.lexists(p) for p in ("/run/WSL", "/proc/sys/fs/binfmt_misc/WSLInterop", "/mnt/wslg")
-        ):
+        _check_kernel(read_proc)
+        if any(os.path.lexists(p) for p in ("/run/WSL", "/proc/sys/fs/binfmt_misc/WSLInterop", "/mnt/wslg")):
             raise ValueError(WSL)
-        roots = [s for s in boot.split() if s.startswith("root=")]
-        if len(roots) != 1 or not re.fullmatch("root=(/dev/|UUID=|PARTUUID=|LABEL=).+", roots[0]):
-            raise ValueError(UNAVAILABLE)
         os.close(os.pidfd_open(os.getpid()))
     except (OSError, AttributeError, UnicodeError) as exc:
         raise ValueError(UNAVAILABLE) from exc
