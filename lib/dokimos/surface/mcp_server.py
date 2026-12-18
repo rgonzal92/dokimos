@@ -61,10 +61,12 @@ TOOLS = [
         screenshot=BOOL,
         snapshot=BOOL,
         snapshot_id=STRING,
+        scope=STRING,
+        find=STRING,
     ),
     tool(
         "browser_snapshot",
-        ASK_FIRST + " Literal role/label find. Use cursor or info_only=true alone.",
+        ASK_FIRST,
         scope=STRING,
         cursor=STRING,
         max_lines=INT,
@@ -100,9 +102,7 @@ def _one_of(names: Sequence[str]) -> str:
     return ", ".join(names[:-1]) + " or " + names[-1]
 
 
-def _argument_error(name: str, args: object, exc: msgspec.ValidationError) -> str:
-    if name == "browser_act" and isinstance(args, dict) and "scope" in args:
-        return "Move scope to steps[i].scope (string)."
+def _argument_error(name: str, exc: msgspec.ValidationError) -> str:
     # Only return field names from our schema. Exception messages can contain scripts and arbitrary keys.
     match = re.search(r" - at `\$\.(steps\[\d+\]\.?)?(\w*)`$", str(exc))
     if match and match[1]:
@@ -221,7 +221,7 @@ class Server:
                     return response | {"result": _measured(text, start)}
                 args = msgspec.convert(arguments, type=ARGUMENTS[name])
             except msgspec.ValidationError as exc:
-                return error(-32602, _argument_error(name, arguments, exc))
+                return error(-32602, _argument_error(name, exc))
             response["result"] = await self.call(args)
         else:
             return error(-32601, "Method not found")

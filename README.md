@@ -74,6 +74,9 @@ Run checks on staging. These use the browser and save evidence.
 - `/dokimos:test PROJ-123` plans regression cases and runs them in one step. Jira access is read-only.
 - `/dokimos:bug-hunt /orders` hunts for defects on a route.
 
+A UI Check can verify a live control and save screenshot and error evidence in one browser call.
+A failed check stops the remaining steps. Text checks exclude form values.
+
 Both `/dokimos:test` and `/dokimos:run` save any suggestions you confirm or correct in the original plan.
 Only those rows change. Later runs reuse your answers. You still control which actions can change staging.
 

@@ -183,6 +183,11 @@ class _Token(NamedTuple):
     frame: str
 
 
+def _validate_find(find: str | None) -> None:
+    if find is not None and not 1 <= len(find.strip()) <= 80:
+        raise ValueError("Use 1 to 80 nonblank characters for find.")
+
+
 def _matches(query: str, label: str) -> bool:
     return any(query in part for part in label.casefold().split("[masked]"))
 
@@ -287,10 +292,14 @@ class Snapshot:
             )
             for step in cmd.steps
         ]
+        scope = _qualify(cmd.scope, cmd.snapshot_id)
+        if scope is not None:
+            self.root(scope)
+        _validate_find(cmd.find)
         # snapshot_id is checked only when it gave a short ref its ID.
         if steps != cmd.steps and cmd.snapshot_id and cmd.snapshot_id != self._generation:
             raise self._invalid(cmd.snapshot_id)
-        return msgspec.structs.replace(cmd, steps=steps)
+        return msgspec.structs.replace(cmd, steps=steps, scope=scope)
 
     def main_ref(self, target: str) -> bool:
         return target in self._refs and _split(target)[1].startswith("e")
@@ -358,8 +367,7 @@ class Snapshot:
             scope = _qualify(scope, snapshot_id)
         if not 1 <= max_lines <= 200:
             raise ValueError("Use 1 to 200 snapshot lines.")
-        if find is not None and not 1 <= len(find.strip()) <= 80:
-            raise ValueError("Use 1 to 80 nonblank characters for find.")
+        _validate_find(find)
         if cursor is None:
             await self._render(intents, scope, (find or "").strip().casefold(), rule)
         elif scope is not None or find is not None:

@@ -137,6 +137,10 @@ _Avoid_: bug, issue
 
 ## Browser control
 
+**UI Check**:
+A read-only step in a browser batch that checks one live condition on an Intent Locator, Ref or explicit
+selector. It reports success or stops the batch on failure. It cannot verify a field value.
+
 **Snapshot**:
 A bounded view of the controls and text currently exposed on a page or frame. It prints its Snapshot ID once
 and lists each control with a Ref.

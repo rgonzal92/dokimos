@@ -48,6 +48,8 @@ def _save_png(run_id: str, prefix: str, png: bytes) -> str:
 def validate_act(cmd: Act) -> str | None:
     if not 1 <= len(cmd.steps) <= 20 or not re.fullmatch(r"[a-zA-Z0-9][\w.-]{0,79}", cmd.run_id):
         raise ValueError("Use 1 to 20 steps and a simple run ID.")
+    if not cmd.snapshot and (cmd.scope is not None or cmd.find is not None):
+        return "Use snapshot=true for find or scope. For actions use steps[i].scope."
     if any(step.op == "field_state" for step in cmd.steps):
         step = cmd.steps[0]
         if (
@@ -173,21 +175,26 @@ class LivePage:
         except (OSError, ValueError):
             return None
 
+    async def _capture(self, cmd: Snapshot | Act) -> str:
+        cursor = cmd.cursor if isinstance(cmd, Snapshot) else None
+        limit = cmd.max_lines if isinstance(cmd, Snapshot) else 55
+        intents = []
+        if cursor is None and cmd.find is None:
+            intents = [item.intent for item in nav.list_locators(self.conn, self._current_location()[2])]
+        return await self._view.capture(
+            intents,
+            cmd.scope,
+            limit,
+            cursor,
+            cmd.find,
+            rule=self._capture_rule(),
+            snapshot_id=cmd.snapshot_id,
+        )
+
     async def execute(self, cmd: Snapshot | Act) -> Outcome:
         if isinstance(cmd, Snapshot):
             await self._check_page()
-            intents = []
-            if cmd.cursor is None and cmd.find is None:
-                intents = [item.intent for item in nav.list_locators(self.conn, self._current_location()[2])]
-            text = await self._view.capture(
-                intents,
-                cmd.scope,
-                cmd.max_lines,
-                cmd.cursor,
-                cmd.find,
-                rule=self._capture_rule(),
-                snapshot_id=cmd.snapshot_id,
-            )
+            text = await self._capture(cmd)
             if reason := self.health_error():
                 return Outcome(error=reason)
             return Outcome(text=text)
@@ -215,6 +222,9 @@ class LivePage:
     async def _control(
         self, step: MacroStep, route: str | None, page_id: int
     ) -> tuple[str | None, str | None]:
+        if step.op == "check":
+            await locators.check(self._view, self.conn, step, page_id)
+            return None, None
         target = await locators.control(self._view, self.conn, step, route, page_id, load_cfg=self._load_cfg)
         if self._monitor.stopped:
             raise ValueError(TAB_STOP)
@@ -324,10 +334,7 @@ class LivePage:
                     error = "Cannot save the screenshot. Check the local run folder."
             if cmd.snapshot and not error and not self.expired and not self._monitor.stopped:
                 with suppress(Error, ValueError):
-                    intents = [item.intent for item in nav.list_locators(self.conn, page_id)]
-                    snap_text = await self._view.capture(
-                        intents, None, 55, None, None, rule=self._capture_rule()
-                    )
+                    snap_text = await self._capture(cmd)
             if self.expired or self.page.is_closed():
                 self._view.clear()
 

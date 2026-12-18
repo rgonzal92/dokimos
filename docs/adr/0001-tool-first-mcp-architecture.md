@@ -31,3 +31,12 @@ instead of a fixed sleep. Requests still pending are counted as incomplete, not 
 
 With the `map_query` amendment above, the connection serves four tools: `browser_act`, `browser_snapshot`,
 `browser_reset` and `map_query`.
+
+## Amendment on UI Checks
+
+A read-only `check` step in `browser_act` can verify a live state without returning a Snapshot. For example,
+`{"op":"check","target":"testid:save","value":"disabled"}` checks the Save control. Use a readiness marker
+before testing absence. Text checks compare short, non-sensitive rendered text outside fields. The reply
+omits both expected and actual text. Failure stops the batch and triggers its usual screenshot. A passing
+batch needs `screenshot=true` for Case Evidence. Both paths keep the Passive Monitor counts.
+When a tree is needed, `snapshot=true` accepts the same `find` and `scope` as `browser_snapshot`.

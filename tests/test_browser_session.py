@@ -2441,3 +2441,109 @@ async def test_learn_frame_from_scoped_action_without_save(app: Harness) -> None
     assert (await app.act([Step("click", "text:Submit", scope=outer)])).ok
     assert (await app.act([Step("click", "text:Details", scope=inner)])).ok
     assert (await app.act([visit, Step("wait", "text:Submit"), Step("wait", "text:Open")])).ok
+
+
+async def test_ui_check_case_evidence_and_partial_batch(app: Harness) -> None:
+    passed = await app.act([HOME, Step("check", "role:button:Open", "visible")], screenshot=True)
+    assert passed.ok and passed.steps_completed == 2 and passed.snapshot is msgspec.UNSET
+    assert passed.screenshot_path and Path(passed.screenshot_path).is_file()
+    assert passed.evidence and not any(passed.evidence.values())
+    failed = await app.act(
+        [Step("click", "testid:check"), Step("check", "css:dialog", "visible"), Step("click", "text:Open")]
+    )
+    assert not failed.ok and failed.steps_completed == 1
+    assert failed.error and "visible" in failed.error and "check" in failed.error
+    assert failed.evidence and failed.evidence["console"] == 1 and failed.evidence["http"] == 2
+    assert failed.screenshot_path and Path(failed.screenshot_path).is_file()
+    assert not await app.page.locator("dialog").is_visible()
+
+
+async def test_ui_check_states_and_count(app: Harness) -> None:
+    await app.act([HOME])
+    await app.page.set_content("""
+        <button id="toggle" aria-pressed="true" aria-expanded="true">More</button>
+        <input type="checkbox" aria-label="Accept" checked disabled>
+        <input type="radio"><div hidden>Hidden</div>
+        <ul><li data-row>a</li><li data-row>b</li></ul>
+    """)
+    toggle = ref(await app.snapshot(), "button More")
+    steps = [
+        Step("check", toggle, "pressed"),
+        Step("check", "role:checkbox:Accept", "checked"),
+        Step("check", "text:More", "expanded"),
+        Step("check", toggle, "enabled"),
+        Step("check", "css:input", "count=2"),
+        Step("check", "css:ul > [data-row]", "count=2"),
+        Step("check", "css:input[type=checkbox]", "disabled"),
+        Step("check", "css:input[type=checkbox]", "checked"),
+        Step("check", "css:input[type=radio]", "unchecked"),
+        Step("check", "css:div", "hidden"),
+    ]
+    result = await app.act(steps)
+    assert result.ok and result.steps_completed == len(steps) and not result.cache
+    for value in ("hidden", "disabled", "unchecked", "count=0", "count=-1", "not-real"):
+        result = await app.act([Step("check", toggle, value)])
+        assert not result.ok and not result.steps_completed and "not-real" not in str(result.error)
+
+
+async def test_ui_check_framed_refs_and_missing_cached_control(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.frame_locator("#form").frame_locator("iframe").get_by_text("Details").wait_for()
+    tree = await app.snapshot()
+    scope, submit = frame_scopes(tree)[0], ref(tree, "button Submit")
+    assert (await app.act([Step("click", submit, save_as="verify_submit")])).ok
+    framed = await app.act(
+        [
+            Step("check", submit, "enabled"),
+            Step("check", "verify_submit", "visible"),
+            Step("check", "text:Submit", "text=Submit", scope=scope),
+            Step("check", "role:button:Submit", "visible"),
+        ]
+    )
+    assert framed.ok and not framed.cache
+    await app.page.frame_locator("#form").locator("#save").evaluate("el => el.remove()")
+    steps = [
+        Step("check", "verify_submit", "hidden"),
+        Step("check", "verify_submit", "count=0"),
+        Step("check", submit, "hidden"),
+        Step("check", "testid:v1", "count=0", scope=scope),
+        Step("check", "css:#save", "hidden"),
+    ]
+    async with asyncio.timeout(2):
+        outcome = await app.act(steps)
+        assert outcome.ok and outcome.steps_completed == len(steps)
+        assert not (await app.act([Step("check", "never_cached", "hidden")])).ok
+    assert not app.conn.execute(
+        "SELECT 1 FROM locator_cache WHERE intent='verify_submit' AND hit_count"
+    ).fetchone()
+
+
+async def test_ui_check_private_values_and_expected_text(app: Harness) -> None:
+    await app.act([HOME])
+    await app.page.set_content("""
+      <h1>On <span>track</span></h1><p>password=buried</p>
+      <section><input type="password" value="buried"><textarea>buried</textarea></section>
+      <div contenteditable><h2 id="draft">buried</h2><div role="checkbox">buried</div></div>
+    """)
+    passed = await app.act([Step("check", "css:h1", "text=On track")])
+    assert passed.ok and "track" not in str(passed)
+    for target, value in (
+        ("css:h1", "text=track"),
+        ("css:p", "text=password=buried"),
+        ("css:input", "text=buried"),
+        ("css:textarea", "text=buried"),
+        ("css:#draft", "text=buried"),
+        ("css:section", "text=buried"),
+        ("css:input[value^=b]", "visible"),
+        ("css:input:valid", "visible"),
+        ("css://input[@value='buried']", "count=1"),
+        ("text:buried", "visible"),
+        ("text:buried", "count=1"),
+        ("role:heading:buried", "visible"),
+        ("role:checkbox:buried", "visible"),
+        ("text:password=buried", "visible"),
+        ("css:div:has-text('buried')", "visible"),
+    ):
+        failed = await app.act([Step("check", target, value)])
+        assert not failed.ok and "buried" not in str(failed) and "track" not in str(failed)
+    assert not (await app.act([Step("check", "css:h1", "visible", save_as="alias")])).ok
