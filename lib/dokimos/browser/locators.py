@@ -210,10 +210,10 @@ async def _cached(
 ) -> tuple[Element, bool | None]:
     candidates, named = await _candidates(frame, cached, step)
     exact = reduce(Element.and_, candidates)
-    immediate = step.op == "check" and (
-        step.value == "hidden" or (opt_str(step.value) or "").startswith("count=")
-    )
-    if await exact.count() == 1:
+    counting = step.op == "check" and (opt_str(step.value) or "").startswith("count=")
+    immediate = counting or step.op == "check" and step.value == "hidden"
+    matches = await exact.count()
+    if matches == 1 or counting and matches:
         return exact, None
     if not immediate:
         attached = reduce(Element.or_, candidates)
