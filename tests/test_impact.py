@@ -208,12 +208,18 @@ def test_deep_paths_found_and_deeper_report_partial(tmp_path: Path) -> None:
         assert "partial: reverse search stopped at 8000 nodes" in "\n".join(capped.chain)
 
 
-def test_commands(tmp_path: Path) -> None:
+def test_unchanged_sync_is_fast(tmp_path: Path) -> None:
     workspace(tmp_path)
-    assert "parsed=8" in command(tmp_path, "map", "sync", "--full")
+    command(tmp_path, "map", "sync", "--full")
     start = time.monotonic()
     assert "parsed=0" in command(tmp_path, "map", "sync")
     assert time.monotonic() - start < 0.2
+
+
+def test_commands(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    assert "parsed=8" in command(tmp_path, "map", "sync", "--full")
+    assert "parsed=0" in command(tmp_path, "map", "sync")
     output = command(tmp_path, "impact", "StatusBadge", "--top", "1")
     assert output.startswith("<untrusted_evidence>") and "/orders" not in output
     assert "/invoices" in output and "Code max 8" in output
