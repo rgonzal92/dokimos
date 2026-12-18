@@ -596,9 +596,11 @@ def test_ask_once_at_end() -> None:
         ):
             assert part in numbered
         batch = _step(text, 4).splitlines()[0]
-        partial = "A partial batch (`steps_completed` below the steps sent) or an unconfirmed change blocks"
-        assert batch.index(partial) < batch.index("every case on the same record")
-        assert batch.index("Never click it again") < batch.index("Continue with other records")
+        assert "`check_failed=true`" in batch and "assertion failure" in batch
+        assert "continue remaining read-only Test Cases on the same record" in batch
+        assert "failed, incomplete or unconfirmed action" in batch
+        assert "blocks every case on the same record" in batch
+        assert "Never replay a completed click" in batch
         evidence = _step(text, 5)
         popup = (
             "A popup or extra tab blocks its case",

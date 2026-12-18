@@ -260,17 +260,31 @@ class LivePage:
             return StepResult(False, 0, "", auth_expired=self.expired, error=blocked, evidence=counts)
         return StepResult(True, 1, "", field_state=state, evidence=counts)
 
+    async def _settle(self, op: str, steps: list[MacroStep], *, last: bool) -> None:
+        if op != "wait" and (
+            self._monitor.busy
+            or op in ("goto", "click", "press", "eval")
+            or (last and any(step.op != "check" for step in steps))
+        ):
+            await self._monitor.settle()
+
+    def _timeout_hint(self, step: MacroStep) -> str:
+        if step.op in ("goto", "eval"):
+            return f"{step.op} timed out. Check readiness."
+        root = self._view.describe_root(opt_str(step.scope), step.target)
+        return f"Locator timed out in {root}. Check frame, readiness, visibility and active filters."
+
     async def _execute(self, cmd: Act) -> StepResult:
         self._view.cancel_cursor()
         completed, healed, cache, values = 0, [], [], []
+        check_failed = False
         error = path = route = None
         snap_text: str | msgspec.UnsetType = msgspec.UNSET
         url = ""
 
         async def run_steps() -> None:
-            nonlocal completed, error, path, url, route, snap_text
+            nonlocal completed, check_failed, error, path, url, route, snap_text
             url, route, page_id = self._current_location()
-            step = cmd.steps[0]
             try:
                 for position, step in enumerate(cmd.steps, 1):
                     await self._check_page()
@@ -296,11 +310,7 @@ class LivePage:
                             cache.append((position, outcome, mask(intent)))
                             if outcome == "healed":
                                 healed.append(intent)
-                    is_last = position == len(cmd.steps)
-                    if step.op != "wait" and (
-                        is_last or step.op in ("goto", "click", "press", "eval") or self._monitor.busy
-                    ):
-                        await self._monitor.settle()
+                    await self._settle(step.op, cmd.steps, last=position == len(cmd.steps))
                     await self._check_page(check_tab=False)
                     url, route, page_id = self._current_location()
                     completed += 1
@@ -308,14 +318,11 @@ class LivePage:
                         raise ValueError(TAB_STOP)
             except ValueError as exc:
                 error = str(exc)
+                check_failed = isinstance(exc, locators.CheckFailed)
+                if check_failed:
+                    await self._settle("check", cmd.steps[:completed], last=True)
             except (BrowserTimeout, TimeoutError):
-                if step.op in ("goto", "eval"):
-                    error = f"{step.op} timed out. Check readiness."
-                else:
-                    root = self._view.describe_root(opt_str(step.scope), step.target)
-                    error = (
-                        f"Locator timed out in {root}. Check frame, readiness, visibility and active filters."
-                    )
+                error = self._timeout_hint(step)
             except (Error, TypeError) as exc:
                 error = (
                     "Invalid selector."
@@ -344,6 +351,7 @@ class LivePage:
         _, errors, counts = await self._monitor.run(run_steps)
         if post := self.health_error(check_url=False):
             error = post
+            check_failed = False
             snap_text = msgspec.UNSET
         return StepResult(
             ok=not error,
@@ -359,4 +367,5 @@ class LivePage:
             evidence=counts,
             cache=tuple(cache),
             snapshot=snap_text,
+            check_failed=check_failed or msgspec.UNSET,
         )

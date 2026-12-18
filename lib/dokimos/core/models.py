@@ -112,6 +112,7 @@ class StepResult(msgspec.Struct, frozen=True):
     field_state: FieldState | msgspec.UnsetType = msgspec.UNSET
     prior_activity: str | msgspec.UnsetType = msgspec.UNSET
     snapshot: str | msgspec.UnsetType = msgspec.UNSET
+    check_failed: bool | msgspec.UnsetType = msgspec.UNSET
 
 
 class Act(msgspec.Struct, forbid_unknown_fields=True):
