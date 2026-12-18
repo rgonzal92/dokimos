@@ -89,7 +89,10 @@ def _changed_repo(repo: Repo, base: str, git_fn: GitRunner) -> set[str] | None:
     if not fork or not fork.strip().isalnum():
         return None
     changed = _touched_repo(repo, ("diff", "--name-only", "-z", "--relative", fork.strip()), git_fn)
-    changed.update(f"{repo.id}:{path}" for path in untracked_sources(repo, git_fn))
+    raw = git_fn(root, "ls-files", "-z", "--others", "--exclude-standard", "--", ".")
+    if raw is None:
+        raise SettingsError("Git could not list untracked sources. Check repository access and retry --diff.")
+    changed.update(f"{repo.id}:{path}" for path in untracked_sources(root, repo.role, raw))
     return changed
 
 

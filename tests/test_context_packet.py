@@ -910,7 +910,22 @@ def test_diff_ignores_changes_unique_to_the_base_branch(tmp_path: Path) -> None:
     assert _section(body, "Touched Files").splitlines() == ["web:Orders.tsx", "Base not found in api, specs"]
 
 
-def test_diff_base_lists_changed_files_and_their_pages(tmp_path: Path) -> None:
+def test_diff_reports_failed_untracked_listing(tmp_path: Path) -> None:
+    from dokimos.core import SettingsError
+    from dokimos.surface.context_packet import packet
+
+    cfg = workspace(tmp_path)
+
+    def failed_listing(root: Path, *args: str) -> str | None:
+        return None if args[0] == "ls-files" else "abc"
+
+    with pytest.raises(SettingsError, match="list untracked"):
+        packet(tmp_path / "state.db", cfg, None, base="start", run_git=failed_listing)
+
+
+def test_diff_base_lists_changed_files_and_their_pages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     import sys
 
     from sample_code import fixture_git
@@ -932,7 +947,11 @@ def test_diff_base_lists_changed_files_and_their_pages(tmp_path: Path) -> None:
     (web / "Linked.tsx").symlink_to(web / "New.tsx")
     (web / "dist").mkdir()
     (web / "dist/Bundle.js").touch()
-    packet = command(tmp_path, "context", "--diff", "start")
+    (web / "icon.svg").touch()
+    (web / "secret.spec.ts").touch()
+    monkeypatch.chdir(tmp_path)
+    assert cli.main(argv=["context", "--diff", "start"]) == 0
+    packet = capsys.readouterr().out
     assert _section(packet, "Touched Files").splitlines() == [
         "web:Invoices.tsx",
         "web:New.tsx",
