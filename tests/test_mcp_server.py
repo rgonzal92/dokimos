@@ -748,7 +748,7 @@ async def test_map_query_is_read_only_and_starts_no_browser(tmp_path: Path) -> N
     from sample_code import command, workspace
 
     def strip_ms(text: str) -> str:
-        return re.sub(r" ms=\d+$", "", text.rstrip("\n"))
+        return re.sub(r" ms=\d+(?= saved=|$)", "", text.rstrip("\n"))
 
     workspace(tmp_path)
     async with launch(tmp_path) as client:
@@ -772,6 +772,11 @@ async def test_map_query_is_read_only_and_starts_no_browser(tmp_path: Path) -> N
             before_dump = list(conn.iterdump())
 
         assert "button_save" in await client.tool("map_query", mode="trace", target="/items/:itemId")
+
+        for target in ("/orders", "StatusBadge"):
+            packet = await client.tool("map_query", mode="context", target=target)
+            assert packet == command(tmp_path, "context", "--no-sync", target).rstrip("\n")
+            assert "/orders" in packet and "map saved saved=" in packet
 
         # Each mode reaches the shared Map Lookup module unchanged.
         from dokimos.core.models import MapQuery

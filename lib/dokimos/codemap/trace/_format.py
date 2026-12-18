@@ -15,6 +15,7 @@ from dokimos.core.sanitize import shown as safe
 from dokimos.store.codemap_store import GapTier, StatusFlag
 from dokimos.store.db import fingerprint
 
+_MAP_METADATA_BYTES = 130
 STATUS_ORDER: tuple[StatusFlag, ...] = ("offline", "stale", "withheld", "ambiguous", "competing", "conflict")
 
 
@@ -69,8 +70,6 @@ def has_unknown(effect: Effect) -> bool:
 def format_reply(
     lines: list[str],
     gaps: Iterable[Gap],
-    started: float,
-    clock: Callable[[], float],
     short: bool,
     stop: str = "",
     scope: str = "",
@@ -79,7 +78,7 @@ def format_reply(
     timed_out: bool = False,
 ) -> str:
     """Pure bounded reply renderer over typed gaps."""
-    cap = 1200 if short else 3000
+    cap = (1200 if short else 3000) - _MAP_METADATA_BYTES
     body: list[str] = []
     gap_list = sorted(gaps, key=lambda g: g.text)
     grouped: dict[str, list[Gap]] = defaultdict(list)
@@ -154,6 +153,4 @@ def format_reply(
             break
         body.append(line)
         size += len(line.encode()) + 1
-    wrapped = fence("\n".join(body))
-    elapsed = max(0, int((clock() - started) * 1000))
-    return f"{wrapped}\nmap saved freshness=unchecked bytes={len(wrapped.encode())} ms={elapsed}"
+    return fence("\n".join(body))

@@ -10,7 +10,7 @@ import pytest
 from dokimos.codemap.sync import sync_repos
 from dokimos.core.models import MapQuery
 from dokimos.store import db
-from dokimos.surface import cli
+from dokimos.surface import build_info, cli
 from dokimos.surface.map_lookup import lookup
 from sample_code import workspace
 
@@ -30,6 +30,7 @@ def mapped(tmp_path: Path) -> Path:
         (MapQuery("find", target="StatusBadge"), "StatusBadge"),
         (MapQuery("trace", target="/orders"), "/orders"),
         (MapQuery("trace", setting="preview"), "preview"),
+        (MapQuery("context", target="StatusBadge"), "map saved saved="),
         (MapQuery("impact", target="StatusBadge", top=2), "/orders"),
         (MapQuery("unresolved", source=1), "Source 1"),
     ],
@@ -43,6 +44,13 @@ def test_each_lookup_answers_from_the_saved_map(mapped: Path, query: MapQuery, e
 @pytest.mark.parametrize(
     ("query", "expected"),
     [
+        (MapQuery("context"), "Context needs only a route or symbol"),
+        (MapQuery("context", target=" "), "Context needs only a route or symbol"),
+        (MapQuery("context", target="secret-42"), "Context needs only a route or symbol"),
+        (MapQuery("context", target="42"), "Context needs only a route or symbol"),
+        (MapQuery("context", target="/orders", gaps="secret"), "Context needs only a route or symbol"),
+        (MapQuery("context", target="/orders", top=2), "Context needs only a route or symbol"),
+        (MapQuery("context", target="/orders", setting="x"), "Context needs only a route or symbol"),
         (MapQuery("find"), "Find needs a target"),
         (MapQuery("find", target="x", focus="secret"), "Find needs a target"),
         (MapQuery("find", target="x", top=3), "Find needs a target"),
@@ -110,6 +118,7 @@ LOOKUPS = [
     (MapQuery("find", target="StatusBadge", gaps="g1"), 1.0, "ok", "stopped (database time limit)"),
     (MapQuery("trace", target="/orders"), 0.25, "ok", "stopped (database time limit)"),
     (MapQuery("trace", setting="preview"), 0.25, "ok", "stopped (database time limit)"),
+    (MapQuery("context", target="/orders"), 1.0, "failed", "Context timed out."),
     (MapQuery("impact", target="StatusBadge"), 1.0, "failed", "Impact analysis timed out."),
     (MapQuery("unresolved", source=1), 0.25, "failed", "Warning lookup timed out."),
 ]
@@ -139,8 +148,19 @@ def test_each_lookup_reads_within_its_time_limit(
     assert answer.outcome == outcome and expected in answer.text
 
 
+def test_find_and_trace_identify_the_same_map_and_build_as_context(mapped: Path) -> None:
+    _, version, build, *_ = build_info().split()
+    context = lookup(mapped, MapQuery("context", target="/orders")).text.rsplit("\n", 1)[1]
+    saved = next(field for field in context.split() if field.startswith("saved="))
+    assert saved != "saved=unknown"
+    for query in (MapQuery("find", target="StatusBadge"), MapQuery("trace", target="/orders")):
+        body, footer = lookup(mapped, query).text.rsplit("\n", 1)
+        assert f"{saved} version={version} {build}" in footer
+        assert f"bytes={len(body.encode())}" in footer
+
+
 def _strip_ms(text: str) -> str:
-    return re.sub(r" ms=\d+$", "", text.rstrip("\n"))
+    return re.sub(r" ms=\d+(?= saved=|$)", "", text.rstrip("\n"))
 
 
 @pytest.mark.parametrize(

@@ -5,6 +5,7 @@ import time
 from pathlib import Path
 from typing import Literal, NamedTuple
 
+from dokimos.core.config import WorkspaceConfig
 from dokimos.core.models import MapQuery
 
 
@@ -14,24 +15,39 @@ class Answer(NamedTuple):
 
 
 type _Kind = Literal["phrase", "setting", "criterion"]
-_TASKS = {"find": "Find", "trace": "Trace", "impact": "Impact analysis", "unresolved": "Warning lookup"}
+_TASKS = {
+    "context": "Context",
+    "find": "Find",
+    "trace": "Trace",
+    "impact": "Impact analysis",
+    "unresolved": "Warning lookup",
+}
 
 
-def _invalid(query: MapQuery, repo_count: int) -> str | None:
+def _unresolved_error(q: MapQuery, repo_count: int) -> str | None:
     from dokimos.store.codemap_store import REASONS
 
-    q = query
+    if q.source is None or not 1 <= q.source <= repo_count:
+        return f"Use a source from 1 to {repo_count}."
+    if not q.files and (q.details or q.reason is not None or q.after is not None):
+        return "Use details, reason and after only with files."
+    if q.reason is not None and q.reason not in REASONS:
+        return "Use an exact reason label from the saved warning counts."
+    if q.top != 10 or any(
+        v is not None for v in (q.target, q.focus, q.gaps, q.setting, q.criterion, q.cite, q.page)
+    ):
+        return "Unresolved takes only source, files, details, reason and after."
+    return None
+
+
+def _invalid(q: MapQuery, repo_count: int) -> str | None:
     if q.mode == "unresolved":
-        if q.source is None or not 1 <= q.source <= repo_count:
-            return f"Use a source from 1 to {repo_count}."
-        if not q.files and (q.details or q.reason is not None or q.after is not None):
-            return "Use details, reason and after only with files."
-        if q.reason is not None and q.reason not in REASONS:
-            return "Use an exact reason label from the saved warning counts."
-        if q.top != 10 or any(
-            v is not None for v in (q.target, q.focus, q.gaps, q.setting, q.criterion, q.cite, q.page)
-        ):
-            return "Unresolved takes only source, files, details, reason and after."
+        return _unresolved_error(q, repo_count)
+    if q.mode == "context":
+        target = q.target or ""
+        symbol = all(part.replace("$", "_").isidentifier() for part in target.split("."))
+        if not (target.startswith("/") or symbol) or q != MapQuery("context", target=target):
+            return "Context needs only a route or symbol. Use the launcher for tickets or changes."
         return None
     if q.source is not None or q.reason is not None or q.after is not None or q.files or q.details:
         return f"{q.mode.capitalize()} takes no source, files, details, reason or after."
@@ -64,12 +80,10 @@ def lookup(database: Path, query: MapQuery, started: float | None = None) -> Ans
     if not config_path.is_file():
         return Answer("Run /dokimos:setup or use the launcher with 'init' first.", "failed")
 
-    from dokimos.codemap.trace import Budget, explain, proof
     from dokimos.core import SettingsError
     from dokimos.core.config import load_config
     from dokimos.store import db
     from dokimos.store.codemap_store import MapRefreshRequired
-    from dokimos.surface.map_report import impact_report, unresolved_report
 
     q = query
     try:
@@ -80,24 +94,9 @@ def lookup(database: Path, query: MapQuery, started: float | None = None) -> Ans
             return Answer(invalid, "invalid")
         if not database.is_file():
             return Answer("No saved map. Run /dokimos:map first.", "failed")
-        if q.mode == "impact":
-            with db.snapshot(database, seconds=1.0) as conn:
-                return Answer(impact_report(conn, cfg, q.target or "", q.top), "ok")
-        if q.mode == "unresolved":
-            with db.snapshot(database) as conn:
-                text = unresolved_report(conn, cfg, q.source or 1, q.files, q.reason, q.after, q.details)
-                return Answer(text, "ok")
-        budget = Budget(started=started)
-        with db.snapshot(database, seconds=1.0 if q.gaps else 0.25) as conn:
-            if q.cite:
-                text = proof(conn, cfg, q.cite, page=q.page or 1, budget=budget)
-            elif q.mode == "find" or not q.target:
-                kind: _Kind = "phrase" if q.mode == "find" else "criterion" if q.criterion else "setting"
-                subject = q.target if q.mode == "find" else q.criterion or q.setting
-                text = explain(conn, cfg, subject or "", kind=kind, cursor=q.gaps, budget=budget)
-            else:
-                text = explain(conn, cfg, q.target, focus=q.focus, cursor=q.gaps, budget=budget)
-            return Answer(text, "ok")
+        seconds = 1.0 if q.mode in ("context", "impact") or q.gaps else 0.25
+        with db.snapshot(database, seconds=seconds) as conn:
+            return Answer(_read(conn, cfg, q, started), "ok")
     except SettingsError as exc:
         return Answer(str(exc), "failed")
     except MapRefreshRequired:
@@ -110,3 +109,27 @@ def lookup(database: Path, query: MapQuery, started: float | None = None) -> Ans
             "Use map sync --full to rebuild missing indexes.",
             "failed",
         )
+
+
+def _read(conn: sqlite3.Connection, cfg: WorkspaceConfig, q: MapQuery, started: float) -> str:
+    from dokimos.surface.map_report import impact_report, unresolved_report
+
+    if q.mode == "context":
+        from dokimos.surface.context_packet import saved_context
+
+        return saved_context(conn, cfg, q.target or "")
+    if q.mode == "impact":
+        return impact_report(conn, cfg, q.target or "", q.top)
+    if q.mode == "unresolved":
+        return unresolved_report(conn, cfg, q.source or 1, q.files, q.reason, q.after, q.details)
+
+    from dokimos.codemap.trace import Budget, explain, proof
+
+    budget = Budget(started=started)
+    if q.cite:
+        return proof(conn, cfg, q.cite, page=q.page or 1, budget=budget)
+    if q.mode == "find" or not q.target:
+        kind: _Kind = "phrase" if q.mode == "find" else "criterion" if q.criterion else "setting"
+        subject = q.target if q.mode == "find" else q.criterion or q.setting
+        return explain(conn, cfg, subject or "", kind=kind, cursor=q.gaps, budget=budget)
+    return explain(conn, cfg, q.target, focus=q.focus, cursor=q.gaps, budget=budget)

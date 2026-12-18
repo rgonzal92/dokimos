@@ -71,8 +71,9 @@ _Avoid_: churn
 
 **Map Lookup**:
 A read-only query of the saved Source Map: Find (search by phrase), Trace (one Page or setting to its
-conditions), Impact (Pages a change can reach) or Unresolved (saved warning counts for one source). The CLI
-and the MCP `map_query` tool answer each the same way.
+conditions), Impact (Pages a change can reach), Unresolved (saved warning counts for one source) or
+Context (a Context Packet for a route or symbol). The CLI and MCP `map_query` answer each the same way
+when reading the saved map.
 
 **Context Packet**:
 A short briefing for a ticket, route, symbol or `--diff` base. It combines touched files, affected Pages,
@@ -85,7 +86,8 @@ clipped, `ticket` shows it in pages of Fenced Output.
 **Test Plan**:
 A private, editable list of Test Cases saved by a generate command for a later run. A smoke plan holds 3 to 7
 core-path cases. A regression plan holds up to 20 and adds Affected Views. It grants no approval and proves
-nothing until a run checks it.
+nothing until a run checks it. A run saves a confirmed suggestion back to its original row as PLANNED,
+with the user as its source.
 
 **Test Case**:
 One planned check with a source, steps, an expected result and a status of PLANNED, UNCONFIRMED or BLOCKED.

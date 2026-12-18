@@ -16,7 +16,7 @@ from dokimos.core.config import load_config
 from dokimos.core.models import Effect, Symbol
 from dokimos.store import codemap_store as store
 from dokimos.store import db
-from dokimos.surface import cli
+from dokimos.surface import build_info, cli
 from test_knowledge import QUESTION, declaration, signals
 
 PANEL = "web:Panel.tsx#SidePanel"
@@ -345,6 +345,7 @@ def test_cross_source(
         db.put(conn, "knowledge:revision", "1")
     assert "Map extraction changed" in invoke("trace", "/signals", status=1)
     assert "knowledge_gaps" not in invoke("map", "sync")
+    build = build_info().split()[2]
     with monkeypatch.context() as patch:
         guarded = files.regular_file
 
@@ -359,7 +360,7 @@ def test_cross_source(
         patch.setattr(files, "regular_file", opened)
         patch.setattr(Path, "read_bytes", unexpected)
         answer = invoke("trace", "--setting", "license.panel")
-        assert "api:Policy.cs:1" in answer
+        assert "api:Policy.cs:1" in answer and build in answer
     with monkeypatch.context() as patch:
         prior = store.prepare_sync
 

@@ -320,15 +320,14 @@ def history_status(conn: sqlite3.Connection) -> HistoryStatus:
         return HistoryStatus(False, None, "unrecorded")
     latest = max((t for t in times.values() if t is not None and 0 <= t <= _MAX_SAVED_MS), default=None)
     try:
-        raw = db.meta(conn, "source:history")
-        stamp, outcomes = msgspec.json.decode(raw, type=tuple[int, dict[str, str]])
+        stamp, states = msgspec.json.decode(db.meta(conn, "source:history"), type=tuple[int, dict[str, str]])
     except (msgspec.DecodeError, RecursionError):
         return HistoryStatus(True, latest, "unrecorded")
-    statuses = set(outcomes.values())
+    statuses = set(states.values())
     # A previous build can replace the route counts without updating this metadata.
     if (
         stamp != latest
-        or outcomes.keys() != times.keys()
+        or states.keys() != times.keys()
         or any(t != stamp for t in times.values())
         or statuses - {"available", "empty", "unavailable"}
     ):
@@ -1543,5 +1542,6 @@ from dokimos.store.codemap_store._packet import IncompatibleMap as IncompatibleM
 from dokimos.store.codemap_store._packet import PacketMap as PacketMap
 from dokimos.store.codemap_store._packet import compute_impact as compute_impact
 from dokimos.store.codemap_store._packet import read_packet as read_packet
+from dokimos.store.codemap_store._packet import saved_ms as saved_ms
 from dokimos.store.codemap_store._pages import Impact as Impact
 from dokimos.store.codemap_store._pages import ImpactedPage as ImpactedPage

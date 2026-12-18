@@ -4,12 +4,11 @@ import re
 import sqlite3
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal, NamedTuple
 from urllib.parse import urljoin
 
-from dokimos import __version__
+from dokimos.codemap import map_metadata
 from dokimos.codemap.sync import GitRunner, MapChanged, git, sync_repos
 from dokimos.core import SettingsError
 from dokimos.core.config import Repo, WorkspaceConfig
@@ -19,7 +18,6 @@ from dokimos.store import codemap_store as store
 from dokimos.store import db
 from dokimos.store.findings import open_findings_for_page
 from dokimos.store.navigation import existing_tests, list_route_samples, packet_controls
-from dokimos.surface import _build_hash
 
 _TESTS = 450
 SECTIONS = (
@@ -120,11 +118,7 @@ class _MapState(NamedTuple):
     counts: str = ""
 
     def footer(self, saved_ms: int | None) -> str:
-        saved = "unknown"
-        if saved_ms is not None:
-            when = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(milliseconds=saved_ms)
-            saved = when.isoformat(timespec="milliseconds")
-        return f"map {self.counts or self.kind} saved={saved} version={__version__} build={_build_hash()}"
+        return f"map {self.counts or self.kind} {map_metadata(saved_ms)}"
 
 
 _MISSING = _MapState("missing", "[WARN] No saved map. Run /dokimos:map.")
@@ -248,6 +242,11 @@ def packet(
             return _render(snap, config, ticket, target, key, paste, touched, synced, missing)
     with db.read(source):
         return _render(source, config, ticket, target, key, paste, touched, synced, missing)
+
+
+def saved_context(conn: sqlite3.Connection, config: WorkspaceConfig, target: str) -> str:
+    """Render a route or symbol using only the caller's read-only snapshot."""
+    return _render(conn, config, Ticket(target, "", "", ""), target, "", None, [], _MapState("saved"))
 
 
 def _page_details(
