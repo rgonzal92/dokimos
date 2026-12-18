@@ -509,8 +509,9 @@ async def test_swap_stops_and_prior_activity() -> None:
             assert result and result.ok and result.evidence and not any(result.evidence.values())
             assert await session.page.evaluate("document.cookie") == "session=ok"
             await session.page.evaluate("fetch('/401').then(r=>r.status)")
-            assert (await b.call(Request("snapshot"))).detach
-            assert "unverified" in (await b.call(Request("reset"))).error
+            interrupted = await b.call(Request("snapshot"))
+            assert not interrupted.detach and "Sign-in verified" in interrupted.error
+            assert context.pages == [session.page]
             assert (
                 await Client(host.cfg, build_info(), host=_NO_START).call(Request("status"))
             ).text == "VALID"

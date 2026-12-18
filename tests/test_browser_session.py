@@ -993,7 +993,7 @@ async def test_page_state(app: Harness) -> None:
     assert app.page.url == "about:blank" and app.browser.info().page == "open"
     await app.reset(False)
     expired = await app.act([HOME, Step("eval", value="fetch('/401').then(r => r.status)")])
-    assert expired.auth_expired and not app.is_open and app.browser.info().page == "none"
+    assert not expired.ok and not expired.auth_expired and app.is_open
     await app.reset(False)
     assert app.browser.info().page == "blank"
 
@@ -1293,11 +1293,44 @@ async def reopen(app: Harness, page: Step, checkpoint: str) -> None:
     assert expected_origin
 
 
+async def test_local_401_preserves_tab_and_failure_evidence(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    page = app.page
+    result = await app.act([Step("eval", value="fetch('/401').then(() => null)"), HOME])
+    assert not result.ok and not result.auth_expired and result.steps_completed == 0
+    assert result.error and "Sign-in verified" in result.error
+    assert result.evidence and result.evidence["http"] == 1
+    assert result.screenshot_path and app.page == page and page.context.pages == [page]
+    assert (await app.act([HOME])).ok
+
+
+async def test_inconclusive_401_blocks_further_actions(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    page = app.page
+
+    async def fail_verification(route: Route) -> None:
+        await route.fulfill(status=500, body="unavailable")
+
+    await page.context.route(app.cfg.app.base_url + "/", fail_verification)
+    await page.evaluate("fetch('/401').then(() => null)")
+    first = await app.act([HOME])
+    second = await app.act([HOME])
+    assert first.error and "inconclusive" in first.error
+    assert second.error == first.error and second.steps_completed == 0
+    assert not first.auth_expired and page.context.pages == [page]
+
+
 async def test_expiration_and_reset(app: Harness, verified_profile: None) -> None:
-    result = await app.act([HOME, Step("eval", value="fetch('/401').then(r => r.status)"), HOME])
-    assert result.auth_expired and result.steps_completed == 1 and not result.screenshot_path
+    assert (await app.act([HOME])).ok
+
+    async def reject_verification(route: Route) -> None:
+        await route.fulfill(status=401, body="expired")
+
+    await app.page.context.route(app.cfg.app.base_url + "/", reject_verification)
+    result = await app.act([Step("eval", value="fetch('/401').then(r => r.status)"), HOME])
+    assert result.auth_expired and result.steps_completed == 0 and not result.screenshot_path
     assert result.error and "Temporary" in result.error and "saved" in result.error
-    assert "HTTP 401 during step 2" in result.error and "action may have run" in result.error
+    assert "HTTP 401 during step 1" in result.error and "action may have run" in result.error
     assert "auth login" not in result.error
     blocked = await app.act([HOME])
     assert blocked.error == result.error and blocked.auth_expired and blocked.steps_completed == 0

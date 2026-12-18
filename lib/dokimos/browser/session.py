@@ -24,6 +24,8 @@ from dokimos.core.sanitize import fence, mask
 from dokimos.store import db
 from dokimos.store import navigation as nav
 
+UNVERIFIED_401 = "Sign-in verification inconclusive. Check sign-in and reset before continuing. Never replay."
+LOCAL_401 = "HTTP 401 interrupted the action. Sign-in verified. Never replay."
 SAVED_EXPIRY = "Saved sign-in unverified. Check auth status --live."
 TAB_STOP = (
     "Popup request or extra page detected. Browser actions stopped. Document unverified. "
@@ -104,7 +106,7 @@ class LivePage:
     ) -> None:
         self.cfg, self.conn, self.page = cfg, conn, page
         self.expiry_hint, self._reset_hint, self._load_cfg = expiry_hint, reset_hint, load_cfg
-        self.expired, self._sticky_reset = False, False
+        self.expired, self._sticky_reset, self._auth_unverified = False, False, False
         self._data_version = None
         self._location: tuple[str, str | None, int] = ("", None, 0)
         page.set_default_timeout(4000)
@@ -117,6 +119,7 @@ class LivePage:
             self.page.url == "about:blank"
             and self.page.context.pages == [self.page]
             and not self._monitor.expired
+            and not self._monitor.pending_401
             and not self._monitor.stopped
         )
 
@@ -141,7 +144,13 @@ class LivePage:
             self._monitor.expire("login page")
             self.expiry_hint += f" First signal: {self._monitor.expiry}. Never replay."
         reason = (
-            self.expiry_hint if self.expired else TAB_STOP if (check_tab and self._monitor.stopped) else None
+            self.expiry_hint
+            if self.expired
+            else UNVERIFIED_401
+            if self._auth_unverified
+            else TAB_STOP
+            if check_tab and self._monitor.stopped
+            else None
         )
         outside_msg = "Outside configured application. Call browser_reset."
         if not reason and (check_url or self._reset_hint):
@@ -158,9 +167,32 @@ class LivePage:
             self._view.clear()
         return reason
 
+    async def _resolve_401(self) -> str | None:
+        signal = self._monitor.pending_401
+        if not signal or self.expired or self._auth_unverified:
+            return None
+        status = None
+        try:
+            async with asyncio.timeout(35):
+                tab = await self._monitor.verification_tab()
+                try:
+                    status = await auth.verify_page(tab, self.cfg.app)
+                finally:
+                    await tab.close()
+        except (Error, ValueError, TimeoutError):
+            status = None
+        self._monitor.pending_401 = ""
+        if status == "EXPIRED":
+            self._monitor.expiry = signal
+        elif status != "VALID":
+            self._auth_unverified = True
+        return self.health_error(check_url=False) or LOCAL_401
+
     async def _check_page(self, *, check_tab: bool = True) -> None:
         if reason := self.health_error(check_tab=check_tab):
             raise ValueError(reason)
+        if self._monitor.pending_401:
+            raise ValueError(LOCAL_401)
         await self._monitor.watch_windows(self.page)
         await self._view.check_documents()
 
@@ -215,14 +247,16 @@ class LivePage:
         self._monitor.phase = "snapshot, no action" if isinstance(cmd, Snapshot) else "batch before actions"
         try:
             if isinstance(cmd, Snapshot):
+                if reason := await self._resolve_401():
+                    return Outcome(error=reason)
                 await self._check_page()
                 try:
                     text = await self._capture(cmd)
                 except (Error, ValueError):
-                    if reason := self.health_error():
+                    if reason := (await self._resolve_401()) or self.health_error():
                         return Outcome(error=reason)
                     raise
-                if reason := self.health_error():
+                if reason := (await self._resolve_401()) or self.health_error():
                     return Outcome(error=reason)
                 return Outcome(text=text)
             return await self._act(cmd)
@@ -252,7 +286,14 @@ class LivePage:
                 )
             )
         if cmd.steps[0].op == "field_state":
-            return Outcome(result=await self._observe(cmd.steps[0]))
+            if reason := await self._resolve_401():
+                return Outcome(result=StepResult(False, 0, "", auth_expired=self.expired, error=reason))
+            result = await self._observe(cmd.steps[0])
+            if reason := await self._resolve_401():
+                result = StepResult(
+                    False, 0, "", auth_expired=self.expired, error=reason, evidence=result.evidence
+                )
+            return Outcome(result=result)
         return Outcome(result=await self._execute(cmd))
 
     async def _scroll(self, scope: str | None) -> None:
@@ -285,6 +326,8 @@ class LivePage:
         target = await locators.control(self._view, self.conn, step, route, page_id, load_cfg=self._load_cfg)
         if reason := self.health_error():
             raise ValueError(reason)
+        if self._monitor.pending_401:
+            raise ValueError(LOCAL_401)
         val = opt_str(step.value)
         if step.op == "wait":
             await target.element.wait_for(state="visible")
@@ -396,7 +439,9 @@ class LivePage:
                     if "selector" in str(exc).lower()
                     else "Browser step failed. Take a new snapshot."
                 )
-            error = self.health_error(check_url=False, check_tab=False) or error
+            error = (
+                (await self._resolve_401()) or self.health_error(check_url=False, check_tab=False) or error
+            )
             self._monitor.phase = f"evidence after {completed} completed steps"
             url, route, page_id = self._current_location()
             if (cmd.snapshot or scrolling) and not error and not self._monitor.stopped:
