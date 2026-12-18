@@ -71,8 +71,8 @@ conditions), Impact (Pages a change can reach) or Unresolved (saved warning coun
 and the MCP `map_query` tool answer each the same way.
 
 **Context Packet**:
-A short briefing that combines a ticket or route with touched files, impacted Pages, the code chain,
-Constraints, Intent Locators and open Findings.
+A short briefing for a ticket, route, symbol or `--diff` base. It combines touched files, affected Pages,
+the code chain, Candidate Rules, Rules and Prerequisites, Intent Locators and open Findings.
 
 ## Planning and verdicts
 
