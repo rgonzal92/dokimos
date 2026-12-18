@@ -44,7 +44,12 @@ class Impact(msgspec.Struct, frozen=True):
         lines = [p.heading() for p in self.pages]
         if self.more:
             rest = ", ".join(self.more)
-            listed = rest if len(rest) <= 300 else rest[:300].rpartition(", ")[0] + " and others"
+            raw = rest.encode()
+            listed = (
+                rest
+                if len(raw) <= 300
+                else raw[:300].decode(errors="ignore").rpartition(", ")[0] + " and others"
+            )
             lines.append(f"Gaps: affected Pages not shown ({len(self.more)}): {listed}")
         return lines
 
@@ -81,7 +86,11 @@ def select_pages(
         for p in chosen
     )
     impact = Impact(pages, more=tuple(dict.fromkeys(more)))
-    while packet and impact.pages and len(evidence_text("\n".join(impact.page_lines()))) > Impact.PAGE_BUDGET:
+    while (
+        packet
+        and impact.pages
+        and len(evidence_text("\n".join(impact.page_lines())).encode()) > Impact.PAGE_BUDGET
+    ):
         impact = Impact(impact.pages[:-1], more=(impact.pages[-1].route_pattern, *impact.more))
     return impact
 

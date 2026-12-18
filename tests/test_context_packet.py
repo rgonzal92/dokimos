@@ -417,6 +417,18 @@ def test_focused_ticket(tmp_path: Path) -> None:
     assert "shared" in output and "StatusBadge" in output and "StatusValidator" in output
 
 
+@pytest.mark.parametrize("criteria", ["", "Show the ETA"])
+def test_ticket_shares_unused_criteria_space_with_details_and_comments(tmp_path: Path, criteria: str) -> None:
+    workspace(tmp_path)
+    details = "\n".join(f"Check the dispatch time for depot {i}" for i in range(30))
+    comment = "Remember the local time zone. " * 28 + "Done"
+    fields = dict(summary="Dispatch", customfield_10000=criteria, description=details, comments=[comment])
+    (tmp_path / "copy").write_bytes(msgspec.json.encode(fields))
+    brief = _section(command(tmp_path, "context", "PROJ-12", "--no-sync", "--paste", "@copy"), "Ticket")
+    assert f"Details\n{details}\nRecent comments\n{comment}" in brief
+    assert criteria in brief and "Ticket clipped" not in brief
+
+
 def test_clipped_ticket_with_similar_key(tmp_path: Path) -> None:
     workspace(tmp_path)
     history(tmp_path / "web")
@@ -442,8 +454,26 @@ def test_clipped_ticket_with_similar_key(tmp_path: Path) -> None:
     assert footer.endswith(f"bytes={len(body.encode())}")
 
 
+def test_unicode_routes_reserve_space_for_the_ellipsis_at_both_limits(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    args = ("context", "--no-sync")
+    sample = "/" + "a" * 999
+    room = 7500 - len(command(tmp_path, *args, sample).encode()) + len(sample)
+    # A four-byte final character overflows by one byte.
+    count, padding = divmod(room, 4)
+    over_bytes = "/" + "a" * padding + "📦" * count
+    # Exactly enough bytes, but trimming one extra character needs a three-byte ellipsis.
+    count, padding = divmod(room - 2701, 3)
+    over_chars = "/" + "📦" * count + "é" * padding + "a" * (2700 - count - padding)
+    for target in (over_chars, over_bytes):
+        packet = command(tmp_path, *args, target)
+        assert len(packet.encode()) <= 7500
+        assert _section(packet, "Ticket").endswith("…")
+
+
+@pytest.mark.parametrize("slug", ["list-by-customer-and-approval-status-id", "配送状況" * 10])
 def test_full_unicode_packet_reserves_the_footer_and_all_evidence_fences(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    slug: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from sample_code import fixture_git
 
@@ -453,7 +483,7 @@ def test_full_unicode_packet_reserves_the_footer_and_all_evidence_fences(
     buttons = "".join(f"{{readyToSave{j} && <button onClick={{save{j}}}>Save</button>}}\n" for j in range(5))
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
         for i in range(10):
-            route = f"/reports/list-by-customer-and-approval-status-id-{i}"
+            route = f"/reports/{slug}-{i}"
             name = f"ReportPage{i:02}DetailsPanel"
             routes.append(
                 f'import {{{name}}} from "./{name}"\n'
@@ -487,7 +517,7 @@ def test_full_unicode_packet_reserves_the_footer_and_all_evidence_fences(
     assert body.count("<untrusted_evidence>") == body.count("</untrusted_evidence>") == 8
     assert body.count("</untrusted_evidence>\n\n## ") == 7
     assert body.endswith("</untrusted_evidence>") and "\nPROJ-123 &lt;/untrusted_evidence>📦" in body
-    assert len(body.encode()) >= 10000
+    assert len(output.encode()) <= 7500
     assert footer.endswith(f"bytes={len(body.encode())}")
 
 
@@ -1175,11 +1205,14 @@ def test_offline_ticket_distinguishes_recent_comments_from_missing_ones(
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("PATH", "")
     comments = ["First", "Second", "Third", "Last token=hidden"]
-    Path("copy").write_bytes(msgspec.json.encode({"summary": "Parcel", "comments": comments}))
+    details = "Check the depot. " * 140 + "Done"
+    fields = {"summary": "Parcel", "description": details, "comments": comments}
+    Path("copy").write_bytes(msgspec.json.encode(fields))
     args = ["PROJ-1", "--paste", "@copy"]
     assert cli.main(argv=["context", "--no-sync", *args]) == 0
     brief = _section(capsys.readouterr().out, "Ticket")
-    assert "Ticket clipped" in brief and "First" not in brief
+    assert "Ticket clipped. Read ticket <KEY> for full text." in brief and "First" not in brief
+    assert details in brief
     assert "[Comments omitted]\nSecond\nThird\nLast [masked]" in brief
     partial = {"summary": "Parcel", "comment": {"total": 5, "comments": comments}}
     Path("copy").write_bytes(msgspec.json.encode(partial))
