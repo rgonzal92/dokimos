@@ -290,7 +290,6 @@ PLANNING = (
     "Prerequisites",
     "assumptions and conflicts",
     "requirements and source separately",
-    " doctor`",
     "application revision separately",
     "no safe case",
     "consumer, checkpoint, proof and PLANNED, UNCONFIRMED or BLOCKED",
@@ -307,6 +306,9 @@ def test_research_before_plan(skill: str) -> None:
     saved = text.index(".dokimos/plans/")
     assert text.index(' context --no-sync "') < text.index("Trace each feature") < saved
     assert "Never refresh the map" in text
+    assert "doctor" not in text.lower()
+    for field in ("Context Packet footer", "`saved=`", "`version=`", "`build=`"):
+        assert field in text[:saved]
     for part in (
         *PLANNING,
         "relevant Candidate Rule into an UNCONFIRMED case with that rule and its line as basis",
@@ -484,6 +486,10 @@ def test_ask_once_at_end() -> None:
 
 def test_plan_handoff() -> None:
     plan = (ROOT / "skills/run/plan-format.md").read_text()
+    header = plan.split("2. **Prerequisites.**")[0]
+    assert "doctor" not in plan.lower()
+    for field in ("Context Packet footer", "`saved=`", "`version=`", "`build=`"):
+        assert field in header
     status = plan[plan.index("- **Status**") :]
     for phrase in (
         "UNCONFIRMED means Expected is a suggestion",

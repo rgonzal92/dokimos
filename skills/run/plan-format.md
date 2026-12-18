@@ -3,8 +3,9 @@
 `/dokimos:generate-smoke` and `/dokimos:generate-regression` write a Test Plan in this order.
 `/dokimos:run` reads it. Keep it private under `.dokimos/plans/`. The user can edit or delete rows before a run.
 
-1. **Header.** The input as quoted data, the kind (smoke or regression), the saved map time or unknown,
-   the Dokimos version and build from doctor, and the creation time.
+1. **Header.** The input as quoted data, the kind (smoke or regression), and the plan creation time.
+   From the Context Packet footer outside the evidence fences, copy the Source Map time (`saved=`, including
+   `unknown`), Dokimos version (`version=`) and build hash (`build=`).
 2. **Prerequisites.** Staging Agency, role, sign-in, flags, safe data, route, effects and a unique ready marker.
    Mark every unobserved value unknown.
 3. **Requirements.** Each cited rule with its source. Keep Code Leads, assumptions, conflicts and gaps in separate lists.
