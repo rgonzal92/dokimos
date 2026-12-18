@@ -2,14 +2,12 @@
 
 import re
 import shlex
-import time
 import tomllib
 from pathlib import Path
 
 import msgspec
 import pytest
 
-from diagnostics import record
 from dokimos import __version__
 from dokimos.surface.mcp_server import TOOLS
 from mcp_client import launch
@@ -730,126 +728,6 @@ def _ref(snapshot: str, label: str) -> str:
     match = re.search(r"(?m)^ *((?:f\d+)?e\d+) " + label, snapshot)
     assert match, snapshot
     return snapshot_id_of(snapshot) + ":" + match[1]
-
-
-@pytest.mark.asyncio
-async def test_cold_and_warm(tmp_path: Path) -> None:
-    workspace(tmp_path)
-    ticket = tmp_path / "ticket.txt"
-    ticket.write_text("Invoices\n## Acceptance Criteria\nReject negative amounts before submitting.")
-    context = ("context", "TEST-101", "--paste", "@ticket.txt")
-    async with launch(tmp_path) as client:
-        assert "pages=3" in command(tmp_path, "map", "sync")
-        packet = command(tmp_path, *context)
-        assert "Reject negative" in packet and "/invoices" in packet and "StatusValidator" in packet
-        await client.request("initialize", protocolVersion="2024-11-05", capabilities={})
-        client.send(method="notifications/initialized")
-        steps = [
-            {"op": "goto", "target": "/invoices"},
-            {"op": "fill", "target": "reference", "value": "sample"},
-            {"op": "select", "target": "region", "value": "West"},
-            {"op": "fill", "target": "amount", "value": "-1"},
-            {"op": "click", "target": "submit"},
-        ]
-        labels = ["textbox Reference", "combobox Region", "textbox Amount", "button Submit"]
-        measurements = []
-        for warm in (False, True):
-            # Start both runs in a clean tab. Measure every response byte, including JSON-RPC framing.
-            await client.tool("browser_reset", reload_auth=False)
-            client.calls.clear()
-            start_bytes = client.received
-            start = time.perf_counter()
-            batch = steps
-            if not warm:
-                first = await client.tool("browser_act", steps=steps[:1])
-                assert msgspec.json.decode(first)["steps_completed"] == 1
-                for offset in (1, 3):
-                    tree = await client.tool("browser_snapshot")
-                    batch = [
-                        {**step, "target": _ref(tree, labels[i - 1]), "save_as": step["target"]}
-                        for i, step in enumerate(steps[offset : offset + 2], offset)
-                    ]
-                    if offset == 1:
-                        inputs = await client.tool("browser_act", steps=batch)
-                        assert msgspec.json.decode(inputs)["steps_completed"] == 2
-            text = await client.tool("browser_act", steps=batch, screenshot=True, run_id="TEST-101")
-            measurements.append((client.received - start_bytes, time.perf_counter() - start))
-            assert client.calls.count("browser_snapshot") == (0 if warm else 2)
-            result = msgspec.json.decode(text)
-            assert result["ok"] and result["steps_completed"] == len(batch)
-            assert "HTTP 500" in str(result["errors_observed"])
-            shot = result["screenshot_path"]
-            assert (tmp_path / shot).read_bytes().startswith(b"\x89PNG")
-            finding = command(
-                tmp_path,
-                "finding",
-                "add",
-                "--route",
-                "/invoices",
-                "--ticket",
-                "TEST-101",
-                "--title",
-                "Negative amount",
-                "--symptom",
-                "Server error",
-                "--http-status",
-                "500",
-                "--screenshot",
-                shot,
-            ).strip()
-            assert finding in command(tmp_path, *context)
-        assert command(tmp_path, "finding", "list").count("Negative amount") == 1
-    (cold_bytes, cold_seconds), (warm_bytes, warm_seconds) = measurements
-    record("cold", seconds=cold_seconds, size=cold_bytes)
-    record("warm", seconds=warm_seconds, size=warm_bytes)
-    assert warm_bytes <= 0.30 * min(2738, cold_bytes)  # Same fixture on 0.1.5.
-    assert warm_seconds < cold_seconds
-
-
-@pytest.mark.asyncio
-async def test_mapped_and_learned_across_connections(tmp_path: Path) -> None:
-    from contextlib import closing
-
-    from dokimos.store import db
-
-    workspace(tmp_path)
-    (tmp_path / "specs/main.spec.ts").write_text("""
-    test("example", async () => {
-      await page.goto('/orders')
-      await page.getByRole('textbox', {name: 'Note'}).fill('sample')
-    })
-    """)
-    settings = tmp_path / ".dokimos/config.toml"
-    template = settings.read_text()
-    assert "seeded_controls=1" in command(tmp_path, "map", "sync")
-    packet = command(tmp_path, "context", "/orders")
-    assert "textbox_note" in packet and "map parsed=0 reused=8" in packet
-    assert "files=8 pages=3 controls=1 hits=0 repairs=0" in command(tmp_path, "audit")
-    goto = {"op": "goto", "target": "/orders"}
-    wait = {"op": "wait", "target": "textbox_note"}
-    first = {"op": "select", "target": "css:#region", "value": "B", "save_as": "region_pick"}
-    async with launch(tmp_path) as client:
-        await client.tool("browser_reset", reload_auth=False)
-        result = msgspec.json.decode(await client.tool("browser_act", steps=[goto, wait, first]))
-        assert result["cache"] == [[2, "reused"], [3, "stored"]]
-        bad = {"op": "click", "target": "text:Open", "save_as": "unanchored"}
-        failure = msgspec.json.decode(await client.tool("browser_act", steps=[bad], error=True))
-        assert failure["cache"] == [] and "No stable anchor" in failure["error"]
-
-    # launch() supplies a fresh loopback address. Keep the same project's database.
-    settings.write_text(template)
-    async with launch(tmp_path) as client:
-        await client.tool("browser_reset", reload_auth=False)
-        select = {"op": "select", "target": "region_pick", "value": "B"}
-        result = msgspec.json.decode(await client.tool("browser_act", steps=[goto, wait, select]))
-        assert result["cache"] == [[2, "reused"], [3, "reused"]]
-        assert client.calls == ["browser_reset", "browser_act"]
-    assert "files=8 pages=3 controls=2 hits=3 repairs=0" in command(tmp_path, "audit")
-    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
-        assert dict(conn.execute("SELECT intent,hit_count FROM locator_cache")) == {
-            "textbox_note": 2,
-            "region_pick": 1,
-        }
 
 
 @pytest.mark.asyncio

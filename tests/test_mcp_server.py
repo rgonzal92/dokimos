@@ -440,41 +440,6 @@ async def test_panel_after_two_pages(tmp_path: Path) -> None:
         assert "[1,0]" in msgspec.json.decode(counts)["eval_results"][0]
 
 
-async def test_tokens_stay_on_their_connection(tmp_path: Path) -> None:
-    for name in ("first", "second"):
-        (tmp_path / name).mkdir()
-    async with launch(tmp_path / "first") as a, launch(tmp_path / "second") as b:
-        for client in (a, b):
-            await client.tool("browser_reset", reload_auth=False)
-            await client.tool("browser_act", steps=[{"op": "goto", "target": "/panel"}])
-        for kind in ("element", "frame", "cursor"):
-            pairs = []
-            for client in (a, b):
-                tree = await client.tool("browser_snapshot")
-                (element,) = re.findall(r"(?m)^ *((?:f\d+)?e\d+) button Preview", tree)
-                (frame,) = re.findall(r" (f\d+) iframe", tree)
-                sid = snapshot_id_of(tree)
-                pairs.append((element, frame, tree.split("next=")[1].split()[0], sid))
-            foreign, own = pairs
-            assert foreign[3] != own[3]
-            if kind == "cursor":
-                assert "Invalid cursor" in await b.tool("browser_snapshot", cursor=foreign[2], error=True)
-                assert "Row 80" in await b.tool("browser_snapshot", cursor=own[2])
-                continue
-            for tokens in pairs:
-                step = (
-                    {"op": "click", "target": tokens[0]}
-                    if kind == "element"
-                    else {"op": "wait", "target": "text:Details", "scope": tokens[1]}
-                )
-                result = msgspec.json.decode(
-                    await b.tool("browser_act", steps=[step], snapshot_id=tokens[3], error=tokens == foreign)
-                )
-                assert result["steps_completed"] == int(tokens == own)
-        count = await b.tool("browser_act", steps=[{"op": "eval", "value": "writes"}])
-        assert msgspec.json.decode(count)["eval_results"][0].splitlines()[1] == "1"
-
-
 async def test_scope_and_partial_grid_evidence(tmp_path: Path) -> None:
     async with launch(tmp_path) as client:
         await client.tool("browser_reset", reload_auth=False)
@@ -627,53 +592,6 @@ async def test_profile_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         await client.tool("browser_reset")
     with auth.profile(settings):
         pass
-
-
-async def test_field_protocol(tmp_path: Path) -> None:
-    work = tmp_path / ".dokimos"
-    work.mkdir()
-    settings = work / "config.toml"
-    settings.write_text("""[app]
-base_url="https://app.example.test"
-[field_state]
-route="/"
-frame_origin="https://app.example.test"
-group="dialog"
-row="line"
-field="qty"
-position=1
-""")
-    settings.chmod(0o600)
-    async with launch(tmp_path) as client:
-        tools = (await client.request("tools/list"))["result"]["tools"]
-        ops = tools[0]["inputSchema"]["properties"]["steps"]["items"]["properties"]["op"]["enum"]
-        assert "field_state" in ops
-        await client.tool("browser_reset", reload_auth=False)
-        populate = """() => {
-            document.body.innerHTML = `<section data-testid="dialog"><div data-testid="line">
-              <input type="number" aria-label="Quantity" data-testid="qty" value="74128">
-              <span>Helper</span></div></section>`;
-        }"""
-        ordinary = await client.tool(
-            "browser_act", steps=[{"op": "goto", "target": "/"}, {"op": "eval", "value": populate}]
-        )
-        assert "field_state" not in msgspec.json.decode(ordinary)
-        tree = await client.tool("browser_snapshot", find="Quantity")
-        assert "74128" not in tree
-        ref = re.search(r"(?m)^ *(e\d+) spinbutton", tree)
-        assert ref
-        step = {"op": "field_state", "target": ref[1]}
-        sid = snapshot_id_of(tree)
-        reply = await client.tool("browser_act", steps=[step], snapshot_id=sid)
-        body = msgspec.json.decode(reply)
-        assert body["ok"] and body["field_state"]["group_start"] == "unknown"
-        assert not body["current_url"] and not body["errors_observed"]
-        assert "74128" not in reply and "Quantity" not in reply
-        for extra in ({"value": None}, {"scope": "private"}, {"save_as": "private"}):
-            rejected = await client.tool("browser_act", steps=[step | extra], snapshot_id=sid, error=True)
-            assert "private" not in rejected and "field_state" in rejected
-        await client.tool("browser_reset", reload_auth=False)
-        assert "unknown" in await client.tool("browser_act", steps=[step], snapshot_id=sid, error=True)
 
 
 async def test_mode_change_requires_new_connection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

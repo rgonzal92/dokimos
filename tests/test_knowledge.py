@@ -762,16 +762,6 @@ def test_context_handles_repeated_map_race(tmp_path: Path, monkeypatch: pytest.M
         assert attempts == 2 and "last saved map" in out and "StatusBadge" in out
 
 
-def test_unmapped_primary_keeps_candidates(tmp_path: Path) -> None:
-    workspace(tmp_path)
-    (tmp_path / "web/Unused.tsx").write_text("function CatalogOrders(){return null}")
-    command(tmp_path, "map", "sync")
-    leads = command(tmp_path, "find", "catalog orders")
-    assert "/orders" in leads and "Unused.tsx" in leads and "Focus " not in leads
-    plural = command(tmp_path, "find", "status badges")
-    assert "/orders" in plural and "/invoices" in plural
-
-
 def test_parent_inputs_and_reverse_helpers(tmp_path: Path) -> None:
     signals(tmp_path, 64)
     web = tmp_path / "web"

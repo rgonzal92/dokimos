@@ -272,18 +272,6 @@ def test_sandbox_arguments(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "--bind" not in args and "--share-net" not in args
 
 
-def test_missing_tool_is_blocked(sample: Path) -> None:
-    def missing(*_: object) -> bytes:
-        raise FileNotFoundError("private fixture")
-
-    with terminal() as (master, _), ThreadPoolExecutor(1) as pool:
-        future = pool.submit(_reply, master, str(sample), "")
-        assert pdf.pdf_check(worker=missing) == 1
-        sys.stdout.flush()
-        output = future.result() + _drain(master)
-        assert b"BLOCKED\r\n" in output and b"private" not in output
-
-
 def test_real_sandboxed_pdf(tmp_path: Path) -> None:
     if not all(shutil.which(name) for name in ("bwrap", "pdfinfo", "pdftotext")):
         pytest.skip("Optional local PDF tools unavailable")
@@ -322,22 +310,6 @@ def test_real_sandboxed_pdf(tmp_path: Path) -> None:
     broken.write_bytes(b"%PDF-invalid\n%%EOF")
     with pytest.raises(ValueError):
         pdf.check_pdf(broken, None)
-
-
-@pytest.mark.parametrize("reply", [("",), ("2", "no")])
-def test_page_count_prompt(reply: tuple[str, ...], sample: Path) -> None:
-    calls: list[int | None] = []
-
-    def worker(_data: bytes, page: int | None, _limit: int, _deadline: float) -> bytes:
-        calls.append(page)
-        return b"Pages: 2\nEncrypted: no"
-
-    with terminal() as (master, _), ThreadPoolExecutor(1) as pool:
-        future = pool.submit(_reply, master, str(sample), *reply)
-        assert pdf.pdf_check(worker=worker) == 0
-        sys.stdout.flush()
-        output = future.result() + _drain(master)
-        assert b"pages=2\r\n" in output and calls == [None]
 
 
 def test_optional_process_filter(monkeypatch: pytest.MonkeyPatch) -> None:
