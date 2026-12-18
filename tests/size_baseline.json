@@ -79,8 +79,8 @@
   "lines": 138
  },
  "lib/dokimos/codemap/trace/_explain.py::_Explanation.expand": {
-  "complexity": 22,
-  "lines": 86
+  "complexity": 21,
+  "lines": 80
  },
  "lib/dokimos/codemap/trace/_explain.py::_Explanation.parent_inputs": {
   "complexity": 18,
@@ -88,7 +88,7 @@
  },
  "lib/dokimos/codemap/trace/_explain.py::_Explanation.render": {
   "complexity": 22,
-  "lines": 75
+  "lines": 71
  },
  "lib/dokimos/codemap/trace/_explain.py::_find_phrase": {
   "complexity": 25,
@@ -208,17 +208,14 @@
  },
  "lib/dokimos/store/codemap_store/__init__.py::commit_sync": {
   "complexity": 16,
-  "lines": 126,
+  "lines": 124,
   "params": 7
  },
  "lib/dokimos/store/codemap_store/__init__.py::load_sync_cursor": {
   "lines": 50
  },
  "lib/dokimos/store/codemap_store/_graph.py": {
-  "lines": 806
- },
- "lib/dokimos/store/codemap_store/_graph.py::SourceGraph.find_route": {
-  "complexity": 11
+  "lines": 793
  },
  "lib/dokimos/store/codemap_store/_graph.py::SourceGraph.get": {
   "complexity": 15,

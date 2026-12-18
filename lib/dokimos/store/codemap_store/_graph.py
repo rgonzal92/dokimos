@@ -169,6 +169,7 @@ class SourceGraph:
         self.tentative: set[tuple[int, str, int]] = set()
         self.alternatives: dict[int, set[int]] = defaultdict(set)
         self.wrapped: dict[int, set[tuple[str, str]]] = defaultdict(set)
+        self._guards: dict[int, dict[str, int]] = {}
         self.unmatched: dict[int, set[IssueTag]] = defaultdict(set)
 
     def get(self, keys: Iterable[int], *, headers: bool = False) -> None:
@@ -417,7 +418,9 @@ class SourceGraph:
         """Saved condition text and source line of each `if` inside one definition."""
         sql = """SELECT n.name, min(n.line) FROM code_edges e JOIN code_nodes n ON n.node_id=e.dst
             WHERE e.src=? AND e.kind='guard' GROUP BY n.name"""
-        return dict(self._conn.execute(sql, (node_id,)))
+        if node_id not in self._guards:
+            self._guards[node_id] = dict(self._conn.execute(sql, (node_id,)))
+        return self._guards[node_id]
 
     def raw(
         self,
@@ -621,34 +624,18 @@ class SourceGraph:
         route_pattern(path)
         notes: list[str] = []
 
-        def page_roots(name: str) -> set[int]:
-            return {
-                r[0]
-                for r in self._conn.execute(
-                    """SELECT node_id FROM pages JOIN page_nodes USING(page_id)
-                       WHERE route_pattern=? LIMIT 101""",
-                    (name,),
-                )
-            }
-
-        found = page_roots(path)
+        roots = "SELECT node_id FROM pages JOIN page_nodes USING(page_id) WHERE route_pattern"
+        found = {r[0] for r in self._conn.execute(roots + "=? LIMIT 101", (path,))}
         if found:
             return found, notes
-        normalized = normalize_route(path)
+        original = path
         if "#" in path:
             notes.append("Fragment not mapped separately.")
             path = path.split("#", 1)[0]
-            normalized = normalize_route(path)
-        candidates = {path, normalized}
-        samples = self._conn.execute(
-            """SELECT route_pattern,sample_path FROM route_samples
-               ORDER BY route_pattern,sample_path LIMIT 2001"""
-        ).fetchall()
-        if len(samples) > 2000:
-            add_gap("partial sample scan", 2, None)
-        candidates.update(p for p, sample in samples[:2000] if sample == path)
-        for candidate in sorted(candidates):
-            found.update(page_roots(candidate))
+        normalized = normalize_route(path)
+        candidates = """ IN (SELECT route_pattern FROM route_samples WHERE sample_path=?
+                             UNION ALL SELECT ? UNION ALL SELECT ? EXCEPT SELECT ?) LIMIT 101"""
+        found = {r[0] for r in self._conn.execute(roots + candidates, (path, path, normalized, original))}
         if found:
             return found, notes
         rows = self._conn.execute(

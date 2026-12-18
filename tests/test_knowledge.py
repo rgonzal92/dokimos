@@ -275,11 +275,18 @@ def test_trace_route_with_many_samples(tmp_path: Path) -> None:
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
         sync_repos(conn, cfg.repos)
         with db.write(conn):
-            for i in range(2005):
-                nav.learn_route_sample(conn, "/other/:id", f"/other/{i}", "manual")
-        reply = explain(conn, cfg, "/items/42")
-        assert "Saved /items/:id" in reply and "partial sample scan" in reply
-        assert "No source root" not in reply
+            for i in range(2004):
+                nav.learn_route_sample(conn, "/earlier/:id", f"/earlier/{i}", "manual")
+            nav.learn_route_sample(conn, "/items/:id", "/items/last", "manual")
+        reply = explain(conn, cfg, "/items/last")
+        assert "Saved /items/:id" in reply and "partial sample scan" not in reply
+        assert "Saved /items/:id" in explain(conn, cfg, "/items/42")
+        fragment = explain(conn, cfg, "/items/last#details")
+        assert "Saved /items/:id" in fragment and "Fragment not mapped separately" in fragment
+        nav.learn_route_sample(conn, "/signals", "/items/last", "manual")
+        assert "Competing roots" in explain(conn, cfg, "/items/last")
+        nav.learn_route_sample(conn, "/items/:id", "/signals", "manual")
+        assert "Saved /signals" in explain(conn, cfg, "/signals")
 
 
 def test_interval_and_deep_conditions(tmp_path: Path) -> None:
@@ -1092,3 +1099,106 @@ def test_phrase_search_bounded_queries_and_variant_controls(tmp_path: Path) -> N
         assert queries <= 45
         variant_lead = explain(conn, cfg, "save order", kind="phrase")
         assert "/orders Intent Locator, effects unknown" in variant_lead
+
+
+def test_focused_trace_reads_constraints_once_per_definition(tmp_path: Path) -> None:
+    signals(tmp_path)
+    cfg = load_config(tmp_path / ".dokimos/config.toml")
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        conn.execute(
+            "DELETE FROM code_edges WHERE kind='guard' AND src IN "
+            "(SELECT node_id FROM code_nodes WHERE name='SidePanel')"
+        )
+        statements: list[str] = []
+        conn.set_trace_callback(statements.append)
+        reply = explain(conn, cfg, "/signals", focus="SidePanel")
+        assert "Signals checks !canRead (web:Signals.tsx:9)" in reply
+        assert "SidePanel checks response.key === selected.key (web:Panel.tsx:2)" in reply
+        queries = [sql for sql in statements if "e.kind='guard'" in sql]
+        assert 0 < len(queries) <= 3
+
+
+@pytest.mark.parametrize("incremental", [False, True])
+def test_sync_indexes_sample_lookups_on_existing_maps(tmp_path: Path, incremental: bool) -> None:
+    cfg = workspace(tmp_path)
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        conn.execute("DROP INDEX IF EXISTS samples_by_path")
+        if incremental:
+            (tmp_path / "web/Orders.tsx").write_text("export function Orders(){return null}")
+        result = sync_repos(conn, cfg.repos)
+        assert result.parsed == int(incremental)
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
+        statements: list[str] = []
+        conn.set_trace_callback(statements.append)
+        assert "No source root" in explain(conn, cfg, "/missing")
+        conn.set_trace_callback(None)
+        (query,) = [sql for sql in statements if "FROM route_samples" in sql]
+        assert any(
+            "SEARCH route_samples" in row[3] and "sample_path=?" in row[3]
+            for row in conn.execute("EXPLAIN QUERY PLAN " + query)
+        )
+
+
+def test_trace_with_no_new_editors_finishes_within_budget(tmp_path: Path) -> None:
+    signals(tmp_path)
+    (tmp_path / "web/Policy.tsx").write_text("export function Policy(){return null}")
+    cfg = load_config(tmp_path / ".dokimos/config.toml")
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+
+        def budget() -> Budget:
+            ticks = iter(range(100))
+            return Budget(clock=lambda: next(ticks) * 0.004)
+
+        reply = explain(conn, cfg, "/signals", budget=budget())
+        assert "No indexed writer for site.panels" in reply
+        assert "partial:" not in reply
+        ref = reply.split("Proof --cite ")[1].splitlines()[0]
+        expanded = proof(conn, cfg, ref, budget=budget())
+        assert "partial:" not in expanded
+        fact = "Via caller SidePanel displays selected.label if !(!canRead) && (active && !archived)"
+        assert fact in expanded and fact in reply
+
+
+def test_trace_retains_facts_before_only_relevant_declarations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    signals(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "web/routes.tsx").write_text(
+        'import {SidePanel} from "./Panel"\nconst r=<Route path="/panel" element={<SidePanel/>}/>\n'
+        "export function Quiet(){ if(!canRead) return null; return <span/> }\n"
+        'const other=<Route path="/quiet" element={<Quiet/>}/>'
+    )
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+
+        def quiet_ticks() -> int:
+            ticks = iter(range(100))
+            reply = explain(conn, cfg, "/quiet", budget=Budget(clock=lambda: next(ticks) * 0.001))
+            assert "Quiet checks !canRead" in reply
+            return next(ticks)
+
+        cfg = load_config(tmp_path / ".dokimos/config.toml")
+        sync_repos(conn, cfg.repos)
+        before = quiet_ticks()
+        declaration(tmp_path, "contract")
+        cfg = load_config(tmp_path / ".dokimos/config.toml")
+        sync_repos(conn, cfg.repos, knowledge=cfg.knowledge)
+        assert quiet_ticks() == before
+        reply = explain(conn, cfg, "/panel", budget=Budget(max_settings=0))
+        assert "settings 2 > 0" in reply and "displays selected.label" in reply
+
+
+def test_failed_sync_rolls_back_sample_index(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+
+    def fail() -> int:
+        raise RuntimeError("sync interrupted")
+
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        before = conn.execute("PRAGMA schema_version").fetchone()[0]
+        with pytest.raises(RuntimeError, match="sync interrupted"):
+            sync_repos(conn, cfg.repos, now=fail)
+        assert conn.execute("PRAGMA schema_version").fetchone()[0] == before
