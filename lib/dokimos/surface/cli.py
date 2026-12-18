@@ -265,8 +265,12 @@ def _parser(prog: str) -> tuple[argparse.ArgumentParser, argparse.ArgumentParser
     )
     impact.add_argument("target")
     impact.add_argument("--top", type=int, default=10)
-    context = commands.add_parser("context", help="Summarize a ticket, route or symbol")
-    context.add_argument("target")
+    context = commands.add_parser("context", help="Summarize a ticket, route, symbol or branch changes")
+    given = context.add_mutually_exclusive_group(required=True)
+    given.add_argument("target", nargs="?")
+    given.add_argument(
+        "--diff", metavar="BASE", type=_diff_base, help="Use files changed since a branch or commit"
+    )
     context.add_argument("--paste", metavar="@FILE", help="Use a local ticket instead of Jira")
     context.add_argument(
         "--no-sync",
@@ -293,6 +297,13 @@ def _parser(prog: str) -> tuple[argparse.ArgumentParser, argparse.ArgumentParser
     actions.add_parser("list").add_argument("--search")
     actions.add_parser("show").add_argument("id")
     return parser, warnings
+
+
+def _diff_base(text: str) -> str:
+    # Git receives the base as one argument; refuse option-like or unprintable values first.
+    if text[:1] in ("", "-") or len(text) > 200 or not text.isprintable() or " " in text:
+        raise argparse.ArgumentTypeError("expected a branch or commit as the base")
+    return text
 
 
 def _handle_error(args: argparse.Namespace, exc: Exception) -> int:
@@ -389,10 +400,10 @@ def main(prog: str = "dokimos", argv: Sequence[str] | None = None) -> int:
             from dokimos.surface.context_packet import packet
 
             if args.no_sync:
-                print(packet(DATABASE, cfg, args.target, args.paste))
+                print(packet(DATABASE, cfg, args.target, args.paste, base=args.diff))
             else:
                 with closing(db.connect(DATABASE)) as conn:
-                    print(packet(conn, cfg, args.target, args.paste))
+                    print(packet(conn, cfg, args.target, args.paste, base=args.diff))
             return 0
         live = getattr(args, "live", False)
         if cfg.browser.shared and (args.action == "login" or live):

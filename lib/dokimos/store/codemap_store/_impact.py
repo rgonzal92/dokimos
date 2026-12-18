@@ -21,6 +21,7 @@ class ImpactedPage(msgspec.Struct, frozen=True):
     churn_30d: int
     frame_chain: str
     reason: str
+    component: str = ""
 
 
 class Impact(msgspec.Struct, frozen=True):
@@ -29,6 +30,8 @@ class Impact(msgspec.Struct, frozen=True):
     rules: tuple[str, ...] = ()
     # Declared requires and depends, each Page's flag and setting reads, then conditioned actions.
     prerequisites: tuple[str, ...] = ()
+    # Routes of affected Pages ranked below the top.
+    more: tuple[str, ...] = ()
 
 
 _WIDE_LIMIT = 1000
@@ -611,9 +614,15 @@ def compute_impact(
         if choices:
             tier, length, steps, via = min(choices)
             ranked.append((tier, length, -p["churn_30d"], p["route_pattern"], i, steps, via))
-    chosen, related, relevant = [], set(t.start), set(t.start)
+    chosen: list[sqlite3.Row] = []
+    related, relevant = set(t.start), set(t.start)
+    more: list[str] = []
     for tier, _, _, route, i, steps, via in sorted(ranked):
         page = pages[i]
+        if len(chosen) == top:
+            if page["page_id"] not in t.reasons:
+                more.append(route)
+            continue
         if page["page_id"] in t.reasons:
             continue
         chosen.append(page)
@@ -635,8 +644,6 @@ def compute_impact(
                 t.annotated[entry] = prefix
         if tier == 1:
             related.add(next((n for n in reversed(steps) if n in t.components), via))
-        if len(chosen) == top:
-            break
     if not full_scan and (extra_related := related - t.start):
         added = fetch_forward(extra_related, cap=None)
         if added:
@@ -663,10 +670,23 @@ def compute_impact(
     shown_pages = {p["node_id"]: p["route_pattern"] for p in chosen if p["node_id"]}
     chain, rules = t.format_chain(markers, set(shown_pages))
     prerequisites = t.prerequisites(shown_pages, declared)
+    components = dict(
+        conn.execute(
+            """SELECT pn.page_id, min(n.repo_id || ':' || n.rel_path || ':' || n.line) FROM page_nodes pn
+               JOIN code_edges e ON e.src=pn.node_id AND e.kind='render' JOIN code_nodes n ON n.node_id=e.dst
+               WHERE pn.page_id IN (SELECT value FROM json_each(?)) GROUP BY pn.page_id""",
+            (store._ids(p["page_id"] for p in chosen),),
+        )
+    )
     impacted = tuple(
         ImpactedPage(
-            p["page_id"], p["route_pattern"], p["churn_30d"], p["frame_chain"] or "", t.reasons[p["page_id"]]
+            p["page_id"],
+            p["route_pattern"],
+            p["churn_30d"],
+            p["frame_chain"] or "",
+            t.reasons[p["page_id"]],
+            shown(components[p["page_id"]]) if p["page_id"] in components else "",
         )
         for p in chosen
     )
-    return Impact(impacted, chain, rules, prerequisites)
+    return Impact(impacted, chain, rules, prerequisites, tuple(dict.fromkeys(more)))

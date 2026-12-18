@@ -459,7 +459,7 @@ def test_route_before_tentative_reports(tmp_path: Path) -> None:
         pages, chain = ctx.split("## Impacted Pages")[1].split("## Component-to-Backend Chain")
         assert "exact route (api:Layout.js:3)" in pages
         assert chain.index("api:Layout.js:3") < chain.index("api:Layout.js:2") < chain.index("api:Tree.js")
-        assert "omitted" in pages and "omitted" in chain and "…" not in ctx
+        assert "Gaps: " in pages and "omitted" in chain and "…" not in ctx
         out = command(tmp_path, "impact", route)
         assert "omitted" in out and "…" not in out
         assert "api:Layout.js:3" in command(tmp_path, "trace", route)
@@ -667,3 +667,78 @@ def test_rules_and_prerequisites_count_cut_rules(tmp_path: Path) -> None:
     assert len(body) <= dict(SECTIONS)["Rules and Prerequisites"]
     assert all(" event button.onClick save" in line for line in shown), body
     assert len(shown) + int(notice.removesuffix(" more rules: run trace")) == 40, body
+
+
+def _section(packet: str, heading: str) -> str:
+    section = packet.split(f"## {heading}")[1].split("\n## ")[0]
+    return section.split("<untrusted_evidence>\n")[1].split("\n</untrusted_evidence>")[0]
+
+
+def test_diff_base_lists_changed_files_and_their_pages(tmp_path: Path) -> None:
+    import sys
+
+    from sample_code import fixture_git
+
+    workspace(tmp_path)
+    web = tmp_path / "web"
+    fixture_git(web, "add", ".")
+    fixture_git(web, "commit", "-m", "start")
+    fixture_git(web, "branch", "start")
+    (web / "Invoices.tsx").write_text((web / "Invoices.tsx").read_text() + "\n// changed\n")
+    fixture_git(web, "commit", "-am", "change invoices")
+    packet = command(tmp_path, "context", "--diff", "start")
+    assert _section(packet, "Touched Files").splitlines() == [
+        "web:Invoices.tsx",
+        "Base not found in api, specs",
+    ], packet
+    pages = _section(packet, "Impacted Pages & Iframes (with sample URLs)")
+    assert "/invoices Invoices · component web:Invoices.tsx:2" in pages, pages
+    assert "## Ticket" in packet and "changes since start" in packet
+
+    def fails(*args: str) -> str:
+        cli = Path(sys.executable).with_name("dokimos")
+        result = subprocess.run([cli, *args], cwd=tmp_path, capture_output=True, text=True, timeout=5)  # noqa: S603
+        assert result.returncode and "Traceback" not in result.stderr, result
+        return result.stderr
+
+    assert "No source repository has the --diff base" in fails(
+        "context", "--diff", "x;touch${IFS}pwned`touch${IFS}pwned`"
+    )
+    assert not (tmp_path / "pwned").exists() and not (web / "pwned").exists()
+    for bad in ("--diff=-p", "--diff= start", "--diff=a..b"):
+        assert "base" in fails("context", bad)
+    assert "not allowed" in fails("context", "/orders", "--diff", "start")
+    assert "required" in fails("context")
+
+
+def test_ticket_lists_top_ten_pages_with_components_and_the_rest_as_gaps(tmp_path: Path) -> None:
+    from sample_code import fixture_git
+
+    workspace(tmp_path)
+    web = tmp_path / "web"
+    fixture_git(web, "add", ".")
+    fixture_git(web, "commit", "-m", "start")
+    (web / "SharedPanel.tsx").write_text("export function SharedPanel(){ return <div/> }\n")
+    names = [f"ReportPage{i:02}" for i in range(12)]
+    for name in names:
+        (web / f"{name}.tsx").write_text(
+            f'import {{SharedPanel}} from "./SharedPanel"\n'
+            f"export function {name}(){{ return <SharedPanel/> }}\n"
+        )
+    (web / "report_routes.tsx").write_text(
+        "".join(f'import {{{n}}} from "./{n}"\n' for n in names)
+        + "const routes = <>"
+        + "".join(f'<Route path="/reports/section-{n[-2:]}" element={{<{n}/>}}/>' for n in names)
+        + "</>\n"
+    )
+    fixture_git(web, "add", ".")
+    fixture_git(web, "commit", "-m", "PROJ-77 shared report panel")
+    (tmp_path / "copy").write_text("Reports\nAcceptance Criteria: show the panel")
+    packet = command(tmp_path, "context", "PROJ-77", "--paste", "@copy")
+    assert "web:SharedPanel.tsx" in _section(packet, "Touched Files")
+    *shown, gaps = _section(packet, "Impacted Pages & Iframes (with sample URLs)").splitlines()
+    assert len(shown) == 10 and all(" · component web:ReportPage" in line for line in shown), shown
+    routes = {f"/reports/section-{n[-2:]}" for n in names}
+    listed = {line.split()[0] for line in shown}
+    assert gaps == "Gaps: affected Pages not shown (2): " + ", ".join(sorted(routes - listed)), gaps
+    assert len(packet) <= 7500
