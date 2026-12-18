@@ -1,9 +1,6 @@
 """Synthetic browser profiles are confined to a temporary home."""
 
 import stat
-import subprocess
-import sys
-import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -14,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from playwright.async_api import BrowserContext, Error
 
+from diagnostics import check_offline_status
 from dokimos.browser import auth, locators
 from dokimos.core.config import App, Browser, WorkspaceConfig
 from dokimos.core.files import personal_storage
@@ -131,11 +129,7 @@ def test_offline_cli() -> None:
     key.write_bytes(b"old key")
 
     def check(expected: str) -> None:
-        start = time.perf_counter()
-        cmd = Path(sys.executable).with_name("dokimos")
-        result = subprocess.run([cmd, "auth", "status"], capture_output=True, text=True, timeout=2)  # noqa: S603 - this venv's dokimos
-        assert time.perf_counter() - start < 0.1
-        assert result.returncode == 1 and result.stdout.startswith(expected) and not result.stderr
+        check_offline_status("default", expected)
         assert old.read_bytes() == b"old file" and key.read_bytes() == b"old key"
 
     check("MISSING")

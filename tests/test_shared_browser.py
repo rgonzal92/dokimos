@@ -23,6 +23,7 @@ import pytest
 import pytest_asyncio
 from playwright.async_api import BrowserContext
 
+from diagnostics import check_offline_status
 from dokimos.browser import auth
 from dokimos.browser.shared import Client, Request, owner, registry, require_native
 from dokimos.browser.shared import protocol as shared
@@ -77,11 +78,7 @@ def test_profile_and_offline_status() -> None:
     assert auth.profile_id(cfg) != auth.profile_id(normal)
 
     def check(expected: str) -> None:
-        cmd = Path(sys.executable).with_name("dokimos")
-        start = time.monotonic()
-        result = subprocess.run([cmd, "auth", "status"], capture_output=True, timeout=2)  # noqa: S603 - this venv's dokimos
-        assert time.monotonic() - start < 0.1
-        assert result.returncode == 1 and result.stdout.startswith(expected.encode()) and not result.stderr
+        check_offline_status("shared", expected)
         assert not Registry().lock.exists()
 
     check("MISSING")
