@@ -6,7 +6,6 @@ import argparse
 import os
 import shutil
 import sqlite3
-import subprocess
 import sys
 import time
 from collections.abc import Sequence
@@ -31,6 +30,8 @@ DATABASE = WORK / "state.db"
 
 
 def _exclude_workspace() -> None:
+    import subprocess
+
     git = shutil.which("git")
     if not git:
         print("Warning: Git unavailable. Keep .dokimos/ out of version control.", file=sys.stderr)
@@ -201,12 +202,23 @@ def _knowledge(args: argparse.Namespace, cfg: WorkspaceConfig) -> int:
     return 0
 
 
-def _parser(prog: str) -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
+def _parser(prog: str, *, auth_only: bool) -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
     parser = argparse.ArgumentParser(prog=prog)
     commands = parser.add_subparsers(dest="command", required=True)
 
     def group(name: str, help_text: str) -> argparse._SubParsersAction[argparse.ArgumentParser]:
         return commands.add_parser(name, help=help_text).add_subparsers(dest="action", required=True)
+
+    def auth_commands() -> None:
+        auth = group("auth", "Manage local browser sign-in")
+        auth.add_parser("login", help="Sign in personally. Close the login tab only in shared mode.")
+        auth.add_parser("status", help="Check sign-in. LOCK_PRESENT means owner unknown.").add_argument(
+            "--live", action="store_true", help="Check sign-in in the configured browser"
+        )
+
+    if auth_only:
+        auth_commands()
+        return parser, parser
 
     commands.add_parser("init", help="Prepare local settings and storage")
     commands.add_parser("audit", help="Inspect local map and control totals without changing project data")
@@ -272,11 +284,7 @@ def _parser(prog: str) -> tuple[argparse.ArgumentParser, argparse.ArgumentParser
     impact.add_argument("target")
     impact.add_argument("--top", type=int, default=10)
     _planning_commands(commands)
-    auth = group("auth", "Manage local browser sign-in")
-    auth.add_parser("login", help="Sign in personally. Close the login tab only in shared mode.")
-    auth.add_parser("status", help="Check sign-in. LOCK_PRESENT means owner unknown.").add_argument(
-        "--live", action="store_true", help="Check sign-in in the configured browser"
-    )
+    auth_commands()
     group("browser", "Manage the Shared Browser").add_parser(
         "release", help="Close the project's Shared Browser. Save drafts and get permission first."
     )
@@ -354,6 +362,12 @@ def _diff_base(text: str) -> str:
     return text
 
 
+def _command_errors() -> tuple[type[Exception], ...]:
+    import subprocess
+
+    return OSError, sqlite3.Error, ValueError, subprocess.TimeoutExpired
+
+
 def _handle_error(args: argparse.Namespace, exc: Exception) -> int:
     if isinstance(exc, SettingsError):
         print(str(exc), file=sys.stderr)
@@ -392,8 +406,8 @@ def _planning(args: argparse.Namespace, cfg: WorkspaceConfig) -> int:
 def main(prog: str = "dokimos", argv: Sequence[str] | None = None) -> int:
     start = time.monotonic()
     os.environ.setdefault("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1")
-    parser, warnings = _parser(prog)
     args_list = list(sys.argv[1:] if argv is None else argv)
+    parser, warnings = _parser(prog, auth_only=args_list[:1] == ["auth"])
     if args_list[:1] == ["pdf-check"] and args_list[1:] not in ([], ["-h"], ["--help"]):
         print("BLOCKED. Use pdf-check alone. Enter private details only at the prompts.")
         return 1
@@ -470,5 +484,5 @@ def main(prog: str = "dokimos", argv: Sequence[str] | None = None) -> int:
             result = control(args.action, cfg, live=live, driver=BrowserDriver(on_notice=notice))
         print(result.text)
         return int(not result.ok)
-    except (OSError, sqlite3.Error, ValueError, subprocess.TimeoutExpired) as exc:
+    except _command_errors() as exc:
         return _handle_error(args, exc)
