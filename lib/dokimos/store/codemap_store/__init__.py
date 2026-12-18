@@ -5,6 +5,7 @@ import re
 import sqlite3
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Set
+from contextlib import nullcontext
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
@@ -1439,10 +1440,11 @@ def commit_sync(
     cursor, batch, prepared = plan.cursor, plan.batch, plan.prepared
     seeded = cursor.seeded_controls
     parsed_count = len(batch.changes)
-    if plan.refresh:
-        clock = db.now_ms if now is None else now
-        roots = {k: Path(v.root) for k, v in batch.updated_repos.items()}
-        with db.write(conn):
+    with db.write(conn) if plan.refresh else nullcontext():
+        conn.execute("CREATE INDEX IF NOT EXISTS samples_by_path ON route_samples(sample_path,route_pattern)")
+        if plan.refresh:
+            clock = db.now_ms if now is None else now
+            roots = {k: Path(v.root) for k, v in batch.updated_repos.items()}
             if (
                 db.meta(conn, _evidence.GENERATION) != cursor.generation
                 or _evidence.publish(conn, prepared.entries, env) != prepared.published
@@ -1546,16 +1548,13 @@ def commit_sync(
                   (SELECT count(DISTINCT page_id) FROM page_nodes),
                   (SELECT count(*) FROM locator_cache)"""
     ).fetchone()
-    nt = sum(map(len, batch.test_files.values()))
-    ns = sum(sum(d.values()) for d in batch.test_files.values())
-    g = len(prepared.gaps)
     return SyncResult(
-        g,
+        len(prepared.gaps),
         parsed_count,
         plan.refresh and refresh_history,
         batch.reused,
-        nt,
-        ns,
+        sum(map(len, batch.test_files.values())),
+        sum(sum(d.values()) for d in batch.test_files.values()),
         seeded,
         f,
         p,

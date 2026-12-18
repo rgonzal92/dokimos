@@ -19,6 +19,7 @@ from dokimos.store import codemap_store as store
 _CANDIDATES = frozenset("operation fragment handler resolver validator input api store".split())
 FILLER = frozenset("a an the for to in on of when and with click open view select".split())
 ACTIONS = {"save", "submit", "export", "delete", "cancel"}
+type _Contexts = dict[int, set[tuple[str, tuple[str, ...]]]]
 
 
 class _Collected(msgspec.Struct):
@@ -82,9 +83,9 @@ def _substitute(text: str, args: dict[str, str]) -> str:
     return re.sub(r'"[^"]*"|\w+\([\w.]*\)|(?<![\w.])\w+(?![\w(])', lambda m: args.get(m[0], m[0]), text)
 
 
-def _paths(run: Run, g: store.SourceGraph, selected: set[int]) -> dict[int, set[tuple[str, tuple[str, ...]]]]:
+def _paths(run: Run, g: store.SourceGraph, selected: set[int]) -> _Contexts:
     """Carry alternative caller guards and positional inputs separately, without unrolling cycles."""
-    contexts: dict[int, set[tuple[str, tuple[str, ...]]]] = defaultdict(set)
+    contexts: _Contexts = defaultdict(set)
     sorter: TopologicalSorter[int] = TopologicalSorter()
     calls: dict[int, list[tuple[int, Effect]]] = defaultdict(list)
     for src in selected:
@@ -166,7 +167,7 @@ class _Explanation:
     def _collect(
         self,
         ordered: list[int],
-        contexts: dict[int, set[tuple[str, tuple[str, ...]]]],
+        contexts: _Contexts,
         *,
         core: AbstractSet[int] = frozenset(),
         non_core_limit: int | None = None,
@@ -427,30 +428,29 @@ class _Explanation:
     def citation(self, node: store.Node) -> str:
         return self.g.generation[:12] + "." + node.item.kind + ":" + safe(node.key)
 
-    def expand(self) -> None:
+    def _subjects(self, nodes: set[int]) -> None:
+        for k in nodes:
+            node = self.g.nodes[k]
+            self.sites.add(node.key)
+            self.keys.update(
+                e.subject for e in node.item.effects if e.action in {"reads", "writes"} and e.subject != "?"
+            )
+
+    def expand(self) -> _Contexts | None:
         run, g = self.run, self.g
-        seen: set[int] = set()
+        seen = self.nodes.copy()
+        self._subjects(seen)
+        can_expand = self.keys or any(e.fact.subject in self.sites for e, _ in run.entries)
+        contexts = self.checkpoint() if seen and can_expand else None
         settings: set[str] = set()
         seen_records: set[str] = set()
         dependencies: TopologicalSorter[str] = TopologicalSorter()
         while True:
             g.check()
-            for k in self.nodes - seen:
-                node = g.nodes[k]
-                self.sites.add(node.key)
-                self.keys.update(
-                    e.subject
-                    for e in node.item.effects
-                    if e.action in {"reads", "writes"} and e.subject != "?"
-                )
-            seen.update(self.nodes)
             for entry, label in run.entries:
                 f = entry.fact
-                if (
-                    entry.spec.id in seen_records
-                    or f.subject not in self.sites
-                    and f.subject not in self.keys
-                ):
+                relevant = f.subject in self.sites or f.subject in self.keys
+                if entry.spec.id in seen_records or not relevant:
                     continue
                 seen_records.add(entry.spec.id)
                 if label == "expected":
@@ -474,7 +474,7 @@ class _Explanation:
                         self.keys.add(f.target)
                         dependencies.add(f.subject, f.target)
             todo = self.keys - settings
-            if not todo and seen == self.nodes:
+            if not todo:
                 break
             settings.update(todo)
             run.stage = "setting prerequisites"
@@ -501,12 +501,14 @@ class _Explanation:
                     continue
                 run.stage = "editor for " + safe(key)
                 editors = self.consumers(writers)
-                if writers and not editors:
+                if not editors:
                     run.add_gap("No mapped editor for " + safe(key))
                 for idx, path in sorted(editors.items(), key=lambda pair: pair[1]):
                     route = safe(declared_page_route(path))
                     msg = f"Possible editor {route} for {safe(key)} ({safe(g.nodes[idx].site)})"
                     self.facts.append(Fact(msg, tier=2))
+            self._subjects(self.nodes - seen)
+            seen.update(self.nodes)
         try:
             dependencies.prepare()
         except CycleError:
@@ -514,8 +516,9 @@ class _Explanation:
         if not self.expected:
             run.add_gap("No reviewed expectation in scope.")
         run.stage = "conflict checks"
+        return contexts
 
-    def checkpoint(self) -> None:
+    def checkpoint(self) -> _Contexts:
         """Save cited local effects before further expansion can exhaust the shared budget."""
         run, g = self.run, self.g
         contexts = _paths(run, g, self.nodes)
@@ -535,17 +538,13 @@ class _Explanation:
                 f"{collected.omitted} definitions unchecked."
             )
         run.kept = kept + fact_lines[:12]
+        return contexts
 
     def render(self) -> list[str]:
         run, g = self.run, self.g
         run.note_unavailable(g, self.nodes)
-        if self.nodes and (
-            self.keys
-            or run.entries
-            or any(e.action in {"reads", "writes"} for k in self.nodes for e in g.nodes[k].item.effects)
-        ):
-            self.checkpoint()
-        self.expand()
+        size = len(self.nodes)
+        contexts = self.expand()
         conflicts: dict[tuple[str, ...], set[str]] = defaultdict(set)
         for entry, label in run.entries:
             f = entry.fact
@@ -585,7 +584,8 @@ class _Explanation:
         for repo, path in g.unresolved_files(self.nodes):
             run.add_gap("Unresolved file reference at " + safe(repo + ":" + path))
         run.stage = "caller conditions"
-        contexts = _paths(run, g, self.nodes)
+        if contexts is None or size != len(self.nodes):
+            contexts = _paths(run, g, self.nodes)
         run.stage = "evidence"
         ordered = sorted(self.nodes, key=lambda i: (g.nodes[i].key, g.nodes[i].item.kind))
         collected = self._collect(ordered, contexts)
