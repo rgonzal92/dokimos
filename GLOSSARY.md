@@ -122,8 +122,8 @@ The table in a regression plan linking each changed rule, through its code path,
 and the Test Case that checks it.
 
 **Run Report**:
-The private file under `.dokimos/runs/` that a run or bug hunt creates before any browser call. It holds the
-selected Test Cases, prerequisites and each result.
+The private file under `.dokimos/runs/` that a run or bug hunt creates before any browser launch or page
+access (after an optional Info-only Check). It holds the selected Test Cases, prerequisites and each result.
 _Avoid_: log, results file
 
 **Case Evidence**:
@@ -139,7 +139,8 @@ _Avoid_: bug, issue
 
 **UI Check**:
 A read-only step in a browser batch that checks one live condition on an Intent Locator, Ref or explicit
-selector. It reports success or stops the batch on failure. It cannot verify a field value.
+selector. A mismatch stops the batch as an assertion failure. Other read-only Test Cases on the same
+record can continue unless an action remains incomplete or unconfirmed. It cannot verify a field value.
 
 **Snapshot**:
 A bounded view of the controls and text currently exposed on a page or frame. It prints its Snapshot ID once
@@ -187,7 +188,8 @@ across connections. One client drives it at a time, and only release closes it.
 _Avoid_: persistent browser
 
 **Passive Monitor**:
-A listener that records browser and request errors without changing traffic.
+A listener that records browser errors, failed or pending requests and dismissed dialogs without
+changing traffic or recording dialog text. Late HTTP errors stay separate from the next Test Case.
 
 ## Safety and approval
 
