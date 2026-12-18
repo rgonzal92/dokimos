@@ -40,7 +40,6 @@ TAB_STOP = (
     "An approved reset closes all managed tabs. Never replay."
 )
 
-
 PageState = Literal["none", "blank", "open", "unknown"]
 
 
@@ -174,6 +173,7 @@ class LivePage:
         if reason := self.health_error(check_tab=check_tab):
             raise ValueError(reason)
         await self._monitor.watch_windows(self.page)
+        await self._view.check_documents()
 
     def _current_location(self) -> tuple[str, str | None, int]:
         if not self.cfg.app.allowed(self.page.url):

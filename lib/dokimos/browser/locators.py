@@ -90,6 +90,25 @@ def _frame(page: Page, chain: str) -> Page | FrameLocator:
     return root
 
 
+async def _owner_chain(element: Element) -> str:
+    async with _disposed(await element.element_handle()) as handle:
+        frame = await handle.owner_frame()
+        selectors = []
+        while frame and frame.parent_frame:
+            async with _disposed(await frame.frame_element()) as owner:
+                css = await owner.evaluate("""el => {
+                    if (el.id) return '#' + CSS.escape(el.id);
+                    for (const key of ['data-testid','name','title']) {
+                        const value = el.getAttribute(key);
+                        if (value) return 'iframe[' + key + '=' + CSS.escape(value) + ']';
+                    }
+                    return 'iframe';
+                }""")
+            selectors.append(css)
+            frame = frame.parent_frame
+        return " >> ".join(reversed(selectors))
+
+
 async def _resolve(
     view: Snapshot, conn: sqlite3.Connection, step: MacroStep, page_id: int
 ) -> tuple[Element, Locator | None, bool | None, tuple[str, str] | None]:
@@ -111,7 +130,7 @@ async def _resolve(
         if prefix == "role":
             role, _, name = value.partition(":")
             if role.isalpha() and name.strip():
-                return _role(root, role, name), None, False, None
+                return _role(root, role, name), None, False, (role, name) if opt_str(step.save_as) else None
     if prefix in ("role", "text", "css", "testid"):
         raise ValueError(
             "Invalid selector. Use role:button:Details, text:Details, testid:search or css:#search."
@@ -138,11 +157,11 @@ async def _resolve(
     attached = reduce(Element.or_, candidates)
     if step.op == "wait":
         attached = attached.filter(visible=True)
-    await attached.first.wait_for(state="attached", timeout=4000 if step.op == "wait" else 1000)
+    await attached.first.wait_for(state="attached")
     surviving = [item for item in candidates if await item.count()]
     if not surviving:
         raise ValueError("Intent Locator unavailable. Take a new snapshot.")
-    missing = named is not None and named not in surviving
+    missing = None if len(surviving) == len(candidates) else named is not None and named not in surviving
     if missing:
         surviving.append(_role(frame, cached.aria_role))
     if missing and cached.aria_role == "button" and NUMBER.match(cached.aria_name or ""):
@@ -152,6 +171,25 @@ async def _resolve(
     if await element.count() != 1:
         raise ValueError("Ambiguous control. Take a new snapshot.")
     return element, cached, missing, None
+
+
+async def _approved_button(
+    page: Page, route: str | None, element: Element, anchor: Locator, name: str
+) -> Element:
+    test_id, selector = anchor.test_id, anchor.stable_selector
+    frame_root = _frame(page, anchor.frame_chain)
+    exact = _role(frame_root, "button", name)
+    if test_id:
+        exact = exact.and_(frame_root.get_by_test_id(test_id))
+    if selector:
+        exact = exact.and_(frame_root.locator(selector))
+    async with _disposed(await element.element_handle()) as node:
+        if await exact.count() != 1 or not await exact.evaluate("(el,ref)=>el===ref", node):
+            raise ValueError("Ambiguous control.")
+    origin = urlsplit(page.url)[:2]
+    stable = msgspec.structs.replace(anchor, page_id=0, aria_name=NUMBER.sub("", name))
+    require_approval((origin, route, stable), fence(f"{route} / {anchor.intent} ({name})"))
+    return exact
 
 
 async def control(
@@ -183,9 +221,16 @@ async def control(
         c.route == route and c.intent == (cached.intent if cached else save_as) for c in candidates
     )
     # A unique exact role-and-name match already proves an ordinary non-numbered label.
-    if cached and missing is None and not configured and cached.aria_role and cached.aria_name:
+    can_reuse = missing is None and not configured
+    if cached and can_reuse and cached.aria_role and cached.aria_name:
         if not NUMBER.match(cached.aria_name.strip()):
             return finish(element, cached)
+    frame_root = _frame(view.page, cached.frame_chain) if cached else view.page
+    numbered = 0
+    if not ref_info or ref_info[0] == "button":
+        numbered = await element.and_(frame_root.get_by_role("button", name=NUMBER)).count()
+    if cached and can_reuse and cached.test_id and not cached.aria_name and not numbered:
+        return finish(element, cached)
     test_id, dom_id = await element.evaluate("el => [el.getAttribute('data-testid'), el.id]")
     selector = "#" + dom_id if re.fullmatch(r"[a-zA-Z_][\w-]*", dom_id) else None
     if cached:
@@ -195,24 +240,7 @@ async def control(
         role, name = ref_info or ("", "")
         label = f"{role}_{name}" if name else test_id or ""
         intent = save_as or re.sub(r"\W+", "_", label.lower()).strip("_")
-        async with _disposed(await element.element_handle()) as handle:
-            frame = await handle.owner_frame()
-            selectors = []
-            while frame and frame.parent_frame:
-                async with _disposed(await frame.frame_element()) as owner:
-                    css = await owner.evaluate("""el => {
-                        if (el.id) return '#' + CSS.escape(el.id);
-                        for (const key of ['data-testid','name','title']) {
-                            const value = el.getAttribute(key);
-                            if (value) return 'iframe[' + key + '=' + CSS.escape(value) + ']';
-                        }
-                        return 'iframe';
-                    }""")
-                selectors.append(css)
-                frame = frame.parent_frame
-            chain = " >> ".join(reversed(selectors))
-    frame_root = _frame(view.page, chain) if cached else view.page
-    numbered = await element.and_(frame_root.get_by_role("button", name=NUMBER)).count()
+        chain = "" if view.main_ref(step.target or "") else await _owner_chain(element)
     counted = configured or numbered or (role == "button" and NUMBER.match(name or ""))
     if counted and not (cached or save_as):
         return finish(element, None)
@@ -238,17 +266,5 @@ async def control(
         raise ValueError("Unsafe control identity.")
     anchor = Locator(page_id, intent, chain, test_id, role or None, name or None, selector)
     if counted and name:
-        frame_root = _frame(view.page, chain)
-        exact = _role(frame_root, "button", name)
-        if test_id:
-            exact = exact.and_(frame_root.get_by_test_id(test_id))
-        if selector:
-            exact = exact.and_(frame_root.locator(selector))
-        async with _disposed(await element.element_handle()) as node:
-            if await exact.count() != 1 or not await exact.evaluate("(el,ref)=>el===ref", node):
-                raise ValueError("Ambiguous control.")
-        origin = urlsplit(view.page.url)[:2]
-        stable = msgspec.structs.replace(anchor, page_id=0, aria_name=NUMBER.sub("", name))
-        require_approval((origin, route, stable), fence(f"{route} / {intent} ({name})"))
-        element = exact
+        element = await _approved_button(view.page, route, element, anchor, name)
     return finish(element, anchor)
