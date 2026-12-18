@@ -429,6 +429,17 @@ def test_ticket_shares_unused_criteria_space_with_details_and_comments(tmp_path:
     assert criteria in brief and "Ticket clipped" not in brief
 
 
+@pytest.mark.parametrize("criteria", ["x" * 2200, "\n".join(f"Check {i}" for i in range(43))])
+def test_oversized_details_do_not_cut_criteria_that_fit(tmp_path: Path, criteria: str) -> None:
+    workspace(tmp_path)
+    fields = dict(summary="Dispatch", customfield_10000=criteria, description="x" * 3000)
+    (tmp_path / "copy").write_bytes(msgspec.json.encode(fields))
+    packet = command(tmp_path, "context", "PROJ-12", "--no-sync", "--paste", "@copy")
+    brief = _section(packet, "Ticket")
+    assert f"Criteria\n{criteria}\nDetails" in brief and "Ticket clipped" in brief
+    assert len(packet.encode()) <= 7500
+
+
 def test_clipped_ticket_with_similar_key(tmp_path: Path) -> None:
     workspace(tmp_path)
     history(tmp_path / "web")
@@ -446,7 +457,8 @@ def test_clipped_ticket_with_similar_key(tmp_path: Path) -> None:
     )
     output = command(tmp_path, "context", "PROJ-12", "--paste", "@clip")
     brief = output.split("</untrusted_evidence>")[0]
-    assert brief.count("…") == 4 and "[Comments omitted]" in brief and "[masked]" in brief
+    assert "Expected " + long in brief
+    assert brief.count("…") == 3 and "[Comments omitted]" in brief and "[masked]" in brief
     assert "é" * 1200 in brief and "Ticket clipped" in brief and "ticket" in brief
     assert "hidden" not in output and "web:Orders.tsx" not in output
     assert len(output) <= 7500 and output.count("</untrusted_evidence>") == 8

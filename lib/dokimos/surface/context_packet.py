@@ -347,28 +347,22 @@ def _brief(ticket: Ticket, key: str, wording: bool, room: int) -> str:
     header = f"Ticket read. {state}"
     warning = "Ticket clipped. Read ticket <KEY> for full text."
     comments = ("[Comments omitted]\n" if ticket.partial else "") + ticket.comments
-    fields = (
-        ("", summary, 3, 240),
-        ("Criteria\n", ticket.criteria, 42, 1800),
-        ("Details\n", ticket.description, MAX_LINES, 300),
-        ("Recent comments\n", comments, MAX_LINES, 200),
-    )
     limit = SECTIONS[0][1]
-    if sum(len(body) for _, body, _, _ in fields) <= limit:
-        text = "\n".join([header, *(label + body for label, body, _, _ in fields if body)])
-        if ticket.partial:
-            text = warning + "\n" + text
-        safe = evidence_text(text)
-        if cap_lines(safe, max_chars=limit, max_bytes=room) == safe:
-            return text
-    brief = [warning, header]
-    spare = 0
-    for label, body, lines, limit in fields:
-        shown = cap_lines(body, lines, limit + spare)
-        if shown:
-            brief.append(label + shown)
-        spare += limit - len(shown)
-    return "\n".join(brief)
+    criteria = "Criteria\n" + ticket.criteria[:limit] if ticket.criteria else ""
+    details = "Details\n" + ticket.description[:limit] if ticket.description else ""
+    recent = "Recent comments\n" + comments[:limit] if comments else ""
+    text = "\n".join(
+        filter(None, (warning if ticket.partial else "", header, summary[:limit], criteria, details, recent))
+    )
+    safe = evidence_text(text)
+    if cap_lines(safe, max_chars=limit, max_bytes=room) == safe:
+        return text
+    lead = "\n".join(filter(None, (warning, header, cap_lines(summary, 3, 240), criteria)))
+    if details and recent:
+        left = max(2, limit - len(evidence_text(lead)) - 2)
+        reserve = min(len(recent), 200, left // 2)
+        details = cap_lines(details, max_chars=left - reserve)
+    return "\n".join(filter(None, (lead, details, recent)))
 
 
 def _assemble(ticket: Ticket, key: str, wording: bool, rest: str, footer: str) -> str:
