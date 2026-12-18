@@ -8,7 +8,7 @@ import stat
 import tempfile
 import threading
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager, closing
 from itertools import count
 from pathlib import Path
@@ -155,9 +155,17 @@ async def browser(tmp_path_factory: pytest.TempPathFactory) -> AsyncIterator[Har
                 await harness.close()
 
 
+@pytest.fixture(scope="module")
+def empty_database(browser: Harness) -> Iterator[sqlite3.Connection]:
+    with closing(sqlite3.connect(":memory:")) as empty:
+        browser.conn.backup(empty)
+        yield empty
+
+
 @pytest_asyncio.fixture(loop_scope="module")
-async def app(browser: Harness) -> Harness:
+async def app(browser: Harness, empty_database: sqlite3.Connection) -> Harness:
     await browser.reset(reload_auth=False)
+    empty_database.backup(browser.conn)
     return browser
 
 
@@ -753,6 +761,7 @@ async def test_matching_labels_do_not_identify_the_edited_field(app: Harness) ->
               }
             </script>""")
     tree = await app.snapshot()
+    assert "Cached (effects unknown):" not in tree
     targets = re.findall(r"(s\d+:f\d+e\d+) spinbutton Duration", long_refs(tree))
     assert len(targets) == 2 and targets[0] != targets[1]
     result = await app.act([Step("fill", targets[1], "8050321")])
@@ -2489,10 +2498,10 @@ async def test_ui_check_states_and_count(app: Harness) -> None:
 
 
 async def test_ui_check_framed_refs_and_missing_cached_control(app: Harness) -> None:
-    # Learn the frame on a fresh route, independent of frames saved by other tests.
-    assert (await app.act([Step("goto", "/check-frame/1")])).ok
+    assert (await app.act([HOME])).ok
     await app.page.frame_locator("#form").frame_locator("iframe").get_by_text("Details").wait_for()
     tree = await app.snapshot()
+    assert "Cached (effects unknown):" not in tree
     scope, submit = frame_scopes(tree)[0], ref(tree, "button Submit")
     assert (await app.act([Step("click", submit, save_as="verify_submit")])).ok
     framed = await app.act(
