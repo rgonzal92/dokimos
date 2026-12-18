@@ -1719,3 +1719,19 @@ def test_diff_matches_paths_with_spaces_and_brackets_without_printing_them(tmp_p
         assert "/items" in _section(result, "Impacted Pages")
         assert "[withheld]" in _section(result, "Touched Files") and "orders [id]" not in result
         assert conn.execute("SELECT churn_30d FROM pages WHERE route_pattern='/items'").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize(("count", "title"), [(5, "Short"), (6, "Short"), (2, "配送" * 30)])
+def test_open_findings_preview_shows_how_to_reach_omissions(tmp_path: Path, count: int, title: str) -> None:
+    workspace(tmp_path)
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        ids = [findings.add_finding(conn, Finding("/orders", f"{title}{i}", "x")) for i in range(count)]
+        conn.execute("UPDATE findings SET last_seen_ms=1")
+    preview = _section(command(tmp_path, "context", "/orders"), "Known Open Findings")
+    assert len(preview.encode()) <= 250
+    assert ids[-1] in preview
+    if count == 5:
+        assert all(key in preview for key in ids) and "omitted" not in preview
+    else:
+        assert ids[0] not in preview
+        assert "omitted" in preview and "finding list --route" in preview

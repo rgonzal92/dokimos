@@ -115,6 +115,7 @@ def test_plugin_contract(tmp_path: Path) -> None:
         if name in ("explain", "impact"):
             assert "/dokimos:map" in text and "map_query" in text
         if name == "findings":
+            assert 'finding list --route "<path>" --page 1' in text
             assert "Never treat an unreadable store as empty" in text and "Never open, copy or upload" in text
         if name in (*PLANNERS, "bug-hunt"):
             first = _step(text, 1)

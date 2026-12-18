@@ -85,6 +85,7 @@ A run finishes every case it can, then asks you once about the rest. Without you
 Review results.
 
 - `/dokimos:findings` lists saved defects. Add words to search or an ID for details.
+  Use `/dokimos:findings --route /orders` for open Findings on one Page. Add `--page 2` to continue when prompted.
 - `/dokimos:audit` reviews tool use, cache reuse and avoidable work in your latest run.
 - `/dokimos:debrief` prepares a redacted summary of Dokimos issues for you to review and copy.
 

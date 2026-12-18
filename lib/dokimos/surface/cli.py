@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 from dokimos import __version__
 from dokimos.core import SettingsError
 from dokimos.store import db
-from dokimos.surface import build_info
+from dokimos.surface import _finding, build_info
 
 if TYPE_CHECKING:
     from dokimos.core.config import WorkspaceConfig
@@ -154,37 +154,6 @@ def _doctor(live: bool = False) -> int:
     return int(not all(checks.values()))
 
 
-def _finding(args: argparse.Namespace) -> int:
-    from dokimos.core.models import Finding
-    from dokimos.core.sanitize import fence
-    from dokimos.store import findings, navigation
-
-    with closing(db.connect(DATABASE)) as conn:
-        if args.action == "add":
-            finding = Finding(**{name: getattr(args, name) for name in Finding.__struct_fields__})
-            with db.write(conn):
-                finding_id = findings.add_finding(conn, finding)
-                row = findings.get_finding(conn, finding_id)
-            print(finding_id)
-            if row and row["page_id"] is None:
-                print(navigation.AMBIGUOUS_PAGE, "Finding saved.", file=sys.stderr)
-        elif args.action == "show":
-            row = findings.get_finding(conn, args.id)
-            if row is None:
-                print("Finding not found.", file=sys.stderr)
-                return 1
-            print(fence("\n".join(f"{k}: {row[k]}" for k in row.keys() if row[k] is not None)))
-        else:
-            rows = (
-                findings.search_findings(conn, args.search) if args.search else findings.list_findings(conn)
-            )
-            lines = [
-                f"{r['finding_id']} {r['status']} {r['severity']} {r['route']} {r['title']}" for r in rows
-            ]
-            print(fence("\n".join(lines)) if lines else "No findings.")
-    return 0
-
-
 def _map(args: argparse.Namespace, cfg: WorkspaceConfig) -> int:
     from dokimos.surface.map_report import sync_report
 
@@ -291,17 +260,7 @@ def _parser(prog: str, *, auth_only: bool) -> tuple[argparse.ArgumentParser, arg
     group("browser", "Manage the Shared Browser").add_parser(
         "release", help="Close the project's Shared Browser. Save drafts and get permission first."
     )
-    actions = group("finding", "Manage local findings")
-    add = actions.add_parser("add", help="Record a finding or update its last sighting")
-    for field in ("route", "title", "symptom"):
-        add.add_argument("--" + field, required=True)
-    add.add_argument("--severity", default="medium")
-    add.add_argument("--ticket", dest="ticket_key")
-    add.add_argument("--endpoint")
-    add.add_argument("--http-status", type=int)
-    add.add_argument("--screenshot", dest="screenshot_path")
-    actions.add_parser("list").add_argument("--search")
-    actions.add_parser("show").add_argument("id")
+    _finding.configure(group("finding", "Manage local findings"))
     return parser, warnings
 
 
@@ -460,7 +419,7 @@ def main(prog: str = "dokimos", argv: Sequence[str] | None = None) -> int:
         if args.command == "audit":
             return _audit()
         if args.command == "finding":
-            return _finding(args)
+            return _finding.run(args, DATABASE)
         from dokimos.core.config import load_config
 
         cfg = load_config()
