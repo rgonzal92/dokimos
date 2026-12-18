@@ -12,10 +12,10 @@
  },
  "lib/dokimos/browser/session.py::LivePage._execute.run_steps": {
   "complexity": 20,
-  "lines": 64
+  "lines": 63
  },
  "lib/dokimos/browser/shared/owner.py": {
-  "lines": 639
+  "lines": 638
  },
  "lib/dokimos/browser/shared/owner.py::Owner.handle": {
   "complexity": 12
@@ -26,12 +26,9 @@
  "lib/dokimos/browser/shared/protocol.py::Client.call": {
   "complexity": 15
  },
- "lib/dokimos/browser/snapshot.py::Snapshot._walk": {
-  "complexity": 11
- },
  "lib/dokimos/browser/snapshot.py::Snapshot.capture": {
   "complexity": 17,
-  "lines": 47,
+  "lines": 46,
   "params": 7
  },
  "lib/dokimos/codemap/csharp.py::extract": {

@@ -23,6 +23,7 @@ from playwright.async_api import (
     Response,
 )
 
+from dokimos.browser.auth import sign_in_url
 from dokimos.core.config import App
 from dokimos.core.sanitize import fence
 
@@ -53,9 +54,14 @@ class _Request:
 
 
 class Monitor:
-    def __init__(self, page: Page, app: App, *, testing: bool = False):
+    def __init__(
+        self, page: Page, app: App, *, testing: bool = False, clock: Callable[[], float] = time.time
+    ):
         self.app, self._page = app, page
-        self.expired = self.stopped = self._listening = self._closed = self._popup_pending = False
+        self.phase = "idle, no action started"
+        self.expiry = ""
+        self._clock = clock
+        self.stopped = self._listening = self._closed = self._popup_pending = False
         self._errors: deque[str] = deque(maxlen=30)
         self._pending: set[Request] = set()
         self._owned: WeakSet[Request] = WeakSet()
@@ -80,11 +86,25 @@ class Monitor:
             *((("popup", self._popup), ("download", self._on_download)) if testing else ()),
         ]
         if testing:
+            self._listeners.append(("framenavigated", self._navigation))
             self._context = page.context
             self._listen()
             self.stopped = len(page.context.pages) > 1
         for event, handler in self._listeners:
             page.on(event, handler)
+
+    @property
+    def expired(self) -> bool:
+        return bool(self.expiry)
+
+    def expire(self, signal: str) -> None:
+        if not self.expiry:
+            when = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(self._clock()))
+            self.expiry = f"{signal} during {self.phase} at {when}"
+
+    def _navigation(self, frame: Frame) -> None:
+        if frame == self._page.main_frame and sign_in_url(frame.url, self.app):
+            self.expire("login navigation")
 
     async def _dialog(self, dialog: Dialog) -> None:
         self._report("dialog", f"dialog {dialog.type}")
@@ -260,7 +280,11 @@ class Monitor:
         request = response.request
         first_party = self.app.allowed(response.url)
         if first_party and response.status == 401:
-            self.expired = True
+            self.expire("HTTP 401")
+        elif request.resource_type == "document" and 300 <= response.status < 400:
+            with suppress(Error):
+                if response.frame == self._page.main_frame and sign_in_url(response.url, self.app):
+                    self.expire("login redirect")
         if not (state := self._active.get(request)):
             return
         state.responded = True

@@ -1275,6 +1275,7 @@ async def test_expiration_and_reset(app: Harness, verified_profile: None) -> Non
     result = await app.act([HOME, Step("eval", value="fetch('/401').then(r => r.status)"), HOME])
     assert result.auth_expired and result.steps_completed == 1 and not result.screenshot_path
     assert result.error and "Temporary" in result.error and "saved" in result.error
+    assert "HTTP 401 during step 2" in result.error and "action may have run" in result.error
     assert "auth login" not in result.error
     blocked = await app.act([HOME])
     assert blocked.error == result.error and blocked.auth_expired and blocked.steps_completed == 0
@@ -2611,6 +2612,7 @@ async def test_ui_check_framed_refs_and_missing_cached_control(app: Harness) -> 
         Step("check", "verify_submit", "hidden"),
         Step("check", "verify_submit", "count=0"),
         Step("check", submit, "hidden"),
+        Step("check", submit, "count=00"),
         Step("check", "testid:v1", "count=0", scope=scope),
         Step("check", "css:#save", "hidden"),
     ]
@@ -2732,3 +2734,101 @@ async def test_ui_check_counts_all_matches_of_saved_selector(app: Harness) -> No
     nav.upsert_locator(app.conn, SavedLocator(page, "buy", aria_role="button", aria_name="Buy"))
     result = await app.act([Step("check", "buy", "count=2")])
     assert result.ok and not result.cache
+
+
+@pytest.mark.parametrize("path", ["/login", "/login/return"])
+async def test_same_host_login_stops_batch(app: Harness, path: str) -> None:
+    result = await app.act([HOME, Step("goto", path), HOME], screenshot=True)
+    assert result.auth_expired and result.steps_completed == 1
+    assert not app.is_open and not result.screenshot_path
+    assert result.error and "step 2" in result.error and "login" in result.error
+
+
+async def test_idle_login_interrupts_snapshot(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.evaluate("history.replaceState({}, '', '/sign-in?private')")
+    with pytest.raises(ValueError, match="login.*idle") as caught:
+        await app.snapshot()
+    assert "private" not in str(caught.value) and not app.is_open
+    assert re.search(r"\d{2}:\d{2}:\d{2} UTC", str(caught.value))
+
+
+async def test_batch_rejects_stale_and_recycled_refs_before_click(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""
+      <button onclick="hits++">First</button>
+      <table><tr aria-label="Order"><td id="record">Alpha</td>
+        <td><button onclick="hits++">Edit</button></td></tr></table>
+      <script>let hits=0</script>""")
+    old = ref(await app.snapshot(), "button Edit")
+    partial = await app.snapshot(max_lines=1)
+    unlisted = snapshot_id_of(partial) + ":" + old.split(":")[1]
+    assert "Unlisted" in str((await app.act([Step("click", unlisted)])).error)
+    tree = await app.snapshot()
+    current = ref(tree, "button Edit")
+    for bad in (Step("click", old), Step("wait", "text:First", scope=old)):
+        result = await app.act([Step("click", "text:First"), bad])
+        assert result.steps_completed == 0 and snapshot_id_of(tree) in str(result.error)
+    assert (await app.act([Step("wait", current)])).ok
+    scoped = await app.snapshot(scope=ref(tree, "cell\n"))
+    current = ref(scoped, "button Edit")
+    assert (await app.act([Step("wait", current)])).ok
+    await app.page.evaluate("document.querySelector('#record').textContent='Beta'")
+    for last in (Step("click", current), Step("check", current, "hidden"), Step("check", current, "count=0")):
+        recycled = await app.act([Step("click", "text:First"), last])
+        assert recycled.steps_completed == 0 and "Stale reference" in str(recycled.error)
+    assert await app.page.evaluate("hits") == 0
+    fresh = ref(await app.snapshot(), "button Edit")
+    changed = await app.act(
+        [Step("eval", value="document.querySelector('td button').textContent='New'; 0"), Step("click", fresh)]
+    )
+    assert changed.steps_completed == 1 and "Stale reference" in str(changed.error)
+    assert await app.page.evaluate("hits") == 0
+
+
+async def test_bounded_scroll_replaces_refs_and_finds_deferred_rows(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""
+      <section aria-label="Orders" style="overflow:auto;height:80px"
+        onscroll="this.querySelector('button').textContent='Next item'">
+        <button>First item</button><div style="height:1000px"></div><button>Mounted</button>
+      </section>""")
+    assert "Mounted" in await app.snapshot(find="Mounted")
+    tree = await app.snapshot()
+    old = ref(tree, "button First item")
+    for i in range(5):
+        move = Step("scroll", scope=ref(tree, "region Orders"))
+        result = await app.act([move], screenshot=i == 0)
+        assert result.ok and result.steps_completed == 1 and isinstance(result.snapshot, str)
+        assert "Next item" in result.snapshot and snapshot_id_of(tree) != snapshot_id_of(result.snapshot)
+        tree = result.snapshot
+        if i == 0:
+            assert result.screenshot_path and not (await app.act([Step("click", old)])).ok
+    limit = await app.act([Step("scroll", scope=ref(tree, "region Orders"))])
+    assert not limit.ok and "limit" in str(limit.error)
+    assert await app.page.evaluate("document.querySelector('section').scrollTop") == 400
+
+
+async def test_scroll_needs_one_verified_region(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.frame_locator("#form").frame_locator("iframe").get_by_text("Details").wait_for()
+    frame = app.page.frames[-1]
+    await frame.set_content('<div style="height:2000px">Top</div><button>Bottom</button>')
+    tree = await app.snapshot()
+    inner = frame_scopes(tree)[-1]
+    move = Step("scroll", scope=inner)
+    for steps in ([Step("scroll")], [HOME, move], [Step("scroll", scope=ref(tree, "button Open"))]):
+        rejected = await app.act(steps)
+        assert not rejected.ok and rejected.steps_completed == 0
+    result = await app.act([move])
+    assert result.ok and isinstance(result.snapshot, str) and "Bottom" in result.snapshot
+    assert await frame.evaluate("scrollY > 0") and await app.page.evaluate("scrollY === 0")
+    Path(".dokimos/runs").mkdir(exist_ok=True)
+    Path(".dokimos/runs/unwritable").touch()
+    failed = await app.act(
+        [Step("scroll", scope=frame_scopes(result.snapshot)[-1])], run_id="unwritable", screenshot=True
+    )
+    assert not failed.ok and failed.steps_completed == 1 and not failed.screenshot_path
+    assert isinstance(failed.snapshot, str) and snapshot_id_of(failed.snapshot) != snapshot_id_of(
+        result.snapshot
+    )

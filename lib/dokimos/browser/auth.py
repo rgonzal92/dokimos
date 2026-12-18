@@ -275,10 +275,17 @@ async def browser_page(
         raise ValueError("Browser unavailable or timed out.") from exc
 
 
-def _eligible(url: str, app: App) -> bool:
-    return app.allowed(url) and not re.search(
-        r"/(?:log[-_]?out|sign[-_]?out|login|sign[-_]?in)(?:/|$)", urlsplit(url).path, re.I
+def sign_in_url(url: str, app: App) -> bool:
+    return app.signing_in(url) or (
+        app.allowed(url)
+        and bool(
+            re.search(r"/(?:log[-_]?out|sign[-_]?out|login|sign[-_]?in)(?:/|$)", urlsplit(url).path, re.I)
+        )
     )
+
+
+def _eligible(url: str, app: App) -> bool:
+    return app.allowed(url) and not sign_in_url(url, app)
 
 
 async def verify_page(page: Page, app: App) -> str:

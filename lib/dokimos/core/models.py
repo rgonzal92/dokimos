@@ -16,7 +16,7 @@ class Locator(msgspec.Struct, frozen=True):
 
 
 class MacroStep(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    op: Literal["goto", "click", "fill", "select", "press", "wait", "eval", "field_state", "check"]
+    op: Literal["goto", "click", "fill", "select", "press", "wait", "eval", "field_state", "check", "scroll"]
     target: str | None = None
     value: str | None | msgspec.UnsetType = msgspec.UNSET
     scope: str | None | msgspec.UnsetType = msgspec.UNSET

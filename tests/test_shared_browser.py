@@ -511,6 +511,9 @@ async def test_swap_stops_and_prior_activity() -> None:
             ).text == "VALID"
             assert not (await b.call(Request("reset"))).error
             assert not host.stopped()
+            login = await b.call(act(MacroStep("goto", "/login")))
+            assert login.detach and login.result and login.result.auth_expired
+            assert "login navigation during step 1" in str(login.result.error)
         finally:
             a.close()
             b.close()

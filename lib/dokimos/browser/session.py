@@ -15,7 +15,7 @@ import msgspec
 from playwright.async_api import Error, Page
 from playwright.async_api import TimeoutError as BrowserTimeout
 
-from dokimos.browser import locators
+from dokimos.browser import auth, locators
 from dokimos.browser.monitors import Monitor
 from dokimos.browser.snapshot import Snapshot as View
 from dokimos.core.config import FieldRule, WorkspaceConfig, load_config
@@ -50,6 +50,17 @@ def validate_act(cmd: Act) -> str | None:
         raise ValueError("Use 1 to 20 steps and a simple run ID.")
     if not cmd.snapshot and (cmd.scope is not None or cmd.find is not None):
         return "Use snapshot=true for find or scope. For actions use steps[i].scope."
+    if any(step.op == "scroll" for step in cmd.steps):
+        step = cmd.steps[0]
+        if (
+            len(cmd.steps) != 1
+            or not step.scope
+            or step != MacroStep("scroll", scope=step.scope)
+            or cmd.scope is not None
+            or cmd.find is not None
+        ):
+            return "Use scroll alone with only steps[i].scope set to a frame or scrollable subtree ref."
+        return None
     if any(step.op == "field_state" for step in cmd.steps):
         step = cmd.steps[0]
         if (
@@ -61,7 +72,11 @@ def validate_act(cmd: Act) -> str | None:
         ):
             return "Use field_state alone with only a target ref and no screenshot or snapshot."
         return None
-    for step in cmd.steps:
+    return _validate_steps(cmd.steps)
+
+
+def _validate_steps(steps: list[MacroStep]) -> str | None:
+    for step in steps:
         blank, scope, val = not (step.target or "").strip(), opt_str(step.scope), opt_str(step.value)
         if step.op == "goto" and (blank or scope is not None or val is not None):
             return "Put goto URL in target. Omit scope and value."
@@ -121,8 +136,10 @@ class LivePage:
             self._monitor.close()
 
     def health_error(self, *, check_url: bool = True, check_tab: bool = True) -> str | None:
-        if self._monitor.expired or self.cfg.app.signing_in(self.page.url):
+        if not self.expired and (self._monitor.expired or auth.sign_in_url(self.page.url, self.cfg.app)):
             self.expired = True
+            self._monitor.expire("login page")
+            self.expiry_hint += f" First signal: {self._monitor.expiry}. Never replay."
         reason = (
             self.expiry_hint if self.expired else TAB_STOP if (check_tab and self._monitor.stopped) else None
         )
@@ -195,18 +212,34 @@ class LivePage:
         )
 
     async def execute(self, cmd: Snapshot | Act) -> Outcome:
-        if isinstance(cmd, Snapshot):
-            await self._check_page()
-            text = await self._capture(cmd)
-            if reason := self.health_error():
-                return Outcome(error=reason)
-            return Outcome(text=text)
+        self._monitor.phase = "snapshot, no action" if isinstance(cmd, Snapshot) else "batch before actions"
+        try:
+            if isinstance(cmd, Snapshot):
+                await self._check_page()
+                try:
+                    text = await self._capture(cmd)
+                except (Error, ValueError):
+                    if reason := self.health_error():
+                        return Outcome(error=reason)
+                    raise
+                if reason := self.health_error():
+                    return Outcome(error=reason)
+                return Outcome(text=text)
+            return await self._act(cmd)
+        finally:
+            self._monitor.phase = "idle, no action started"
+
+    async def _act(self, cmd: Act) -> Outcome:
         reason = self.health_error(check_url=False) or validate_act(cmd)
         if not reason:
             try:
-                cmd = self._view.qualify(cmd)
-            except ValueError as exc:
-                reason = str(exc)
+                cmd = await self._view.qualify(cmd)
+            except (Error, ValueError) as exc:
+                reason = self.health_error() or (
+                    str(exc)
+                    if isinstance(exc, ValueError)
+                    else "Cannot verify references. Take a fresh snapshot."
+                )
         if reason:
             return Outcome(
                 result=StepResult(
@@ -222,15 +255,36 @@ class LivePage:
             return Outcome(result=await self._observe(cmd.steps[0]))
         return Outcome(result=await self._execute(cmd))
 
+    async def _scroll(self, scope: str | None) -> None:
+        if self._view.scrolls >= 5:
+            raise ValueError("Five-scroll limit reached. Report remaining rows as unknown.")
+        root = self._view.root(scope, allow_iframe_owner=False)
+        moved = await root.evaluate("""el => {
+            const frame = el === document.body;
+            const box = frame ? document.scrollingElement : el;
+            if (!box || (!frame && !['auto','scroll'].includes(getComputedStyle(box).overflowY)))
+                return false;
+            const prior = box.scrollTop;
+            box.scrollBy({top: box.clientHeight, behavior: 'instant'});
+            return box.scrollTop > prior;
+        }""")
+        if not moved:
+            raise ValueError("No scroll movement. Check the region or end of content.")
+        self._view.scrolls += 1
+        self._view.clear("scrolled")
+
     async def _control(
         self, step: MacroStep, route: str | None, page_id: int
     ) -> tuple[str | None, str | None]:
+        if step.op == "scroll":
+            await self._scroll(opt_str(step.scope))
+            return None, None
         if step.op == "check":
             await locators.check(self._view, self.conn, step, page_id)
             return None, None
         target = await locators.control(self._view, self.conn, step, route, page_id, load_cfg=self._load_cfg)
-        if self._monitor.stopped:
-            raise ValueError(TAB_STOP)
+        if reason := self.health_error():
+            raise ValueError(reason)
         val = opt_str(step.value)
         if step.op == "wait":
             await target.element.wait_for(state="visible")
@@ -274,7 +328,17 @@ class LivePage:
         root = self._view.describe_root(opt_str(step.scope), step.target)
         return f"Locator timed out in {root}. Check frame, readiness, visibility and active filters."
 
+    async def _screenshot(self, run_id: str, error: str | None) -> str | None:
+        with suppress(Error, OSError, ValueError):
+            fields = "input, textarea, [contenteditable], [autocomplete]"
+            masks = [frame.locator(fields) for frame in self.page.frames]
+            png = await self.page.screenshot(mask=masks)
+            if not self.health_error(check_tab=False):
+                return await asyncio.to_thread(_save_png, run_id, "fail" if error else "step", png)
+        return None
+
     async def _execute(self, cmd: Act) -> StepResult:
+        scrolling = cmd.steps[0].op == "scroll"
         self._view.cancel_cursor()
         completed, healed, cache, values = 0, [], [], []
         check_failed = False
@@ -287,7 +351,10 @@ class LivePage:
             url, route, page_id = self._current_location()
             try:
                 for position, step in enumerate(cmd.steps, 1):
+                    if completed:
+                        await self._view.validate([step])
                     await self._check_page()
+                    self._monitor.phase = f"step {position}, action may have run"
                     val, scope = opt_str(step.value), opt_str(step.scope)
                     if step.op == "goto":
                         dest = urljoin(url or self.cfg.app.base_url, step.target or "")
@@ -329,22 +396,18 @@ class LivePage:
                     if "selector" in str(exc).lower()
                     else "Browser step failed. Take a new snapshot."
                 )
-            if self._monitor.expired or self.cfg.app.signing_in(self.page.url):
-                self.expired = True
-            if self.expired:
-                error = self.expiry_hint
+            error = self.health_error(check_url=False, check_tab=False) or error
+            self._monitor.phase = f"evidence after {completed} completed steps"
             url, route, page_id = self._current_location()
-            if (cmd.screenshot or error) and url and not self.expired:
-                with suppress(Error, OSError, ValueError):
-                    fields = "input, textarea, [contenteditable], [autocomplete]"
-                    masks = [frame.locator(fields) for frame in self.page.frames]
-                    png = await self.page.screenshot(mask=masks)
-                    path = await asyncio.to_thread(_save_png, cmd.run_id, "fail" if error else "step", png)
-                if not path and not error:
-                    error = "Cannot save the screenshot. Check the local run folder."
-            if cmd.snapshot and not error and not self.expired and not self._monitor.stopped:
+            if (cmd.snapshot or scrolling) and not error and not self._monitor.stopped:
                 with suppress(Error, ValueError):
                     snap_text = await self._capture(cmd)
+                if scrolling and snap_text is msgspec.UNSET:
+                    error = "Scroll snapshot interrupted. Take a fresh snapshot. Never replay."
+            if (cmd.screenshot or error) and url and not self.health_error(check_tab=False):
+                path = await self._screenshot(cmd.run_id, error)
+                if not path and not error:
+                    error = "Cannot save the screenshot. Check the local run folder."
             if self.expired or self.page.is_closed():
                 self._view.clear()
 
@@ -360,7 +423,7 @@ class LivePage:
             matched_route=route,
             healed_locators=tuple(healed),
             errors_observed=errors,
-            screenshot_path=path,
+            screenshot_path=None if self.expired else path,
             auth_expired=self.expired,
             error=error,
             eval_results=tuple(values),
