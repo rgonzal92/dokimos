@@ -11,6 +11,8 @@ automatically, so they are not repeated here:
 - Small code: functions of at most 40 code lines, 10 branches and 6 parameters, and modules of at most 500 lines
   (`tests/size_budget.py`). Larger code from before the check is frozen in `tests/size_baseline.json`.
 - No dead code (vulture) and no copied blocks of 8 or more lines (pylint), in `tests/test_core_and_budgets.py`.
+- Every test checks something: no test without an assertion, with only `is not None` or `isinstance` checks, or
+  with only mock-call checks (`tests/weak_tests.py`), and `pytest.raises` names its message (ruff `PT011`).
 - The tool-definition budgets in `tests/test_mcp_server.py`.
 - The skill rules in `tests/test_e2e_workflow.py`.
 - The schema hash in `store/db.py`.
@@ -109,6 +111,12 @@ Paths below are under `lib/dokimos/` unless they start with `tests/`. Use the te
     - Use `example.test` hosts, `tests/synthetic_app.py` and temporary Workspaces.
     - Never read or write real personal storage.
     - Add a regression test with every bug fix.
+
+17. **Write a test only for behavior that could break.**
+    - Name the bug the test catches. If you cannot, the test is not needed.
+    - Cover a boundary, failure or edge case that existing tests miss. Never add a test only to raise coverage.
+    - Check the observable result, not that a call happened.
+    - Merge near-copies into one `parametrize` with a case per input.
 
 ## Known drift
 

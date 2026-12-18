@@ -34,6 +34,7 @@ a ruff rule or a hook in `.claude/settings.json`. Add prose to `CODING_STANDARDS
 Lower a `*_LIMIT` when the count falls. Raising one asks the user first.
 Split code the size check flags. Delete dead code vulture finds; `tests/vulture_whitelist.py` holds only
 false positives, and adding one asks the user first.
+Add a test only for behavior that could break, never to raise coverage (CODING_STANDARDS rule 17).
 
 ## Practice app
 

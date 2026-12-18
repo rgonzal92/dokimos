@@ -63,27 +63,33 @@ def test_selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert sorted(item for batch in hosted for item in batch.items()) == sorted((parallel | serial).items())
     (tmp_path / "outside.py").touch()
     (tests / "link.py").symlink_to(tmp_path / "outside.py")
-    for bad in (
-        {},
-        {"B": ()},
-        {"C": runner.GROUPS["B"]},
-        {"M": runner.GROUPS["B"]},
-        {"A9": runner.GROUPS["B"]},
-        {"B": (runner.BROWSER,)},
-        {"B": (runner.MCP,)},
-        {"B": runner.GROUPS["B"] * 2},
-        {"B": runner.GROUPS["B"], "D": (runner.GROUPS["B"][0],)},
-        {"B": ("tests/missing.py",)},
-        {"B": ("outside.py",)},
-        {"B": ("tests/link.py",)},
-    ):
-        with pytest.raises(ValueError):
+    no_groups, overlap, bad_path = (
+        "Expected nonempty worker groups",
+        "Expected disjoint, nonempty file lists",
+        "Invalid test path",
+    )
+    bad_groups: tuple[tuple[dict[str, tuple[str, ...]], str], ...] = (
+        ({}, no_groups),
+        ({"B": ()}, no_groups),
+        ({"C": runner.GROUPS["B"]}, no_groups),
+        ({"M": runner.GROUPS["B"]}, no_groups),
+        ({"A9": runner.GROUPS["B"]}, no_groups),
+        ({"B": (runner.BROWSER,)}, overlap),
+        ({"B": (runner.MCP,)}, overlap),
+        ({"B": runner.GROUPS["B"] * 2}, overlap),
+        ({"B": runner.GROUPS["B"], "D": (runner.GROUPS["B"][0],)}, overlap),
+        ({"B": ("tests/missing.py",)}, bad_path),
+        ({"B": ("outside.py",)}, bad_path),
+        ({"B": ("tests/link.py",)}, bad_path),
+    )
+    for bad, message in bad_groups:
+        with pytest.raises(ValueError, match=message):
             runner.selections(tmp_path, bad)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="No files left for C"):
         runner.selections(tmp_path, {**runner.GROUPS, "Z": ("tests/test_new.py",)})
     for invalid in ((), ("B",), ("../outside",), ("A1", "A1")):
         monkeypatch.setattr(runner, "BROWSER_GROUPS", invalid)
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="Expected browser worker names like A1"):
             runner.selections(tmp_path)
 
 

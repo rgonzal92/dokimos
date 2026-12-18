@@ -54,6 +54,7 @@ src = ["lib", "tests"]
 select = [
     "E", "F", "W", "I", "B", "UP", "S", "RUF100", "PGH004",
     "A", "ASYNC", "BLE", "DTZ", "ERA", "EXE", "FIX", "G", "ICN", "INP", "LOG", "PIE", "RET", "RSE", "SLOT", "T10", "TD",
+    "PT011",
 ]
 
 [tool.ruff.lint.per-file-ignores]

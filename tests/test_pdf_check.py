@@ -65,7 +65,7 @@ def test_no_ambiguous_match(sample: Path, text: bytes) -> None:
     ],
 )
 def test_unsupported_info(sample: Path, info: bytes) -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError):  # noqa: PT011 - pdf_check rejects with a bare ValueError by design
         pdf.check_pdf(sample, None, worker=lambda *_: info)
 
 
@@ -89,7 +89,7 @@ def test_untrusted_input(sample: Path) -> None:
     for data in (b"%PDF-1.7", b"%PDF-" + b"x" * pdf.INPUT_LIMIT + b"%%EOF", b"wrong"):
         path = folder / "bad"
         path.write_bytes(data)
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError):  # noqa: PT011 - pdf_check rejects with a bare ValueError by design
             pdf.check_pdf(path, None, worker=never)
 
 
@@ -171,7 +171,7 @@ def test_no_echo_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
         before = termios.tcgetattr(slave)
         with monkeypatch.context() as patch:
             patch.setattr(termios, "tcsetattr", lambda *args: None)
-            with pytest.raises(ValueError):
+            with pytest.raises(ValueError):  # noqa: PT011 - pdf_check rejects with a bare ValueError by design
                 pdf._inputs()
 
         def interrupt(prompt: str) -> str:
@@ -308,7 +308,7 @@ def test_real_sandboxed_pdf(tmp_path: Path) -> None:
     assert list(tmp_path.iterdir()) == [path]
     broken = tmp_path / "broken.pdf"
     broken.write_bytes(b"%PDF-invalid\n%%EOF")
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError):  # noqa: PT011 - pdf_check rejects with a bare ValueError by design
         pdf.check_pdf(broken, None)
 
 
@@ -324,7 +324,7 @@ def test_optional_process_filter(monkeypatch: pytest.MonkeyPatch) -> None:
             pdf._filter(stream.fileno())
             assert stream.read(1)
         else:
-            with pytest.raises(ValueError):
+            with pytest.raises(ValueError):  # noqa: PT011 - pdf_check rejects with a bare ValueError by design
                 pdf._filter(stream.fileno())
 
     # Simulate an ARM64 kernel where fork/vfork do not exist and only clone/clone3 resolve.
@@ -357,7 +357,7 @@ def test_optional_process_filter(monkeypatch: pytest.MonkeyPatch) -> None:
         assert stream.read() == b"bpf"
     assert added == [220, 435]
     syscalls.pop(b"clone3")
-    with os.fdopen(os.memfd_create("policy-missing"), "rb") as stream, pytest.raises(ValueError):
+    with os.fdopen(os.memfd_create("policy-missing"), "rb") as stream, pytest.raises(ValueError):  # noqa: PT011 - pdf_check rejects with a bare ValueError by design
         pdf._filter(stream.fileno())
 
 
