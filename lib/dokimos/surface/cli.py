@@ -271,21 +271,7 @@ def _parser(prog: str) -> tuple[argparse.ArgumentParser, argparse.ArgumentParser
     )
     impact.add_argument("target")
     impact.add_argument("--top", type=int, default=10)
-    context = commands.add_parser("context", help="Summarize a ticket, route, symbol or branch changes")
-    given = context.add_mutually_exclusive_group(required=True)
-    given.add_argument("target", nargs="?")
-    given.add_argument(
-        "--diff",
-        metavar="BASE",
-        type=_diff_base,
-        help="Use files changed since a branch or commit, including uncommitted edits",
-    )
-    context.add_argument("--paste", metavar="@FILE", help="Use a local ticket instead of Jira")
-    context.add_argument(
-        "--no-sync",
-        action="store_true",
-        help="Read the saved map read-only without syncing sources",
-    )
+    _planning_commands(commands)
     auth = group("auth", "Manage local browser sign-in")
     auth.add_parser("login", help="Sign in personally. Close the login tab only in shared mode.")
     auth.add_parser("status", help="Check sign-in. LOCK_PRESENT means owner unknown.").add_argument(
@@ -306,6 +292,59 @@ def _parser(prog: str) -> tuple[argparse.ArgumentParser, argparse.ArgumentParser
     actions.add_parser("list").add_argument("--search")
     actions.add_parser("show").add_argument("id")
     return parser, warnings
+
+
+def _planning_commands(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    ticket = commands.add_parser("ticket", help="Read a full ticket one page at a time")
+    ticket.add_argument("key")
+    ticket.add_argument("--page", type=int, default=1)
+    context = commands.add_parser("context", help="Summarize a ticket, route, symbol or branch changes")
+    given = context.add_mutually_exclusive_group(required=True)
+    given.add_argument("target", nargs="?")
+    given.add_argument(
+        "--diff",
+        metavar="BASE",
+        type=_diff_base,
+        help="Use files changed since a branch or commit, including uncommitted edits",
+    )
+    for cmd in (ticket, context):
+        cmd.add_argument("--paste", metavar="@FILE", help="Use a local ticket instead of Jira")
+    context.add_argument(
+        "--no-sync",
+        action="store_true",
+        help="Read the saved map read-only without syncing sources",
+    )
+
+
+def _ticket(args: argparse.Namespace, cfg: WorkspaceConfig) -> int:
+    from dokimos.core.sanitize import MAX_LINES, evidence_text, fence
+    from dokimos.jira.client import read_ticket, ticket_key
+
+    key = ticket_key(args.key, cfg.jira)
+    if not key or args.page < 1:
+        raise SettingsError("Supply a ticket key and a positive page number.")
+    ticket = read_ticket(key, cfg.jira, args.paste, full=True)
+    fields = (
+        ("Summary", ticket.summary),
+        ("Acceptance Criteria", ticket.criteria),
+        ("Description", ticket.description),
+        ("Comments", ticket.comments),
+        ("Linked issues", ticket.links),
+    )
+    text = "\n".join(f"{label}\n{body}" for label, body in fields if body)
+    if ticket.partial:
+        text = "[Comments omitted]\n" + text
+    text = "\n".join(evidence_text(text).splitlines())
+    start = 0
+    for page in range(1, args.page + 1):
+        chunk = "".join(text[start : start + 6000].splitlines(keepends=True)[:MAX_LINES])
+        start += len(chunk)
+        if start == len(text) and page < args.page:
+            raise SettingsError("No such ticket page. Start at --page 1.")
+    print(fence(chunk))
+    if start < len(text):
+        print(f"Continue with the same command and --page {args.page + 1}")
+    return int(ticket.failed)
 
 
 def _diff_base(text: str) -> str:
@@ -335,6 +374,19 @@ def _handle_error(args: argparse.Namespace, exc: Exception) -> int:
         file=sys.stderr,
     )
     return 1
+
+
+def _planning(args: argparse.Namespace, cfg: WorkspaceConfig) -> int:
+    if args.command == "ticket":
+        return _ticket(args, cfg)
+    from dokimos.surface.context_packet import packet
+
+    if args.no_sync:
+        print(packet(DATABASE, cfg, args.target, args.paste, base=args.diff))
+    else:
+        with closing(db.connect(DATABASE)) as conn:
+            print(packet(conn, cfg, args.target, args.paste, base=args.diff))
+    return 0
 
 
 def main(prog: str = "dokimos", argv: Sequence[str] | None = None) -> int:
@@ -405,15 +457,8 @@ def main(prog: str = "dokimos", argv: Sequence[str] | None = None) -> int:
             return _knowledge(args, cfg)
         if args.command == "map":
             return _map(args, cfg)
-        if args.command == "context":
-            from dokimos.surface.context_packet import packet
-
-            if args.no_sync:
-                print(packet(DATABASE, cfg, args.target, args.paste, base=args.diff))
-            else:
-                with closing(db.connect(DATABASE)) as conn:
-                    print(packet(conn, cfg, args.target, args.paste, base=args.diff))
-            return 0
+        if args.command in ("context", "ticket"):
+            return _planning(args, cfg)
         live = getattr(args, "live", False)
         if cfg.browser.shared and (args.action == "login" or live):
             from dokimos.browser.shared import control as shared_control

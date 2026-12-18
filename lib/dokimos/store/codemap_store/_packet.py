@@ -9,7 +9,7 @@ from dokimos.core.config import WorkspaceConfig
 from dokimos.store import codemap_store as store
 from dokimos.store.codemap_store import _graph, _impact
 from dokimos.store.codemap_store._evidence import DEFAULT_ENV, Entry
-from dokimos.store.codemap_store._impact import Impact
+from dokimos.store.codemap_store._pages import Impact
 
 
 class IncompatibleMap(ValueError):
@@ -23,6 +23,7 @@ class PacketMap(msgspec.Struct, frozen=True):
     notice: str
     saved_ms: int | None
     more_matches: bool = False
+    keyword: bool = False
 
 
 def _keyword_matches(conn: sqlite3.Connection, query: str, limit: int = 12) -> tuple[list[str], bool]:
@@ -60,19 +61,22 @@ def read_packet(
         raise
     except (ValueError, OSError, sqlite3.Error) as exc:
         raise IncompatibleMap("No compatible saved map") from exc
-    more_matches = False
-    if query:
-        targets, more_matches = _keyword_matches(conn, query)
     notice = ""
     try:
         entries = _graph._declarations(conn, cfg, roots, DEFAULT_ENV)[0]
     except (ValueError, OSError):
         entries, notice = [], "Declarations unreadable. Run trace."
-    impact = _impact.compute_impact(conn, targets, declared=entries, ranked=bool(query))
+    impact = _impact.compute_impact(conn, targets, declared=entries, packet=True) if targets else Impact()
+    keyword = more_matches = False
+    if query and not (impact.pages or impact.more):
+        matches, more_matches = _keyword_matches(conn, query)
+        if matches:
+            targets, keyword = matches, True
+            impact = _impact.compute_impact(conn, targets, declared=entries, ranked=True, packet=True)
     saved_ms = conn.execute(
         """SELECT max(last_synced_ms) FROM (
                SELECT last_synced_ms FROM indexed_files UNION ALL SELECT last_synced_ms FROM repos
            ) WHERE last_synced_ms BETWEEN 0 AND ?""",
         (store._MAX_SAVED_MS,),
     ).fetchone()[0]
-    return PacketMap(targets, entries, impact, notice, saved_ms, more_matches)
+    return PacketMap(targets, entries, impact, notice, saved_ms, more_matches, keyword)

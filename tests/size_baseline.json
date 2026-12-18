@@ -233,11 +233,11 @@
   "params": 7
  },
  "lib/dokimos/store/codemap_store/_impact.py": {
-  "lines": 733
+  "lines": 705
  },
  "lib/dokimos/store/codemap_store/_impact.py::_ImpactRun.format_chain": {
-  "complexity": 20,
-  "lines": 69
+  "complexity": 17,
+  "lines": 60
  },
  "lib/dokimos/store/codemap_store/_impact.py::_ImpactRun.match_targets": {
   "complexity": 19,
@@ -249,21 +249,20 @@
  },
  "lib/dokimos/store/codemap_store/_impact.py::compute_impact": {
   "complexity": 43,
-  "lines": 230
+  "lines": 217
  },
  "lib/dokimos/surface/cli.py::_doctor": {
   "complexity": 12,
   "lines": 54
  },
  "lib/dokimos/surface/cli.py::_parser": {
-  "lines": 100
+  "lines": 86
  },
  "lib/dokimos/surface/cli.py::main": {
-  "complexity": 23,
-  "lines": 80
+  "complexity": 22,
+  "lines": 74
  },
  "lib/dokimos/surface/context_packet.py::_render": {
-  "lines": 43,
   "params": 9
  },
  "lib/dokimos/surface/context_packet.py::packet": {

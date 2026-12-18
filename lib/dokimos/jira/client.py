@@ -10,6 +10,7 @@ from typing import Any, NamedTuple
 import msgspec
 
 from dokimos.core.config import Jira
+from dokimos.core.files import read_regular
 from dokimos.core.sanitize import mask
 
 type Runner = Callable[[list[str], int], subprocess.CompletedProcess[str]]
@@ -21,6 +22,8 @@ class Ticket(NamedTuple):
     criteria: str
     comments: str
     failed: bool = False
+    links: str = ""
+    partial: bool = False
 
 
 def ticket_key(target: str, jira: Jira) -> str:
@@ -51,9 +54,33 @@ def _flatten_adf(node: Any) -> str:
     return body + "\n" if kind in {"paragraph", "codeBlock", "tableRow"} else body
 
 
-def _parse(raw: str, jira: Jira, *, live: bool = False) -> Ticket:
+def _links(links: object) -> str:
+    titles = []
+    for link in links if isinstance(links, list) else ():
+        issue = link.get("outwardIssue") or link.get("inwardIssue") if isinstance(link, dict) else None
+        if isinstance(issue, dict) and isinstance(key := issue.get("key"), str):
+            fields = issue.get("fields", issue)
+            title = _flatten_adf(fields.get("summary")) if isinstance(fields, dict) else ""
+            titles.append(f"{key} {title}".strip())
+    return mask("\n".join(titles))
+
+
+def _comments(data: object, full: bool) -> tuple[str, bool]:
+    total = data.get("total") if isinstance(data, dict) else None
+    rows = data.get("comments") if isinstance(data, dict) else data
+    if not isinstance(rows, list):
+        return "", True
+    kept = rows if full else rows[-3:]
+    text = "\n".join(_flatten_adf(c.get("body", c) if isinstance(c, dict) else c) for c in kept)
+    partial = len(kept) < len(rows) or isinstance(total, int) and total > len(rows)
+    return mask(text).strip(), partial
+
+
+def _parse(raw: str, jira: Jira, *, live: bool = False, full: bool = False) -> Ticket:
     if not raw.strip():
         raise ValueError("Empty ticket copy")
+    partial = False
+    links = ""
     if live or raw.lstrip().startswith("{"):
         doc = msgspec.json.decode(raw, type=dict[str, Any])
         fields = doc.get("fields", doc)
@@ -64,18 +91,9 @@ def _parse(raw: str, jira: Jira, *, live: bool = False) -> Ticket:
         criteria = _flatten_adf(fields.get(jira.acceptance_criteria_field))
         if not (summary + description + criteria).strip() and not fields.get("attachment"):
             raise ValueError("Invalid response")
-        comments = fields.get("comment") or fields.get("comments") or []
-        total = 0
-        if isinstance(comments, dict):
-            total = comments.get("total", 0)
-            comments = comments.get("comments", [])
-        if not isinstance(comments, list):
-            comments = []
-        recent = "\n".join(
-            _flatten_adf(c.get("body", c) if isinstance(c, dict) else c) for c in comments[-3:]
-        )
-        if isinstance(total, int) and total > len(comments) or len(comments) > 3:
-            recent = "[Comments omitted]\n" + recent
+        recent, partial = _comments(fields.get("comment") or fields.get("comments") or [], full)
+        if full:
+            links = _links(fields.get("issuelinks"))
     else:
         summary, _, description = raw.strip().partition("\n")
         if re.match(r"(?i)^[ #*]*acceptance criteria\b", summary):
@@ -88,7 +106,12 @@ def _parse(raw: str, jira: Jira, *, live: bool = False) -> Ticket:
         criteria = re.split(r"(?m)^#{1,6}\s+", tail, maxsplit=1)[0]
         description = description[: heading.start()] + tail[len(criteria) :]
     return Ticket(
-        mask(summary).strip(), mask(description).strip(), mask(criteria).strip(), mask(recent).strip()
+        mask(summary).strip(),
+        mask(description).strip(),
+        mask(criteria).strip(),
+        recent,
+        links=links,
+        partial=partial,
     )
 
 
@@ -128,18 +151,39 @@ def auth_status(live: bool, timeout: int, *, run: Runner | None = None) -> str:
     return "WARN  " + labels.get(err, f"Jira status {err}")
 
 
-def read_ticket(key: str, jira: Jira, paste: str | None = None, *, run: Runner | None = None) -> Ticket:
+def read_ticket(
+    key: str, jira: Jira, paste: str | None = None, *, run: Runner | None = None, full: bool = False
+) -> Ticket:
     if paste is not None:
-        return _parse(Path(paste.removeprefix("@")).read_text(encoding="utf-8"), jira)
+        data = read_regular(Path(paste.removeprefix("@")), private=False, limit=8 * 1024 * 1024)
+        return _parse(data.decode(), jira, full=full)
     if re.fullmatch(r"[A-Z][A-Z0-9_]*-\d+", key):
         extra = "," + jira.acceptance_criteria_field if jira.acceptance_criteria_field else ""
+        if full:
+            extra += ",issuelinks"
         cmd = ["jira", "workitem", "view", key, "--json", "--fields", "summary,description,comment" + extra]
         raw, reason = _call(cmd, jira.ticket_timeout_seconds, run)
         if raw is not None:
             try:
-                return _parse(raw, jira, live=True)
+                ticket = _parse(raw, jira, live=True, full=full)
+                if full and ticket.partial:
+                    return _complete_comments(key, jira, run, ticket)
+                return ticket
             except (ValueError, TypeError):
                 reason = "invalid response"
     else:
         reason = "missing acli" if run is None and not shutil.which("acli") else "invalid key"
     return Ticket(f"[WARN] Jira read unavailable ({reason}). Use --paste @file.", "", "", "", True)
+
+
+def _complete_comments(key: str, jira: Jira, run: Runner | None, ticket: Ticket) -> Ticket:
+    cmd = ["jira", "workitem", "comment", "list", "--key", key, "--json", "--paginate"]
+    raw, _ = _call(cmd, jira.ticket_timeout_seconds, run)
+    if raw:
+        try:
+            comments, partial = _comments(msgspec.json.decode(raw), True)
+        except ValueError:
+            return ticket
+        if comments and not partial:
+            return ticket._replace(comments=comments, partial=False)
+    return ticket

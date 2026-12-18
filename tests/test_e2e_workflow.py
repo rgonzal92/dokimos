@@ -143,6 +143,10 @@ def test_plugin_contract(tmp_path: Path) -> None:
             assert "/dokimos:map" in text and "map_query" in text
         if name == "findings":
             assert "Never treat an unreadable store as empty" in text and "Never open, copy or upload" in text
+        if name in (*PLANNERS, "bug-hunt"):
+            first = _step(text, 1)
+            assert "Ticket clipped" in first and f'`{LAUNCHER} ticket "<KEY>"`' in first
+            assert "--page" in first and "--paste @file" in first
         if name in PLANNERS:
             first = _step(text, 1)
             assert 'If MCP is connected, use `map_query` with `mode="find"` and `target="<phrase>"`' in first
@@ -171,6 +175,7 @@ def test_plugin_contract(tmp_path: Path) -> None:
         "map sync",
         "doctor",
         "context",
+        "ticket",
         "auth status",
         "finding add",
         "trace",

@@ -1571,9 +1571,9 @@ from dokimos.store.codemap_store._graph import StatusFlag as StatusFlag
 from dokimos.store.codemap_store._graph import open_workspace as open_workspace
 from dokimos.store.codemap_store._graph import read_declarations as read_declarations
 from dokimos.store.codemap_store._graph import words as words
-from dokimos.store.codemap_store._impact import Impact as Impact
-from dokimos.store.codemap_store._impact import ImpactedPage as ImpactedPage
 from dokimos.store.codemap_store._packet import IncompatibleMap as IncompatibleMap
 from dokimos.store.codemap_store._packet import PacketMap as PacketMap
 from dokimos.store.codemap_store._packet import compute_impact as compute_impact
 from dokimos.store.codemap_store._packet import read_packet as read_packet
+from dokimos.store.codemap_store._pages import Impact as Impact
+from dokimos.store.codemap_store._pages import ImpactedPage as ImpactedPage
