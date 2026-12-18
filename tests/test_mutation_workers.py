@@ -2,6 +2,7 @@
 
 import os
 import select
+import signal
 import subprocess
 import sys
 import time
@@ -78,7 +79,7 @@ def test_invalid_worker_limit_stops_before_starting(worktrees: tuple[Path, Path]
     assert not (linked / "mutants/changed").exists()
 
 
-@pytest.mark.parametrize("outcome", ["success", "failure", "interrupted", "killed"])
+@pytest.mark.parametrize("outcome", ["success", "failure", "interrupted", "killed", "timeout"])
 def test_worktrees_wait_for_running_check(worktrees: tuple[Path, Path], outcome: str) -> None:
     main, linked = worktrees
     (linked / "lib/dokimos/__init__.py").write_text("def answer(): return 2\n")
@@ -98,12 +99,22 @@ def test_worktrees_wait_for_running_check(worktrees: tuple[Path, Path], outcome:
             again = subprocess.run(COMMAND, cwd=main, capture_output=True, timeout=10)  # noqa: S603 - fixed script in temp repo
             assert again.returncode and b"this checkout" in again.stderr
 
-        second = subprocess.Popen(COMMAND, cwd=linked, stdout=subprocess.PIPE)  # noqa: S603 - fixed script in temp repo
+        second = subprocess.Popen(COMMAND, cwd=linked, stdout=subprocess.PIPE, stderr=subprocess.PIPE)  # noqa: S603 - fixed script in temp repo
         stack.enter_context(second)
         stack.callback(second.kill)
         assert second.stdout and select.select([second.stdout], [], [], 10)[0]
         assert b"Waiting" in second.stdout.readline()
         assert not (linked / "mutants/changed").exists()
+        if outcome == "timeout":
+            second.send_signal(signal.SIGALRM)
+            _, error = second.communicate(timeout=5)
+            first.communicate(b"0\n", timeout=10)
+            assert second.returncode and b"1 hour" in error
+            return
+        if outcome == "success":
+            (linked / "lib/dokimos/__init__.py").write_text("")
+            listing = subprocess.check_output([*COMMAND, "--list"], cwd=linked, timeout=5)  # noqa: S603 - fixture
+            assert b"No changed functions" in listing
         if outcome == "interrupted":
             first.terminate()
             assert first.wait(timeout=10)
@@ -113,3 +124,5 @@ def test_worktrees_wait_for_running_check(worktrees: tuple[Path, Path], outcome:
             first.communicate(b"1\n" if outcome == "failure" else b"0\n", timeout=10)
             assert (first.returncode == 0) == (outcome == "success")
         assert second.wait(timeout=10) == 0
+        if outcome == "success":
+            assert b"No changed functions" in second.stdout.read()

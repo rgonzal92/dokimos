@@ -200,6 +200,8 @@ import os, sys, tomllib
 from pathlib import Path
 state = os.getenv('FAKE_STATE', 'killed')
 if 'python' in sys.argv:
+    if state == 'probe-failed':
+        sys.exit(1)
     print(os.getenv('RUNTIME', 'Python 3.12 mutmut 3.10'))
 elif 'run' in sys.argv[sys.argv.index('mutmut')+1:]:
     config = tomllib.loads(Path('pyproject.toml').read_text())['tool']['mutmut']
@@ -210,9 +212,11 @@ elif 'run' in sys.argv[sys.argv.index('mutmut')+1:]:
     assert Path('src/dokimos/other.py').exists()
     Path('mutants').mkdir(exist_ok=True)
     Path('mutants/mutmut-stats.json').touch()
+    if state == 'stopped':
+        print('Stopping...')
     print('Mutant results')
     print('--------------')
-    print('🙁 dokimos.x_answer__mutmut_1')
+    print('🎉' if state == 'killed' else '🙁', 'dokimos.x_answer__mutmut_1')
     if 'dokimos.x_quiet__mutmut_*' in sys.argv:
         print('🫥 dokimos.x_quiet__mutmut_1')
     if state == 'partial':
@@ -227,7 +231,11 @@ elif 'show' in sys.argv:
     print('-def answer(): return 1')
     print('+def answer(): return 2')
 else:
-    print('dokimos.x_answer__mutmut_1:', 'survived' if state in ('partial', 'missing-diff') else state)
+    if state == 'disagree':
+        state = 'killed'
+    if state in ('partial', 'missing-diff', 'stopped'):
+        state = 'survived'
+    print('dokimos.x_answer__mutmut_1:', state)
     print('dokimos.x_quiet__mutmut_1: no tests')
 """)
     uv.chmod(0o700)
@@ -299,7 +307,7 @@ def test_mutation_targets_in_the_same_file_share_discovery_only(mutation_project
     assert "No in-process test reaches:\n  dokimos.x_quiet" in both
 
 
-@pytest.mark.parametrize("state", ["partial", "not checked", "missing-diff"])
+@pytest.mark.parametrize("state", ["partial", "stopped", "disagree", "not checked", "missing-diff"])
 def test_incomplete_mutation_runs_are_retried(
     mutation_project: Path, monkeypatch: pytest.MonkeyPatch, state: str
 ) -> None:
@@ -308,3 +316,13 @@ def test_incomplete_mutation_runs_are_retried(
         run_mutation(mutation_project)
     monkeypatch.delenv("FAKE_STATE")
     assert "Discovering tests" in run_mutation(mutation_project)
+
+
+def test_mutation_probe_explains_setup_failure(
+    mutation_project: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("FAKE_STATE", "probe-failed")
+    with pytest.raises(subprocess.CalledProcessError):
+        run_mutation(mutation_project)
+    error = capfd.readouterr().err
+    assert "scripts/check-env" in error and "Traceback" not in error
