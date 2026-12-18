@@ -251,8 +251,9 @@ def test_setup_verification_scope() -> None:
 
 def test_setup_suggests_next_steps_only_after_verification() -> None:
     setup = (ROOT / "skills/setup/SKILL.md").read_text()
-    _, _, completion = setup.partition("confirm the Agency.")
-    assert "Only after successful verification" in completion
+    before, completion = setup.split("Only after successful verification of sign-in and Agency")
+    assert "confirm the Agency." in before
+    assert "Dokimos is ready" not in before
     assert "Dokimos is ready" in completion
     assert "/dokimos:test <ticket>" in completion
     assert "/dokimos:bug-hunt <route>" in completion
