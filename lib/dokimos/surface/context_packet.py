@@ -41,7 +41,7 @@ def _fit_rules[T](
         notice = [f"{len(lines) - keep} more rules: run trace"] if keep < len(lines) else []
         out = [*shown(lines[:keep]), *notice]
         # fence also stops at MAX_LINES lines.
-        if len(out) < MAX_LINES and len("\n".join(map(evidence_text, out))) <= size:
+        if len(out) < MAX_LINES and len("\n".join(map(evidence_text, out)).encode()) <= size:
             return out
     return []
 
@@ -259,7 +259,7 @@ def _page_details(
     conn: sqlite3.Connection, config: WorkspaceConfig, impact: store.Impact
 ) -> tuple[list[str], list[str], list[str]]:
     lines = impact.page_lines()
-    room = impact.PAGE_BUDGET - len(evidence_text("\n".join(lines)))
+    room = impact.PAGE_BUDGET - len(evidence_text("\n".join(lines)).encode())
     controls: list[str] = []
     bugs: list[str] = []
     regressed = 0
@@ -270,13 +270,13 @@ def _page_details(
             f"\n  Existing Tests ({count}) {evidence_text(details)}"
             if count
             else " · Existing Tests (0 indexed)",
-            max_chars=TEST_PREVIEW // len(impact.pages),
+            max_bytes=TEST_PREVIEW // len(impact.pages),
         )
         hints, locators, lost = page_hints(conn, page.page_id, route, page.frame_chain, config.app.base_url)
         regressed += lost
         if hints:
             extra = "\n  " + " ".join(hints)
-            if (size := len(evidence_text(extra))) <= room:
+            if (size := len(evidence_text(extra).encode())) <= room:
                 lines[i] += extra
                 room -= size
         if locators:
@@ -326,7 +326,7 @@ def _render(
         f"\n\n## {title}\n"
         + fence(
             "\n".join(filter(None, lines)) or "None",
-            max_chars=size,
+            max_bytes=size,
             whole_lines=lines is pages or lines is impact.chain,
         )
         for (title, size), lines in zip(SECTIONS[1:], bodies, strict=True)
@@ -344,31 +344,39 @@ def _brief(ticket: Ticket, key: str, wording: bool, room: int) -> str:
         if ticket.criteria
         else "No formal criteria. Heading example “Acceptance Criteria: Show the summary”"
     )
-    brief = [f"Ticket read. {state}"]
-    clipped = ticket.partial
+    header = f"Ticket read. {state}"
+    warning = "Ticket clipped. Read ticket <KEY> for full text."
     comments = ("[Comments omitted]\n" if ticket.partial else "") + ticket.comments
-    for label, body, lines, limit in (
+    fields = (
         ("", summary, 3, 240),
         ("Criteria\n", ticket.criteria, 42, 1800),
-        ("Details\n", ticket.description, 24, 300),
-        ("Recent comments\n", comments, 24, 200),
-    ):
-        if body:
-            shown = cap_lines(body, lines, limit)
-            clipped |= shown != body
+        ("Details\n", ticket.description, MAX_LINES, 300),
+        ("Recent comments\n", comments, MAX_LINES, 200),
+    )
+    limit = SECTIONS[0][1]
+    if sum(len(body) for _, body, _, _ in fields) <= limit:
+        text = "\n".join([header, *(label + body for label, body, _, _ in fields if body)])
+        if ticket.partial:
+            text = warning + "\n" + text
+        safe = evidence_text(text)
+        if cap_lines(safe, max_chars=limit, max_bytes=room) == safe:
+            return text
+    brief = [warning, header]
+    spare = 0
+    for label, body, lines, limit in fields:
+        shown = cap_lines(body, lines, limit + spare)
+        if shown:
             brief.append(label + shown)
-    text = "\n".join(brief)
-    safe = evidence_text(text)
-    if clipped or cap_lines(safe, max_chars=room) != safe:
-        return "Ticket clipped. Read ticket <KEY> for full text.\n" + text
-    return text
+        spare += limit - len(shown)
+    return "\n".join(brief)
 
 
 def _assemble(ticket: Ticket, key: str, wording: bool, rest: str, footer: str) -> str:
-    """Trim the ticket last, allowing five UTF-8 byte-count digits and the CLI newline."""
+    """Reserve the four-digit UTF-8 byte count and the CLI newline."""
     title, limit = SECTIONS[0]
     heading = f"## {title}\n"
-    room = 7500 - len(f"{heading}{fence('')}{rest}\n{footer} bytes=00000\n")
-    room = min(limit, room)
-    body = heading + fence(_brief(ticket, key, wording, room) or "None", max_chars=room) + rest
+    room = 7500 - len(f"{heading}{fence('')}{rest}\n{footer} bytes=0000\n".encode())
+    body = (
+        heading + fence(_brief(ticket, key, wording, room) or "None", max_chars=limit, max_bytes=room) + rest
+    )
     return f"{body}\n{footer} bytes={len(body.encode())}"

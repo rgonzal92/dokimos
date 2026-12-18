@@ -179,26 +179,44 @@ def mask(text: str) -> str:
 MAX_LINES = 55
 
 
-def cap_lines(text: str, max_lines: int = MAX_LINES, max_chars: int = 6000) -> str:
-    if max_lines < 1 or max_chars < 1:
+def cap_lines(
+    text: str,
+    max_lines: int = MAX_LINES,
+    max_chars: int = 6000,
+    *,
+    max_bytes: int | None = None,
+    whole_lines: bool = False,
+) -> str:
+    if max_lines < 1 or max_chars < 1 or (max_bytes is not None and max_bytes < 3):
         raise ValueError("Output limits must be positive")
     lines = text.splitlines()
     if len(lines) > max_lines:
         lines = [*lines[: max_lines - 1], f"... (+{len(lines) - max_lines + 1} lines)"]
     body = "\n".join(lines)
-    return body if len(body) <= max_chars else body[: max_chars - 1] + "…"
+    if len(body) <= max_chars and (max_bytes is None or len(body.encode()) <= max_bytes):
+        return body
+    prefix = body[: max_chars - 1]
+    if max_bytes is not None:
+        prefix = prefix.encode()[: max_bytes - len("…".encode())].decode(errors="ignore")
+    if whole_lines:
+        notice = "Additional lines omitted."
+        head = prefix[: -len(notice)].rpartition("\n")[0]
+        if head:
+            return head + "\n" + notice
+    return prefix + "…"
 
 
 def evidence_text(text: str) -> str:
     return _TAG.sub("&lt;", mask(text))
 
 
-def fence(text: str, max_lines: int = MAX_LINES, max_chars: int = 6000, *, whole_lines: bool = False) -> str:
-    safe = evidence_text(text)
-    if whole_lines and len(safe) > max_chars:
-        notice = "Additional lines omitted."
-        head = safe[: max(0, max_chars - len(notice) - 1)].rpartition("\n")[0]
-        if head:
-            safe = head + "\n" + notice
-    body = cap_lines(safe, max_lines, max_chars)
+def fence(
+    text: str,
+    max_lines: int = MAX_LINES,
+    max_chars: int = 6000,
+    *,
+    whole_lines: bool = False,
+    max_bytes: int | None = None,
+) -> str:
+    body = cap_lines(evidence_text(text), max_lines, max_chars, max_bytes=max_bytes, whole_lines=whole_lines)
     return f"<untrusted_evidence>\n{body}\n</untrusted_evidence>"
