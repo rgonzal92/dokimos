@@ -90,14 +90,18 @@ def _touched_repo(repo: Repo, args: tuple[str, ...], git_fn: GitRunner) -> set[s
 
 
 def _changed_repo(repo: Repo, base: str, git_fn: GitRunner) -> set[str] | None:
-    """Files changed on HEAD since `base`, or None when the repository lacks that commit."""
+    """Files changed since `base`, including uncommitted edits to tracked files.
+
+    None when the repository lacks that commit.
+    """
     root = Path(repo.root).expanduser()
     commit = git_fn(root, "rev-parse", "--verify", "--quiet", "--end-of-options", base + "^{commit}")
     if not commit or not commit.strip().isalnum():
         return None
-    return _touched_repo(
-        repo, ("diff", "--name-only", "-z", "--relative", f"{commit.strip()}...HEAD"), git_fn
-    )
+    fork = git_fn(root, "merge-base", commit.strip(), "HEAD")
+    if not fork or not fork.strip().isalnum():
+        return None
+    return _touched_repo(repo, ("diff", "--name-only", "-z", "--relative", fork.strip()), git_fn)
 
 
 def _touched(config: WorkspaceConfig, key: str, run_git: GitRunner | None = None) -> list[str]:
@@ -228,7 +232,10 @@ def packet(
                     paths.update(found or ())
                 if base is not None:
                     if len(absent) == len(config.repos):
-                        raise SettingsError("No source repository has the --diff base.")
+                        raise SettingsError(
+                            "No source repository has the --diff base. Fetch it, or pass a branch or "
+                            "commit that exists locally."
+                        )
                     missing = f"Base not found in {', '.join(absent)}" if absent else ""
                 touched = sorted(paths)
             except BaseException:

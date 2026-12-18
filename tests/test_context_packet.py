@@ -692,9 +692,12 @@ def test_diff_base_lists_changed_files_and_their_pages(tmp_path: Path) -> None:
     fixture_git(web, "branch", "start")
     (web / "Invoices.tsx").write_text((web / "Invoices.tsx").read_text() + "\n// changed\n")
     fixture_git(web, "commit", "-am", "change invoices")
+    # Uncommitted edits to tracked files count as changes too.
+    (web / "Orders.tsx").write_text((web / "Orders.tsx").read_text() + "\n// editing\n")
     packet = command(tmp_path, "context", "--diff", "start")
     assert _section(packet, "Touched Files").splitlines() == [
         "web:Invoices.tsx",
+        "web:Orders.tsx",
         "Base not found in api, specs",
     ], packet
     pages = _section(packet, "Impacted Pages & Iframes (with sample URLs)")
@@ -707,7 +710,7 @@ def test_diff_base_lists_changed_files_and_their_pages(tmp_path: Path) -> None:
         assert result.returncode and "Traceback" not in result.stderr, result
         return result.stderr
 
-    assert "No source repository has the --diff base" in fails(
+    assert "No source repository has the --diff base. Fetch it" in fails(
         "context", "--diff", "x;touch${IFS}pwned`touch${IFS}pwned`"
     )
     assert not (tmp_path / "pwned").exists() and not (web / "pwned").exists()
