@@ -198,8 +198,13 @@ def test_bump_rejects_drift_and_restores_on_error(
     tmp_path: Path, base: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    for invalid in ("0.1.09", "0.1.9", "0.1.8", "1.2"):
-        with pytest.raises(ValueError, match="invalid plugin version"):
+    for invalid, message in (
+        ("0.1.09", "invalid plugin version"),
+        ("0.1.9", "version must increase"),
+        ("0.1.8", "version must increase"),
+        ("1.2", "use patch or a version like 1.2.3"),
+    ):
+        with pytest.raises(ValueError, match=message):
             bump(invalid, dry_run=False)
     lock = Path("uv.lock")
     lock.write_text(lock.read_text().replace("0.1.9", "0.1.8"))
