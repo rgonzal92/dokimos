@@ -188,12 +188,29 @@ def _setting_hint(error: ValueError) -> str:
     return f"Check settings{where} in .dokimos/config.toml. Compare with the example in /dokimos:setup."
 
 
+_last_config: tuple[tuple[int, ...], WorkspaceConfig] | None = None
+
+
+def _signature(info: os.stat_result) -> tuple[int, ...]:
+    return (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size, info.st_mode)
+
+
 def load_config(path: Path = Path(".dokimos/config.toml")) -> WorkspaceConfig:
-    with regular_file(path) as fd, os.fdopen(fd, "rb", closefd=False) as stream:
-        try:
-            cfg = msgspec.convert(tomllib.load(stream), type=WorkspaceConfig)
-        except ValueError as exc:
-            raise SettingsError(_setting_hint(exc)) from None
-        if cfg.field_state and not safe_file(os.fstat(fd)):
+    global _last_config
+    with regular_file(path) as fd:
+        info = os.fstat(fd)
+        key, cached = _signature(info), _last_config
+        if cached and cached[0] == key:
+            cfg = cached[1]
+        else:
+            with os.fdopen(fd, "rb", closefd=False) as stream:
+                try:
+                    cfg = msgspec.convert(tomllib.load(stream), type=WorkspaceConfig)
+                except ValueError as exc:
+                    raise SettingsError(_setting_hint(exc)) from None
+            if key != _signature(os.fstat(fd)):
+                raise SettingsError("Settings changed during read. Try again.")
+            _last_config = key, cfg
+        if cfg.field_state and not safe_file(info):
             raise SettingsError("Field checks require private settings (owner only, mode 0600, no links).")
         return cfg

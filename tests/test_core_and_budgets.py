@@ -568,7 +568,13 @@ position=1
     with pytest.raises(ValueError, match="0600"):
         load_config(path)
     path.chmod(0o600)
-    field = load_config(path).field_state
+    cfg = load_config(path)
+    assert load_config(path) is cfg
+    path.chmod(0o644)
+    with pytest.raises(ValueError, match="0600"):
+        load_config(path)
+    path.chmod(0o600)
+    field = cfg.field_state
     assert field and field.error_slot is None
     link = tmp_path / "link"
     link.symlink_to(path)
