@@ -16,7 +16,7 @@ class Locator(msgspec.Struct, frozen=True):
 
 
 class MacroStep(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    op: Literal["goto", "click", "fill", "select", "press", "wait", "eval", "field_state"]
+    op: Literal["goto", "click", "fill", "select", "press", "wait", "eval", "field_state", "check"]
     target: str | None = None
     value: str | None | msgspec.UnsetType = msgspec.UNSET
     scope: str | None | msgspec.UnsetType = msgspec.UNSET
@@ -120,6 +120,8 @@ class Act(msgspec.Struct, forbid_unknown_fields=True):
     screenshot: bool = False
     snapshot: bool = False
     snapshot_id: str | None = None
+    scope: str | None = None
+    find: str | None = None
 
 
 class Snapshot(msgspec.Struct, forbid_unknown_fields=True):

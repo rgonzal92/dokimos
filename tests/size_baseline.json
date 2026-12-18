@@ -3,10 +3,6 @@
   "complexity": 17,
   "lines": 70
  },
- "lib/dokimos/browser/locators.py::_resolve": {
-  "complexity": 19,
-  "lines": 57
- },
  "lib/dokimos/browser/locators.py::control": {
   "complexity": 17,
   "lines": 57
@@ -19,7 +15,7 @@
  },
  "lib/dokimos/browser/session.py::LivePage._execute.run_steps": {
   "complexity": 21,
-  "lines": 75
+  "lines": 72
  },
  "lib/dokimos/browser/shared/owner.py": {
   "lines": 639
@@ -37,8 +33,8 @@
   "complexity": 11
  },
  "lib/dokimos/browser/snapshot.py::Snapshot.capture": {
-  "complexity": 18,
-  "lines": 48,
+  "complexity": 17,
+  "lines": 47,
   "params": 7
  },
  "lib/dokimos/codemap/csharp.py::extract": {

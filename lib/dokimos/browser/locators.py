@@ -117,7 +117,28 @@ async def _owner_chain(element: Element) -> str:
         return " >> ".join(reversed(selectors))
 
 
-def _explicit(root: Page | FrameLocator | Element, target: str) -> Element:
+_FIELDS = "input,textarea,select,option,[contenteditable],[role=textbox],[role=spinbutton]"
+_SAFE_CSS = re.compile(
+    r"""(?:[.\w#* ,+~-]|>(?!>)|\[(?:data-[\w-]+|id|name|class|type|role|aria-label)(?:=[\w."'-]+)?\])+"""
+)
+
+
+def _explicit(root: Page | FrameLocator | Element, target: str, checking: bool) -> Element:
+    if checking and target.startswith("css:") and not _SAFE_CSS.fullmatch(target[4:]):
+        raise ValueError("Use a simple CSS selector for a UI check.")
+    element = _target(root, target)
+    if checking and target.startswith(("text:", "role:")):
+        if mask(target) != target:
+            raise ValueError("Use a non-sensitive selector for a UI check.")
+        fields = f":is({_FIELDS})"
+        safe = f":not({fields}):not(:has({fields}))"
+        if target.startswith("role:"):
+            safe += ",:is(input:not([type=submit],[type=button],[type=reset]),textarea,select)"
+        return element.and_(root.locator(f":is({safe}):not({fields} *)"))
+    return element
+
+
+def _target(root: Page | FrameLocator | Element, target: str) -> Element:
     prefix, _, value = target.partition(":")
     if value:
         if prefix == "testid":
@@ -136,22 +157,25 @@ async def _resolve(
     view: Snapshot, conn: sqlite3.Connection, step: MacroStep, page_id: int
 ) -> tuple[Element, Locator | None, bool | None, tuple[str, str] | None, str]:
     target, scope = step.target or "", opt_str(step.scope)
+    checking = step.op == "check"
     if resolved := view.resolve_ref(target, scope):
         element, role, name = resolved
-        if await element.count() != 1:
+        if not checking and await element.count() != 1:
             raise ValueError("Stale reference (element unavailable). Take a new snapshot.")
-        chain = "" if view.main_ref(target) else await _owner_chain(element)
+        chain = "" if checking or view.main_ref(target) else await _owner_chain(element)
         return element, None, False, (role, name), chain
     root = view.root(scope, allow_iframe_owner=False)
+    if checking and isinstance(root, Element) and await root.count() != 1:
+        raise ValueError("UI check scope unavailable. Take a new snapshot.")
     if target.partition(":")[0] in ("role", "text", "css", "testid"):
-        element = _explicit(root, target)
+        element = _explicit(root, target, checking)
         info = None
         if target.startswith("role:") and opt_str(step.save_as):
             _, role, name = target.split(":", 2)
             info = (role, name)
-        chain = await _owner_chain(element) if scope else ""
+        chain = await _owner_chain(element) if scope and not checking else ""
         if not scope and (stored := nav.page_frame(conn, page_id)):
-            framed = _explicit(_frame(view.page, stored), target)
+            framed = _explicit(_frame(view.page, stored), target, checking)
             if not await element.count():
                 element, chain = framed, stored
             elif await framed.count():
@@ -161,7 +185,43 @@ async def _resolve(
     if not cached:
         raise ValueError("Unknown intent. Take a snapshot or use an explicit selector.")
 
-    frame = _frame(view.page, cached.frame_chain)
+    element, missing = await _cached(_frame(view.page, cached.frame_chain), cached, step)
+    return element, cached, missing, None, cached.frame_chain
+
+
+async def _cached(
+    frame: Page | FrameLocator, cached: Locator, step: MacroStep
+) -> tuple[Element, bool | None]:
+    candidates, named = _candidates(frame, cached)
+    exact = reduce(Element.and_, candidates)
+    immediate = step.op == "check" and (
+        step.value == "hidden" or (opt_str(step.value) or "").startswith("count=")
+    )
+    if await exact.count() == 1:
+        return exact, None
+    if not immediate:
+        attached = reduce(Element.or_, candidates)
+        if step.op == "wait":
+            attached = attached.filter(visible=True)
+        await attached.first.wait_for(state="attached")
+    surviving = [item for item in candidates if await item.count()]
+    if immediate and not surviving:
+        return exact, None
+    if not surviving:
+        raise ValueError("Intent Locator unavailable. Take a new snapshot.")
+    missing = None if len(surviving) == len(candidates) else named is not None and named not in surviving
+    if missing:
+        surviving.append(_role(frame, cached.aria_role))
+    if missing and cached.aria_role == "button" and NUMBER.match(cached.aria_name or ""):
+        suffix = re.escape(NUMBER.sub("", cached.aria_name or ""))
+        surviving.append(frame.get_by_role("button", name=re.compile(NUMBER.pattern + suffix + "$")))
+    element = reduce(Element.and_, surviving)
+    if not immediate and await element.count() != 1:
+        raise ValueError("Ambiguous control. Take a new snapshot.")
+    return element, missing
+
+
+def _candidates(frame: Page | FrameLocator, cached: Locator) -> tuple[list[Element], Element | None]:
     candidates = []
     named = None
     if cached.test_id:
@@ -173,26 +233,7 @@ async def _resolve(
         candidates.append(_selector(frame, cached.stable_selector))
     if not candidates:
         raise ValueError("Missing saved identity.")
-    exact = reduce(Element.and_, candidates)
-    if await exact.count() == 1:
-        return exact, cached, None, None, cached.frame_chain
-    attached = reduce(Element.or_, candidates)
-    if step.op == "wait":
-        attached = attached.filter(visible=True)
-    await attached.first.wait_for(state="attached")
-    surviving = [item for item in candidates if await item.count()]
-    if not surviving:
-        raise ValueError("Intent Locator unavailable. Take a new snapshot.")
-    missing = None if len(surviving) == len(candidates) else named is not None and named not in surviving
-    if missing:
-        surviving.append(_role(frame, cached.aria_role))
-    if missing and cached.aria_role == "button" and NUMBER.match(cached.aria_name or ""):
-        suffix = re.escape(NUMBER.sub("", cached.aria_name or ""))
-        surviving.append(frame.get_by_role("button", name=re.compile(NUMBER.pattern + suffix + "$")))
-    element = reduce(Element.and_, surviving)
-    if await element.count() != 1:
-        raise ValueError("Ambiguous control. Take a new snapshot.")
-    return element, cached, missing, None, cached.frame_chain
+    return candidates, named
 
 
 async def _approved_button(
@@ -297,3 +338,41 @@ async def control(
     if counted and name:
         element = await _approved_button(view.page, route, element, anchor, name)
     return finish(element, anchor)
+
+
+async def _matches(element: Element, value: str) -> bool:
+    if value in ("visible", "hidden"):
+        return await element.is_visible() == (value == "visible")
+    if value in ("disabled", "enabled"):
+        return await element.is_enabled() == (value == "enabled")
+    if value in ("checked", "unchecked"):
+        return await element.is_checked() == (value == "checked")
+    if value in ("pressed", "expanded"):
+        return await element.get_attribute("aria-" + value) == "true"
+    if re.fullmatch(r"count=[0-9]{1,9}", value):
+        return await element.count() == int(value[6:])
+    if value.startswith("text="):
+        expected = value[5:].strip()
+        if not 1 <= len(expected) <= 300 or mask(expected) != expected:
+            raise ValueError("Use short, non-sensitive text for a UI check.")
+        return await element.is_visible() and bool(
+            await element.evaluate(
+                r"""(el, [fields, expected]) => !el.closest(fields) && !el.querySelector(fields)
+                && el.innerText?.trim().replace(/\s+/g, ' ') === expected""",
+                [_FIELDS, expected],
+            )
+        )
+    raise ValueError("Invalid UI check.")
+
+
+async def check(view: Snapshot, conn: sqlite3.Connection, step: MacroStep, page_id: int) -> None:
+    value = opt_str(step.value) or ""
+    if opt_str(step.save_as) is not None:
+        raise ValueError("Omit save_as for a UI check.")
+    try:
+        element, *_ = await _resolve(view, conn, step, page_id)
+        if await _matches(element, value):
+            return
+    except Error:
+        raise ValueError("UI check unavailable. Verify target and readiness.") from None
+    raise ValueError(f"UI check failed ({value.partition('=')[0]}).")

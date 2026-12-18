@@ -176,7 +176,10 @@ async def test_conversation(tmp_path: Path) -> None:
                 "snapshot_id": {"type": "string"},
             },
         }
-        assert tools[0]["inputSchema"]["properties"]["snapshot_id"] == {"type": "string"}
+        act_properties = tools[0]["inputSchema"]["properties"]
+        for key in ("snapshot_id", "scope", "find"):
+            assert act_properties[key] == {"type": "string"}
+        assert "check" in act_properties["steps"]["items"]["properties"]["op"]["enum"]
         assert len(msgspec.json.encode(tools)) < TOOL_BUDGET
         info = check_usage(await client.tool("browser_snapshot", info_only=True))
         assert "info_only" in info and info.endswith("\npage=none")
@@ -213,7 +216,7 @@ async def test_conversation(tmp_path: Path) -> None:
         advertised = reset.splitlines()[0].split(" snapshot=")[1].split(",")
         expected = ["scope", "cursor", "max_lines", "find", "info_only", "snapshot_id"]
         assert advertised == list(schema["properties"]) == expected
-        assert "act=field_state,snapshot,snapshot_id " in reset
+        assert "act=field_state,check,snapshot,snapshot_id,scope,find " in reset
         assert "Inside" not in await client.tool("browser_snapshot")
         await client.tool("browser_act", steps=steps[:1])
         assert "warm" not in await client.tool("browser_act", steps=read)
@@ -329,7 +332,8 @@ async def test_argument_hints_do_not_echo_input(tmp_path: Path) -> None:
 
     server = mcp_server.Server(tmp_path / "unused", browser=RecordingBrowser())
     for name, args, hint in (
-        ("act", {"scope": "private", "steps": [{}]}, "steps[i].scope"),
+        ("act", {"scope": ["private"], "steps": [{"op": "wait"}]}, "scope (string)"),
+        ("act", {"find": ["private"], "steps": [{"op": "wait"}]}, "find (string)"),
         ("act", {"steps": [{"target": "private"}]}, "steps[i].op"),
         ("act", {"steps": [{"op": "private"}]}, "steps[i].op"),
         ("act", {"steps": [{"op": "wait", "scope": ["private"]}]}, "steps[i].scope (string)"),
@@ -875,3 +879,38 @@ async def test_capabilities_name_only_what_the_tools_offer() -> None:
     assert listed.keys() == offered.keys()
     for tool, features in listed.items():
         assert set(features.split(",")) <= offered[tool], tool
+
+
+async def test_inline_ui_check_and_filtered_scope(tmp_path: Path) -> None:
+    async with launch(tmp_path) as client:
+        await client.tool("browser_reset", reload_auth=False)
+        steps = [
+            {"op": "goto", "target": "/items/1"},
+            {"op": "check", "target": "css:h1", "value": "text=Sample"},
+        ]
+        result = msgspec.json.decode(await client.tool("browser_act", steps=steps, screenshot=True))
+        assert result["ok"] and result["steps_completed"] == 2 and "snapshot" not in result
+        assert result["evidence"] and (tmp_path / result["screenshot_path"]).is_file()
+        ready = [{"op": "check", "target": "css:#form", "value": "visible"}]
+        first = msgspec.json.decode(
+            await client.tool("browser_act", steps=ready, snapshot=True, find="Submit")
+        )
+        tree = first["snapshot"]
+        assert "Submit" in tree and "Open" not in tree
+        scope = re.search(r"(f\d+) iframe", tree)
+        assert scope
+        scoped = msgspec.json.decode(
+            await client.tool(
+                "browser_act", steps=ready, snapshot=True, snapshot_id=snapshot_id_of(tree), scope=scope[1]
+            )
+        )
+        assert "Submit" in scoped["snapshot"] and "Open" not in scoped["snapshot"]
+        failed = await client.tool(
+            "browser_act",
+            steps=[{"op": "check", "target": "css:h1", "value": "text=Wrong"}],
+            error=True,
+        )
+        assert "Sample" not in failed and "Wrong" not in failed
+        body = msgspec.json.decode(failed)
+        assert body["steps_completed"] == 0 and "text" in body["error"] and body["evidence"]
+        assert (tmp_path / body["screenshot_path"]).is_file()

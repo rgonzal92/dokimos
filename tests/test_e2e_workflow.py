@@ -450,6 +450,11 @@ def test_research_before_browser_use(skill: str) -> None:
         assert "mark it PLANNED with the user as its source" in before
     for rule in (
         "same batch",
+        "UI Check",
+        '{"op":"check","target":"testid:save","value":"disabled"}',
+        "count=<N>",
+        "text=<expected>",
+        "top-level `find` or `scope`",
         '{"op":"goto","target":"/sample"}',
         "unscoped",
         "verify the effect",
