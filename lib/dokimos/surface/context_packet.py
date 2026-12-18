@@ -147,6 +147,10 @@ def _sync(
         return _MapState("fallback", "[WARN] Sources changed during refresh. Using the last saved map.")
     except OSError:
         return _MapState("fallback", "[WARN] Source folder unavailable. Using the last saved map.")
+    except sqlite3.OperationalError as exc:
+        if not db.busy(exc):
+            raise
+        return _MapState("fallback", "[WARN] Database busy. Using the last saved map.")
     counts = f"unresolved={stats.unresolved} alias={stats.alias} warnings={stats.warnings}"
     warning = counts if stats.warnings else ""
     return _MapState("synced", warning, f"parsed={stats.parsed} reused={stats.reused}")
