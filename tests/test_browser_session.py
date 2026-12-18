@@ -2185,7 +2185,7 @@ async def number_ref(app: Harness) -> str:
 async def test_field_observation(numbers: Harness) -> None:
     from unittest.mock import patch
 
-    from dokimos.browser import snapshot as snap_mod
+    from dokimos.browser import field_state as snap_mod
     from dokimos.core.models import FieldState
 
     target = await number_ref(numbers)
@@ -2258,14 +2258,14 @@ async def test_field_pin_drift_and_ambiguity(numbers: Harness) -> None:
 async def test_field_delivery(numbers: Harness) -> None:
     from unittest.mock import patch
 
-    from dokimos.browser.snapshot import _FieldPin
+    from dokimos.browser.field_state import FieldPin
 
     await numbers.page.frames[-1].evaluate("slot.remove()")
     page_id = nav.ensure_page(numbers.conn, "/items/:id")
     nav.upsert_locator(numbers.conn, SavedLocator(page_id, "sample", test_id="sample"))
     known_raw = (await number_ref(numbers)).partition(":")[2]
     for query in (None, "Amount"):
-        with patch.object(_FieldPin, "valid", wraps=_FieldPin.valid, autospec=True) as valid_fn:
+        with patch.object(FieldPin, "valid", wraps=FieldPin.valid, autospec=True) as valid_fn:
             first = await numbers.snapshot(max_lines=1, find=query)
         # First slice delivers no spinbutton ref, so Snapshot.capture skips pin.valid().
         assert valid_fn.call_count == 0

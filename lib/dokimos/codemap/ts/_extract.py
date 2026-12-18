@@ -385,18 +385,12 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
             if ch[0].text() in _TEXT_ATTRS and ch[-1].kind() == "string":
                 add_text(ch[-1].text()[1:-1], node)
             if has_owner:
-                attr_name = ch[0].text()
-                if attr_name in _CONTROL_STATES and (element := node.parent()):
+                attr = ch[0].text()
+                if attr in _CONTROL_STATES and (element := node.parent()):
                     state = " ".join(behavior.unwrap(ch[-1]).text().split()) if len(ch) > 1 else "true"
-                    add_condition(
-                        owner, node, f"{_controls.describe(element)} {attr_name} if {state}", attr_name
-                    )
-                if (
-                    len(ch) >= 2
-                    and attr_name.startswith("on")
-                    and behavior._EVENT_ATTR.match(attr_name + "=")
-                ):
-                    child_event_attr = attr_name
+                    add_condition(owner, node, f"{_controls.describe(element)} {attr} if {state}", attr)
+                if len(ch) >= 2 and attr.startswith("on") and behavior._EVENT_ATTR.match(attr + "="):
+                    child_event_attr = attr
                     val = ch[-1]
                     handler = (
                         val.children()[1]
@@ -416,7 +410,7 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
                         Effect(
                             line,
                             "event",
-                            control + "." + behavior.identifier(attr_name),
+                            control + "." + behavior.identifier(attr),
                             target,
                             format_when(cond_parts),
                         ),

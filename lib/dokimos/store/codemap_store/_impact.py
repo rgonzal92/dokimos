@@ -2,7 +2,7 @@
 
 import sqlite3
 from collections import Counter, defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 
 import msgspec
 
@@ -15,7 +15,14 @@ from dokimos.store import db, navigation
 from dokimos.store.codemap_store import _impact_edges as edges
 from dokimos.store.codemap_store import _pages
 from dokimos.store.codemap_store._evidence import Entry
-from dokimos.store.codemap_store._pages import Impact, constraints_for, select_pages
+from dokimos.store.codemap_store._pages import (
+    Impact,
+    ImpactNode,
+    Rule,
+    constraints_for,
+    finish_impact,
+    select_pages,
+)
 
 _WIDE_LIMIT = 1000
 _DIRECT_MAX_HOPS = 16
@@ -38,29 +45,12 @@ def _label(kind: str, name: str) -> str:
     return declared_page_route(name) if kind == "route" else name
 
 
-class _ImpactNode(msgspec.Struct, frozen=True):
-    kind: str
-    name: str
-    source: str
-    line: int
-
-    def anchor(self, line: int | None = None) -> str:
-        return shown(f"{self.source}:{self.line if line is None else line}")
-
-    def reads(self, symbol: Symbol) -> list[str]:
-        return [
-            f"{self.name} {describe_effect(e)[0]} ({self.anchor(e.line)})"
-            for e in symbol.effects
-            if e.action == "reads"
-        ]
-
-
 class _ImpactRun:
     def __init__(self, conn: sqlite3.Connection, targets: list[str]) -> None:
         routes = {navigation.mapped_route(conn, x) if x.startswith("/") else x for x in targets}
         self.conn, self.targets = conn, targets
         self.names = {x for x in routes if x is not None}
-        self.nodes: dict[int, _ImpactNode] = {}
+        self.nodes: dict[int, ImpactNode] = {}
         self.symbols: dict[int, Symbol] = {}
         self.cur = conn.cursor()
         self.cur.row_factory = None
@@ -186,7 +176,7 @@ class _ImpactRun:
             WHERE node_id IN (SELECT value FROM json_each(?)) ORDER BY node_id""",
             (details, store._MAX_SUMMARY, store._ids(nodes - self.nodes.keys())),
         ):
-            self.nodes[node] = _ImpactNode(kind, name, f"{repo}:{path}", line)
+            self.nodes[node] = ImpactNode(kind, name, f"{repo}:{path}", line)
             if attrs:
                 self.symbols[node] = store._SYM_DECODER.decode(attrs)
 
@@ -282,7 +272,7 @@ class _ImpactRun:
 
     def format_chain(
         self, markers: Callable[..., str], pages: dict[int, str], packet: bool
-    ) -> tuple[tuple[str, ...], tuple[tuple[str, str, tuple[str, str, str]], ...]]:
+    ) -> tuple[tuple[str, ...], tuple[Rule, ...]]:
         chain, rules = sorted(self.notes), list[tuple[tuple[bool, int], str, str, tuple[str, str, str]]]()
         # Conditions nearest a shown Page come first, so a full rules section keeps them.
         near = self.near
@@ -344,20 +334,19 @@ class _ImpactRun:
         chain[len(self.notes) : len(self.notes)] = [line for _, line in sorted(matches)]
         chain[:0] = [line for _, line in sorted(direct)]
         constraints = constraints_for(self.conn, self.reachable, page, self.gates if packet else None)
+        rules.extend(((False, 0), *rule) for rule in self.render_rules(pages, packet))
+        return tuple(chain), (*constraints, *(r[1:] for r in sorted(rules, key=lambda r: r[0])))
+
+    def render_rules(self, pages: dict[int, str], packet: bool) -> Iterator[Rule]:
         for node in sorted(pages.keys() & self.nodes.keys()):
             for effect in symbol.effects if (symbol := self.symbols.get(node)) else ():
                 if effect.action == "renders" and effect.when and not (packet and access_check(effect.when)):
-                    anchor = self.nodes[node].anchor(effect.line)
-                    rules.append(
-                        (
-                            (False, 0),
-                            pages[node],
-                            f"{describe_effect(effect)[0]} ({anchor})",
-                            ("renders", effect.subject, self.nodes[node].source),
-                        )
+                    item = self.nodes[node]
+                    yield (
+                        pages[node],
+                        f"{describe_effect(effect)[0]} ({item.anchor(effect.line)})",
+                        ("renders", effect.subject, item.source),
                     )
-        # Field Constraints lead: they seed validation cases.
-        return tuple(chain), (*constraints, *(r[1:] for r in sorted(rules, key=lambda r: r[0])))
 
 
 def compute_impact(
@@ -636,15 +625,4 @@ def compute_impact(
     if capped:
         chain = (edges.SHARED_GAP, *chain)
     prerequisites = t.prerequisites(shown_pages, declared or ()) if include_details else ()
-    rule_lines = tuple(line for _, line, _ in rules)
-    rule_pages = tuple(route for route, _, _ in rules)
-    return Impact(
-        visible.pages,
-        chain,
-        rule_lines,
-        prerequisites,
-        visible.more,
-        rule_pages,
-        len(t.labels),
-        tuple(source for _, _, source in rules),
-    )
+    return finish_impact(visible, chain, rules, prerequisites, len(t.labels))
