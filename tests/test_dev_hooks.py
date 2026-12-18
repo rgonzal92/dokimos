@@ -73,3 +73,26 @@ def test_lint_hook_returns_ruff_errors_to_the_agent() -> None:
         probe.unlink()
     assert result.returncode == 2
     assert "F401" in result.stderr
+
+
+def test_mutation_report_targets_only_changed_functions(tmp_path: Path) -> None:
+    def git(*args: str) -> None:
+        subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True)  # noqa: S603, S607 - temp repo
+
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "mutate-changed").write_bytes((ROOT / "scripts" / "mutate-changed").read_bytes())
+    package = tmp_path / "lib" / "dokimos" / "core"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("def kept():\n    return 1\n")
+    module = package / "rules.py"
+    module.write_text(
+        "def kept():\n    return 1\n\n\nclass Rule:\n    def check(self):\n        x = 1\n        return x\n"
+    )
+    git("init", "-q", "-b", "main")
+    git("add", ".")
+    git("-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-qm", "code")
+    module.write_text(module.read_text().replace("        x = 1\n", ""))
+    (package / "new.py").write_text("async def fresh():\n    return 2\n")
+    command = [sys.executable, "-I", str(tmp_path / "scripts" / "mutate-changed"), "--list", "HEAD"]
+    listed = subprocess.run(command, capture_output=True, text=True, check=True).stdout.split()  # noqa: S603 - temp copy
+    assert listed == ["dokimos.core.new.x_fresh__mutmut_*", "dokimos.core.rules.xǁRuleǁcheck__mutmut_*"]

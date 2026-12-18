@@ -22,6 +22,7 @@ dev = [
     "ruff",
     "vulture>=2.16",
     "pylint>=4.2.0",
+    "mutmut>=3.10.0",
 ]
 
 [tool.vulture]
@@ -61,3 +62,28 @@ select = [
 "tests/**" = ["S101", "ASYNC"]  # pytest asserts; fakes may block inside async tests
 "lib/dokimos/store/codemap_store/__init__.py" = ["E402"]  # re-exports follow the body; see Known drift in CODING_STANDARDS.md
 "tests/vulture_whitelist.py" = ["F821", "B018"]  # vulture whitelist format: bare names, never run
+
+[tool.mutmut]
+# Run by scripts/mutate-changed, which links src -> lib for the run: mutmut finds packages only under src/.
+source_paths = ["src/dokimos"]
+also_copy = [
+    "lib", ".claude", ".claude-plugin", ".mcp.json", "AGENTS.md", "CLAUDE.md", "CODING_STANDARDS.md", "GLOSSARY.md",
+    "README.md", "config.example.toml", "docs", "hooks", "scripts", "skills", "uv.lock",
+]
+# Left out: browser tests (slow, need Chrome); tests that run the installed dokimos in another process, which
+# never sees a mutant; tests of the repo's own files, which mutants/ copies without their symlinks; and speed
+# checks, which mutmut's wrappers slow down.
+pytest_add_cli_args_test_selection = [
+    "tests",
+    "--ignore=tests/test_browser_session.py",
+    "--ignore=tests/test_shared_browser.py",
+    "--ignore=tests/test_mcp_server.py",
+    "--ignore=tests/test_setup.py",
+    "--ignore=tests/test_e2e_workflow.py",
+    "--deselect=tests/test_core_and_budgets.py::test_settings",
+    "--deselect=tests/test_core_and_budgets.py::test_docs_cite_existing_code",
+    "--deselect=tests/test_core_and_budgets.py::test_tests_import_this_checkout",
+    "--deselect=tests/test_pdf_check.py::test_launcher_refuses_redirects_and_arguments",
+    "--deselect=tests/test_auth.py::test_offline_cli",
+    "--deselect=tests/test_impact.py::test_unchanged_sync_is_fast",
+]
