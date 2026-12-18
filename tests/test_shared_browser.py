@@ -87,6 +87,7 @@ def test_profile_and_offline_status() -> None:
     probe = (
         "import sys; sys.path.insert(0, sys.argv[1]); from dokimos.surface.cli import main; "
         "assert main(argv=['auth', 'status']) == 1; "
+        "assert 'subprocess' not in sys.modules; "
         "main(argv=['doctor']); "
         "assert not {'asyncio', 'playwright', 'dokimos.browser.shared'} & sys.modules.keys()"
     )
