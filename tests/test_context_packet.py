@@ -310,9 +310,14 @@ def test_no_criteria(tmp_path: Path) -> None:
         in (Path(__file__).parents[1] / "skills/generate-regression/SKILL.md").read_text()
     )
     with patch("shutil.which", side_effect=AssertionError):
-        for raw in ("", "{", '{"fields":[]}', "{}"):
+        for raw, message in (
+            ("", "Empty ticket copy"),
+            ("{", "Input data was truncated"),
+            ('{"fields":[]}', "Missing ticket fields"),
+            ("{}", "Invalid response"),
+        ):
             path.write_text(raw)
-            with pytest.raises(ValueError, match="Empty ticket copy"):
+            with pytest.raises(ValueError, match=message):
                 read_ticket("PROJ-23", Jira(), str(path))
         with pytest.raises(FileNotFoundError):
             read_ticket("PROJ-23", Jira(), str(tmp_path / "absent"))
