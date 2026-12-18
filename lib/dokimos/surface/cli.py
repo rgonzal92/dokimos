@@ -269,7 +269,10 @@ def _parser(prog: str) -> tuple[argparse.ArgumentParser, argparse.ArgumentParser
     given = context.add_mutually_exclusive_group(required=True)
     given.add_argument("target", nargs="?")
     given.add_argument(
-        "--diff", metavar="BASE", type=_diff_base, help="Use files changed since a branch or commit"
+        "--diff",
+        metavar="BASE",
+        type=_diff_base,
+        help="Use files changed since a branch or commit, including uncommitted edits",
     )
     context.add_argument("--paste", metavar="@FILE", help="Use a local ticket instead of Jira")
     context.add_argument(
