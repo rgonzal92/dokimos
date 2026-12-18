@@ -1,7 +1,7 @@
 {
   "name": "dokimos",
   "description": "Map application code and test a staging site with local browser evidence.",
-  "version": "0.1.61",
+  "version": "0.1.62",
   "author": {
     "name": "Dokimos"
   }
