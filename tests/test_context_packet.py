@@ -1026,6 +1026,29 @@ def test_many_git_failures_group_by_reason_and_count_missing_ids(tmp_path: Path)
     assert f"{missing} IDs omitted" in warning
 
 
+@pytest.mark.parametrize("count", [48, 65])
+def test_clipping_changed_paths_keeps_git_failure_reasons_and_omissions(tmp_path: Path, count: int) -> None:
+    from dokimos.core.config import Repo
+    from dokimos.surface.context_packet import packet
+
+    cfg = workspace(tmp_path)
+    failed = tuple(Repo(f"comp{i}", str(tmp_path / f"comp{i}"), "frontend") for i in range(count))
+    cfg = msgspec.structs.replace(cfg, repos=(cfg.repos[0], *failed))
+
+    def compare(root: Path, *args: str) -> str | None:
+        if root.name != "web":
+            return None
+        if args[0] in ("rev-parse", "merge-base"):
+            return "abc"
+        return "Orders.tsx\0" + "z" * 100 + ".tsx\0" if args[0] == "diff" else ""
+
+    body = packet(tmp_path / "state.db", cfg, None, base="HEAD", run_git=compare)
+    files = _section(body, "Touched Files")
+    assert "base unavailable" in files and "Additional lines omitted." in files
+    missing = count - len(re.findall(r"comp\d+", files))
+    assert 0 < missing < count and f"{missing} IDs omitted" in files
+
+
 def test_diff_base_lists_changed_files_and_their_pages(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
