@@ -283,7 +283,6 @@ def _render(
     if conn is not None and (config.repos or map_state.kind != "synced"):
         map_state, result = _read_map(conn, config, map_state, targets, query)
     impact = result.impact if result else store.Impact()
-    unread = result.notice if result else ""
     brief = []
     if (key or paste is not None) and not ticket.failed:
         state = (
@@ -323,9 +322,10 @@ def _render(
             )
     files = [*touched, missing or ""]
     if query and result and result.targets:
-        files = ["Keyword matches only. Impact is tentative.", *dict.fromkeys(result.targets)]
+        gap = "Gap: additional keyword matches omitted" if result.more_matches else ""
+        files = ["Keyword matches only. Impact is tentative.", gap, *result.targets]
     rules = _candidate_rules(map_state.warning, impact, SECTIONS[4][1])
-    prerequisites = _fit_rules([unread, *impact.prerequisites], SECTIONS[5][1])
+    prerequisites = _fit_rules([result.notice if result else "", *impact.prerequisites], SECTIONS[5][1])
     pages = _fit_pages(shown, impact.more, SECTIONS[2][1])
     bodies = (files, pages, impact.chain, rules, prerequisites, controls, bugs)
     rest = "".join(

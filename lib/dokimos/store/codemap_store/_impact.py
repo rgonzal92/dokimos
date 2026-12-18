@@ -46,24 +46,10 @@ _MATCH_ALL_SQL = (
     "CASE WHEN kind='resolver' THEN coalesce(length(attrs),0) NOT BETWEEN 1 AND ? END "
     "FROM code_nodes WHERE kind NOT IN (SELECT value FROM json_each(?))"
 )
-_MATCH_NAME_SQL = (
-    "SELECT node_id,kind,name,repo_id,rel_path,line,"
-    "CASE WHEN kind='resolver' THEN coalesce(length(attrs),0) NOT BETWEEN 1 AND ? END "
-    "FROM code_nodes WHERE kind NOT IN (SELECT value FROM json_each(?))"
-    " AND name COLLATE NOCASE IN (SELECT value FROM json_each(?))"
-)
-_MATCH_PATH_SQL = (
-    "SELECT node_id,kind,name,repo_id,rel_path,line,"
-    "CASE WHEN kind='resolver' THEN coalesce(length(attrs),0) NOT BETWEEN 1 AND ? END "
-    "FROM code_nodes WHERE kind NOT IN (SELECT value FROM json_each(?))"
-    " AND rel_path IN (SELECT value FROM json_each(?))"
-)
-_MATCH_REPO_PATH_SQL = (
-    "SELECT node_id,kind,name,repo_id,rel_path,line,"
-    "CASE WHEN kind='resolver' THEN coalesce(length(attrs),0) NOT BETWEEN 1 AND ? END "
-    "FROM code_nodes WHERE kind NOT IN (SELECT value FROM json_each(?))"
-    " AND repo_id=? AND rel_path=?"
-)
+_IN_LIST = " IN (SELECT value FROM json_each(?))"
+_MATCH_NAME_SQL = _MATCH_ALL_SQL + " AND name COLLATE NOCASE" + _IN_LIST
+_MATCH_PATH_SQL = _MATCH_ALL_SQL + " AND rel_path" + _IN_LIST
+_MATCH_REPO_PATH_SQL = _MATCH_ALL_SQL + " AND repo_id=? AND rel_path=?"
 _BACKWARD_SQL = {
     False: (
         "SELECT e.src,e.dst,e.kind FROM code_edges e JOIN code_nodes d ON d.node_id=e.dst "
@@ -85,10 +71,20 @@ def _label(kind: str, name: str) -> str:
     return declared_page_route(name) if kind == "route" else name
 
 
+class _ImpactNode(msgspec.Struct, frozen=True):
+    kind: str
+    name: str
+    source: str
+    line: int
+
+    def anchor(self, line: int | None = None) -> str:
+        return shown(f"{self.source}:{self.line if line is None else line}")
+
+
 class _ImpactRun:
     def __init__(self, conn: sqlite3.Connection, targets: list[str], names: set[str]) -> None:
         self.conn, self.targets, self.names = conn, targets, names
-        self.nodes: dict[int, tuple[str, str, str, str, int]] = {}
+        self.nodes: dict[int, _ImpactNode] = {}
         self.symbols: dict[int, Symbol] = {}
         self.cur = conn.cursor()
         self.cur.row_factory = None
@@ -219,7 +215,7 @@ class _ImpactRun:
             WHERE node_id IN (SELECT value FROM json_each(?)) ORDER BY node_id""",
             (details, store._MAX_SUMMARY, store._ids(self.reachable.keys() | pages.keys())),
         ):
-            self.nodes[node] = kind, name, repo, path, line
+            self.nodes[node] = _ImpactNode(kind, name, f"{repo}:{path}", line)
             if attrs:
                 self.symbols[node] = store._SYM_DECODER.decode(attrs)
 
@@ -231,20 +227,19 @@ class _ImpactRun:
         gates: dict[int, list[str]] = defaultdict(list)
         flags: set[str] = set()
         keys: set[str] = set()
-        for node, (kind, name, repo, path, line) in self.nodes.items():
+        for node, item in self.nodes.items():
             symbol = self.symbols.get(node)
             for effect in symbol.effects if node in pages and symbol else ():
                 if effect.action == "renders" and access_check(effect.when):
-                    anchor = shown(f"{repo}:{path}:{effect.line}")
-                    gates[node].append(f"{describe_effect(effect)[0]} ({anchor})")
+                    gates[node].append(f"{describe_effect(effect)[0]} ({item.anchor(effect.line)})")
             if node not in self.reachable:
                 continue
-            if kind == "guard" and access_check(name):
-                gates[node].append(f"{describe_rule('', 'guard', name)} ({shown(f'{repo}:{path}:{line}')})")
-            keys.add(f"{repo}:{path}#{name}")
-            if kind == "flag":
-                flags.add(name)
-                reads[node].add(name)
+            if item.kind == "guard" and access_check(item.name):
+                gates[node].append(f"{describe_rule('', 'guard', item.name)} ({item.anchor()})")
+            keys.add(f"{item.source}#{item.name}")
+            if item.kind == "flag":
+                flags.add(item.name)
+                reads[node].add(item.name)
             for effect in symbol.effects if symbol else ():
                 if effect.action in {"reads", "writes"} and effect.subject != "?":
                     keys.add(effect.subject)
@@ -252,17 +247,15 @@ class _ImpactRun:
                         reads[node].add(effect.subject)
                 # The chain already shows each route's conditional renders.
                 elif effect.when and (
-                    effect.action == "event" or effect.action == "renders" and kind != "route"
+                    effect.action == "event" or effect.action == "renders" and item.kind != "route"
                 ):
                     rank = (
                         node not in near,
                         effect.action != "event",
                         len(near.get(node) or self.reachable[node]),
                     )
-                    detail = f"{shown(name)} {describe_effect(effect)[0]}"
-                    actions.append(
-                        ((*rank, effect.line), f"{detail} ({shown(f'{repo}:{path}:{effect.line}')})")
-                    )
+                    detail = f"{shown(item.name)} {describe_effect(effect)[0]}"
+                    actions.append(((*rank, effect.line), f"{detail} ({item.anchor(effect.line)})"))
         lines: list[str] = []
         for page, route in pages.items():
             seen = store._paths_from(self.graph, {page}, allowed=self.reachable.keys())
@@ -303,18 +296,18 @@ class _ImpactRun:
 
         direct: list[tuple[int, str]] = []
         matches: list[tuple[str, str]] = []
-        for node, (kind, name, repo, path, number) in self.nodes.items():
-            if node not in self.reachable or kind == "function":
+        for node, item in self.nodes.items():
+            if node not in self.reachable or item.kind == "function":
                 continue
             symbol = self.symbols.get(node)
-            anchor = shown(f"{repo}:{path}:{number}")
-            prefix = "" if kind == "guard" else f"{kind} "
-            label = f"{prefix}{_label(kind, name)} ({anchor})"
-            if kind == "api" and symbol:
+            anchor = item.anchor()
+            prefix = "" if item.kind == "guard" else f"{item.kind} "
+            label = f"{prefix}{_label(item.kind, item.name)} ({anchor})"
+            if item.kind == "api" and symbol:
                 label = store._api_label(symbol, anchor)
                 if node in self.endpoints:
                     chain.extend(store._api_callers(self.conn, node, symbol, self.symbols))
-            if kind in {"guard", "flag", "query_param", "storage_key"}:
+            if item.kind in {"guard", "flag", "query_param", "storage_key"}:
                 rules.append((distance(node), page(node), label))
                 continue
             conditions = {}
@@ -363,10 +356,9 @@ class _ImpactRun:
             constraints.append((page(node), f"{describe_rule(field, rule, value)} ({anchor})"))
         # A shown Page's own route conditions, such as a role gate, lead its other rules.
         for node in sorted(pages.keys() & self.nodes.keys()):
-            _, _, repo, path, _ = self.nodes[node]
             for effect in symbol.effects if (symbol := self.symbols.get(node)) else ():
                 if effect.action == "renders" and effect.when:
-                    anchor = shown(f"{repo}:{path}:{effect.line}")
+                    anchor = self.nodes[node].anchor(effect.line)
                     rules.append(((False, 0), pages[node], f"{describe_effect(effect)[0]} ({anchor})"))
         # Field Constraints lead: they seed validation cases.
         return tuple(chain), (*constraints, *(r[1:] for r in sorted(rules, key=lambda r: r[0])))
@@ -720,10 +712,11 @@ def compute_impact(
     if overflow:
         t.notes.add("partial: paths deeper than 6 links not checked. Check source.")
     shown_pages = {p["node_id"]: p["route_pattern"] for p in chosen if p["node_id"]}
-    t.load_summaries(shown_pages, details=declared is not None)
+    include_details = declared is not None
+    t.load_summaries(shown_pages, details=include_details)
     chain, rules = t.format_chain(markers, shown_pages)
-    prerequisites = t.prerequisites(shown_pages, declared) if declared is not None else ()
-    components = _components(conn, chosen) if declared is not None else {}
+    prerequisites = t.prerequisites(shown_pages, declared or ()) if include_details else ()
+    components = _components(conn, chosen) if include_details else {}
     impacted = tuple(
         ImpactedPage(
             p["page_id"],
@@ -735,11 +728,6 @@ def compute_impact(
         )
         for p in chosen
     )
-    return Impact(
-        impacted,
-        chain,
-        tuple(line for _, line in rules),
-        prerequisites,
-        tuple(dict.fromkeys(more)),
-        tuple(route for route, _ in rules),
-    )
+    rule_lines = tuple(line for _, line in rules)
+    rule_pages = tuple(route for route, _ in rules)
+    return Impact(impacted, chain, rule_lines, prerequisites, tuple(dict.fromkeys(more)), rule_pages)

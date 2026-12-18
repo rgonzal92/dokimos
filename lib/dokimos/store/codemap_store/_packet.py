@@ -22,14 +22,16 @@ class PacketMap(msgspec.Struct, frozen=True):
     impact: Impact
     notice: str
     saved_ms: int | None
+    more_matches: bool = False
 
 
-def _keyword_matches(conn: sqlite3.Connection, query: str, limit: int = 12) -> list[str]:
+def _keyword_matches(conn: sqlite3.Connection, query: str, limit: int = 12) -> tuple[list[str], bool]:
     """Files with the best-ranked matching name or UI Text first."""
     sql = """SELECT repo_id||':'||rel_path FROM code_fts JOIN code_nodes ON node_id=code_fts.rowid
              WHERE code_fts MATCH ? AND kind NOT IN ('unresolved','function')
              GROUP BY repo_id,rel_path ORDER BY min(rank) LIMIT ?"""
-    return [r[0] for r in conn.execute(sql, (query, limit))]
+    files = [r[0] for r in conn.execute(sql, (query, limit + 1))]
+    return files[:limit], len(files) > limit
 
 
 def compute_impact(
@@ -58,8 +60,9 @@ def read_packet(
         raise
     except (ValueError, OSError, sqlite3.Error) as exc:
         raise IncompatibleMap("No compatible saved map") from exc
+    more_matches = False
     if query:
-        targets = _keyword_matches(conn, query)
+        targets, more_matches = _keyword_matches(conn, query)
     notice = ""
     try:
         entries = _graph._declarations(conn, cfg, roots, DEFAULT_ENV)[0]
@@ -72,4 +75,4 @@ def read_packet(
            ) WHERE last_synced_ms BETWEEN 0 AND ?""",
         (store._MAX_SAVED_MS,),
     ).fetchone()[0]
-    return PacketMap(targets, entries, impact, notice, saved_ms)
+    return PacketMap(targets, entries, impact, notice, saved_ms, more_matches)

@@ -204,6 +204,22 @@ def test_offline_and_keyword_fallback(tmp_path: Path, monkeypatch: pytest.Monkey
     assert "Historical results only." in fallback
 
 
+@pytest.mark.parametrize("count", [12, 13])
+def test_packet_reports_omitted_keyword_matches(tmp_path: Path, count: int) -> None:
+    from dokimos.surface.context_packet import packet
+
+    cfg = workspace(tmp_path)
+    for i in range(count):
+        (tmp_path / f"web/Card{i}.tsx").write_text("export function Foxtrot(){return <span/>}")
+    ticket = tmp_path / "ticket.txt"
+    ticket.write_text("Foxtrot")
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        reply = packet(conn, cfg, "topic", paste=str(ticket))
+    files = reply.split("## Touched Files")[1].split("## Impacted Pages")[0]
+    assert "Keyword matches only. Impact is tentative." in files and files.count("web:Card") == 12
+    assert ("Gap: additional keyword matches omitted" in files) == (count > 12)
+
+
 def test_busy_refresh_uses_saved_map_without_writes(tmp_path: Path) -> None:
     from dokimos.surface.context_packet import packet
 

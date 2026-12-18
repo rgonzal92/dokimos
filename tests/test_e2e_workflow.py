@@ -17,6 +17,7 @@ from synthetic_app import snapshot_id_of
 ROOT = Path(__file__).resolve().parents[1]
 
 
+LAUNCHER = '"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}"'
 PLANNERS = ("generate-smoke", "generate-regression")
 
 
@@ -54,10 +55,9 @@ def test_plugin_contract(tmp_path: Path) -> None:
     locked = next(p for p in packages if p["name"] == "dokimos")
     assert manifest["version"] == project["version"] == locked["version"] == __version__
     assert re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", __version__)
-    prefix = '"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}"'
     setup = (ROOT / "skills/setup/SKILL.md").read_text()
     assert "disable-model-invocation: true" in setup and len(setup.splitlines()) < 60
-    assert prefix in setup and "allowed-tools" not in setup
+    assert LAUNCHER in setup and "allowed-tools" not in setup
     assert setup.index("--check") < setup.index("explicit approval") < setup.index("--install")
     assert setup.index("--install") < setup.index("new conversation") < setup.index("`doctor`")
     assert setup.index("`doctor`") < setup.index("reload_auth=false")
@@ -112,7 +112,7 @@ def test_plugin_contract(tmp_path: Path) -> None:
         assert "BUSY" in rules and "LOCK_PRESENT" in rules and "VALID" in rules
         assert "Never edit counted.allow" in rules
         if skill != "setup":
-            assert f"`{prefix} auth status --live`" in rules and "auth login" not in rules
+            assert f"`{LAUNCHER} auth status --live`" in rules and "auth login" not in rules
             assert rules.index("auth status --live") < rules.index("VALID") < rules.index("reload_auth=true")
             assert "only if needed" in rules and "already released" in rules
             assert "restored tabs" in rules and "Never retry" in rules
@@ -147,9 +147,9 @@ def test_plugin_contract(tmp_path: Path) -> None:
         if name in PLANNERS:
             first = _step(text, 1)
             assert 'If MCP is connected, use `map_query` with `mode="find"` and `target="<phrase>"`' in first
-            assert f'If MCP is offline, run `{prefix} find -- "<phrase>"`' in first
+            assert f'If MCP is offline, run `{LAUNCHER} find -- "<phrase>"`' in first
             assert "For one matched route, run `context --no-sync`" in first
-            assert f'`{prefix} context --no-sync "<target>"`' in first
+            assert f'`{LAUNCHER} context --no-sync "<target>"`' in first
             assert ".dokimos/plans/" in text and "skills/run/plan-format.md" in text
         if name in (*PLANNERS, "test"):
             assert "BLOCKED" in text
@@ -161,7 +161,7 @@ def test_plugin_contract(tmp_path: Path) -> None:
                 assert required in text
         tools.update(re.findall(r"\b(?:browser_\w+|map_query)\b", text))
         assert "/dokimos:setup" in text and "`dokimos " not in text
-        for invocation in re.findall(r"\x60" + re.escape(prefix) + r" ([^\x60]+)\x60", text):
+        for invocation in re.findall(r"\x60" + re.escape(LAUNCHER) + r" ([^\x60]+)\x60", text):
             args = shlex.split(invocation)
             words = [arg for arg in args if arg.isalpha()]
             commands.add(" ".join(words))
@@ -259,8 +259,7 @@ def test_browser_start_after_clear(skill: str) -> None:
 
 def test_shared_browser_guidance(tmp_path: Path) -> None:
     setup = (ROOT / "skills/setup/SKILL.md").read_text()
-    prefix = '"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}"'
-    assert f"`{prefix} browser release`" in setup
+    assert f"`{LAUNCHER} browser release`" in setup
     assert "usage:" in command(tmp_path, "browser", "release", "--help")
     assert "close only the sign-in tab" in setup and "default mode close the window" in setup
     for text in (setup, (ROOT / "README.md").read_text()):
@@ -519,15 +518,14 @@ def test_plan_handoff() -> None:
         "Unsourced cases with no reasonable suggestion stay BLOCKED" in planning
         and "before browser use" not in planning
     )
-    prefix = '"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}"'
     refresh = _step(test, 2)
-    assert "map sync" not in test and test.count(f"{prefix} context ") == 2
-    assert refresh.index(f'`{prefix} context "<ticket>"`') < refresh.index("Only if the command fails")
-    assert f'run `{prefix} context --no-sync "<ticket>"` once' in refresh and "Gap" in refresh
+    assert "map sync" not in test and test.count(f"{LAUNCHER} context ") == 2
+    assert refresh.index(f'`{LAUNCHER} context "<ticket>"`') < refresh.index("Only if the command fails")
+    assert f'run `{LAUNCHER} context --no-sync "<ticket>"` once' in refresh and "Gap" in refresh
     assert "skills/generate-regression/SKILL.md" in planning and "Reuse the Context Packet" in planning
     regression = (ROOT / "skills/generate-regression/SKILL.md").read_text()
     assert "For /dokimos:test, reuse its Context Packet and skip the lookup" in _step(regression, 1)
-    assert regression.count(f"{prefix} context ") == 1
+    assert regression.count(f"{LAUNCHER} context ") == 1
     assert "Save a new private plan" in _step(regression, 3)
     assert "skills/run/SKILL.md" in _step(test, 4) and "saved plan path and no case IDs" in _step(test, 4)
     assert "browser_" not in test and "Never sync twice" in test and "explicit /dokimos:test" in test
