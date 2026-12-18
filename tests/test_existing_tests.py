@@ -176,7 +176,7 @@ def test_expression_callbacks_and_long_titles_stay_within_shared_budget(tmp_path
         result = packet(conn, cfg, "/orders")
         summaries = re.findall(r"^  Existing Tests .*", result, re.M)
         assert len(summaries) == 2 and sum(map(len, summaries)) <= 450
-        assert all("show " in line and "…" in line for line in summaries)
+        assert all("show " in line and " …" in line for line in summaries)
         assert len(result) <= 7500
 
 
@@ -190,7 +190,7 @@ def test_many_linked_specs_have_a_count_and_bounded_saved_preview(tmp_path: Path
         assert "Existing Tests (300) main.spec.ts — order 0" in result
         assert (
             conn.execute("SELECT max(length(value)) FROM meta WHERE key GLOB 'spec_tests:*'").fetchone()[0]
-            < 600
+            < 4100
         )
 
 
@@ -216,3 +216,31 @@ def test_sync_counts_excluded_specs_and_indexes_safe_spaces(tmp_path: Path) -> N
         result = packet(conn, cfg, "/orders")
         assert "buy now" in result and "withheld_tests=1" in result
         assert "privatevalue" not in "\n".join(conn.iterdump()) and "leaked" not in result
+
+
+def test_ticket_prefers_whole_cross_screen_title_with_legacy_counts(tmp_path: Path) -> None:
+    from dokimos.jira.client import Ticket
+
+    cfg = workspace(tmp_path)
+    expected = "Threshold changes — 履歴 keeps the alarm history"
+    (tmp_path / "specs/main.spec.ts").write_text(
+        f"test('{expected}', async ({{page}}) => page.goto('/invoices'))\n"
+        + f"test('{'界' * 300}', async ({{page}}) => page.goto('/invoices'))\n"
+        + "test('password=privatefixture', async ({page}) => page.goto('/invoices'))\n"
+    )
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        page_id = conn.execute("SELECT page_id FROM pages WHERE route_pattern='/orders'").fetchone()[0]
+        with conn:
+            db.put(conn, f"spec_tests:{page_id}", '[4,"clipped legacy preview"]')
+        result = packet(
+            tmp_path / "state.db",
+            cfg,
+            "PROJ-9",
+            run_git=lambda *_: "Badge.tsx\0",
+            fetch_ticket=lambda *_: Ticket("Threshold changes", "", "", ""),
+        )
+    previews = re.findall(r"^  Existing Tests .*", result, re.M)
+    assert sum(len(line.encode()) + 1 for line in previews) <= 450
+    assert "Existing Tests (4) …" in result and "clipped legacy preview" not in result
+    assert expected in result and "界" not in result and "privatefixture" not in result

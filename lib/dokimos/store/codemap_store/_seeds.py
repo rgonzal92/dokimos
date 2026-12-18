@@ -7,7 +7,7 @@ from collections.abc import Iterator
 import msgspec
 
 from dokimos.core.models import Locator, Symbol
-from dokimos.core.sanitize import shown
+from dokimos.core.sanitize import evidence_text, shown
 from dokimos.store import codemap_store as store
 from dokimos.store import db
 from dokimos.store import navigation as nav
@@ -57,12 +57,15 @@ def _specs(conn: sqlite3.Connection, stamp: int, candidates: Candidates) -> None
             else:
                 candidates[page_id, locator.intent].add(msgspec.structs.replace(locator, page_id=page_id))
     for page_id, links in tests.items():
-        preview = ""
+        pairs = []
+        room = 4096
         for file, title in sorted(links):
-            preview += (", " if preview else "") + f"{file} — {title}"
-            if len(preview) >= nav.TEST_PREVIEW:
-                break
-        store._write_meta_json(conn, f"spec_tests:{page_id}", (len(links), preview[: nav.TEST_PREVIEW]))
+            title = evidence_text(title)
+            size = len(msgspec.json.encode((file, title))) + 1
+            if size <= room and len(title.encode()) <= nav.TEST_PREVIEW:
+                pairs.append((file, title))
+                room -= size
+        store._write_meta_json(conn, f"spec_tests:{page_id}", (len(links), pairs))
 
 
 def _pages(conn: sqlite3.Connection) -> Iterator[tuple[int, list[Symbol]]]:

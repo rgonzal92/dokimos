@@ -26,7 +26,7 @@ from dokimos.store import db
 from dokimos.store.codemap_store import MapChanged as MapChanged
 from dokimos.store.codemap_store import SyncResult as SyncResult
 
-EXTRACTION_REVISION = 7
+EXTRACTION_REVISION = 8
 _HISTORY = ("log", "--since=30 days ago", "--format=", "--name-only", "-z", "--relative", "--", ".")
 SKIP = {".git", ".dokimos", "node_modules", "dist", "build", "bin", "obj", ".venv"}
 SUFFIXES = {".ts", ".tsx", ".js", ".jsx", ".cs", ".graphql", ".gql"}

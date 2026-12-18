@@ -242,9 +242,10 @@ def refresh_pages(conn: sqlite3.Connection, previous: str) -> None:
 TEST_PREVIEW = 450
 
 
-def existing_tests(conn: sqlite3.Connection, page_id: int) -> tuple[int, str]:
+def existing_tests(conn: sqlite3.Connection, page_id: int) -> tuple[int, list[tuple[str, str]]]:
     raw = meta(conn, f"spec_tests:{page_id}")
-    return msgspec.json.decode(raw, type=tuple[int, str]) if raw else (0, "")
+    count, pairs = msgspec.json.decode(raw, type=tuple[int, str | list[tuple[str, str]]]) if raw else (0, [])
+    return count, [] if isinstance(pairs, str) else pairs
 
 
 def control_sources(conn: sqlite3.Connection, page_id: int) -> tuple[set[str], dict[str, str]]:
