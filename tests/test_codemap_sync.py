@@ -7,6 +7,7 @@ from unittest.mock import patch
 import pytest
 
 from dokimos.codemap import sync
+from dokimos.core import SettingsError
 from dokimos.core.models import Locator
 from dokimos.store import codemap_store as store
 from dokimos.store import db, navigation
@@ -137,6 +138,76 @@ def test_repeated_render_lookups_stay_local(tmp_path: Path) -> None:
             WHERE e.kind='render' AND d.name='Local'"""
         ).fetchall()
         assert len(rows) == 4 and all(src == dst for src, dst in rows)
+
+
+@pytest.mark.parametrize("failed_pass", [1, 2])
+def test_failed_git_listing_keeps_previous_generation(tmp_path: Path, failed_pass: int) -> None:
+    from sample_code import fixture_git
+
+    cfg = workspace(tmp_path)
+    web = tmp_path / "web"
+    (web / ".gitignore").write_text("hidden.ts\n")
+    (web / "hidden.ts").touch()
+    fixture_git(tmp_path, "add", "web/routes.tsx")
+    remaining = failed_pass
+
+    def unreliable_git(root: Path, *args: str) -> str | None:
+        nonlocal remaining
+        if root == web and args[0] == "ls-files":
+            remaining -= 1
+            if not remaining:
+                return None
+        return sync.git(root, *args)
+
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        assert sync.sync_repos(conn, cfg.repos).files == 8
+        generation, _ = store.check_workspace(conn, cfg)
+        page = navigation.ensure_page(conn, "/orders")
+        learned = Locator(page, "note", test_id="learned")
+        navigation.upsert_locator(conn, learned)
+        (tmp_path / "api/new.cs").touch()
+        before = conn.total_changes
+        with pytest.raises(SettingsError, match="Git.*retry"):
+            sync.sync_repos(conn, cfg.repos, run_git=unreliable_git)
+        assert conn.total_changes == before
+        assert store.check_workspace(conn, cfg)[0] == generation
+        assert navigation.get_locator(conn, page, "note") == learned
+        assert sync.sync_repos(conn, cfg.repos).files == 9
+        assert store.check_workspace(conn, cfg)[0] != generation
+
+
+def test_empty_git_listing_cannot_expand_after_git_disappears(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    listings = iter(["", None])
+
+    def git(root: Path, *args: str) -> str | None:
+        return next(listings) if args[0] == "ls-files" and root.name == "web" else None
+
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        with pytest.raises(SettingsError, match="Git.*retry"):
+            sync.sync_repos(conn, cfg.repos, run_git=git)
+        listings = iter(["", ""])
+        assert sync.sync_repos(conn, cfg.repos, run_git=git).files == 2
+        listings = iter([None])
+        with pytest.raises(SettingsError, match="Git.*retry"):
+            sync.sync_repos(conn, cfg.repos, run_git=git)
+
+
+@pytest.mark.parametrize("marker", ["HEAD", "GIT_DIR", "GIT_WORK_TREE", "worktree"])
+def test_uncertain_git_root_never_falls_back_to_directory_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, marker: str
+) -> None:
+    cfg = workspace(tmp_path)
+    if marker == "worktree":
+        (tmp_path / ".git").write_text("gitdir: missing")
+    elif marker != "HEAD":
+        monkeypatch.setenv(marker, str(tmp_path))
+
+    def git(root: Path, *args: str) -> str | None:
+        return "abcd" if args == ("rev-parse", marker) else None
+
+    with closing(db.connect(tmp_path / "state.db")) as conn, pytest.raises(SettingsError, match="Git.*retry"):
+        sync.sync_repos(conn, cfg.repos, run_git=git)
 
 
 def test_scan_rechecks_replaced_parent(tmp_path: Path) -> None:

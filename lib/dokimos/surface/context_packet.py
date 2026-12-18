@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Literal, NamedTuple
 
 from dokimos.codemap import map_metadata
-from dokimos.codemap.sync import GitRunner, MapChanged, git, sync_repos, untracked_sources
+from dokimos.codemap.sync import GitListingError, GitRunner, MapChanged, git, sync_repos, untracked_sources
 from dokimos.core import SettingsError
 from dokimos.core.config import Repo, WorkspaceConfig
 from dokimos.core.sanitize import MAX_LINES, cap_lines, evidence_text, fence, mask, shown
@@ -143,13 +143,15 @@ def _sync(
         except MapChanged:
             stats = sync(conn, config.repos, **kwargs)
     except MapChanged:
-        return _MapState("fallback", "[WARN] Sources changed during refresh. Using the last saved map.")
+        return _MapState("fallback", "[WARN] Sources changed during refresh.")
+    except GitListingError as exc:
+        return _MapState("fallback", f"[WARN] {exc}")
     except OSError:
-        return _MapState("fallback", "[WARN] Source folder unavailable. Using the last saved map.")
+        return _MapState("fallback", "[WARN] Source folder unavailable.")
     except sqlite3.OperationalError as exc:
         if not db.busy(exc):
             raise
-        return _MapState("fallback", "[WARN] Database busy. Using the last saved map.")
+        return _MapState("fallback", "[WARN] Database busy.")
     counts = f"unresolved={stats.unresolved} alias={stats.alias} warnings={stats.warnings}"
     if stats.withheld_tests:
         counts += f" withheld_tests={stats.withheld_tests}"
@@ -167,9 +169,10 @@ def _read_map(
             raise
         refresh = state.kind == "saved" and isinstance(exc, store.MapRefreshRequired)
         warning = "Saved map needs refresh" if refresh else "No compatible saved map"
-        return _MapState("stale", f"[WARN] {warning}. Run /dokimos:map."), None
+        prefix = state.warning or "[WARN]"
+        return _MapState("stale", f"{prefix} {warning}. Run /dokimos:map."), None
     if state.kind == "fallback":
-        state = state._replace(warning=state.warning + " Historical results only.")
+        state = state._replace(warning=state.warning + " Using the last saved map. Historical results only.")
     return state, result
 
 
