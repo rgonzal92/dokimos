@@ -12,11 +12,13 @@ fail() {
 for tool in uv git python3; do
     command -v "$tool" >/dev/null || { echo "Install $tool and put it on PATH." >&2; exit 1; }
 done
+python3 -IS -c 'import tomllib' || { echo "Guard needs python3 with tomllib on PATH." >&2; exit 1; }
 for tool in python pytest ruff mypy pylint vulture mutmut dokimos; do
     [ -f "$bin/$tool" ] && [ -x "$bin/$tool" ] || fail "Missing executable $bin/$tool."
 done
 
 export PYTHONDONTWRITEBYTECODE=1
+original_path=${PYTHONPATH:-}
 unset PYTHONPATH PYTEST_ADDOPTS
 "$bin/python" -I -B -c 'import sys; sys.exit(sys.version_info < (3, 12))' ||
     fail "Expected Python 3.12+ at $bin/python."
@@ -43,8 +45,19 @@ def report():
     if module:
         Path(__file__).with_name("source").write_text(str(Path(module.__file__).resolve()))
 PY
-PYTHONPATH="$probe" "$bin/dokimos" --help >/dev/null || fail "Cannot run $bin/dokimos."
-[ -s "$probe/source" ] || fail "Could not verify which checkout $bin/dokimos loads."
-source=$(cat "$probe/source")
-[ "$source" = "$PWD/lib/dokimos/surface/cli.py" ] || fail "$bin/dokimos loads $source instead of $PWD."
+check_cli() {
+    : > "$probe/source"
+    PYTHONPATH="$probe$1" "$bin/dokimos" --help >/dev/null || fail "Cannot run $bin/dokimos."
+    [ -s "$probe/source" ] || fail "Could not verify which checkout $bin/dokimos loads."
+    source=$(cat "$probe/source")
+    if [ "$source" != "$PWD/lib/dokimos/surface/cli.py" ]; then
+        if [ -n "$1" ]; then
+            echo "Unset PYTHONPATH. It makes $bin/dokimos load $source instead of $PWD." >&2
+            exit 1
+        fi
+        fail "$bin/dokimos loads $source instead of $PWD."
+    fi
+}
+check_cli ""
+[ -z "$original_path" ] || check_cli ":$original_path"
 echo "$env is ready for $PWD."
