@@ -172,7 +172,7 @@
   "complexity": 11
  },
  "lib/dokimos/store/codemap_store/__init__.py": {
-  "lines": 1582
+  "lines": 1579
  },
  "lib/dokimos/store/codemap_store/__init__.py::_candidates": {
   "complexity": 11
@@ -195,7 +195,7 @@
   "lines": 114
  },
  "lib/dokimos/store/codemap_store/__init__.py::_load_symbols": {
-  "complexity": 17,
+  "complexity": 16,
   "lines": 62
  },
  "lib/dokimos/store/codemap_store/__init__.py::_prepare_symbols": {
@@ -263,7 +263,7 @@
   "lines": 80
  },
  "lib/dokimos/surface/context_packet.py::_render": {
-  "lines": 63,
+  "lines": 43,
   "params": 9
  },
  "lib/dokimos/surface/context_packet.py::packet": {

@@ -762,10 +762,16 @@ async def test_map_query_is_read_only_and_starts_no_browser(tmp_path: Path) -> N
         assert not descendants(client.proc.pid)
 
         # Sync via CLI, then snapshot DB state.
+        routes = tmp_path / "web/routes.tsx"
+        routes.write_text(routes.read_text().replace("/other", "/items/:itemId"))
+        spec = tmp_path / "specs/main.spec.ts"
+        spec.write_text(spec.read_text().replace("/orders?private", "/items/42"))
         command(tmp_path, "map", "sync")
         db_path = tmp_path / ".dokimos/state.db"
         with closing(db.connect(db_path)) as conn:
             before_dump = list(conn.iterdump())
+
+        assert "button_save" in await client.tool("map_query", mode="trace", target="/items/:itemId")
 
         # Each mode reaches the shared Map Lookup module unchanged.
         from dokimos.core.models import MapQuery

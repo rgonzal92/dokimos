@@ -68,10 +68,13 @@ def test_navigation(conn: sqlite3.Connection) -> None:
     assert len(browser_samples) == 2
     changed = msgspec.structs.replace(item, test_id="confirm")
     with db.write(conn):
+        written = conn.total_changes
         navigation.record_heal(conn, changed, a11y_regressed=True)
+        assert conn.total_changes == written + 1
+        navigation.record_heal(conn, changed)
     assert navigation.list_locators(conn, page) == [changed]
     counts = conn.execute("SELECT hit_count, heal_count, a11y_regressed FROM locator_cache").fetchone()
-    assert tuple(counts) == (1, 1, 1)
+    assert tuple(counts) == (1, 2, 1)
     conn.execute("DELETE FROM pages")
     assert not navigation.list_locators(conn, page)
 
@@ -218,16 +221,18 @@ def run(*args: str, code: int = 0) -> str:
 def test_audit_inventory(workspace: Path) -> None:
     run("init")
     expected = "status=readable files=0 pages=0 controls=0 hits=0 repairs=0"
-    assert expected in run("audit")
+    empty = run("audit")
+    assert expected in empty and "a11y_regressed=" not in empty
     with closing(db.connect(cli.DATABASE)) as conn:
         page = navigation.ensure_page(conn, "/private")
         item = Locator(page, "private", test_id="private")
         navigation.upsert_locator(conn, item)
         navigation.record_hit(conn, page, item.intent)
+        navigation.record_heal(conn, item, a11y_regressed=True)
         navigation.record_heal(conn, item)
         data = list(conn.iterdump())
         before = run("audit")
-        assert "files=0 pages=0 controls=1 hits=1 repairs=1" in before
+        assert "files=0 pages=0 controls=1 hits=1 repairs=2 a11y_regressed=1" in before
         assert "private" not in before
         conn.execute("BEGIN IMMEDIATE")
         conn.execute("DELETE FROM locator_cache")
@@ -263,13 +268,16 @@ def test_inventory_refuses_unsafe_files(workspace: Path, kind: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "kind", ["view", "virtual", "missing", "version", "malformed", "negative", "overflow"]
+    "kind", ["view", "virtual", "missing", "version", "malformed", "negative", "overflow", "bad_flag"]
 )
 def test_inventory_rejects_bad_data(workspace: Path, kind: str) -> None:
     run("init")
     with closing(db.connect(cli.DATABASE)) as conn:
         if kind == "version":
             conn.execute("PRAGMA user_version=2")
+        elif kind == "bad_flag":
+            navigation.upsert_locator(conn, Locator(navigation.ensure_page(conn, "/private"), "private"))
+            conn.execute("UPDATE locator_cache SET a11y_regressed=2")
         elif kind in ("negative", "overflow"):
             page = navigation.ensure_page(conn, "/private")
             navigation.upsert_locator(conn, Locator(page, "private"))

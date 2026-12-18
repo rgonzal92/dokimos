@@ -11,7 +11,7 @@ Label linked preparation separately. Split builds and connections. Never pool at
 Match by call ID or clear order. Count separate calls even with identical results. Count repeated excerpts once.
 Summaries are indirect. With gaps give lower bounds. Missing history cannot establish an omission.
 If no attempt is identifiable, say “No run available”. Give only available inventory and coverage gaps. No issue prompt for missing history.
-Accept only this project's visible launcher audit line with version, status=readable and nonnegative files, pages, controls, hits and repairs. Never attribute inventory to this run.
+Accept only this project's visible launcher audit line with version, status=readable and nonnegative files, pages, controls, hits and repairs. Report a positive `a11y_regressed` as the number of Intent Locators that lost an accessible name during repair. Never attribute inventory to this run.
 ## Check the choices available at the time
 1. Database — Separate reads, commits and explicit failures, even if recovered. Missing inventory, counters or results are unknown.
 2. Intent Locators — Match cache events to unique one-based request positions. Count stored, reused and healed (one repaired reuse).

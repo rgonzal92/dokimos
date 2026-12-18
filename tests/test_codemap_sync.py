@@ -100,7 +100,11 @@ def test_multilanguage_sync(tmp_path: Path) -> None:
         assert conn.execute("SELECT sample_path FROM route_samples").fetchone()[0] == "/orders"
         assert conn.execute("SELECT churn_30d FROM pages WHERE page_id=?", (page,)).fetchone()[0] == 1
         navigation.upsert_locator(conn, Locator(page, "note", test_id="newer"))
+        statements: list[str] = []
+        conn.set_trace_callback(statements.append)
         warm = sync.sync_repos(conn, cfg.repos)
+        conn.set_trace_callback(None)
+        assert not any(sql.startswith("CREATE INDEX") for sql in statements)
         assert (warm.parsed, warm.reused) == (0, 8)
         (tmp_path / "web/Badge.tsx").write_text("export function StatusBadge(){return null}")
         mixed = sync.sync_repos(conn, cfg.repos)
@@ -1461,3 +1465,54 @@ def test_csharp_conditional_validators_and_refusals() -> None:
     }
     guards = {(item.name, item.line) for item in symbols if item.kind == "guard"}
     assert guards == {("blocks if order.Owner != User.Name", 8), ("blocks if order.Qty > 10", 9)}
+
+
+def test_relink_skips_unreadable_search_payloads(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    (tmp_path / "web/Label.tsx").write_text("export function Label(){return <span>Label</span>}")
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        initial = sync.sync_repos(conn, cfg.repos)
+        edges = set(conn.execute("SELECT * FROM code_edges"))
+        damaged = conn.execute("UPDATE code_nodes SET attrs='?' WHERE kind IN ('unresolved','ui_text')")
+        assert damaged.rowcount >= 2
+        (tmp_path / "web/New.tsx").write_text("export function New(){return null}")
+        updated = sync.sync_repos(conn, cfg.repos)
+        assert updated.unresolved == initial.unresolved
+        assert set(conn.execute("SELECT * FROM code_edges")) == edges
+        (tmp_path / "web/New.tsx").write_text("export function New(){return <Label/>}")
+        sync.sync_repos(conn, cfg.repos)
+        assert len(set(conn.execute("SELECT * FROM code_edges")) - edges) == 1
+
+
+@pytest.mark.parametrize("full", [False, True])
+def test_refresh_prunes_only_unreferenced_pages(tmp_path: Path, full: bool) -> None:
+    from dokimos.core.models import Finding
+    from dokimos.store import findings
+
+    cfg = workspace(tmp_path)
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        sync.sync_repos(conn, cfg.repos)
+        page = navigation.ensure_page(conn, "/saved")
+        navigation.record_heal(conn, Locator(page, "submit"))
+        frame = navigation.ensure_page(conn, "/frame")
+        conn.execute("UPDATE pages SET frame_chain='#browser' WHERE page_id=?", (frame,))
+        navigation.ensure_page(conn, "/visited")
+        navigation.learn_route_sample(conn, "/visited", "/visited", "browser")
+        findings.add_finding(conn, Finding("/broken", "Broken", "Crash"))
+        conn.execute(
+            "INSERT INTO nav_macros VALUES('go', ?, '[]', 0, 0, 0)", (navigation.ensure_page(conn, "/go"),)
+        )
+        route = tmp_path / "web/routes.tsx"
+        route.write_text(route.read_text().replace("/other", "/renamed").replace("/orders", "/new"))
+        (tmp_path / "specs/main.spec.ts").write_text("")
+        sync.sync_repos(conn, cfg.repos, full=full)
+        assert {row[0] for row in conn.execute("SELECT route_pattern FROM pages")} == {
+            "/renamed",
+            "/new",
+            "/invoices",
+            "/saved",
+            "/visited",
+            "/broken",
+            "/go",
+            "/frame",
+        }

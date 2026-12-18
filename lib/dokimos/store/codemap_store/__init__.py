@@ -5,7 +5,6 @@ import re
 import sqlite3
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Set
-from contextlib import nullcontext
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
@@ -41,6 +40,7 @@ _TENTATIVE = "[tentative: name-only binding]"
 _UNVERIFIED = "resolver binding unverified"
 _TERMS = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[A-Za-z])(?=\d)|[_/.-]")
 _MOD_KINDS = frozenset("component store symbol operation fragment function ts_enum value".split())
+_MOD_JSON = msgspec.json.encode(sorted(_MOD_KINDS)).decode()
 _LOCAL_KINDS = frozenset("guard flag storage_key query_param".split())
 _FILE_ONLY_KINDS = frozenset("component function store symbol ts_enum value".split())
 _VALUE_KINDS = frozenset({"ts_enum", "value"})
@@ -764,12 +764,12 @@ def _load_symbols(
     cur.row_factory = None
     decode = _SYM_DECODER.decode
     for idx, repo, path, data in cur.execute(
-        "SELECT node_id,repo_id,rel_path,attrs FROM code_nodes ORDER BY repo_id,rel_path,kind,name"
+        """SELECT node_id,repo_id,rel_path,attrs FROM code_nodes
+           WHERE kind NOT IN (SELECT value FROM json_each(?)) ORDER BY repo_id,rel_path,kind,name""",
+        (_SEARCH_ONLY_JSON,),
     ):
         item = decode(data)
         kind = item.kind
-        if kind in _SEARCH_ONLY_KINDS:
-            continue
         # Never group a forwarder with evidence on its own definition (test_forwarding_preserves_evidence).
         if item.forwards and f"{repo}:{path}#{item.name}" in anchors:
             item.forwards = False
@@ -827,8 +827,6 @@ def _match_pool(
     matches = set()
     for n in pool:
         dest = nodes[n]
-        if dest.kind in _SEARCH_ONLY_KINDS:
-            continue
         if instance and dest.kind not in {"component", "store"}:
             continue
         if dest.kind in _VALUE_KINDS and not allow_values:
@@ -1085,12 +1083,11 @@ def _delta_candidates(
 
     def fetch(sql: str, params: tuple[object, ...]) -> list[int]:
         pool: list[int] = []
-        for idx, rel, raw in conn.execute(sql, params):
-            sym = _SYM_DECODER.decode(raw)
-            if sym.kind in _MOD_KINDS:
-                nodes[idx] = sym
-                files[idx] = (repo, rel)
-                pool.append(idx)
+        sql += " AND kind IN (SELECT value FROM json_each(?))"
+        for idx, rel, raw in conn.execute(sql, (*params, _MOD_JSON)):
+            nodes[idx] = _SYM_DECODER.decode(raw)
+            files[idx] = (repo, rel)
+            pool.append(idx)
         return pool
 
     if source.startswith("."):
@@ -1440,9 +1437,8 @@ def commit_sync(
     cursor, batch, prepared = plan.cursor, plan.batch, plan.prepared
     seeded = cursor.seeded_controls
     parsed_count = len(batch.changes)
-    with db.write(conn) if plan.refresh else nullcontext():
-        conn.execute("CREATE INDEX IF NOT EXISTS samples_by_path ON route_samples(sample_path,route_pattern)")
-        if plan.refresh:
+    if plan.refresh:
+        with db.write(conn):
             clock = db.now_ms if now is None else now
             roots = {k: Path(v.root) for k, v in batch.updated_repos.items()}
             if (
@@ -1541,6 +1537,7 @@ def commit_sync(
                     "seeded_controls": seeded,
                 }
                 _write_meta_json(conn, "test_extraction", meta)
+            nav.refresh_pages(conn)
     u, a, f, p, loc = conn.execute(
         """SELECT (SELECT count(*) FROM code_nodes WHERE kind='unresolved'),
                   coalesce((SELECT json_array_length(value) FROM meta WHERE key='source:aliases'),0),

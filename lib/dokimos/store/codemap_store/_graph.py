@@ -557,7 +557,7 @@ class SourceGraph:
         return [(r, p) for r, p in self._conn.execute(sql, (store._ids(keys),))]
 
     def page_memories(self, path: str) -> tuple[list[str], bool]:
-        return nav.list_locator_intents(self._conn, path)
+        return nav.list_locator_intents(self._conn, declared_page_route(path))
 
     def endpoint_lines(
         self,
