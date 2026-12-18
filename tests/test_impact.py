@@ -113,7 +113,9 @@ def test_constraint_conditions_read_the_same_in_trace_and_impact(tmp_path: Path)
         assert expected in trace, trace
         assert expected in rules, rules
     assert 'checks user.role !== "admin", condition withheld' in chain, chain
-    for output in (trace, rules, chain):
+    prerequisites = "\n".join(impact.prerequisites)
+    assert '/orders gated by checks user.role !== "admin" (web:Badge.tsx:10)' in prerequisites
+    for output in (trace, rules, chain, prerequisites):
         for secret in ("abc123", "authToken", "a1b2c3", "Grant all"):
             assert secret not in output, output
         assert "guard present" not in output.lower() and "check owner" not in output
@@ -451,13 +453,20 @@ def test_impact_report_skips_packet_only_queries(tmp_path: Path) -> None:
     from dokimos.surface.map_report import impact_report
 
     cfg = workspace(tmp_path)
+    routes = tmp_path / "web/routes.tsx"
+    routes.write_text(routes.read_text().replace("<Invoices/>", 'role === "Admin" ? <Invoices/> : <p/>'))
+    badge = tmp_path / "web/Badge.tsx"
+    badge.write_text(badge.read_text().replace("return <span>", "function localHelper(){}\n return <span>"))
     with closing(db.connect(tmp_path / "state.db")) as conn:
         sync_repos(conn, cfg.repos)
         conn.execute("UPDATE code_nodes SET attrs='unreadable' WHERE name='StatusBadge'")
         sql: list[str] = []
         conn.set_trace_callback(sql.append)
-        report = impact_report(conn, cfg, "/orders")
-        assert "StatusBadge" in report and "Code max 8" in report
+        report = impact_report(conn, cfg, "StatusBadge", top=1)
+        assert "/invoices" in report and "/orders" not in report
+        assert 'renders Invoices if (role === "Admin") (web:routes.tsx:5)' in report
+        assert "localHelper" not in report
+        assert "component StatusBadge" in report and "Code max 8" in report
         assert not any("GROUP BY pn.page_id" in query for query in sql)
 
 
