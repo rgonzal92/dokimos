@@ -4,10 +4,12 @@ import re
 import sqlite3
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal, NamedTuple
 from urllib.parse import urljoin
 
+from dokimos import __version__
 from dokimos.codemap.sync import GitRunner, MapChanged, git, sync_repos
 from dokimos.core import SettingsError
 from dokimos.core.config import Repo, WorkspaceConfig
@@ -17,6 +19,7 @@ from dokimos.store import codemap_store as store
 from dokimos.store import db
 from dokimos.store.findings import open_findings_for_page
 from dokimos.store.navigation import list_locators, list_route_samples
+from dokimos.surface import _build_hash
 
 SECTIONS = (
     ("Ticket & Acceptance Criteria", 1500),
@@ -128,6 +131,13 @@ class _MapState(NamedTuple):
     kind: Literal["synced", "saved", "fallback", "stale", "missing"]
     warning: str = ""
     counts: str = ""
+
+    def footer(self, saved_ms: int | None) -> str:
+        saved = "unknown"
+        if saved_ms is not None:
+            when = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(milliseconds=saved_ms)
+            saved = when.isoformat(timespec="milliseconds")
+        return f"map {self.counts or self.kind} saved={saved} version={__version__} build={_build_hash()}"
 
 
 _MISSING = _MapState("missing", "[WARN] No saved map. Run /dokimos:map.")
@@ -317,15 +327,24 @@ def _render(
     rules = _candidate_rules(map_state.warning, impact, SECTIONS[4][1])
     prerequisites = _fit_rules([unread, *impact.prerequisites], SECTIONS[5][1])
     pages = _fit_pages(shown, impact.more, SECTIONS[2][1])
-    bodies = (brief, files, pages, impact.chain, rules, prerequisites, controls, bugs)
-    body = "\n\n".join(
-        f"## {title}\n"
+    bodies = (files, pages, impact.chain, rules, prerequisites, controls, bugs)
+    rest = "".join(
+        f"\n\n## {title}\n"
         + fence(
             "\n".join(filter(None, lines)) or "None",
             max_chars=size,
             whole_lines=lines is pages or lines is impact.chain,
         )
-        for (title, size), lines in zip(SECTIONS, bodies, strict=True)
+        for (title, size), lines in zip(SECTIONS[1:], bodies, strict=True)
     )
-    size = len(body.encode())
-    return f"{body}\nmap {map_state.counts or map_state.kind} bytes={size}"
+    footer = map_state.footer(result.saved_ms if result else None)
+    return _assemble(brief, rest, footer)
+
+
+def _assemble(brief: list[str], rest: str, footer: str) -> str:
+    """Trim the ticket last, allowing five UTF-8 byte-count digits and the CLI newline."""
+    title, limit = SECTIONS[0]
+    heading = f"## {title}\n"
+    room = 7500 - len(f"{heading}{fence('')}{rest}\n{footer} bytes=00000\n")
+    body = heading + fence("\n".join(filter(None, brief)) or "None", max_chars=min(limit, room)) + rest
+    return f"{body}\n{footer} bytes={len(body.encode())}"

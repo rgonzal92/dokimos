@@ -24,7 +24,7 @@ Plan only. Never refresh the map, open the browser, run checks, write findings o
    Follow the lookup limits and smoke guidance in `${CLAUDE_PLUGIN_ROOT}/skills/test/verification.md`. Skip the Affected Views table.
    Plan the core path for each criterion or page: it loads ready, the main action works and the key result shows.
    Leave negative inputs, exhaustive boundaries and unrelated screens out unless a criterion requires them.
-   Record installed version and build from `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" doctor`. Record the application revision separately as unknown until observed.
+   From the Context Packet footer outside the evidence fences, record the Source Map time (`saved=`, including `unknown`), Dokimos version (`version=`) and build hash (`build=`). Record the application revision separately as unknown until observed.
    Per claim list prior rule, consumer, checkpoint, proof and PLANNED, UNCONFIRMED or BLOCKED. Plan at most 7 cases and list the rest as gaps. Stop if no safe case remains.
 3. Save a new private plan under `.dokimos/plans/`. Use `<ticket-or-slug>-smoke-<unique>.md` with a safe name. Never follow symlinks or overwrite. Choose a fresh name on collision.
    Follow the layout in `${CLAUDE_PLUGIN_ROOT}/skills/run/plan-format.md`. Keep values and paths local.

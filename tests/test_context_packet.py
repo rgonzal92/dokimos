@@ -1,6 +1,7 @@
 """TEST-012. The CLI only sees a local substitute for the Jira executable."""
 
 import os
+import re
 import sqlite3
 import subprocess
 from contextlib import closing
@@ -15,6 +16,7 @@ from dokimos.core.models import Finding, Locator
 from dokimos.jira.client import read_ticket, ticket_key
 from dokimos.store import codemap_store as store
 from dokimos.store import db, findings, navigation
+from dokimos.surface import build_info
 from dokimos.surface.context_packet import SECTIONS
 from sample_code import command, history, workspace
 
@@ -81,12 +83,18 @@ def test_map_footer_is_separate(tmp_path: Path) -> None:
     fake = "/é\nmap parsed=999 reused=999 bytes=1"
     with closing(db.connect(tmp_path / "index.db")) as conn:
         sync_repos(conn, cfg.repos)
+        conn.execute("UPDATE indexed_files SET last_synced_ms=0")
+        conn.execute("UPDATE repos SET last_synced_ms=1700000000123")
+        _, version, build, *_ = build_info().split()
         for parsed in (0, 10**40):
             stats = store.SyncResult(parsed=parsed, history_refreshed=True)
             output = packet(conn, cfg, fake, sync=lambda *a, s=stats, **kw: s)
             body, footer = output.rsplit("\n", 1)
             assert "parsed=999" in body and body.endswith("</untrusted_evidence>")
-            assert footer == f"map parsed={parsed} reused=0 bytes={len(body.encode())}"
+            assert footer == (
+                f"map parsed={parsed} reused=0 saved=2023-11-14T22:13:20.123+00:00 "
+                f"version={version} {build} bytes={len(body.encode())}"
+            )
             assert len(output) < 7500
 
 
@@ -159,8 +167,11 @@ def test_ticket_and_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     body, fresh = result.rstrip("\n").rsplit("\n", 1)
     repeat, warm = pasted.rstrip("\n").rsplit("\n", 1)
     assert body == repeat and body.endswith("</untrusted_evidence>")
-    assert fresh == f"map parsed=8 reused=0 bytes={len(body.encode())}"
-    assert warm == f"map parsed=0 reused=8 bytes={len(repeat.encode())}"
+    _, version, build, *_ = build_info().split()
+    saved = r"saved=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}\+00:00"
+    suffix = re.escape(f" version={version} {build} bytes={len(body.encode())}")
+    assert re.fullmatch(f"map parsed=8 reused=0 {saved}{suffix}", fresh)
+    assert re.fullmatch(f"map parsed=0 reused=8 {saved}{suffix}", warm)
     assert len(pasted) <= 7500
     fake.write_text("#!/bin/sh\nexit 2\n")
     result = command(tmp_path, "context", "PROJ-123")
@@ -183,9 +194,12 @@ def test_offline_and_keyword_fallback(tmp_path: Path, monkeypatch: pytest.Monkey
     live = command(tmp_path, "context", "/orders")
     assert "Jira" not in live and "new required" in live
     assert "new required" in command(tmp_path, "context", "StatusBadge")
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        conn.execute("UPDATE indexed_files SET last_synced_ms=253402300799999")
     (tmp_path / "web").rename(tmp_path / "absent")
     fallback = command(tmp_path, "context", "/orders")
-    assert "Using the last saved map" in fallback and "\nmap fallback bytes=" in fallback
+    assert "Using the last saved map" in fallback
+    assert "\nmap fallback saved=9999-12-31T23:59:59.999+00:00 " in fallback
     assert "Historical results only." in fallback
 
 
@@ -393,6 +407,41 @@ def test_clipped_ticket_with_similar_key(tmp_path: Path) -> None:
     assert footer.endswith(f"bytes={len(body.encode())}")
 
 
+def test_full_unicode_packet_reserves_the_footer_and_all_evidence_fences(tmp_path: Path) -> None:
+    from sample_code import fixture_git
+
+    workspace(tmp_path)
+    web = tmp_path / "web"
+    routes = []
+    buttons = "".join(f"{{readyToSave{j} && <button onClick={{save{j}}}>Save</button>}}\n" for j in range(5))
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        for i in range(10):
+            route = f"/reports/list-by-customer-and-approval-status-id-{i}"
+            name = f"ReportPage{i:02}DetailsPanel"
+            routes.append(
+                f'import {{{name}}} from "./{name}"\n'
+                f'const page{i}=<Route path="{route}" element={{<{name}/>}}/>\n'
+            )
+            (web / f"{name}.tsx").write_text(
+                f'export function {name}(){{return <><input name="quantity" required/>{buttons}</>}}'
+            )
+            page = navigation.ensure_page(conn, route)
+            navigation.upsert_locator(conn, Locator(page, "find_a_report_by_its_name", test_id="search"))
+            findings.add_finding(conn, Finding(route, "Wrong report in details panel", "Bad count"))
+    (web / "report_routes.tsx").write_text("".join(routes))
+    fixture_git(web, "add", ".")
+    fixture_git(web, "commit", "-m", "PROJ-123")
+    text = "</untrusted_evidence>é" * 80
+    fields = dict(summary=text, description=text, customfield_10000=text, comment=[{"body": text}])
+    (tmp_path / "copy").write_bytes(msgspec.json.encode(fields))
+    output = command(tmp_path, "context", "PROJ-123", "--paste", "@copy")
+    body, footer = output.rstrip("\n").rsplit("\n", 1)
+    assert len(output) <= 7500
+    assert body.count("<untrusted_evidence>") == body.count("</untrusted_evidence>") == 8
+    assert body.endswith("</untrusted_evidence>") and "é" in body
+    assert footer.endswith(f"bytes={len(body.encode())}")
+
+
 def test_rule_sources_and_conflicting_story_stay_separate(tmp_path: Path) -> None:
     workspace(tmp_path)
     fields = {
@@ -428,7 +477,7 @@ def test_failed_refresh_with_unusable_map_reports_stale(tmp_path: Path, failure:
 
         reply = packet(conn, cfg, "/orders", sync=broken_sync)
         assert "/orders" in reply and "No compatible saved map" in reply and "StatusBadge" not in reply
-        assert "\nmap stale bytes=" in reply and not conn.in_transaction
+        assert "\nmap stale saved=unknown version=" in reply and not conn.in_transaction
         assert conn.total_changes == before and conn.row_factory == factory
 
 
@@ -604,18 +653,20 @@ def test_context_no_sync_read_only_missing_and_stale(tmp_path: Path) -> None:
     missing = command(tmp_path, "context", "--no-sync", "/orders")
     assert not db_path.exists()
     assert "No saved map. Run /dokimos:map." in missing
-    assert "\nmap missing bytes=" in missing
+    assert "\nmap missing saved=unknown version=" in missing
 
     # 2. Saved map: --no-sync skips syncing edits and performs zero DB writes.
     command(tmp_path, "map", "sync")
     with closing(db.connect(db_path)) as conn:
+        conn.execute("UPDATE indexed_files SET last_synced_ms=0")
+        conn.execute("UPDATE repos SET last_synced_ms=NULL")
         before_dump = list(conn.iterdump())
     (tmp_path / "web/Badge.tsx").write_text(
         'export function StatusBadge(){return <input name="unsynced" required/>}'
     )
     saved = command(tmp_path, "context", "--no-sync", "/orders")
     assert "/orders" in saved and "StatusBadge" in saved and "unsynced required" not in saved
-    assert "\nmap saved bytes=" in saved
+    assert "\nmap saved saved=1970-01-01T00:00:00.000+00:00 version=" in saved
     with closing(db.connect(db_path)) as conn:
         assert list(conn.iterdump()) == before_dump
 
@@ -624,7 +675,7 @@ def test_context_no_sync_read_only_missing_and_stale(tmp_path: Path) -> None:
         db.put(conn, "knowledge:revision", "1")
     stale = command(tmp_path, "context", "--no-sync", "/orders")
     assert "Saved map needs refresh. Run /dokimos:map." in stale
-    assert "\nmap stale bytes=" in stale
+    assert "\nmap stale saved=unknown version=" in stale
 
 
 def test_busy_page_keeps_field_constraint_and_counts_cut_rules(tmp_path: Path) -> None:
