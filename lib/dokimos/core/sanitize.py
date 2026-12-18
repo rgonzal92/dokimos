@@ -2,7 +2,7 @@
 
 import re
 
-from dokimos.core.models import Effect, Symbol
+from dokimos.core.models import Effect, Locator, Symbol
 
 _CONTROL = re.compile(
     r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u00ad\u034f\u061c\u180e\u200b-\u200f"
@@ -39,6 +39,21 @@ _PERMISSION_ARG = re.compile(rf"\b{PERMISSION_CALL.pattern}\((?:[^()]*,)?\s*$")
 _FIELD_BEFORE = re.compile(r"([\w.]+)\)?\s*[!=]==?\s*$")
 _FIELD_AFTER = re.compile(r"^\s*[!=]==?\s*\(?([\w.]+)")
 _PLAIN_TYPES = {"", "true", "false", "String", "Int", "Boolean", "Float", "ID"}
+
+
+NUMBER = re.compile(r"^[0-9]+\s+")
+
+
+def source_locator(test_id: str, role: str, name: str, selector: str, chain: str = "") -> Locator | None:
+    identity = test_id or selector or (f"{role}_{name}" if role and name else "")
+    intent = re.sub(r"\W+", "_", identity.lower()).strip("_")
+    if not intent or any(
+        private(s) or mask(s) != s or len(s) > 300 for s in (intent, test_id, role, name, selector, chain)
+    ):
+        return None
+    if role == "button" and NUMBER.match(name.strip()):
+        return None
+    return Locator(0, intent, chain, test_id or None, role or None, name or None, selector or None)
 
 
 def private(text: str) -> bool:

@@ -434,10 +434,14 @@ def prepare_sync(
 
 def _load_links(conn: sqlite3.Connection, keys: set[int]) -> dict[int, _Links]:
     sql = "SELECT key,value FROM meta WHERE key IN (SELECT 'source:links:'||value FROM json_each(?))"
-    return {
+    links = {
         int(k.split(":")[-1]): msgspec.json.decode(v, type=_Links)
         for k, v in conn.execute(sql, (_ids(keys),))
     }
+    sql = "SELECT value FROM meta WHERE key IN (SELECT 'source:ambiguous:'||value FROM json_each(?))"
+    for (idx,) in conn.execute(sql, (_ids(keys),)):
+        links.setdefault(int(idx), _Links()).issues.append("ambiguous control")
+    return links
 
 
 def _target_label(path: str, ref: str) -> str:
@@ -1497,13 +1501,9 @@ def commit_sync(
                     conn.execute("INSERT INTO code_fts(code_fts) VALUES('rebuild')")
                     for _, sql in saved_triggers:
                         conn.execute(sql)
-                seeded = _seed_navigation(conn, saved)
-                meta = {
-                    "revision": cursor.extraction_revision,
-                    "files": batch.test_files,
-                    "seeded_controls": seeded,
-                }
-                _write_meta_json(conn, "test_extraction", meta)
+            seeded = _seed_navigation(conn, saved)
+            meta = dict(revision=cursor.extraction_revision, files=batch.test_files, seeded_controls=seeded)
+            _write_meta_json(conn, "test_extraction", meta)
             nav.refresh_pages(conn)
     u, a, f, p, loc = conn.execute(
         """SELECT (SELECT count(*) FROM code_nodes WHERE kind='unresolved'),

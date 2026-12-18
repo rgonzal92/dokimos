@@ -125,15 +125,15 @@
   "lines": 43
  },
  "lib/dokimos/codemap/ts/_extract.py": {
-  "lines": 681
+  "lines": 660
  },
  "lib/dokimos/codemap/ts/_extract.py::extract_root": {
   "complexity": 27,
   "lines": 99
  },
  "lib/dokimos/codemap/ts/_extract.py::extract_root.walk": {
-  "complexity": 99,
-  "lines": 393,
+  "complexity": 97,
+  "lines": 390,
   "params": 13
  },
  "lib/dokimos/codemap/ts/_modules.py": {
@@ -201,7 +201,7 @@
  },
  "lib/dokimos/store/codemap_store/__init__.py::commit_sync": {
   "complexity": 16,
-  "lines": 124,
+  "lines": 120,
   "params": 7
  },
  "lib/dokimos/store/codemap_store/__init__.py::load_sync_cursor": {

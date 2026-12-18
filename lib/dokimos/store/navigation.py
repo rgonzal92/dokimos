@@ -7,7 +7,7 @@ import msgspec
 
 from dokimos.core.endpoints import declared_page_route, normalize_route
 from dokimos.core.models import Locator
-from dokimos.store.db import meta, now_ms
+from dokimos.store.db import meta, now_ms, put
 
 
 def mapped_route(conn: sqlite3.Connection, url: str) -> str | None:
@@ -56,15 +56,37 @@ def learn_route_sample(conn: sqlite3.Connection, route: str, sample: str, source
         )
 
 
-def upsert_locator(conn: sqlite3.Connection, locator: Locator) -> None:
+def _adopt(conn: sqlite3.Connection, page_id: int, intent: str) -> None:
+    conn.execute("DELETE FROM meta WHERE key=?", (f"source:locator:{page_id}:{intent}",))
+    conn.execute(
+        """DELETE FROM meta WHERE key=? AND value=(
+                  SELECT frame_chain FROM locator_cache WHERE page_id=? AND intent=?)""",
+        (f"source:frame:{page_id}", page_id, intent),
+    )
+    if legacy := meta(conn, "spec_seeds"):
+        seeds = msgspec.json.decode(legacy, type=list[Locator])
+        remaining = [s for s in seeds if (s.page_id, s.intent) != (page_id, intent)]
+        put(conn, "spec_seeds", msgspec.json.encode(remaining).decode())
+
+
+def upsert_locator(conn: sqlite3.Connection, locator: Locator, *, source: bool = False) -> None:
     _save_locator(conn, locator, healed=False, regressed=False)
+    if source:
+        put(conn, f"source:locator:{locator.page_id}:{locator.intent}", msgspec.json.encode(locator).decode())
+    else:
+        _adopt(conn, locator.page_id, locator.intent)
 
 
 def record_heal(conn: sqlite3.Connection, locator: Locator, *, a11y_regressed: bool = False) -> None:
     _save_locator(conn, locator, healed=True, regressed=a11y_regressed)
+    _adopt(conn, locator.page_id, locator.intent)
 
 
 def _save_locator(conn: sqlite3.Connection, locator: Locator, *, healed: bool, regressed: bool) -> None:
+    if (old := get_locator(conn, locator.page_id, locator.intent)) and old != locator:
+        _, handlers = control_sources(conn, locator.page_id)
+        if handlers.pop(locator.intent, None):
+            put(conn, f"source:handlers:{locator.page_id}", msgspec.json.encode(handlers).decode())
     conn.execute(
         """INSERT INTO locator_cache
            (page_id, intent, frame_chain, test_id, aria_role, aria_name, stable_selector, updated_ms,
@@ -106,6 +128,8 @@ def record_hit(conn: sqlite3.Connection, page_id: int, intent: str) -> bool:
         "UPDATE locator_cache SET hit_count = hit_count + 1 WHERE page_id = ? AND intent = ?",
         (page_id, intent),
     )
+    if hit.rowcount:
+        _adopt(conn, page_id, intent)
     return hit.rowcount == 1
 
 
@@ -140,3 +164,10 @@ def refresh_pages(conn: sqlite3.Connection) -> None:
 def existing_tests(conn: sqlite3.Connection, page_id: int) -> list[tuple[str, str]]:
     raw = meta(conn, f"spec_tests:{page_id}")
     return msgspec.json.decode(raw, type=list[tuple[str, str]]) if raw else []
+
+
+def control_sources(conn: sqlite3.Connection, page_id: int) -> tuple[set[str], dict[str, str]]:
+    raw = meta(conn, f"source:handlers:{page_id}")
+    sql = "SELECT json_extract(value, '$.intent') FROM meta WHERE key GLOB ?"
+    seeds = {row[0] for row in conn.execute(sql, (f"source:locator:{page_id}:*",))}
+    return seeds, msgspec.json.decode(raw, type=dict[str, str]) if raw else {}

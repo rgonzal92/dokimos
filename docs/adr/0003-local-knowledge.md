@@ -63,3 +63,16 @@ calls. Stop at an intermediate helper with more than ten distinct callers
 and report a Gap. A direct helper or changed file keeps its ranked Pages
 and overflow count. Measure latency and nodes visited with the knowledge
 benchmark to catch accidental scans on focused lookups.
+
+## Source controls and Frame Chains (2026-12-18)
+
+Keep static JSX controls on the component Symbol. Follow resolved render
+links to a single Page declaration and reconcile the result with Playwright
+selectors on each refresh. Repeated or conflicting controls and dynamic
+labels leave Gaps. Only one identifiable iframe can supply a Page default.
+A handler reference is evidence to inspect before acting.
+
+Store source ownership in namespaced metadata. Browser saves, hits and repairs
+release that ownership, including for a matching Frame Chain. A refresh
+removes only unchanged, unused seeds. Changing the source cannot erase a
+browser-verified Intent Locator, even if the two identities were identical.

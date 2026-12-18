@@ -7,7 +7,7 @@ from ast_grep_py import SgNode
 
 from dokimos.codemap import graphql
 from dokimos.codemap.ts import _behavior as behavior
-from dokimos.codemap.ts import _fields
+from dokimos.codemap.ts import _controls, _fields
 from dokimos.codemap.ts._modules import (
     LITERAL_IMPORT,
     Bindings,
@@ -18,7 +18,7 @@ from dokimos.codemap.ts._modules import (
     gql_literal,
 )
 from dokimos.core.models import Effect, Symbol, package_import
-from dokimos.core.sanitize import PERMISSION_CALL, private
+from dokimos.core.sanitize import PERMISSION_CALL
 
 READS = {
     "flag": re.compile(
@@ -52,24 +52,6 @@ _OWNER_KINDS = frozenset({"function_declaration", "class_declaration", "variable
 _DECL_KINDS = (
     "function_declaration class_declaration abstract_class_declaration variable_declarator enum_declaration"
 ).split()
-
-
-def _control(element: SgNode) -> str:
-    """A control's tag and its id, name, label or own text, such as `button (Save changes)`."""
-    props = behavior.properties(element)
-    label = next(
-        (
-            v.text()[1:-1]
-            for k in ("id", "name", "aria-label")
-            if (v := props.get(k)) and v.kind() == "string"
-        ),
-        "",
-    )
-    if not label and (parent := element.parent()) and parent.kind() == "jsx_element":
-        label = " ".join(c.text() for c in parent.children() if c.kind() == "jsx_text")
-    label = " ".join(label.split())[:40]
-    tag = element.field("name")
-    return (tag.text() if tag else "?") + (f" ({label})" if label else "")
 
 
 def _extract_graphql_literal(node: SgNode, literal: SgNode, imports: dict[str, str]) -> list[Symbol]:
@@ -199,8 +181,7 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
         owners[decl.range().start.index] = item
         result.append(item)
     declared = {item.name for item in owners.values()}
-    module_symbol = Symbol("module", "module", 1)
-    has_imports = bool(imports)
+    module_symbol, has_imports = Symbol("module", "module", 1), bool(imports)
     has_route_wrappers = bool(bindings.routes)
     has_scopes = bool(scopes)
     computed: set[int] = set()
@@ -226,13 +207,13 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
                 fact.guards = tuple(sorted(members))
             item.effects.append(fact)
 
-    texts: list[Symbol] = []
+    texts, controls = list[Symbol](), _controls.Controls()
 
     def add_text(text: str, found: SgNode) -> None:
-        text = " ".join(text.split())
+        text = _controls.public_text(text)
         if len(text) > _TEXT_LENGTH:
             text = text[:_TEXT_LENGTH].rpartition(" ")[0] or text[:_TEXT_LENGTH]
-        if len(texts) < _TEXT_LIMIT and re.search(r"[^\W\d_]", text) and not private(text):
+        if len(texts) < _TEXT_LIMIT and re.search(r"[^\W\d_]", text):
             texts.append(Symbol("ui_text", text, found.range().start.line + 1))
 
     def add_condition(item: Symbol, found: SgNode, text: str = "") -> None:
@@ -309,6 +290,7 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
                     if tag_match := _JSX_TAG_NAME.match(tname):
                         reference_to(owner, tag_match[0], imports.get(tag_match[0], tag_match[0]))
                     _fields.jsx_rules(owner, node, tname)
+                    controls.add(owner, node, tname)
             if has_owner and tname and tname[0].isupper() and not package_import(imports.get(tname, "")):
                 line = node.range().start.line + 1
                 ntext = node.text()
@@ -461,7 +443,7 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
                 attr_name = ch[0].text()
                 if attr_name in _CONTROL_STATES and (element := node.parent()):
                     state = " ".join(behavior.unwrap(ch[-1]).text().split()) if len(ch) > 1 else "true"
-                    add_condition(owner, node, f"{_control(element)} {attr_name} if {state}")
+                    add_condition(owner, node, f"{_controls.describe(element)} {attr_name} if {state}")
                 if (
                     len(ch) >= 2
                     and attr_name.startswith("on")
@@ -474,11 +456,7 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
                         if val.kind() == "jsx_expression" and len(val.children()) == 3
                         else None
                     )
-                    target = behavior.expression(handler)
-                    if handler and handler.kind() == "arrow_function" and (body := handler.field("body")):
-                        if fn := body.field("function"):
-                            target = behavior.identifier(fn.text())
-                    target = scoped_fast(target, scope_blocks)
+                    target = scoped_fast(_controls.handler(handler), scope_blocks)
                     if target in declared or target in imports and not package_import(imports[target]):
                         owner.refs.append(("event", imports.get(target, target)))
                         target = behavior.identifier(imports.get(target, target).rpartition("#")[-1])
@@ -678,4 +656,5 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
         for symbol in result:
             if symbol.kind != "unresolved":
                 symbol.issues.append(bindings.project_error)
+    controls.finish()
     return result + texts

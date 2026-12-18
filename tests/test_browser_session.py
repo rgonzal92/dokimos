@@ -2367,3 +2367,27 @@ async def test_document_and_frame_lifetime(app: Harness) -> None:
     await app.page.reload()
     assert "Stale reference" in str((await app.act([Step("click", old)])).error)
     assert await app.page.evaluate("count") == 1
+
+
+async def test_first_visit_uses_source_label_and_text_in_frame(app: Harness) -> None:
+    page = nav.ensure_page(app.conn, "/items/:id")
+    for key, selector in (("label_amount", "label:Amount"), ("text_submit", "text:Submit")):
+        nav.upsert_locator(app.conn, SavedLocator(page, key, "#form", stable_selector=selector), source=True)
+    result = await app.act([HOME, Step("fill", "label_amount", "14"), Step("click", "text_submit")])
+    assert result.ok
+    panel = app.page.frame_locator("#form")
+    assert await panel.locator("#amount").input_value() == "14"
+    assert await panel.locator("#save").get_attribute("title") == "sent"
+
+
+async def test_text_seed_cannot_bypass_approval_on_nested_counted_label(app: Harness) -> None:
+    assert (await app.act([Step("goto", "/counts")])).ok
+    page = nav.ensure_page(app.conn, "/counts")
+    nav.upsert_locator(
+        app.conn, SavedLocator(page, "text_alerts", stable_selector="text:Alerts"), source=True
+    )
+    await app.page.evaluate("""() => {
+        document.body.innerHTML='<button onclick="wrong++">3 <span>Alerts</span></button>'
+    }""")
+    result = await app.act([Step("click", "text_alerts")])
+    assert not result.ok and await app.page.evaluate("wrong") == 0
