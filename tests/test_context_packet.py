@@ -1136,7 +1136,7 @@ def test_offline_ticket_distinguishes_recent_comments_from_missing_ones(
     assert "[Comments omitted]" in full and "First\nSecond\nThird\nLast [masked]" in full
 
 
-@pytest.mark.parametrize("response", ["complete", "partial", "timeout"])
+@pytest.mark.parametrize("response", ["complete", "partial", "short-list", "timeout"])
 def test_full_live_ticket_reads_missing_comments_only_for_original_issue(response: str) -> None:
     fields = {
         "summary": "Delivery",
@@ -1153,6 +1153,8 @@ def test_full_live_ticket_reads_missing_comments_only_for_original_issue(respons
             return subprocess.CompletedProcess(args, 0, msgspec.json.encode({"fields": fields}).decode())
         if response == "timeout":
             raise subprocess.TimeoutExpired("private", timeout)
+        if response == "short-list":
+            return subprocess.CompletedProcess(args, 0, '[{"body":"First"},{"body":"Second"}]')
         if response == "partial":
             return subprocess.CompletedProcess(args, 0, '{"total":5,"comments":[{"body":"Second"}]}')
         body = [{"body": line} for line in ("First", "Second", "Third", "Fourth", "Last token=hidden")]
@@ -1163,6 +1165,8 @@ def test_full_live_ticket_reads_missing_comments_only_for_original_issue(respons
     assert ticket.criteria == "Show ETA" and ticket.links == "ACME-2 Depot"
     if response == "complete":
         assert ticket.partial is False and ticket.comments == "First\nSecond\nThird\nFourth\nLast [masked]"
+    elif response == "short-list":
+        assert ticket.partial and ticket.comments == "First\nSecond"
     else:
         assert ticket.partial and ticket.comments == "First"
     assert calls == [

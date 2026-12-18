@@ -65,22 +65,23 @@ def _links(links: object) -> str:
     return mask("\n".join(titles))
 
 
-def _comments(data: object, full: bool) -> tuple[str, bool]:
+def _comments(data: object, full: bool) -> tuple[str, bool, int]:
     total = data.get("total") if isinstance(data, dict) else None
     rows = data.get("comments") if isinstance(data, dict) else data
     if not isinstance(rows, list):
-        return "", True
+        return "", True, 0
     kept = rows if full else rows[-3:]
     text = "\n".join(_flatten_adf(c.get("body", c) if isinstance(c, dict) else c) for c in kept)
-    partial = len(kept) < len(rows) or isinstance(total, int) and total > len(rows)
-    return mask(text).strip(), partial
+    expected = max(total, len(rows)) if isinstance(total, int) else len(rows)
+    return mask(text).strip(), len(kept) < expected, expected
 
 
-def _parse(raw: str, jira: Jira, *, live: bool = False, full: bool = False) -> Ticket:
+def _parse(raw: str, jira: Jira, *, live: bool = False, full: bool = False) -> tuple[Ticket, int]:
     if not raw.strip():
         raise ValueError("Empty ticket copy")
     partial = False
     links = ""
+    total = 0
     if live or raw.lstrip().startswith("{"):
         doc = msgspec.json.decode(raw, type=dict[str, Any])
         fields = doc.get("fields", doc)
@@ -91,7 +92,7 @@ def _parse(raw: str, jira: Jira, *, live: bool = False, full: bool = False) -> T
         criteria = _flatten_adf(fields.get(jira.acceptance_criteria_field))
         if not (summary + description + criteria).strip() and not fields.get("attachment"):
             raise ValueError("Invalid response")
-        recent, partial = _comments(fields.get("comment") or fields.get("comments") or [], full)
+        recent, partial, total = _comments(fields.get("comment") or fields.get("comments") or [], full)
         if full:
             links = _links(fields.get("issuelinks"))
     else:
@@ -105,7 +106,7 @@ def _parse(raw: str, jira: Jira, *, live: bool = False, full: bool = False) -> T
         tail = description[heading.end() :]
         criteria = re.split(r"(?m)^#{1,6}\s+", tail, maxsplit=1)[0]
         description = description[: heading.start()] + tail[len(criteria) :]
-    return Ticket(
+    ticket = Ticket(
         mask(summary).strip(),
         mask(description).strip(),
         mask(criteria).strip(),
@@ -113,6 +114,7 @@ def _parse(raw: str, jira: Jira, *, live: bool = False, full: bool = False) -> T
         links=links,
         partial=partial,
     )
+    return ticket, total
 
 
 def _call(args: list[str], timeout: int, run: Runner | None) -> tuple[str | None, str]:
@@ -156,7 +158,7 @@ def read_ticket(
 ) -> Ticket:
     if paste is not None:
         data = read_regular(Path(paste.removeprefix("@")), private=False, limit=8 * 1024 * 1024)
-        return _parse(data.decode(), jira, full=full)
+        return _parse(data.decode(), jira, full=full)[0]
     if re.fullmatch(r"[A-Z][A-Z0-9_]*-\d+", key):
         extra = "," + jira.acceptance_criteria_field if jira.acceptance_criteria_field else ""
         if full:
@@ -165,9 +167,9 @@ def read_ticket(
         raw, reason = _call(cmd, jira.ticket_timeout_seconds, run)
         if raw is not None:
             try:
-                ticket = _parse(raw, jira, live=True, full=full)
+                ticket, total = _parse(raw, jira, live=True, full=full)
                 if full and ticket.partial:
-                    return _complete_comments(key, jira, run, ticket)
+                    return _complete_comments(key, jira, run, ticket, total)
                 return ticket
             except (ValueError, TypeError):
                 reason = "invalid response"
@@ -176,14 +178,14 @@ def read_ticket(
     return Ticket(f"[WARN] Jira read unavailable ({reason}). Use --paste @file.", "", "", "", True)
 
 
-def _complete_comments(key: str, jira: Jira, run: Runner | None, ticket: Ticket) -> Ticket:
+def _complete_comments(key: str, jira: Jira, run: Runner | None, ticket: Ticket, total: int) -> Ticket:
     cmd = ["jira", "workitem", "comment", "list", "--key", key, "--json", "--paginate"]
     raw, _ = _call(cmd, jira.ticket_timeout_seconds, run)
     if raw:
         try:
-            comments, partial = _comments(msgspec.json.decode(raw), True)
+            comments, partial, count = _comments(msgspec.json.decode(raw), True)
         except ValueError:
             return ticket
         if comments and not partial:
-            return ticket._replace(comments=comments, partial=False)
+            return ticket._replace(comments=comments, partial=count < total)
     return ticket
