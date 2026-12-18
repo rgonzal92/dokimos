@@ -1516,3 +1516,18 @@ def test_refresh_prunes_only_unreferenced_pages(tmp_path: Path, full: bool) -> N
             "/go",
             "/frame",
         }
+
+
+def test_html_bounds_preserve_step_any_and_skip_private_or_dynamic_literals() -> None:
+    rules, _ = _rules(
+        "Form.tsx",
+        """export function Form() {
+  return <form>
+    <input name="weight" step="any" min={config.minimum} max={upperBound} />
+    <input name="secretCode" pattern="[0-9]{4}" />
+    <input name="user" pattern={userPattern} type={selectedType} />
+    <input type="number" />
+  </form>
+}""",
+    )
+    assert rules == {("weight", "step", "any"), ("input:6", "type", "number")}

@@ -7,6 +7,7 @@ from ast_grep_py import SgNode
 
 from dokimos.codemap import graphql
 from dokimos.codemap.ts import _behavior as behavior
+from dokimos.codemap.ts import _fields
 from dokimos.codemap.ts._modules import (
     LITERAL_IMPORT,
     Bindings,
@@ -35,19 +36,9 @@ _FORM_RULE = re.compile(r"\b(required|min|max|pattern)\s*:\s*([^,}]+)")
 _DECL_NAME_RE = re.compile(r"(?:[A-Z]|use[A-Z]).*|\w+(?:Schema|Store)")
 _FORWARD_RE = re.compile(r"\{\s*return\s+\w+\([\w,\s]*\)\s*;?\s*\}")
 _HOOK_RE = re.compile(r"use([A-Z]\w*?)(?:LazyQuery|SuspenseQuery|Query|Mutation|Subscription)")
-_FIELD_ATTR = re.compile(r"\b(?:required|minLength|maxLength)\b")
-_FIELD_RE = re.compile(r"""(?:name|id)=['"](\w+)""")
 _STORE_MEM_RE = re.compile(r"(\w*[Ss]tore)\.")
 _ZOD_CALL_RE = re.compile(r"z\.\w+\(")
 _ROLE_CHECK = re.compile(r"\broles?\s*[!=]==?|[!=]==?\s*[\w.]*\broles?\b", re.I)
-_REGISTER_RULES = {
-    "required": "required",
-    "minLength": "min",
-    "maxLength": "max",
-    "min": "min",
-    "max": "max",
-    "pattern": "regex",
-}
 _CONTROL_STATES = frozenset({"disabled", "readOnly", "hidden"})
 # UI Text: visible labels, and string messages passed to calls that show them.
 _TEXT_ATTRS = frozenset({"aria-label", "placeholder", "title", "alt", "label"})
@@ -79,17 +70,6 @@ def _control(element: SgNode) -> str:
     label = " ".join(label.split())[:40]
     tag = element.field("name")
     return (tag.text() if tag else "?") + (f" ({label})" if label else "")
-
-
-def _register_rules(owner: Symbol, args: list[SgNode]) -> None:
-    """Form-library rules such as `register("email", {required: true, maxLength: 80})`."""
-    if len(args) < 2 or args[0].kind() != "string" or args[1].kind() != "object":
-        return
-    for key, value in behavior.properties(args[1]).items():
-        if rule := _REGISTER_RULES.get(key):
-            value = behavior.properties(value).get("value", value) if value.kind() == "object" else value
-            if value.text() != "false":
-                owner.rules.append((args[0].text()[1:-1], rule, "" if rule == "required" else value.text()))
 
 
 def _extract_graphql_literal(node: SgNode, literal: SgNode, imports: dict[str, str]) -> list[Symbol]:
@@ -328,17 +308,7 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
                 else:
                     if tag_match := _JSX_TAG_NAME.match(tname):
                         reference_to(owner, tag_match[0], imports.get(tag_match[0], tag_match[0]))
-                    if _FIELD_ATTR.search(ntext := node.text()) and (field := _FIELD_RE.search(ntext)):
-                        props = behavior.properties(node)
-                        for attr, rule in (
-                            ("required", "required"),
-                            ("minLength", "min"),
-                            ("maxLength", "max"),
-                        ):
-                            if (value := props.get(attr)) and value.text() != "false":
-                                owner.rules.append(
-                                    (field[1], rule, "" if rule == "required" else value.text())
-                                )
+                    _fields.jsx_rules(owner, node, tname)
             if has_owner and tname and tname[0].isupper() and not package_import(imports.get(tname, "")):
                 line = node.range().start.line + 1
                 ntext = node.text()
@@ -390,7 +360,7 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
                 if _MESSAGE_SINK.fullmatch(called) and (args := behavior.arguments(node)):
                     add_text(" ".join(x.text() for x in args[0].find_all(kind="string_fragment")), node)
                 if called.rpartition(".")[2] == "register":
-                    _register_rules(owner, behavior.arguments(node))
+                    _fields.register_rules(owner, behavior.arguments(node))
                 if not has_owner and (called == "fetch" or called.startswith("axios.")):
                     if request := behavior.called(node, owner, imports, declared, "", scopes, bindings.bases):
                         owner.effects.append(request)
