@@ -121,6 +121,7 @@ Paths below are under `lib/dokimos/` unless they start with `tests/`. Use the te
     - Cover a boundary, failure or edge case that existing tests miss. Never add a test only to raise coverage.
     - Check the observable result, not that a call happened.
     - Merge near-copies into one `parametrize` with a case per input.
+    - `scripts/mutate-changed` lists small changes to your functions that no test notices. Read it before review.
 
 ## Known drift
 

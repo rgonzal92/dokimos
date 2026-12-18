@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""List small changes to this branch's functions that no test notices (mutation testing). Report only.
+
+Usage: scripts/mutate-changed [--list] [BASE]
+BASE defaults to origin/main. --list only prints the functions it would test.
+mutmut copies the code to mutants/, changes one thing at a time (`<` to `<=`, a string to "XX") and runs the
+tests that reach that function. A change no test fails ("survived") is a behavior nothing checks.
+"""
+
+import ast
+import fnmatch
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SHOWN = 20
+
+
+def git(*args: str) -> str:
+    return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, check=False).stdout  # noqa: S603, S607 - fixed read-only Git commands
+
+
+def changed_lines(base: str) -> dict[str, set[int]]:
+    """Changed line numbers per lib/ file since the merge base, counting uncommitted and new files."""
+    start = git("merge-base", base, "HEAD").strip() or base
+    found: dict[str, set[int]] = {}
+    path = ""
+    for line in git("diff", "-U0", start, "--", "lib").splitlines():
+        if line.startswith("+++ "):
+            path = line.removeprefix("+++ b/")
+        elif line.startswith("@@") and (hunk := re.match(r"@@ [^+]*\+(\d+)(?:,(\d+))?", line)):
+            first, count = int(hunk[1]), int(hunk[2] or 1)
+            found.setdefault(path, set()).update(range(first, first + max(count, 1)))
+    for path in git("ls-files", "--others", "--exclude-standard", "lib").split():
+        found[path] = set(range(1, len((ROOT / path).read_text().splitlines()) + 1))
+    return found
+
+
+def patterns(changed: dict[str, set[int]]) -> list[str]:
+    """mutmut names for the changed top-level functions and methods: x_name and xǁClassǁname."""
+    found = []
+    for rel, lines in sorted(changed.items()):
+        path = ROOT / rel
+        if path.suffix != ".py" or not path.is_file():
+            continue
+        module = ".".join(path.relative_to(ROOT / "lib").with_suffix("").parts).removesuffix(".__init__")
+        for node in ast.parse(path.read_text()).body:
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                targets = [(node, f"x_{node.name}")]
+            elif isinstance(node, ast.ClassDef):
+                targets = [
+                    (item, f"xǁ{node.name}ǁ{item.name}")
+                    for item in node.body
+                    if isinstance(item, ast.FunctionDef | ast.AsyncFunctionDef)
+                ]
+            else:
+                continue
+            found += [
+                f"{module}.{name}__mutmut_*"
+                for item, name in targets
+                if lines & set(range(item.lineno, (item.end_lineno or item.lineno) + 1))
+            ]
+    return found
+
+
+def mutmut(*args: str) -> subprocess.CompletedProcess[str]:
+    command = ["uv", "run", "--no-sync", "mutmut", *args]
+    return subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=False)  # noqa: S603 - fixed command
+
+
+def report(wanted: list[str]) -> int:
+    print(
+        f"Mutating {len(wanted)} changed functions. The first run takes about 7 minutes, later ones about 1.",
+        flush=True,
+    )
+    run = mutmut("run", *wanted)
+    if run.returncode:
+        print(run.stdout[-2000:], run.stderr[-2000:], sep="\n")
+        print(
+            "mutmut could not run. If a test failed above, it reads repo files or runs the installed dokimos:"
+        )
+        print("add it to pytest_add_cli_args_test_selection in pyproject.toml.")
+        return 1
+    results = [
+        line.strip().rsplit(": ", 1) for line in mutmut("results", "--all", "true").stdout.splitlines()
+    ]
+    mine = [(name, state) for name, state in results if any(fnmatch.fnmatch(name, w) for w in wanted)]
+    survived = [name for name, state in mine if state == "survived"]
+    untested = sorted({name.rsplit("__mutmut_", 1)[0] for name, state in mine if state == "no tests"})
+    print(f"{len(mine)} changes tried in {len(wanted)} functions, {len(survived)} survived.")
+    for name in survived[:SHOWN]:
+        print(mutmut("show", name).stdout.strip(), end="\n\n")
+    if len(survived) > SHOWN:
+        print(f"... {len(survived) - SHOWN} more: `uv run mutmut results`.")
+    if untested:
+        print("No in-process test reaches:", *untested, sep="\n  ")
+    if survived or untested:
+        print("For each that matters, add a test that fails on it. Say in the PR why the rest do not matter.")
+    return 0
+
+
+def main(args: list[str]) -> int:
+    listing = "--list" in args
+    rest = [arg for arg in args if arg != "--list"]
+    wanted = patterns(changed_lines(rest[0] if rest else "origin/main"))
+    if listing or not wanted:
+        print(*wanted, sep="\n") if wanted else print("No changed functions in lib/.")
+        return 0
+    link = ROOT / "src"
+    made = not link.exists()
+    if made:
+        link.symlink_to("lib")  # mutmut finds packages only under src/; removed again below.
+    try:
+        return report(wanted)
+    finally:
+        if made:
+            link.unlink()
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
