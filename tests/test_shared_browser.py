@@ -482,7 +482,9 @@ async def test_swap_stops_and_prior_activity() -> None:
         b = Client(host.cfg, build_info(), host=_NO_START)
         try:
             await a.call(act(MacroStep("goto", "/items/1")))
-            await session.page.evaluate("console.error('synthetic')")
+            await session.page.evaluate(
+                "console.error('synthetic'); reportError(new Error('synthetic')); alert('synthetic')"
+            )
             await session.page.evaluate("document.cookie='session=ok; path=/'")
             for path in ("/never", "/graphql/never"):
                 async with session.page.expect_request("**" + path):
@@ -490,9 +492,12 @@ async def test_swap_stops_and_prior_activity() -> None:
             a.close()
             await detached(host)
             snapshot = await b.call(Request("snapshot"))
-            assert PRIOR in snapshot.text and "console=1" in snapshot.text
-            assert "synthetic" not in snapshot.text and "incomplete_requests=2" in snapshot.text
-            assert "unassigned_graphql=1" in snapshot.text
+            assert snapshot.text.endswith(
+                PRIOR + "incomplete_requests=2 unassigned_console=1 unassigned_dialog=1 "
+                "unassigned_graphql=1 unassigned_page=1"
+            )
+            assert "synthetic" not in snapshot.text
+            assert PRIOR not in (await b.call(Request("snapshot"))).text
             await context.new_page()
             assert "Popup" in (await b.call(Request("snapshot"))).error
             for _ in range(3):
