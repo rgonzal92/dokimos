@@ -369,6 +369,7 @@ async def compare_reset(app: Harness, launches: list[bool], verified: bool, batc
 async def test_heal_frame_and_replay(app: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
     start = await app.act([HOME])
     assert start.ok and start.matched_route == "/items/:id"
+    await app.page.wait_for_load_state("load")
     snapshot = await app.snapshot()
     submit = ref(snapshot, "button Submit")
     assert re.search(r":f\d+e", submit)
