@@ -6,7 +6,7 @@ from collections.abc import Callable, Iterator
 from ast_grep_py import SgNode
 
 from dokimos.core.models import Effect, Symbol, package_import
-from dokimos.core.sanitize import LONG_NUM, PRIVATE
+from dokimos.core.sanitize import LONG_NUM, PRIVATE, literal
 
 IDENT = re.compile(r"[A-Za-z_][\w.]{0,79}")
 _MEMBER = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+", re.ASCII)
@@ -30,6 +30,7 @@ _OPAQUE_KINDS = frozenset(
 _OWNER_KINDS = frozenset({"function_declaration", "class_declaration", "variable_declarator"})
 READ = {"useFeatureFlag", "useFlag", "readSetting", "getSetting", "settings.get", "hasPermission"}
 WRITE = {"writeSetting", "setSetting", "settings.set"}
+_EQUALITY = {"==", "===", "!=", "!=="}
 OPS = {"&&", "||", "??", "==", "===", "!=", "!==", ">", "<", "<=", ">="}
 
 type _BlockCache = dict[int, dict[tuple[int, int], tuple[tuple[str, ...], frozenset[str]]]]
@@ -74,8 +75,16 @@ def expression(node: SgNode | None, depth: int = 0, members: set[str] | None = N
     if kind == "parenthesized_expression" and len(node.children()) == 3:
         return expression(node.children()[1], depth + 1, members)
     if kind == "binary_expression" and (op := node.field("operator")) and op.text() in OPS:
-        left = expression(node.field("left"), depth + 1, members)
-        right = expression(node.field("right"), depth + 1, members)
+        sides = [node.field("left"), node.field("right")]
+        values = [side.text()[1:-1] if side and side.kind() == "string" else None for side in sides]
+        texts = [
+            "" if value is not None else expression(side, depth + 1, members)
+            for side, value in zip(sides, values, strict=True)
+        ]
+        # A compared value shows only beside a field that shows, so `authToken === "abc"` stays hidden.
+        if op.text() in _EQUALITY and "?" not in "".join(texts):
+            texts = [text or literal(value or "") for text, value in zip(texts, values, strict=True)]
+        left, right = (text or "?" for text in texts)
         return f"({left} {op.text()} {right})" if len(left) + len(right) < 160 else "?"
     if kind == "unary_expression" and (arg := node.field("argument")):
         operator = node.children()[0].text()

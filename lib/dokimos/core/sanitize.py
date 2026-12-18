@@ -22,9 +22,10 @@ _TAG = re.compile(r"<(?=/?untrusted_evidence\b)", re.I)
 PRIVATE = re.compile(r"secret|password|passwd|credential|cookie|token|api.?key|session.?id|bearer", re.I)
 _SHOWN = re.compile(r"[\w.:#/-]{1,180}")
 LONG_NUM = re.compile(r"\d{6,}|[0-9a-fA-F]{16,}")
-_READABLE = re.compile(r"[\w .?!,()/&|<>=-]{1,520}")
-# Quoted values stay hidden as `?`, the same as in effect conditions.
+_READABLE = re.compile(r"[\w .?!,()/&|<>=\"-]{1,520}")
 _QUOTED = re.compile(r""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`]*`""")
+# A compared value is kept when it reads like an identifier, which conditions already show.
+_LITERAL = re.compile(r"[A-Za-z][\w.-]{0,39}|")
 _PLAIN_TYPES = {"", "true", "false", "String", "Int", "Boolean", "Float", "ID"}
 
 
@@ -37,25 +38,41 @@ def shown(text: str) -> str:
 def readable(text: str) -> str | None:
     """The privacy filter for conditions and effects: the text, or None when it must be withheld."""
     text = " ".join(text.split())
-    return None if PRIVATE.search(text) or LONG_NUM.search(text) or not _READABLE.fullmatch(text) else text
+    if PRIVATE.search(text) or LONG_NUM.search(text) or text.count('"') % 2:
+        return None
+    return text if _READABLE.fullmatch(text) else None
+
+
+def literal(content: str) -> str:
+    """A compared string value as conditions show it, or `?` when it must be withheld."""
+    plain = _LITERAL.fullmatch(content) and not PRIVATE.search(content) and not LONG_NUM.search(content)
+    return f'"{content}"' if plain else "?"
+
+
+def _compared(match: re.Match[str]) -> str:
+    text, start, end = match.string, match.start(), match.end()
+    if text[:start].rstrip().endswith(("==", "!=")) or text[end:].lstrip().startswith(("==", "!=")):
+        return literal(match[0][1:-1])
+    return "?"
 
 
 def describe_rule(field: str, kind: str, value: str) -> str:
     """One Constraint as Trace and the Context Packet both print it."""
-    value = _QUOTED.sub("?", value)
-    if kind in {"guard", "guard_branch"}:
+    value = _QUOTED.sub(_compared, value)
+    if kind == "guard":
         # A TypeScript `if` condition is saved with the parentheses that wrap all of it.
+        # Other saved conditions, such as `blocks if ...`, read as a whole sentence.
         text = value.strip()
-        condition = readable(text[1:-1] if kind == "guard" and text[:1] + text[-1:] == "()" else text)
-        verb = "checks" if kind == "guard" else "blocks if"
-        return f"{verb} {condition}" if condition else "condition withheld"
+        wrapped = text[:1] + text[-1:] == "()"
+        condition = readable(text[1:-1] if wrapped else text)
+        return ("checks " if wrapped else "") + condition if condition else "condition withheld"
     if kind == "authorize":
         detail = readable(value)
         return "authorization required" + (
             "" if value == "required" else f": {detail or 'condition withheld'}"
         )
-    if kind in {"required", "optional"} and value in _PLAIN_TYPES:
-        return f"{shown(field)} {kind}"
+    if kind in {"required", "optional"} and value in _PLAIN_TYPES or not value:
+        return f"{shown(field)} {shown(kind)}"
     return f"{shown(field)} {shown(kind)} {readable(value) or 'condition withheld'}"
 
 

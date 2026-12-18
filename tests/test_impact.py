@@ -70,7 +70,7 @@ def test_shared_impact(tmp_path: Path) -> None:
             assert "StatusHandler" in chain and "operation Status" in chain
             for expected in (
                 "Code max 8",
-                "blocks if filter == null (api:Status.cs:3)",
+                "blocks if filter == null (api:Status.cs:4)",
                 "checks active (web:Badge.tsx:9)",
                 "flag preview",
                 "query_param tab",
@@ -91,24 +91,31 @@ def test_constraint_conditions_read_the_same_in_trace_and_impact(tmp_path: Path)
         .replace(
             " return <span>",
             " if (user.role !== 'admin') return null\n"
-            " if (user.authToken === 'abc123') return null\n return <span>",
+            " if (user.authToken === 'abc123') return null\n"
+            " if (user.plan === 'a1b2c3d4e5f6a7b8c9d0' || user.note === 'Grant all access') return null\n"
+            ' return <button disabled={user.role !== "admin"}>Save changes</button>\n return <span>',
         )
     )
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
         sync_repos(conn, cfg.repos)
         trace = explain(conn, cfg, "/orders")
-        rules = "\n".join(compute_impact(conn, cfg, "/orders").rules)
+        impact = compute_impact(conn, cfg, "/orders")
+        rules, chain = "\n".join(impact.rules), "\n".join(impact.chain)
     for expected in (
-        "checks user.role !== ? (web:Badge.tsx:10)",
+        'checks user.role !== "admin" (web:Badge.tsx:10)',
         "condition withheld (web:Badge.tsx:11)",
-        "blocks if filter == null (api:Status.cs:3)",
+        "checks user.plan === ? || user.note === ? (web:Badge.tsx:12)",
+        'button (Save changes) disabled if user.role !== "admin" (web:Badge.tsx:13)',
+        "blocks if filter == null (api:Status.cs:4)",
         "authorization required (api:Status.cs:3)",
         "note regex /abc/ (web:Badge.tsx:2)",
     ):
         assert expected in trace, trace
         assert expected in rules, rules
-    for output in (trace, rules):
-        assert "abc123" not in output and "authToken" not in output
+    assert 'checks user.role !== "admin", condition withheld' in chain, chain
+    for output in (trace, rules, chain):
+        for secret in ("abc123", "authToken", "a1b2c3", "Grant all"):
+            assert secret not in output, output
         assert "guard present" not in output.lower() and "check owner" not in output
 
 

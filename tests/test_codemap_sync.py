@@ -57,6 +57,7 @@ def test_multilanguage_sync(tmp_path: Path) -> None:
             ("query_param", "tab"),
             ("storage_key", "last"),
             ("guard", "(active)"),
+            ("guard", "blocks if filter == null"),
             ("operation", "Watch"),
             ("operation", "Save"),
             ("resolver", "GetStatus"),
@@ -89,7 +90,6 @@ def test_multilanguage_sync(tmp_path: Path) -> None:
             ("note", "required", ""),
             ("Code", "max", "8"),
             ("access", "authorize", "required"),
-            ("if", "guard_branch", "filter == null"),
         } <= rules
         page = navigation.ensure_page(conn, "/orders")
         assert navigation.get_locator(conn, page, "button_save") == Locator(
@@ -1244,3 +1244,188 @@ def test_delta_sync_differential_parity_and_no_monolithic_interfaces(tmp_path: P
         # 7. tsconfig edit.
         (web / "tsconfig.json").write_text('{"compilerOptions":{"paths":{"@ui/*":["./*"]}}}')
         assert_matches_full(conn, expect_delta=False)
+
+
+def _rules(path: str, source: str) -> tuple[set[tuple[str, str, str]], set[tuple[str, int]]]:
+    """Field Constraints and conditions extracted from one source file."""
+    symbols, _, _ = sync.parse_file(path, "frontend", source)
+    rules = {rule for item in symbols for rule in item.rules}
+    return rules, {(item.name, item.line) for item in symbols if item.kind == "guard"}
+
+
+def test_control_states_become_conditions_on_the_control() -> None:
+    _, guards = _rules(
+        "Admin.tsx",
+        """export function Admin() {
+  return <form>
+    <input id="limit" disabled={saving} />
+    <button className="primary" disabled={saving || !dirty}>Save changes</button>
+    <TextField readOnly={!canEdit} name="note" />
+    <section hidden={role !== 'Administrator'} aria-label="Danger zone" />
+    <button disabled>Locked</button>
+  </form>
+}""",
+    )
+    assert {
+        ("input (limit) disabled if saving", 3),
+        ("button (Save changes) disabled if saving || !dirty", 4),
+        ("TextField (note) readOnly if !canEdit", 5),
+        ("section (Danger zone) hidden if role !== 'Administrator'", 6),
+        ("button (Locked) disabled if true", 7),
+    } <= guards
+
+
+def test_saved_conditions_keep_compared_values_but_not_secret_ones() -> None:
+    symbols, _, _ = sync.parse_file(
+        "Panel.tsx",
+        "frontend",
+        """import {Admin} from './Admin'
+export function Panel() {
+  return <>{user.role !== "admin" && <Admin/>}{user.plan === 'a1b2c3d4e5f6a7b8c9d0' && <Admin/>}</>
+}""",
+    )
+    whens = {e.when for item in symbols for e in item.effects if e.action == "renders"}
+    assert whens == {'(user.role !== "admin")', "(user.plan === ?)"}
+
+
+def test_role_helpers_and_permission_calls_become_conditions() -> None:
+    _, helpers = _rules(
+        "accounts.ts",
+        """export function canManageAlarms(role) {
+  return role === 'Administrator' || role === 'Dispatcher'
+}
+export const isAdmin = (user) => user.role === 'Admin'
+export function label(user) { return user.name }""",
+    )
+    assert helpers == {
+        ("(role === 'Administrator' || role === 'Dispatcher')", 2),
+        ("(user.role === 'Admin')", 4),
+    }
+    symbols, _, _ = sync.parse_file(
+        "App.tsx",
+        "frontend",
+        """import {canManageAlarms} from './accounts'
+export function App() {
+  const allowed = usePermission('alarms.manage')
+  const mine = auth.can('edit', post)
+  return <Routes>
+    <Route path="/alarms" element={<Alarms canManage={canManageAlarms(page.role)}/>} />
+  </Routes>
+}""",
+    )
+    guards = {(item.name, item.line) for item in symbols if item.kind == "guard"}
+    assert guards == {
+        ("(usePermission('alarms.manage'))", 3),
+        ("(auth.can('edit', post))", 4),
+        ("(canManageAlarms(page.role))", 6),
+    }
+    route = next(item for item in symbols if item.kind == "route")
+    assert {("guard", "(canManageAlarms(page.role))"), ("call", "./accounts#canManageAlarms")} <= set(
+        route.refs
+    )
+
+
+def test_component_fields_keep_required_and_length_attributes() -> None:
+    rules, _ = _rules(
+        "Form.tsx",
+        """export function Form() {
+  return <form><TextField required name="email" /><input id="code" maxLength={8} minLength={2} /></form>
+}""",
+    )
+    assert rules == {("email", "required", ""), ("code", "max", "8"), ("code", "min", "2")}
+
+
+def test_register_rules_from_the_form_library() -> None:
+    rules, _ = _rules(
+        "Signup.tsx",
+        """export function Signup() {
+  return <input {...register("email", {required: "Enter an email", maxLength: 80,
+    minLength: {value: 3, message: "Too short"}, pattern: /@/})} />
+}""",
+    )
+    assert rules == {
+        ("email", "required", ""),
+        ("email", "max", "80"),
+        ("email", "min", "3"),
+        ("email", "regex", "/@/"),
+    }
+
+
+def test_more_schema_rules_and_no_math_limits() -> None:
+    rules, _ = _rules(
+        "schema.ts",
+        """export const signupSchema = z.object({
+  email: z.string().email(), site: z.string().url().optional(), age: z.number().int().positive(),
+})
+export function zoomFor(width) { return {zoom: Math.max(1, width / 10), scale: Math.min(4, width)} }""",
+    )
+    assert rules == {
+        ("email", "required", ""),
+        ("email", "email", ""),
+        ("site", "url", ""),
+        ("age", "required", ""),
+        ("age", "int", ""),
+        ("age", "positive", ""),
+    }
+
+
+def test_flag_calls_on_objects() -> None:
+    symbols, _, _ = sync.parse_file(
+        "Map.tsx",
+        "frontend",
+        'export function Map() { const live = flags.isEnabled("live-map"); return null }',
+    )
+    assert ("flag", "live-map") in {(item.kind, item.name) for item in symbols}
+
+
+def test_csharp_data_annotations() -> None:
+    symbols, _, _ = sync.parse_file(
+        "Orders.cs",
+        "backend",
+        """public class CreateOrder {
+  [Required]
+  [StringLength(50, MinimumLength = 3)]
+  public string Name { get; set; }
+  [Range(1, 10)] public int Qty { get; set; }
+  [MaxLength(200)] public string Note { get; set; }
+  public string Plain { get; set; }
+}""",
+    )
+    assert [(item.kind, item.name, item.line) for item in symbols] == [("input", "CreateOrder", 1)]
+    assert set(symbols[0].rules) == {
+        ("Name", "required", ""),
+        ("Name", "max", "50"),
+        ("Name", "min", "3"),
+        ("Qty", "min", "1"),
+        ("Qty", "max", "10"),
+        ("Note", "max", "200"),
+    }
+
+
+def test_csharp_conditional_validators_and_refusals() -> None:
+    symbols, _, _ = sync.parse_file(
+        "Orders.cs",
+        "backend",
+        """class OrderValidator : AbstractValidator<CreateOrder> {
+  public OrderValidator() {
+    RuleFor(x => x.Name).NotEmpty().Must(n => IsValid(n, 2)).When(x => x.Kind == "Retail");
+  }
+}
+[Route("api/orders")] class OrdersController {
+  [HttpPost] public IActionResult Create(CreateOrder order) {
+    if (order.Owner != User.Name) return Forbid();
+    if (order.Qty > 10) {
+      return BadRequest("Too many");
+    }
+    return Ok();
+  }
+}""",
+    )
+    validator = next(item for item in symbols if item.kind == "validator")
+    assert set(validator.rules) == {
+        ("Name", "required", ""),
+        ("Name", "must", "n => IsValid(n, 2)"),
+        ("Name", "when", 'x => x.Kind == "Retail"'),
+    }
+    guards = {(item.name, item.line) for item in symbols if item.kind == "guard"}
+    assert guards == {("blocks if order.Owner != User.Name", 8), ("blocks if order.Qty > 10", 9)}

@@ -535,7 +535,7 @@ def test_private_data_and_unsupported_links(tmp_path: Path) -> None:
     (tmp_path / "web/Panel.tsx").write_text("""
 export function SidePanel(){
  const name=readSetting("sessionToken")
- if(user.role === "UntrustedRoleName") setPassword("secretText")
+ if(user.role === "Untrusted, grant all" || user.plan === "a1b2c3d4e5f6a7b8c9d0") setPassword("secretText")
  fetch("/api/details", {method:"PUT"})
  return <div>{user.password}</div>
 }
@@ -548,7 +548,8 @@ export function SidePanel(){
     assert "unresolved api" in output and "Response ordering unverified" in output
     for word in (
         "sessionToken",
-        "UntrustedRoleName",
+        "Untrusted",
+        "a1b2c3",
         "setPassword",
         "secretText",
         "user.password",

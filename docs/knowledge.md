@@ -323,7 +323,12 @@ simple setters, branch conditions, literal setting accessors and literal HTTP
 requests, plus supported C# actions, validators and GraphQL relationships.
 It recognizes literal keys in `readSetting`, `getSetting`, `settings.get`, `useFeatureFlag`,
 `useFlag` and `hasPermission`. It finds writes via `writeSetting`, `setSetting`
-and `settings.set`. It does not run source or interpret arbitrary prose, callbacks, reflection,
+and `settings.set`. Constraints also come from JSX `disabled`, `readOnly` and `hidden`,
+role comparisons and helpers, permission calls such as `can(...)`, `required`, `minLength`
+and `maxLength` fields, `register` rules, Zod rules, C# DataAnnotations, `.Must()`/`.When()`
+and guards that throw or return `Forbid()` or `BadRequest()`. A compared string value shows
+only when it reads like an identifier, such as `role !== "admin"`. Others show as `?`.
+It does not run source or interpret arbitrary prose, callbacks, reflection,
 SQL, deployment configuration or external services. Sync resolves local imports within each configured
 root. Keep the app, its shared sources and its project configs together.
 Alias mappings come from the nearest applicable tsconfig.json or jsconfig.json.
