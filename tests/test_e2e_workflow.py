@@ -513,8 +513,17 @@ def test_plan_handoff() -> None:
         "Unsourced cases with no reasonable suggestion stay BLOCKED" in planning
         and "before browser use" not in planning
     )
-    sync = test.index(" map sync`")
-    assert sync < test.index("skills/generate-regression/SKILL.md") < test.index("skills/run/SKILL.md")
+    prefix = '"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}"'
+    refresh = _step(test, 2)
+    assert "map sync" not in test and test.count(f"{prefix} context ") == 2
+    assert refresh.index(f'`{prefix} context "<ticket>"`') < refresh.index("Only if the command fails")
+    assert f'run `{prefix} context --no-sync "<ticket>"` once' in refresh and "Gap" in refresh
+    assert "skills/generate-regression/SKILL.md" in planning and "Reuse the Context Packet" in planning
+    regression = (ROOT / "skills/generate-regression/SKILL.md").read_text()
+    assert "For /dokimos:test, reuse its Context Packet and skip the lookup" in _step(regression, 1)
+    assert regression.count(f"{prefix} context ") == 1
+    assert "Save a new private plan" in _step(regression, 3)
+    assert "skills/run/SKILL.md" in _step(test, 4) and "saved plan path and no case IDs" in _step(test, 4)
     assert "browser_" not in test and "Never sync twice" in test and "explicit /dokimos:test" in test
     assert "keep their placeholders" in test
     assert "keeps its placeholders" in (ROOT / "skills/map/SKILL.md").read_text()

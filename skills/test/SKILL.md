@@ -5,13 +5,15 @@ argument-hint: "<ticket>"
 disable-model-invocation: true
 ---
 
-This shortcut chains a map refresh, `/dokimos:generate-regression` and `/dokimos:run`. To review cases before they run, use those commands directly.
+This shortcut chains a Context Packet refresh, `/dokimos:generate-regression` and `/dokimos:run`. To review cases before they run, use those commands directly.
 
 1. Validate $ARGUMENTS as a ticket key or number. If setup is missing, stop and use /dokimos:setup. Never write to Jira.
    If resuming after context loss, verify this run's exact plan, report and instructions or stop for explicit /dokimos:test invocation.
-2. Refresh the map once with `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" map sync`.
-   On failure report it and continue with the saved map as a gap. Never sync twice.
+2. Refresh the Source Map and get the Context Packet once with `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" context "<ticket>"`.
+   Only if the command fails, run `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" context --no-sync "<ticket>"` once. Stop if that fails. Never sync twice.
+   Record any refresh failure or packet warning as a Gap in the Test Plan.
 3. Read `${CLAUDE_PLUGIN_ROOT}/skills/generate-regression/SKILL.md` and follow it for this ticket.
+   Reuse the Context Packet from step 2 and save the private Test Plan.
    Ask nothing during planning. Skip its question after saving. The run's end question lists every UNCONFIRMED suggestion for missing criteria.
    Unsourced cases with no reasonable suggestion stay BLOCKED. Stop if no safe case remains.
 4. Read `${CLAUDE_PLUGIN_ROOT}/skills/run/SKILL.md` and follow it with the saved plan path and no case IDs.

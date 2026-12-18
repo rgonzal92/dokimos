@@ -1,6 +1,7 @@
 """TEST-012. The CLI only sees a local substitute for the Jira executable."""
 
 import os
+import sqlite3
 import subprocess
 from contextlib import closing
 from pathlib import Path
@@ -186,6 +187,33 @@ def test_offline_and_keyword_fallback(tmp_path: Path, monkeypatch: pytest.Monkey
     fallback = command(tmp_path, "context", "/orders")
     assert "Using the last saved map" in fallback and "\nmap fallback bytes=" in fallback
     assert "Historical results only." in fallback
+
+
+def test_busy_refresh_uses_saved_map_without_writes(tmp_path: Path) -> None:
+    from dokimos.surface.context_packet import packet
+
+    cfg = workspace(tmp_path)
+    path = tmp_path / "state.db"
+    with closing(db.connect(path)) as conn, closing(db.connect(path)) as writer:
+        packet(conn, cfg, "/orders")
+        (tmp_path / "api/Status.cs").write_text("")
+        conn.execute("PRAGMA busy_timeout = 0")
+        before = conn.total_changes
+        with db.write(writer):
+            result = packet(conn, cfg, "/orders")
+        assert "[WARN] Database busy." in result and "Historical results only." in result
+        assert "Code max 8" in result and "\nmap fallback " in result
+        assert conn.total_changes == before and not conn.in_transaction
+
+
+def test_refresh_propagates_nonbusy_database_errors(tmp_path: Path) -> None:
+    from dokimos.surface.context_packet import packet
+
+    cfg = workspace(tmp_path)
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        conn.execute("PRAGMA query_only = ON")
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            packet(conn, cfg, "/orders")
 
 
 def test_ticket_format_and_timeout(tmp_path: Path) -> None:
