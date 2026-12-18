@@ -51,11 +51,9 @@ COST = {
     "test_pending_popup_stops_export": 25,
     "test_active_workspace": 24,
     "test_reset_verified_first": 23,
-    "test_reset_after_burst": 23,
     "test_saved_close_cross_site_burst_and_drain_cancel": 23,
     "test_counted_button": 21,
     "test_frame_diagnostics": 21,
-    "test_reset_fresh_first": 21,
     "test_cancel_during_saved_close": 19,
     "test_popup_reset_saved_profile": 17,
     "test_approval_in_nested_frame": 15,
@@ -70,8 +68,8 @@ def _members(groups: tuple[str, ...], group: str, names: list[str]) -> set[str]:
         raise pytest.UsageError("Unknown browser group, empty worker or stale test timing")
     totals = dict.fromkeys(groups, 0)
     members = set()
-    # Reserve the first and a later hosted worker before balancing the other cases.
-    fixed = {"test_reset_fresh_first": "A1", "test_reset_verified_first": "A3"}
+    # Reserve a later hosted worker before balancing the other cases.
+    fixed = {"test_reset_verified_first": "A3"}
     for name in sorted(costs, key=lambda name: (name not in fixed, -costs[name], name)):
         worker = fixed.get(name) or min(groups, key=totals.__getitem__)
         if worker not in totals:

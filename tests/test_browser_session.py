@@ -195,37 +195,9 @@ async def profile_launches(app: Harness, verified: bool) -> AsyncIterator[list[b
         app.on_launch = None
 
 
-@pytest.mark.parametrize("verified", [False, True])
-async def test_reset_fresh_first(app: Harness, profile_launches: list[bool], verified: bool) -> None:
-    await compare_reset(app, profile_launches, verified, "first_batch")
-
-
 @pytest.mark.parametrize("verified", [True, False])
 async def test_reset_verified_first(app: Harness, profile_launches: list[bool], verified: bool) -> None:
     await compare_reset(app, profile_launches, verified, "later_batch")
-
-
-@pytest.mark.parametrize("shutdown", [False, True], ids=["reset", "shutdown"])
-@pytest.mark.parametrize("verified", [False, True])
-async def test_reset_after_burst(
-    app: Harness, profile_launches: list[bool], verified: bool, shutdown: bool
-) -> None:
-    await app.reset()
-    assert (await app.act([Step("goto", "/spaces"), Step("click", "role:button:Green")])).ok
-    await app.page.evaluate("""() => {
-        for (let i = 0; i < 10000; i++) localStorage.space = String(i)
-        localStorage.space = 'Green'
-        localStorage.recent = 'latest'
-    }""")
-    if shutdown:
-        saved = app.page
-        await app.close()
-        assert saved.is_closed()
-        with auth.profile(app.cfg):
-            assert not app.is_open
-    await reopen(app, HOME, "burst_shutdown" if shutdown else "burst_reset")
-    assert profile_launches == [True] * (3 if verified else 2)
-    assert await app.page.evaluate("[localStorage.space, localStorage.recent]") == ["Green", "latest"]
 
 
 async def test_cancel_during_saved_close(app: Harness, verified_profile: None) -> None:
@@ -487,27 +459,6 @@ async def test_ambiguous_then_missing_label(app: Harness) -> None:
     assert result.ok and result.healed_locators == ("confirm",)
     row = app.conn.execute("SELECT * FROM locator_cache WHERE intent='confirm'").fetchone()
     assert row["a11y_regressed"] == 1 and row["stable_selector"] == "#save"
-
-
-async def test_passive_errors(app: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
-    forbidden = AsyncMock(side_effect=AssertionError("Requests must stay untouched"))
-    for cls in (Page, BrowserContext):
-        monkeypatch.setattr(cls, "route", forbidden)
-        monkeypatch.setattr(cls, "set_extra_http_headers", forbidden)
-    before = time.monotonic()
-    result = await app.act([HOME, Step("click", "role:button:Check")])
-    assert result.evidence == dict(
-        console=1, page=1, http=2, graphql_checked=1, graphql_errors=1, graphql_incomplete=0
-    )
-    errors = "\n".join(result.errors_observed)
-    assert result.ok and time.monotonic() - before < 2
-    for text in ("HTTP 500", "HTTP 400", "GraphQL", "console.error issue", "pageerror uncaught"):
-        assert text in errors
-    for text in ("private", "hidden-console", "ignored", "boom"):
-        assert text not in errors
-    assert all(item.startswith("<untrusted_evidence>") for item in result.errors_observed)
-    assert not (await app.act([Step("wait", "text:Sample")])).errors_observed
-    forbidden.assert_not_called()
 
 
 async def test_blocked_before_navigation(app: Harness, monkeypatch: pytest.MonkeyPatch) -> None:

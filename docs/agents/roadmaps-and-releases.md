@@ -52,5 +52,5 @@ quality gate sooner, run Weekly quality manually on main. The full hosted suite 
 
 Use `PYTEST_ADDOPTS="--durations=0 --durations-min=0"` on the affected browser groups.
 Update `COST` in `tests/conftest.py` from setup, call and teardown time per case.
-Keep the workflow benchmark isolated. For a CI failure, inspect the first attempt's log
+For a CI failure, inspect the first attempt's log
 and available `test-metrics` artifact before retrying. Record the cause as unknown until verified.
