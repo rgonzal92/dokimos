@@ -14,9 +14,15 @@ def running_build() -> str:
 
 def build_hash(root: Path | None = None) -> str:
     root = root or PLUGIN_ROOT
+
+    def fail(error: OSError) -> None:
+        if isinstance(error, FileNotFoundError) and error.filename and Path(error.filename).parent == root:
+            return
+        raise OSError("Incomplete plugin inventory") from error
+
     files = ["scripts/dokimos", ".mcp.json", "uv.lock", "pyproject.toml"]
     for folder in ("lib", ".claude-plugin", "skills", "hooks"):
-        for directory, _, names in (root / folder).walk():
+        for directory, _, names in (root / folder).walk(on_error=fail):
             prefix = directory.relative_to(root).as_posix()
             files.extend(
                 f"{prefix}/{name}"

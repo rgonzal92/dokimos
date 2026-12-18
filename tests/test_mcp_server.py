@@ -796,6 +796,14 @@ async def test_info_only_rechecks_install_without_rereading_unchanged_files(tmp_
     await check("match")
     await check("match")
     assert not reads
+    blocked = module.parent / "blocked"
+    blocked.mkdir(mode=0)
+    try:
+        if not os.access(blocked, os.R_OK):
+            await check("unknown")
+    finally:
+        blocked.chmod(0o700)
+    await check("match")
     stamp = module.stat().st_mtime_ns
     module.write_text("modified")
     os.utime(module, ns=(stamp, stamp))
