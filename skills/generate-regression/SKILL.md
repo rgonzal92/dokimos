@@ -28,6 +28,7 @@ Plan only. Never refresh the map, open the browser, run checks, write findings o
    Write Prerequisites from the context's Rules and Prerequisites first. Read source only for Gaps. Define terms, cite requirements and source separately, and label assumptions and conflicts.
    Record missing links, stale sources, staging Agency, role, sign-in, flags, safe data, route, effects and a unique ready marker.
    For every plan, follow `${CLAUDE_PLUGIN_ROOT}/skills/test/verification.md` now. Write the Affected Views table.
+   For each suggested case state the harm, cited application evidence and a safe check. Verify the actual Page of shared controls. Consider recovery when it adds coverage. Use the ticket and cited handler or control to check a risky boundary even when the code has no explicit guard.
    Evaluate all applicable categories in `${CLAUDE_PLUGIN_ROOT}/skills/run/plan-format.md`, including guards and hidden options.
    Rank all Test Cases and Candidate Rules together by Risk Priority (P0–P3). Keep at most 20 browser Test Cases and list lower-priority overflow under Gaps.
    From the Context Packet footer outside the evidence fences, record the Source Map time (`saved=`, including `unknown`), Dokimos version (`version=`) and build hash (`build=`). Record the application revision separately as unknown until observed.

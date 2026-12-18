@@ -282,8 +282,8 @@ class _ImpactRun:
 
     def format_chain(
         self, markers: Callable[..., str], pages: dict[int, str], packet: bool
-    ) -> tuple[tuple[str, ...], tuple[tuple[str, str], ...]]:
-        chain, rules = sorted(self.notes), list[tuple[tuple[bool, int], str, str]]()
+    ) -> tuple[tuple[str, ...], tuple[tuple[str, str, tuple[str, str, str]], ...]]:
+        chain, rules = sorted(self.notes), list[tuple[tuple[bool, int], str, str, tuple[str, str, str]]]()
         # Conditions nearest a shown Page come first, so a full rules section keeps them.
         near = self.near
 
@@ -314,7 +314,9 @@ class _ImpactRun:
                 if node in self.endpoints:
                     chain.extend(store._api_callers(self.conn, node, symbol, self.symbols))
             if item.kind in {"guard", "flag", "query_param", "storage_key"}:
-                rules.append((distance(node), page(node), label))
+                category = symbol.category if symbol and symbol.category else item.kind
+                name = item.name.partition(f" {category} if ")[0] if category != item.kind else ""
+                rules.append((distance(node), page(node), label, (category, name, item.source)))
                 continue
             if item.kind == "function" and symbol and not packet:
                 chain.extend(item.reads(symbol))
@@ -346,7 +348,14 @@ class _ImpactRun:
             for effect in symbol.effects if (symbol := self.symbols.get(node)) else ():
                 if effect.action == "renders" and effect.when and not (packet and access_check(effect.when)):
                     anchor = self.nodes[node].anchor(effect.line)
-                    rules.append(((False, 0), pages[node], f"{describe_effect(effect)[0]} ({anchor})"))
+                    rules.append(
+                        (
+                            (False, 0),
+                            pages[node],
+                            f"{describe_effect(effect)[0]} ({anchor})",
+                            ("renders", effect.subject, self.nodes[node].source),
+                        )
+                    )
         # Field Constraints lead: they seed validation cases.
         return tuple(chain), (*constraints, *(r[1:] for r in sorted(rules, key=lambda r: r[0])))
 
@@ -627,6 +636,15 @@ def compute_impact(
     if capped:
         chain = (edges.SHARED_GAP, *chain)
     prerequisites = t.prerequisites(shown_pages, declared or ()) if include_details else ()
-    rule_lines = tuple(line for _, line in rules)
-    rule_pages = tuple(route for route, _ in rules)
-    return Impact(visible.pages, chain, rule_lines, prerequisites, visible.more, rule_pages, len(t.labels))
+    rule_lines = tuple(line for _, line, _ in rules)
+    rule_pages = tuple(route for route, _, _ in rules)
+    return Impact(
+        visible.pages,
+        chain,
+        rule_lines,
+        prerequisites,
+        visible.more,
+        rule_pages,
+        len(t.labels),
+        tuple(source for _, _, source in rules),
+    )

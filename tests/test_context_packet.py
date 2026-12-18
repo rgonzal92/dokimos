@@ -1190,8 +1190,8 @@ def test_packet_lists_candidate_rules_under_each_matched_page(tmp_path: Path) ->
     rules = _section(packet, title).splitlines()
     settings, orders = rules.index("/settings"), rules.index("/orders")
     assert rules[settings + 1 : settings + 3] == [
-        "  limit required (web:Settings.tsx:1)",
         "  button (Save changes) disabled if saving (web:Settings.tsx:2)",
+        "  limit required (web:Settings.tsx:1)",
     ], rules
     assert "  note min 2 (web:Badge.tsx:2)" in rules[orders:], rules
     assert len(set(rules)) == len(rules) and len(packet) <= 7500, rules

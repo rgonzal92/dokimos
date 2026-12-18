@@ -39,6 +39,7 @@ class Impact(msgspec.Struct, frozen=True):
     # The shown Page each rule sits under, or "" for none: its Candidate Rules.
     rule_pages: tuple[str, ...] = ()
     visited: int = 0
+    rule_sources: tuple[tuple[str, str, str], ...] = ()
 
     def page_lines(self) -> list[str]:
         lines = [p.heading() for p in self.pages]
@@ -100,7 +101,7 @@ def constraints_for(
     included: Iterable[int],
     page: Callable[[int], str],
     gates: dict[int, list[str]] | None,
-) -> list[tuple[str, str]]:
+) -> list[tuple[str, str, tuple[str, str, str]]]:
     constraints = []
     for node, repo, path, line, field, rule, value in conn.execute(
         """SELECT node_id,repo_id,rel_path,line,field,rule,value
@@ -114,7 +115,7 @@ def constraints_for(
         if gates is not None and rule == "authorize" and route:
             gates[node].append(detail)
         else:
-            constraints.append((route, detail))
+            constraints.append((route, detail, ("field", field, path)))
     return constraints
 
 
