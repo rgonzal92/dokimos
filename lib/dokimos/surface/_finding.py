@@ -13,6 +13,13 @@ from dokimos.store import db
 PAGE_SIZE = 20
 
 
+def _page_number(text: str) -> int:
+    try:
+        return int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("expected a positive result page number") from None
+
+
 def configure(actions: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     add = actions.add_parser("add", help="Record a finding or update its last sighting")
     for field in ("route", "title", "symptom"):
@@ -26,7 +33,7 @@ def configure(actions: argparse._SubParsersAction[argparse.ArgumentParser]) -> N
     filters = listing.add_mutually_exclusive_group()
     filters.add_argument("--search")
     filters.add_argument("--route", help="List open Findings for this path or Page pattern")
-    listing.add_argument("--page", type=int, help="Result page for --route, starting at 1")
+    listing.add_argument("--page", type=_page_number, help="Result page for --route, starting at 1")
     actions.add_parser("show").add_argument("id")
 
 

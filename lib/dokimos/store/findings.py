@@ -10,7 +10,7 @@ from blake3 import blake3
 from dokimos.core.endpoints import normalize_route
 from dokimos.core.models import Finding
 from dokimos.core.sanitize import mask
-from dokimos.store.db import now_ms
+from dokimos.store.db import meta, now_ms
 from dokimos.store.navigation import ensure_page, legacy_routes, mapped_route
 
 
@@ -26,7 +26,11 @@ def _fingerprint(conn: sqlite3.Connection, route: str | None, values: dict[str, 
         return secrets.token_hex(32)
     terms = re.findall(r"\w+", str(values["title"]).casefold())
     key = (route, values["endpoint"], values["http_status"], terms)
-    if ":id" in route and route.partition("#")[0] in msgspec.json.decode(legacy_routes(conn), type=set[str]):
+    base = route.partition("#")[0]
+    if ":id" in base and (
+        meta(conn, "finding:legacy:" + base)
+        or base in msgspec.json.decode(legacy_routes(conn), type=set[str])
+    ):
         return blake3(msgspec.json.encode(("mapped", *key))).hexdigest() + ":mapped"
     return blake3(msgspec.json.encode(key)).hexdigest()
 
@@ -73,8 +77,11 @@ def add_finding(conn: sqlite3.Connection, finding: Finding) -> str:
 
 _FINDINGS = """SELECT f.*, coalesce(p.route_pattern, 'Page unknown') AS route
                FROM findings f LEFT JOIN pages p ON f.page_id=p.page_id AND
-               (f.fingerprint GLOB '*:mapped' OR substr(p.route_pattern,1,instr(p.route_pattern||'#','#')-1)
-                NOT IN (SELECT value FROM json_each(?)))"""
+               (f.fingerprint GLOB '*:mapped' OR NOT EXISTS (
+                   SELECT 1 FROM meta WHERE key='finding:legacy:' ||
+                      substr(p.route_pattern,1,instr(p.route_pattern||'#','#')-1)
+                   UNION ALL SELECT 1 FROM json_each(?) WHERE value=
+                      substr(p.route_pattern,1,instr(p.route_pattern||'#','#')-1)))"""
 
 
 def list_findings(conn: sqlite3.Connection) -> list[sqlite3.Row]:

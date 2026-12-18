@@ -3,6 +3,7 @@
 import re
 from urllib.parse import urlsplit
 
+OPTIONAL_PARAMETER = re.compile(r"(/:\w+)\?(?=/|$)")
 _NAMED = re.compile(r":[a-z_]\w*", re.I)
 _ID = re.compile(rf"\d+|[0-9a-f]{{8}}(?:-[0-9a-f]{{4}}){{3}}-[0-9a-f]{{12}}|{_NAMED.pattern}", re.I)
 

@@ -1435,7 +1435,8 @@ def commit_sync(
             conn.executemany("DELETE FROM meta WHERE key=?", (("source:stat:" + r,) for (r,) in stale))
             for repo_id, stat_cache in batch.file_stats.items():
                 _write_meta_json(conn, "source:stat:" + repo_id, stat_cache)
-            delta_ok = _try_delta_commit(
+            legacy = nav.legacy_routes(conn)
+            if not _try_delta_commit(
                 conn,
                 cursor,
                 batch,
@@ -1444,8 +1445,7 @@ def commit_sync(
                 prev_published=prev_published,
                 published=prepared.published,
                 refresh_history=refresh_history,
-            )
-            if not delta_ok:
+            ):
                 saved_triggers: list[tuple[str, str]] = []
                 if batch.full:
                     # Pause FTS5 triggers on full rebuilds to avoid per-row delete tombstones and merges.
@@ -1501,7 +1501,7 @@ def commit_sync(
             seeded = _seed_navigation(conn, saved)
             meta = dict(revision=cursor.extraction_revision, files=batch.test_files, seeded_controls=seeded)
             _write_meta_json(conn, "test_extraction", meta)
-            nav.refresh_pages(conn)
+            nav.refresh_pages(conn, legacy)
     u, a, f, p, loc = conn.execute(
         """SELECT (SELECT count(*) FROM code_nodes WHERE kind='unresolved'),
                   coalesce((SELECT json_array_length(value) FROM meta WHERE key='source:aliases'),0),

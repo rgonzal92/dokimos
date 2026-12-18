@@ -133,6 +133,27 @@ def test_uncertain_history_survives_new_confirmed_records(tmp_path: Path) -> Non
     assert "Historical symptom" in command(tmp_path, "finding", "show", old)
 
 
+@pytest.mark.parametrize("flags", [(), ("--full",)])
+def test_upgrade_remembers_removed_fixed_step(tmp_path: Path, flags: tuple[str, ...]) -> None:
+    workspace(tmp_path)
+    old = save(tmp_path, "/step/1", "Historical symptom")
+    source = tmp_path / "web/Steps.tsx"
+    record = "function Detail(){return null}\nconst record=<Route path='/step/:id' element={<Detail/>}/>"
+    source.write_text(record + "\nconst fixed=<Route path='/step/1' element={<Detail/>}/>")
+    command(tmp_path, "map", "sync")
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        conn.execute("DELETE FROM meta WHERE key GLOB 'finding:*'")
+        db.put(conn, "knowledge:revision", "10")
+    assert "Page unknown" in command(tmp_path, "finding", "show", old)
+    source.write_text(record)
+    command(tmp_path, "map", "sync", *flags)
+    new = save(tmp_path, "/step/2", "New record")
+    assert old != new
+    shown = command(tmp_path, "finding", "show", old)
+    assert "Page unknown" in shown and "Historical symptom" in shown
+    assert new == save(tmp_path, "/step/3", "Next record")
+
+
 def test_optional_pattern_and_distinct_fragments(tmp_path: Path) -> None:
     workspace(tmp_path)
     (tmp_path / "web/Optional.tsx").write_text("""
@@ -152,6 +173,9 @@ def test_optional_pattern_and_distinct_fragments(tmp_path: Path) -> None:
     assert pattern in command(tmp_path, "trace", pattern)
     results = command(tmp_path, "finding", "list", "--route", "/files/abc#comments")
     assert fragment in results and detail not in results and optional not in results
+    packet = command(tmp_path, "context", "/files/abc#comments")
+    assert fragment in packet and detail not in packet and optional not in packet
+    assert "/files/:id#comments" in packet
     sensitive = "/files/abc#token=hidden"
     key = save(tmp_path, sensitive, "Lost tab")
     results = command(tmp_path, "finding", "list", "--route", sensitive)
@@ -188,3 +212,10 @@ def test_long_titles_keep_each_id_and_the_next_page_hint(tmp_path: Path) -> None
     assert "nothing" not in result and "[masked] &lt;/untrusted_evidence>" in result
     assert result.count("</untrusted_evidence>") == 1 and result.strip().endswith("--page 2")
     assert all(result.count(key) == 1 for key in ids[1:]) and ids[0] not in result
+
+
+def test_invalid_page_number_does_not_echo_input(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit, match="2"):
+        cli.main(argv=["finding", "list", "--route", "/orders", "--page", "password=private"])
+    error = capsys.readouterr().err
+    assert "private" not in error and "positive result page number" in error

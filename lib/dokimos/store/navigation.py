@@ -209,14 +209,25 @@ def _legacy_routes(conn: sqlite3.Connection) -> set[str]:
 
 
 def legacy_routes(conn: sqlite3.Connection) -> str:
-    """Maps from before this check have no history yet."""
+    """Only maps without the route index need the old declarations as a fallback."""
     return meta(conn, "finding:legacy") or msgspec.json.encode(sorted(_legacy_routes(conn))).decode()
 
 
-def refresh_pages(conn: sqlite3.Connection) -> None:
+def refresh_pages(conn: sqlite3.Connection, previous: str) -> None:
     """Finish a map refresh after stale source seeds and samples have been reconciled."""
-    previous = msgspec.json.decode(meta(conn, "finding:legacy") or "[]", type=set[str])
-    put(conn, "finding:legacy", msgspec.json.encode(sorted(previous | _legacy_routes(conn))).decode())
+    conn.execute(
+        """INSERT OR IGNORE INTO meta SELECT 'finding:legacy:'||value,value FROM json_each(?)""",
+        (previous,),
+    )
+    conn.execute(
+        """DELETE FROM meta WHERE key GLOB 'finding:legacy:*' AND value NOT IN (
+           SELECT substr(route_pattern,1,instr(route_pattern||'#','#')-1)
+           FROM pages JOIN findings USING(page_id))"""
+    )
+    conn.executemany(
+        "INSERT OR IGNORE INTO meta VALUES ('finding:legacy:'||?,?)", ((r, r) for r in _legacy_routes(conn))
+    )
+    put(conn, "finding:legacy", "[]")
     conn.execute("CREATE INDEX IF NOT EXISTS samples_by_path ON route_samples(sample_path,route_pattern)")
     conn.execute(
         """DELETE FROM pages WHERE frame_chain=''
