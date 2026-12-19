@@ -62,3 +62,17 @@ An interruption or missing evidence cannot narrow the original scope or
 trigger an automatic replay. Maintaining a structured record lets us
 rebuild consistent reports without browser access or changes to Finding
 Status. Existing reports remain readable without regrading them.
+
+## Amendment on interrupted read-only checks
+
+A failed read can leave the result unknown even when no Live Effect was
+possible. For read-only batches, the browser records `preflight` when it
+rejects the request before starting any step, or `wait_timeout` when a
+readiness wait times out with the browser healthy and a failure screenshot
+saved. Neither observation can establish a verdict.
+
+Keep the same record alias. Start a new read-only Attempt with a fresh
+batch ID and collect new Case Evidence. A successful read permits a later
+Attempt to proceed under its own authorization. A missing observation,
+an uncertain action or a skipped write still locks the record. Older
+execution errors lack this distinction and stay locked.

@@ -1243,11 +1243,27 @@ async def test_shared_batch(capsys: pytest.CaptureFixture[str]) -> None:
         try:
             assert record(start()) == 0
             token = issue(capsys)
+            rejected = await client.call(Request.tool(Act([MacroStep("wait", "e1")], run_id=token)))
+            assert rejected.result and "snapshot_id" in str(rejected.result.error)
+            token = issue(capsys, attempt=2)
             await client.call(
                 Request.tool(Act([MacroStep("goto", "/items/1")], run_id=token, screenshot=True))
             )
+            session.page.set_default_timeout(750)
+            assert record(dict(kind="batch", case="C0", attempt=2, revision="abc", record="item1")) == 0
+            check = MacroStep("check", "text:Open", "visible")
+            failed = await client.call(
+                Request.tool(
+                    Act([MacroStep("wait", "testid:v1"), check], run_id=capsys.readouterr().out.strip())
+                )
+            )
+            assert failed.result and "timed out" in str(failed.result.error)
+            token = issue(capsys, attempt=3)
+            corrected = await client.call(Request.tool(Act([check], run_id=token, screenshot=True)))
+            assert corrected.result and corrected.result.ok
             assert main(argv=["report", "trial"]) == 0
             text = capsys.readouterr().out
             assert ".dokimos/runs/trial/step-" in text and "graphql_checked" in text
+            assert "preflight" in text and "wait_timeout" in text and "Uncertain action" not in text
         finally:
             client.close()

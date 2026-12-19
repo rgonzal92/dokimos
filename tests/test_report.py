@@ -83,6 +83,9 @@ def test_malformed_and_private_record(capsys: pytest.CaptureFixture[str]) -> Non
     file = Path(".dokimos/runs/trial/report.jsonl")
     file.chmod(0o644)
     assert main(argv=["report", "trial"]) == 1
+    capsys.readouterr()
+    assert record(dict(kind="decision", case="C0", attempt=1, note="Confirmed")) == 1
+    assert "permissions" in capsys.readouterr().err
     file.chmod(0o600)
     with file.open("ab") as stream:
         stream.write(b'["trial",')
@@ -95,25 +98,28 @@ def test_reject_conflicting_fields() -> None:
     assert main(argv=["report", "trial", "--record", '{"ticket":"OTHER",' + json.dumps(start())[1:]]) == 1
 
 
-def issue(capsys: pytest.CaptureFixture[str], case: str = "C0") -> str:
+def issue(
+    capsys: pytest.CaptureFixture[str], case: str = "C0", *, attempt: int = 1, run: str = "trial"
+) -> str:
     assert (
         record(
             dict(
                 kind="decision",
                 case=case,
-                attempt=1,
+                attempt=attempt,
                 note="Viewer confirmed",
                 authorized=True,
                 verified=True,
                 source="User",
                 rule="Current",
                 expected="Open visible",
-            )
+            ),
+            run,
         )
         == 0
     )
     capsys.readouterr()
-    assert record(dict(kind="batch", case=case, attempt=1, revision="abc", record="item1")) == 0
+    assert record(dict(kind="batch", case=case, attempt=attempt, revision="abc", record="item1"), run) == 0
     return capsys.readouterr().out.strip()
 
 
@@ -146,3 +152,27 @@ def test_scope_gaps(capsys: pytest.CaptureFixture[str]) -> None:
         x in report
         for x in ("AC2 uncovered", "unknown user", "Which user?", "Confirm identity", "B outside scope")
     )
+
+
+@pytest.mark.parametrize("missing", ["revision", "conditions", "checkpoint"])
+def test_incomplete_suggestion(missing: str, capsys: pytest.CaptureFixture[str]) -> None:
+    assert record(start()) == 0
+    decision = dict(
+        kind="decision",
+        case="C0",
+        attempt=1,
+        note="Viewer verified",
+        rule="Suggestion",
+        authorized=True,
+        verified=True,
+        source="Plan",
+        expected="Open visible",
+        revision="abc",
+        conditions="Viewer",
+        checkpoint="Items",
+    )
+    decision.pop(missing)
+    assert record(decision) == 0
+    assert record(dict(kind="batch", case="C0", attempt=1, revision="abc", record="item1")) == 1
+    message = capsys.readouterr().err
+    assert "Suggestion" in message and missing in message and "permissions" not in message

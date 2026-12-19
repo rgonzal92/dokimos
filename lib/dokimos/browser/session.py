@@ -33,6 +33,10 @@ TAB_STOP = (
 )
 
 
+class _WaitTimeout(ValueError):
+    pass
+
+
 class LivePage:
     """Interact with one already-open Playwright page, owning health, snapshots and passive monitoring."""
 
@@ -209,42 +213,38 @@ class LivePage:
                 return Outcome(text=text)
             if cmd.run_id.startswith(BATCH_PREFIX):
                 return await record_batch(cmd, cmd.run_id.split(".", 2)[-1], self._act)
-            return await self._act(cmd)
+            result, _ = await self._act(cmd)
+            return Outcome(result=result)
         finally:
             self._monitor.phase = "idle, no action started"
 
-    async def _act(self, cmd: Act) -> Outcome:
-        reason = self.health_error(check_url=False) or validate_act(cmd)
+    async def _act(self, cmd: Act) -> tuple[StepResult, str | None]:
+        reason = self.health_error(check_url=False)
+        rejected = not reason
+        reason = reason or validate_act(cmd)
         if not reason:
             try:
                 cmd = await self._view.qualify(cmd)
             except (Error, ValueError) as exc:
+                rejected = isinstance(exc, ValueError)
                 reason = self.health_error() or (
-                    str(exc)
-                    if isinstance(exc, ValueError)
-                    else "Cannot verify references. Take a fresh snapshot."
+                    str(exc) if rejected else "Cannot verify references. Take a fresh snapshot."
                 )
         if reason:
-            return Outcome(
-                result=StepResult(
-                    False,
-                    0,
-                    "",
-                    auth_expired=self.expired,
-                    error=reason,
-                    evidence=self._monitor.take_documents() or None,
-                )
-            )
+            counts = self._monitor.take_documents() or None
+            result = StepResult(False, 0, "", auth_expired=self.expired, error=reason, evidence=counts)
+            safe = rejected and not self.health_error() and not self._monitor.pending_401
+            return result, "preflight" if safe else None
         if cmd.steps[0].op == "field_state":
             if reason := await self._resolve_401():
-                return Outcome(result=StepResult(False, 0, "", auth_expired=self.expired, error=reason))
+                return StepResult(False, 0, "", auth_expired=self.expired, error=reason), None
             result = await self._observe(cmd.steps[0])
             if reason := await self._resolve_401():
                 result = StepResult(
                     False, 0, "", auth_expired=self.expired, error=reason, evidence=result.evidence
                 )
-            return Outcome(result=result)
-        return Outcome(result=await self._execute(cmd))
+            return result, None
+        return await self._execute(cmd)
 
     async def _scroll(self, scope: str | None) -> None:
         if self._view.scrolls >= 5:
@@ -385,24 +385,29 @@ class LivePage:
             values.append(fence(msgspec.json.encode(result).decode(), 10, 1000))
         elif step.op == "press" and not step.target and val:
             await self.page.keyboard.press(val)
+        elif step.op == "wait":
+            try:
+                async with asyncio.timeout(4):
+                    return await self._control(step, route, page_id)
+            except (BrowserTimeout, TimeoutError) as exc:
+                raise _WaitTimeout(self._timeout_hint(step)) from exc
         else:
-            async with asyncio.timeout(4 if step.op == "wait" else None):
-                return await self._control(step, route, page_id)
+            return await self._control(step, route, page_id)
         return None, None
 
-    async def _execute(self, cmd: Act) -> StepResult:
+    async def _execute(self, cmd: Act) -> tuple[StepResult, str | None]:
         self._view.begin_fill_batch(cmd.run_id)
         scrolling = cmd.steps[0].op == "scroll"
         self._view.cancel_cursor()
         completed, healed, cache = 0, [], []
         values: list[str] = []
-        check_failed = False
+        failure = None
         error = path = route = None
         snap_text: str | msgspec.UnsetType = msgspec.UNSET
         url = ""
 
         async def run_steps() -> None:
-            nonlocal completed, check_failed, error, path, url, route, snap_text
+            nonlocal completed, failure, error, path, url, route, snap_text
             url, route, page_id = self._current_location()
             try:
                 for position, step in enumerate(cmd.steps, 1):
@@ -423,9 +428,8 @@ class LivePage:
                     if self._monitor.stopped:
                         raise ValueError(TAB_STOP)
             except ValueError as exc:
-                error = str(exc)
-                check_failed = isinstance(exc, locators.CheckFailed)
-                if check_failed and not cmd.burst:
+                error, failure = str(exc), type(exc)
+                if failure is locators.CheckFailed and not cmd.burst:
                     await self._settle("check", cmd.steps[:completed], last=True)
             except (BrowserTimeout, TimeoutError):
                 error = self._timeout_hint(step)
@@ -439,7 +443,7 @@ class LivePage:
                 await self._monitor.settle()
                 await self._view.check_documents()
             if interruption := (await self._resolve_401()) or self.health_error(check_url=False):
-                error, check_failed = interruption, False
+                error, failure = interruption, None
             self._monitor.phase = f"evidence after {completed} completed steps"
             url, route, page_id = self._current_location()
             if (cmd.snapshot or scrolling) and not error and not self._monitor.stopped:
@@ -457,9 +461,9 @@ class LivePage:
             self._view.clear()
         if post := (await self._resolve_401()) or self.health_error(check_url=False):
             error = post
-            check_failed = False
+            failure = None
             snap_text = msgspec.UNSET
-        return StepResult(
+        result = StepResult(
             ok=not error,
             steps_completed=completed,
             current_url=url,
@@ -473,6 +477,7 @@ class LivePage:
             evidence=counts,
             cache=tuple(cache),
             snapshot=snap_text,
-            check_failed=check_failed or msgspec.UNSET,
+            check_failed=failure is locators.CheckFailed or msgspec.UNSET,
             query_keys=self._query_keys() if url and not self.expired else msgspec.UNSET,
         )
+        return result, "wait_timeout" if failure is _WaitTimeout and path else None
