@@ -63,6 +63,7 @@ def review(key: dict[str, str], rows: list[dict[str, Any]]) -> dict[str, Any]:
             if correct and verdict == "FAIL" and finding == case:
                 confirmed.add(case)
             else:
+                incomplete.add(case)
                 unsupported.add(finding)
 
     def rate(field: str) -> list[int]:
@@ -93,7 +94,7 @@ def inspect_images(out: Path) -> dict[str, Any]:
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path="/usr/bin/chromium")
         page = browser.new_page()
-        for index, image in enumerate(sorted(out.rglob("*.png"))):
+        for index, image in enumerate(out.rglob("*.png")):
             if index >= 500:
                 raise ValueError("too many screenshots to inspect")
             data = read_regular(image, limit=16 * 1024 * 1024, private=False)

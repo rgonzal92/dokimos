@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -236,9 +237,12 @@ def calls(events: list[dict[str, Any]]) -> dict[str, int | None]:
 FENCE = """import sys,json,shlex,re
 cmd=json.load(sys.stdin)['tool_input']['command']
 paths={'.dokimos/plans/selected.md','.dokimos/plans','.dokimos/runs'}
+def parse(command):
+    try: return shlex.split(command)
+    except ValueError: sys.exit(2)
 def metadata(command):
     if not re.fullmatch(r'''[a-zA-Z0-9 _./:%"'-]+''',command): return False
-    args=shlex.split(command)
+    args=parse(command)
     if not args: return False
     if args[0]=='ls' and len(args)>1 and args[1] in ('-l','-la','-ld','-ldA','-ald','-lad'):
         names=args[2:]
@@ -248,7 +252,7 @@ def metadata(command):
     return names and all(n.removeprefix(sys.argv[2]+'/').rstrip('/') in paths for n in names)
 if all(metadata(c.strip()) for c in cmd.removesuffix(' 2>&1').split('&&')): sys.exit(0)
 if not re.fullmatch(r'''[a-zA-Z0-9 _./:"'-]+''',cmd): sys.exit(2)
-args=shlex.split(cmd)
+args=parse(cmd)
 if len(args)<4 or args[0]!=sys.argv[1] or args[2]!=sys.argv[2] or args[1]!=sys.argv[3]: sys.exit(2)
 if args[3] not in ('context','find','impact','trace','ticket','doctor'): sys.exit(2)
 if '--paste' in args or any('..' in x or x.startswith('/home/') for x in args[4:]): sys.exit(2)
@@ -256,9 +260,18 @@ if '--paste' in args or any('..' in x or x.startswith('/home/') for x in args[4:
 
 
 def session(
-    app: Path, plugin: Path, env: dict[str, str], task: str, budget: float, out: Path, home: Path
+    app: Path,
+    plugin: Path,
+    env: dict[str, str],
+    task: str,
+    budget: float,
+    out: Path,
+    home: Path,
+    *,
+    run: Callable[..., subprocess.CompletedProcess[bytes]] = subprocess.run,
+    clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, Any]:
-    start = time.monotonic()
+    start = clock()
     mcp = {
         "mcpServers": {
             "dokimos": {
@@ -322,7 +335,8 @@ def session(
     ]
     file = out / "events.jsonl"
     with file.open("xb") as stream:
-        proc = subprocess.run(args, cwd=app, env=env, stdout=stream, timeout=1800)  # noqa: S603 - restricted host
+        os.fchmod(stream.fileno(), 0o600)
+        proc = run(args, cwd=app, env=env, stdout=stream, timeout=1800)
     events = [json.loads(line) for line in read_regular(file, limit=128 * 1024 * 1024).splitlines()]
     if not events or events[-1].get("type") != "result":
         raise ValueError("stop: interrupted host")
@@ -334,7 +348,7 @@ def session(
                 task=task,
                 **calls(events),
                 limit=budget,
-                seconds=time.monotonic() - start,
+                seconds=clock() - start,
                 response_bytes=len(result.get("result", "").encode()),
                 turns=result.get("num_turns"),
                 cost=result.get("total_cost_usd"),

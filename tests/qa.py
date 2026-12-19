@@ -13,6 +13,7 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import Any
 
 from benchmark_knowledge import baseline
+from dokimos.core.files import read_regular
 from dokimos.jira.client import Ticket
 from dokimos.store import db
 from dokimos.surface import build_info
@@ -162,6 +163,10 @@ def command(*args: str, cwd: Path = ROOT) -> str:
     return subprocess.check_output(args, cwd=cwd, text=True, timeout=240).strip()  # noqa: S603 - fixed evaluation commands
 
 
+def load_json(path: Path) -> Any:
+    return json.loads(read_regular(path, limit=32 * 1024 * 1024, private=False))
+
+
 def review_runs(
     out: Path, key: dict[str, Any], data: dict[str, Any], reviews: dict[str, Any]
 ) -> dict[str, Any]:
@@ -183,7 +188,7 @@ def review_runs(
                 expected = {"devices": key["cases"]["devices"]}
                 targets = ["devices"]
             elif task.startswith("run "):
-                plan = json.loads((out / "trial.json").read_text())["plan"]
+                plan = load_json(out / "trial.json")["plan"]
                 expected = {
                     i: "PASS"
                     for i in re.findall(
@@ -211,8 +216,8 @@ def review_runs(
 def rescore(out: Path) -> dict[str, Any]:
     from qa_score import inspect_images
 
-    frozen = json.loads((out / "frozen.json").read_text())
-    meta = json.loads((out / "manifest.json").read_text())
+    frozen = load_json(out / "frozen.json")
+    meta = load_json(out / "manifest.json")
     for name, digest in meta.get("inputs", {}).items():
         if hashlib.sha256(frozen[name].encode()).hexdigest() != digest:
             raise ValueError("frozen input changed")
@@ -220,14 +225,14 @@ def rescore(out: Path) -> dict[str, Any]:
     raw = out / "observations.json"
     data: dict[str, Any] = {"mode": meta["mode"], "reviews": None}
     if meta["mode"] == "source":
-        data.update(json.loads((out / "measurements.json").read_text()))
-        data["source"] = source(key, json.loads(raw.read_text()))
+        data.update(load_json(out / "measurements.json"))
+        data["source"] = source(key, load_json(raw))
     else:
         images = inspect_images(out) if any(out.rglob("*.png")) else {}
         data["images"] = images
         if meta["mode"] == "browser":
             data["scripted"] = []
-            for row in json.loads(raw.read_text()):
+            for row in load_json(raw):
                 summary = {k: v for k, v in row.items() if k not in ("actions", "screens")}
                 actions = row["actions"]
                 summary["action_success"] = [sum(bool(a["ok"]) for a in actions), len(actions)]
@@ -247,20 +252,20 @@ def rescore(out: Path) -> dict[str, Any]:
                 summary["checkpoints"] = score(
                     {"checks": checks}, {"checks": [c for c in checks if c in observed]}
                 )["checks"]
+                if row["ticket"] in ("stale", "frame-probe"):
+                    summary["rejected"] = bool(actions and actions[-1]["ok"] is False)
                 summary["download_contents"] = None
                 data["scripted"].append(summary)
         else:
-            data["sessions"] = {
-                f.parent.name: json.loads(f.read_text()) for f in sorted(out.glob("*/usage.json"))
-            }
+            data["sessions"] = {f.parent.name: load_json(f) for f in sorted(out.glob("*/usage.json"))}
             known = [m["cost"] for m in data["sessions"].values() if m.get("cost") is not None]
             data["known_usd"] = sum(known) if known else None
             trial_file = out / "trial.json"
-            total = 2 * len(json.loads(trial_file.read_text())["workload"]) if trial_file.exists() else 6
+            total = 2 * len(load_json(trial_file)["workload"]) if trial_file.exists() else 6
             data["estimated_usd"] = sum(known) if len(known) == total else None
         if (out / "reviews.json").exists():
             data["ticket"] = frozen["FLEET-104.md"]
-            data["reviews"] = review_runs(out, key, data, json.loads((out / "reviews.json").read_text()))
+            data["reviews"] = review_runs(out, key, data, load_json(out / "reviews.json"))
             del data["ticket"]
     with NamedTemporaryFile("w", dir=out, delete=False) as tmp:
         json.dump(data, tmp, indent=2, sort_keys=True)
