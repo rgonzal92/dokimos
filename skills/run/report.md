@@ -137,7 +137,6 @@ write failure. Never edit the record directly.
    repeat text, avoid `text:`. For a read-only check, verify the row and
    target a unique cell such as `role:cell:Open` or a fresh row Ref in a new
    batch for the same case and Attempt. Never replay the action.
-   For comparisons, safely scroll each decisive row into view before capture.
    Resolve activity only with evidence explaining that event, such as an
    independent source matched to the observed state.
 
@@ -151,11 +150,16 @@ write failure. Never edit the record directly.
 
    For safe visual proof end the batch with a unique `wait` or UI Check and
    `screenshot=true`. Dokimos can center that target within the scroll limit
-   and checks visibility through the frames around capture. For a wide or
-   tall comparison take separate read-only checkpoints of each side on the
-   same verified record.
+   and checks its visibility through the frames around capture.
    Reuse automatic failure captures. Keep original masks. Never request a
    picture with a Field State Check or replay a trigger for evidence.
+
+   For comparisons, inspect the screenshot and verify every claimed value
+   through the last required row of each table. One image suffices for a
+   single state if it shows everything. Otherwise end a separate read-only
+   batch on each missing table, region or row with `screenshot=true`. Keep
+   the same case, Attempt and verified record. Scroll safely and inspect
+   each new image.
 
    For a transition, capture both states in the same case and Attempt.
    Before any trigger, use only `check` or `wait` in the first batch with
@@ -176,8 +180,9 @@ write failure. Never edit the record directly.
 4. Assess the actual test after its last observation, holding suggestions
    until confirmation. Use the exact last batch ID in `batch`.
    Inspect each image for the claimed state. A path alone proves nothing.
-   Set decisive false for a crop,
-   missing interval, partial action, missing proof or uncertain state.
+   Never fill gaps from a Snapshot or report off-screen values as observed.
+   Set `"decisive":false` for cropped or missing proof, a missing interval,
+   a partial action or an uncertain state.
    Use match, contradiction or uncertain. A failed UI Check alone cannot
    establish contradiction. Include explanation only when evidence accounts
    for every unexpected count. Never replay for missing proof.
