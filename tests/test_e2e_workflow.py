@@ -485,9 +485,15 @@ def test_research_before_browser_use(skill: str) -> None:
         assert "only the original UNCONFIRMED row" in before and "No other plan edits" in before
         assert "mark it PLANNED with the user as its source" in before
     assert "Use save_as on the next safe" not in text
+    assert "ordinary read-only search" not in text and "`burst=true` grants no permission" in text
     assert "Before each batch, follow step 3 in `${CLAUDE_PLUGIN_ROOT}/skills/run/report.md`" in text
     shared = " ".join((ROOT / "skills/run/report.md").read_text().split())
     for rule in (
+        "`Suggestion` and `Prerequisite` allow only safe `goto`, `wait`, `check`, `scroll` and `field_state`",
+        "Never click, fill, select or press keys in either Attempt, even for a search, filter or tab",
+        "record the check as BLOCKED",
+        "Continue safe independent reads",
+        "Never switch to `Current` to bypass these limits",
         "Omit `steps[i].scope` for every Ref",
         "table headers, rows or lists",
         "Never use `save_as` or an Intent Locator there",

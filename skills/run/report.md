@@ -33,8 +33,7 @@ write failure. Never edit the record directly.
    on the first selected case. Use `authorized:true` only
    for approved read-only access, `verified:false`, source for the setup
    requirement and expected for the role and Agency. Request a batch as in
-   step 3 with revision `pending` if unknown. Only safe goto, wait, check,
-   scroll and field_state are allowed. This Attempt never earns a verdict.
+   step 3 with revision `pending` if unknown. This Attempt never earns a verdict.
    Stop on identity mismatch. Only after visible verification start a new
    Attempt for the actual test, with fresh evidence.
 
@@ -68,9 +67,9 @@ write failure. Never edit the record directly.
    For a safe read-only suggestion use this alternative decision. Supply the
    basis in `source` and proposed rule in `expected`. Set `conditions`,
    `checkpoint` and `revision` as separate nonempty strings on the decision.
-   Each batch must use that exact revision. Only safe goto, wait, check, scroll and field_state
-   are available. Hold its assessment until the end question. If the user confirms
-   this exact rule in this run, reverify the context and include it in assessment,
+   Each batch must use that exact revision. Hold its assessment until the
+   end question. If the user confirms this exact rule in this run,
+   reverify the context and include it in assessment,
    e.g. `"confirmation":{"expected":"Items visible","revision":"abc","checkpoint":"Items","conditions":"Viewer"}`.
    Otherwise block or collect fresh safe proof in a new Attempt. Confirmation
    grants neither Intent nor permission for Live Effects.
@@ -79,7 +78,15 @@ write failure. Never edit the record directly.
 {"kind":"decision","case":"C1","attempt":2,"rule":"Suggestion","note":"Read-only observation pending confirmation","expected":"Items visible","source":"Similar list view","authorized":true,"verified":true,"conditions":"Viewer","checkpoint":"Items","revision":"abc"}
 ```
 
-3. Immediately before **each** browser_act, request a batch with the verified
+3. Check every proposed step before requesting a batch. `Suggestion` and
+   `Prerequisite` allow only safe `goto`, `wait`, `check`, `scroll` and
+   `field_state`. Never click, fill, select or press keys in either Attempt,
+   even for a search, filter or tab. If another operation is needed, skip
+   that batch and record the check as BLOCKED with the reason in a decision note.
+   Continue safe independent reads. Never switch to `Current` to bypass
+   these limits.
+
+   Immediately before **each** browser_act, request a batch with the verified
    application revision and a stable redacted record alias. Both use the
    same character and length limits as RUN. Copy the exact
    single-use ID it prints into top-level `run_id`. Never use the RUN name,
