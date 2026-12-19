@@ -10,36 +10,30 @@ import msgspec
 
 from dokimos.core import SettingsError
 from dokimos.core.config import WorkspaceConfig
+from dokimos.core.models import MapQuery
 from dokimos.core.sanitize import evidence_text, fence, shown
 from dokimos.store import codemap_store as store
 from dokimos.store import db
 
 
-def unresolved_report(
-    conn: sqlite3.Connection,
-    cfg: WorkspaceConfig,
-    source: int,
-    files: bool = False,
-    reason: str | None = None,
-    after: str | None = None,
-    details: bool = False,
-) -> str:
+def unresolved_report(conn: sqlite3.Connection, cfg: WorkspaceConfig, query: MapQuery) -> str:
+    source = query.source or 1
     repos = [r.id for r in cfg.repos]
     generation, _ = store.check_workspace(conn, cfg)
-    if not files:
-        rows = _breakdown(store.warnings(conn, repos, source), source)
+    entries = store.warnings(conn, repos, source, include_targets=query.details)
+    if not query.files:
+        rows = _breakdown(entries, source)
         return fence("\n".join(rows), max_lines=len(rows), max_chars=30000)
-    entries = store.warnings(conn, repos, source, include_targets=details)
     rows = []
     for (ext, kind, label), group in groupby(entries, key=lambda e: (e.ext, e.kind, e.reason)):
-        if reason is not None and reason != label:
+        if query.reason is not None and query.reason != label:
             continue
         hidden = withheld = 0
         for item in group:
             if ":" in item.path or shown(item.path) == "[withheld]" or evidence_text(item.path) != item.path:
                 hidden += 1
                 withheld += item.count
-            elif details:
+            elif query.details:
                 for target in item.targets:
                     rows.append(f"{ext} {kind}=1 ({label}) {item.path} -> {target}")
             else:
@@ -49,29 +43,25 @@ def unresolved_report(
 
     heading = f"Source {source} · warnings by file"
     command = f"map unresolved --source {source} --files"
-    if details:
+    if query.details:
         heading += " and target"
         command += " --details"
-    if reason:
-        heading += f"\n{reason} — {store.REASONS[reason]}"
-        command += f' --reason "{reason}"'
-    digest = db.fingerprint(generation, source, repos[source - 1], reason, details, rows)
+    if query.reason:
+        heading += f"\n{query.reason} — {store.REASONS[query.reason]}"
+        command += f' --reason "{query.reason}"'
+    digest = db.fingerprint(generation, source, repos[source - 1], query.reason, query.details, rows)
 
     def cursor(index: int) -> str:
         return f"{db.fingerprint(digest, index)}.{index}"
 
     offset = 0
-    if after is not None:
-        suffix = after.rpartition(".")[2]
-        if (
-            not re.fullmatch("[1-9][0-9]{0,8}", suffix)
-            or int(suffix) >= len(rows)
-            or cursor(int(suffix)) != after
-        ):
+    if query.after is not None:
+        suffix = query.after.rpartition(".")[2]
+        offset = int(suffix) if re.fullmatch("[1-9][0-9]{0,8}", suffix) else 0
+        if not offset or offset >= len(rows) or cursor(offset) != query.after:
             raise SettingsError(
                 "Invalid continuation or changed warnings. Restart the lookup without --after."
             )
-        offset = int(suffix)
 
     if not rows:
         return fence(heading + "\nNo matching warnings.")

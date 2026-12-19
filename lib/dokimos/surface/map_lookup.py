@@ -5,8 +5,14 @@ import time
 from pathlib import Path
 from typing import Literal, NamedTuple
 
-from dokimos.core.config import WorkspaceConfig
+from dokimos.core.config import WorkspaceConfig, load_config
 from dokimos.core.models import MapQuery
+
+REFRESH_REQUIRED = "Map extraction changed. Run /dokimos:map (map sync) before lookup."
+CHECK_INPUTS = (
+    "Check map inputs, permissions and citations. Refresh with /dokimos:map (map sync). "
+    "Use map sync --full to rebuild missing indexes."
+)
 
 
 class Answer(NamedTuple):
@@ -65,12 +71,11 @@ def _invalid(q: MapQuery, repo_count: int) -> str | None:
         ):
             return "Select one trace target. Use focus with a route or page with cite."
         return None
-    others = (q.focus, q.setting, q.criterion, q.cite, q.page)
     if q.mode == "find":
-        if not q.target or q.top != 10 or any(v is not None for v in others):
+        if not q.target or q != MapQuery("find", target=q.target, gaps=q.gaps):
             return "Find needs a target and takes only gaps."
         return None
-    if not q.target or q.top < 1 or any(v is not None for v in (*others, q.gaps)):
+    if not q.target or q.top < 1 or q != MapQuery("impact", target=q.target, top=q.top):
         return "Impact needs a target and a positive top, and takes nothing else."
     return None
 
@@ -85,34 +90,28 @@ def lookup(database: Path, query: MapQuery, started: float | None = None) -> Ans
         return Answer("Run /dokimos:setup or use the launcher with 'init' first.", "failed")
 
     from dokimos.core import SettingsError
-    from dokimos.core.config import load_config
     from dokimos.store import db
     from dokimos.store.codemap_store import MapRefreshRequired
 
-    q = query
     try:
         cfg = load_config(config_path)
         if not cfg.repos:
             return Answer("Configure source repositories before using the map.", "failed")
-        if invalid := _invalid(q, len(cfg.repos)):
+        if invalid := _invalid(query, len(cfg.repos)):
             return Answer(invalid, "invalid")
         if not database.is_file():
             return Answer("No saved map. Run /dokimos:map first.", "failed")
-        seconds = 1.0 if q.mode in ("context", "impact") or q.gaps else 0.25
+        seconds = 1.0 if query.mode in ("context", "impact") or query.gaps else 0.25
         with db.snapshot(database, seconds=seconds) as conn:
-            return Answer(_read(conn, cfg, q, started), "ok")
+            return Answer(_read(conn, cfg, query, started), "ok")
     except SettingsError as exc:
         return Answer(str(exc), "failed")
     except MapRefreshRequired:
-        return Answer("Map extraction changed. Run /dokimos:map (map sync) before lookup.", "failed")
+        return Answer(REFRESH_REQUIRED, "failed")
     except (OSError, sqlite3.Error, ValueError) as exc:
         if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT:
-            return Answer(f"{_TASKS[q.mode]} timed out. No results returned.", "failed")
-        return Answer(
-            "Check map inputs, permissions and citations. Refresh with /dokimos:map (map sync). "
-            "Use map sync --full to rebuild missing indexes.",
-            "failed",
-        )
+            return Answer(f"{_TASKS[query.mode]} timed out. No results returned.", "failed")
+        return Answer(CHECK_INPUTS, "failed")
 
 
 def _read(conn: sqlite3.Connection, cfg: WorkspaceConfig, q: MapQuery, started: float) -> str:
@@ -125,7 +124,7 @@ def _read(conn: sqlite3.Connection, cfg: WorkspaceConfig, q: MapQuery, started: 
     if q.mode == "impact":
         return impact_report(conn, cfg, q.target or "", q.top)
     if q.mode == "unresolved":
-        return unresolved_report(conn, cfg, q.source or 1, q.files, q.reason, q.after, q.details)
+        return unresolved_report(conn, cfg, q)
 
     from dokimos.codemap.trace import Budget, explain, proof
 
