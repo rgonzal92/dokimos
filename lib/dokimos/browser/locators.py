@@ -167,38 +167,45 @@ async def _resolve(
     if checking and isinstance(root, Element) and await root.count() != 1:
         raise ValueError("UI check scope unavailable. Take a new snapshot.")
     if target.startswith(("role:", "text:", "css:", "testid:")):
-        element = await _explicit(root, target, step)
+        chain = "" if scope else await _default_chain(view.page, conn, page_id, step)
+        element = await _explicit(root if scope else _frame(view.page, chain), target, step)
         info = None
         if target.startswith("role:") and opt_str(step.save_as):
             _, role, name = target.split(":", 2)
             info = (role, name)
-        chain = await _owner_chain(element) if scope and not checking else ""
-        if not scope and (stored := nav.page_frame(conn, page_id)):
-            framed = await _explicit(_frame(view.page, stored), target, step)
-            if not await element.count():
-                element, chain = framed, stored
-            elif await framed.count():
-                raise ValueError("Ambiguous control in page and frame. Use a Snapshot Ref or scope.")
+        if scope and not checking:
+            chain = await _owner_chain(element)
         return element, None, False, info, chain
     cached = None if ":" in target or scope or not page_id else nav.get_locator(conn, page_id, target)
     if not cached:
         raise ValueError("Unknown intent. Take a snapshot or use an explicit selector.")
 
-    chain = cached.frame_chain or await _source_chain(view.page, conn, cached, step)
+    chain = await _default_chain(view.page, conn, page_id, step, cached)
     element, exact = await _cached(_frame(view.page, chain), cached, step, conn)
     return element, cached, exact, None, chain
 
 
-async def _source_chain(page: Page, conn: sqlite3.Connection, cached: Locator, step: MacroStep) -> str:
-    if not nav.is_source(conn, cached) or not (chain := nav.page_frame(conn, cached.page_id)):
+async def _default_chain(
+    page: Page, conn: sqlite3.Connection, page_id: int, step: MacroStep, cached: Locator | None = None
+) -> str:
+    if cached and (cached.frame_chain or not nav.is_source(conn, cached)):
+        return cached.frame_chain
+    if not (chain := nav.page_frame(conn, page_id)):
         return ""
     root: Page | FrameLocator = page
+    target = step.target or ""
+    on_page = not cached and await (await _explicit(page, target, step)).count()
     for selector in chain.split(" >> "):
-        candidates, _ = await _candidates(root, cached, step)
-        if await reduce(Element.and_, candidates).count():
+        child = root.frame_locator(selector)
+        if cached:
+            candidates, _ = await _candidates(root, cached, step)
+            conflict = reduce(Element.and_, candidates)
+        else:
+            conflict = await _explicit(child if on_page else root, target, step)
+        if await conflict.count():
             raise ValueError("Ambiguous control in page and frame. Use a Snapshot Ref or scope.")
-        root = root.frame_locator(selector)
-    return chain
+        root = child
+    return "" if on_page else chain
 
 
 async def _cached(
@@ -216,16 +223,17 @@ async def _cached(
     if matches or step.op == "wait" or not named or len(candidates) == 1 or nav.is_source(conn, cached):
         return exact, True
     await reduce(Element.or_, candidates).first.wait_for(state="attached")
-    surviving = [item for item in candidates if await item.count()]
-    if surviving and named not in surviving:
+    stable = [item for item in candidates if item is not named and await item.count()]
+    element = reduce(Element.and_, stable, named)
+    matches = await element.count()
+    if stable and not matches:
         nav.mark_regressed(conn, cached)
         raise ValueError("Cannot verify saved role and accessible name.")
-    if len(surviving) < 2 or not nav.can_repair(conn, cached):
+    if not stable or not nav.can_repair(conn, cached):
         raise ValueError("Cannot verify saved identity.")
-    element = reduce(Element.and_, surviving)
-    if await element.count() != 1:
+    if matches != 1:
         raise ValueError("Ambiguous control. Take a new snapshot.")
-    return element, len(surviving) == len(candidates)
+    return element, len(stable) + 1 == len(candidates)
 
 
 async def _candidates(
@@ -280,6 +288,20 @@ async def _numbered(view: Snapshot, step: MacroStep, chain: str, element: Elemen
     return await element.and_(buttons.or_(buttons.locator("*"))).count()
 
 
+async def _verified(
+    page: Page, element: Element, saved: Locator, chain: str, conn: sqlite3.Connection
+) -> tuple[Element, Locator]:
+    if (saved.aria_role and saved.aria_name) or not (chain or nav.is_source(conn, saved)):
+        return element, saved
+    tree = await element.aria_snapshot_json(mode="ai", timeout=500)
+    item = tree[0] if len(tree) == 1 and isinstance(tree[0], dict) else {}
+    role, name = item.get("role"), item.get("name")
+    if not role or not name or len(name) > 300 or private(name) or mask(name) != name:
+        raise ValueError("Cannot verify role and accessible name. Use a fresh Snapshot Ref.")
+    named = _role(_frame(page, chain), role, name)
+    return element.and_(named), msgspec.structs.replace(saved, aria_role=role, aria_name=name)
+
+
 async def control(
     view: Snapshot,
     conn: sqlite3.Connection,
@@ -319,13 +341,12 @@ async def control(
     test_id, dom_id = attributes
     role, name = (cached.aria_role, cached.aria_name) if cached else ref_info or ("", "")
     # A unique exact role-and-name match already proves an ordinary non-numbered label.
-    can_reuse = cached and exact and not configured
-    if can_reuse and role and name and not NUMBER.match(name.strip()):
-        return finish(element, cached)
+    can_reuse = exact and not configured
+    ordinary = can_reuse and role and name and not NUMBER.match(name.strip())
     possible_button = not ref_info or ref_info[0] == "button"
-    numbered = possible_button and await _numbered(view, step, chain, element)
-    if can_reuse and not numbered:
-        return finish(element, cached)
+    numbered = not ordinary and possible_button and await _numbered(view, step, chain, element)
+    if cached and can_reuse and not numbered:
+        return finish(*await _verified(view.page, element, cached, chain, conn))
     selector = "#" + dom_id if re.fullmatch(r"[a-zA-Z_][\w-]*", dom_id) else None
     intent = intent or intent_name(f"{role}_{name}" if name else test_id or "")
     counted = configured or numbered or (role == "button" and NUMBER.match(name or ""))

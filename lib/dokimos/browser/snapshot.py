@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable, Iterator
 from contextlib import suppress
 from typing import Any, NamedTuple
 
-from playwright.async_api import Error, Frame, JSHandle, Locator, Page
+from playwright.async_api import ElementHandle, Error, Frame, JSHandle, Locator, Page
 
 from dokimos.browser import _refs as refs
 from dokimos.browser.field_state import FieldPin
@@ -55,7 +55,7 @@ _FILL_PROBE = r"""(el, [value, pattern]) => {
 class Snapshot:
     def __init__(self, page: Page, generations: Iterator[int]):
         self.page, self._generations = page, generations
-        self.scrolls = 0
+        self._scrolls = 0
         self._fill_run: str | None = None
         self._fills: list[JSHandle] = []
         self._pin: FieldPin | None = None
@@ -97,8 +97,31 @@ class Snapshot:
             self._documents.pop(frame, None)
             self.clear_fills()
             if frame == self.page.main_frame:
-                self.scrolls = 0
+                self._scrolls = 0
             self.clear()
+
+    async def scroll(self, target: ElementHandle | str | None) -> None:
+        if self._scrolls >= 5:
+            raise ValueError("Five-scroll limit reached. Report remaining rows as unknown.")
+        if isinstance(target, ElementHandle):
+            await target.evaluate(
+                "el => el.scrollIntoView({block:'center',inline:'center',behavior:'instant'})"
+            )
+        else:
+            root = self.root(target, allow_iframe_owner=False)
+            moved = await root.evaluate("""el => {
+                const frame = el === document.body;
+                const box = frame ? document.scrollingElement : el;
+                if (!box || (!frame && !['auto','scroll'].includes(getComputedStyle(box).overflowY)))
+                    return false;
+                const prior = box.scrollTop;
+                box.scrollBy({top: box.clientHeight, behavior: 'instant'});
+                return box.scrollTop > prior;
+            }""")
+            if not moved:
+                raise ValueError("No scroll movement. Check the region or end of content.")
+            self.clear("scrolled")
+        self._scrolls += 1
 
     def begin_fill_batch(self, run_id: str) -> None:
         if run_id == "local" or run_id != self._fill_run:

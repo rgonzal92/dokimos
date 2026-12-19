@@ -1,5 +1,6 @@
 """Keep a masked browser checkpoint tied to the verified live control."""
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 
@@ -36,13 +37,18 @@ _VISIBLE = """(el, child) => {
 
 
 async def _visible(node: ElementHandle) -> bool:
-    box = await node.evaluate(_VISIBLE)
-    frame = await node.owner_frame()
-    while box and frame and frame.parent_frame:
-        async with disposed(await frame.frame_element()) as owner:
-            box = await owner.evaluate(_VISIBLE, box)
-        frame = frame.parent_frame
-    return bool(box and frame)
+    with suppress(TimeoutError):
+        async with asyncio.timeout(1):
+            box = await node.evaluate(_VISIBLE)
+            frame = await node.owner_frame()
+            for _ in range(8):
+                if not box or not frame or not frame.parent_frame:
+                    break
+                async with disposed(await frame.frame_element()) as owner:
+                    box = await owner.evaluate(_VISIBLE, box)
+                frame = frame.parent_frame
+            return bool(box and frame and not frame.parent_frame)
+    return False
 
 
 class Checkpoint:
@@ -76,12 +82,10 @@ class Checkpoint:
     async def reveal(self, view: Snapshot, element: Locator, step: MacroStep) -> None:
         node = await element.element_handle()
         self._target = element, node
-        if not await _visible(node) and view.scrolls < 5:
-            view.scrolls += 1
-            await node.evaluate(
-                "el => el.scrollIntoView({block:'center',inline:'center',behavior:'instant'})"
-            )
-            await view.validate([step])
+        if not await _visible(node):
+            async with asyncio.timeout(1):
+                await view.scroll(node)
+                await view.validate([step])
 
     async def verified(self) -> bool:
         if not self._target:
