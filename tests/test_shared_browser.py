@@ -1277,8 +1277,12 @@ async def test_shared_batch(capsys: pytest.CaptureFixture[str]) -> None:
                 Request.tool(Act([MacroStep("goto", "/items/1")], run_id=token, screenshot=True))
             )
             session.page.set_default_timeout(750)
-            assert record(dict(kind="batch", case="C0", attempt=2, revision="abc", record="item1")) == 0
             check = MacroStep("check", "text:Open", "visible")
+            bad = MacroStep("check", "text:Open", "unpressed")
+            rejected = await client.call(act(check, bad))
+            assert rejected.result and rejected.result.steps_completed == 0
+            assert "Step 2" in str(rejected.result.error) and not rejected.result.screenshot_path
+            assert record(dict(kind="batch", case="C0", attempt=2, revision="abc", record="item1")) == 0
             failed = await client.call(
                 Request.tool(
                     Act([MacroStep("wait", "testid:v1"), check], run_id=capsys.readouterr().out.strip())

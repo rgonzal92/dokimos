@@ -570,7 +570,27 @@ async def test_batch_validation_before_input(app: Harness) -> None:
         Step("wait"),
         Step("wait", ""),
         Step("wait", " \t"),
+        Step("wait", "text:Open", "private"),
+        Step("click"),
+        Step("click", "text:Open", "private"),
+        Step("hover", " "),
+        Step("hover", "text:Open", "private"),
+        Step("check", value="visible"),
+        Step("check", "text:Open"),
+        Step("fill", value="private"),
+        Step("fill", "css:#note"),
+        Step("select", value="private"),
+        Step("select", "css:#region"),
+        Step("eval"),
+        Step("eval", value="  "),
+        Step("eval", "private", "private"),
+        Step("eval", value="private", save_as="name"),
+        Step("scroll", scope=scope),
+        Step("field_state", "e1"),
+        Step("back", scope=scope),
+        Step("reload", save_as="name"),
         Step("goto", "/spaces", scope=scope),
+        Step("goto", "/spaces", save_as="name"),
         Step("goto", "/spaces", scope=""),
         Step("goto"),
         Step("goto", "  "),
@@ -579,6 +599,9 @@ async def test_batch_validation_before_input(app: Harness) -> None:
         Step("goto", "/spaces", value=""),
         Step("goto", "/spaces", value="/private"),
         Step("press", value="Tab", scope=scope),
+        Step("press", value=""),
+        Step("press", "css:#note"),
+        Step("press", value="Tab", save_as="name"),
         Step("press", " ", "Tab", scope="s0:f999"),
         Step("press", "", "Tab", scope=""),
     ):
@@ -598,6 +621,68 @@ async def test_batch_validation_before_input(app: Harness) -> None:
     unknown = await app.act([HOME, Step("wait", "101")])
     assert not unknown.ok and unknown.steps_completed == 1 and "Unknown intent" in str(unknown.error)
     assert unknown.check_failed is msgspec.UNSET
+
+
+async def test_blank_values_can_clear_controls_and_press_space(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""
+        <select><option>A</option><option value="">None</option></select>
+        <input value="note">
+    """)
+    result = await app.act(
+        [
+            Step("select", "css:select", ""),
+            Step("fill", "css:input", ""),
+            Step("press", value=" "),
+            Step("press", "css:input", "Shift+A"),
+            Step("check", "css:button", "count=000000000"),
+        ]
+    )
+    assert result.ok and await app.page.locator("select").input_value() == ""
+    assert await app.page.locator("input").input_value() == " A"
+
+
+async def test_bad_selector_or_check_never_reaches_first_input(app: Harness) -> None:
+    tree = await home_snapshot(app)
+    frame = frame_scopes(tree)[0]
+    button = ref(tree, "button Open")
+    for bad in (
+        Step("click", "role:button"),
+        Step("wait", "role:"),
+        Step("hover", "role::private"),
+        Step("wait", "role:button: "),
+        Step("check", "role:button:password=private", "visible"),
+        Step("check", "role:nonexistent:Open", "count=0"),
+        Step("check", "text:password=private", "visible"),
+        Step("check", "css:input[value=private]", "count=0"),
+        Step("check", "css:   ", "count=0"),
+        Step("wait", "css:["),
+        Step("fill", "testid:", "private"),
+        Step("select", "text: ", "private"),
+        Step("press", "bad:private", "Tab"),
+        Step("wait", "s0:private"),
+        Step("check", "cached", "visible", scope=frame),
+        Step("wait", button, scope=frame),
+        Step("hover", frame),
+        Step("check", "text:Open", "visible", save_as="private"),
+        *(
+            Step("check", "text:Open", value)
+            for value in (
+                "unpressed",
+                "count=-1",
+                "count=1.0",
+                "count=١",
+                "count=1000000000",
+                "text= ",
+                "text=" + "x" * 301,
+                "text=password=private",
+            )
+        ),
+    ):
+        result = await app.act([Step("click", "text:Open"), bad])
+        assert result.steps_completed == 0 and result.error and "private" not in str(result), bad
+        assert not result.screenshot_path and result.check_failed is msgspec.UNSET
+    assert not await app.page.locator("dialog").is_visible()
 
 
 async def test_snapshots_actions_and_storage(app: Harness) -> None:
@@ -925,9 +1010,10 @@ async def test_capture_once_at_batch_end(app: Harness, monkeypatch: pytest.Monke
     ready = Step("wait", "text:Sample")
     for requested in (False, True):
         for fail in (False, True):
-            steps = [ready, Step("wait", "role:") if fail else ready]
+            steps = [ready, Step("wait", "missing_intent") if fail else ready]
             result = await app.act(steps, run_id="captures", screenshot=requested)
             assert result.ok is not fail and not result.cache and not result.healed_locators
+            assert result.steps_completed == (1 if fail else 2)
             assert bool(result.screenshot_path) == (fail or requested)
             if result.screenshot_path:
                 assert Path(result.screenshot_path).is_file()
@@ -976,7 +1062,7 @@ async def test_document_trigger_is_not_content_evidence(app: Harness) -> None:
         pdf,
     )
     assert (await app.act([Step("wait", "text:Preview")])).ok
-    blocked = await app.act([Step("wait", "role:"), Step("click", "text:Preview")])
+    blocked = await app.act([Step("wait", "missing_intent"), Step("click", "text:Preview")])
     assert blocked.evidence and "popup" not in blocked.evidence and not blocked.steps_completed
     async with page.expect_download() as download:
         export = await app.act([Step("click", "text:Export")])
@@ -3807,6 +3893,12 @@ async def test_cold_rejection_consumes_batch_without_launch(
     ("run", "steps", "reason"),
     [
         ("preflight-ref", [HOME, Step("wait", "e1")], "snapshot_id"),
+        ("preflight-field", [Step("field_state", "remembered")], "target ref"),
+        (
+            "preflight-unpressed",
+            [HOME, Step("check", "text:Open", "visible"), Step("check", "text:Open", "unpressed")],
+            "pressed",
+        ),
         ("preflight-status", [HOME, Step("check", "role:status", "visible")], "accessible name"),
         ("preflight-row", [HOME, Step("check", "role:rowheader", "count=6")], "accessible name"),
         ("preflight-blank", [HOME, Step("check", "role:button:  ", "visible")], "accessible name"),
@@ -3831,6 +3923,8 @@ async def test_rejected_read_can_start_a_fresh_attempt(
     token = issue(capsys, run=run)
     invalid = await app.act(steps, run_id=token)
     assert reason in str(invalid.error) and invalid.steps_completed == 0
+    if run == "preflight-unpressed":
+        assert "Step 3" in str(invalid.error) and "unpressed" not in str(invalid.error)
     assert app.page.url == "about:blank"
     with pytest.raises(ValueError, match="evidence"):
         await app.act([HOME], run_id=token)
@@ -3880,6 +3974,7 @@ async def test_fresh_scoped_wait_after_wrong_frame_timeout(
     ("run", "steps"),
     [
         ("rejected-write", [Step("click", "e1")]),
+        ("invalid-after-write", [Step("click", "text:Open"), Step("check", "text:Open", "unpressed")]),
         ("skipped-write", [Step("wait", "text:Missing"), Step("click", "text:Open")]),
         ("completed-write", [Step("click", "text:Open"), Step("wait", "text:Missing")]),
         ("unknown-wait", [Step("wait", "unknown-intent")]),

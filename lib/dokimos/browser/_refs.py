@@ -36,10 +36,6 @@ def qualify_ref(token: str | None, snapshot_id: str | None) -> str | None:
 
 def qualify(cmd: Act) -> Act:
     """Give short refs in the steps the call's snapshot ID, which must then be the current snapshot."""
-    for step in cmd.steps:
-        name = step.save_as
-        if isinstance(name, str) and (":" in name or SHORT_REF.fullmatch(name)):
-            raise ValueError("Use an intent name without a colon or Snapshot Ref syntax.")
     steps = [
         msgspec.structs.replace(
             step,
