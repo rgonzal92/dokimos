@@ -180,6 +180,10 @@ class Monitor:
     def busy(self) -> bool:
         return bool(self._pending or self._reading or self._popup_pending)
 
+    @property
+    def activity(self) -> bool:
+        return self.busy or bool(self._unassigned) or any(self._counts.values())
+
     def _window_open(self, _: object) -> None:
         self._popup_pending = True
         self.stopped = True

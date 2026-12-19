@@ -50,6 +50,7 @@ COST = {
     "test_live_session": 39,
     "test_stale_wait_and_mount": 33,
     "test_requests_outlive_batch": 29,
+    "test_report_cannot_capture_field_state": 26,
     "test_field_observation": 25,
     "test_pending_popup_stops_export": 25,
     "test_active_workspace": 24,

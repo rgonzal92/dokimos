@@ -294,6 +294,14 @@ def complete(o: Observation, a: Assessment) -> bool:
     return not o.error and o.completed == len(o.began.ops)
 
 
+def image_bytes(filename: str) -> int:
+    try:
+        image = Path(filename).lstat()
+    except OSError:
+        return 0
+    return image.st_size if safe_file(image) and stat.S_ISREG(image.st_mode) else 0
+
+
 def grade(case: Case, d: Decision, proof: list[Observation], a: Assessment) -> str:
     if d.rule == "Prerequisite" or (case.intent == "UNCONFIRMED" and not d.confirmed_intent):
         return "BLOCKED"
@@ -306,17 +314,14 @@ def grade(case: Case, d: Decision, proof: list[Observation], a: Assessment) -> s
         return "BLOCKED"
     if not last.screenshot or not all(complete(o, a) for o in proof):
         return "BLOCKED"
+    if not proof[0].screenshot and all(o.began.ops == ["check"] for o in proof):
+        return "BLOCKED"
     if any(
         o.began.binding.revision != last.began.binding.revision
         or o.began.binding.build != last.began.binding.build
+        or (o.screenshot and not image_bytes(o.screenshot))
         for o in proof
     ):
-        return "BLOCKED"
-    try:
-        image = Path(last.screenshot).lstat()
-    except OSError:
-        return "BLOCKED"
-    if not safe_file(image) or not stat.S_ISREG(image.st_mode) or not image.st_size:
         return "BLOCKED"
     if a.relevance == "unknown" or (a.relevance == "unrelated" and a.conclusion == "contradiction"):
         return "BLOCKED"
@@ -439,8 +444,10 @@ def display(e: Event | Case) -> str:
 
 def case_evidence(case: Case, status: str, events: list[Event]) -> list[str]:
     related = for_case(events, case.id)
-    duration = sum(o.duration_ms for o in related if isinstance(o, Observation))
-    lines = [f"## {case.id} {status} {case.intent}", f"Case Evidence · {duration} ms", display(case)]
+    checked = [o for o in related if isinstance(o, Observation)]
+    images = [image_bytes(o.screenshot) for o in checked if o.screenshot]
+    cost = f"{sum(o.duration_ms for o in checked)} ms · {len(images)} captures · {sum(images)} bytes"
+    lines = [f"## {case.id} {status} {case.intent}", f"Case Evidence · {cost}", display(case)]
     lines.extend(display(e) for e in related if not isinstance(e, Batch))
     lines.extend(
         f"Uncertain action on {x.binding.record}. Never replay."

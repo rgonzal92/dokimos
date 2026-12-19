@@ -12,7 +12,7 @@ from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager, closing
 from itertools import count
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 from unittest.mock import AsyncMock, Mock, patch
 
 import msgspec
@@ -674,6 +674,80 @@ async def test_readiness_before_dependent_action(app: Harness) -> None:
     assert await page.evaluate("hits") == 1
 
 
+@pytest.mark.parametrize("op", ["check", "wait"])
+async def test_checkpoint_shows_the_whole_nested_comparison(
+    app: Harness, op: Literal["check", "wait"]
+) -> None:
+    assert (await app.act([HOME])).ok
+    page = app.page
+    await page.set_viewport_size({"width": 1280, "height": 720})
+    await page.set_content("""
+        <header style="position:sticky;top:0;height:96px;background:black"></header>
+        <iframe width=1100 height=420 style="margin-block:1000px"></iframe>
+    """)
+    outer = page.frame_locator("iframe")
+    await outer.locator("body").evaluate("""el => el.innerHTML =
+        '<iframe width=800 height=260 style="margin-block:600px"></iframe>'""")
+    inner = outer.frame_locator("iframe")
+    await inner.locator("body").evaluate("""el => el.innerHTML = `
+        <header style="position:sticky;top:0;height:32px;background:red"></header>
+        <div role="table" aria-label="Comparison"
+            style="margin-block:500px;background:lime;width:640px;height:180px">
+            <input value="private" style="width:120px;height:24px;box-sizing:border-box">
+        </div>`""")
+    _, scope = frame_scopes(await app.snapshot())
+    target = Step(op, "role:table:Comparison", "visible" if op == "check" else msgspec.UNSET, scope)
+    result = await app.act([target], screenshot=True)
+    assert result.ok and result.screenshot_path
+    image = base64.b64encode(Path(result.screenshot_path).read_bytes()).decode()
+    pixels = await page.evaluate(
+        """async png => {
+        const img = new Image();
+        img.src = 'data:image/png;base64,' + png;
+        await img.decode();
+        const canvas = document.createElement('canvas');
+        canvas.width = img.width; canvas.height = img.height;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0);
+        const {data} = ctx.getImageData(0,0,img.width,img.height);
+        let lime = 0, masked = 0;
+        for(let i = 0; i < data.length; i += 4) {
+            if(data[i] === 0 && data[i+1] === 255 && data[i+2] === 0) lime++;
+            if(data[i] === 255 && data[i+1] === 0 && data[i+2] === 255) masked++;
+        }
+        return [lime, masked];
+    }""",
+        image,
+    )
+    assert pixels == [640 * 180 - 120 * 24, 120 * 24]
+
+    await page.evaluate("""document.body.insertAdjacentHTML('beforeend',
+        '<div style="position:fixed;inset:0 0 50% 0;background:red"></div>')""")
+    blocked = await app.act([target], screenshot=True)
+    assert not blocked.ok and blocked.screenshot_path and "obscured" in str(blocked.error)
+    assert blocked.check_failed is msgspec.UNSET
+
+
+async def test_oversized_comparison_needs_two_read_only_checkpoints(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""
+        <button onclick="runs++;comparison.hidden=false">Compare</button>
+        <main hidden id="comparison" style="height:1600px">
+            <div>First row</div><div style="margin-top:1500px">Last row</div>
+        </main>
+        <script>let runs = 0</script>
+    """)
+    assert (await app.act([Step("click", "text:Compare")])).ok
+    whole = await app.act([Step("check", "css:main", "visible")], screenshot=True)
+    assert not whole.ok and whole.screenshot_path and "cropped" in str(whole.error)
+    views = set()
+    for label in ("First row", "Last row"):
+        result = await app.act([Step("check", f"text:{label}", "visible")], screenshot=True)
+        assert result.ok and result.screenshot_path
+        views.add(Path(result.screenshot_path).read_bytes())
+    assert len(views) == 2 and await app.page.evaluate("runs") == 1
+
+
 async def test_masked_choices_and_visible_selection(app: Harness) -> None:
     assert (await app.act([HOME])).ok
     page = app.page
@@ -799,7 +873,8 @@ async def test_matching_labels_do_not_identify_the_edited_field(app: Harness) ->
 
 async def test_capture_once_at_batch_end(app: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
     assert (await app.act([HOME])).ok
-    capture = AsyncMock(wraps=app.page.screenshot)
+    screenshot = app.page.screenshot
+    capture = AsyncMock(wraps=screenshot)
     monkeypatch.setattr(app.page, "screenshot", capture)
     folder = Path(".dokimos/runs/captures")
     ready = Step("wait", "text:Sample")
@@ -818,6 +893,24 @@ async def test_capture_once_at_batch_end(app: Harness, monkeypatch: pytest.Monke
     missing = await app.act([ready], screenshot=True)
     assert not missing.ok and not missing.screenshot_path and capture.await_count == 4
     assert "private" not in str(missing)
+
+    async def obscure(**kwargs: Any) -> bytes:
+        await app.page.evaluate("""() => {
+            const heading = document.querySelector('h1');
+            heading.style.opacity = heading.style.opacity === "0" ? "1" : "0";
+        }""")
+        return await screenshot(**kwargs)
+
+    capture.side_effect = obscure
+    await app.page.set_content("""
+        <button onclick="writes++;document.querySelector('h1').hidden=false">Save</button>
+        <h1 hidden>Sample</h1>
+        <script>let writes = 0;</script>""")
+    moved = await app.act([Step("click", "text:Save"), ready], screenshot=True)
+    assert not moved.ok and moved.screenshot_path and "obscured" in str(moved.error)
+    assert capture.await_count == 5 and await app.page.evaluate("writes") == 1
+    uncovered = await app.act([ready], screenshot=True)
+    assert not uncovered.ok and uncovered.screenshot_path and "obscured" in str(uncovered.error)
 
 
 async def test_document_trigger_is_not_content_evidence(app: Harness) -> None:
@@ -2316,7 +2409,7 @@ async def test_closed_temporary_tab_stays_isolated(app: Harness) -> None:
 @pytest_asyncio.fixture(loop_scope="module")
 async def numbers(app: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Harness:
     monkeypatch.chdir(tmp_path)
-    Path(".dokimos").mkdir()
+    Path(".dokimos").mkdir(mode=0o700)
     config = Path(".dokimos/config.toml")
     config.write_text(f"""[app]
 base_url = "{app.cfg.app.base_url}"
@@ -2401,6 +2494,35 @@ async def test_field_no_slot_and_controls(numbers: Harness) -> None:
     assert result.field_state.group_start == result.field_state.group_end == "unknown"
     assert not (await numbers.act([Step("field_state", "remembered")])).ok
     assert not list(Path(".dokimos").glob("runs/*"))
+
+
+async def test_report_cannot_capture_field_state(
+    numbers: Harness, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from dokimos.surface.cli import main
+    from test_report import issue, record, start
+
+    assert record(start("run")) == 0
+    first = issue(capsys)
+    read = Step("field_state", await number_ref(numbers))
+    denied = await numbers.act([read], run_id=first, screenshot=True)
+    assert not denied.ok and not denied.screenshot_path
+    token = issue(capsys, attempt=2)
+    result = await numbers.act([read], run_id=token)
+    assert result.ok and not result.screenshot_path
+    claim = dict(
+        kind="assessment",
+        case="C0",
+        attempt=2,
+        batch=token,
+        actual="Field visible",
+        decisive=True,
+        conclusion="match",
+    )
+    assert record(claim) == 0 and main(argv=["report", "trial"]) == 0
+    report = capsys.readouterr().out
+    assert "## C0 BLOCKED" in report and "0 captures" in report and "hidden-sentinel" not in report
+    assert not list(Path(".dokimos/runs/trial").glob("*.png"))
 
 
 async def test_field_pin_drift_and_ambiguity(numbers: Harness) -> None:
@@ -3352,6 +3474,74 @@ async def test_burst_401_overrides_check_failure_after_final_settle(app: Harness
     assert result and result.error and "Sign-in verified" in result.error
     assert result.check_failed is msgspec.UNSET and result.steps_completed == 1
     assert result.screenshot_path
+
+
+@pytest.mark.parametrize("scenario", ["repeated", "disabled", "different", "unexpected", "failed", "missing"])
+async def test_repeated_check_keeps_both_endpoints(
+    app: Harness, capsys: pytest.CaptureFixture[str], scenario: str
+) -> None:
+    from dokimos.surface.cli import main
+    from test_report import issue, record, start
+
+    run = scenario
+    repeat = scenario == "repeated"
+    last = 29 if repeat else 2
+    assert (await app.act([HOME])).ok
+    assert record(start("run") | dict(selected=["C0"]), run) == 0
+    checkpoints = {}
+    for i in range(last + 1):
+        if i == 0:
+            token = issue(capsys, run=run)
+        else:
+            assert record(dict(kind="batch", case="C0", attempt=1, revision="abc", record="item1"), run) == 0
+            token = capsys.readouterr().out.strip()
+        step = Step("check", "role:button:Open", "visible")
+        if i == 1:
+            if scenario == "disabled":
+                await app.page.get_by_role("button", name="Open").evaluate("el => el.disabled=true")
+            if scenario == "different":
+                step = Step("check", "text:Sample", "visible")
+            if scenario == "unexpected":
+                await app.page.evaluate("console.error('private-sentinel')")
+            if scenario == "failed":
+                step = Step("check", "role:button:Missing", "visible")
+        result = await app.act(
+            [step], run_id=token, screenshot=i == last or (i == 0 and scenario != "missing")
+        )
+        assert result.ok != (i == 1 and scenario == "failed")
+        if result.screenshot_path:
+            checkpoints[i] = Path(result.screenshot_path)
+    claim = dict(
+        kind="assessment",
+        case="C0",
+        attempt=1,
+        batch=token,
+        actual="Open visible",
+        decisive=True,
+        conclusion="match",
+    )
+    assert record(claim, run) == 0
+    assert main(argv=["report", run]) == 0
+    report = capsys.readouterr().out
+    images = list(Path(".dokimos/runs", run).glob("*.png"))
+    if scenario == "missing":
+        assert list(checkpoints) == [last] and "## C0 BLOCKED" in report
+        return
+    assert list(checkpoints) == ([0, last] if repeat else [0, 1, last])
+    assert len(images) == report.count(".png") == len(checkpoints)
+    assert report.count('"kind":"observation"') == last + 1
+    assert f"{len(images)} captures · {sum(p.stat().st_size for p in images)} bytes" in report
+    assert "private-sentinel" not in report
+    if scenario == "failed":
+        assert "check_failed" in report and "PASS 0 · FAIL 0 · BLOCKED 1" in report
+    elif scenario == "unexpected":
+        assert "unassigned_console" in report and "Execution Scope BLOCKED" in report
+    else:
+        assert "PASS 1 · FAIL 0 · BLOCKED 0" in report
+    if scenario == "disabled":
+        checkpoints[1].chmod(0o400)
+        assert main(argv=["report", run]) == 0
+        assert "## C0 BLOCKED" in capsys.readouterr().out
 
 
 async def test_batch_recovery(app: Harness, capsys: pytest.CaptureFixture[str]) -> None:
