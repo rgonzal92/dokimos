@@ -106,17 +106,26 @@ write failure. Never edit the record directly.
 
    Inspect the fresh Snapshot for the route, signed-in identity, Agency and
    visible frame containing the intended controls. If still loading, take
-   a fresh Snapshot. Never guess a frame or use the iframe owner's Ref.
-   Verify each level for nested frames. Omit step scope for a verified
-   main-page target. For a framed target copy the current
-   Snapshot ID into `snapshot_id` and the frame token beside its iframe into
-   each selector's `steps[i].scope`. A top-level scope only filters a Snapshot.
+   a fresh Snapshot. Pass its `snapshot_id` with short Refs and frame tokens.
 
-   Keep uncertain waits and checks out of a filter or other action batch.
-   After confirmed completion inspect a fresh Snapshot. When a list and its
-   details panel repeat text, avoid `text:`. Verify the row and target a
-   unique cell such as `role:cell:Open` or a fresh row Ref. Use a new
-   read-only batch for the same case and Attempt. Never replay the action.
+   Omit `steps[i].scope` for every Ref, even in a frame. For controls in
+   table headers, rows or lists, verify the current record and use a fresh
+   Ref. Never use `save_as` or an Intent Locator there. Reserve `save_as`
+   for safe clicks, fills or selects on stable controls elsewhere.
+
+   Top-level `scope` only filters a Snapshot. Omit step scope for main-page
+   selectors. Filtered or scoped Snapshots can omit frame tokens. If you used
+   either, get a full Snapshot without `find` or `scope` before batching
+   framed selectors. Verify each frame level.
+   Copy only the frame token printed beside the iframe in that unfiltered
+   Snapshot into each selector's `steps[i].scope`. Never infer it from a Ref.
+
+   After an action changes the view, confirm its effect and inspect a fresh
+   Snapshot before using a dependent Ref in a new batch. Keep uncertain waits
+   and checks out of the action batch. When a list and its details panel
+   repeat text, avoid `text:`. For a read-only check, verify the row and
+   target a unique cell such as `role:cell:Open` or a fresh row Ref in a new
+   batch for the same case and Attempt. Never replay the action.
    For comparisons, safely scroll each decisive row into view before capture.
    Resolve activity only with evidence explaining that event, such as an
    independent source matched to the observed state.
