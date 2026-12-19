@@ -289,3 +289,62 @@ if __name__ == "__main__":
         app = Path(temp) / "app"
         app.mkdir()
         benchmark(app, options)
+
+
+def distribution(samples: list[float]) -> dict[str, float | None]:
+    values = sorted(samples)
+    return {
+        "n": len(values),
+        **{
+            f"p{p}": round(values[math.ceil(len(values) * p / 100) - 1], 3) if values else None
+            for p in (50, 95, 99)
+        },
+    }
+
+
+def baseline(runs: int = 5) -> dict[str, object]:
+    """Run once in a dedicated benchmark process. Audit source opens including os.open."""
+    from collections import defaultdict
+
+    from dokimos.surface.context_packet import packet
+
+    samples: dict[str, list[float]] = defaultdict(list)
+    with TemporaryDirectory() as temp:
+        app = Path(temp)
+        signals(app, 64)
+        cfg = load_config(app / ".dokimos/config.toml")
+        opens = 0
+
+        def count(event: str, args: tuple[object, ...]) -> None:
+            nonlocal opens
+            if event == "open" and str(args[0]).startswith(str(app) + "/web/") and args[1] in (None, "r"):
+                opens += 1
+
+        sys.addaudithook(count)
+
+        def sample(name: str, fn: Callable[[], object]) -> None:
+            start = time.perf_counter_ns()
+            before = opens
+            fn()
+            samples[name + "_ms"].append((time.perf_counter_ns() - start) / 1e6)
+            samples[name + "_web_reads"].append(opens - before)
+
+        with closing(db.connect(app / "state.db")) as conn:
+
+            def refresh() -> SyncResult:
+                return sync_repos(conn, cfg.repos)
+
+            sample("cold", refresh)
+            leaf = app / "web/Panel.tsx"
+
+            def lookup() -> None:
+                impact = compute_impact(conn, cfg, "SidePanel")
+                samples["visited"].append(impact.visited)
+
+            for _ in range(runs):
+                sample("unchanged", refresh)
+                leaf.write_text(leaf.read_text() + "\n")
+                sample("edit", refresh)
+                sample("impact", lookup)
+                samples["context_bytes"].append(len(packet(app / "state.db", cfg, "/signals").encode()))
+    return {name: distribution(data) for name, data in samples.items()}
