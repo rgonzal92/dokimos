@@ -1,5 +1,20 @@
 # Test Plan format
 
+## Goals and rules
+
+Use the user's explicit goals and rules from the current conversation.
+Apply each only to the cases it covers in this run. Record the goal as
+Intent and the rule as Expected with separate sources. Neither grants
+permission for a Live Effect. Never infer either from Jira, saved attribution
+or implementation. A personally approved Requirement can supply the rule
+within its current scope.
+
+Keep missing or conflicting goals UNCONFIRMED and unresolved rules pending.
+Continue independent checks. Ask once at the end about only unresolved
+items by case ID, separating goals, rules and approvals.
+
+## Layout
+
 `/dokimos:generate-smoke` and `/dokimos:generate-regression` write a Test Plan
 in this order.
 `/dokimos:run` reads it. Keep it private under `.dokimos/plans/`. The user can
@@ -20,11 +35,15 @@ edit or delete rows before a run.
 4. **Affected Views.** The table from `verification.md`. Regression plans only.
 5. **Cases.** One row per browser Test Case, highest Risk Priority first.
 
+For example, the user says “Check that Viewers see Submit on the item
+form and reproduce the unexpected Delete button.” That gives two goals
+but only the Submit rule. The ticket also mentions Cancel.
+
 | ID | Intent | Priority | Category | Source | Prerequisites | Steps & Data | Expected | Proof | Status |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| C1 | CHECK BEHAVIOR | P1 | Happy path | Requirement R1, PROJ-123 | Viewer signed in, `/orders` ready | Open a paid order | Status reads "Paid" | Screenshot of the status, passive errors | PLANNED |
-| C2 | UNCONFIRMED | P2 | Alternate path | Code Lead `web:src/Badge.tsx:12` | Same as C1 | Open a refunded order | Suggested: status reads "Refunded" (basis: the Code Lead) | Screenshot of the status, passive errors | UNCONFIRMED |
-| C3 | VERIFY FIX | P3 | Edge case | Unknown | Same as C1 | Open a disputed order | Unknown | None | BLOCKED: no sourced expectation |
+| C1 | CHECK BEHAVIOR | P1 | Happy path | User this run | Viewer signed in, `/items` ready | Inspect form | Submit visible | Form screenshot, passive errors | PLANNED |
+| C2 | REPRODUCE | P2 | Permissions | User goal, similar form | Same as C1 | Inspect form | Suggested: no accessible Delete button (basis: similar form) | Form screenshot, passive errors | UNCONFIRMED |
+| C3 | UNCONFIRMED | P3 | Cancellation | Unknown | Same as C1 | Inspect Cancel | Unknown | None | BLOCKED: no sourced expectation |
 
 - **Intent** records the explicit goal for each row. On mixed tickets split
   goals even for the same steps.
@@ -32,13 +51,11 @@ edit or delete rows before a run.
   corrected rule and requires
   the work team's deployed application revision containing the fix.
   CHECK BEHAVIOR checks an existing rule.
-  Use UNCONFIRMED for missing or conflicting goals. Never infer intent from
-  ticket status or a suggested result.
   Record the source of the goal and the application revision separately from the
   Dokimos build.
-- **Source** is a requirement, user rule, Code Lead, suggestion or unknown. Only
-  a requirement or user rule
-  can support PASS or FAIL. A Code Lead supports a consistency check only.
+- **Source** names the applicable Requirement or user rule for PASS or FAIL.
+  Otherwise cite the suggestion's basis or mark it unknown. A Code Lead
+  supports a consistency check only.
 - **Steps & Data** lists safe inputs, visible controls and verified routes.
   Name every Live Effect, such as save, send, delete or submit.
   Never include credentials, private values, scripts or selectors copied from

@@ -359,6 +359,7 @@ async def test_report_examples_open_then_check_the_visible_frame(
     import json
     import re
 
+    from dokimos.surface.cli import main
     from mcp_client import launch
     from synthetic_app import snapshot_id_of
     from test_report import record
@@ -366,36 +367,47 @@ async def test_report_examples_open_then_check_the_visible_frame(
     guide = Path("skills/run/report.md").read_text()
     examples = [json.loads(raw) for raw in re.findall(r"```json\n(.*?)\n```", guide, re.S)]
     events = {e.get("rule", e.get("kind")): e for e in examples if "kind" in e}
-    opening, scoped = [json.dumps(e) for e in examples if "steps" in e]
+    opening, scoped, negative = [json.dumps(e) for e in examples if "steps" in e]
 
-    def issue(attempt: int) -> str:
+    def issue(rule: str) -> str:
+        decision = events[rule]
+        assert record(decision) == 0
         capsys.readouterr()
-        assert record(events["batch"] | {"attempt": attempt}) == 0
-        return capsys.readouterr().out.strip()
+        assert record(events["batch"] | {"case": decision["case"], "attempt": decision["attempt"]}) == 0
+        batch = capsys.readouterr().out.strip()
+        assert batch.endswith(".trial")
+        return batch
 
     monkeypatch.chdir(tmp_path)
     async with launch(tmp_path) as client:
         await client.tool("browser_snapshot", info_only=True)
         assert record(events["start"]) == 0
-        assert record(events["Prerequisite"]) == 0
         await client.tool("browser_reset", reload_auth=False)
-        first = issue(1)
+        first = issue("Prerequisite")
         goto = json.loads(opening.replace("BATCH_ID", first))
         assert [s["op"] for s in goto["steps"]] == ["goto"]
         result = json.loads(await client.tool("browser_act", **goto))
-        tree = result["snapshot"]
-        frame = re.search(r"\b(f\d+)e\d+ button Submit", tree)
-        assert frame and frame[1] + " iframe" in tree
-        check = json.loads(
-            scoped.replace("FRAME", frame[1])
-            .replace("SNAPSHOT_ID", snapshot_id_of(tree))
-            .replace("BATCH_ID", issue(1))
-        )
-        assert check["run_id"] != goto["run_id"]
-        result = json.loads(await client.tool("browser_act", **check))
-        assert result["ok"] and result["steps_completed"] == 2
-        assert record(events["Suggestion"]) == 0
-        assert issue(2).endswith(".trial")
+        assert "button Submit" in result["snapshot"]
+        filtered = await client.tool("browser_snapshot", find="Submit")
+        tree = await client.tool("browser_snapshot")
+        frame = re.search(r"\b(f\d+) iframe", tree)
+        assert frame and "button Submit" in filtered and snapshot_id_of(filtered) != snapshot_id_of(tree)
+        for example, rule in ((negative, "Suggestion"), (scoped, "Current")):
+            check = json.loads(
+                example.replace("FRAME", frame[1])
+                .replace("SNAPSHOT_ID", snapshot_id_of(tree))
+                .replace("BATCH_ID", issue(rule))
+            )
+            assert check["run_id"] != goto["run_id"]
+            result = json.loads(await client.tool("browser_act", **check))
+            assert result["ok"] and result["steps_completed"] == 2 and result["screenshot_path"]
+            if rule == "Current":
+                assert record(events["assessment"] | {"batch": check["run_id"]}) == 0
+        assert main(argv=["report", "trial"]) == 0
+        report = capsys.readouterr().out
+        assert "## C1 PASS CHECK BEHAVIOR" in report and "User this run" in report
+        assert "## C2 BLOCKED REPRODUCE" in report and "## C3 BLOCKED UNCONFIRMED" in report
+        assert "Ticket verdict BLOCKED" in report and "What is the goal for C3?" in report
 
 
 @pytest.mark.asyncio

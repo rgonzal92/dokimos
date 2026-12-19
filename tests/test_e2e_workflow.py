@@ -422,7 +422,8 @@ def test_research_before_plan(skill: str) -> None:
         assert field in text[:saved]
     for part in (
         *PLANNING,
-        "relevant Candidate Rule into an UNCONFIRMED case with that rule and its line as basis",
+        "Without a current rule, turn each relevant Candidate Rule into an UNCONFIRMED case "
+        "with that rule and its line as basis",
         "A Candidate Rule is never a Requirement",
     ):
         assert part in text[:saved]
@@ -588,6 +589,7 @@ def test_ask_once_at_end() -> None:
             "Never bypass it with a fresh target",
         ):
             assert old not in text
+        assert "no safe case remains, skip page access and go to the end question" in _step(text, 2)
         rules = _step(text, 3)
         for phrase in (
             "A Shared Browser never has one",
@@ -605,7 +607,7 @@ def test_ask_once_at_end() -> None:
             "An UNCONFIRMED case never gets PASS or FAIL",
             "Finish every case that needs nothing first",
             "Then ask once, listing each waiting case with its effect and each UNCONFIRMED suggestion "
-            "with its basis",
+            "with its basis, missing or conflicting rules and ambiguous goals by ID",
             "Record the answer in the report",
             "each confirmed suggestion as PLANNED with the user as its source",
             "Other waiting cases stay BLOCKED",
@@ -844,6 +846,7 @@ def test_plan_before_question(skill: str) -> None:
     assert saved < question < text.index("/dokimos:run <path>")
     answer = text[question:]
     for phrase in (
+        "missing or conflicting rules and ambiguous goals by ID",
         "Write each confirmation or correction into this plan",
         "the user as its source",
         "mark the case PLANNED",
@@ -1123,6 +1126,21 @@ def test_skills_capitalize_glossary_terms() -> None:
                 if not match.group().startswith(term):
                     found = match.group()
                     pytest.fail(f"{path.relative_to(ROOT)} writes {found!r}; use {term!r}", pytrace=False)
+
+
+def test_user_goals_and_rules_apply_before_suggestions_or_case_selection() -> None:
+    skills = ROOT / "skills"
+    plan = " ".join((skills / "run/plan-format.md").read_text().split())
+    assert "explicit goals and rules from the current conversation" in plan
+    assert "only to the cases it covers in this run" in plan
+    assert "Never infer either from Jira, saved attribution or implementation" in plan
+    assert "Neither grants permission for a Live Effect" in plan
+    for name in (*PLANNERS, "bug-hunt", "run"):
+        first = _step((skills / name / "SKILL.md").read_text(), 1)
+        decision = "Select PLANNED" if name == "run" else "suggest"
+        assert first.index("Goals and rules") < first.index(decision)
+    shortcut = (skills / "test/SKILL.md").read_text()
+    assert "carry each goal and rule with its source" in _step(shortcut, 4)
 
 
 def test_case_intent_and_comparison_evidence() -> None:

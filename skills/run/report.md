@@ -23,8 +23,12 @@ write failure. Never edit the record directly.
    before and after, including a count across two intervals. Omit it or use
    `false` when the expectation checks only the final state.
 
+   Carry each Case Intent into `cases[].intent`. Include unresolved goals
+   and rules by ID in `questions`. In the Test Plan example the user gave
+   both for Submit, only a goal for Delete and neither for Cancel.
+
 ```json
-{"kind":"start","command":"test","ticket":"ABC-1","criteria":["AC1"],"pages":["/items"],"cases":[{"id":"C1","intent":"CHECK BEHAVIOR","criteria":["AC1"],"pages":["/items"],"prerequisites":["Viewer"],"transition":false}],"selected":["C1"],"gaps":[],"exclusions":[],"questions":[],"actions":[]}
+{"kind":"start","command":"test","ticket":"ABC-1","criteria":["Submit visible"],"pages":["/items"],"cases":[{"id":"C1","intent":"CHECK BEHAVIOR","criteria":["Submit visible"],"pages":["/items"],"prerequisites":["Viewer"],"transition":false},{"id":"C2","intent":"REPRODUCE","criteria":[],"pages":["/items"],"prerequisites":["Viewer"]},{"id":"C3","intent":"UNCONFIRMED","criteria":[],"pages":["/items"],"prerequisites":["Viewer"]}],"selected":["C1","C2","C3"],"gaps":[],"exclusions":[],"questions":["Should Viewers see Delete in C2?","What is the goal for C3?","What should Cancel do in C3?"],"actions":[]}
 ```
 
 2. Record each Attempt before acting. Increase attempt on a new Attempt.
@@ -54,30 +58,36 @@ write failure. Never edit the record directly.
    Never request a batch for either blocked state. Continue independent checks
    and consolidate replacements and questions at the end.
 
-   If Intent was UNCONFIRMED, set `confirmed_intent` only after the user
-   confirms the goal. Record that answer in note. After a deployment change
-   prior results need fresh safe proof. To supersede a failure include
+   Record the goal's source in `note` and the applicable rule and its source
+   in `expected` and `source`. A direct user rule must come from the current
+   conversation and cover this case. Check `authorized` separately.
+   Hold UNCONFIRMED Intent until the user confirms the goal. Then include
+   `confirmed_intent` on each new decision for that case. Record the answer
+   in `note` and resolve only answered questions in step 4.
+
+   After a deployment change prior results need fresh safe proof.
+   To supersede a failure include
    `deployment_fix` with evidence linking the new revision to the correction.
    Never replay a Live Effect for coverage.
 
    For a confirmed expectation use `Current` with its reviewed source.
 
 ```json
-{"kind":"decision","case":"C1","attempt":2,"rule":"Current","note":"Viewer verified in Sample Agency","expected":"Items visible","source":"Approved Requirement AC1","authorized":true,"verified":true}
+{"kind":"decision","case":"C1","attempt":2,"rule":"Current","note":"User requested a behavior check. Viewer verified in Sample Agency. Read-only access allowed.","expected":"Submit visible","source":"User this run, item form","authorized":true,"verified":true}
 ```
 
-   For a safe read-only suggestion use this alternative decision. Supply the
+   For a safe read-only suggestion use a separate decision. Supply the
    basis in `source` and proposed rule in `expected`. Set `conditions`,
    `checkpoint` and `revision` as separate nonempty strings on the decision.
    Each batch must use that exact revision. Hold its assessment until the
    end question. If the user confirms this exact rule in this run,
    reverify the context and include it in assessment,
-   e.g. `"confirmation":{"expected":"Items visible","revision":"abc","checkpoint":"Items","conditions":"Viewer"}`.
+   e.g. `"confirmation":{"expected":"No accessible Delete button","revision":"abc","checkpoint":"Item form","conditions":"Viewer"}`.
    Otherwise block or collect fresh safe proof in a new Attempt. Confirmation
    grants neither Intent nor permission for Live Effects.
 
 ```json
-{"kind":"decision","case":"C1","attempt":2,"rule":"Suggestion","note":"Read-only observation pending confirmation","expected":"Items visible","source":"Similar list view","authorized":true,"verified":true,"conditions":"Viewer","checkpoint":"Items","revision":"abc"}
+{"kind":"decision","case":"C2","attempt":1,"rule":"Suggestion","note":"User requested reproduction. Viewer verified. Read-only access allowed.","expected":"No accessible Delete button","source":"Similar form","authorized":true,"verified":true,"conditions":"Viewer","checkpoint":"Item form","revision":"abc"}
 ```
 
 3. Check every proposed step before requesting a batch. `Suggestion` and
@@ -95,8 +105,9 @@ write failure. Never edit the record directly.
    invent an ID or reuse one. Request one ID at a time. Keep the same RUN,
    case, Attempt and record for related batches. Never switch alias to bypass
    uncertain effects. Use the active Attempt number, here 1 for setup and
-   2 for the test. Capture the decisive checkpoint with screenshot=true on
-   the final test batch. When a batch needs GraphQL evidence, include
+   2 for the C1 test. Finish its batches before the next decision. Capture
+   the decisive checkpoint with screenshot=true on the final test batch.
+   When a batch needs GraphQL evidence, include
    `"graphql_required":true` in its batch request. Missing or incomplete
    checks block that Attempt even if later traffic succeeds. Verify the
    intended operation independently. A count alone cannot identify it.
@@ -125,9 +136,9 @@ write failure. Never edit the record directly.
    stable controls elsewhere.
 
    Top-level `scope` only filters a Snapshot. Omit step scope for main-page
-   selectors. Filtered or scoped Snapshots can omit frame tokens. If you used
-   either, get a full Snapshot without `find` or `scope` before batching
-   framed selectors. Verify each frame level.
+   selectors. Before choosing a frame after `find` or `scope`, get a fresh
+   unfiltered Snapshot. Use only its Snapshot ID and listed tokens. Page
+   through with the Cursor if needed. Verify each frame level.
    Copy only the frame token printed beside the iframe in that unfiltered
    Snapshot into each selector's `steps[i].scope`. Never infer it from a Ref.
 
@@ -145,7 +156,18 @@ write failure. Never edit the record directly.
    selectors with the verified live values. Never change the assertion to pass.
 
 ```json
-{"run_id":"BATCH_ID","snapshot_id":"SNAPSHOT_ID","steps":[{"op":"wait","scope":"FRAME","target":"role:textbox:Amount"},{"op":"check","scope":"FRAME","target":"role:button:Submit","value":"visible"}]}
+{"run_id":"BATCH_ID","snapshot_id":"SNAPSHOT_ID","steps":[{"op":"wait","scope":"FRAME","target":"role:textbox:Amount"},{"op":"check","scope":"FRAME","target":"role:button:Submit","value":"visible"}],"screenshot":true}
+```
+
+   Before a negative check, verify readiness and the exact scope. Use
+   `hidden` for hidden or absent and `count=0` for zero matches. Use
+   `unchecked` only for checkable controls. `pressed` and `expanded` have
+   no negative forms. If the exact claim lacks safe proof, leave it BLOCKED.
+   For example, check C2 separately for no accessible Delete button in
+   the ready form. Hold its verdict and continue independent cases.
+
+```json
+{"run_id":"BATCH_ID","snapshot_id":"SNAPSHOT_ID","steps":[{"op":"wait","scope":"FRAME","target":"role:textbox:Amount"},{"op":"check","scope":"FRAME","target":"role:button:Delete","value":"count=0"}],"screenshot":true}
 ```
 
    For safe visual proof end the batch with a unique `wait` or UI Check and
@@ -188,7 +210,7 @@ write failure. Never edit the record directly.
    for every unexpected count. Never replay for missing proof.
 
 ```json
-{"kind":"assessment","case":"C1","attempt":2,"batch":"BATCH_ID","actual":"Items visible","conclusion":"match","decisive":true}
+{"kind":"assessment","case":"C1","attempt":2,"batch":"BATCH_ID","actual":"Submit visible","conclusion":"match","decisive":true}
 ```
 
    Before assessment, follow Recording Findings in
