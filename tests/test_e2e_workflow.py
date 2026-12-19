@@ -589,9 +589,9 @@ def test_ask_once_at_end() -> None:
         )
         assert [rules.index(part) for part in end] == sorted(rules.index(part) for part in end)
         stop = (
-            "Stop the whole run only for sign-in, account, Agency, browser start, project or ownership, "
-            "build or version mismatch, report-saving problems, or after three cases in a row fail "
-            "with the same reason. Any other problem blocks one case."
+            "Stop immediately for sign-in, account, Agency, browser start, project or ownership, "
+            "build or version mismatch or report-saving problems. Stop after three consecutive distinct "
+            "cases blocked by the same confirmed automation or environment problem."
         )
         assert stop in rules
         agency = rules[rules.index("With a Standing Approval and another Agency selected") :]
