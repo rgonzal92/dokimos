@@ -1231,3 +1231,23 @@ async def test_visible_shared_browser_on_hosted_linux(monkeypatch: pytest.Monkey
             finally:
                 if handle is not None:
                     os.close(handle)
+
+
+@pytest.mark.asyncio
+async def test_shared_batch(capsys: pytest.CaptureFixture[str]) -> None:
+    from dokimos.surface.cli import main
+    from test_report import issue, record, start
+
+    async with attached_owner() as session:
+        client = Client(session.host.cfg, build_info(), host=_NO_START)
+        try:
+            assert record(start()) == 0
+            token = issue(capsys)
+            await client.call(
+                Request.tool(Act([MacroStep("goto", "/items/1")], run_id=token, screenshot=True))
+            )
+            assert main(argv=["report", "trial"]) == 0
+            text = capsys.readouterr().out
+            assert ".dokimos/runs/trial/step-" in text and "graphql_checked" in text
+        finally:
+            client.close()

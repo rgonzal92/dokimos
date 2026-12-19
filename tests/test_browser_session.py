@@ -3038,3 +3038,56 @@ async def test_burst_401_overrides_check_failure_after_final_settle(app: Harness
     assert result and result.error and "Sign-in verified" in result.error
     assert result.check_failed is msgspec.UNSET and result.steps_completed == 1
     assert result.screenshot_path
+
+
+async def test_batch_recovery(app: Harness, capsys: pytest.CaptureFixture[str]) -> None:
+    from dokimos.surface.cli import main
+    from test_report import issue, record, start
+
+    assert record(start()) == 0
+    token = issue(capsys)
+    original = app.page.url
+    with pytest.raises(ValueError, match="evidence"):
+        await app.act([HOME], run_id=token + "wrong")
+    journal = Path(".dokimos/runs/trial/report.jsonl")
+    journal.chmod(0o644)
+    with pytest.raises(ValueError, match="evidence"):
+        await app.act([HOME], run_id=token)
+    assert app.page.url == original
+    journal.chmod(0o600)
+    steps = [HOME, Step("eval", value="'private answer'"), Step("check", "role:button:Open", "hidden")]
+    await app.act(steps, run_id=token)
+    with pytest.raises(ValueError, match="evidence"):
+        await app.act(steps, run_id=token)
+    assert record(dict(kind="batch", case="C0", attempt=1, revision="abc", record="item1")) == 0
+    second = capsys.readouterr().out.strip()
+    assert second != token
+    assert (await app.act([HOME], run_id=second)).ok
+    assert main(argv=["report", "trial"]) == 0
+    report = capsys.readouterr().out
+    assert "private answer" not in report
+    assert "check_failed" in report and ".dokimos/runs/trial/fail-" in report
+
+
+async def test_interrupted_batch(app: Harness, capsys: pytest.CaptureFixture[str]) -> None:
+    from dokimos.surface.cli import main
+    from test_report import record, start
+
+    assert record(start(), "interrupt") == 0
+    assert record(dict(kind="decision", case="C0", attempt=1, note="Confirmed"), "interrupt") == 0
+    batch = dict(kind="batch", case="C0", attempt=1, revision="abc", record="item1")
+    capsys.readouterr()
+    assert record(batch, "interrupt") == 0
+    token = capsys.readouterr().out.strip()
+    await app.act([HOME])
+    task = asyncio.create_task(
+        app.act([Step("eval", value="() => {window.saved=true;return new Promise(()=>{})}")], run_id=token)
+    )
+    await app.page.wait_for_function("window.saved===true", timeout=2000)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert record(batch, "interrupt") == 1
+    assert record(batch | {"record": "other"}, "interrupt") == 0
+    assert main(argv=["report", "interrupt"]) == 0
+    assert "Uncertain action" in capsys.readouterr().out

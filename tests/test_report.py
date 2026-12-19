@@ -92,3 +92,19 @@ def test_malformed_and_private_record() -> None:
 
 def test_reject_conflicting_fields() -> None:
     assert main(argv=["report", "trial", "--record", '{"ticket":"OTHER",' + json.dumps(start())[1:]]) == 1
+
+
+def issue(capsys: pytest.CaptureFixture[str], case: str = "C0") -> str:
+    assert record(dict(kind="decision", case=case, attempt=1, note="Viewer confirmed")) == 0
+    capsys.readouterr()
+    assert record(dict(kind="batch", case=case, attempt=1, revision="abc", record="item1")) == 0
+    return capsys.readouterr().out.strip()
+
+
+def test_single_use(capsys: pytest.CaptureFixture[str]) -> None:
+    assert record(start()) == 0
+    assert record(dict(kind="batch", case="C0", attempt=1, revision="abc", record="item1")) == 1
+    token = issue(capsys)
+    assert token.endswith(".trial")
+    assert record(dict(kind="batch", case="C0", attempt=2, revision="abc", record="item1")) == 1
+    assert record(dict(kind="began", batch=token, ops=["click"], at=0)) == 1

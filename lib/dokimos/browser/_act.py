@@ -1,10 +1,15 @@
 """Validate browser action batches and save their masked screenshots."""
 
 import re
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from dokimos.core.models import Act, MacroStep, opt_str
+import msgspec
+
+from dokimos.core.build import running_build
+from dokimos.core.models import Act, MacroStep, Outcome, opt_str
+from dokimos.core.report import Batch, Began, Observation, journal
 from dokimos.store import db
 
 
@@ -69,3 +74,40 @@ def _validate_steps(steps: list[MacroStep]) -> str | None:
             if step.op == "press" and scope is not None:
                 return "Scoped press needs a target and a key in value."
     return None
+
+
+async def record_batch(cmd: Act, run: str, act: Callable[[Act], Awaitable[Outcome]]) -> Outcome:
+    try:
+        with journal(run) as (events, append):
+            batch = events[-1]
+            if not isinstance(batch, Batch) or batch.batch != cmd.run_id or batch.build != running_build():
+                raise ValueError
+            began = Began(batch, db.now_ms(), [step.op for step in cmd.steps])
+            append(began)
+            outcome = await act(msgspec.structs.replace(cmd, run_id=run))
+            result = outcome.result
+            if result is None:
+                raise ValueError
+            error = None
+            if not result.ok:
+                error = (
+                    "check_failed"
+                    if result.check_failed is True
+                    else "auth"
+                    if result.auth_expired
+                    else "execution"
+                )
+            append(
+                Observation(
+                    began,
+                    db.now_ms() - began.at,
+                    result.steps_completed,
+                    result.matched_route,
+                    result.evidence,
+                    result.screenshot_path,
+                    error,
+                )
+            )
+            return outcome
+    except (ValueError, OSError) as exc:
+        raise ValueError("Invalid batch or unavailable evidence. Stop. Never replay.") from exc
