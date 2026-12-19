@@ -353,3 +353,46 @@ async def test_report_examples_open_then_check_the_visible_frame(
         assert result["ok"] and result["steps_completed"] == 2
         assert record(events["Suggestion"]) == 0
         assert issue(2).endswith(".trial")
+
+
+@pytest.mark.asyncio
+async def test_report_example_checks_the_cell_when_details_repeat_its_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import json
+    import re
+
+    from mcp_client import launch
+    from test_report import issue, record, start
+
+    guide = Path("skills/run/report.md").read_text()
+    monkeypatch.chdir(tmp_path)
+    async with launch(tmp_path) as client:
+        await client.tool("browser_reset", reload_auth=False)
+        fixture = """() => { document.body.innerHTML = `
+            <button onclick="this.nextElementSibling.hidden=false">Show list</button>
+            <table hidden><tr><td>Open</td></tr></table><aside>Open</aside>` }"""
+        await client.tool(
+            "browser_act", steps=[{"op": "goto", "target": "/items"}, {"op": "eval", "value": fixture}]
+        )
+        assert record(start()) == 0
+        changed = await client.tool(
+            "browser_act",
+            run_id=issue(capsys),
+            steps=[{"op": "click", "target": "role:button:Show list"}],
+            snapshot=True,
+        )
+        assert "cell Open" in json.loads(changed)["snapshot"]
+        assert record(dict(kind="batch", case="C0", attempt=1, revision="abc", record="item1")) == 0
+        target = re.search(r"`(role:cell:[^`]+)`", guide)
+        assert target
+        checked = await client.tool(
+            "browser_act",
+            run_id=capsys.readouterr().out.strip(),
+            screenshot=True,
+            steps=[
+                {"op": "check", "target": "text:Open", "value": "count=2"},
+                {"op": "check", "target": target[1], "value": "visible"},
+            ],
+        )
+        assert json.loads(checked)["screenshot_path"]

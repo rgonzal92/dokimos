@@ -111,6 +111,16 @@ write failure. Never edit the record directly.
    main-page target. For a framed target copy the current
    Snapshot ID into `snapshot_id` and the frame token beside its iframe into
    each selector's `steps[i].scope`. A top-level scope only filters a Snapshot.
+
+   Keep uncertain waits and checks out of a filter or other action batch.
+   After confirmed completion inspect a fresh Snapshot. When a list and its
+   details panel repeat text, avoid `text:`. Verify the row and target a
+   unique cell such as `role:cell:Open` or a fresh row Ref. Use a new
+   read-only batch for the same case and Attempt. Never replay the action.
+   For comparisons, safely scroll each decisive row into view before capture.
+   Resolve activity only with evidence explaining that event, such as an
+   independent source matched to the observed state.
+
    With another fresh batch ID, wait for the unique ready marker there and
    check the intended control. Replace FRAME, SNAPSHOT_ID and the example
    selectors with the verified live values. Never change the assertion to pass.
