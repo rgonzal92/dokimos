@@ -151,12 +151,16 @@ def test_partial_run_has_no_total_cost(tmp_path: Path) -> None:
 
 def test_trial_restricts_plan_metadata_and_report_commands(tmp_path: Path) -> None:
     import json
+    import re
     import subprocess
     import sys
 
     from qa_live import FENCE
 
     plan = ".dokimos/plans/selected.md"
+    example = re.search(r"`(stat [^`]+)`", Path("skills/run/SKILL.md").read_text())
+    assert example and ".dokimos/plans/example.md" in example[1]
+    check = example[1].replace(".dokimos/plans/example.md", plan)
     report = f"/plugin /data {tmp_path} report qa-1"
     record = report + """ --record '{"kind":"decision","note":"a > b"}'"""
     for cmd, code in [
@@ -166,6 +170,8 @@ def test_trial_restricts_plan_metadata_and_report_commands(tmp_path: Path) -> No
         (record.replace("a > b", "'$(id)'"), 2),
         (record.replace("qa-1", "../foreign"), 2),
         (record.replace("/data", "/other"), 2),
+        (check, 0),
+        (f"{check} && ls -la .dokimos/plans/ | head", 2),
         (f"stat -c '%F %n' {tmp_path}/{plan}", 0),
         (f"ls -l {plan}", 0),
         (f"stat -c '%F' {plan} && ls -la .dokimos/plans/ .dokimos/runs/ 2>&1", 0),
