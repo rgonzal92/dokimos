@@ -20,7 +20,6 @@ from dokimos.browser.monitors import Monitor
 from dokimos.browser.snapshot import Snapshot as View
 from dokimos.core.config import FieldRule, WorkspaceConfig, load_config
 from dokimos.core.models import Act, MacroStep, Outcome, Snapshot, StepResult, opt_str
-from dokimos.core.report import BATCH_PREFIX
 from dokimos.core.run_events import Batch
 from dokimos.core.sanitize import fence, mask, private
 from dokimos.store import db
@@ -215,10 +214,7 @@ class LivePage:
                 if reason := (await self._resolve_401()) or self.health_error():
                     return Outcome(error=reason)
                 return Outcome(text=text)
-            if cmd.run_id.startswith(BATCH_PREFIX):
-                return await record_batch(cmd, cmd.run_id.split(".", 2)[-1], self._act)
-            result, _ = await self._act(cmd)
-            return Outcome(result=result)
+            return await record_batch(cmd, self._act)
         finally:
             self._monitor.phase = "idle, no action started"
 
@@ -250,24 +246,6 @@ class LivePage:
                 )
             return result, None
         return await self._execute(cmd, batch, requested=requested)
-
-    async def _scroll(self, scope: str | None) -> None:
-        if self._view.scrolls >= 5:
-            raise ValueError("Five-scroll limit reached. Report remaining rows as unknown.")
-        root = self._view.root(scope, allow_iframe_owner=False)
-        moved = await root.evaluate("""el => {
-            const frame = el === document.body;
-            const box = frame ? document.scrollingElement : el;
-            if (!box || (!frame && !['auto','scroll'].includes(getComputedStyle(box).overflowY)))
-                return false;
-            const prior = box.scrollTop;
-            box.scrollBy({top: box.clientHeight, behavior: 'instant'});
-            return box.scrollTop > prior;
-        }""")
-        if not moved:
-            raise ValueError("No scroll movement. Check the region or end of content.")
-        self._view.scrolls += 1
-        self._view.clear("scrolled")
 
     async def _control(
         self, step: MacroStep, route: str | None, page_id: int, *, proof: bool
@@ -369,7 +347,7 @@ class LivePage:
     ) -> tuple[str | None, str | None]:
         val, scope = opt_str(step.value), opt_str(step.scope)
         if step.op == "scroll":
-            await self._scroll(scope)
+            await self._view.scroll(scope)
         elif step.op == "goto":
             dest = urljoin(
                 self.cfg.app.base_url if self.page.url == "about:blank" else self.page.url, step.target or ""
@@ -407,7 +385,7 @@ class LivePage:
         completed, cache = 0, []
         values: list[str] = []
         failure = None
-        error = path = route = None
+        error = path = route = recovery = None
         snap_text: str | msgspec.UnsetType = msgspec.UNSET
         url = ""
 
@@ -451,7 +429,7 @@ class LivePage:
             await capture()
 
         async def capture() -> None:
-            nonlocal url, route, error, failure, snap_text, path
+            nonlocal url, route, error, failure, snap_text, path, recovery
             self._monitor.phase = f"evidence after {completed} completed steps"
             url, route, _ = self._current_location()
             if (cmd.snapshot or scrolling) and not error and not self._monitor.stopped:
@@ -467,7 +445,9 @@ class LivePage:
                     error = "Cannot save the screenshot. Check the local run folder."
 
             if not await self._checkpoint.verified():
-                error, failure = "Checkpoint cropped or obscured. Use separate checks. Never replay.", None
+                recovery = "cropped" if not error else None
+                failure = None
+                error = error or "Checkpoint cropped or obscured. Use separate checks. Never replay."
 
         _, errors, counts = await self._monitor.run(run_steps)
         if self.page.is_closed():
@@ -493,4 +473,6 @@ class LivePage:
             check_failed=failure is locators.CheckFailed or msgspec.UNSET,
             query_keys=self._query_keys() if url and not self.expired else msgspec.UNSET,
         )
-        return result, "wait_timeout" if failure is _WaitTimeout and path else None
+        if failure is _WaitTimeout:
+            recovery = "wait_timeout"
+        return result, recovery if path and not post else None

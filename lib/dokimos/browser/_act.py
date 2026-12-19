@@ -10,7 +10,7 @@ import msgspec
 
 from dokimos.core.build import running_build
 from dokimos.core.models import Act, MacroStep, Outcome, StepResult, opt_str
-from dokimos.core.report import READ_ONLY, journal
+from dokimos.core.report import BATCH_PREFIX, READ_ONLY, journal
 from dokimos.core.run_events import Batch, Began, Observation
 from dokimos.store import db
 
@@ -69,10 +69,13 @@ def _validate_steps(steps: list[MacroStep]) -> str | None:
 
 async def record_batch(
     cmd: Act,
-    run: str,
     act: Callable[[Act, Batch | None], Awaitable[tuple[StepResult, str | None]]],
     clock: Callable[[], int] = monotonic_ns,
 ) -> Outcome:
+    if not cmd.run_id.startswith(BATCH_PREFIX):
+        result, _ = await act(cmd, None)
+        return Outcome(result=result)
+    run = cmd.run_id.split(".", 2)[-1]
     try:
         with journal(run) as (events, append):
             batch = events[-1]
@@ -99,6 +102,7 @@ async def record_batch(
                     result.evidence,
                     result.screenshot_path,
                     error,
+                    result.errors_observed,
                 )
             )
             return Outcome(result=result)

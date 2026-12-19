@@ -496,7 +496,8 @@ async def home_snapshot(app: Harness) -> str:
     return await app.snapshot()
 
 
-async def test_ambiguous_then_missing_label(app: Harness) -> None:
+@pytest.mark.parametrize("unrelated", [False, True])
+async def test_ambiguous_then_missing_label(app: Harness, unrelated: bool) -> None:
     submit = ref(await home_snapshot(app), "button Submit")
     saved = await app.act([Step("click", submit, save_as="confirm")])
     assert saved.ok, saved.error
@@ -510,7 +511,9 @@ async def test_ambiguous_then_missing_label(app: Harness) -> None:
             el.removeAttribute('data-testid')
             el.onclick=()=>el.remove()}"""
     )
-    for name in ("", "Cancel"):
+    if unrelated:
+        await control.evaluate("el => el.insertAdjacentHTML('afterend', '<button>Submit</button>')")
+    for name in ("Cancel", ""):
         await control.evaluate("(el, name) => el.innerText=name", name)
         result = await app.act([Step("click", "confirm")])
         assert not result.ok and not result.cache and "accessible name" in str(result.error)
@@ -728,7 +731,34 @@ async def test_checkpoint_shows_the_whole_nested_comparison(
     assert blocked.check_failed is msgspec.UNSET
 
 
-async def test_oversized_comparison_needs_two_read_only_checkpoints(app: Harness) -> None:
+async def test_checkpoint_cannot_skip_deep_ancestors(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.evaluate("""() => {
+        let body = document.body
+        for (let depth=0; depth<10; depth++) {
+            body.innerHTML = '<iframe></iframe>'
+            body.style.margin = '0'
+            body = body.firstChild.contentDocument.body
+        }
+        body.innerHTML = '<button>Deep</button>'
+    }""")
+    page = nav.ensure_page(app.conn, "/items/:id")
+    chain = " >> ".join(["iframe"] * 10)
+    nav.upsert_locator(app.conn, SavedLocator(page, "deep", chain, aria_role="button", aria_name="Deep"))
+    result = await app.act([Step("check", "deep", "visible")], screenshot=True)
+    assert not result.ok and result.screenshot_path and "obscured" in str(result.error)
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+async def test_oversized_comparison_needs_two_read_only_checkpoints(
+    app: Harness, mixed: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from dokimos.surface.cli import main
+    from test_report import issue, record, start
+
+    run = "mixed-crop" if mixed else "read-crop"
+    assert record(start(), run) == 0
+    token = issue(capsys, run=run)
     assert (await app.act([HOME])).ok
     await app.page.set_content("""
         <button onclick="runs++;comparison.hidden=false">Compare</button>
@@ -737,15 +767,30 @@ async def test_oversized_comparison_needs_two_read_only_checkpoints(app: Harness
         </main>
         <script>let runs = 0</script>
     """)
-    assert (await app.act([Step("click", "text:Compare")])).ok
-    whole = await app.act([Step("check", "css:main", "visible")], screenshot=True)
+    trigger = Step("click", "text:Compare")
+    if not mixed:
+        assert (await app.act([trigger])).ok
+    steps = [Step("check", "css:main", "visible")]
+    whole = await app.act([trigger, *steps] if mixed else steps, run_id=token, screenshot=True)
     assert not whole.ok and whole.screenshot_path and "cropped" in str(whole.error)
-    views = set()
+    batch = dict(kind="batch", case="C0", revision="abc", record="item1")
+    assert record(batch | dict(attempt=1), run) == 1
+    if mixed:
+        assert "Record locked" in capsys.readouterr().err and await app.page.evaluate("runs") == 1
+        return
+    token = issue(capsys, attempt=2, run=run)
+    views: set[bytes] = set()
     for label in ("First row", "Last row"):
-        result = await app.act([Step("check", f"text:{label}", "visible")], screenshot=True)
+        if views:
+            assert record(batch | dict(attempt=2), run) == 0
+            token = capsys.readouterr().out.strip()
+        result = await app.act([Step("check", f"text:{label}", "visible")], run_id=token, screenshot=True)
         assert result.ok and result.screenshot_path
         views.add(Path(result.screenshot_path).read_bytes())
     assert len(views) == 2 and await app.page.evaluate("runs") == 1
+    assert main(argv=["report", run]) == 0
+    report = capsys.readouterr().out
+    assert '"error":"cropped"' in report and "Uncertain action" not in report
 
 
 async def test_masked_choices_and_visible_selection(app: Harness) -> None:
@@ -1679,11 +1724,13 @@ async def test_error_details_keep_only_status_and_endpoint_identity(
     result = await app.act([Step("eval", value=script)], run_id=token)
     assert result.ok and result.evidence and result.evidence["graphql_errors"] == 1
     assert "SYNTHETIC" not in str(result) and "Authorization" not in str(result)
-    assert "SYNTHETIC" not in Path(".dokimos/runs/private/report.jsonl").read_text()
+    saved = Path(".dokimos/runs/private/report.jsonl").read_text()
+    assert "SYNTHETIC" not in saved and "Authorization" not in saved
     details = " ".join(result.errors_observed)
     ids = re.findall(r"HTTP 500 endpoint (\w+)", details)
     assert len(ids) == 2 and ids[0] == ids[1]
     assert "GraphQL HTTP 200 endpoint" in details
+    assert saved.count(f"HTTP 500 endpoint {ids[0]}") == 2 and "GraphQL HTTP 200 endpoint" in saved
 
 
 async def test_transport_failures_exclude_cancellations_and_graphql(app: Harness) -> None:
@@ -1761,6 +1808,65 @@ async def test_review_clears_only_explained_activity(
     assert text.count('"unassigned_graphql":1') == text.count('"console":1') == 1
 
 
+@pytest.mark.parametrize("timeout", [False, True])
+async def test_later_attempt_cannot_hide_prerequisite_activity(
+    app: Harness, capsys: pytest.CaptureFixture[str], timeout: bool
+) -> None:
+    from dokimos.surface.cli import main
+    from test_report import issue, record, start
+
+    run = "prereq-timeout" if timeout else "prereq-activity"
+    assert record(start("run") | dict(selected=["C0"]), run) == 0
+    key = dict(case="C0", attempt=1)
+    decision = dict(
+        kind="decision",
+        **key,
+        note="Check role",
+        rule="Prerequisite",
+        source="Plan",
+        expected="Viewer",
+        authorized=True,
+    )
+    assert record(decision, run) == 0
+    assert record(dict(kind="batch", **key, revision="abc", record="item1"), run) == 0
+    token = capsys.readouterr().out.strip()
+    await app.page.route(
+        "**/startup",
+        lambda route: route.fulfill(
+            content_type="text/html",
+            body="""<h1>Ready</h1><script>
+            alert('private'); fetch('/500'); fetch('/graphql/bad'); fetch('/broken').catch(()=>{})
+        </script>""",
+        ),
+    )
+    await app.page.route("**/broken", lambda route: route.abort("connectionreset"))
+    app.page.set_default_timeout(500)
+    wait = Step("wait", "text:Missing" if timeout else "text:Ready")
+    earlier = await app.act([Step("goto", "/startup"), wait], run_id=token)
+    assert earlier.ok != timeout
+    fresh = issue(capsys, attempt=2, run=run)
+    assert (await app.act([HOME, Step("check", "text:Open", "visible")], run_id=fresh, screenshot=True)).ok
+    claim = dict(
+        kind="assessment",
+        case="C0",
+        attempt=2,
+        batch=fresh,
+        actual="Open visible",
+        conclusion="match",
+        decisive=True,
+        explanation="Current attempt is clean",
+    )
+    assert record(claim, run) == 0
+    assert main(argv=["report", run]) == 0
+    text = capsys.readouterr().out
+    gaps = [f"{kind} in {token}" for kind in ("dialog", "http", "http_failed", "graphql_incomplete")]
+    assert "## C0 PASS" in text and "Execution Scope BLOCKED" in text and all(gap in text for gap in gaps)
+    assert sorted(gaps, key=text.index) == sorted(gaps)
+    assert record(dict(kind="review", resolved=gaps, evidence="Fixture injected startup activity"), run) == 0
+    assert main(argv=["report", run]) == 0
+    assert "Execution Scope PASS" in capsys.readouterr().out
+
+
 async def test_requests_outlive_batch(app: Harness, capsys: pytest.CaptureFixture[str]) -> None:
     from dokimos.surface.cli import main
     from test_report import issue, record, start
@@ -1813,12 +1919,18 @@ async def test_requests_outlive_batch(app: Harness, capsys: pytest.CaptureFixtur
     assert following.ok and following.evidence and following.evidence["unassigned_http"] == 5
     assert "http_failed" not in following.evidence
     assert following.evidence["console"] == 1 and not following.evidence["http"]
-    assert len(following.errors_observed) == 1 and "SYNTHETIC" not in str(following)
+    details = " ".join(following.errors_observed)
+    assert details.count("console.error") == 1 and "SYNTHETIC" not in str(following)
+    assert details.count("unassigned HTTP") == 5
     assert main(argv=["report", run]) == 0
     report = capsys.readouterr().out
     assert "## C0 BLOCKED" in report and "## C1 PASS" in report and "Execution Scope BLOCKED" in report
     assert report.count('"unassigned_http":5') == report.count('"console":1') == 1
     assert '"incomplete_requests":3' in report and '"graphql_incomplete":2' in report
+    assert f"incomplete_requests in {first}" in report
+    assert report.count("unassigned HTTP transport failure endpoint") == 2
+    for status in (404, 500, 503):
+        assert report.count(f"unassigned HTTP {status} endpoint") == 1
     assert "SYNTHETIC" not in report
     quiet = await app.act([HOME])
     assert quiet.evidence and len(quiet.evidence) == 6 and not any(quiet.evidence.values())
@@ -2905,6 +3017,20 @@ async def test_source_without_frame_rejects_conflicting_page(app: Harness) -> No
     assert seed.intent in nav.control_sources(app.conn, page)[0]
 
 
+@pytest.mark.parametrize("role", ["button", None])
+async def test_testid_seed_rejects_renamed_button(app: Harness, role: str | None) -> None:
+    await home_snapshot(app)
+    page = nav.ensure_page(app.conn, "/items/:id")
+    nav.learn_frame(app.conn, page, "#form >> iframe[name=details]")
+    nav.upsert_locator(app.conn, SavedLocator(page, "read", test_id="deep", aria_role=role), source=True)
+    inner = app.page.frames[-1]
+    await inner.set_content("<button data-testid=deep onclick=window.hit=true>Read</button>")
+    assert (await app.act([Step("wait", "read")])).ok
+    await inner.get_by_test_id("deep").evaluate("el => el.innerText = 'Delete'")
+    refused = await app.act([Step("click", "read")])
+    assert not refused.ok and not refused.cache and not await inner.evaluate("window.hit")
+
+
 async def test_nested_frame_requires_clear_unique_ancestors(app: Harness) -> None:
     await home_snapshot(app)
     page = nav.ensure_page(app.conn, "/items/:id")
@@ -2915,8 +3041,10 @@ async def test_nested_frame_requires_clear_unique_ancestors(app: Harness) -> Non
         document.body.insertAdjacentHTML('beforeend', '<button data-testid=deep>Details</button>')
     }""")
     click = Step("click", "details")
-    conflict = await app.act([click])
-    assert not conflict.ok and not conflict.cache
+    for step in (click, Step("click", "role:button:Details")):
+        conflict = await app.act([step])
+        assert not conflict.ok and not conflict.cache and "Ambiguous" in str(conflict.error)
+        assert await inner.get_by_test_id("deep").get_attribute("title") is None
     await outer.get_by_test_id("deep").evaluate("el => el.remove()")
     await app.page.evaluate("""() => {
         document.body.insertAdjacentHTML('beforeend', '<div style="position:fixed;inset:0"></div>')
@@ -3324,6 +3452,8 @@ async def test_bounded_scroll_replaces_refs_and_finds_deferred_rows(app: Harness
             assert result.screenshot_path and not (await app.act([Step("click", old)])).ok
     limit = await app.act([Step("scroll", scope=ref(tree, "region Orders"))])
     assert not limit.ok and "limit" in str(limit.error)
+    auto = await app.act([Step("check", "text:Mounted", "visible")], screenshot=True)
+    assert not auto.ok and "limit" in str(auto.error) and auto.check_failed is msgspec.UNSET
     assert await app.page.evaluate("document.querySelector('section').scrollTop") == 400
 
 
@@ -3476,7 +3606,9 @@ async def test_burst_401_overrides_check_failure_after_final_settle(app: Harness
     assert result.screenshot_path
 
 
-@pytest.mark.parametrize("scenario", ["repeated", "disabled", "different", "unexpected", "failed", "missing"])
+@pytest.mark.parametrize(
+    "scenario", ["repeated", "disabled", "different", "unexpected", "failed", "missing", "setup"]
+)
 async def test_repeated_check_keeps_both_endpoints(
     app: Harness, capsys: pytest.CaptureFixture[str], scenario: str
 ) -> None:
@@ -3492,6 +3624,9 @@ async def test_repeated_check_keeps_both_endpoints(
     for i in range(last + 1):
         if i == 0:
             token = issue(capsys, run=run)
+            if scenario == "setup":
+                assert (await app.act([HOME, Step("wait", "text:Open")], run_id=token)).ok
+                continue
         else:
             assert record(dict(kind="batch", case="C0", attempt=1, revision="abc", record="item1"), run) == 0
             token = capsys.readouterr().out.strip()
@@ -3524,7 +3659,7 @@ async def test_repeated_check_keeps_both_endpoints(
     assert main(argv=["report", run]) == 0
     report = capsys.readouterr().out
     images = list(Path(".dokimos/runs", run).glob("*.png"))
-    if scenario == "missing":
+    if scenario in ("missing", "setup"):
         assert list(checkpoints) == [last] and "## C0 BLOCKED" in report
         return
     assert list(checkpoints) == ([0, last] if repeat else [0, 1, last])
@@ -3574,6 +3709,37 @@ async def test_batch_recovery(app: Harness, capsys: pytest.CaptureFixture[str]) 
     report = capsys.readouterr().out
     assert "private answer" not in report
     assert "check_failed" in report and ".dokimos/runs/trial/fail-" in report
+
+
+@pytest.mark.parametrize("shared", [False, True])
+async def test_cold_rejection_consumes_batch_without_launch(
+    browser: Harness, shared: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from dokimos.surface.cli import main
+    from test_report import issue, record, start
+
+    run = "cold-shared" if shared else "cold-local"
+    cfg = msgspec.structs.replace(
+        browser.cfg, browser=msgspec.structs.replace(browser.cfg.browser, shared=shared)
+    )
+    transport = Mock(lost=False, call=AsyncMock(side_effect=AssertionError("Unexpected owner call")))
+    driver = auth.BrowserDriver(open_context=Mock(side_effect=AssertionError("Unexpected launch")))
+    cold = Browser(
+        browser.browser.database, load_cfg=lambda: cfg, make_shared=lambda _c, _b: transport, driver=driver
+    )
+    try:
+        assert record(start(), run) == 0
+        token = issue(capsys, run=run)
+        malformed = Act([Step("wait")], run_id=token)
+        result = (await cold.execute(malformed)).result
+        assert result and not result.ok and "wait" in str(result.error)
+        assert "evidence" in str((await cold.execute(malformed)).error)
+        assert main(argv=["report", run]) == 0
+        text = capsys.readouterr().out
+        assert text.count('"error":"preflight"') == 1 and "Uncertain action" not in text
+        assert issue(capsys, attempt=2, run=run) != token
+    finally:
+        await cold.close()
 
 
 async def test_rejected_read_can_start_a_fresh_attempt(

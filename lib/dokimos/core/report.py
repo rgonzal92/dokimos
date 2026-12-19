@@ -6,6 +6,7 @@ import secrets
 import stat
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from itertools import groupby
 from pathlib import Path
 
 import msgspec
@@ -33,7 +34,7 @@ LIMIT = 65536
 MAX_RUN = 4 * 1024 * 1024
 BATCH_PREFIX = "b."
 READ_ONLY = {"goto", "wait", "check", "scroll", "field_state"}
-RECOVERABLE = {"preflight", "wait_timeout"}
+RECOVERABLE = {"preflight", "wait_timeout", "cropped"}
 
 
 def unique(items: list[str]) -> set[str]:
@@ -270,6 +271,16 @@ def journal(
         yield events, append
 
 
+def activity(o: Observation) -> set[str]:
+    counts = o.counts or {}
+    kinds = {k for k, n in counts.items() if n and k != "graphql_checked"}
+    if "graphql_incomplete" in kinds:
+        kinds = {k for k in kinds if k == "incomplete_requests" or not k.startswith("incomplete_")}
+    if o.began.binding.graphql_required and not counts.get("graphql_checked"):
+        kinds.add("graphql_incomplete")
+    return kinds
+
+
 def needs_review(kind: str) -> bool:
     return kind in ("console", "page") or kind.startswith("unassigned_")
 
@@ -277,17 +288,12 @@ def needs_review(kind: str) -> bool:
 def complete(o: Observation, a: Assessment) -> bool:
     counts = o.counts or {}
     required = {"console", "page", "http", "graphql_checked", "graphql_errors", "graphql_incomplete"}
-    batch = o.began.binding
-    if batch.revision.lower() in ("unknown", "pending", "unverified"):
+    if o.began.binding.revision.lower() in ("unknown", "pending", "unverified"):
         return False
-    if counts.get("graphql_incomplete") or batch.graphql_required and not counts.get("graphql_checked"):
+    kinds = activity(o)
+    if not required <= counts.keys() or o.duration_ms < 0 or "graphql_incomplete" in kinds:
         return False
-    if not required <= counts.keys() or o.duration_ms < 0:
-        return False
-    if (
-        any(v and k != "graphql_checked" and not needs_review(k) for k, v in counts.items())
-        and not a.explanation.strip()
-    ):
+    if not a.explanation.strip() and not all(map(needs_review, kinds)):
         return False
     if o.error == "check_failed" and a.conclusion == "contradiction":
         return o.completed == len(o.began.ops) - 1 and o.began.ops[-1] == "check"
@@ -314,8 +320,10 @@ def grade(case: Case, d: Decision, proof: list[Observation], a: Assessment) -> s
         return "BLOCKED"
     if not last.screenshot or not all(complete(o, a) for o in proof):
         return "BLOCKED"
-    if not proof[0].screenshot and all(o.began.ops == ["check"] for o in proof):
-        return "BLOCKED"
+    for ops, repeats in groupby(proof, key=lambda o: o.began.ops):
+        checks = list(repeats)
+        if ops == ["check"] and len(checks) > 1 and not (checks[0].screenshot and checks[-1].screenshot):
+            return "BLOCKED"
     if any(
         o.began.binding.revision != last.began.binding.revision
         or o.began.binding.build != last.began.binding.build
@@ -357,6 +365,7 @@ def outcome(case: Case, events: list[Event], findings: dict[str, list[str]], rev
 
 def gaps(start: Start, events: list[Event]) -> list[str]:
     pending = dict.fromkeys(start.gaps + start.questions)
+    explained = {(e.case, e.attempt) for e in events if isinstance(e, Assessment) and e.explanation.strip()}
     for entry, e in enumerate(events, 1):
         if isinstance(e, Review):
             for item in e.resolved:
@@ -364,9 +373,10 @@ def gaps(start: Start, events: list[Event]) -> list[str]:
             if any(e.counts.values()) and not e.evidence.strip():
                 pending[f"Unexplained reset activity at entry {entry}"] = None
         elif isinstance(e, Observation):
-            for kind, count in (e.counts or {}).items():
-                if count and needs_review(kind):
-                    pending[f"{kind} in {e.began.binding.batch}"] = None
+            b = e.began.binding
+            for kind in sorted(activity(e)):
+                if needs_review(kind) or kind == "graphql_incomplete" or (b.case, b.attempt) not in explained:
+                    pending[f"{kind} in {b.batch}"] = None
     return list(pending)
 
 

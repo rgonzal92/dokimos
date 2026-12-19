@@ -139,7 +139,8 @@ write failure. Never edit the record directly.
 
    For planned repetitions of one nonvisual UI Check, keep the same case,
    Attempt, conditions and record. Use one check per fresh batch. Request
-   `screenshot=true` on the first and final verification. In between, omit
+   `screenshot=true` on the first and final verification of each sequence,
+   even after a separate navigation or wait batch. In between, omit
    it only for identical checks on the same connection. Dokimos retains
    each observation and captures changes in target, accessible state or
    passive activity. Stop on unexpected effects. Assess the whole sequence
@@ -171,8 +172,11 @@ write failure. Never edit the record directly.
 
    Record reset counts outside cases with `{"kind":"review","counts":{"unassigned_http":1}}`.
    Include `evidence` only when every count is explained. Never copy counts
-   already saved by the browser. For Gaps such as `console in BATCH_ID` or
-   `unassigned_graphql in BATCH_ID`, resolve only the exact entries in the
+   already saved by the browser. Review every Attempt, including Prerequisites.
+   Keep late HTTP errors outside the next Test Case. The recorded status
+   and opaque endpoint help identify the request but cannot establish cause.
+   For Gaps such as `console in BATCH_ID` or `unassigned_graphql in BATCH_ID`,
+   resolve only the exact entries in the
    rendered report that independent evidence explains. Cite that evidence.
    A clean later batch cannot explain earlier activity. For resolved Gaps
    and questions use their exact original text and cite the answer, e.g.
@@ -194,13 +198,17 @@ nothing. Apply all stop rules first, including Execution faults below.
   navigation began.
 - `wait_timeout` permits a corrected read on the current page. Preserve the
   failure capture and completed steps. Never repeat goto or any trigger.
+- `cropped` means a completed read-only check or wait saved an image that
+  could not show the whole target. Use separate read-only checkpoints on
+  the same verified record. Never replay the trigger.
 
-For either error, preserve the failed Attempt as BLOCKED. Record the fault
+For each of these errors, preserve the failed Attempt as BLOCKED. Record the fault
 and its basis. With verified continuity take one fresh Snapshot on an open
 page. Recheck sign-in, Agency, route, record and frame. Keep the same case
 and record alias, increase `attempt` in a new decision and request a new
-single-use batch ID. Correct the scope or Snapshot ID once, keeping the
-assertion unchanged. Use only permitted read-only steps until successful.
+single-use batch ID. For targeting errors, correct the scope or Snapshot ID
+once. Keep the assertion unchanged. Use only permitted read-only steps until
+successful.
 Any later action requires a separate authorized Attempt with verified
 Prerequisites. Never bypass a locked record or replay uncertain actions.
 

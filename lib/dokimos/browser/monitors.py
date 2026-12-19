@@ -279,10 +279,15 @@ class Monitor:
             if request in self._owned and not state.responded:
                 self._reasons["failed"] += 1
         elif request.resource_type in {"fetch", "xhr"} and request.failure not in (None, "net::ERR_ABORTED"):
-            if request in self._owned:
-                self._report("http_failed", f"HTTP transport failure {_endpoint(request)}")
-            else:
-                self._unassigned["unassigned_http"] += 1
+            self._http(request)
+
+    def _http(self, request: pw.Request, status: int | None = None) -> None:
+        signal = f"HTTP {status or 'transport failure'} {_endpoint(request)}"
+        if request in self._owned:
+            self._report("http" if status else "http_failed", signal)
+        else:
+            self._unassigned["unassigned_http"] += 1
+            self._errors.append(fence(f"unassigned {signal}"))
 
     def _unauthorized(self) -> None:
         if not self._verify_401:
@@ -306,10 +311,7 @@ class Monitor:
         if "text/event-stream" in mime:
             self._end(request)
         if response.status >= 500 or (first_party and response.status >= 400):
-            if request not in self._owned:
-                self._unassigned["unassigned_http"] += 1
-            else:
-                self._report("http", f"HTTP {response.status} {_endpoint(request)}")
+            self._http(request, response.status)
         if request in self._owned and state.graph:
             await self._read_graphql(response, mime)
 

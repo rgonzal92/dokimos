@@ -104,6 +104,7 @@ class Observation(
     counts: dict[str, int] | None
     screenshot: str | None
     error: str | None
+    errors_observed: tuple[str, ...] = ()
 
 
 class Fault(_AttemptEvent, tag="fault"):

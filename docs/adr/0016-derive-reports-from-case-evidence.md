@@ -67,9 +67,12 @@ Status. Existing reports remain readable without regrading them.
 
 A failed read can leave the result unknown even when no Live Effect was
 possible. For read-only batches, the browser records `preflight` when it
-rejects the request before starting any step, or `wait_timeout` when a
-readiness wait times out with the browser healthy and a failure screenshot
-saved. Neither observation can establish a verdict.
+rejects the request before starting any step, including before browser
+launch. With a healthy browser and a saved screenshot, it records
+`wait_timeout` for a readiness timeout or `cropped` when a completed
+check or wait cannot show the whole target. None can establish a verdict.
+A cropped comparison can use separate read-only checkpoints in the new
+Attempt without repeating its trigger.
 
 Keep the same record alias. Start a new read-only Attempt with a fresh
 batch ID and collect new Case Evidence. A successful read permits a later

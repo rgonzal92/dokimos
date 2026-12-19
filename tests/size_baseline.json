@@ -4,8 +4,8 @@
   "lines": 70
  },
  "lib/dokimos/browser/locators.py::control": {
-  "complexity": 14,
-  "lines": 49
+  "complexity": 13,
+  "lines": 48
  },
  "lib/dokimos/browser/session.py::LivePage.__init__": {
   "params": 7
