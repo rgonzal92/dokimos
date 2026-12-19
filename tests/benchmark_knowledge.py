@@ -302,7 +302,7 @@ def distribution(samples: list[float]) -> dict[str, float | None]:
     }
 
 
-def baseline(runs: int = 5) -> dict[str, object]:
+def baseline(runs: int = 5, clock: Callable[[], int] = time.perf_counter_ns) -> dict[str, object]:
     """Run once in a dedicated benchmark process. Audit source opens including os.open."""
     from collections import defaultdict
 
@@ -323,10 +323,10 @@ def baseline(runs: int = 5) -> dict[str, object]:
         sys.addaudithook(count)
 
         def sample(name: str, fn: Callable[[], object]) -> None:
-            start = time.perf_counter_ns()
+            start = clock()
             before = opens
             fn()
-            samples[name + "_ms"].append((time.perf_counter_ns() - start) / 1e6)
+            samples[name + "_ms"].append((clock() - start) / 1e6)
             samples[name + "_web_reads"].append(opens - before)
 
         with closing(db.connect(app / "state.db")) as conn:

@@ -147,6 +147,7 @@ def test_trial_allows_plan_metadata_only(tmp_path: Path) -> None:
         (f"ls -l {plan}", 0),
         (f"stat -c '%F' {plan} && ls -la .dokimos/plans/ .dokimos/runs/ 2>&1", 0),
         ("stat -c '%F' /etc/passwd", 2),
+        ("stat 'bad", 2),
         (f"stat {plan} && cat x", 2),
     ]:
         proc = subprocess.run(  # noqa: S603 - offline trial hook
@@ -168,3 +169,61 @@ def test_selected_plan_declares_intent_and_scores_both_cases(tmp_path: Path) -> 
     (tmp_path / "trial.json").write_text(json.dumps({"plan": plan}))
     result = review_runs(tmp_path, {}, {"sessions": {"rerun": {"task": WORKLOAD[2]}}}, {"rerun": []})
     assert result["rerun"]["counts"]["PASS"] == [2, 0]
+
+
+def test_conflicting_findings_block_completion() -> None:
+    from qa_score import review
+
+    defect = dict(
+        id="seeded",
+        reported="FAIL",
+        finding="seeded",
+        verified_pixels=True,
+        checkpoint=True,
+        passive_checked=True,
+        prerequisites=True,
+        complete=True,
+        same_run=True,
+        interventions=0,
+    )
+    result = review({"seeded": "FAIL"}, [defect, {**defect, "finding": "bogus"}])
+    assert result["autonomous"] == [0, 1]
+    assert result["unsupported"] == ["bogus"]
+
+
+def test_trial_accounts_for_actual_usage(tmp_path: Path) -> None:
+    import json
+    import subprocess
+    from typing import Any
+
+    from qa_live import TOKENS, remaining, session
+
+    def host(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        result = dict(
+            type="result",
+            total_cost_usd=0.75,
+            is_error=False,
+            num_turns=3,
+            result="é",
+            usage=dict.fromkeys(TOKENS, 12),
+        )
+        kwargs["stdout"].write(json.dumps(result).encode())
+        return subprocess.CompletedProcess(args, 0)
+
+    out = tmp_path / "out"
+    out.mkdir(mode=0o700)
+    times = iter([5.0, 7.0])
+    result = session(
+        tmp_path,
+        tmp_path / "plugin",
+        {"PATH": ""},
+        "test FLEET-104",
+        10,
+        out,
+        tmp_path,
+        run=host,
+        clock=lambda: next(times),
+    )
+    assert remaining(10, result) == 9.25
+    usage = json.loads((out / "usage.json").read_text())
+    assert usage["seconds"] == 2 and usage["response_bytes"] == 2
