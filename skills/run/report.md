@@ -87,7 +87,10 @@ write failure. Never edit the record directly.
    case, Attempt and record for related batches. Never switch alias to bypass
    uncertain effects. Use the active Attempt number, here 1 for setup and
    2 for the test. Capture the decisive checkpoint with screenshot=true on
-   the final test batch.
+   the final test batch. When a batch needs GraphQL evidence, include
+   `"graphql_required":true` in its batch request. Missing or incomplete
+   checks block that Attempt even if later traffic succeeds. Verify the
+   intended operation independently. A count alone cannot identify it.
 
 ```json
 {"kind":"batch","case":"C1","attempt":1,"revision":"abc","record":"item1"}
@@ -140,7 +143,11 @@ write failure. Never edit the record directly.
    Use `cause` only with separate `independent_evidence`.
 
    Record reset counts outside cases with `{"kind":"review","counts":{"unassigned_http":1}}`.
-   Include `evidence` only when every count is explained. For resolved Gaps
+   Include `evidence` only when every count is explained. Never copy counts
+   already saved by the browser. For Gaps such as `console in BATCH_ID` or
+   `unassigned_graphql in BATCH_ID`, resolve only the exact entries in the
+   rendered report that independent evidence explains. Cite that evidence.
+   A clean later batch cannot explain earlier activity. For resolved Gaps
    and questions use their exact original text and cite the answer, e.g.
    `{"kind":"review","resolved":["Which role?"],"evidence":"User confirmed Viewer"}`.
 

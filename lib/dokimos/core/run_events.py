@@ -85,6 +85,7 @@ class Batch(_AttemptEvent, tag="batch"):
     record: str
     batch: str = ""
     build: str = ""
+    graphql_required: bool = False
 
 
 class Began(msgspec.Struct, tag="began", tag_field="kind", forbid_unknown_fields=True, omit_defaults=True):

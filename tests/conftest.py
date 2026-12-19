@@ -48,6 +48,7 @@ COST = {
     "test_field_group_states": 46,
     "test_live_session": 39,
     "test_stale_wait_and_mount": 33,
+    "test_requests_outlive_batch": 29,
     "test_field_observation": 25,
     "test_pending_popup_stops_export": 25,
     "test_active_workspace": 24,
@@ -59,6 +60,7 @@ COST = {
     "test_popup_reset_saved_profile": 17,
     "test_approval_in_nested_frame": 15,
     "test_changed_during_action": 6,
+    "test_error_details_keep_only_status_and_endpoint_identity": 6,
     "test_expiry_and_http_counts": 1,
 }
 

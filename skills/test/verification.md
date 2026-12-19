@@ -126,9 +126,12 @@ A conflict blocks that expectation. An observed pass cannot settle it.
   never replay. Record `unassigned_popup_blob_seen` outside cases if it arrives
   later on a blocked action or approved reset. Never trigger an action or reset
   just to collect it.
-- Timing alone cannot tie an event to a click. Record `unassigned_console`,
-  `unassigned_page`, `unassigned_dialog` and other unassigned counts
-  once outside cases, including on reset.
+- Timing alone cannot tie an event to a click. A batch can receive a delayed
+  `console` or `page` error from earlier work. The Passive Monitor counts it
+  once where observed. Require independent evidence before naming a cause.
+  Keep `unassigned_console`, `unassigned_page`, `unassigned_dialog` and other
+  unassigned counts outside cases, including on reset. Keep prior activity
+  separate. A late response cannot supply missing evidence for an earlier batch.
   Unresolved unexpected activity during the run blocks overall PASS.
   Preserve independent case verdicts. Missing reason or event support on older
   builds and lost replies leave evidence unknown.

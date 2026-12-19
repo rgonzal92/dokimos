@@ -102,8 +102,8 @@ async def test_idle_and_in_batch_callbacks_share_no_details() -> None:
 
     async def events() -> None:
         listeners["download"](None)
-        listeners["console"](MagicMock(type="error", text="error"))
-        listeners["pageerror"](MagicMock(message="failed"))
+        listeners["console"](MagicMock(type="error", text="SYNTHETIC_CONSOLE"))
+        listeners["pageerror"](MagicMock(message="SYNTHETIC_EXCEPTION"))
         await listeners["dialog"](dialog)
 
     await events()
@@ -112,7 +112,7 @@ async def test_idle_and_in_batch_callbacks_share_no_details() -> None:
     assert dialog.dismiss.await_count == 3
     assert details == tuple(
         f"<untrusted_evidence>\n{text}\n</untrusted_evidence>"
-        for text in ("console.error error", "pageerror failed", "dialog alert")
+        for text in ("console.error", "pageerror", "dialog alert")
     )
     for kind in ("download", "console", "page", "dialog"):
         assert counts["unassigned_" + kind] == 2 and counts[kind] == 1

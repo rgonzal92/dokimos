@@ -26,13 +26,19 @@ from playwright.async_api import (
 from dokimos.browser.auth import sign_in_url
 from dokimos.core.config import App
 from dokimos.core.sanitize import fence
+from dokimos.store.db import fingerprint
+
+
+def _endpoint(request: Request) -> str:
+    url = urlsplit(request.url)
+    return "endpoint " + fingerprint(request.method, url.scheme, url.hostname, url.port, url.path)[:12]
 
 
 def _graphql_errors(body: object) -> int | None:
     items = body if isinstance(body, list) else [body]
     errors = 0
     for item in items:
-        if not isinstance(item, dict) or not ("data" in item or "errors" in item):
+        if not isinstance(item, dict) or (item.get("data") is None and not item.get("errors")):
             return None
         if item.get("data") is not None and not isinstance(item["data"], dict):
             return None
@@ -128,8 +134,8 @@ class Monitor:
         with suppress(Error):
             await dialog.dismiss()
 
-    def _on_pageerror(self, error: Any) -> None:
-        self._report("page", f"pageerror {error.message}")
+    def _on_pageerror(self, _: object) -> None:
+        self._report("page", "pageerror")
 
     def _on_download(self, _: object) -> None:
         self._report("download")
@@ -243,7 +249,7 @@ class Monitor:
     def _console(self, message: ConsoleMessage) -> None:
         # Chrome also logs HTTP failures, including ignored ones, without a URL.
         if message.type == "error" and not message.text.startswith("Failed to load resource:"):
-            self._report("console", f"console.error {message.text}")
+            self._report("console", "console.error")
 
     def _start(self, request: Request) -> None:
         path = urlsplit(request.url).path
@@ -287,7 +293,7 @@ class Monitor:
                 self._reasons["failed"] += 1
         elif request.resource_type in {"fetch", "xhr"} and request.failure not in (None, "net::ERR_ABORTED"):
             if request in self._owned:
-                self._report("http_failed", f"HTTP transport failure {request.method}")
+                self._report("http_failed", f"HTTP transport failure {_endpoint(request)}")
             else:
                 self._unassigned["unassigned_http"] += 1
 
@@ -313,16 +319,15 @@ class Monitor:
         mime = response.headers.get("content-type", "").lower()
         if "text/event-stream" in mime:
             self._end(request)
-        path = urlsplit(response.url).path
         if response.status >= 500 or (first_party and response.status >= 400):
             if request not in self._owned:
                 self._unassigned["unassigned_http"] += 1
             else:
-                self._report("http", f"HTTP {response.status} {request.method} {path}")
+                self._report("http", f"HTTP {response.status} {_endpoint(request)}")
         if request in self._owned and state.graph:
-            await self._read_graphql(response, mime, path)
+            await self._read_graphql(response, mime)
 
-    async def _read_graphql(self, response: Response, mime: str, path: str) -> None:
+    async def _read_graphql(self, response: Response, mime: str) -> None:
         request = response.request
         if not mime.partition(";")[0].strip().endswith(("/json", "+json")):
             self._reasons["unsupported_content"] += 1
@@ -348,7 +353,11 @@ class Monitor:
         counts["graphql_incomplete"] -= 1
         counts["graphql_checked"] += 1
         if errors:
-            self._report("graphql_errors", f"GraphQL {path} ({errors} errors)", errors)
+            self._report(
+                "graphql_errors",
+                f"GraphQL HTTP {response.status} {_endpoint(request)} ({errors} errors)",
+                errors,
+            )
 
     async def settle(self) -> None:
         start = time.monotonic()
