@@ -5,28 +5,61 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from time import monotonic_ns
+from typing import get_args, get_type_hints
 
 import msgspec
+from playwright.async_api import Page
 
+from dokimos.browser._refs import REF_TOKEN
 from dokimos.core.build import running_build
 from dokimos.core.models import Act, MacroStep, Outcome, StepResult, opt_str
 from dokimos.core.report import BATCH_PREFIX, READ_ONLY, journal
 from dokimos.core.run_events import Batch, Began, Observation
+from dokimos.core.sanitize import mask
 from dokimos.store import db
 
+_ROLES = get_args(get_type_hints(Page.get_by_role)["role"])
 _SAFE_CSS = re.compile(
     r"""(?:[.\w#* ,+~-]|>(?!>)|\[(?:data-[\w-]+|id|name|class|type|role|aria-label)(?:=[\w."'-]+)?\])+"""
 )
 
 
-def unsafe_check_css(target: str) -> bool:
-    return target.startswith("css:") and not _SAFE_CSS.fullmatch(target[4:])
+def parse_selector(target: str, checking: bool) -> tuple[str, str]:
+    prefix, _, value = target.partition(":")
+    if prefix == "role" and not named_role(target):
+        raise ValueError("Use a role with its accessible name, e.g. role:button:Details.")
+    if prefix not in ("text", "testid", "role", "css") or not value.strip():
+        raise ValueError("Invalid selector. Use text:Details, testid:search or css:#search.")
+    if prefix == "css" and (
+        value.rstrip().endswith(("[", "(", ",", ">")) or checking and not _SAFE_CSS.fullmatch(value)
+    ):
+        raise ValueError("Invalid selector. Use a fresh Snapshot Ref or simple CSS.")
+    if checking and prefix in ("role", "text") and mask(target) != target:
+        raise ValueError("Use a non-sensitive selector for a UI check.")
+    return prefix, value
 
 
 def named_role(target: str) -> tuple[str, str] | None:
     prefix, _, value = target.partition(":")
     role, _, name = value.partition(":")
-    return (role, name) if prefix == "role" and role.isalpha() and name.strip() else None
+    return (role, name) if prefix == "role" and role in _ROLES and name.strip() else None
+
+
+def check_value(step: MacroStep) -> str:
+    value = opt_str(step.value) or ""
+    if opt_str(step.save_as) is not None:
+        raise ValueError("Omit save_as for a UI check.")
+    if value.startswith("text="):
+        expected = value[5:].strip()
+        if not 1 <= len(expected) <= 300 or mask(expected) != expected:
+            raise ValueError("Use short, non-sensitive text for a UI check.")
+    elif not re.fullmatch(
+        r"visible|hidden|enabled|disabled|checked|unchecked|pressed|expanded|editable|readonly|"
+        r"valid|invalid|retained|count=[0-9]{1,9}",
+        value,
+    ):
+        raise ValueError("Use a supported UI check such as pressed, visible, count=0 or text=Details.")
+    return value
 
 
 def save_png(run_id: str, prefix: str, png: bytes) -> str:
@@ -59,30 +92,50 @@ def validate_act(cmd: Act) -> str | None:
             return "Use scroll alone with only steps[i].scope set to a frame or scrollable subtree ref."
         return None
     if any(step.op == "field_state" for step in cmd.steps):
-        target_only = first.target and cmd.steps == [MacroStep("field_state", first.target)]
-        if not target_only or cmd.screenshot or cmd.snapshot:
+        target_only = cmd.steps == [MacroStep("field_state", first.target)]
+        if not target_only or cmd.screenshot or cmd.snapshot or not REF_TOKEN.fullmatch(first.target or ""):
             return "Use field_state alone with only a target ref and no screenshot or snapshot."
         return None
-    return _validate_steps(cmd.steps)
-
-
-def _validate_steps(steps: list[MacroStep]) -> str | None:
-    for step in steps:
-        target = step.target or ""
-        blank, scope, val = not target.strip(), opt_str(step.scope), opt_str(step.value)
-        if step.op == "goto" and (blank or scope is not None or val is not None):
-            return "Put goto URL in target. Omit scope and value."
-        if step.op in ("back", "reload") and step != MacroStep(step.op):
-            return "Use back or reload without target, value, scope or save_as."
-        if step.op == "check" and target.startswith("role:") and not named_role(target):
-            return "Use a role with its accessible name, e.g. role:button:Details, or a fresh Snapshot Ref."
-        if step.op == "check" and unsafe_check_css(target):
-            return "Use a fresh Snapshot Ref or a simple CSS selector for a UI check."
-        if blank and step.op == "wait":
-            return "Give wait a visible target like text:Details."
-        if blank and step.op == "press" and scope is not None:
-            return "Scoped press needs a target and a key in value."
+    for index, step in enumerate(cmd.steps, 1):
+        try:
+            _validate_step(step)
+        except ValueError as exc:
+            return f"Step {index} ({step.op}): {exc}"
     return None
+
+
+def _validate_step(step: MacroStep) -> None:
+    op, target, value = step.op, step.target or "", opt_str(step.value)
+    scope, name = opt_str(step.scope), opt_str(step.save_as)
+    if name is not None and (not name.strip() or ":" in name or REF_TOKEN.fullmatch(name)):
+        raise ValueError("Use an intent name without a colon or Snapshot Ref syntax.")
+    if op == "goto":
+        if not target.strip() or (scope, name, value) != (None, None, None):
+            raise ValueError("Put the goto URL in target only.")
+    elif op in ("back", "reload"):
+        if step != MacroStep(op):
+            raise ValueError("Use back or reload without target, value, scope or save_as.")
+    elif op == "eval":
+        if not (value or target).strip() or name or (value is not None and step.target is not None):
+            raise ValueError("Use one script in value or target and omit save_as.")
+    elif op == "press" and not target:
+        if not value or scope is not None or name:
+            raise ValueError("Give press a key in value. With scope or save_as, include a target.")
+    else:
+        _validate_target(step, target, value)
+
+
+def _validate_target(step: MacroStep, target: str, value: str | None) -> None:
+    if not target.strip():
+        raise ValueError("Give a target like text:Details.")
+    if (step.op in ("fill", "select") and value is None) or (step.op == "press" and not value):
+        raise ValueError("Provide a value or key.")
+    if step.op in ("click", "hover", "wait") and value is not None:
+        raise ValueError("Omit value for click, hover and wait.")
+    if step.op == "check":
+        check_value(step)
+    if (":" in target or opt_str(step.scope) is not None) and not REF_TOKEN.fullmatch(target):
+        parse_selector(target, step.op == "check")
 
 
 async def record_batch(

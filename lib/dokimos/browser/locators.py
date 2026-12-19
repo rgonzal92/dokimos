@@ -13,7 +13,7 @@ import msgspec
 from playwright.async_api import Error, FrameLocator, Page
 from playwright.async_api import Locator as Element
 
-from dokimos.browser._act import named_role, unsafe_check_css
+from dokimos.browser._act import check_value, named_role, parse_selector
 from dokimos.browser._checkpoint import FIELDS, Checkpoint, disposed
 from dokimos.browser._refs import absence
 from dokimos.browser.snapshot import Snapshot
@@ -107,24 +107,23 @@ _ROWS = "tr,li,[role=row],[role=listitem]"
 
 
 async def _explicit(root: Page | FrameLocator | Element, target: str, step: MacroStep) -> Element:
+    prefix, value = parse_selector(target, step.op == "check")
+    if prefix == "css":
+        return root.locator(value)
+    if prefix == "testid":
+        return root.get_by_test_id(value)
+    role = named_role(target)
+    element = _role(root, *role) if role else root.get_by_text(value, exact=True)
     if step.op != "check":
-        return _target(root, target)
-    if unsafe_check_css(target):
-        raise ValueError("Use a simple CSS selector for a UI check.")
-    element = _target(root, target)
-    if not target.startswith(("text:", "role:")):
         return element
-    if mask(target) != target:
-        raise ValueError("Use a non-sensitive selector for a UI check.")
     fields = f":is({FIELDS})"
     safe = f":not({fields}):not(:has({fields}))"
-    role = target.startswith("role:")
     if role:
         safe += ",:is(input:not([type=submit],[type=button],[type=reset]),textarea,select,[aria-label])"
     safe = f":is({safe}):not({fields} *)"
     if absence(step):
         if role:
-            excluded = _role(root, target.split(":")[1]).and_(root.locator(f":not({safe})"))
+            excluded = _role(root, role[0]).and_(root.locator(f":not({safe})"))
         else:
             excluded = root.locator(
                 "textarea,select,[contenteditable],[role=textbox],[role=spinbutton],"
@@ -133,19 +132,6 @@ async def _explicit(root: Page | FrameLocator | Element, target: str, step: Macr
         if await excluded.count():
             raise ValueError("Use a test ID or simple CSS to check absence around private fields.")
     return element.and_(root.locator(safe))
-
-
-def _target(root: Page | FrameLocator | Element, target: str) -> Element:
-    prefix, _, value = target.partition(":")
-    if prefix == "testid" and value:
-        return root.get_by_test_id(value)
-    if prefix == "text" and value:
-        return root.get_by_text(value, exact=True)
-    if prefix == "css" and value:
-        return root.locator(value)
-    if pair := named_role(target):
-        return _role(root, *pair)
-    raise ValueError("Invalid selector. Use role:button:Details, text:Details, testid:search or css:#search.")
 
 
 async def _resolve(
@@ -365,7 +351,9 @@ async def control(
     return finish(element, anchor)
 
 
-async def _matches(element: Element, value: str) -> bool:
+async def _matches(view: Snapshot, element: Element, value: str) -> bool:
+    if value in ("valid", "invalid", "retained"):
+        return await view.check_fill(element, value)
     if value in ("visible", "hidden"):
         return await element.is_visible() == (value == "visible")
     if value in ("disabled", "enabled"):
@@ -373,28 +361,22 @@ async def _matches(element: Element, value: str) -> bool:
     if value == "editable":
         return await element.is_editable()
     if value == "readonly":
-        return bool(
-            await element.evaluate(
-                "el => el.readOnly === true || el.getAttribute('aria-readonly') === 'true'"
-            )
-        )
+        script = "el => el.readOnly === true || el.getAttribute('aria-readonly') === 'true'"
+        return bool(await element.evaluate(script))
     if value in ("checked", "unchecked"):
         return await element.is_checked() == (value == "checked")
     if value in ("pressed", "expanded"):
         return await element.get_attribute("aria-" + value) == "true"
-    if re.fullmatch(r"count=[0-9]{1,9}", value):
+    if value.startswith("count="):
         return await element.count() == int(value[6:])
     if value.startswith("text="):
-        expected = value[5:].strip()
-        if not 1 <= len(expected) <= 300 or mask(expected) != expected:
-            raise ValueError("Use short, non-sensitive text for a UI check.")
         return await element.is_visible() and bool(
             await element.evaluate(
                 r"""(el, [fields, expected]) => {
                     if (el.closest(fields) || el.querySelector(fields)) throw new Error();
                     return el.innerText?.trim().replace(/\s+/g, ' ') === expected;
                 }""",
-                [FIELDS, expected],
+                [FIELDS, value[5:].strip()],
             )
         )
     raise ValueError("Invalid UI check.")
@@ -407,9 +389,7 @@ class CheckFailed(ValueError):
 async def check(
     view: Snapshot, conn: sqlite3.Connection, step: MacroStep, page_id: int, checkpoint: Checkpoint | None
 ) -> None:
-    value = opt_str(step.value) or ""
-    if opt_str(step.save_as) is not None:
-        raise ValueError("Omit save_as for a UI check.")
+    value = check_value(step)
     try:
         element, cached, _, _, chain = await _resolve(view, conn, step, page_id)
         frame = _frame(view.page, chain or "")
@@ -421,10 +401,7 @@ async def check(
             raise CheckFailed("UI check failed (target absent).")
         if checkpoint and await element.count() == 1 and await element.is_visible():
             await checkpoint.reveal(view, element, step)
-        if value in ("valid", "invalid", "retained"):
-            if await view.check_fill(element, value):
-                return
-        elif await _matches(element, value):
+        if await _matches(view, element, value):
             return
     except Error:
         raise ValueError("UI check unavailable. Verify target and readiness.") from None
