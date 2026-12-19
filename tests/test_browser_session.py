@@ -834,21 +834,27 @@ async def test_checkpoint_cannot_skip_deep_ancestors(app: Harness) -> None:
     assert not result.ok and result.screenshot_path and "obscured" in str(result.error)
 
 
-@pytest.mark.parametrize("mixed", [False, True])
+@pytest.mark.parametrize(
+    "scenario", ["mixed", "complete", "partial", "other-record", "other-revision", "other-build"]
+)
 async def test_oversized_comparison_needs_two_read_only_checkpoints(
-    app: Harness, mixed: bool, capsys: pytest.CaptureFixture[str]
+    app: Harness, scenario: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    from dokimos.core.build import running_build
     from dokimos.surface.cli import main
     from test_report import issue, record, start
 
-    run = "mixed-crop" if mixed else "read-crop"
+    mixed = scenario == "mixed"
+    run = "crop-" + scenario
     assert record(start(), run) == 0
-    token = issue(capsys, run=run)
+    expected = "First and last rows visible"
+    token = issue(capsys, run=run, expected=expected)
     assert (await app.act([HOME])).ok
     await app.page.set_content("""
         <button onclick="runs++;comparison.hidden=false">Compare</button>
         <main hidden id="comparison" style="height:1600px">
-            <div>First row</div><div style="margin-top:1500px">Last row</div>
+            <table><tr><td>First row</td></tr><tr><td style="padding-top:1500px">
+                <span>Last row</span></td></tr></table>
         </main>
         <script>let runs = 0</script>
     """)
@@ -863,19 +869,43 @@ async def test_oversized_comparison_needs_two_read_only_checkpoints(
     if mixed:
         assert "Record locked" in capsys.readouterr().err and await app.page.evaluate("runs") == 1
         return
-    token = issue(capsys, attempt=2, run=run)
+    token = issue(capsys, attempt=2, run=run, expected=expected)
     views: set[bytes] = set()
-    for label in ("First row", "Last row"):
+    labels = ("First row",) if scenario == "partial" else ("First row", "Last row")
+    for label in labels:
         if views:
+            if scenario == "other-record":
+                batch["record"] = "item2"
+            if scenario == "other-revision":
+                batch["revision"] = "def"
+            if scenario == "other-build":
+                prior = Path(".dokimos/runs", run, "report.jsonl")
+                prior.write_text(prior.read_text().replace(running_build(), "0" * 64))
             assert record(batch | dict(attempt=2), run) == 0
             token = capsys.readouterr().out.strip()
         result = await app.act([Step("check", f"text:{label}", "visible")], run_id=token, screenshot=True)
         assert result.ok and result.screenshot_path
         views.add(Path(result.screenshot_path).read_bytes())
-    assert len(views) == 2 and await app.page.evaluate("runs") == 1
+    assert len(views) == len(labels) and await app.page.evaluate("runs") == 1
+    claim = dict(
+        kind="assessment",
+        case="C0",
+        attempt=2,
+        batch=token,
+        actual=", ".join(labels),
+        decisive=scenario != "partial",
+        conclusion="match",
+    )
+    assert record(claim, run) == 0
     assert main(argv=["report", run]) == 0
     report = capsys.readouterr().out
     assert '"error":"cropped"' in report and "Uncertain action" not in report
+    assert ("## C0 PASS" if scenario == "complete" else "## C0 BLOCKED") in report
+    if scenario == "other-record":
+        legacy = Path(".dokimos/runs", run, "report.jsonl")
+        legacy.write_text(legacy.read_text().replace(',"require_same_record":true', ""))
+        assert main(argv=["report", run]) == 0
+        assert "## C0 PASS" in capsys.readouterr().out
 
 
 async def test_masked_choices_and_visible_selection(app: Harness) -> None:
@@ -1325,9 +1355,17 @@ async def test_idle_errors_stay_outside_the_next_case(app: Harness) -> None:
     quiet = await app.act([Step("wait", "css:h1")])
     assert quiet.ok and quiet.evidence and not any(quiet.evidence.values()) and not quiet.errors_observed
 
-    await app.page.evaluate(events)
-    assert (await app.reset(False)).endswith("\nunassigned_console=1 unassigned_dialog=1 unassigned_page=1")
-    assert "unassigned_" not in await app.reset(False)
+    receipts = set()
+    for _ in range(2):
+        await app.page.evaluate(events)
+        summary = await app.reset(False)
+        assert summary.endswith("\nunassigned_console=1 unassigned_dialog=1 unassigned_page=1")
+        receipt = re.search(r"reset_id=([0-9a-f]{16})\n", summary)
+        assert receipt
+        receipts.add(receipt[1])
+    assert len(receipts) == 2
+    empty = await app.reset(False)
+    assert "unassigned_" not in empty and "reset_id" not in empty
 
 
 async def test_between_batch_events(app: Harness) -> None:
@@ -1879,6 +1917,8 @@ async def test_review_clears_only_explained_activity(
     text = render()
     assert "Execution Scope BLOCKED" in text and "PASS 2" in text
     assert all(gap in text for gap in gaps)
+    assert record(dict(kind="review", counts={"unassigned_graphql": 1}), run) == 1
+    assert render() == text
     assert record(dict(kind="review", resolved=gaps), run) == 1
     assert record(dict(kind="review", resolved=["console in unknown"], evidence="Startup"), run) == 1
     assert (
@@ -3787,7 +3827,7 @@ async def test_repeated_check_keeps_both_endpoints(
 
 
 @pytest.mark.parametrize(
-    "before", ["other-case", "earlier-attempt", "other-record", "after-click", "same-case"]
+    "before", ["other-case", "earlier-attempt", "other-record", "after-click", "missing-end", "same-case"]
 )
 async def test_transition_needs_its_own_start(
     app: Harness, capsys: pytest.CaptureFixture[str], before: str
@@ -3808,7 +3848,8 @@ async def test_transition_needs_its_own_start(
     closed = Step("check", "role:button:Closed", "visible")
     opened = Step("check", "role:button:Open", "visible")
     first, last = ([click, opened], [opened]) if before == "after-click" else ([closed], [click, opened])
-    assert (await app.act(first, run_id=token, screenshot=True)).ok
+    initial = await app.act(first, run_id=token, screenshot=True)
+    assert initial.ok and initial.screenshot_path
     attempt = 2 if before == "earlier-attempt" else 1
     key = dict(case="C1", attempt=attempt)
     if source == "C0" or attempt == 2:
@@ -3817,7 +3858,9 @@ async def test_transition_needs_its_own_start(
         alias = "item2" if before == "other-record" else "item1"
         assert record(dict(kind="batch", **key, revision="abc", record=alias), before) == 0
         token = capsys.readouterr().out.strip()
-    assert (await app.act(last, run_id=token, screenshot=True)).ok
+    final = await app.act(last, run_id=token, screenshot=before != "missing-end")
+    assert final.ok and (final.screenshot_path is None) == (before == "missing-end")
+    assert final.screenshot_path != initial.screenshot_path
     claim = dict(
         kind="assessment", **key, batch=token, actual="Closed to Open", decisive=True, conclusion="match"
     )
@@ -4315,7 +4358,7 @@ async def test_resolution(app: Harness, capsys: pytest.CaptureFixture[str], extr
     assert record(dict(kind="review", resolved=["Goal?", "Which?"], evidence="User confirmed AC1")) == 0
     assert main(argv=["report", run]) == 0
     assert ("Ticket verdict PASS" in capsys.readouterr().out) != extra_page
-    assert record(dict(kind="review", counts={"unassigned_http": 1})) == 0
+    assert record(dict(kind="review", reset_id="1234567890abcdef", counts={"unassigned_http": 1})) == 0
     assert main(argv=["report", run]) == 0
     text = capsys.readouterr().out
     assert "Ticket verdict BLOCKED" in text and "## C0 PASS" in text

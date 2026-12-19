@@ -35,6 +35,7 @@ MAX_RUN = 4 * 1024 * 1024
 BATCH_PREFIX = "b."
 READ_ONLY = {"goto", "wait", "check", "scroll", "field_state"}
 RECOVERABLE = {"preflight", "wait_timeout", "cropped"}
+ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 
 
 def unique(items: list[str]) -> set[str]:
@@ -186,19 +187,14 @@ def validate(events: list[Event], event: Event) -> None:
             return
         if isinstance(event, Assessment):
             prior = for_case(events, event.case)
-            last = prior[-1] if prior else None
-            if not isinstance(last, Observation) or last.began.binding.batch != event.batch:
-                raise ValueError
-            if not same_attempt(last.began.binding, event):
+            binding = prior[-1].began.binding if prior and isinstance(prior[-1], Observation) else None
+            if not binding or binding.batch != event.batch or not same_attempt(binding, event):
                 raise ValueError
             return
         attempts = (e.attempt for e in events if isinstance(e, Decision) and e.case == event.case)
         previous = max(attempts, default=0)
         if not event.note.strip() or not event.note.isprintable() or event.attempt <= previous:
             raise ValueError
-
-
-ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 
 
 def path(run: str, create: bool) -> Path:
@@ -252,6 +248,10 @@ def journal(
 
         def append(event: Event) -> None:
             validate(events, event)
+            if isinstance(event, Review) and (event.counts or event.reset_id):
+                event.validate_reset(events)
+            if isinstance(event, Assessment):
+                event.require_same_record = True
             data = encode(run, event)
             reserve = LIMIT + 1 if isinstance(event, Began) else 0
             if os.fstat(fd).st_size + len(data) + reserve > MAX_RUN:
@@ -312,7 +312,6 @@ def grade(case: Case, d: Decision, proof: list[Observation], a: Assessment) -> s
         or first.screenshot == last.screenshot
         or not first.began.ops
         or set(first.began.ops) - {"check", "wait"}
-        or any(o.began.binding.record != first.began.binding.record for o in proof)
     ):
         return "BLOCKED"
     if d.rule == "Suggestion" and a.confirmation != Confirmation(
@@ -326,7 +325,8 @@ def grade(case: Case, d: Decision, proof: list[Observation], a: Assessment) -> s
         if ops == ["check"] and len(checks) > 1 and not (checks[0].screenshot and checks[-1].screenshot):
             return "BLOCKED"
     if any(
-        o.began.binding.revision != last.began.binding.revision
+        ((case.transition or a.require_same_record) and o.began.binding.record != last.began.binding.record)
+        or o.began.binding.revision != last.began.binding.revision
         or o.began.binding.build != last.began.binding.build
         or (o.screenshot and not image_bytes(o.screenshot))
         for o in proof

@@ -201,7 +201,10 @@ write failure. Never edit the record directly.
 
 4. Assess the actual test after its last observation, holding suggestions
    until confirmation. Use the exact last batch ID in `batch`.
-   Inspect each image for the claimed state. A path alone proves nothing.
+   Use only this case's images from one Attempt, record alias, Dokimos build
+   and application revision. Inspect each image for the claimed state. A path
+   alone proves nothing. Verify both images for a transition and every required
+   row of every table for a comparison.
    Never fill gaps from a Snapshot or report off-screen values as observed.
    Set `"decisive":false` for cropped or missing proof, a missing interval,
    a partial action or an uncertain state.
@@ -224,9 +227,15 @@ write failure. Never edit the record directly.
    Leave uncertain symptoms separate and use unknown for unclear relevance.
    Use `cause` only with separate `independent_evidence`.
 
-   Record reset counts outside cases with `{"kind":"review","counts":{"unassigned_http":1}}`.
-   Include `evidence` only when every count is explained. Never copy counts
-   already saved by the browser. Review every Attempt, including Prerequisites.
+   When `browser_reset` prints `reset_id`, record its counts once outside cases.
+   Replace `RESET_ID` and the example counts with the exact ID and counts printed
+   together in that reply.
+   `{"kind":"review","reset_id":"RESET_ID","counts":{"unassigned_http":1}}`
+   Never invent an ID or repeat a reset for evidence. Never copy counts
+   from a saved batch.
+   Include `evidence` only when every count is explained. Keep Shared Browser
+   prior activity separate in a decision note. Omit `counts` and `reset_id`
+   when resolving an existing Gap. Review every Attempt, including Prerequisites.
    Keep late HTTP errors outside the next Test Case. The recorded status
    and opaque endpoint help identify the request but cannot establish cause.
    For Gaps such as `console in BATCH_ID` or `unassigned_graphql in BATCH_ID`,
