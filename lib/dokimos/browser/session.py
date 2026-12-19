@@ -19,6 +19,7 @@ from dokimos.browser.monitors import Monitor
 from dokimos.browser.snapshot import Snapshot as View
 from dokimos.core.config import FieldRule, WorkspaceConfig, load_config
 from dokimos.core.models import Act, MacroStep, Outcome, Snapshot, StepResult, opt_str
+from dokimos.core.report import BATCH_PREFIX
 from dokimos.core.sanitize import fence, mask, private
 from dokimos.store import db
 from dokimos.store import navigation as nav
@@ -206,8 +207,8 @@ class LivePage:
                 if reason := (await self._resolve_401()) or self.health_error():
                     return Outcome(error=reason)
                 return Outcome(text=text)
-            if match := re.fullmatch(r"b\.[0-9a-f]{12}\.(.+)", cmd.run_id):
-                return await record_batch(cmd, match[1], self._act)
+            if cmd.run_id.startswith(BATCH_PREFIX):
+                return await record_batch(cmd, cmd.run_id.split(".", 2)[-1], self._act)
             return await self._act(cmd)
         finally:
             self._monitor.phase = "idle, no action started"

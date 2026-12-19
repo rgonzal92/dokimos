@@ -4,12 +4,14 @@ import re
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from time import monotonic_ns
 
 import msgspec
 
 from dokimos.core.build import running_build
 from dokimos.core.models import Act, MacroStep, Outcome, opt_str
-from dokimos.core.report import Batch, Began, Observation, journal
+from dokimos.core.report import journal
+from dokimos.core.run_events import Batch, Began, Observation
 from dokimos.store import db
 
 
@@ -76,7 +78,9 @@ def _validate_steps(steps: list[MacroStep]) -> str | None:
     return None
 
 
-async def record_batch(cmd: Act, run: str, act: Callable[[Act], Awaitable[Outcome]]) -> Outcome:
+async def record_batch(
+    cmd: Act, run: str, act: Callable[[Act], Awaitable[Outcome]], clock: Callable[[], int] = monotonic_ns
+) -> Outcome:
     try:
         with journal(run) as (events, append):
             batch = events[-1]
@@ -84,6 +88,7 @@ async def record_batch(cmd: Act, run: str, act: Callable[[Act], Awaitable[Outcom
                 raise ValueError
             began = Began(batch, db.now_ms(), [step.op for step in cmd.steps])
             append(began)
+            started = clock()
             outcome = await act(msgspec.structs.replace(cmd, run_id=run))
             result = outcome.result
             if result is None:
@@ -100,7 +105,7 @@ async def record_batch(cmd: Act, run: str, act: Callable[[Act], Awaitable[Outcom
             append(
                 Observation(
                     began,
-                    db.now_ms() - began.at,
+                    (clock() - started) // 1_000_000,
                     result.steps_completed,
                     result.matched_route,
                     result.evidence,

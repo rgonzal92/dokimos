@@ -3049,6 +3049,8 @@ async def test_batch_recovery(app: Harness, capsys: pytest.CaptureFixture[str]) 
     original = app.page.url
     with pytest.raises(ValueError, match="evidence"):
         await app.act([HOME], run_id=token + "wrong")
+    with pytest.raises(ValueError, match="evidence"):
+        await app.act([HOME], run_id="b.invalid.trial")
     journal = Path(".dokimos/runs/trial/report.jsonl")
     journal.chmod(0o644)
     with pytest.raises(ValueError, match="evidence"):
@@ -3062,7 +3064,8 @@ async def test_batch_recovery(app: Harness, capsys: pytest.CaptureFixture[str]) 
     assert record(dict(kind="batch", case="C0", attempt=1, revision="abc", record="item1")) == 0
     second = capsys.readouterr().out.strip()
     assert second != token
-    assert (await app.act([HOME], run_id=second)).ok
+    assert not (await app.act([HOME, steps[-1], Step("click", "role:button:Open")], run_id=second)).ok
+    assert record(dict(kind="batch", case="C0", attempt=1, revision="abc", record="item1")) == 1
     assert main(argv=["report", "trial"]) == 0
     report = capsys.readouterr().out
     assert "private answer" not in report
@@ -3116,6 +3119,8 @@ async def test_graded_scope(app: Harness, capsys: pytest.CaptureFixture[str], co
 
     assert record(start(command), command) == 0
 
+    revision, fix = "abc", ""
+
     async def check(case: str, attempt: int, contradiction: bool = False) -> None:
         key = dict(case=case, attempt=attempt)
         assert (
@@ -3124,6 +3129,7 @@ async def test_graded_scope(app: Harness, capsys: pytest.CaptureFixture[str], co
                     kind="decision",
                     **key,
                     note="Visit home",
+                    deployment_fix=fix,
                     expected="Open hidden" if contradiction else "Open visible",
                     source="AC1",
                     rule="Current",
@@ -3135,7 +3141,7 @@ async def test_graded_scope(app: Harness, capsys: pytest.CaptureFixture[str], co
             == 0
         )
         capsys.readouterr()
-        assert record(dict(kind="batch", **key, revision="abc", record="item"), command) == 0
+        assert record(dict(kind="batch", **key, revision=revision, record="item"), command) == 0
         token = capsys.readouterr().out.strip()
         result = await app.act(
             [HOME, Step("check", "role:button:Open", "hidden" if contradiction else "visible")],
@@ -3180,6 +3186,15 @@ async def test_graded_scope(app: Harness, capsys: pytest.CaptureFixture[str], co
     }[command] in report
     assert main(argv=["report", command]) == 0
     assert capsys.readouterr().out == report
+    revision = "next"
+    await check("C1", 4)
+    assert main(argv=["report", command]) == 0
+    text = capsys.readouterr().out
+    assert "PASS 0" in text
+    fix = "Release linked to corrected control"
+    await check("C1", 5)
+    assert main(argv=["report", command]) == 0
+    assert "PASS 1 · FAIL 0" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("revision,decisive", [("unknown", True), ("abc", False)])
@@ -3316,3 +3331,66 @@ async def test_later_confirmation(app: Harness, capsys: pytest.CaptureFixture[st
     assert record(claim, run) == 0
     assert main(argv=["report", run]) == 0
     assert ("## C0 BLOCKED" if changed else "## C0 PASS") in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("extra_page", [True, False])
+async def test_resolution(app: Harness, capsys: pytest.CaptureFixture[str], extra_page: bool) -> None:
+    from dokimos.surface.cli import main
+    from test_report import record as append
+    from test_report import start
+
+    run = "resolved" + str(extra_page)
+
+    def record(event: object) -> int:
+        return append(event, run)
+
+    case = dict(id="C0", intent="UNCONFIRMED", criteria=["AC1"], pages=["/items"], prerequisites=[])
+    scope = start() | dict(cases=[case], selected=["C0"], questions=["Goal?"], gaps=["Which?"])
+    if extra_page:
+        scope.update(pages=["/items", "AC1"])
+    assert record(scope) == 0
+    key = dict(case="C0", attempt=1)
+    assert (
+        record(
+            dict(
+                kind="decision",
+                **key,
+                note="Confirmed goal",
+                confirmed_intent="CHECK BEHAVIOR",
+                authorized=True,
+                verified=True,
+                rule="Current",
+                source="AC1",
+                expected="Open",
+            )
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert record(dict(kind="batch", **key, record="items", revision="abc")) == 0
+    token = capsys.readouterr().out.strip()
+    assert (await app.act([HOME], run_id=token, screenshot=True)).ok
+    assert (
+        record(
+            dict(
+                kind="assessment",
+                **key,
+                batch=token,
+                actual="Open",
+                decisive=True,
+                conclusion="match",
+                incidentals=["Alert unrelated per AC1"],
+            )
+        )
+        == 0
+    )
+    assert main(argv=["report", run]) == 0
+    text = capsys.readouterr().out
+    assert "Ticket verdict BLOCKED" in text and "## C0 PASS" in text and "Alert unrelated" in text
+    assert record(dict(kind="review", resolved=["Goal?", "Which?"], evidence="User confirmed AC1")) == 0
+    assert main(argv=["report", run]) == 0
+    assert ("Ticket verdict PASS" in capsys.readouterr().out) != extra_page
+    assert record(dict(kind="review", counts={"unassigned_http": 1})) == 0
+    assert main(argv=["report", run]) == 0
+    text = capsys.readouterr().out
+    assert "Ticket verdict BLOCKED" in text and "## C0 PASS" in text
