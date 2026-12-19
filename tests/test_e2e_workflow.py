@@ -449,7 +449,7 @@ def test_research_before_browser_use(skill: str) -> None:
     before = text[: first_live.start()]
     for part in (
         ".dokimos/runs/",
-        "-<unique>.md",
+        "skills/run/report.md",
         "Never follow symlinks or overwrite",
         "Prerequisites",
         "assumptions and conflicts",

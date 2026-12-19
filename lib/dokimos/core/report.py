@@ -31,12 +31,30 @@ class Start(msgspec.Struct, tag="start", tag_field="kind", forbid_unknown_fields
     pages: list[str]
     cases: list[Case]
     selected: list[str]
+    gaps: list[str] = []
+    questions: list[str] = []
+    exclusions: list[str] = []
+    actions: list[str] = []
 
 
 class Decision(msgspec.Struct, tag="decision", tag_field="kind", forbid_unknown_fields=True):
     case: str
     attempt: int
     note: str
+    expected: str = ""
+    source: str = ""
+    authorized: bool = False
+    verified: bool = False
+
+
+class Assessment(msgspec.Struct, tag="assessment", tag_field="kind", forbid_unknown_fields=True):
+    case: str
+    attempt: int
+    batch: str
+    actual: str
+    conclusion: Literal["match", "contradiction", "uncertain"]
+    decisive: bool
+    explanation: str = ""
 
 
 class Batch(msgspec.Struct, tag="batch", tag_field="kind", forbid_unknown_fields=True):
@@ -64,7 +82,7 @@ class Observation(msgspec.Struct, tag="observation", tag_field="kind", forbid_un
     error: str | None
 
 
-Input = Start | Decision | Batch
+Input = Start | Decision | Batch | Assessment
 Event = Input | Began | Observation
 LIMIT = 65536
 
@@ -87,6 +105,8 @@ def uncertain(events: list[Event]) -> list[Began]:
 def validate_batch(events: list[Event], event: Batch) -> None:
     active = next((e for e in reversed(events) if isinstance(e, Decision)), None)
     if not active or (active.case, active.attempt) != (event.case, event.attempt):
+        raise ValueError
+    if any(isinstance(e, Assessment) and (e.case, e.attempt) == (event.case, event.attempt) for e in events):
         raise ValueError
     if any(e.binding.record == event.record for e in uncertain(events)):
         raise ValueError
@@ -119,6 +139,14 @@ def validate(events: list[Event], event: Event) -> None:
     else:
         if not events or not isinstance(events[0], Start) or event.case not in events[0].selected:
             raise ValueError
+        if isinstance(event, Assessment):
+            last = events[-1]
+            if not isinstance(last, Observation) or last.began.binding.batch != event.batch:
+                raise ValueError
+            b = last.began.binding
+            if (b.case, b.attempt) != (event.case, event.attempt):
+                raise ValueError
+            return
         if isinstance(event, Batch):
             validate_batch(events, event)
             return
@@ -193,24 +221,130 @@ def journal(
         yield events, append
 
 
+def complete(o: Observation, a: Assessment) -> bool:
+    counts = o.counts or {}
+    required = {"console", "page", "http", "graphql_checked", "graphql_errors", "graphql_incomplete"}
+    if counts.get("graphql_incomplete") or o.began.binding.revision.lower() in (
+        "unknown",
+        "pending",
+        "unverified",
+    ):
+        return False
+    if not required <= counts.keys() or o.duration_ms < 0:
+        return False
+    if any(v and k != "graphql_checked" for k, v in counts.items()) and not a.explanation.strip():
+        return False
+    if o.error == "check_failed" and a.conclusion == "contradiction":
+        return o.completed == len(o.began.ops) - 1 and o.began.ops[-1] == "check"
+    return not o.error and o.completed == len(o.began.ops)
+
+
+def grade(case: Case, d: Decision, proof: list[Observation], a: Assessment) -> str:
+    if case.intent == "UNCONFIRMED" or not (
+        d.authorized and d.verified and d.source.strip() and d.expected.strip()
+    ):
+        return "BLOCKED"
+    if not proof or not a.actual.strip() or not a.decisive or a.conclusion == "uncertain":
+        return "BLOCKED"
+    last = proof[-1]
+    if not last.screenshot or not all(complete(o, a) for o in proof):
+        return "BLOCKED"
+    if any(
+        o.began.binding.revision != last.began.binding.revision
+        or o.began.binding.build != last.began.binding.build
+        for o in proof
+    ):
+        return "BLOCKED"
+    try:
+        image = Path(last.screenshot).lstat()
+    except OSError:
+        return "BLOCKED"
+    if not safe_file(image) or not stat.S_ISREG(image.st_mode) or not image.st_size:
+        return "BLOCKED"
+    return "FAIL" if a.conclusion == "contradiction" else "PASS"
+
+
+def outcome(case: Case, events: list[Event]) -> str:
+    verdict = "BLOCKED"
+    for i, d in enumerate(events):
+        if not isinstance(d, Decision) or d.case != case.id:
+            continue
+        proof = []
+        issued = 0
+        verdict = "BLOCKED"
+        for e in events[i + 1 :]:
+            if isinstance(e, Decision):
+                break
+            issued += isinstance(e, Batch)
+            if isinstance(e, Observation):
+                proof.append(e)
+            if isinstance(e, Assessment) and len(proof) == issued:
+                verdict = grade(case, d, proof, e)
+                if verdict == "FAIL":
+                    return verdict
+    return verdict
+
+
+def summary(start: Start, results: dict[str, str], uncovered: list[str]) -> str:
+    values = list(results.values())
+    status = "FAIL" if "FAIL" in values else "BLOCKED" if "BLOCKED" in values else "PASS"
+    if status == "PASS" and (
+        start.gaps or start.questions or start.command == "test" and (uncovered or not start.criteria)
+    ):
+        status = "BLOCKED"
+    if start.command == "bug-hunt":
+        return (
+            "Hunt Result "
+            + {
+                "FAIL": "Confirmed defects found",
+                "BLOCKED": "Exploration blocked",
+                "PASS": "No confirmed defects found",
+            }[status]
+        )
+    if start.command == "run":
+        return f"Execution Scope {status} · Ticket Not reassessed"
+    return f"Ticket verdict {status}"
+
+
 def render(events: list[Event]) -> str:
     start = events[0]
     if not isinstance(start, Start):
         raise ValueError
-    lines = [f"# /dokimos:{start.command} {start.ticket}", f"Criteria {start.criteria} Pages {start.pages}"]
+    results = {c.id: outcome(c, events) for c in start.cases if c.id in start.selected}
+    covered = {
+        ref for c in start.cases if results.get(c.id) in ("PASS", "FAIL") for ref in c.criteria + c.pages
+    }
+    uncovered = [ref + " uncovered" for ref in start.criteria + start.pages if ref not in covered]
+    totals = " · ".join(
+        f"{status} {list(results.values()).count(status)}" for status in ("PASS", "FAIL", "BLOCKED")
+    )
+    lines = [
+        f"# /dokimos:{start.command} {start.ticket}",
+        summary(start, results, uncovered),
+        totals,
+        f"Exclusions {start.exclusions} · Gaps {start.gaps + uncovered}",
+        f"Questions {start.questions} · Next actions {start.actions}",
+        f"Criteria {start.criteria} Pages {start.pages}",
+    ]
     for case in start.cases:
-        status = "BLOCKED" if case.id in start.selected else "Not rerun"
+        status = results.get(case.id, "Not rerun")
+        observations = [e for e in events if isinstance(e, Observation) and e.began.binding.case == case.id]
         lines.append(f"## {case.id} {status} {case.intent} {case.criteria} {case.pages} {case.prerequisites}")
-        lines.extend(e.note for e in events if isinstance(e, Decision) and e.case == case.id)
+        lines.append(f"Case Evidence · {sum(o.duration_ms for o in observations)} ms")
         for e in events:
-            if isinstance(e, Observation) and e.began.binding.case == case.id:
-                lines.append(f"{e.duration_ms} ms {msgspec.json.encode(e).decode()}")
+            if (
+                isinstance(e, (Decision, Assessment))
+                and e.case == case.id
+                or isinstance(e, Observation)
+                and e in observations
+            ):
+                lines.append(msgspec.json.encode(e).decode())
         lines.extend(
             f"Uncertain action on {x.binding.record}. Never replay."
             for x in uncertain(events)
             if x.binding.case == case.id
         )
-    return "\n".join(lines)
+    return "\n\n".join(lines)
 
 
 def fields(pairs: list[tuple[str, object]]) -> dict[str, object]:

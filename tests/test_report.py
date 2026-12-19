@@ -40,7 +40,7 @@ def test_recover_scope(capsys: pytest.CaptureFixture[str]) -> None:
     capsys.readouterr()
     assert main(argv=["report", "trial"]) == 0
     report = capsys.readouterr().out
-    assert report.count("BLOCKED") == 20
+    assert "BLOCKED 20" in report
     assert report.count("Observation pending review") == 2
     assert all(v in report for v in ("TEST-1", "AC1", "/items", "Viewer", "C19", "CHECK BEHAVIOR"))
     assert main(argv=["report", "trial"]) == 0
@@ -66,7 +66,7 @@ def test_selected_run_rejects_foreign_decisions(capsys: pytest.CaptureFixture[st
     assert main(argv=["report", "trial"]) == 0
     text = capsys.readouterr().out
     assert text.count("Not rerun") == 18
-    assert text.count("BLOCKED") == 2
+    assert "BLOCKED 2" in text
     assert text.count("Confirmed") == 1
 
 
@@ -108,3 +108,25 @@ def test_single_use(capsys: pytest.CaptureFixture[str]) -> None:
     assert token.endswith(".trial")
     assert record(dict(kind="batch", case="C0", attempt=2, revision="abc", record="item1")) == 1
     assert record(dict(kind="began", batch=token, ops=["click"], at=0)) == 1
+
+
+def test_scope_gaps(capsys: pytest.CaptureFixture[str]) -> None:
+    assert (
+        record(
+            start()
+            | {
+                "criteria": ["AC1", "AC2"],
+                "gaps": ["unknown user"],
+                "questions": ["Which user?"],
+                "actions": ["Confirm identity"],
+                "exclusions": ["B outside scope by AC1"],
+            }
+        )
+        == 0
+    )
+    assert main(argv=["report", "trial"]) == 0
+    report = capsys.readouterr().out
+    assert all(
+        x in report
+        for x in ("AC2 uncovered", "unknown user", "Which user?", "Confirm identity", "B outside scope")
+    )
