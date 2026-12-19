@@ -130,9 +130,9 @@ def source(key: dict[str, Any], raw: dict[str, list[str]]) -> dict[str, Any]:
         found["context"].extend(ticket + " " + p for p in pages(body))
         wanted["tests"].extend(ticket + " " + s for s in specs.split())
         found["tests"].extend(ticket + " " + s for s in re.findall(r"([\w-]+)\.spec\.ts", body))
-        wanted["controls"].append(control)
-        if control in raw["controls"]:
-            found["controls"].append(control)
+        wanted["controls"].extend(f"/{p} {control}" for p in key["control_pages"][ticket].split())
+    names = {row[1] for row in key["tickets"].values()}
+    found["controls"] = [c for c in raw["controls"] if c.partition(" ")[2] in names]
     result = score(wanted, found)
     reference = {
         "impact": [27, 36],
@@ -142,6 +142,10 @@ def source(key: dict[str, Any], raw: dict[str, list[str]]) -> dict[str, Any]:
         "shared": [5, 5],
         "threshold": [2, 11],
     }
+    reference["impact_candidates"] = [5, 5]
+    result["impact_candidates"] = score(
+        {"pages": ["DeviceDetails /" + p for p in key["shared"]]}, {"pages": result["impact"]["extra"]}
+    )["pages"]
     result["drift"] = {k: [v, result[k]["recall"]] for k, v in reference.items() if result[k]["recall"] != v}
     for term in ("unresolved", "unsupported", "partial:"):
         result[term] = sorted({s for lines in raw.values() for s in lines if term in s.lower()})
@@ -150,6 +154,71 @@ def source(key: dict[str, Any], raw: dict[str, list[str]]) -> dict[str, Any]:
 
 def command(*args: str, cwd: Path = ROOT) -> str:
     return subprocess.check_output(args, cwd=cwd, text=True).strip()  # noqa: S603
+
+
+def rescore(out: Path) -> dict[str, Any]:
+    from qa_score import inspect_images, review
+
+    frozen = json.loads((out / "frozen.json").read_text())
+    meta = json.loads((out / "manifest.json").read_text())
+    for name, digest in meta.get("inputs", {}).items():
+        if hashlib.sha256(frozen[name].encode()).hexdigest() != digest:
+            raise ValueError("frozen input changed")
+    key = json.loads(frozen["key.json"])
+    raw = out / "observations.json"
+    data: dict[str, Any] = {"mode": meta["mode"], "reviews": None}
+    if meta["mode"] == "source":
+        data.update(json.loads((out / "measurements.json").read_text()))
+        data["source"] = source(key, json.loads(raw.read_text()))
+    else:
+        images = inspect_images(out) if any(out.rglob("*.png")) else {}
+        data["images"] = images
+        if meta["mode"] == "browser":
+            data["scripted"] = []
+            for row in json.loads(raw.read_text()):
+                summary = {k: v for k, v in row.items() if k not in ("actions", "screens")}
+                actions = row["actions"]
+                summary["action_success"] = [sum(bool(a["ok"]) for a in actions), len(actions)]
+                cache = [item[1] for a in actions for item in a.get("cache") or []]
+                summary["reuse"] = [cache.count("reused"), len(cache)]
+                summary["passive"] = [a["evidence"] for a in actions]
+                summary["errors"] = [a["error"] for a in actions if a["error"]]
+                summary["download_contents"] = None
+                data["scripted"].append(summary)
+        else:
+            data["sessions"] = {
+                f.parent.name: json.loads(f.read_text()) for f in sorted(out.glob("*/usage.json"))
+            }
+            data["estimated_usd"] = sum(item["cost"] for item in data["sessions"].values())
+        if (out / "reviews.json").exists():
+            data["reviews"] = {}
+            for run, rows in json.loads((out / "reviews.json").read_text()).items():
+                ticket = run.startswith("0-")
+                ids = (
+                    ["104.1", "104.2", "104.3", "104.4"]
+                    if ticket
+                    else (["D1", "D2"] if run.startswith("2-") else ["devices"])
+                )
+                expected = (
+                    {k: key["cases"].get(k, "PASS") for k in ids} if run != "controls" else key["cases"]
+                )
+                for row in rows:
+                    ref = row.get("image", "")
+                    info = images.get(ref, {})
+                    row["verified_pixels"] = bool(
+                        info.get("ink_rows")
+                        and row.get("verified_pixels")
+                        and (meta["mode"] != "live" or ref.startswith(run + "/runs/"))
+                    )
+                report = review(expected, rows)
+                if run != "controls":
+                    targets = key["tickets"]["104"][0].split() if ticket else ["devices"]
+                    report["pages"] = score(
+                        {"pages": targets}, {"pages": [p for r in rows for p in r.get("pages", [])]}
+                    )
+                data["reviews"][run] = report
+    (out / "score.json").write_text(json.dumps(data, indent=2, sort_keys=True))
+    return data
 
 
 def main() -> None:
@@ -161,15 +230,18 @@ def main() -> None:
     out = args.folder.resolve()
     os.umask(0o077)
     if args.mode == "score":
+        rescore(out)
         return
     out.mkdir(parents=True)
     os.environ["DOKIMOS_CHECKOUT"] = str(ROOT)
     inputs = [SC / "key.json", *sorted(SC.glob("FLEET-*.md"))]
     frozen = {f.name: f.read_text() for f in inputs}
-    key = json.loads(frozen["key.json"])
     (out / "frozen.json").write_text(json.dumps(frozen))
     metadata = dict(
         mode=args.mode,
+        roots=[str(ROOT), str(WAY)],
+        seed="Wayline 09:00 / 5 minutes",
+        browser_mode="saved Viewer" if args.mode == "live" else "temporary",
         build=build_info(),
         browser=command("/usr/bin/chromium", "--version"),
         revisions={r.name: command("git", "rev-parse", "HEAD", cwd=r) for r in (ROOT, WAY)},
@@ -177,12 +249,22 @@ def main() -> None:
     )
     (out / "manifest.json").write_text(json.dumps(metadata, indent=2))
     raw = out / "observations.json"
+    if args.mode == "live":
+        from qa_live import trial
+
+        trial(ROOT, WAY, out, args.budget)
     if args.mode == "source":
-        command(sys.executable, str(SC / "check_source.py"), "--json", str(raw), cwd=WAY)
-        data = dict(
-            source=source(key, json.loads(raw.read_text())), synthetic=synthetic(), performance=baseline()
-        )
-        (out / "score.json").write_text(json.dumps(data, indent=2))
+        try:
+            command(sys.executable, str(SC / "check_source.py"), "--json", str(raw), cwd=WAY)
+        except subprocess.CalledProcessError:
+            if not raw.exists():
+                raise
+            print("Wayline baseline changed. Inspect score.json for differences.", file=sys.stderr)
+        data = dict(synthetic=synthetic(), performance=baseline())
+        (out / "measurements.json").write_text(json.dumps(data))
+    if args.mode == "browser":
+        command(sys.executable, str(SC / "check_browser.py"), "--json", str(raw), cwd=WAY)
+    rescore(out)
 
 
 if __name__ == "__main__":
