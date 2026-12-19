@@ -95,7 +95,22 @@ def test_reject_conflicting_fields() -> None:
 
 
 def issue(capsys: pytest.CaptureFixture[str], case: str = "C0") -> str:
-    assert record(dict(kind="decision", case=case, attempt=1, note="Viewer confirmed")) == 0
+    assert (
+        record(
+            dict(
+                kind="decision",
+                case=case,
+                attempt=1,
+                note="Viewer confirmed",
+                authorized=True,
+                verified=True,
+                source="User",
+                rule="Current",
+                expected="Open visible",
+            )
+        )
+        == 0
+    )
     capsys.readouterr()
     assert record(dict(kind="batch", case=case, attempt=1, revision="abc", record="item1")) == 0
     return capsys.readouterr().out.strip()

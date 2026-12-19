@@ -3074,7 +3074,23 @@ async def test_interrupted_batch(app: Harness, capsys: pytest.CaptureFixture[str
     from test_report import record, start
 
     assert record(start(), "interrupt") == 0
-    assert record(dict(kind="decision", case="C0", attempt=1, note="Confirmed"), "interrupt") == 0
+    assert (
+        record(
+            dict(
+                kind="decision",
+                case="C0",
+                attempt=1,
+                note="Confirmed",
+                authorized=True,
+                verified=True,
+                source="User",
+                rule="Current",
+                expected="Open visible",
+            ),
+            "interrupt",
+        )
+        == 0
+    )
     batch = dict(kind="batch", case="C0", attempt=1, revision="abc", record="item1")
     capsys.readouterr()
     assert record(batch, "interrupt") == 0
@@ -3110,6 +3126,7 @@ async def test_graded_scope(app: Harness, capsys: pytest.CaptureFixture[str], co
                     note="Visit home",
                     expected="Open hidden" if contradiction else "Open visible",
                     source="AC1",
+                    rule="Current",
                     authorized=True,
                     verified=True,
                 ),
@@ -3183,6 +3200,7 @@ async def test_inconclusive_proof(
                 note="Visit home",
                 expected="Open visible",
                 source="AC1",
+                rule="Current",
                 authorized=True,
                 verified=True,
             ),
@@ -3217,6 +3235,7 @@ async def test_shared_finding(app: Harness, capsys: pytest.CaptureFixture[str]) 
                     kind="decision",
                     **key,
                     note=f"Visit {case}",
+                    rule="Current",
                     expected="Open hidden" if case in ids[:5] else "Open visible",
                     source="AC1",
                     authorized=True,
@@ -3254,3 +3273,46 @@ async def test_shared_finding(app: Harness, capsys: pytest.CaptureFixture[str]) 
     assert report.count(".png") == 7
     assert "Exclusion C5 1234567890abcdef · Alerts outside AC1" in report
     assert "## C5 PASS" in report and "## C6 BLOCKED" in report
+
+
+@pytest.mark.parametrize("changed", ["", "revision", "checkpoint", "conditions", "expected"])
+async def test_later_confirmation(app: Harness, capsys: pytest.CaptureFixture[str], changed: str) -> None:
+    from dokimos.surface.cli import main
+    from test_report import record, start
+
+    run = "suggest" + changed
+    assert record(start("run"), run) == 0
+    key = dict(case="C0", attempt=1)
+    context = dict(revision="abc", checkpoint="Items", conditions="Viewer", expected="Open visible")
+    decision = dict(
+        kind="decision",
+        **key,
+        note="Open Items",
+        rule="Suggestion",
+        source="Design example",
+        authorized=True,
+        verified=True,
+        **context,
+    )
+    assert record(decision, run) == 0
+    capsys.readouterr()
+    assert record(dict(kind="batch", **key, revision="abc", record="item"), run) == 0
+    token = capsys.readouterr().out.strip()
+    with pytest.raises(ValueError, match="evidence"):
+        await app.act([Step("eval", value="() => window.saved=true")], run_id=token)
+    assert (await app.act([HOME], run_id=token, screenshot=True)).ok
+    assert record(dict(kind="decision", case="C1", attempt=1, note="Waiting"), run) == 0
+    if changed:
+        context[changed] = "different"
+    claim = dict(
+        kind="assessment",
+        **key,
+        batch=token,
+        actual="Open visible",
+        conclusion="match",
+        decisive=True,
+        confirmation=context,
+    )
+    assert record(claim, run) == 0
+    assert main(argv=["report", run]) == 0
+    assert ("## C0 BLOCKED" if changed else "## C0 PASS") in capsys.readouterr().out

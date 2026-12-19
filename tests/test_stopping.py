@@ -11,6 +11,7 @@ def decision(case: str, attempt: int = 1) -> dict[str, object]:
         case=case,
         attempt=attempt,
         note="Read list",
+        rule="Current",
         authorized=True,
         verified=True,
         source="AC1",

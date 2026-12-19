@@ -45,6 +45,18 @@ class Decision(msgspec.Struct, tag="decision", tag_field="kind", forbid_unknown_
     source: str = ""
     authorized: bool = False
     verified: bool = False
+    rule: Literal["Current", "Stale Case", "Gap", "Suggestion"] = "Gap"
+    revision: str = ""
+    checkpoint: str = ""
+    conditions: str = ""
+
+
+class Confirmation(msgspec.Struct, forbid_unknown_fields=True):
+    revision: str
+    checkpoint: str
+    conditions: str
+    expected: str
+    build: str = ""
 
 
 class Assessment(msgspec.Struct, tag="assessment", tag_field="kind", forbid_unknown_fields=True):
@@ -55,6 +67,7 @@ class Assessment(msgspec.Struct, tag="assessment", tag_field="kind", forbid_unkn
     conclusion: Literal["match", "contradiction", "uncertain"]
     decisive: bool
     explanation: str = ""
+    confirmation: Confirmation | None = None
     finding: str = ""
     match_basis: str = ""
     relevance: Literal["in_scope", "unrelated", "unknown"] = "in_scope"
@@ -128,6 +141,14 @@ def validate_batch(events: list[Event], event: Batch) -> None:
     active = next((e for e in reversed(events) if isinstance(e, Decision)), None)
     if not active or (active.case, active.attempt) != (event.case, event.attempt):
         raise ValueError
+    if active.rule in ("Gap", "Stale Case"):
+        raise ValueError
+    if not (active.authorized and active.verified and active.source.strip() and active.expected.strip()):
+        raise ValueError
+    if active.rule == "Suggestion" and not (
+        active.revision == event.revision and active.conditions.strip() and active.checkpoint.strip()
+    ):
+        raise ValueError
     if any(isinstance(e, Assessment) and (e.case, e.attempt) == (event.case, event.attempt) for e in events):
         raise ValueError
     if any(e.binding.record == event.record for e in uncertain(events)):
@@ -190,10 +211,33 @@ def check_stop(events: list[Event], event: Event) -> None:
         validate_batch(events, event)
 
 
+def for_case(events: list[Event], case: str) -> list[Event]:
+    return [
+        e
+        for e in events
+        if not isinstance(e, (Start, Began))
+        and (e.began.binding.case if isinstance(e, Observation) else e.case) == case
+    ]
+
+
+def validate_browser(events: list[Event], event: Began | Observation) -> None:
+    if not events or events[-1] != (event.binding if isinstance(event, Began) else event.began):
+        raise ValueError
+    if isinstance(event, Began):
+        decision = next(e for e in reversed(events) if isinstance(e, Decision))
+        if decision.rule == "Suggestion" and set(event.ops) - {
+            "goto",
+            "wait",
+            "check",
+            "scroll",
+            "field_state",
+        }:
+            raise ValueError
+
+
 def validate(events: list[Event], event: Event) -> None:
     if isinstance(event, (Began, Observation)):
-        if not events or events[-1] != (event.binding if isinstance(event, Began) else event.began):
-            raise ValueError
+        validate_browser(events, event)
     elif isinstance(event, Start):
         validate_start(events, event)
     else:
@@ -203,7 +247,8 @@ def validate(events: list[Event], event: Event) -> None:
         if isinstance(event, (Fault, Batch)):
             return
         if isinstance(event, Assessment):
-            last = events[-1]
+            prior = for_case(events, event.case)
+            last = prior[-1] if prior else None
             if not isinstance(last, Observation) or last.began.binding.batch != event.batch:
                 raise ValueError
             b = last.began.binding
@@ -300,13 +345,15 @@ def complete(o: Observation, a: Assessment) -> bool:
 
 
 def grade(case: Case, d: Decision, proof: list[Observation], a: Assessment) -> str:
-    if case.intent == "UNCONFIRMED" or not (
-        d.authorized and d.verified and d.source.strip() and d.expected.strip()
-    ):
+    if case.intent == "UNCONFIRMED":
         return "BLOCKED"
     if not proof or not a.actual.strip() or not a.decisive or a.conclusion == "uncertain":
         return "BLOCKED"
     last = proof[-1]
+    if d.rule == "Suggestion" and a.confirmation != Confirmation(
+        last.began.binding.revision, d.checkpoint, d.conditions, d.expected, last.began.binding.build
+    ):
+        return "BLOCKED"
     if not last.screenshot or not all(complete(o, a) for o in proof):
         return "BLOCKED"
     if any(
@@ -327,6 +374,7 @@ def grade(case: Case, d: Decision, proof: list[Observation], a: Assessment) -> s
 
 
 def outcome(case: Case, events: list[Event], findings: dict[str, list[str]]) -> str:
+    events = for_case(events, case.id)
     verdict = "BLOCKED"
     for i, d in enumerate(events):
         if not isinstance(d, Decision) or d.case != case.id:
@@ -434,6 +482,10 @@ def report(run: str, record: str | None) -> int:
         if len(record.encode()) > LIMIT:
             raise ValueError
         event = msgspec.convert(json.loads(record, object_pairs_hook=fields), type=Input)
+    if isinstance(event, Assessment) and event.confirmation:
+        if event.confirmation.build:
+            raise ValueError
+        event.confirmation.build = running_build()
     if isinstance(event, Batch):
         if event.batch or event.build:
             raise ValueError

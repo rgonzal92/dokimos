@@ -24,10 +24,28 @@ write failure. Never edit the record directly.
    Include redacted reproduction steps, approvals, conditions, checkpoint and
    prior observations in note. Set authorized only for permitted actions and
    verified only after checking every prerequisite. Omit unknown fields.
-   Use source only for a confirmed current rule. Leave blocked decisions ungraded.
+   For all three commands, check each shared rule against the current personally
+   approved Requirement or direct user rule once for its dependent cases. Recheck
+   on changes to source, approval, scope, role, data, settings or deployment.
+   Record the review reference in source on each dependent decision. Use rule
+   `Current` for equivalent meaning, `Gap` for revoked, conflicting or unclear
+   authority, including edited user attribution. A saved plan cannot confirm itself.
+   For changed meaning use `Stale Case`, preserve the original row and expected,
+   and propose a replacement in note (limit 10 → 20 means test 21 instead of 11).
+   Never request a batch for either blocked state. Continue independent checks
+   and consolidate replacements and questions at the end.
+
+   For a safe read-only suggestion, use rule `Suggestion`, source for the basis,
+   expected for the proposed rule, and include revision, checkpoint and verified
+   conditions before observing. Only safe goto, wait, check, scroll and field_state
+   are available. Hold its assessment until the end question. If the user confirms
+   this exact rule in this run, reverify the context and include it in assessment,
+   e.g. `"confirmation":{"expected":"Items visible","revision":"abc","checkpoint":"Items","conditions":"Viewer"}`.
+   Otherwise block or collect fresh safe proof in a new Attempt. Confirmation
+   grants neither Intent nor permission for Live Effects.
 
 ```json
-{"kind":"decision","case":"C1","attempt":1,"note":"Viewer verified, open Items read-only","expected":"Items visible","source":"AC1","authorized":true,"verified":true}
+{"kind":"decision","case":"C1","attempt":1,"rule":"Current","note":"Viewer verified, open Items read-only","expected":"Items visible","source":"AC1","authorized":true,"verified":true}
 ```
 
 3. Immediately before **each** browser_act, request a batch with the verified

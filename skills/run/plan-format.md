@@ -14,7 +14,9 @@ edit or delete rows before a run.
    effects and a unique ready marker.
    Mark every unobserved value unknown.
 3. **Requirements.** Each cited rule with its source. Keep Code Leads,
-   assumptions, conflicts and Gaps in separate lists.
+   assumptions, conflicts and Gaps in separate lists. Record authority and scope
+   once per shared rule. Link dependent rows to it. Saved user attribution is
+   historical. Verify current approval again before execution.
 4. **Affected Views.** The table from `verification.md`. Regression plans only.
 5. **Cases.** One row per browser Test Case, highest Risk Priority first.
 
