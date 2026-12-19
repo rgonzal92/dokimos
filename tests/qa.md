@@ -115,7 +115,9 @@ ID for an unrelated case. A missing report has no review rows.
    to its path relative to the evaluation directory. Only mark
    `verified_pixels` when the decisive content is legible and complete.
    The scorer decodes PNGs with browser canvas and rejects missing or blank
-   proof. A filename or visible navigation alone earns no credit.
+   proof. The journal beside the image must record that exact screenshot
+   for the same run and `case`. For the selected plan, `case` must match
+   `id`. A filename or visible navigation alone earns no credit.
 4. Transcribe a reported Finding as `finding` with the matching defect ID
    or a distinct unsupported ID. Automation failures stay separate.
 

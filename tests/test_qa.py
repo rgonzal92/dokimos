@@ -263,21 +263,72 @@ def test_trial_restricts_plan_metadata_and_report_commands(tmp_path: Path) -> No
         assert proc.returncode == code, cmd
 
 
-@pytest.mark.parametrize("status", ["missing", "interrupted", "no report", "complete", "historical"])
-def test_selected_plan_scores_only_finished_sessions(status: str) -> None:
+@pytest.mark.parametrize("historical", [False, True])
+@pytest.mark.parametrize(
+    "status",
+    [
+        "missing",
+        "interrupted",
+        "no report",
+        "other folder",
+        "other session",
+        "truncated",
+        "wrong run",
+        "wrong case",
+        "other claim",
+        "wrong image",
+        "missing case",
+        "symlink",
+        "complete",
+    ],
+)
+def test_selected_plan_scores_only_finished_sessions(tmp_path: Path, status: str, historical: bool) -> None:
+    from dokimos.core.report import encode
+    from dokimos.core.run_events import Batch, Began, Case, Decision, Event, Observation, Start
     from qa import review_runs
     from qa_live import PLAN, WORKLOAD
 
     trial = dict(plan=PLAN, workload=WORKLOAD[2:], instructions={})
     sessions: dict[str, dict[str, object]] = {}
-    if status == "historical":
+    if historical:
         del trial["instructions"]
+    if status != "missing":
         sessions["2-1"] = dict(task=WORKLOAD[2])
-    elif status != "missing":
-        sessions["2-1"] = dict(
-            task=WORKLOAD[2], complete=status != "interrupted", has_report=status != "no report"
-        )
-    image = "2-1/runs/proof/step.png"
+        if not historical or status == "interrupted":
+            sessions["2-1"]["complete"] = status != "interrupted"
+    image = "2-2/runs/proof/step.png" if status == "other session" else "2-1/runs/proof/step.png"
+    case = "D2" if status in ("wrong case", "other claim") else "D1"
+    path = ".dokimos/runs/proof/" + ("other.png" if status == "wrong image" else "step.png")
+    batch = Batch(case, 1, "abc", "item1", "b.123.proof", "sample")
+    began = Began(batch, 10, ["wait"])
+    events: list[Event] = [
+        Start("run", "", [], [], [Case(case, "CHECK BEHAVIOR", [], [], [])], [case]),
+        Decision(
+            case,
+            1,
+            "Ready",
+            expected="Visible",
+            source="User",
+            authorized=True,
+            verified=True,
+            rule="Current",
+        ),
+        batch,
+        began,
+        Observation(began, 50, 1, "/devices", {}, path, None),
+    ]
+    folder = (tmp_path / image).parent
+    folder.mkdir(parents=True)
+    if status != "no report":
+        run = "other" if status == "wrong run" else "proof"
+        report = folder / "report.jsonl"
+        if status in ("other folder", "symlink"):
+            report = folder.parent / "other/report.jsonl"
+            report.parent.mkdir()
+            if status == "symlink":
+                (folder / "report.jsonl").symlink_to(report)
+        journal = b"".join(encode(run, event) for event in events)
+        report.write_bytes(journal[:-1] if status == "truncated" else journal)
     data = dict(mode="live", sessions=sessions, images={image: {"ink_rows": 20}})
     row = dict(
         id="D1",
@@ -291,9 +342,12 @@ def test_selected_plan_scores_only_finished_sessions(status: str) -> None:
         same_run=True,
         interventions=0,
     )
-    result = review_runs(trial, {}, data, {"2-1": [row]})
+    if status != "missing case":
+        row["case"] = "D2" if status == "other claim" else "D1"
+    result = review_runs(tmp_path, trial, {}, data, {"2-1": [row]})
     assert result["2-1"]["counts"]["PASS"] == [2, 1]
-    assert result["2-1"]["autonomous"] == [int(status in ("complete", "historical")), 2]
+    credited = status == "complete" or historical and status == "missing case"
+    assert result["2-1"]["autonomous"] == [int(credited), 2]
     assert result["2-2"]["autonomous"] == [0, 2]
 
 

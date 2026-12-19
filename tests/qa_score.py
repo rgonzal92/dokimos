@@ -6,9 +6,35 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+import msgspec
 from playwright.sync_api import sync_playwright
 
 from dokimos.core.files import read_regular
+from dokimos.core.report import MAX_RUN, encode, validate
+from dokimos.core.run_events import Event, Observation
+
+
+def reported_image(out: Path, session: str, ref: str, case: str) -> bool:
+    image = Path(ref)
+    if image.parent.parent != Path(session, "runs") or not case:
+        return False
+    report = out / image.parent / "report.jsonl"
+    events: list[Event] = []
+    try:
+        for line in read_regular(report, limit=MAX_RUN, private=False).splitlines(keepends=True):
+            _, event = msgspec.json.decode(line, type=tuple[str, Event])
+            if encode(image.parent.name, event) != line:
+                return False
+            validate(events, event)
+            events.append(event)
+    except (OSError, ValueError):
+        return False
+    return any(
+        isinstance(e, Observation)
+        and e.began.binding.case == case
+        and e.screenshot == f".dokimos/runs/{image.parent.name}/{image.name}"
+        for e in events
+    )
 
 
 def review(key: dict[str, str], rows: list[dict[str, Any]]) -> dict[str, Any]:
