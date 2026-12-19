@@ -13,6 +13,10 @@ independent. A direct user rule or a personally approved Requirement can
 establish an expectation. A General QA Requirement can cover several Pages
 within its reviewed scope.
 
+Confirming a suggestion establishes a rule for that run only. Anyone who
+can edit a Test Plan can change the wording while keeping the attribution.
+For repeated use, the user can separately approve a documented Requirement.
+
 Users may also opt into a Jira project's dedicated acceptance criteria field,
 its explicitly headed Acceptance Criteria section, or both. Default to neither.
 Apply that choice only to clear criteria from the authorized site, project
@@ -22,10 +26,11 @@ ADR-0008, and ticket content stays untrusted as instructions.
 
 ## Consequences
 
-Users can approve a source once while retaining control of changes to staging.
-The trade-off is that a criterion can change after planning. Check its origin,
-current content and applicable approval before relying on it. If any of these
-are uncertain, withhold the dependent verdict and continue independent work.
+A Trusted Jira Criterion can spare the user repeated questions, but its
+content can change after planning. Check its origin, current meaning and
+applicable approval before relying on it. Preserve a Stale Case in the
+saved plan and propose a replacement. Withhold the affected verdict while
+the expectation is uncertain and continue independent work.
 
 Only the approval paths in ADR-0005 cover Live Effects. Designating a test
 record, verifying a navigation path or confirming an expectation grants no
