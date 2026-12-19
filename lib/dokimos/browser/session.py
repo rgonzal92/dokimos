@@ -14,7 +14,7 @@ from playwright.async_api import Error, Page
 from playwright.async_api import TimeoutError as BrowserTimeout
 
 from dokimos.browser import auth, locators
-from dokimos.browser._act import save_png, validate_act
+from dokimos.browser._act import record_batch, save_png, validate_act
 from dokimos.browser.monitors import Monitor
 from dokimos.browser.snapshot import Snapshot as View
 from dokimos.core.config import FieldRule, WorkspaceConfig, load_config
@@ -206,6 +206,8 @@ class LivePage:
                 if reason := (await self._resolve_401()) or self.health_error():
                     return Outcome(error=reason)
                 return Outcome(text=text)
+            if match := re.fullmatch(r"b\.[0-9a-f]{12}\.(.+)", cmd.run_id):
+                return await record_batch(cmd, match[1], self._act)
             return await self._act(cmd)
         finally:
             self._monitor.phase = "idle, no action started"

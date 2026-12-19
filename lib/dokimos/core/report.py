@@ -2,6 +2,7 @@ import fcntl
 import json
 import os
 import re
+import secrets
 import stat
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -10,6 +11,7 @@ from typing import Literal
 
 import msgspec
 
+from dokimos.core.build import running_build
 from dokimos.core.files import safe_file
 from dokimos.core.sanitize import mask
 
@@ -37,7 +39,33 @@ class Decision(msgspec.Struct, tag="decision", tag_field="kind", forbid_unknown_
     note: str
 
 
-Event = Start | Decision
+class Batch(msgspec.Struct, tag="batch", tag_field="kind", forbid_unknown_fields=True):
+    case: str
+    attempt: int
+    revision: str
+    record: str
+    batch: str = ""
+    build: str = ""
+
+
+class Began(msgspec.Struct, tag="began", tag_field="kind", forbid_unknown_fields=True):
+    binding: Batch
+    at: int
+    ops: list[str]
+
+
+class Observation(msgspec.Struct, tag="observation", tag_field="kind", forbid_unknown_fields=True):
+    began: Began
+    duration_ms: int
+    completed: int
+    route: str | None
+    counts: dict[str, int] | None
+    screenshot: str | None
+    error: str | None
+
+
+Input = Start | Decision | Batch
+Event = Input | Began | Observation
 LIMIT = 65536
 
 
@@ -47,24 +75,53 @@ def unique(items: list[str]) -> set[str]:
     return set(items)
 
 
+def uncertain(events: list[Event]) -> list[Began]:
+    completed = {
+        e.began.binding.batch
+        for e in events
+        if isinstance(e, Observation) and e.error in (None, "check_failed")
+    }
+    return [e for e in events if isinstance(e, Began) and e.binding.batch not in completed]
+
+
+def validate_batch(events: list[Event], event: Batch) -> None:
+    active = next((e for e in reversed(events) if isinstance(e, Decision)), None)
+    if not active or (active.case, active.attempt) != (event.case, event.attempt):
+        raise ValueError
+    if any(e.binding.record == event.record for e in uncertain(events)):
+        raise ValueError
+    if not ID.fullmatch(event.record) or not ID.fullmatch(event.revision):
+        raise ValueError
+
+
+def validate_start(events: list[Event], event: Start) -> None:
+    ids = unique([c.id for c in event.cases])
+    selected = unique(event.selected)
+    if events or not selected or not selected <= ids or any(not ID.fullmatch(i) for i in ids):
+        raise ValueError
+    if event.ticket and not event.ticket.isprintable():
+        raise ValueError
+    if event.command == "test" and (not event.ticket.strip() or selected != ids):
+        raise ValueError
+    criteria, pages = unique(event.criteria), unique(event.pages)
+    for c in event.cases:
+        unique(c.prerequisites)
+        if not unique(c.criteria) <= criteria or not unique(c.pages) <= pages:
+            raise ValueError
+
+
 def validate(events: list[Event], event: Event) -> None:
-    if isinstance(event, Start):
-        ids = unique([c.id for c in event.cases])
-        selected = unique(event.selected)
-        if events or not selected or not selected <= ids or any(not ID.fullmatch(i) for i in ids):
+    if isinstance(event, (Began, Observation)):
+        if not events or events[-1] != (event.binding if isinstance(event, Began) else event.began):
             raise ValueError
-        if event.ticket and not event.ticket.isprintable():
-            raise ValueError
-        if event.command == "test" and (not event.ticket.strip() or selected != ids):
-            raise ValueError
-        criteria, pages = unique(event.criteria), unique(event.pages)
-        for c in event.cases:
-            unique(c.prerequisites)
-            if not unique(c.criteria) <= criteria or not unique(c.pages) <= pages:
-                raise ValueError
+    elif isinstance(event, Start):
+        validate_start(events, event)
     else:
         if not events or not isinstance(events[0], Start) or event.case not in events[0].selected:
             raise ValueError
+        if isinstance(event, Batch):
+            validate_batch(events, event)
+            return
         if (
             not event.note.strip()
             or not event.note.isprintable()
@@ -111,7 +168,7 @@ def journal(
         flags |= os.O_CREAT | os.O_EXCL
     fd = os.open(path(run, create), flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     with os.fdopen(fd, "rb") as stream:
-        fcntl.flock(fd, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
+        fcntl.flock(fd, fcntl.LOCK_NB | (fcntl.LOCK_EX if write else fcntl.LOCK_SH))
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or not safe_file(info):
             raise PermissionError
@@ -145,6 +202,14 @@ def render(events: list[Event]) -> str:
         status = "BLOCKED" if case.id in start.selected else "Not rerun"
         lines.append(f"## {case.id} {status} {case.intent} {case.criteria} {case.pages} {case.prerequisites}")
         lines.extend(e.note for e in events if isinstance(e, Decision) and e.case == case.id)
+        for e in events:
+            if isinstance(e, Observation) and e.began.binding.case == case.id:
+                lines.append(f"{e.duration_ms} ms {msgspec.json.encode(e).decode()}")
+        lines.extend(
+            f"Uncertain action on {x.binding.record}. Never replay."
+            for x in uncertain(events)
+            if x.binding.case == case.id
+        )
     return "\n".join(lines)
 
 
@@ -158,7 +223,11 @@ def report(run: str, record: str | None) -> int:
     if record is not None:
         if len(record.encode()) > LIMIT:
             raise ValueError
-        event = msgspec.convert(json.loads(record, object_pairs_hook=fields), type=Event)
+        event = msgspec.convert(json.loads(record, object_pairs_hook=fields), type=Input)
+    if isinstance(event, Batch):
+        if event.batch or event.build:
+            raise ValueError
+        event.batch, event.build = f"b.{secrets.token_hex(6)}.{run}", running_build()
     if isinstance(event, Start):
         validate([], event)
         encode(run, event)
@@ -167,4 +236,6 @@ def report(run: str, record: str | None) -> int:
             print(render(events))
         else:
             append(event)
+            if isinstance(event, Batch):
+                print(event.batch)
     return 0
