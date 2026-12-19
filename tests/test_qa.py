@@ -132,3 +132,27 @@ def test_partial_run_has_no_total_cost(tmp_path: Path) -> None:
         (tmp_path / run / "usage.json").write_text(json.dumps({"cost": cost}))
     result = rescore(tmp_path)
     assert result["known_usd"] == 0.25 and result["estimated_usd"] is None
+
+
+def test_trial_allows_plan_metadata_only(tmp_path: Path) -> None:
+    import json
+    import subprocess
+    import sys
+
+    from qa_live import FENCE
+
+    plan = ".dokimos/plans/selected.md"
+    for cmd, code in [
+        (f"stat -c '%F %n' {tmp_path}/{plan}", 0),
+        (f"ls -l {plan}", 0),
+        (f"stat -c '%F' {plan} && ls -la .dokimos/plans/ .dokimos/runs/ 2>&1", 0),
+        ("stat -c '%F' /etc/passwd", 2),
+        (f"stat {plan} && cat x", 2),
+    ]:
+        proc = subprocess.run(  # noqa: S603 - offline trial hook
+            [sys.executable, "-IS", "-c", FENCE, "/plugin", str(tmp_path), "/data"],
+            input=json.dumps({"tool_input": {"command": cmd}}),
+            text=True,
+            timeout=5,
+        )
+        assert proc.returncode == code

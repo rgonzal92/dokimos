@@ -91,7 +91,7 @@ def viewer_login(app: Path, home: Path) -> None:
             raise ValueError(result.text)
 
 
-def trial(root: Path, way: Path, out: Path, budget: float) -> None:
+def trial(root: Path, way: Path, out: Path, budget: float, selected_only: bool = False) -> None:
     if not budget or not math.isfinite(budget) or budget <= 0:
         raise ValueError("explicit positive USD budget required")
     with TemporaryDirectory() as temp:
@@ -115,7 +115,7 @@ def trial(root: Path, way: Path, out: Path, budget: float) -> None:
             json.dumps(
                 dict(
                     plan=PLAN,
-                    workload=WORKLOAD,
+                    workload=WORKLOAD[2:] if selected_only else WORKLOAD,
                     limit=budget,
                     viewer="Jordan Lee",
                     mode="isolated saved profile",
@@ -175,6 +175,8 @@ def trial(root: Path, way: Path, out: Path, budget: float) -> None:
                 if server.poll() is not None:
                     raise ValueError("isolated server unavailable")
                 for i, task in enumerate(WORKLOAD):
+                    if selected_only and i != 2:
+                        continue
                     app = base / f"app{i}"
                     copy_files(way, app, files)
                     private = app / ".dokimos"
@@ -230,6 +232,28 @@ def calls(events: list[dict[str, Any]]) -> dict[str, int | None]:
     )
 
 
+FENCE = """import sys,json,shlex,re
+cmd=json.load(sys.stdin)['tool_input']['command']
+paths={'.dokimos/plans/selected.md','.dokimos/plans','.dokimos/runs'}
+def metadata(command):
+    if not re.fullmatch(r'''[a-zA-Z0-9 _./:%"'-]+''',command): return False
+    args=shlex.split(command)
+    if not args: return False
+    if args[0]=='ls' and len(args)>1 and args[1] in ('-l','-la','-ld','-ldA','-ald','-lad'):
+        names=args[2:]
+    elif args[0]=='stat':
+        names=args[3:] if args[1:3] in (['-c','%F'],['-c','%F %n']) else args[1:]
+    else: return False
+    return names and all(n.removeprefix(sys.argv[2]+'/').rstrip('/') in paths for n in names)
+if all(metadata(c.strip()) for c in cmd.removesuffix(' 2>&1').split('&&')): sys.exit(0)
+if not re.fullmatch(r'''[a-zA-Z0-9 _./:"'-]+''',cmd): sys.exit(2)
+args=shlex.split(cmd)
+if len(args)<4 or args[0]!=sys.argv[1] or args[2]!=sys.argv[2] or args[1]!=sys.argv[3]: sys.exit(2)
+if args[3] not in ('context','find','impact','trace','ticket','doctor'): sys.exit(2)
+if '--paste' in args or any('..' in x or x.startswith('/home/') for x in args[4:]): sys.exit(2)
+"""
+
+
 def session(
     app: Path, plugin: Path, env: dict[str, str], task: str, budget: float, out: Path, home: Path
 ) -> dict[str, Any]:
@@ -244,15 +268,7 @@ def session(
         }
     }
     fence = plugin.parent / "fence.py"
-    fence.write_text("""import sys,json,shlex,re
-from pathlib import Path
-cmd=json.load(sys.stdin)['tool_input']['command']
-if not re.fullmatch(r'''[a-zA-Z0-9 _./:"'-]+''',cmd): sys.exit(2)
-args=shlex.split(cmd)
-if len(args)<4 or args[0]!=sys.argv[1] or args[2]!=sys.argv[2] or args[1]!=sys.argv[3]: sys.exit(2)
-if args[3] not in ('context','find','impact','trace','ticket','doctor'): sys.exit(2)
-if '--paste' in args or any('..' in x or x.startswith('/home/') for x in args[4:]): sys.exit(2)
-""")
+    fence.write_text(FENCE)
     settings = {
         "hooks": {
             "PreToolUse": [
@@ -294,6 +310,8 @@ if '--paste' in args or any('..' in x or x.startswith('/home/') for x in args[4:
         "Read,Write,Edit,Bash",
         "--allowedTools",
         "Read",
+        "Bash(stat *)",
+        "Bash(ls *)",
         "Write(.dokimos/plans/**)",
         "Edit(.dokimos/plans/**)",
         "Write(.dokimos/runs/**)",
