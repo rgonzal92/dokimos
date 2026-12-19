@@ -9,7 +9,7 @@ import subprocess
 import sys
 from contextlib import closing
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import Any
 
 from benchmark_knowledge import baseline
@@ -147,17 +147,64 @@ def source(key: dict[str, Any], raw: dict[str, list[str]]) -> dict[str, Any]:
         {"pages": ["DeviceDetails /" + p for p in key["shared"]]}, {"pages": result["impact"]["extra"]}
     )["pages"]
     result["drift"] = {k: [v, result[k]["recall"]] for k, v in reference.items() if result[k]["recall"] != v}
+    missing = sorted("readThreshold " + p for p in routes if p not in ("/admin", "/insights"))
+    if result["impact"]["missing"] != missing:
+        result["drift"]["missing"] = [missing, result["impact"]["missing"]]
+    for name in ("impact_candidates", "links", "operations", "routes"):
+        if result[name]["extra"]:
+            result["drift"][name + " extra"] = result[name]["extra"]
     for term in ("unresolved", "unsupported", "partial:"):
         result[term] = sorted({s for lines in raw.values() for s in lines if term in s.lower()})
     return result
 
 
 def command(*args: str, cwd: Path = ROOT) -> str:
-    return subprocess.check_output(args, cwd=cwd, text=True).strip()  # noqa: S603
+    return subprocess.check_output(args, cwd=cwd, text=True, timeout=240).strip()  # noqa: S603 - fixed evaluation commands
+
+
+def review_runs(
+    out: Path, key: dict[str, Any], data: dict[str, Any], reviews: dict[str, Any]
+) -> dict[str, Any]:
+    from qa_score import review
+
+    reports = {}
+    for run, rows in reviews.items():
+        if run == "controls":
+            expected = key["cases"]
+            targets = []
+        else:
+            task = data["sessions"][run]["task"]
+            if task == "test FLEET-104":
+                # Numbered ticket criteria are positive requirements for the healthy fixture.
+                criteria = re.findall(r"(?m)^(\d+)\. ", data["ticket"])
+                expected = {"104." + i: "PASS" for i in criteria}
+                targets = key["tickets"]["104"][0].split()
+            elif task == "bug-hunt /devices":
+                expected = {"devices": key["cases"]["devices"]}
+                targets = ["devices"]
+            elif task.startswith("run "):
+                plan = json.loads((out / "trial.json").read_text())["plan"]
+                expected = {i: "PASS" for i in re.findall(r"(?m)^(D\d+) P\d PLANNED", plan)}
+                targets = ["devices", "explorer", "insights"]
+            else:
+                raise ValueError("unknown workload")
+        for row in rows:
+            ref = row.get("image", "")
+            info = data["images"].get(ref, {})
+            row["verified_pixels"] = bool(
+                info.get("ink_rows")
+                and row.get("verified_pixels")
+                and (data["mode"] != "live" or ref.startswith(run + "/runs/"))
+            )
+        report = review(expected, rows)
+        if targets:
+            report["pages"] = score({"pages": targets}, {"pages": report["verified_pages"]})["pages"]
+        reports[run] = report
+    return reports
 
 
 def rescore(out: Path) -> dict[str, Any]:
-    from qa_score import inspect_images, review
+    from qa_score import inspect_images
 
     frozen = json.loads((out / "frozen.json").read_text())
     meta = json.loads((out / "manifest.json").read_text())
@@ -181,43 +228,36 @@ def rescore(out: Path) -> dict[str, Any]:
                 summary["action_success"] = [sum(bool(a["ok"]) for a in actions), len(actions)]
                 cache = [item[1] for a in actions for item in a.get("cache") or []]
                 summary["reuse"] = [cache.count("reused"), len(cache)]
+                visits = [
+                    a for a in actions if a.get("op") == "goto" or (a.get("label") or "").startswith("link ")
+                ]
+                summary["navigation"] = [sum(bool(a["ok"]) for a in visits), len(visits)]
                 summary["passive"] = [a["evidence"] for a in actions]
                 summary["errors"] = [a["error"] for a in actions if a["error"]]
+                observed = "\n".join(s["observed"] for s in row.get("screens", []))
+                observed += "\n".join(summary["errors"])
+                if any(a["evidence"].get("download") for a in actions if a["evidence"]):
+                    observed += "\ndownload"
+                checks = key.get("checkpoints", {}).get(row.get("case_id"), [])
+                summary["checkpoints"] = score(
+                    {"checks": checks}, {"checks": [c for c in checks if c in observed]}
+                )["checks"]
                 summary["download_contents"] = None
                 data["scripted"].append(summary)
         else:
             data["sessions"] = {
                 f.parent.name: json.loads(f.read_text()) for f in sorted(out.glob("*/usage.json"))
             }
-            data["estimated_usd"] = sum(item["cost"] for item in data["sessions"].values())
+            known = [m["cost"] for m in data["sessions"].values() if m.get("cost") is not None]
+            data["known_usd"] = sum(known) if known else None
+            data["estimated_usd"] = sum(known) if len(known) == 6 else None
         if (out / "reviews.json").exists():
-            data["reviews"] = {}
-            for run, rows in json.loads((out / "reviews.json").read_text()).items():
-                ticket = run.startswith("0-")
-                ids = (
-                    ["104.1", "104.2", "104.3", "104.4"]
-                    if ticket
-                    else (["D1", "D2"] if run.startswith("2-") else ["devices"])
-                )
-                expected = (
-                    {k: key["cases"].get(k, "PASS") for k in ids} if run != "controls" else key["cases"]
-                )
-                for row in rows:
-                    ref = row.get("image", "")
-                    info = images.get(ref, {})
-                    row["verified_pixels"] = bool(
-                        info.get("ink_rows")
-                        and row.get("verified_pixels")
-                        and (meta["mode"] != "live" or ref.startswith(run + "/runs/"))
-                    )
-                report = review(expected, rows)
-                if run != "controls":
-                    targets = key["tickets"]["104"][0].split() if ticket else ["devices"]
-                    report["pages"] = score(
-                        {"pages": targets}, {"pages": [p for r in rows for p in r.get("pages", [])]}
-                    )
-                data["reviews"][run] = report
-    (out / "score.json").write_text(json.dumps(data, indent=2, sort_keys=True))
+            data["ticket"] = frozen["FLEET-104.md"]
+            data["reviews"] = review_runs(out, key, data, json.loads((out / "reviews.json").read_text()))
+            del data["ticket"]
+    with NamedTemporaryFile("w", dir=out, delete=False) as tmp:
+        json.dump(data, tmp, indent=2, sort_keys=True)
+    Path(tmp.name).replace(out / "score.json")
     return data
 
 
@@ -232,9 +272,11 @@ def main() -> None:
     if args.mode == "score":
         rescore(out)
         return
+    if args.mode == "live" and not args.budget:
+        parser.error("live trials require an explicit --budget in USD")
     out.mkdir(parents=True)
     os.environ["DOKIMOS_CHECKOUT"] = str(ROOT)
-    inputs = [SC / "key.json", *sorted(SC.glob("FLEET-*.md"))]
+    inputs = [SC / "key.json", SC / "source_baseline.json", *sorted(SC.glob("FLEET-*.md"))]
     frozen = {f.name: f.read_text() for f in inputs}
     (out / "frozen.json").write_text(json.dumps(frozen))
     metadata = dict(

@@ -98,3 +98,37 @@ def test_snapshot_bytes_from_host() -> None:
         {"message": {"content": [{"type": "tool_result", "tool_use_id": "x", "content": [{"text": "é"}]}]}},
     ]
     assert calls(events) == {"browser_calls": 1, "snapshots": 1, "snapshot_bytes": 2}
+
+
+def test_incomplete_review_cannot_earn_coverage() -> None:
+    from qa_score import review
+
+    bad = dict(
+        id="seeded",
+        reported="FAIL",
+        finding="other",
+        verified_pixels=True,
+        checkpoint=True,
+        passive_checked=True,
+        prerequisites=True,
+        complete=True,
+        same_run=True,
+        interventions=0,
+    )
+    report = review({"seeded": "FAIL", "D1": "PASS"}, [bad, dict(id="D1", reported="PASS")])
+    assert report["autonomous"] == [0, 2]
+    assert report["coverage"] == [1, 2]
+
+
+def test_partial_run_has_no_total_cost(tmp_path: Path) -> None:
+    import json
+
+    from qa import rescore
+
+    (tmp_path / "frozen.json").write_text(json.dumps({"key.json": "{}"}))
+    (tmp_path / "manifest.json").write_text('{"mode":"live"}')
+    for run, cost in (("0-1", 0.25), ("0-2", None)):
+        (tmp_path / run).mkdir()
+        (tmp_path / run / "usage.json").write_text(json.dumps({"cost": cost}))
+    result = rescore(tmp_path)
+    assert result["known_usd"] == 0.25 and result["estimated_usd"] is None

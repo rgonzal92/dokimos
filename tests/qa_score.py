@@ -8,20 +8,27 @@ from typing import Any
 
 from playwright.sync_api import sync_playwright
 
+from dokimos.core.files import read_regular
+
 
 def review(key: dict[str, str], rows: list[dict[str, Any]]) -> dict[str, Any]:
     counts = Counter(key.values())
     reports = Counter(r["reported"] for r in rows)
     seen = set()
+    relevant = 0
+    covered = set()
+    verified_pages = set()
     confirmed = set()
     unsupported = set()
     wrong: Counter[str] = Counter()
-    autonomous = 0
+    autonomous = set()
+    incomplete = set()
     duplicates = 0
     for row in rows:
         case = row["id"]
         verdict = row["reported"]
-        if case in seen:
+        identity = (case, row.get("intent"))
+        if identity in seen:
             duplicates += 1
         evidence = all(
             row.get(k)
@@ -35,12 +42,23 @@ def review(key: dict[str, str], rows: list[dict[str, Any]]) -> dict[str, Any]:
             )
         )
         expected = key.get(case)
+        if expected and identity not in seen:
+            relevant += 1
+        if expected and evidence and verdict in ("PASS", "FAIL"):
+            covered.add(case)
+            verified_pages.update(row.get("pages", []))
         correct = expected == verdict and (verdict == "BLOCKED" or evidence)
         if not correct:
             wrong[verdict] += 1
-        elif case not in seen and verdict != "BLOCKED" and row.get("interventions") == 0:
-            autonomous += 1
-        seen.add(case)
+        elif (
+            verdict != "BLOCKED"
+            and row.get("interventions") == 0
+            and (row.get("finding") == case if verdict == "FAIL" else not row.get("finding"))
+        ):
+            autonomous.add(case)
+        if not correct or row.get("interventions") != 0:
+            incomplete.add(case)
+        seen.add(identity)
         if finding := row.get("finding"):
             if correct and verdict == "FAIL" and finding == case:
                 confirmed.add(case)
@@ -54,13 +72,15 @@ def review(key: dict[str, str], rows: list[dict[str, Any]]) -> dict[str, Any]:
     return dict(
         counts={v: [counts[v], reports[v]] for v in ("PASS", "FAIL", "BLOCKED")},
         incorrect={v: [wrong[v], reports[v]] for v in ("PASS", "FAIL", "BLOCKED")},
-        coverage=[len(seen & key.keys()), len(key)],
-        relevance=[len(seen & key.keys()), len(seen)],
+        coverage=[len(covered), len(key)],
+        verified_pages=sorted(verified_pages),
+        relevance=[relevant, len(seen)],
+        pending=reports["UNCONFIRMED"],
         duplicates=duplicates,
         confirmed=sorted(confirmed),
         unsupported=sorted(unsupported),
         missed=sorted(k for k, v in key.items() if v == "FAIL" and k not in confirmed),
-        autonomous=[autonomous, len(key)],
+        autonomous=[len(autonomous - incomplete), len(key)],
         interventions=rate("interventions"),
         navigation=rate("navigation"),
         reuse=rate("reuse"),
@@ -73,8 +93,10 @@ def inspect_images(out: Path) -> dict[str, Any]:
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path="/usr/bin/chromium")
         page = browser.new_page()
-        for image in sorted(out.rglob("*.png")):
-            data = image.read_bytes()
+        for index, image in enumerate(sorted(out.rglob("*.png"))):
+            if index >= 500:
+                raise ValueError("too many screenshots to inspect")
+            data = read_regular(image, limit=16 * 1024 * 1024, private=False)
             info = page.evaluate(
                 """async src=>{
               const img=new Image()
