@@ -13,7 +13,7 @@ import msgspec
 from playwright.async_api import Error, FrameLocator, Page
 from playwright.async_api import Locator as Element
 
-from dokimos.browser._act import unsafe_check_css
+from dokimos.browser._act import named_role, unsafe_check_css
 from dokimos.browser._checkpoint import FIELDS, Checkpoint, disposed
 from dokimos.browser._refs import absence
 from dokimos.browser.snapshot import Snapshot
@@ -137,16 +137,14 @@ async def _explicit(root: Page | FrameLocator | Element, target: str, step: Macr
 
 def _target(root: Page | FrameLocator | Element, target: str) -> Element:
     prefix, _, value = target.partition(":")
-    if value:
-        if prefix == "testid":
-            return root.get_by_test_id(value)
-        if prefix == "text":
-            return root.get_by_text(value, exact=True)
-        if prefix == "css":
-            return root.locator(value)
-        role, _, name = value.partition(":")
-        if role.isalpha() and name.strip():
-            return _role(root, role, name)
+    if prefix == "testid" and value:
+        return root.get_by_test_id(value)
+    if prefix == "text" and value:
+        return root.get_by_text(value, exact=True)
+    if prefix == "css" and value:
+        return root.locator(value)
+    if pair := named_role(target):
+        return _role(root, *pair)
     raise ValueError("Invalid selector. Use role:button:Details, text:Details, testid:search or css:#search.")
 
 
@@ -167,10 +165,7 @@ async def _resolve(
     if target.startswith(("role:", "text:", "css:", "testid:")):
         chain = "" if scope else await _default_chain(view.page, conn, page_id, step)
         element = await _explicit(root if scope else _frame(view.page, chain), target, step)
-        info = None
-        if target.startswith("role:") and opt_str(step.save_as):
-            _, role, name = target.split(":", 2)
-            info = (role, name)
+        info = named_role(target) if opt_str(step.save_as) else None
         if scope and not checking:
             chain = await _owner_chain(element)
         return element, None, False, info, chain
