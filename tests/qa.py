@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
@@ -10,7 +11,7 @@ import sys
 from contextlib import closing
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
-from typing import Any
+from typing import Any, Literal
 
 from benchmark_knowledge import baseline
 from dokimos.core.files import read_regular
@@ -273,11 +274,20 @@ def rescore(out: Path) -> dict[str, Any]:
     return data
 
 
+def budget(value: str) -> float | Literal["unlimited"]:
+    if value == "unlimited":
+        return "unlimited"
+    amount = float(value)
+    if not math.isfinite(amount) or amount <= 0:
+        raise argparse.ArgumentTypeError("use a positive USD amount or unlimited")
+    return amount
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=["source", "browser", "live", "score"])
     parser.add_argument("folder", type=Path)
-    parser.add_argument("--budget", type=float)
+    parser.add_argument("--budget", type=budget)
     parser.add_argument("--selected-only", action="store_true")
     args = parser.parse_args()
     out = args.folder.resolve()
@@ -285,8 +295,8 @@ def main() -> None:
     if args.mode == "score":
         rescore(out)
         return
-    if args.mode == "live" and not args.budget:
-        parser.error("live trials require an explicit --budget in USD")
+    if args.mode == "live" and args.budget is None:
+        parser.error("live trials require --budget USD or --budget unlimited")
     out.mkdir(parents=True)
     os.environ["DOKIMOS_CHECKOUT"] = str(ROOT)
     inputs = [SC / "key.json", SC / "source_baseline.json", *sorted(SC.glob("FLEET-*.md"))]
