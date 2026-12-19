@@ -3779,17 +3779,31 @@ async def test_cold_rejection_consumes_batch_without_launch(
         await cold.close()
 
 
+@pytest.mark.parametrize(
+    ("run", "steps", "reason"),
+    [
+        ("preflight-ref", [HOME, Step("wait", "e1")], "snapshot_id"),
+        (
+            "preflight-css",
+            [
+                HOME,
+                Step("wait", "text:Open"),
+                Step("check", "css:table[aria-label='Minutes by interval'] tbody tr", "count=3"),
+            ],
+            "simple CSS",
+        ),
+    ],
+)
 async def test_rejected_read_can_start_a_fresh_attempt(
-    app: Harness, capsys: pytest.CaptureFixture[str]
+    app: Harness, capsys: pytest.CaptureFixture[str], run: str, steps: list[Step], reason: str
 ) -> None:
     from dokimos.surface.cli import main
     from test_report import issue, record, start
 
-    run = "preflight"
     assert record(start(), run) == 0
     token = issue(capsys, run=run)
-    invalid = await app.act([HOME, Step("wait", "e1")], run_id=token)
-    assert "snapshot_id" in str(invalid.error) and invalid.steps_completed == 0
+    invalid = await app.act(steps, run_id=token)
+    assert reason in str(invalid.error) and invalid.steps_completed == 0
     assert app.page.url == "about:blank"
     with pytest.raises(ValueError, match="evidence"):
         await app.act([HOME], run_id=token)

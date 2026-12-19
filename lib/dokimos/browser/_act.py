@@ -14,6 +14,14 @@ from dokimos.core.report import BATCH_PREFIX, READ_ONLY, journal
 from dokimos.core.run_events import Batch, Began, Observation
 from dokimos.store import db
 
+_SAFE_CSS = re.compile(
+    r"""(?:[.\w#* ,+~-]|>(?!>)|\[(?:data-[\w-]+|id|name|class|type|role|aria-label)(?:=[\w."'-]+)?\])+"""
+)
+
+
+def unsafe_check_css(target: str) -> bool:
+    return target.startswith("css:") and not _SAFE_CSS.fullmatch(target[4:])
+
 
 def save_png(run_id: str, prefix: str, png: bytes) -> str:
     runs = Path(".dokimos/runs")
@@ -59,11 +67,12 @@ def _validate_steps(steps: list[MacroStep]) -> str | None:
             return "Put goto URL in target. Omit scope and value."
         if step.op in ("back", "reload") and step != MacroStep(step.op):
             return "Use back or reload without target, value, scope or save_as."
-        if blank:
-            if step.op == "wait":
-                return "Give wait a visible target like text:Details."
-            if step.op == "press" and scope is not None:
-                return "Scoped press needs a target and a key in value."
+        if step.op == "check" and unsafe_check_css(step.target or ""):
+            return "Use a fresh Snapshot Ref or a simple CSS selector for a UI check."
+        if blank and step.op == "wait":
+            return "Give wait a visible target like text:Details."
+        if blank and step.op == "press" and scope is not None:
+            return "Scoped press needs a target and a key in value."
     return None
 
 
