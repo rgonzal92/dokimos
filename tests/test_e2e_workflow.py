@@ -507,14 +507,15 @@ def test_research_before_browser_use(skill: str) -> None:
         "Never use `save_as` or an Intent Locator there",
         "confirm its effect and inspect a fresh Snapshot before using a dependent Ref",
         "frame token printed beside the iframe in that unfiltered Snapshot",
+        '{"op":"check","target":"testid:save","value":"disabled"}',
+        "count=<N>",
+        "text=<expected>",
+        "valid, invalid and retained require the exact non-sensitive control filled in this run",
     ):
         assert rule in shared
     for rule in (
         "same batch",
         "UI Check",
-        '{"op":"check","target":"testid:save","value":"disabled"}',
-        "count=<N>",
-        "text=<expected>",
         "top-level `find` or `scope`",
         '{"op":"goto","target":"/sample"}',
         "unscoped",

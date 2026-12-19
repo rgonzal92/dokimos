@@ -31,7 +31,9 @@ def parse_selector(target: str, checking: bool) -> tuple[str, str]:
     if prefix not in ("text", "testid", "role", "css") or not value.strip():
         raise ValueError("Invalid selector. Use text:Details, testid:search or css:#search.")
     if prefix == "css" and (
-        value.rstrip().endswith(("[", "(", ",", ">")) or checking and not _SAFE_CSS.fullmatch(value)
+        value.rstrip().endswith(("[", "(", ",", ">"))
+        or (checking and not _SAFE_CSS.fullmatch(value))
+        or (not re.search(r"""['"\\:]""", value) and re.search(r"(?:^|,)\s*,|[.#](?![\w-])|\[[^][]*$", value))
     ):
         raise ValueError("Invalid selector. Use a fresh Snapshot Ref or simple CSS.")
     if checking and prefix in ("role", "text") and mask(target) != target:
@@ -45,13 +47,17 @@ def named_role(target: str) -> tuple[str, str] | None:
     return (role, name) if prefix == "role" and role in _ROLES and name.strip() else None
 
 
+def safe_identity(value: str) -> bool:
+    return len(value) <= 300 and mask(value) == value
+
+
 def check_value(step: MacroStep) -> str:
     value = opt_str(step.value) or ""
     if opt_str(step.save_as) is not None:
         raise ValueError("Omit save_as for a UI check.")
     if value.startswith("text="):
         expected = value[5:].strip()
-        if not 1 <= len(expected) <= 300 or mask(expected) != expected:
+        if not expected or not safe_identity(expected):
             raise ValueError("Use short, non-sensitive text for a UI check.")
     elif not re.fullmatch(
         r"visible|hidden|enabled|disabled|checked|unchecked|pressed|expanded|editable|readonly|"
@@ -107,8 +113,9 @@ def validate_act(cmd: Act) -> str | None:
 def _validate_step(step: MacroStep) -> None:
     op, target, value = step.op, step.target or "", opt_str(step.value)
     scope, name = opt_str(step.scope), opt_str(step.save_as)
-    if name is not None and (not name.strip() or ":" in name or REF_TOKEN.fullmatch(name)):
-        raise ValueError("Use an intent name without a colon or Snapshot Ref syntax.")
+    reserved = name and (":" in name or REF_TOKEN.fullmatch(name))
+    if name is not None and (reserved or not name.strip() or not safe_identity(name)):
+        raise ValueError("Use a short, non-sensitive intent name without a colon or Snapshot Ref syntax.")
     if op == "goto":
         if not target.strip() or (scope, name, value) != (None, None, None):
             raise ValueError("Put the goto URL in target only.")

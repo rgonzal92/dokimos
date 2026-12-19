@@ -13,14 +13,14 @@ import msgspec
 from playwright.async_api import Error, FrameLocator, Page
 from playwright.async_api import Locator as Element
 
-from dokimos.browser._act import check_value, named_role, parse_selector
+from dokimos.browser._act import check_value, named_role, parse_selector, safe_identity
 from dokimos.browser._checkpoint import FIELDS, Checkpoint, disposed
 from dokimos.browser._refs import absence
 from dokimos.browser.snapshot import Snapshot
 from dokimos.core.config import WorkspaceConfig, load_config
 from dokimos.core.files import read_allowlist
 from dokimos.core.models import Locator, MacroStep, opt_str
-from dokimos.core.sanitize import NUMBER, fence, intent_name, mask, private
+from dokimos.core.sanitize import NUMBER, fence, intent_name, private
 from dokimos.store import db
 from dokimos.store import navigation as nav
 
@@ -275,7 +275,7 @@ async def _verified(
     tree = await element.aria_snapshot_json(mode="ai", timeout=500)
     item = tree[0] if len(tree) == 1 and isinstance(tree[0], dict) else {}
     role, name = item.get("role"), item.get("name")
-    if not role or not name or len(name) > 300 or private(name) or mask(name) != name:
+    if not role or not name or not safe_identity(name) or private(name):
         raise ValueError("Cannot verify role and accessible name. Use a fresh Snapshot Ref.")
     named = _role(_frame(page, chain), role, name)
     return element.and_(named), msgspec.structs.replace(saved, aria_role=role, aria_name=name)
@@ -299,7 +299,7 @@ async def control(
             raise ValueError("Cannot save or reuse this control. Use a fresh Snapshot Ref.")
         if saved and chain and not saved.frame_chain:
             saved = msgspec.structs.replace(saved, frame_chain=chain)
-        safe = page_id and chain and len(chain) <= 300 and mask(chain) == chain and not private(chain)
+        safe = page_id and chain and safe_identity(chain) and not private(chain)
         return Control(el, saved, cached, (page_id, chain) if safe and chain else None)
 
     learning = ref_info is not None and step.op in {"click", "fill", "select"}
@@ -343,7 +343,7 @@ async def control(
         role, name = "button", live
     if not intent or not (test_id or selector or (role and name)):
         return finish(element, None)
-    if any(mask(s) != s or len(s) > 300 for s in (intent, chain, test_id, selector, name) if s):
+    if not all(safe_identity(s) for s in (intent, chain, test_id, selector, name) if s):
         raise ValueError("Unsafe control identity.")
     anchor = Locator(page_id, intent, chain, test_id, role or None, name or None, selector)
     if counted and name:

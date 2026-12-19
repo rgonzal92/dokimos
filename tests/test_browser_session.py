@@ -657,6 +657,11 @@ async def test_bad_selector_or_check_never_reaches_first_input(app: Harness) -> 
         Step("check", "css:input[value=private]", "count=0"),
         Step("check", "css:   ", "count=0"),
         Step("wait", "css:["),
+        *(
+            step
+            for target in ("css:#", "css:.", "css:button,,input", "css:[id", "css:[id=")
+            for step in (Step("check", target, "visible"), Step("wait", target))
+        ),
         Step("fill", "testid:", "private"),
         Step("select", "text: ", "private"),
         Step("press", "bad:private", "Tab"),
@@ -665,6 +670,8 @@ async def test_bad_selector_or_check_never_reaches_first_input(app: Harness) -> 
         Step("wait", button, scope=frame),
         Step("hover", frame),
         Step("check", "text:Open", "visible", save_as="private"),
+        Step("wait", "css:#note", save_as="x" * 301),
+        Step("wait", "css:#note", save_as="password=private"),
         *(
             Step("check", "text:Open", value)
             for value in (
@@ -683,6 +690,8 @@ async def test_bad_selector_or_check_never_reaches_first_input(app: Harness) -> 
         assert result.steps_completed == 0 and result.error and "private" not in str(result), bad
         assert not result.screenshot_path and result.check_failed is msgspec.UNSET
     assert not await app.page.locator("dialog").is_visible()
+    await app.page.set_content('<button title="A,,B">Open</button>')
+    assert (await app.act([Step("wait", """css:button[title="A,,B"]:has-text('Open')""")])).ok
 
 
 async def test_snapshots_actions_and_storage(app: Harness) -> None:
@@ -2782,6 +2791,25 @@ async def test_report_cannot_capture_field_state(
     report = capsys.readouterr().out
     assert "## C0 BLOCKED" in report and "0 captures" in report and "hidden-sentinel" not in report
     assert not list(Path(".dokimos/runs/trial").glob("*.png"))
+
+
+async def test_unlisted_field_or_frame_allows_fresh_read(
+    numbers: Harness, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from dokimos.surface.cli import main
+    from test_report import issue, record, start
+
+    assert record(start("run")) == 0
+    for attempt, token in enumerate(("f1", "e999"), 1):
+        sid = snapshot_id_of(await numbers.snapshot())
+        batch = issue(capsys, attempt=attempt)
+        failed = await numbers.act([Step("field_state", token)], snapshot_id=sid, run_id=batch)
+        assert not failed.ok and failed.steps_completed == 0 and not failed.screenshot_path
+        assert main(argv=["report", "trial"]) == 0
+        report = capsys.readouterr().out
+        assert report.count('"error":"preflight"') == attempt and "Uncertain action" not in report
+    fresh = issue(capsys, attempt=3)
+    assert (await numbers.act([Step("field_state", await number_ref(numbers))], run_id=fresh)).ok
 
 
 async def test_field_pin_drift_and_ambiguity(numbers: Harness) -> None:
