@@ -24,6 +24,15 @@ write failure. Never edit the record directly.
    Include redacted reproduction steps, approvals, conditions, checkpoint and
    prior observations in note. Set authorized only for permitted actions and
    verified only after checking every prerequisite. Omit unknown fields.
+   On a blank page, verify identity and readiness with a separate Attempt
+   on the first selected case. Use rule `Prerequisite`, `authorized:true` only
+   for approved read-only access, `verified:false`, source for the setup
+   requirement and expected for the role and Agency. Request a batch as in
+   step 3 with revision `pending` if unknown. Only safe goto, wait, check,
+   scroll and field_state are allowed. This Attempt never earns a verdict.
+   Stop on identity mismatch. Once verified, start a new Attempt with
+   `Current`, the confirmed expectation and fresh evidence for the actual test.
+
    For all three commands, check each shared rule against the current personally
    approved Requirement or direct user rule once for its dependent cases. Recheck
    on changes to source, approval, scope, role, data, settings or deployment.

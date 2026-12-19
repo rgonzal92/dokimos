@@ -39,7 +39,7 @@ class Decision(
     source: str = ""
     authorized: bool = False
     verified: bool = False
-    rule: Literal["Current", "Stale Case", "Gap", "Suggestion"] = "Gap"
+    rule: Literal["Current", "Stale Case", "Gap", "Suggestion", "Prerequisite"] = "Gap"
     revision: str = ""
     checkpoint: str = ""
     conditions: str = ""

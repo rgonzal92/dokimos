@@ -3394,3 +3394,50 @@ async def test_resolution(app: Harness, capsys: pytest.CaptureFixture[str], extr
     assert main(argv=["report", run]) == 0
     text = capsys.readouterr().out
     assert "Ticket verdict BLOCKED" in text and "## C0 PASS" in text
+
+
+async def test_read_only_prerequisite(app: Harness, capsys: pytest.CaptureFixture[str]) -> None:
+    from dokimos.surface.cli import main
+    from test_report import record, start
+
+    run = "prereq"
+    assert record(start(), run) == 0
+    key = dict(case="C0", attempt=1)
+    decision = dict(
+        kind="decision",
+        **key,
+        note="Check role",
+        rule="Prerequisite",
+        source="Plan",
+        expected="Viewer",
+        verified=False,
+    )
+    assert record(decision, run) == 0
+    batch = dict(kind="batch", **key, revision="abc", record="session")
+    assert record(batch, run) == 1
+    assert record(decision | dict(attempt=2, authorized=True), run) == 0
+    capsys.readouterr()
+    assert record(batch | dict(attempt=2), run) == 0
+    token = capsys.readouterr().out.strip()
+    with pytest.raises(ValueError, match="evidence"):
+        await app.act([Step("click", "role:button:Open")], run_id=token)
+    assert (await app.act([HOME], run_id=token, screenshot=True)).ok
+    assert (
+        record(
+            dict(
+                kind="assessment",
+                case="C0",
+                attempt=2,
+                batch=token,
+                actual="Viewer",
+                conclusion="match",
+                decisive=True,
+            ),
+            run,
+        )
+        == 0
+    )
+    assert main(argv=["report", run]) == 0
+    assert "## C0 BLOCKED" in capsys.readouterr().out
+    assert record(decision | dict(attempt=3, rule="Current", authorized=True, verified=True), run) == 0
+    assert record(batch | dict(attempt=3), run) == 0

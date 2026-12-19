@@ -55,7 +55,9 @@ def validate_batch(events: list[Event], event: Batch) -> None:
         raise ValueError
     if active.rule in ("Gap", "Stale Case"):
         raise ValueError
-    if not (active.authorized and active.verified and active.source.strip() and active.expected.strip()):
+    if not active.verified and active.rule != "Prerequisite":
+        raise ValueError
+    if not (active.authorized and active.source.strip() and active.expected.strip()):
         raise ValueError
     if active.rule == "Suggestion" and not (
         active.revision == event.revision and active.conditions.strip() and active.checkpoint.strip()
@@ -137,7 +139,7 @@ def validate_browser(events: list[Event], event: Began | Observation) -> None:
         raise ValueError
     if isinstance(event, Began):
         decision = next(e for e in reversed(events) if isinstance(e, Decision))
-        if decision.rule == "Suggestion" and set(event.ops) - {
+        if decision.rule in ("Suggestion", "Prerequisite") and set(event.ops) - {
             "goto",
             "wait",
             "check",
@@ -278,7 +280,7 @@ def complete(o: Observation, a: Assessment) -> bool:
 
 
 def grade(case: Case, d: Decision, proof: list[Observation], a: Assessment) -> str:
-    if case.intent == "UNCONFIRMED" and not d.confirmed_intent:
+    if d.rule == "Prerequisite" or (case.intent == "UNCONFIRMED" and not d.confirmed_intent):
         return "BLOCKED"
     if not proof or not a.actual.strip() or not a.decisive or a.conclusion == "uncertain":
         return "BLOCKED"
