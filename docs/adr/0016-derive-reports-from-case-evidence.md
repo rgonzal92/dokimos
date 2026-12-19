@@ -10,10 +10,16 @@ or a later successful check.
 ## Decision
 
 Keep one private, append-only record of decisions and observations per run.
-Identify the Test Case, attempt, expectation and source, verified conditions,
-application revision and checkpoint. Link the observed result, screenshot
-and passive error counts. Record any interpretation separately so a reader
-can tell which conclusions required judgment.
+For each Attempt, record the Test Case, expectation and source, verified
+conditions, revision, checkpoint, timing, actual result and passive error
+counts. Record interpretations separately so a reader can tell which
+conclusions required judgment.
+
+Capture the first and final successes, distinct states and each failure
+or unexpected state when safe. For identical intermediate successes, keep
+the structured observations. Every PASS or FAIL needs a decisive screenshot
+from that case. Visual claims need images showing the specific behavior.
+Never repeat an action to replace missing evidence.
 
 Derive the Run Report, totals and verdicts from that record. Preserve the
 original failure when later evidence arrives. If the user confirms an
@@ -22,16 +28,37 @@ it directly answers the confirmed expectation in the same run, Dokimos
 build, application revision and verified conditions. Previous runs provide
 leads only.
 
+If a deployment changes mid-run, keep each observation tied to its original
+revision. A completed check can still count in that run only with evidence
+that every component and condition it depended on remains unchanged. This
+avoids repeating unaffected checks while keeping uncertainty visible.
+
 ## Consequences
 
-The Test Plan stays editable. Report generation must handle incomplete
-records and missing evidence without inventing outcomes or replaying actions.
-A confirmed in-scope failure takes precedence. An overall ticket PASS
-requires at least one eligible check, passing evidence for every required
-check and no unresolved Gaps. Otherwise the ticket is BLOCKED. An Exclusion
-needs evidence and adds no coverage. A Hunt Result describes only the
-exploration performed.
+Only `/dokimos:test` assesses the current Ticket Scope and issues a ticket
+verdict. A saved Test Plan can be edited or become outdated. A standalone
+`/dokimos:run` therefore grades only its Execution Scope, even when every
+row runs. Record that scope before testing. For a linked ticket, report
+“Not reassessed” and leave earlier verdicts in their original reports.
 
-This adds a small record format to maintain. In return, the same evidence
-produces the same decisions and totals, and rebuilding a report needs no
-browser access. Existing reports remain readable without regrading them.
+Count each Test Case once. A confirmed in-scope failure gives FAIL even
+after a successful retry on the same revision. A new deployment can earn
+PASS in the same run when Deployment Evidence links it to the correction,
+fresh Case Evidence verifies the fix and every other required check passes.
+Show both the original failure and the verified correction.
+
+A ticket PASS requires at least one eligible check, passing evidence for
+every required check and no unresolved Gaps. If neither PASS nor FAIL is
+established, the ticket is BLOCKED. An Exclusion needs evidence and adds
+no coverage. A Hunt Result describes only the exploration performed.
+
+One Finding can explain multiple failed Test Cases. A focused recheck can
+pass while that Finding remains active because other affected behaviors
+still need verification. Keep the evidence for each behavior and require
+fresh verification of all distinct behaviors before marking the Finding
+VERIFIED FIXED. A confirmed recurrence in any one of them reopens it.
+
+An interruption or missing evidence cannot narrow the original scope or
+trigger an automatic replay. Maintaining a structured record lets us
+rebuild consistent reports without browser access or changes to Finding
+Status. Existing reports remain readable without regrading them.

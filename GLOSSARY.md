@@ -100,9 +100,21 @@ clipped, `ticket` shows it in pages of Fenced Output.
 with **Affected Views** for regression testing. A plan grants no approval
 and provides no evidence of execution.
 
+**Execution Scope**: The **Test Cases** requested for this run, including
+any that cannot proceed. For a standalone **Test Plan** run, this covers
+the supplied plan or the selected cases within it.
+
+**Ticket Scope**: The current requirements and affected behavior that a
+ticket verdict must cover. Editing a **Test Plan** or selecting fewer
+**Test Cases** leaves that scope unchanged.
+
 **Test Case**: One planned check with an intent, source, steps, an expected
 result and a status of PLANNED, UNCONFIRMED or BLOCKED. A run ends it as PASS,
 FAIL (the verdict) or BLOCKED. _Avoid_: scenario, test (for a single row)
+
+**Attempt**: One execution of a **Test Case** under recorded conditions.
+Several attempts can inform one case verdict without increasing the number
+of cases tested.
 
 **Case Intent**: The goal for one Test Case. REPRODUCE checks a symptom, VERIFY
 FIX checks a deployed correction and CHECK BEHAVIOR checks a rule. UNCONFIRMED
@@ -133,9 +145,12 @@ Unconfirmed Case only when a plan uses it, and never counts as a Requirement.
 _Avoid_: suggested criterion, derived requirement
 
 **Unconfirmed Case**: A **Test Case** whose suggested expectation has a stated
-basis and awaits user confirmation. Confirmation makes the user the source of
-the expectation, and PASS or FAIL still requires complete **Case Evidence**
-from the same run.
+basis and awaits user confirmation. Confirmation establishes the expectation
+for this run only, and PASS or FAIL still requires current **Case Evidence**.
+
+**Stale Case** (planned): A saved **Test Case** whose expected result no
+longer matches the applicable rule. A change in wording alone leaves the
+case valid if the rule still applies and its authority remains current.
 
 **Affected Views**: The table in a regression plan linking each changed rule,
 through its code path, to every view that shows it and the Test Case that checks
@@ -154,9 +169,15 @@ individual **Test Case** verdicts and an overall ticket verdict.
 actual result, a screenshot and passive error counts. _Avoid_: proof (except as
 the plan column name)
 
-**Finding**:
-A local record of a confirmed defect, its symptoms and available evidence.
-_Avoid_: bug, issue
+**Finding**: A local record of one confirmed defect that may affect several
+**Pages** and **Test Cases**, each with its own evidence. Discovery during
+a ticket check alone establishes neither relevance to **Ticket Scope** nor
+cause. _Avoid_: bug, issue
+
+**Finding Status** (planned): The latest verified state of a local **Finding**.
+OPEN means a confirmed defect awaits verification of a fix, VERIFIED FIXED
+means every distinct affected behavior passed under the original failure
+conditions, and REOPENED means the same defect was confirmed again.
 
 ## Browser control
 
