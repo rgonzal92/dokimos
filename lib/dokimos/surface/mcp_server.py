@@ -46,56 +46,33 @@ ASK = "Per user /dokimos:test or /dokimos:bug-hunt."
 ASK_FIRST = ASK + " Record prerequisites."
 
 
-def tool(name: str, description: str, *required: str, **properties: Any) -> dict[str, Any]:
+_TYPES = {
+    "steps": STEPS,
+    "mode": MAP_MODES,
+    **dict.fromkeys(("max_lines", "page", "top", "source"), INT),
+    **dict.fromkeys(
+        ("burst", "screenshot", "snapshot", "info_only", "reload_auth", "files", "details"), BOOL
+    ),
+}
+
+
+def tool(name: str, description: str, fields: str, *required: str) -> dict[str, Any]:
+    properties = {field: _TYPES.get(field, STRING) for field in fields.split()}
     needed = {"required": list(required)} if required else {}
     schema = {"type": "object", **needed, "properties": properties}
     return {"name": name, "description": description, "inputSchema": schema}
 
 
 TOOLS = [
-    tool(
-        "browser_act",
-        ASK_FIRST,
-        "steps",
-        steps=STEPS,
-        run_id=STRING,
-        burst=BOOL,
-        screenshot=BOOL,
-        snapshot=BOOL,
-        snapshot_id=STRING,
-        scope=STRING,
-        find=STRING,
-    ),
-    tool(
-        "browser_snapshot",
-        ASK_FIRST,
-        scope=STRING,
-        cursor=STRING,
-        max_lines=INT,
-        find=STRING,
-        info_only=BOOL,
-        snapshot_id=STRING,
-    ),
+    tool("browser_act", ASK_FIRST, "steps run_id burst screenshot snapshot snapshot_id scope find", "steps"),
+    tool("browser_snapshot", ASK_FIRST, "scope cursor max_lines find info_only snapshot_id"),
     # The setup skill explains what reset closes and asks first.
-    tool("browser_reset", ASK, reload_auth=BOOL),
+    tool("browser_reset", ASK, "reload_auth"),
     tool(
         "map_query",
         ASK_FIRST,
+        "mode target focus gaps setting criterion cite page top source files details reason after",
         "mode",
-        mode=MAP_MODES,
-        target=STRING,
-        focus=STRING,
-        gaps=STRING,
-        setting=STRING,
-        criterion=STRING,
-        cite=STRING,
-        page=INT,
-        top=INT,
-        source=INT,
-        files=BOOL,
-        details=BOOL,
-        reason=STRING,
-        after=STRING,
     ),
 ]
 
