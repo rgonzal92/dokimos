@@ -71,7 +71,11 @@ def _init() -> None:
         print("Workspace ready. Review .dokimos/config.toml before the doctor check.")
 
 
-def _audit() -> int:
+def _local_report(args: argparse.Namespace) -> int:
+    if args.command == "report":
+        from dokimos.core.report import report
+
+        return report(args.run, args.record)
     try:
         files, pages, controls, hits, repairs, regressed = db.inventory(DATABASE)
     except FileNotFoundError:
@@ -265,6 +269,9 @@ def _parser(prog: str, *, auth_only: bool) -> tuple[argparse.ArgumentParser, arg
 
 
 def _planning_commands(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    report = commands.add_parser("report", help="Render a private run or append redacted JSON")
+    report.add_argument("run")
+    report.add_argument("--record")
     ticket = commands.add_parser("ticket", help="Read a full ticket one page at a time")
     ticket.add_argument("key")
     ticket.add_argument("--page", type=int, default=1)
@@ -416,8 +423,8 @@ def main(prog: str = "dokimos", argv: Sequence[str] | None = None) -> int:
                 (warnings if reading_warnings else parser).error(answer.text)
             print(answer.text, file=sys.stdout if answer.outcome == "ok" else sys.stderr)
             return int(answer.outcome != "ok")
-        if args.command == "audit":
-            return _audit()
+        if args.command in ("audit", "report"):
+            return _local_report(args)
         if args.command == "finding":
             return _finding.run(args, DATABASE)
         from dokimos.core.config import load_config
