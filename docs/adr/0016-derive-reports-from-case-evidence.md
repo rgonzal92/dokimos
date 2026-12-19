@@ -88,3 +88,22 @@ and after the change, both in the same Attempt. Begin with a read-only
 check or wait and keep the same record alias throughout. A reviewer must
 still verify that the images show both states. Older journals omit the
 flag and retain their original evidence rules.
+
+## Amendment on reset activity and comparisons
+
+A local browser reset with unassigned activity prints a random `reset_id`
+of 16 lowercase hexadecimal characters beside its counts. A new review with
+counts must use that ID once per run. The report command checks the format
+and prior use of the ID. The reviewer checks the counts against the reply.
+Two resets can have identical counts. Matching counts alone cannot identify
+a duplicate or explain a Gap. Batch observations already contain their
+counts, and Shared Browser prior activity stays separate. Older reviews
+without an ID remain readable with their original Gaps. Never rewrite them
+or infer an ID from the counts.
+
+Keep every observation used for one verdict within the same Test Case,
+Attempt, record alias, Dokimos build and application revision. Dokimos sets
+`require_same_record` on every new assessment. Without this marker, older
+assessments keep the original rule that only transitions require a single
+alias. A reviewer must verify that the images show every required row of
+each compared table.

@@ -501,7 +501,9 @@ async def test_swap_stops_and_prior_activity() -> None:
             await context.new_page()
             assert "Popup" in (await b.call(Request("snapshot"))).error
             for _ in range(3):
-                assert not (await b.call(Request("reset"))).error
+                await session.page.evaluate("console.error('idle')")
+                reset = await b.call(Request("reset"))
+                assert not reset.error and PRIOR in reset.text and "reset_id" not in reset.text
                 assert len(context.pages) == 1 and session.page.url == "about:blank"
                 assert not host.stopped()
                 assert len(context._impl_obj.listeners("page")) == 1

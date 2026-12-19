@@ -10,7 +10,7 @@ from collections.abc import Callable
 from contextlib import AsyncExitStack
 from itertools import count
 from pathlib import Path
-from secrets import randbits
+from secrets import randbits, token_hex
 from typing import Literal, NamedTuple, Protocol
 
 from playwright.async_api import Error, Page
@@ -215,7 +215,7 @@ class Browser:
         self._blocked = None
         if not self._pending_unassigned:
             return ""
-        pending = "\n" + activity_summary(self._pending_unassigned)
+        pending = f"\nreset_id={token_hex(8)}\n{activity_summary(self._pending_unassigned)}"
         self._pending_unassigned.clear()
         return pending
 

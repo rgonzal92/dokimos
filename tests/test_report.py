@@ -98,8 +98,45 @@ def test_reject_conflicting_fields() -> None:
     assert main(argv=["report", "trial", "--record", '{"ticket":"OTHER",' + json.dumps(start())[1:]]) == 1
 
 
+def test_reset_counts_once_per_reset(capsys: pytest.CaptureFixture[str]) -> None:
+    assert record(start()) == 0
+    counts = dict(kind="review", counts={"unassigned_http": 1})
+    first = counts | dict(reset_id="1234567890abcdef")
+    assert record(counts) == 1
+    assert "reset_id" in capsys.readouterr().err
+    assert record(counts | dict(reset_id="invalid")) == 1
+    assert record(first | dict(counts={})) == 1
+    assert record(first | dict(counts={"http": 1})) == 1
+    assert record(first | dict(counts={"unassigned_http": -1})) == 1
+    assert record(first) == 0
+    assert record(first | dict(evidence="Explained")) == 1
+    assert record(first | dict(reset_id="abcdef1234567890")) == 0
+    assert main(argv=["report", "trial"]) == 0
+    text = capsys.readouterr().out
+    assert text.count('"unassigned_http":1') == text.count("Unexplained reset activity") == 2
+
+
+def test_legacy_reset_gaps_survive_render_and_append(capsys: pytest.CaptureFixture[str]) -> None:
+    assert record(start()) == 0
+    with Path(".dokimos/runs/trial/report.jsonl").open("ab") as stream:
+        stream.write(b'["trial",{"kind":"review","counts":{"unassigned_http":1}}]\n' * 2)
+    assert main(argv=["report", "trial"]) == 0
+    original = capsys.readouterr().out
+    assert "reset_id" not in original and original.count("Unexplained reset activity") == 2
+    assert main(argv=["report", "trial"]) == 0
+    assert capsys.readouterr().out == original
+    assert record(dict(kind="review", counts={"unassigned_http": 1}, reset_id="abcdef1234567890")) == 0
+    assert main(argv=["report", "trial"]) == 0
+    assert capsys.readouterr().out.count("Unexplained reset activity") == 3
+
+
 def issue(
-    capsys: pytest.CaptureFixture[str], case: str = "C0", *, attempt: int = 1, run: str = "trial"
+    capsys: pytest.CaptureFixture[str],
+    case: str = "C0",
+    *,
+    attempt: int = 1,
+    run: str = "trial",
+    expected: str = "Open visible",
 ) -> str:
     assert (
         record(
@@ -112,7 +149,7 @@ def issue(
                 verified=True,
                 source="User",
                 rule="Current",
-                expected="Open visible",
+                expected=expected,
             ),
             run,
         )

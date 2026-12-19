@@ -3,6 +3,8 @@ from typing import Literal
 
 import msgspec
 
+from dokimos.core import SettingsError
+
 Intent = Literal["REPRODUCE", "VERIFY FIX", "CHECK BEHAVIOR"]
 
 
@@ -69,6 +71,7 @@ class Assessment(_AttemptEvent, tag="assessment"):
     exclusion: str = ""
     cause: str = ""
     independent_evidence: str = ""
+    require_same_record: bool = False
 
     def __post_init__(self) -> None:
         if any(not item.strip() or not item.isprintable() for item in self.incidentals):
@@ -118,6 +121,15 @@ class Review(msgspec.Struct, tag="review", tag_field="kind", forbid_unknown_fiel
     resolved: list[str] = []
     evidence: str = ""
     counts: dict[str, int] = {}
+    reset_id: str = ""
+
+    def validate_reset(self, events: list["Event"]) -> None:
+        if not self.counts or any(not k.startswith("unassigned_") or n <= 0 for k, n in self.counts.items()):
+            raise SettingsError("Copy only the unassigned counts from browser_reset.")
+        if not re.fullmatch("[0-9a-f]{16}", self.reset_id):
+            raise SettingsError("Use the reset_id from browser_reset. Never copy saved batch counts.")
+        if any(isinstance(e, Review) and e.reset_id == self.reset_id for e in events):
+            raise SettingsError("Reset already recorded. Review the report without repeating the reset.")
 
 
 Input = Review | Start | Decision | Batch | Assessment | Fault
