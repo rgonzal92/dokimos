@@ -5,12 +5,13 @@ from __future__ import annotations
 import asyncio
 import os
 import sqlite3
+from collections import Counter
 from collections.abc import Callable
 from contextlib import AsyncExitStack
 from itertools import count
 from pathlib import Path
 from secrets import randbits
-from typing import TYPE_CHECKING, Literal, NamedTuple, Protocol
+from typing import Literal, NamedTuple, Protocol
 
 from playwright.async_api import Error, Page
 
@@ -18,12 +19,10 @@ from dokimos.browser import auth
 from dokimos.browser._act import validate_act
 from dokimos.browser.monitors import activity_summary
 from dokimos.browser.session import SAVED_EXPIRY, TAB_STOP, LivePage
+from dokimos.browser.shared import Client, Reply, Request
 from dokimos.core.config import WorkspaceConfig, load_config
 from dokimos.core.models import Act, Command, Outcome, Reset, Snapshot, StepResult
 from dokimos.store import db
-
-if TYPE_CHECKING:
-    from dokimos.browser.shared import Reply, Request
 
 RESET_FAILED = "Reset failed. Get approval before retrying browser_reset."
 TEMP_EXPIRY = "Temporary browser. Check saved sign-in."
@@ -66,12 +65,6 @@ class SharedTransport(Protocol):
     def close(self) -> None: ...
 
 
-def _default_shared(cfg: WorkspaceConfig, build: str) -> SharedTransport:
-    from dokimos.browser.shared import Client
-
-    return Client(cfg, build)
-
-
 class Browser:
     """Unified BrowserPort managing local browser lifecycle and shared-owner routing."""
 
@@ -81,7 +74,7 @@ class Browser:
         build: str = "",
         *,
         load_cfg: Callable[[], WorkspaceConfig] = load_config,
-        make_shared: Callable[[WorkspaceConfig, str], SharedTransport] = _default_shared,
+        make_shared: Callable[[WorkspaceConfig, str], SharedTransport] = Client,
         driver: auth.BrowserDriver = auth.DEFAULT_DRIVER,
     ) -> None:
         self.database, self.build = database, build
@@ -95,7 +88,7 @@ class Browser:
         self._shared: SharedTransport | None = None
         self._reload_auth, self._acted, self._crashed = True, False, False
         self._blocked: _Blocked | None = None
-        self._pending_unassigned: dict[str, int] = {}
+        self._pending_unassigned: Counter[str] = Counter()
 
     def info(self) -> BrowserInfo:
         """Inspect current settings and connection state without launching or accessing the page."""
@@ -117,8 +110,7 @@ class Browser:
         if self._live:
             taken = self._live.drain_background()
             if keep_unassigned:
-                for key, value in taken.items():
-                    self._pending_unassigned[key] = self._pending_unassigned.get(key, 0) + value
+                self._pending_unassigned.update(taken)
             live, self._live = self._live, None
             await live.close()
 
@@ -145,7 +137,7 @@ class Browser:
             return
         cfg = self._load_cfg()
         if self._live:
-            if isinstance(command, Reset) and command.reload_auth and self._can_swap(cfg):
+            if isinstance(command, Reset) and command.reload_auth and self._can_swap(cfg, self._live):
                 return
             self._blocked = _Blocked(RESET_FAILED)
             await self._close_live(keep_unassigned=True)
@@ -162,11 +154,9 @@ class Browser:
             if self._conn is None:
                 self._conn = db.connect(self.database)
 
-    def _can_swap(self, cfg: WorkspaceConfig) -> bool:
-        live = self._live
-        return bool(
-            live
-            and auth.matches_profile(cfg, self._profile)
+    def _can_swap(self, cfg: WorkspaceConfig, live: LivePage) -> bool:
+        return (
+            auth.matches_profile(cfg, self._profile)
             and not self._crashed
             and self._cfg == cfg
             and not live.health_error()
@@ -228,16 +218,7 @@ class Browser:
         self._pending_unassigned.clear()
         return pending
 
-    def _local_blocked(self) -> str | None:
-        if self._blocked:
-            return self._blocked.reason
-        if self._live and self._live.health_error(check_url=False) == TAB_STOP:
-            return TAB_STOP
-        return None
-
     async def _execute_shared(self, command: Command) -> Outcome:
-        from dokimos.browser.shared import Request
-
         assert self._shared is not None  # noqa: S101 - established by _prepare
         if isinstance(command, Reset):
             self._blocked = _Blocked("Shared reset failed. Ask before retrying browser_reset.")
@@ -276,8 +257,10 @@ class Browser:
             await self._finish_live_call()
             return Outcome(error="Window crashed. Call browser_reset.")
         if isinstance(command, Snapshot):
-            if reason := self._local_blocked():
-                return Outcome(error=reason)
+            if self._blocked:
+                return Outcome(error=self._blocked.reason)
+            if self._live and self._live.health_error(check_url=False) == TAB_STOP:
+                return Outcome(error=TAB_STOP)
         elif not self._live and command.steps[0].op == "field_state":
             return Outcome(result=StepResult(False, 0, "", error="Field state needs a current snapshot."))
         if not self._live:

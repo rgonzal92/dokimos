@@ -4,7 +4,7 @@ import re
 import sqlite3
 from collections import Counter
 from collections.abc import Callable
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Literal, NamedTuple
 
@@ -74,16 +74,12 @@ def _candidate_rules(warning: str, impact: store.Impact, size: int, query: str) 
     return _fit_rules(selected, size, render)
 
 
-def _touched_args(key: str) -> tuple[str, ...]:
-    grep = f"--grep=(^|[^[:alnum:]]){key}([^[:alnum:]]|$)"
-    return ("log", "--extended-regexp", grep, "--format=", "--name-only", "-z", "--relative")
-
-
 def _git_paths(repo: Repo, key: str, base: str | None, git_fn: GitRunner) -> tuple[set[str], str]:
     """Return verified paths and the reason for any incomplete coverage."""
     root = Path(repo.root).expanduser()
     if base is None:
-        log = git_fn(root, *_touched_args(key))
+        grep = f"--grep=(^|[^[:alnum:]]){key}([^[:alnum:]]|$)"
+        log = git_fn(root, "log", "--extended-regexp", grep, "--format=", "--name-only", "-z", "--relative")
         if log is None:
             return set(), "ticket history unavailable"
         return {f"{repo.id}:{p}" for p in log.split("\0") if p}, ""
@@ -234,51 +230,33 @@ def packet(
     if run_git is not None:
         sync_kwargs["run_git"] = run_git
 
-    def run_sync() -> _MapState:
-        if isinstance(source, Path):
-            return _MapState("saved")
-        return _sync(source, config, sync, **sync_kwargs)
-
-    workers = int(need_ticket) + (len(config.repos) if key or base is not None else 0)
-    gaps = []
     if base is not None and not config.repos:
         raise SettingsError("Configure a source repository before using --diff.")
-    if workers:
-        with ThreadPoolExecutor(max_workers=min(8, workers)) as pool:
-            ticket_fut: Future[Ticket] | None = (
-                pool.submit(fetch_ticket, key, config.jira, paste) if need_ticket else None
-            )
-            git_futs = [
-                pool.submit(_git_paths, repo, key, base, git_fn)
-                for repo in config.repos
-                if key or base is not None
-            ]
-            try:
-                # SQLite connection stays strictly on the main thread while I/O overlaps in workers.
-                synced = run_sync()
-                ticket = ticket_fut.result() if ticket_fut is not None else Ticket(target, "", "", "")
-                paths: set[str] = set()
-                for repo, fut in zip(config.repos, git_futs, strict=False):
-                    found, problem = fut.result()
-                    paths.update(found)
-                    if problem:
-                        gaps.append((shown(repo.id), problem))
-                if base is not None and len(gaps) == len(config.repos):
-                    raise SettingsError(
-                        "No complete --diff comparison. Fetch the base or check repository access and retry. "
-                        + " ".join(_git_gaps(gaps))
-                    )
-                touched = sorted(paths)
-            except BaseException:
-                if ticket_fut is not None:
-                    ticket_fut.cancel()
-                for fut in git_futs:
-                    fut.cancel()
-                raise
-    else:
-        synced = run_sync()
-        ticket = Ticket(target, "", "", "")
-        touched = None
+    repos = config.repos if key or base is not None else ()
+    pool = ThreadPoolExecutor(max_workers=8)
+    try:
+        ticket_fut = pool.submit(fetch_ticket, key, config.jira, paste) if need_ticket else None
+        git_futs = [(repo, pool.submit(_git_paths, repo, key, base, git_fn)) for repo in repos]
+        # SQLite connection stays strictly on the main thread while I/O overlaps in workers.
+        synced = (
+            _MapState("saved") if isinstance(source, Path) else _sync(source, config, sync, **sync_kwargs)
+        )
+        ticket = ticket_fut.result() if ticket_fut else Ticket(target, "", "", "")
+        paths: set[str] = set()
+        gaps = []
+        for repo, fut in git_futs:
+            found, problem = fut.result()
+            paths.update(found)
+            if problem:
+                gaps.append((shown(repo.id), problem))
+    finally:
+        pool.shutdown(cancel_futures=True)
+    if base is not None and len(gaps) == len(repos):
+        raise SettingsError(
+            "No complete --diff comparison. Fetch the base or check repository access and retry. "
+            + " ".join(_git_gaps(gaps))
+        )
+    touched = sorted(paths) if need_ticket or base is not None else None
 
     wording = base is None and need_ticket
     if isinstance(source, Path):

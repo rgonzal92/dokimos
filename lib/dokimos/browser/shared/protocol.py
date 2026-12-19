@@ -12,17 +12,7 @@ from typing import Literal
 import msgspec
 
 from dokimos.browser import auth
-from dokimos.browser.auth import require_native
-from dokimos.browser.shared.registry import (
-    BLOCKED,
-    BUSY,
-    MISMATCH,
-    PROTOCOL,
-    Identity,
-    Process,
-    Registry,
-    peer,
-)
+from dokimos.browser.shared import registry
 from dokimos.core.config import WorkspaceConfig
 from dokimos.core.models import Act, Command, Reset, Snapshot, StepResult
 
@@ -37,9 +27,9 @@ ENVIRONMENT = (
 
 class Hello(msgspec.Struct, forbid_unknown_fields=True):
     project: str
-    identity: Identity | None
+    identity: registry.Identity | None
     challenge: str = ""
-    protocol: int = PROTOCOL
+    protocol: int = registry.PROTOCOL
 
 
 class Request(msgspec.Struct, forbid_unknown_fields=True, omit_defaults=True):
@@ -105,7 +95,7 @@ async def _start(lock: int, hello: Hello, root: Path) -> None:
 class HostPort(msgspec.Struct, frozen=True):
     start_owner: Callable[[int, Hello, Path], Awaitable[None]] = _start
     startup_timeout: float = STARTUP
-    check_host: Callable[[WorkspaceConfig], None] = require_native
+    check_host: Callable[[WorkspaceConfig], None] = auth.require_native
     on_notice: Callable[[str], None] | None = None
 
 
@@ -134,8 +124,8 @@ class Client:
             self.writer.close()
             self.writer = None
 
-    async def _connect(self, reg: Registry, request: Request) -> bool:
-        identity = Identity.current(self.cfg, self.build) if self.cfg else None
+    async def _connect(self, reg: registry.Registry, request: Request) -> bool:
+        identity = registry.Identity.current(self.cfg, self.build) if self.cfg else None
         hello = Hello(reg.project, identity)
         with reg.gate() as lock:
             if lock is not None:
@@ -150,22 +140,22 @@ class Client:
                 info = reg.check_socket()
                 record = reg.read()
             except FileNotFoundError as exc:
-                raise ValueError(BUSY) from exc
+                raise ValueError(registry.BUSY) from exc
             if identity and record.identity != identity:
-                raise ValueError(MISMATCH)
+                raise ValueError(registry.MISMATCH)
             with reg.address() as address:
                 self.reader, self.writer = await asyncio.open_unix_connection(address, limit=LIMIT)
-            pid = peer(self.writer.get_extra_info("socket"))
+            pid = registry.peer(self.writer.get_extra_info("socket"))
             if (
                 pid != record.owner.pid
-                or Process.read(pid).start != record.owner.start
+                or registry.Process.read(pid).start != record.owner.start
                 or not os.path.samestat(info, reg.check_socket())
             ):
-                raise ValueError(BLOCKED)
+                raise ValueError(registry.BLOCKED)
             send(self.writer, hello)
             ack = await receive(self.reader, Reply)
             if ack.error or ack.text != "ready":
-                raise ValueError(ack.error or BLOCKED)
+                raise ValueError(ack.error or registry.BLOCKED)
         return True
 
     async def call(self, request: Request) -> Reply:
@@ -174,8 +164,8 @@ class Client:
         if self.cfg:
             self._host.check_host(self.cfg)
         elif request.action != "release":
-            raise ValueError(BLOCKED)
-        reg = Registry()
+            raise ValueError(registry.BLOCKED)
+        reg = registry.Registry()
         try:
             if not self.writer:
                 async with asyncio.timeout(self._host.startup_timeout):
@@ -224,6 +214,6 @@ def control(
     try:
         reply = asyncio.run(run())
     except (ValueError, OSError) as exc:
-        return auth.ControlResult(str(exc) if isinstance(exc, ValueError) else BLOCKED, False)
+        return auth.ControlResult(str(exc) if isinstance(exc, ValueError) else registry.BLOCKED, False)
     text = reply.error or reply.text
     return auth.ControlResult(text, not reply.error and (action == "release" or reply.text == "VALID"))

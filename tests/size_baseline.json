@@ -15,7 +15,7 @@
   "lines": 48
  },
  "lib/dokimos/browser/shared/owner.py": {
-  "lines": 638
+  "lines": 620
  },
  "lib/dokimos/browser/shared/owner.py::Owner.handle": {
   "complexity": 12
@@ -246,8 +246,7 @@
   "params": 9
  },
  "lib/dokimos/surface/context_packet.py::packet": {
-  "complexity": 14,
-  "lines": 57,
+  "lines": 44,
   "params": 8
  },
  "lib/dokimos/surface/map_report.py::unresolved_report": {

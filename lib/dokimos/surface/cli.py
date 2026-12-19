@@ -9,7 +9,7 @@ import sqlite3
 import sys
 import time
 from collections.abc import Sequence
-from contextlib import closing
+from contextlib import closing, nullcontext
 from functools import partial
 from importlib import import_module
 from importlib.util import find_spec
@@ -365,11 +365,8 @@ def _planning(args: argparse.Namespace, cfg: WorkspaceConfig) -> int:
         return _ticket(args, cfg)
     from dokimos.surface.context_packet import packet
 
-    if args.no_sync:
-        print(packet(DATABASE, cfg, args.target, args.paste, base=args.diff))
-    else:
-        with closing(db.connect(DATABASE)) as conn:
-            print(packet(conn, cfg, args.target, args.paste, base=args.diff))
+    with nullcontext(DATABASE) if args.no_sync else closing(db.connect(DATABASE)) as source:
+        print(packet(source, cfg, args.target, args.paste, base=args.diff))
     return 0
 
 
