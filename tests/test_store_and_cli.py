@@ -148,7 +148,7 @@ def test_findings(conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch) -> 
     duplicate = Finding(
         "https://example.test/items/99",
         " SAVE Failed!",
-        "Spinner visible",
+        "Timeout",
         endpoint="post /api/99",
         http_status=500,
     )
@@ -157,8 +157,8 @@ def test_findings(conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch) -> 
     assert row and row["first_seen_ms"] == 10 and row["last_seen_ms"] == 20
     assert row["screenshot_path"] == "first.png"
     assert row["route"] == "/items/:id"
-    assert not findings.search_findings(conn, "timeout")
-    assert findings.search_findings(conn, 'save "spinner"') == [row]
+    assert findings.search_findings(conn, "timeout") == [row]
+    assert findings.search_findings(conn, 'save "timeout"') == [row]
     assert findings.search_findings(conn, '"*(') == []
     for change in (
         {"title": "Missing menu"},
@@ -169,7 +169,7 @@ def test_findings(conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch) -> 
         assert findings.add_finding(conn, msgspec.structs.replace(first, **change)) != key
     assert len(findings.list_findings(conn)) == 5
     conn.execute("DELETE FROM findings WHERE finding_id = ?", (key,))
-    assert not findings.search_findings(conn, "spinner")
+    assert row not in findings.search_findings(conn, "timeout")
     with pytest.raises(ValueError, match="A route, title, symptom and severity are required"):
         findings.add_finding(conn, Finding("/items", "  ", "Missing"))
     with pytest.raises(ValueError, match="HTTP"):

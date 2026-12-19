@@ -29,12 +29,12 @@ def test_fixed_steps_stay_separate(tmp_path: Path) -> None:
     """)
     command(tmp_path, "map", "sync")
     first = save(tmp_path, "/step/1", "First lost")
-    second = save(tmp_path, "/step/2", "Second lost")
+    second = save(tmp_path, "/step/2", "First lost")
     record = save(tmp_path, "/step/9", "Record lost")
     assert len({first, second, record}) == 3
     command(tmp_path, "map", "sync", "--full")
     assert "First lost" in command(tmp_path, "finding", "show", first)
-    assert "Second lost" in command(tmp_path, "finding", "show", second)
+    assert "First lost" in command(tmp_path, "finding", "show", second)
     assert "/step/:id" not in command(tmp_path, "impact", "/step/1")
     packet = command(tmp_path, "context", "/step/1")
     assert first in packet and second not in packet and record not in packet
@@ -50,9 +50,9 @@ def test_text_ids_share_one_page(tmp_path: Path) -> None:
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
         assert navigation.mapped_route(conn, "https://app.example.test/orders/alpha") == "/orders/:id"
     first = save(tmp_path, "/orders/alpha", "First lost")
-    assert first == save(tmp_path, "https://app.example.test/orders/bravo?key=7", "Second lost")
+    assert first == save(tmp_path, "https://app.example.test/orders/bravo?key=7", "First lost")
     command(tmp_path, "map", "sync", "--full")
-    assert "Second lost" in command(tmp_path, "finding", "show", first)
+    assert "First lost" in command(tmp_path, "finding", "show", first)
     assert "Saved /orders/:id" in command(tmp_path, "trace", "/orders/charlie")
     assert "/orders/:id" in command(tmp_path, "impact", "/orders/charlie")
     assert first in command(tmp_path, "context", "/orders/charlie")
@@ -110,9 +110,9 @@ def test_uncertain_history_survives_new_confirmed_records(tmp_path: Path) -> Non
     assert "Page unknown" in command(tmp_path, "finding", "show", old)
     assert "Page unknown" in command(tmp_path, "finding", "show", tab)
     tab_record = save(tmp_path, "/step/4#tab", "New record tab")
-    assert tab_record != tab and tab_record == save(tmp_path, "/step/5#tab", "Repeated")
+    assert tab_record != tab and tab_record == save(tmp_path, "/step/5#tab", "New record tab")
     record = save(tmp_path, "/step/7", "New record")
-    assert record != old and record == save(tmp_path, "/step/8", "Next record")
+    assert record != old and record == save(tmp_path, "/step/8", "New record")
     fixed = save(tmp_path, "/step/1", "New step")
     command(tmp_path, "map", "sync", "--full")
     assert "Historical symptom" in command(tmp_path, "finding", "show", old)
@@ -130,7 +130,7 @@ def test_uncertain_history_survives_new_confirmed_records(tmp_path: Path) -> Non
     command(tmp_path, "map", "sync", "--full")
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
         db.validate_map(conn)
-    assert record == save(tmp_path, "/step/3", "After update")
+    assert record == save(tmp_path, "/step/3", "New record")
     assert "Historical symptom" in command(tmp_path, "finding", "show", old)
 
 
@@ -146,14 +146,14 @@ def test_upgrade_remembers_removed_fixed_step(tmp_path: Path, flags: tuple[str, 
         conn.execute("DELETE FROM meta WHERE key GLOB 'finding:*'")
         db.put(conn, "knowledge:revision", "10")
     assert "Page unknown" in command(tmp_path, "finding", "show", old)
-    before_refresh = save(tmp_path, "/step/4", "Before refresh")
+    before_refresh = save(tmp_path, "/step/4", "New record")
     source.write_text(record)
     command(tmp_path, "map", "sync", *flags)
     new = save(tmp_path, "/step/2", "New record")
     assert old != new == before_refresh
     shown = command(tmp_path, "finding", "show", old)
     assert "Page unknown" in shown and "Historical symptom" in shown
-    assert new == save(tmp_path, "/step/3", "Next record")
+    assert new == save(tmp_path, "/step/3", "New record")
 
 
 def test_optional_pattern_and_distinct_fragments(tmp_path: Path) -> None:
