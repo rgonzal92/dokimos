@@ -2215,6 +2215,7 @@ async def test_frame_diagnostics(app: Harness) -> None:
         assert (await app.act([Step("click", button), Step("wait", button)])).ok
     await page.set_content("<button>Item: One</button><button>Same</button><button>Same</button>")
     assert (await app.act([Step("wait", "role:button:Item: One")])).ok
+    assert (await app.act([Step("check", "role:button:Item: One", "visible")])).ok
     assert not (await app.act([Step("click", "role:button:Same")])).ok
 
 
@@ -3786,6 +3787,9 @@ async def test_cold_rejection_consumes_batch_without_launch(
     ("run", "steps", "reason"),
     [
         ("preflight-ref", [HOME, Step("wait", "e1")], "snapshot_id"),
+        ("preflight-status", [HOME, Step("check", "role:status", "visible")], "accessible name"),
+        ("preflight-row", [HOME, Step("check", "role:rowheader", "count=6")], "accessible name"),
+        ("preflight-blank", [HOME, Step("check", "role:button:  ", "visible")], "accessible name"),
         (
             "preflight-css",
             [

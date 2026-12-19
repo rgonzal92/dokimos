@@ -23,6 +23,12 @@ def unsafe_check_css(target: str) -> bool:
     return target.startswith("css:") and not _SAFE_CSS.fullmatch(target[4:])
 
 
+def named_role(target: str) -> tuple[str, str] | None:
+    prefix, _, value = target.partition(":")
+    role, _, name = value.partition(":")
+    return (role, name) if prefix == "role" and role.isalpha() and name.strip() else None
+
+
 def save_png(run_id: str, prefix: str, png: bytes) -> str:
     runs = Path(".dokimos/runs")
     folder = runs / run_id
@@ -62,12 +68,15 @@ def validate_act(cmd: Act) -> str | None:
 
 def _validate_steps(steps: list[MacroStep]) -> str | None:
     for step in steps:
-        blank, scope, val = not (step.target or "").strip(), opt_str(step.scope), opt_str(step.value)
+        target = step.target or ""
+        blank, scope, val = not target.strip(), opt_str(step.scope), opt_str(step.value)
         if step.op == "goto" and (blank or scope is not None or val is not None):
             return "Put goto URL in target. Omit scope and value."
         if step.op in ("back", "reload") and step != MacroStep(step.op):
             return "Use back or reload without target, value, scope or save_as."
-        if step.op == "check" and unsafe_check_css(step.target or ""):
+        if step.op == "check" and target.startswith("role:") and not named_role(target):
+            return "Use a role with its accessible name, e.g. role:button:Details, or a fresh Snapshot Ref."
+        if step.op == "check" and unsafe_check_css(target):
             return "Use a fresh Snapshot Ref or a simple CSS selector for a UI check."
         if blank and step.op == "wait":
             return "Give wait a visible target like text:Details."
