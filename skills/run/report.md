@@ -15,6 +15,11 @@ write failure. Never edit the record directly.
    unselected rows. Select every case for ticket verification. Keep all original
    criteria and Pages independent of plan edits. Use an empty ticket for ticketless work.
    Include evidence for Exclusions and unresolved Gaps, questions and next actions.
+   Use only the keys shown below for `start` and its cases. Omit `note` and
+   `plan`. Every entry in a case's `criteria` or `pages` list must match a
+   string in the corresponding top-level list exactly. Use unique entries
+   and exact case IDs in `selected`. Put the plan path, build, approval and other context in the
+   first decision's `note`.
 
 ```json
 {"kind":"start","command":"test","ticket":"ABC-1","criteria":["AC1"],"pages":["/items"],"cases":[{"id":"C1","intent":"CHECK BEHAVIOR","criteria":["AC1"],"pages":["/items"],"prerequisites":["Viewer"]}],"selected":["C1"],"gaps":[],"exclusions":[],"questions":[],"actions":[]}
@@ -24,14 +29,18 @@ write failure. Never edit the record directly.
    Include redacted reproduction steps, approvals, conditions, checkpoint and
    prior observations in note. Set authorized only for permitted actions and
    verified only after checking every prerequisite. Omit unknown fields.
-   On a blank page, verify identity and readiness with a separate Attempt
-   on the first selected case. Use rule `Prerequisite`, `authorized:true` only
+   Verify identity and readiness first in a separate `Prerequisite` Attempt
+   on the first selected case. Use `authorized:true` only
    for approved read-only access, `verified:false`, source for the setup
    requirement and expected for the role and Agency. Request a batch as in
    step 3 with revision `pending` if unknown. Only safe goto, wait, check,
    scroll and field_state are allowed. This Attempt never earns a verdict.
-   Stop on identity mismatch. Once verified, start a new Attempt with
-   `Current`, the confirmed expectation and fresh evidence for the actual test.
+   Stop on identity mismatch. Only after visible verification start a new
+   Attempt for the actual test, with fresh evidence.
+
+```json
+{"kind":"decision","case":"C1","attempt":1,"rule":"Prerequisite","note":"Open Items read-only to verify access","expected":"Viewer in Sample Agency","source":"Run prerequisites","authorized":true,"verified":false}
+```
 
    For all three commands, check each shared rule against the current personally
    approved Requirement or direct user rule once for its dependent cases. Recheck
@@ -50,9 +59,16 @@ write failure. Never edit the record directly.
    `deployment_fix` with evidence linking the new revision to the correction.
    Never replay a Live Effect for coverage.
 
-   For a safe read-only suggestion, use rule `Suggestion`, source for the basis,
-   expected for the proposed rule, and include revision, checkpoint and verified
-   conditions before observing. Only safe goto, wait, check, scroll and field_state
+   For a confirmed expectation use `Current` with its reviewed source.
+
+```json
+{"kind":"decision","case":"C1","attempt":2,"rule":"Current","note":"Viewer verified in Sample Agency","expected":"Items visible","source":"Approved Requirement AC1","authorized":true,"verified":true}
+```
+
+   For a safe read-only suggestion use this alternative decision. Supply the
+   basis in `source` and proposed rule in `expected`. Set `conditions`,
+   `checkpoint` and `revision` as separate nonempty strings on the decision.
+   Each batch must use that exact revision. Only safe goto, wait, check, scroll and field_state
    are available. Hold its assessment until the end question. If the user confirms
    this exact rule in this run, reverify the context and include it in assessment,
    e.g. `"confirmation":{"expected":"Items visible","revision":"abc","checkpoint":"Items","conditions":"Viewer"}`.
@@ -60,20 +76,48 @@ write failure. Never edit the record directly.
    grants neither Intent nor permission for Live Effects.
 
 ```json
-{"kind":"decision","case":"C1","attempt":1,"rule":"Current","note":"Viewer verified, open Items read-only","expected":"Items visible","source":"AC1","authorized":true,"verified":true}
+{"kind":"decision","case":"C1","attempt":2,"rule":"Suggestion","note":"Read-only observation pending confirmation","expected":"Items visible","source":"Similar list view","authorized":true,"verified":true,"conditions":"Viewer","checkpoint":"Items","revision":"abc"}
 ```
 
 3. Immediately before **each** browser_act, request a batch with the verified
-   application revision and a stable redacted record alias. Use its printed
-   single-use ID as run_id. Never switch alias to bypass uncertain effects.
-   Use the same RUN, case and attempt across related batches. Capture the decisive
-   checkpoint with screenshot=true on the final batch.
+   application revision and a stable redacted record alias. Both use the
+   same character and length limits as RUN. Copy the exact
+   single-use ID it prints into top-level `run_id`. Never use the RUN name,
+   invent an ID or reuse one. Request one ID at a time. Keep the same RUN,
+   case, Attempt and record for related batches. Never switch alias to bypass
+   uncertain effects. Use the active Attempt number, here 1 for setup and
+   2 for the test. Capture the decisive checkpoint with screenshot=true on
+   the final test batch.
 
 ```json
 {"kind":"batch","case":"C1","attempt":1,"revision":"abc","record":"item1"}
 ```
 
-4. Assess immediately after the last observation. Use its exact batch ID.
+   When opening a verified route with unknown frame scope, send **goto
+   alone** with `snapshot=true`. Never append an unscoped heading wait.
+   Replace BATCH_ID with the newly issued ID in each example.
+
+```json
+{"run_id":"BATCH_ID","steps":[{"op":"goto","target":"/items"}],"snapshot":true}
+```
+
+   Inspect the fresh Snapshot for the route, signed-in identity, Agency and
+   visible frame containing the intended controls. If still loading, take
+   a fresh Snapshot. Never guess a frame or use the iframe owner's Ref.
+   Verify each level for nested frames. Omit step scope for a verified
+   main-page target. For a framed target copy the current
+   Snapshot ID into `snapshot_id` and the frame token beside its iframe into
+   each selector's `steps[i].scope`. A top-level scope only filters a Snapshot.
+   With another fresh batch ID, wait for the unique ready marker there and
+   check the intended control. Replace FRAME, SNAPSHOT_ID and the example
+   selectors with the verified live values. Never change the assertion to pass.
+
+```json
+{"run_id":"BATCH_ID","snapshot_id":"SNAPSHOT_ID","steps":[{"op":"wait","scope":"FRAME","target":"role:textbox:Amount"},{"op":"check","scope":"FRAME","target":"role:button:Submit","value":"visible"}]}
+```
+
+4. Assess the actual test after its last observation, holding suggestions
+   until confirmation. Use the exact last batch ID in `batch`.
    Inspect pixels for the claimed checkpoint. Set decisive false for a crop,
    missing interval, partial action, missing proof or uncertain state.
    Use match, contradiction or uncertain. A failed UI Check alone cannot
@@ -81,7 +125,7 @@ write failure. Never edit the record directly.
    for every unexpected count. Never replay for missing proof.
 
 ```json
-{"kind":"assessment","case":"C1","attempt":1,"batch":"b.example.RUN","actual":"Items visible","conclusion":"match","decisive":true}
+{"kind":"assessment","case":"C1","attempt":2,"batch":"BATCH_ID","actual":"Items visible","conclusion":"match","decisive":true}
 ```
 
    Before assessment, follow Recording Findings in
@@ -104,6 +148,27 @@ write failure. Never edit the record directly.
    response. Report its totals and verdicts unchanged. Only test grades a ticket.
    State observed limits for hunts. Do not rerun actions or update Findings
    when rendering. Read legacy Markdown directly without regrading.
+
+## Read-only recovery
+
+Render `report RUN` without `--record`. Confirm the failed batch ID and
+its recorded error. A zero step count or timeout message alone proves
+nothing. Apply all stop rules first, including Execution faults below.
+
+- `preflight` confirms rejection before any step. Correct only the rejected
+  read-only request. On a blank tab start with goto alone only when no
+  navigation began.
+- `wait_timeout` permits a corrected read on the current page. Preserve the
+  failure capture and completed steps. Never repeat goto or any trigger.
+
+For either error, preserve the failed Attempt as BLOCKED. Record the fault
+and its basis. With verified continuity take one fresh Snapshot on an open
+page. Recheck sign-in, Agency, route, record and frame. Keep the same case
+and record alias, increase `attempt` in a new decision and request a new
+single-use batch ID. Correct the scope or Snapshot ID once, keeping the
+assertion unchanged. Use only permitted read-only steps until successful.
+Any later action requires a separate authorized Attempt with verified
+Prerequisites. Never bypass a locked record or replay uncertain actions.
 
 ## Execution faults
 

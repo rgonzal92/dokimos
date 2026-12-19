@@ -307,3 +307,49 @@ def test_trial_stops_on_fixture_change(tmp_path: Path) -> None:
             revision=revision,
             run=host,
         )
+
+
+@pytest.mark.asyncio
+async def test_report_examples_open_then_check_the_visible_frame(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import json
+    import re
+
+    from mcp_client import launch
+    from synthetic_app import snapshot_id_of
+    from test_report import record
+
+    guide = Path("skills/run/report.md").read_text()
+    examples = [json.loads(raw) for raw in re.findall(r"```json\n(.*?)\n```", guide, re.S)]
+    events = {e.get("rule", e.get("kind")): e for e in examples if "kind" in e}
+    opening, scoped = [json.dumps(e) for e in examples if "steps" in e]
+
+    def issue(attempt: int) -> str:
+        capsys.readouterr()
+        assert record(events["batch"] | {"attempt": attempt}) == 0
+        return capsys.readouterr().out.strip()
+
+    monkeypatch.chdir(tmp_path)
+    async with launch(tmp_path) as client:
+        await client.tool("browser_snapshot", info_only=True)
+        assert record(events["start"]) == 0
+        assert record(events["Prerequisite"]) == 0
+        await client.tool("browser_reset", reload_auth=False)
+        first = issue(1)
+        goto = json.loads(opening.replace("BATCH_ID", first))
+        assert [s["op"] for s in goto["steps"]] == ["goto"]
+        result = json.loads(await client.tool("browser_act", **goto))
+        tree = result["snapshot"]
+        frame = re.search(r"\b(f\d+)e\d+ button Submit", tree)
+        assert frame and frame[1] + " iframe" in tree
+        check = json.loads(
+            scoped.replace("FRAME", frame[1])
+            .replace("SNAPSHOT_ID", snapshot_id_of(tree))
+            .replace("BATCH_ID", issue(1))
+        )
+        assert check["run_id"] != goto["run_id"]
+        result = json.loads(await client.tool("browser_act", **check))
+        assert result["ok"] and result["steps_completed"] == 2
+        assert record(events["Suggestion"]) == 0
+        assert issue(2).endswith(".trial")
