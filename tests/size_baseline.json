@@ -239,8 +239,8 @@
   "lines": 75
  },
  "lib/dokimos/surface/cli.py::main": {
-  "complexity": 22,
-  "lines": 74
+  "complexity": 20,
+  "lines": 68
  },
  "lib/dokimos/surface/context_packet.py::_render": {
   "params": 9
@@ -252,8 +252,7 @@
  },
  "lib/dokimos/surface/map_report.py::unresolved_report": {
   "complexity": 17,
-  "lines": 56,
-  "params": 7
+  "lines": 53
  },
  "lib/dokimos/surface/mcp_server.py::Server.reply": {
   "complexity": 15,

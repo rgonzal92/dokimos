@@ -27,11 +27,12 @@ class Start(msgspec.Struct, tag="start", tag_field="kind", forbid_unknown_fields
     actions: list[str] = []
 
 
-class Decision(
-    msgspec.Struct, tag="decision", tag_field="kind", forbid_unknown_fields=True, omit_defaults=True
-):
+class _AttemptEvent(msgspec.Struct, tag_field="kind", forbid_unknown_fields=True, omit_defaults=True):
     case: str
     attempt: int
+
+
+class Decision(_AttemptEvent, tag="decision"):
     note: str
     confirmed_intent: Intent | None = None
     deployment_fix: str = ""
@@ -53,11 +54,7 @@ class Confirmation(msgspec.Struct, forbid_unknown_fields=True, omit_defaults=Tru
     build: str = ""
 
 
-class Assessment(
-    msgspec.Struct, tag="assessment", tag_field="kind", forbid_unknown_fields=True, omit_defaults=True
-):
-    case: str
-    attempt: int
+class Assessment(_AttemptEvent, tag="assessment"):
     batch: str
     actual: str
     conclusion: Literal["match", "contradiction", "uncertain"]
@@ -83,9 +80,7 @@ class Assessment(
             raise ValueError
 
 
-class Batch(msgspec.Struct, tag="batch", tag_field="kind", forbid_unknown_fields=True, omit_defaults=True):
-    case: str
-    attempt: int
+class Batch(_AttemptEvent, tag="batch"):
     revision: str
     record: str
     batch: str = ""
@@ -110,9 +105,7 @@ class Observation(
     error: str | None
 
 
-class Fault(msgspec.Struct, tag="fault", tag_field="kind", forbid_unknown_fields=True, omit_defaults=True):
-    case: str
-    attempt: int
+class Fault(_AttemptEvent, tag="fault"):
     category: Literal["automation", "environment", "unknown", "safety", "independent"]
     cause: str
     basis: str

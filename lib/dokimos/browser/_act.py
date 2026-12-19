@@ -32,32 +32,21 @@ def save_png(run_id: str, prefix: str, png: bytes) -> str:
 def validate_act(cmd: Act) -> str | None:
     if not 1 <= len(cmd.steps) <= 20 or not re.fullmatch(r"[a-zA-Z0-9][\w.-]{0,79}", cmd.run_id):
         raise ValueError("Use 1 to 20 steps and a simple run ID.")
-    if not cmd.snapshot and (cmd.scope is not None or cmd.find is not None):
+    filtered = cmd.scope is not None or cmd.find is not None
+    if not cmd.snapshot and filtered:
         return "Use snapshot=true for find or scope. For actions use steps[i].scope."
     if cmd.burst and any(
         step.op == "eval" or (step.op == "press" and not (step.target or "").strip()) for step in cmd.steps
     ):
         return "Burst requires scoped actions. Omit scripts and unscoped keys."
+    first = cmd.steps[0]
     if any(step.op == "scroll" for step in cmd.steps):
-        step = cmd.steps[0]
-        if (
-            len(cmd.steps) != 1
-            or not step.scope
-            or step != MacroStep("scroll", scope=step.scope)
-            or cmd.scope is not None
-            or cmd.find is not None
-        ):
+        if filtered or not first.scope or cmd.steps != [MacroStep("scroll", scope=first.scope)]:
             return "Use scroll alone with only steps[i].scope set to a frame or scrollable subtree ref."
         return None
     if any(step.op == "field_state" for step in cmd.steps):
-        step = cmd.steps[0]
-        if (
-            len(cmd.steps) != 1
-            or not step.target
-            or cmd.screenshot
-            or cmd.snapshot
-            or step != MacroStep("field_state", step.target)
-        ):
+        target_only = first.target and cmd.steps == [MacroStep("field_state", first.target)]
+        if not target_only or cmd.screenshot or cmd.snapshot:
             return "Use field_state alone with only a target ref and no screenshot or snapshot."
         return None
     return _validate_steps(cmd.steps)

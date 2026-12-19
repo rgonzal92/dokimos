@@ -172,6 +172,10 @@ def _map(args: argparse.Namespace, cfg: WorkspaceConfig) -> int:
 def _knowledge(args: argparse.Namespace, cfg: WorkspaceConfig) -> int:
     from dokimos.store.codemap_store import propose_evidence
 
+    if not cfg.repos:
+        raise SettingsError("Configure source repositories before using the map.")
+    if not DATABASE.is_file():
+        raise SettingsError("No saved map. Run /dokimos:map first.")
     with closing(db.connect(DATABASE)) as conn:
         digest = propose_evidence(conn, cfg, args.file)
     print("Unreviewed proposal. Review personally before granting this digest:", digest)
@@ -343,15 +347,12 @@ def _handle_error(args: argparse.Namespace, exc: Exception) -> int:
         return 1
     if args.command == "knowledge":
         from dokimos.store.codemap_store import MapRefreshRequired
+        from dokimos.surface.map_lookup import CHECK_INPUTS, REFRESH_REQUIRED
 
         if isinstance(exc, MapRefreshRequired):
-            print("Map extraction changed. Run /dokimos:map (map sync) before lookup.", file=sys.stderr)
+            print(REFRESH_REQUIRED, file=sys.stderr)
             return 1
-        print(
-            "Check map inputs, permissions and citations. Refresh with /dokimos:map (map sync). "
-            "Use map sync --full to rebuild missing indexes.",
-            file=sys.stderr,
-        )
+        print(CHECK_INPUTS, file=sys.stderr)
     print(
         f"Cannot complete {args.command} ({type(exc).__name__}). Check workspace data and permissions.",
         file=sys.stderr,
@@ -431,12 +432,6 @@ def main(prog: str = "dokimos", argv: Sequence[str] | None = None) -> int:
 
         cfg = load_config()
         if args.command == "knowledge":
-            if not cfg.repos:
-                print("Configure source repositories before using the map.", file=sys.stderr)
-                return 1
-            if not DATABASE.is_file():
-                print("No saved map. Run /dokimos:map first.", file=sys.stderr)
-                return 1
             return _knowledge(args, cfg)
         if args.command == "map":
             return _map(args, cfg)
