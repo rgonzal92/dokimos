@@ -115,10 +115,12 @@ write failure. Never edit the record directly.
    visible frame containing the intended controls. If still loading, take
    a fresh Snapshot. Pass its `snapshot_id` with short Refs and frame tokens.
 
-   Omit `steps[i].scope` for every Ref, even in a frame. For controls in
-   table headers, rows or lists, verify the current record and use a fresh
-   Ref. Never use `save_as` or an Intent Locator there. Reserve `save_as`
-   for safe clicks, fills or selects on stable controls elsewhere.
+   Omit `steps[i].scope` for a Ref used as `target`, even in a frame.
+   Use `scroll` alone with only `steps[i].scope` set to a frame or scrollable
+   subtree Ref. For controls in table headers, rows or lists, verify the
+   current record and use a fresh Ref. Never use `save_as` or an Intent
+   Locator there. Reserve `save_as` for safe clicks, fills or selects on
+   stable controls elsewhere.
 
    Top-level `scope` only filters a Snapshot. Omit step scope for main-page
    selectors. Filtered or scoped Snapshots can omit frame tokens. If you used

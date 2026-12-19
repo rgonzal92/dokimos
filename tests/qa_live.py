@@ -286,6 +286,7 @@ def metadata(command):
     if args[0]=='ls' and len(args)>1 and args[1] in ('-l','-la','-ld','-ldA','-ald','-lad'):
         names=args[2:]
     elif args[0]=='stat':
+        if command==cmd and args==['stat','-c','%F','.dokimos']: return True
         names=args[3:] if args[1:3] in (['-c','%F'],['-c','%F %n']) else args[1:]
     else: return False
     return names and all(n.removeprefix(sys.argv[2]+'/').rstrip('/') in paths for n in names)
