@@ -228,9 +228,7 @@ class Snapshot:
             return ValueError(f"Invalid cursor ({reason}). Use newest cursor alone or take a new snapshot.")
         status = f"Current snapshot={self._generation or 'none'}."
         if current:
-            return ValueError(
-                f"Unlisted token. {status} Use an emitted ref or the separate scope beside iframe."
-            )
+            return ValueError(f"Unlisted token. {status} Use a listed ref or the scope beside iframe.")
         return ValueError(f"Stale reference ({reason}). {status} Take a new snapshot.")
 
     async def qualify(self, cmd: Act) -> Act:
@@ -252,6 +250,8 @@ class Snapshot:
                 self.root(sub, allow_iframe_owner=step.op == "eval")
                 required.add(sub)
             target = step.target or ""
+            if step.op == "field_state" and target not in self._refs:
+                raise self._invalid(target)
             if step.op not in ("goto", "eval", "field_state") and self.resolve_ref(target, sub):
                 (optional if refs.absence(step) else required).add(target)
         if required or optional:

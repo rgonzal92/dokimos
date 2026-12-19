@@ -98,6 +98,13 @@ write failure. Never edit the record directly.
    Continue safe independent reads. Never switch to `Current` to bypass
    these limits.
 
+   Prefer batched UI Checks for routine assertions, e.g.
+   `{"op":"check","target":"testid:save","value":"disabled"}`. Use lowercase
+   visible, hidden, disabled, enabled, checked, unchecked, pressed, expanded,
+   readonly, editable, `count=<N>` or exact visible `text=<expected>` outside
+   fields. Use simple CSS only. The values valid, invalid and retained require
+   the exact non-sensitive control filled in this run.
+
    Immediately before **each** browser_act, request a batch with the verified
    application revision and a stable redacted record alias. Both use the
    same character and length limits as RUN. Copy the exact
