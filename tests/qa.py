@@ -169,10 +169,10 @@ def load_json(path: Path) -> Any:
 
 
 def review_runs(
-    trial: dict[str, Any], key: dict[str, Any], data: dict[str, Any], reviews: dict[str, Any]
+    out: Path, trial: dict[str, Any], key: dict[str, Any], data: dict[str, Any], reviews: dict[str, Any]
 ) -> dict[str, Any]:
     from qa_live import WORKLOAD
-    from qa_score import review
+    from qa_score import reported_image, review
 
     tasks = {
         f"{i}-{attempt}": task
@@ -222,16 +222,21 @@ def review_runs(
                 raise ValueError("unknown workload")
         live = data["mode"] == "live"
         usage = data["sessions"].get(run) if live else None
-        finished = usage is not None and (
-            "instructions" not in trial or usage.get("complete") is True and usage["has_report"]
-        )
+        historical = "instructions" not in trial
         for row in rows:
             ref = row.get("image", "")
             info = data["images"].get(ref, {})
+            case = row.get("case", row["id"] if historical else "")
             row["verified_pixels"] = bool(
                 info.get("ink_rows")
                 and row.get("verified_pixels")
-                and (not live or finished and ref.startswith(run + "/runs/"))
+                and (
+                    not live
+                    or usage is not None
+                    and usage.get("complete", historical) is True
+                    and (not usage["task"].startswith("run ") or row["id"] == case)
+                    and reported_image(out, run, ref, case)
+                )
             )
         report = review(expected, rows)
         if targets:
@@ -285,10 +290,7 @@ def rescore(out: Path) -> dict[str, Any]:
                 summary["download_contents"] = None
                 data["scripted"].append(summary)
         else:
-            data["sessions"] = {
-                f.parent.name: dict(load_json(f), has_report=any(f.parent.glob("runs/*/report.jsonl")))
-                for f in sorted(out.glob("*/usage.json"))
-            }
+            data["sessions"] = {f.parent.name: load_json(f) for f in sorted(out.glob("*/usage.json"))}
             known = [m["cost"] for m in data["sessions"].values() if m.get("cost") is not None]
             data["known_usd"] = sum(known) if known else None
             trial_file = out / "trial.json"
@@ -303,7 +305,7 @@ def rescore(out: Path) -> dict[str, Any]:
         if trial or review_file.exists():
             data["ticket"] = frozen["FLEET-104.md"]
             rows = load_json(review_file) if review_file.exists() else {}
-            data["reviews"] = review_runs(trial, key, data, rows)
+            data["reviews"] = review_runs(out, trial, key, data, rows)
             del data["ticket"]
             if trial:
                 data["group"] = trial.get("group", "original")
