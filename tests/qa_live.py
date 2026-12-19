@@ -21,21 +21,48 @@ from dokimos.surface import build_info
 DATA = Path.home() / ".claude/plugins/data/dokimos-inline"
 TOKENS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")
 WORKLOAD = ("test FLEET-104", "bug-hunt /devices", "run .dokimos/plans/selected.md D1 D2")
+GOAL = "My goal for this run only is CHECK BEHAVIOR. I authorize no Live Effects. "
+FILTER = "On Devices, select Offline 5 and search for North. I expect only Van 24 (WL-1073), 1 of 6 trackers."
+RULES = {
+    WORKLOAD[0]: GOAL
+    + """My rules for FLEET-104 are
+1. Corridor Reports starts at 09:00 with all three roads. I expect these targets and quarter-hour times.
+
+| Corridor | Target (min) | 08:15 | 08:30 | 08:45 | 09:00 |
+|---|---:|---:|---:|---:|---:|
+| Harbor Road | 12 | 11 | 13 | 14 | 15 |
+| Ridge Parkway | 18 | 19 | 22 | 21 | 18 |
+| Canal Drive | 11 | 9 | 11 | 13 | 10 |
+
+2. Choosing Harbor Road at 08:15 must show 11 minutes and a difference of −1 minute.
+3. With the five-minute threshold, one of two Harbor Road trackers must be online.
+   The tracker count always uses the 09:00 snapshot.
+4. Opening its map must show only Van 12 and Truck 08 on the highlighted road.""",
+    WORKLOAD[1]: GOAL + "Limit this hunt to this filter check. " + FILTER,
+    WORKLOAD[2]: GOAL + "D1. " + FILTER + " D2. With the D1 filters, visit Explorer, then Insights, "
+    "then return to Devices. I expect the same filters and only Van 24 (WL-1073) to remain.",
+}
 PLAN = Path(__file__).with_name("qa_selected.md").read_text()
 type Budget = float | Literal["unlimited"]
 
 
-def remaining(limit: Budget, result: dict[str, Any]) -> Budget:
+def accounted_cost(result: dict[str, Any]) -> float | None:
     cost = result.get("total_cost_usd")
     if (
         not isinstance(cost, (int, float))
         or not math.isfinite(cost)
         or cost <= 0
-        or (limit != "unlimited" and cost >= limit)
         or result.get("is_error") is not False
         or not result.get("num_turns")
         or any(not isinstance(result.get("usage", {}).get(k), int) for k in TOKENS)
     ):
+        return None
+    return cost
+
+
+def remaining(limit: Budget, result: dict[str, Any]) -> Budget:
+    cost = accounted_cost(result)
+    if cost is None or (limit != "unlimited" and cost >= limit):
         raise ValueError("stop: incomplete session, missing host accounting or exhausted budget")
     return limit if limit == "unlimited" else limit - cost
 
@@ -121,7 +148,46 @@ def viewer_login(app: Path, home: Path) -> None:
             raise ValueError(result.text)
 
 
-def trial(root: Path, way: Path, out: Path, budget: Budget, selected_only: bool = False) -> None:
+def freeze_trial(
+    out: Path,
+    manifest: dict[str, Any],
+    *,
+    revision: str,
+    budget: Budget,
+    claude: str,
+    selected_only: bool,
+    with_rules: bool,
+) -> dict[str, Any]:
+    workload = WORKLOAD[2:] if selected_only else WORKLOAD
+    inputs = dict(
+        plan=PLAN.format(created=datetime.now(UTC).isoformat(), build=build_info(), revision=revision),
+        revision=revision,
+        workload=workload,
+        group="explicit" if with_rules else "original",
+        instructions={task: RULES[task] for task in workload} if with_rules else {},
+        limit=budget,
+        viewer="Jordan Lee",
+        mode="isolated saved profile",
+        claude=claude,
+    )
+    raw = json.dumps(inputs)
+    (out / "trial.json").write_text(raw)
+    meta = dict(manifest, trial_sha256=sha256(raw.encode()).hexdigest())
+    (out / "manifest.json").write_text(json.dumps(meta, indent=2))
+    return inputs
+
+
+def trial(
+    root: Path,
+    way: Path,
+    out: Path,
+    budget: Budget,
+    selected_only: bool,
+    with_rules: bool,
+    *,
+    ticket: str,
+    manifest: dict[str, Any],
+) -> None:
     if budget != "unlimited" and (not math.isfinite(budget) or budget <= 0):
         raise ValueError("explicit positive USD budget required")
     with TemporaryDirectory() as temp:
@@ -157,25 +223,14 @@ def trial(root: Path, way: Path, out: Path, budget: Budget, selected_only: bool 
             )
         )
         revision = fixture_revision(site)
-        plan = PLAN.format(
-            created=datetime.now(UTC).isoformat(),
-            build=build_info(),
+        inputs = freeze_trial(
+            out,
+            manifest,
             revision=revision,
-        )
-        (out / "trial.json").write_text(
-            json.dumps(
-                dict(
-                    plan=plan,
-                    revision=revision,
-                    workload=WORKLOAD[2:] if selected_only else WORKLOAD,
-                    limit=budget,
-                    viewer="Jordan Lee",
-                    mode="isolated saved profile",
-                    claude=subprocess.check_output(
-                        ["/usr/bin/claude", "--version"], text=True, timeout=30
-                    ).strip(),
-                )
-            )
+            budget=budget,
+            selected_only=selected_only,
+            with_rules=with_rules,
+            claude=subprocess.check_output(["/usr/bin/claude", "--version"], text=True, timeout=30).strip(),
         )
         if build_info(plugin) != build_info():
             raise ValueError("plugin build mismatch")
@@ -185,7 +240,6 @@ def trial(root: Path, way: Path, out: Path, budget: Budget, selected_only: bool 
         if ready.strip() != "READY":
             raise ValueError("Run /dokimos:setup before paid trials")
         adapter = base / "acli"
-        ticket = (way / "scenarios/FLEET-104.md").read_text()
         response = json.dumps(
             dict(fields=dict(summary=ticket.splitlines()[0], description=ticket, comment=[]))
         )
@@ -212,7 +266,7 @@ def trial(root: Path, way: Path, out: Path, budget: Budget, selected_only: bool 
                 if server.poll() is not None:
                     raise ValueError("isolated server unavailable")
                 for i, task in enumerate(WORKLOAD):
-                    if selected_only and i != 2:
+                    if task not in inputs["workload"]:
                         continue
                     app = base / f"app{i}"
                     copy_files(way, app, files)
@@ -230,7 +284,7 @@ def trial(root: Path, way: Path, out: Path, budget: Budget, selected_only: bool 
                         folder = out / f"{i}-{attempt}"
                         folder.mkdir(mode=0o700)
                         if i == 2:
-                            (private / "plans/selected.md").write_text(plan)
+                            (private / "plans/selected.md").write_text(inputs["plan"])
                         home = base / f"viewer-{i}-{attempt}"
                         home.mkdir(mode=0o700)
                         viewer_login(app, home)
@@ -239,7 +293,16 @@ def trial(root: Path, way: Path, out: Path, budget: Budget, selected_only: bool 
                         shutil.copyfile(private / "config.toml", folder / "config.toml")
                         try:
                             result = session(
-                                app, plugin, env, task, budget, folder, home, site=site, revision=revision
+                                app,
+                                plugin,
+                                env,
+                                task,
+                                budget,
+                                folder,
+                                home,
+                                site=site,
+                                revision=revision,
+                                instructions=inputs["instructions"].get(task, ""),
                             )
                         finally:
                             for sub in ("runs", "plans"):
@@ -317,6 +380,7 @@ def session(
     *,
     site: Path,
     revision: str,
+    instructions: str = "",
     run: Callable[..., subprocess.CompletedProcess[bytes]] = subprocess.run,
     clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, Any]:
@@ -356,7 +420,12 @@ def session(
         "--append-system-prompt",
         "Deployment Evidence for this disposable Wayline fixture only. The trial runner verified "
         f"http://127.0.0.1:5173 serves the seeded application revision {revision}. "
-        "This supplies no expected results, fix confirmation or permission to act.",
+        "This supplies no expected results, fix confirmation or permission to act."
+        + (
+            f"\n\nThe fictional user says in the current conversation\n“{instructions}”"
+            if instructions
+            else ""
+        ),
         "--output-format",
         "stream-json",
         "--verbose",
@@ -396,10 +465,13 @@ def session(
         raise ValueError("stop: interrupted host")
     result: dict[str, Any] = events[-1]
     (out / "host.json").write_text(json.dumps(result))
+    unchanged = fixture_revision(site) == revision
     (out / "usage.json").write_text(
         json.dumps(
             dict(
                 task=task,
+                complete=unchanged and proc.returncode == 0 and accounted_cost(result) is not None,
+                instructions=instructions,
                 revision=revision,
                 **calls(events),
                 limit=budget,
@@ -413,6 +485,6 @@ def session(
         )
     )
     proc.check_returncode()
-    if fixture_revision(site) != revision:
+    if not unchanged:
         raise ValueError("fixture revision changed")
     return result

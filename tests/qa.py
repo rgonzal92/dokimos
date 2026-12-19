@@ -169,17 +169,38 @@ def load_json(path: Path) -> Any:
 
 
 def review_runs(
-    out: Path, key: dict[str, Any], data: dict[str, Any], reviews: dict[str, Any]
+    trial: dict[str, Any], key: dict[str, Any], data: dict[str, Any], reviews: dict[str, Any]
 ) -> dict[str, Any]:
+    from qa_live import WORKLOAD
     from qa_score import review
 
+    tasks = {
+        f"{i}-{attempt}": task
+        for i, task in enumerate(WORKLOAD)
+        if task in trial.get("workload", [])
+        for attempt in (1, 2)
+    }
+    if tasks:
+        for run, usage in data["sessions"].items():
+            task = tasks.get(run)
+            if (
+                not task
+                or usage.get("task") != task
+                or usage.get("revision") != trial.get("revision")
+                or usage.get("instructions", "") != trial.get("instructions", {}).get(task, "")
+            ):
+                raise ValueError("session inputs differ from frozen trial")
+        if reviews.keys() - tasks.keys() - {"controls"}:
+            raise ValueError("unknown review session")
+    for run in tasks:
+        reviews.setdefault(run, [])
     reports = {}
     for run, rows in reviews.items():
         if run == "controls":
             expected = key["cases"]
             targets = []
         else:
-            task = data["sessions"][run]["task"]
+            task = tasks[run] if tasks else data["sessions"][run]["task"]
             if task == "test FLEET-104":
                 # Numbered ticket criteria are positive requirements for the healthy fixture.
                 criteria = re.findall(r"(?m)^(\d+)\. ", data["ticket"])
@@ -189,7 +210,7 @@ def review_runs(
                 expected = {"devices": key["cases"]["devices"]}
                 targets = ["devices"]
             elif task.startswith("run "):
-                plan = load_json(out / "trial.json")["plan"]
+                plan = trial["plan"]
                 expected = {
                     i: "PASS"
                     for i in re.findall(
@@ -199,13 +220,18 @@ def review_runs(
                 targets = ["devices", "explorer", "insights"]
             else:
                 raise ValueError("unknown workload")
+        live = data["mode"] == "live"
+        usage = data["sessions"].get(run) if live else None
+        finished = usage is not None and (
+            "instructions" not in trial or usage.get("complete") is True and usage["has_report"]
+        )
         for row in rows:
             ref = row.get("image", "")
             info = data["images"].get(ref, {})
             row["verified_pixels"] = bool(
                 info.get("ink_rows")
                 and row.get("verified_pixels")
-                and (data["mode"] != "live" or ref.startswith(run + "/runs/"))
+                and (not live or finished and ref.startswith(run + "/runs/"))
             )
         report = review(expected, rows)
         if targets:
@@ -229,6 +255,7 @@ def rescore(out: Path) -> dict[str, Any]:
         data.update(load_json(out / "measurements.json"))
         data["source"] = source(key, load_json(raw))
     else:
+        trial: dict[str, Any] = {}
         images = inspect_images(out) if any(out.rglob("*.png")) else {}
         data["images"] = images
         if meta["mode"] == "browser":
@@ -258,16 +285,32 @@ def rescore(out: Path) -> dict[str, Any]:
                 summary["download_contents"] = None
                 data["scripted"].append(summary)
         else:
-            data["sessions"] = {f.parent.name: load_json(f) for f in sorted(out.glob("*/usage.json"))}
+            data["sessions"] = {
+                f.parent.name: dict(load_json(f), has_report=any(f.parent.glob("runs/*/report.jsonl")))
+                for f in sorted(out.glob("*/usage.json"))
+            }
             known = [m["cost"] for m in data["sessions"].values() if m.get("cost") is not None]
             data["known_usd"] = sum(known) if known else None
             trial_file = out / "trial.json"
-            total = 2 * len(load_json(trial_file)["workload"]) if trial_file.exists() else 6
+            if "trial_sha256" in meta or trial_file.exists():
+                raw_trial = read_regular(trial_file, limit=1024 * 1024, private=False)
+                if "trial_sha256" in meta and hashlib.sha256(raw_trial).hexdigest() != meta["trial_sha256"]:
+                    raise ValueError("frozen input changed")
+                trial = json.loads(raw_trial)
+            total = 2 * len(trial["workload"]) if trial else 6
             data["estimated_usd"] = sum(known) if len(known) == total else None
-        if (out / "reviews.json").exists():
+        review_file = out / "reviews.json"
+        if trial or review_file.exists():
             data["ticket"] = frozen["FLEET-104.md"]
-            data["reviews"] = review_runs(out, key, data, load_json(out / "reviews.json"))
+            rows = load_json(review_file) if review_file.exists() else {}
+            data["reviews"] = review_runs(trial, key, data, rows)
             del data["ticket"]
+            if trial:
+                data["group"] = trial.get("group", "original")
+                pairs = [r["autonomous"] for k, r in data["reviews"].items() if k != "controls"]
+                data["autonomous"] = [sum(p[i] for p in pairs) for i in (0, 1)]
+                if data["autonomous"][1] != (4 if total == 2 else 14):
+                    raise ValueError("unexpected trial workload or check count")
     with NamedTemporaryFile("w", dir=out, delete=False) as tmp:
         json.dump(data, tmp, indent=2, sort_keys=True)
     Path(tmp.name).replace(out / "score.json")
@@ -289,7 +332,10 @@ def main() -> None:
     parser.add_argument("folder", type=Path)
     parser.add_argument("--budget", type=budget)
     parser.add_argument("--selected-only", action="store_true")
+    parser.add_argument("--with-rules", action="store_true", help="quote explicit user rules in live trials")
     args = parser.parse_args()
+    if args.with_rules and args.mode != "live":
+        parser.error("--with-rules requires live mode")
     out = args.folder.resolve()
     os.umask(0o077)
     if args.mode == "score":
@@ -312,12 +358,22 @@ def main() -> None:
         revisions={r.name: command("git", "rev-parse", "HEAD", cwd=r) for r in (ROOT, WAY)},
         inputs={k: hashlib.sha256(v.encode()).hexdigest() for k, v in frozen.items()},
     )
-    (out / "manifest.json").write_text(json.dumps(metadata, indent=2))
     raw = out / "observations.json"
     if args.mode == "live":
         from qa_live import trial
 
-        trial(ROOT, WAY, out, args.budget, args.selected_only)
+        trial(
+            ROOT,
+            WAY,
+            out,
+            args.budget,
+            args.selected_only,
+            args.with_rules,
+            ticket=frozen["FLEET-104.md"],
+            manifest=metadata,
+        )
+    else:
+        (out / "manifest.json").write_text(json.dumps(metadata, indent=2))
     if args.mode == "source":
         try:
             command(sys.executable, str(SC / "check_source.py"), "--json", str(raw), cwd=WAY)

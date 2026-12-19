@@ -149,6 +149,71 @@ def test_partial_run_has_no_total_cost(tmp_path: Path) -> None:
     assert result["known_usd"] == 0.25 and result["estimated_usd"] is None
 
 
+@pytest.mark.parametrize("selected_only", [False, True])
+@pytest.mark.parametrize("group", ["original", "explicit"])
+def test_interrupted_trials_keep_all_targets(tmp_path: Path, selected_only: bool, group: str) -> None:
+    import json
+
+    from qa import rescore
+    from qa_live import freeze_trial
+
+    key = {"cases": {"devices": "PASS"}, "tickets": {"104": ["corridors"]}}
+    frozen = {"key.json": json.dumps(key), "FLEET-104.md": "1. table\n2. time\n3. trackers\n4. map"}
+    (tmp_path / "frozen.json").write_text(json.dumps(frozen))
+    trial = freeze_trial(
+        tmp_path,
+        {"mode": "live"},
+        revision="sample",
+        budget="unlimited",
+        claude="sample",
+        selected_only=selected_only,
+        with_rules=group == "explicit",
+    )
+    if group == "explicit":
+        assert list(trial["instructions"]) == list(trial["workload"])
+    else:
+        assert not trial["instructions"]
+    result = rescore(tmp_path)
+    assert result["group"] == group
+    assert result["autonomous"] == [0, 4 if selected_only else 14]
+    assert result["reviews"]["2-2"]["autonomous"] == [0, 2]
+    assert not result["sessions"]
+    (tmp_path / "reviews.json").write_text(json.dumps({"2-1": [{"id": "D1", "reported": "BLOCKED"}]}))
+    reviewed = rescore(tmp_path)
+    assert reviewed["autonomous"] == result["autonomous"]
+    assert reviewed["reviews"]["2-1"]["counts"]["BLOCKED"] == [0, 1]
+
+
+def test_trial_rejects_changed_inputs(tmp_path: Path) -> None:
+    import json
+
+    from qa import rescore
+    from qa_live import freeze_trial
+
+    (tmp_path / "frozen.json").write_text(json.dumps({"key.json": "{}", "FLEET-104.md": "untrusted"}))
+    trial = freeze_trial(
+        tmp_path,
+        {"mode": "live"},
+        revision="sample",
+        budget=10,
+        claude="sample",
+        selected_only=True,
+        with_rules=True,
+    )
+    path = tmp_path / "trial.json"
+    assert list(trial["instructions"]) == ["run .dokimos/plans/selected.md D1 D2"]
+    assert "untrusted" not in path.read_text()
+    (tmp_path / "2-1").mkdir()
+    usage = dict(task=trial["workload"][0], cost=1.0, revision="sample", instructions="")
+    (tmp_path / "2-1/usage.json").write_text(json.dumps(usage))
+    with pytest.raises(ValueError, match="session inputs"):
+        rescore(tmp_path)
+    trial["instructions"] = {}
+    path.write_text(json.dumps(trial))
+    with pytest.raises(ValueError, match="frozen input changed"):
+        rescore(tmp_path)
+
+
 def test_trial_restricts_plan_metadata_and_report_commands(tmp_path: Path) -> None:
     import json
     import re
@@ -198,16 +263,38 @@ def test_trial_restricts_plan_metadata_and_report_commands(tmp_path: Path) -> No
         assert proc.returncode == code, cmd
 
 
-def test_selected_plan_declares_intent_and_scores_both_cases(tmp_path: Path) -> None:
-    import json
-
+@pytest.mark.parametrize("status", ["missing", "interrupted", "no report", "complete", "historical"])
+def test_selected_plan_scores_only_finished_sessions(status: str) -> None:
     from qa import review_runs
     from qa_live import PLAN, WORKLOAD
 
-    plan = PLAN.format(created="fixture", build="test", revision="sample")
-    (tmp_path / "trial.json").write_text(json.dumps({"plan": plan}))
-    result = review_runs(tmp_path, {}, {"sessions": {"rerun": {"task": WORKLOAD[2]}}}, {"rerun": []})
-    assert result["rerun"]["counts"]["PASS"] == [2, 0]
+    trial = dict(plan=PLAN, workload=WORKLOAD[2:], instructions={})
+    sessions: dict[str, dict[str, object]] = {}
+    if status == "historical":
+        del trial["instructions"]
+        sessions["2-1"] = dict(task=WORKLOAD[2])
+    elif status != "missing":
+        sessions["2-1"] = dict(
+            task=WORKLOAD[2], complete=status != "interrupted", has_report=status != "no report"
+        )
+    image = "2-1/runs/proof/step.png"
+    data = dict(mode="live", sessions=sessions, images={image: {"ink_rows": 20}})
+    row = dict(
+        id="D1",
+        reported="PASS",
+        image=image,
+        verified_pixels=True,
+        checkpoint=True,
+        passive_checked=True,
+        prerequisites=True,
+        complete=True,
+        same_run=True,
+        interventions=0,
+    )
+    result = review_runs(trial, {}, data, {"2-1": [row]})
+    assert result["2-1"]["counts"]["PASS"] == [2, 1]
+    assert result["2-1"]["autonomous"] == [int(status in ("complete", "historical")), 2]
+    assert result["2-2"]["autonomous"] == [0, 2]
 
 
 def test_conflicting_findings_block_completion() -> None:
@@ -231,27 +318,38 @@ def test_conflicting_findings_block_completion() -> None:
 
 
 @pytest.mark.parametrize("limit", ["10", "unlimited"])
+@pytest.mark.parametrize("with_rules", [False, True])
 @pytest.mark.parametrize(
     "task", ["test FLEET-104", "bug-hunt /devices", "run .dokimos/plans/selected.md D1 D2"]
 )
-def test_trial_accounts_for_actual_usage(tmp_path: Path, limit: str, task: str) -> None:
+def test_trial_accounts_for_actual_usage(tmp_path: Path, limit: str, task: str, with_rules: bool) -> None:
     import json
     import subprocess
     from typing import Any
 
     from qa import budget
-    from qa_live import TOKENS, fixture_revision, remaining, session
+    from qa_live import RULES, TOKENS, fixture_revision, remaining, session
 
     site = tmp_path / "site"
     site.mkdir()
     (site / "index.html").write_text("<head>seeded</head>")
     revision = fixture_revision(site)
+    instructions = RULES[task] if with_rules else ""
 
     def host(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
         assert args[args.index("-p") + 1] == "/dokimos:" + task
         deployment = args[args.index("--append-system-prompt") + 1]
         assert "fixture only" in deployment and revision in deployment
         assert "http://127.0.0.1:5173" in deployment and "--restricted" in args
+        if with_rules:
+            assert "user" in deployment and deployment.endswith(f"“{instructions}”")
+            assert "CHECK BEHAVIOR" in instructions and "no Live Effects" in instructions
+            assert ("Canal Drive" in instructions) == task.startswith("test ")
+            assert ("WL-1073" in instructions) == (not task.startswith("test "))
+            assert ("Explorer" in instructions) == task.startswith("run ")
+            assert not any(s in instructions for s in ("PASS", "FAIL", "key.json", "score"))
+        else:
+            assert "CHECK BEHAVIOR" not in deployment
         if limit == "unlimited":
             assert "--max-budget-usd" not in args
         else:
@@ -280,11 +378,14 @@ def test_trial_accounts_for_actual_usage(tmp_path: Path, limit: str, task: str) 
         tmp_path,
         site=site,
         revision=revision,
+        instructions=instructions,
         run=host,
         clock=lambda: next(times),
     )
     assert remaining(budget(limit), result) == ("unlimited" if limit == "unlimited" else 9.25)
     usage = json.loads((out / "usage.json").read_text())
+    assert usage["complete"]
+    assert usage["instructions"] == instructions
     assert usage["revision"] == revision and usage["task"] == task
     assert usage["limit"] == budget(limit) and usage["cost"] == 0.75
     assert usage["seconds"] == 2 and usage["response_bytes"] == 2
