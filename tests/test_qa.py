@@ -215,15 +215,27 @@ def test_conflicting_findings_block_completion() -> None:
 
 
 @pytest.mark.parametrize("limit", ["10", "unlimited"])
-def test_trial_accounts_for_actual_usage(tmp_path: Path, limit: str) -> None:
+@pytest.mark.parametrize(
+    "task", ["test FLEET-104", "bug-hunt /devices", "run .dokimos/plans/selected.md D1 D2"]
+)
+def test_trial_accounts_for_actual_usage(tmp_path: Path, limit: str, task: str) -> None:
     import json
     import subprocess
     from typing import Any
 
     from qa import budget
-    from qa_live import TOKENS, remaining, session
+    from qa_live import TOKENS, fixture_revision, remaining, session
+
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "index.html").write_text("<head>seeded</head>")
+    revision = fixture_revision(site)
 
     def host(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        assert args[args.index("-p") + 1] == "/dokimos:" + task
+        deployment = args[args.index("--append-system-prompt") + 1]
+        assert "fixture only" in deployment and revision in deployment
+        assert "http://127.0.0.1:5173" in deployment and "--restricted" in args
         if limit == "unlimited":
             assert "--max-budget-usd" not in args
         else:
@@ -246,14 +258,52 @@ def test_trial_accounts_for_actual_usage(tmp_path: Path, limit: str) -> None:
         tmp_path,
         tmp_path / "plugin",
         {"PATH": ""},
-        "test FLEET-104",
+        task,
         budget(limit),
         out,
         tmp_path,
+        site=site,
+        revision=revision,
         run=host,
         clock=lambda: next(times),
     )
     assert remaining(budget(limit), result) == ("unlimited" if limit == "unlimited" else 9.25)
     usage = json.loads((out / "usage.json").read_text())
+    assert usage["revision"] == revision and usage["task"] == task
     assert usage["limit"] == budget(limit) and usage["cost"] == 0.75
     assert usage["seconds"] == 2 and usage["response_bytes"] == 2
+
+
+def test_trial_stops_on_fixture_change(tmp_path: Path) -> None:
+    import subprocess
+    from typing import Any
+
+    from qa_live import fixture_revision, session
+
+    site = tmp_path / "site"
+    site.mkdir()
+    index = site / "index.html"
+    index.write_text("<head>")
+    original = fixture_revision(site)
+    index.write_text("<head>seeded")
+    revision = fixture_revision(site)
+    assert original != revision
+
+    def host(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        (site / "app.js").write_text("changed")
+        kwargs["stdout"].write(b'{"type":"result","total_cost_usd":1}')
+        return subprocess.CompletedProcess(args, 0)
+
+    with pytest.raises(ValueError, match="fixture revision changed"):
+        session(
+            tmp_path,
+            tmp_path / "plugin",
+            {"PATH": ""},
+            "test FLEET-104",
+            10,
+            tmp_path,
+            tmp_path,
+            site=site,
+            revision=revision,
+            run=host,
+        )

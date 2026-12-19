@@ -54,6 +54,9 @@ spending, use `--budget unlimited`. This removes the dollar limit for the
 same six sessions. Both modes record costs and stop on missing host accounting.
 The host estimate can differ from billing. The runner uses a local copy
 with a fictional session seed and checks a separate signed-out tab.
+Each session receives the revision of the served fixture, including that
+seed. The runner checks the copy before and after each session. The revision
+identifies this disposable app only and gives no approval or expected result.
 The ticket adapter accepts only the fictional FLEET-104 read. Each workload
 gets an independent app copy. The second session uses a new profile and the
 saved map. The original reports and plans move outside the trial directory.
