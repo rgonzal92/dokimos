@@ -489,14 +489,18 @@ async def test_failed_cache_commit(app: Harness, monkeypatch: pytest.MonkeyPatch
     assert tuple(row) == (0, 0)
 
 
-async def test_ambiguous_then_missing_label(app: Harness) -> None:
-    await app.act([HOME])
+async def home_snapshot(app: Harness) -> str:
+    assert (await app.act([HOME])).ok
     form = app.page.frame_locator("#form")
     await form.frame_locator("iframe[name=details]").get_by_role("button", name="Details").wait_for()
-    submit = ref(await app.snapshot(), "button Submit")
+    return await app.snapshot()
+
+
+async def test_ambiguous_then_missing_label(app: Harness) -> None:
+    submit = ref(await home_snapshot(app), "button Submit")
     saved = await app.act([Step("click", submit, save_as="confirm")])
     assert saved.ok, saved.error
-    control = form.locator("#save")
+    control = app.page.frame_locator("#form").locator("#save")
     await control.evaluate("el => el.after(el.cloneNode(true))")
     result = await app.act([Step("click", "confirm")])
     assert not result.ok and "Ambiguous" in str(result.error)
@@ -542,8 +546,7 @@ async def test_screenshot_write_off_loop(app: Harness, monkeypatch: pytest.Monke
 
 
 async def test_batch_validation_before_input(app: Harness) -> None:
-    assert (await app.act([HOME])).ok
-    scope = frame_scopes(await app.snapshot())[0]
+    scope = frame_scopes(await home_snapshot(app))[0]
     await app.page.evaluate("""() => {
         window.eventsSeen = [];
         for (const event of ['click', 'keydown'])
@@ -570,7 +573,8 @@ async def test_batch_validation_before_input(app: Harness) -> None:
         if invalid.op == "goto":
             assert "target" in str(result.error) and "private" not in str(result.error)
     assert await app.page.evaluate("eventsSeen") == []
-    assert (await app.act([Step("press", "css:#amount", "a", scope=scope)])).ok
+    pressed = await app.act([Step("press", "css:#amount", "a", scope=scope)])
+    assert pressed.ok, pressed.error
     assert (await app.act([Step("press", value="b")])).ok
     assert await app.page.frame_locator("#form").locator("#amount").input_value() == "ab"
 
