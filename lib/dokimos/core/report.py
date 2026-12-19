@@ -55,6 +55,20 @@ class Assessment(msgspec.Struct, tag="assessment", tag_field="kind", forbid_unkn
     conclusion: Literal["match", "contradiction", "uncertain"]
     decisive: bool
     explanation: str = ""
+    finding: str = ""
+    match_basis: str = ""
+    relevance: Literal["in_scope", "unrelated", "unknown"] = "in_scope"
+    exclusion: str = ""
+    cause: str = ""
+    independent_evidence: str = ""
+
+    def __post_init__(self) -> None:
+        if self.finding and (not re.fullmatch("[0-9a-f]{16}", self.finding) or not self.match_basis.strip()):
+            raise ValueError
+        if self.cause and not self.independent_evidence.strip():
+            raise ValueError
+        if self.relevance == "unrelated" and not self.exclusion.strip():
+            raise ValueError
 
 
 class Batch(msgspec.Struct, tag="batch", tag_field="kind", forbid_unknown_fields=True):
@@ -307,10 +321,12 @@ def grade(case: Case, d: Decision, proof: list[Observation], a: Assessment) -> s
         return "BLOCKED"
     if not safe_file(image) or not stat.S_ISREG(image.st_mode) or not image.st_size:
         return "BLOCKED"
+    if a.relevance == "unknown" or (a.relevance == "unrelated" and a.conclusion == "contradiction"):
+        return "BLOCKED"
     return "FAIL" if a.conclusion == "contradiction" else "PASS"
 
 
-def outcome(case: Case, events: list[Event]) -> str:
+def outcome(case: Case, events: list[Event], findings: dict[str, list[str]]) -> str:
     verdict = "BLOCKED"
     for i, d in enumerate(events):
         if not isinstance(d, Decision) or d.case != case.id:
@@ -327,6 +343,7 @@ def outcome(case: Case, events: list[Event]) -> str:
             if isinstance(e, Assessment) and len(proof) == issued:
                 verdict = grade(case, d, proof, e)
                 if verdict == "FAIL":
+                    findings.setdefault(e.finding or f"for {case.id}", []).append(case.id)
                     return verdict
     return verdict
 
@@ -356,7 +373,8 @@ def render(events: list[Event]) -> str:
     start = events[0]
     if not isinstance(start, Start):
         raise ValueError
-    results = {c.id: outcome(c, events) for c in start.cases if c.id in start.selected}
+    findings: dict[str, list[str]] = {}
+    results = {c.id: outcome(c, events, findings) for c in start.cases if c.id in start.selected}
     covered = {
         ref for c in start.cases if results.get(c.id) in ("PASS", "FAIL") for ref in c.criteria + c.pages
     }
@@ -368,29 +386,41 @@ def render(events: list[Event]) -> str:
         f"# /dokimos:{start.command} {start.ticket}",
         summary(start, results, uncovered),
         totals,
+        *(f"Finding {key} · {', '.join(cases)}" for key, cases in findings.items()),
+        *(
+            f"Exclusion {e.case} {e.finding} · {e.exclusion}"
+            for e in events
+            if isinstance(e, Assessment) and e.relevance == "unrelated"
+        ),
         f"Exclusions {start.exclusions} · Gaps {start.gaps + uncovered}",
         f"Questions {start.questions} · Next actions {start.actions}",
         f"Criteria {start.criteria} Pages {start.pages}",
     ]
     for case in start.cases:
         status = results.get(case.id, "Not rerun")
-        observations = [e for e in events if isinstance(e, Observation) and e.began.binding.case == case.id]
-        lines.append(f"## {case.id} {status} {case.intent} {case.criteria} {case.pages} {case.prerequisites}")
-        lines.append(f"Case Evidence · {sum(o.duration_ms for o in observations)} ms")
-        for e in events:
-            if (
-                isinstance(e, (Decision, Assessment, Fault))
-                and e.case == case.id
-                or isinstance(e, Observation)
-                and e in observations
-            ):
-                lines.append(msgspec.json.encode(e).decode())
-        lines.extend(
-            f"Uncertain action on {x.binding.record}. Never replay."
-            for x in uncertain(events)
-            if x.binding.case == case.id
-        )
+        lines.extend(case_evidence(case, status, events))
     return "\n\n".join(lines)
+
+
+def case_evidence(case: Case, status: str, events: list[Event]) -> list[str]:
+    lines = []
+    observations = [e for e in events if isinstance(e, Observation) and e.began.binding.case == case.id]
+    lines.append(f"## {case.id} {status} {case.intent} {case.criteria} {case.pages} {case.prerequisites}")
+    lines.append(f"Case Evidence · {sum(o.duration_ms for o in observations)} ms")
+    for e in events:
+        if (
+            isinstance(e, (Decision, Assessment, Fault))
+            and e.case == case.id
+            or isinstance(e, Observation)
+            and e in observations
+        ):
+            lines.append(msgspec.json.encode(e).decode())
+    lines.extend(
+        f"Uncertain action on {x.binding.record}. Never replay."
+        for x in uncertain(events)
+        if x.binding.case == case.id
+    )
+    return lines
 
 
 def fields(pairs: list[tuple[str, object]]) -> dict[str, object]:

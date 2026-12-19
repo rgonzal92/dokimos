@@ -60,9 +60,9 @@ def add_finding(conn: sqlite3.Connection, finding: Finding) -> str:
                    :endpoint, :http_status, :screenshot_path, :ts, :ts)
            ON CONFLICT(fingerprint) DO UPDATE SET
              last_seen_ms = max(findings.last_seen_ms, excluded.last_seen_ms),
-             symptom = excluded.symptom, severity = excluded.severity,
-             ticket_key = coalesce(excluded.ticket_key, findings.ticket_key),
+             severity = excluded.severity,
              screenshot_path = coalesce(excluded.screenshot_path, findings.screenshot_path)
+           WHERE findings.symptom = excluded.symptom AND findings.ticket_key IS excluded.ticket_key
            RETURNING finding_id""",
         {
             **values,
@@ -72,6 +72,8 @@ def add_finding(conn: sqlite3.Connection, finding: Finding) -> str:
             "ts": now_ms(),
         },
     ).fetchone()
+    if row is None:
+        raise ValueError("Finding conflict. Keep this observation separate in the Run Report.")
     return str(row[0])
 
 

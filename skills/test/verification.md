@@ -54,7 +54,17 @@ Continue independent cases. With unresolved Gaps, never give overall PASS.
 
 ## Recording Findings
 
-In the Run Report, record each observation with its Finding ID and any
+Before saving a confirmed defect, compare existing Findings by symptom, rule
+and reproduction evidence. Link a confirmed match by ID in the Run Report
+without adding it again. Group only confirmed shared defects. Keep uncertain
+matches and conflicting observations separate in the report. A fingerprint
+alone cannot establish a match. On a Finding conflict preserve the original
+record and report the new observation separately.
+
+Only attach a ticket to a new Finding with proven relevance. Discovery during
+a ticket check proves neither relevance nor cause. A pre-existing in-scope
+contradiction still fails. Cite independent evidence for causation.
+In the Run Report, record each observation with its Finding ID if known and any
 “Page unknown” warning, even when the ID repeats.
 
 ## Saved evidence

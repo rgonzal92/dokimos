@@ -51,6 +51,14 @@ write failure. Never edit the record directly.
 {"kind":"assessment","case":"C1","attempt":1,"batch":"b.example.RUN","actual":"Items visible","conclusion":"match","decisive":true}
 ```
 
+   Before assessment, follow Recording Findings in
+   `${CLAUDE_PLUGIN_ROOT}/skills/test/verification.md`. Add a confirmed
+   `finding` ID with `match_basis` for each affected case. Include redacted
+   reproduction steps and every symptom in actual. For incidental observations,
+   assess the case expectation separately. Set `relevance` to `unrelated` with
+   cited `exclusion` evidence or `unknown` when unclear. Unknown relevance blocks
+   PASS. Use `cause` only with separate `independent_evidence`.
+
 5. Omit `--record` and its argument to render Markdown for recovery or the final
    response. Report its totals and verdicts unchanged. Only test grades a ticket.
    State observed limits for hunts. Do not rerun actions or update Findings

@@ -47,7 +47,7 @@ disable-model-invocation: true
    Record scope, pages, limits and remaining cursor. A partial search or empty rows cannot prove absence. Require a settled zero-result exact filter or verified exhaustive coverage.
    Keep screenshot masks. A toast cannot prove retention. Exact field and document claims need safe direct same-run proof at the checkpoint. Separate manual observations and validation messages.
    Never repeat a live trigger. A popup or extra tab blocks its case. Then reset the run's own page with `reload_auth=true`, verify sign-in and Agency again and continue. Never replay. Required unseen content or missing evidence means BLOCKED.
-6. Record confirmed defects locally with
+6. Save only new confirmed Findings locally. Omit `--ticket` without confirmed relevance. Use
    `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" finding add --route <path> --ticket <ticket> --title <title> --symptom <observed> --screenshot <path>`.
    Omit `--ticket` when the plan has no ticket. Append only to this private report. Follow Recording Findings in `${CLAUDE_PLUGIN_ROOT}/skills/test/verification.md`. Render the Run Report with the report command.
    For rechecks, refresh Prerequisites and Affected Views in a new dated report. Repeat only affected safe cases. Never replay live actions.

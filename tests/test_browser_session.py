@@ -3201,3 +3201,56 @@ async def test_inconclusive_proof(
     assert record(claim, run) == 0
     assert main(argv=["report", run]) == 0
     assert "## C0 BLOCKED" in capsys.readouterr().out
+
+
+async def test_shared_finding(app: Harness, capsys: pytest.CaptureFixture[str]) -> None:
+    from dokimos.surface.cli import main
+    from test_report import record, start
+
+    ids = [f"C{i}" for i in range(7)]
+    assert record(start("run") | {"selected": ids}, "shared") == 0
+    for case in ids:
+        key = dict(case=case, attempt=1)
+        assert (
+            record(
+                dict(
+                    kind="decision",
+                    **key,
+                    note=f"Visit {case}",
+                    expected="Open hidden" if case in ids[:5] else "Open visible",
+                    source="AC1",
+                    authorized=True,
+                    verified=True,
+                ),
+                "shared",
+            )
+            == 0
+        )
+        capsys.readouterr()
+        assert record(dict(kind="batch", **key, revision="abc", record=case), "shared") == 0
+        token = capsys.readouterr().out.strip()
+        assert (await app.act([HOME], run_id=token, screenshot=True)).ok
+        claim = dict(
+            kind="assessment",
+            **key,
+            batch=token,
+            actual="Open visible",
+            conclusion="contradiction",
+            decisive=True,
+            finding="1234567890abcdef",
+        )
+        assert record(claim, "shared") == 1
+        claim.update(match_basis="Same control, same rule")
+        assert record(claim | dict(cause="Invoice change"), "shared") == 1
+        if case == "C5":
+            claim.update(conclusion="match", relevance="unrelated", exclusion="Alerts outside AC1")
+        elif case == "C6":
+            claim.update(conclusion="match", relevance="unknown")
+        assert record(claim, "shared") == 0
+    assert main(argv=["report", "shared"]) == 0
+    report = capsys.readouterr().out
+    assert "FAIL 5" in report
+    assert report.count("Finding 1234567890abcdef · C0, C1, C2, C3, C4") == 1
+    assert report.count(".png") == 7
+    assert "Exclusion C5 1234567890abcdef · Alerts outside AC1" in report
+    assert "## C5 PASS" in report and "## C6 BLOCKED" in report
