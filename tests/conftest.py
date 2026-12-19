@@ -44,6 +44,7 @@ def pytest_runtest_logreport(report: pytest.TestReport) -> None:
 # A typical new case takes 0.8s. Keep parametrizations together and charge for each one.
 COST = {
     "test_field_fast_change_and_timeout": 56,
+    "test_counted_button": 53,
     "test_expiration_and_reset": 48,
     "test_field_group_states": 46,
     "test_live_session": 39,
@@ -54,12 +55,16 @@ COST = {
     "test_active_workspace": 24,
     "test_reset_verified_first": 23,
     "test_saved_close_cross_site_burst_and_drain_cancel": 23,
-    "test_counted_button": 21,
     "test_frame_diagnostics": 21,
     "test_cancel_during_saved_close": 19,
     "test_popup_reset_saved_profile": 17,
     "test_approval_in_nested_frame": 15,
+    "test_nested_frame_requires_clear_unique_ancestors": 11,
+    "test_ui_check_requires_the_whole_framed_identity": 11,
+    "test_ambiguous_then_missing_label": 10,
+    "test_role_is_required_even_when_source_only_knows_the_id": 10,
     "test_changed_during_action": 6,
+    "test_source_without_frame_rejects_conflicting_page": 6,
     "test_error_details_keep_only_status_and_endpoint_identity": 6,
     "test_expiry_and_http_counts": 1,
 }

@@ -8,7 +8,7 @@ import msgspec
 from dokimos.core.endpoints import declared_page_route, normalize_route
 from dokimos.core.models import Locator
 from dokimos.core.sanitize import evidence_text, mask, private, shown
-from dokimos.store.db import meta, now_ms, put
+from dokimos.store.db import meta, now_ms, put, write
 
 AMBIGUOUS_PAGE = "Page unknown. Multiple route patterns match."
 
@@ -82,6 +82,24 @@ def _adopt(conn: sqlite3.Connection, page_id: int, intent: str) -> None:
         seeds = msgspec.json.decode(legacy, type=list[Locator])
         remaining = [s for s in seeds if (s.page_id, s.intent) != (page_id, intent)]
         put(conn, "spec_seeds", msgspec.json.encode(remaining).decode())
+
+
+def is_source(conn: sqlite3.Connection, locator: Locator) -> bool:
+    return bool(meta(conn, f"source:locator:{locator.page_id}:{locator.intent}"))
+
+
+def can_repair(conn: sqlite3.Connection, locator: Locator) -> bool:
+    query = "SELECT 1 FROM locator_cache WHERE page_id=? AND intent=? AND NOT a11y_regressed"
+    return bool(conn.execute(query, (locator.page_id, locator.intent)).fetchone())
+
+
+def mark_regressed(conn: sqlite3.Connection, locator: Locator) -> None:
+    with write(conn, busy_ms=100):
+        if get_locator(conn, locator.page_id, locator.intent) == locator:
+            conn.execute(
+                "UPDATE locator_cache SET a11y_regressed=1 WHERE page_id=? AND intent=?",
+                (locator.page_id, locator.intent),
+            )
 
 
 def upsert_locator(conn: sqlite3.Connection, locator: Locator, *, source: bool = False) -> None:

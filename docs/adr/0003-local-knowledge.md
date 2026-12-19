@@ -78,3 +78,16 @@ Store source ownership in namespaced metadata. Browser saves, hits and repairs
 release that ownership, including for a matching Frame Chain. A refresh
 removes only unchanged, unused seeds. Changing the source cannot erase a
 browser-verified Intent Locator, even if the two identities were identical.
+
+## Verify the live identity before reuse (2026-12-19)
+
+A source hint without a Frame Chain can use the known Page frame. Reject a
+matching control in an ancestor. Store the chain after a successful wait or
+interaction and count subsequent uses separately. UI Checks use the full
+identity and cannot repair or promote a hint.
+
+When a stable selector survives but the saved role and accessible name no
+longer match, stop before acting and flag the Intent Locator. Keep the original
+identity for exact verification and disable further automatic repairs. An
+Intent Locator has no record identity, so use current Snapshot Refs for
+controls inside rows and list items.

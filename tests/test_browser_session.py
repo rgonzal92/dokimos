@@ -506,12 +506,23 @@ async def test_ambiguous_then_missing_label(app: Harness) -> None:
     assert not result.ok and "Ambiguous" in str(result.error)
     assert not result.cache
     await control.first.evaluate(
-        "el => {el.nextElementSibling.remove(); el.removeAttribute('data-testid');el.innerText = ''}"
+        """el => {el.nextElementSibling.remove()
+            el.removeAttribute('data-testid')
+            el.onclick=()=>el.remove()}"""
     )
-    result = await app.act([Step("click", "confirm")])
-    assert result.ok and result.healed_locators == ("confirm",)
-    row = app.conn.execute("SELECT * FROM locator_cache WHERE intent='confirm'").fetchone()
-    assert row["a11y_regressed"] == 1 and row["stable_selector"] == "#save"
+    for name in ("", "Cancel"):
+        await control.evaluate("(el, name) => el.innerText=name", name)
+        result = await app.act([Step("click", "confirm")])
+        assert not result.ok and not result.cache and "accessible name" in str(result.error)
+        assert await control.count() == 1
+    await control.evaluate("el => el.innerText='Submit'")
+    contradicted = await app.act([Step("click", "confirm")])
+    assert not contradicted.ok and not contradicted.cache and await control.count() == 1
+    page = nav.ensure_page(app.conn, "/items/:id")
+    assert nav.page_hints(app.conn, page, "/items/:id", "#form")[2] == 1
+    assert nav.get_locator(app.conn, page, "confirm") == SavedLocator(
+        page, "confirm", "#form", "v1", "button", "Submit", "#save"
+    )
 
 
 async def test_blocked_before_navigation(app: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2137,7 +2148,8 @@ async def test_counted_button(app: Harness, monkeypatch: pytest.MonkeyPatch) -> 
     allow("/else")
     assert not (await app.act([click])).ok
     allow("/counts")
-    assert not (await app.act([Step("wait", "new")])).ok
+    denied_wait = await app.act([Step("wait", "new")])
+    assert not denied_wait.ok and "Counted" in str(denied_wait.error)
     blocked = AsyncMock(side_effect=AssertionError("Unexpected snapshot"))
     monkeypatch.setattr(Page, "aria_snapshot_json", blocked)
     monkeypatch.setattr(Locator, "aria_snapshot", blocked)
@@ -2715,6 +2727,101 @@ async def test_document_and_frame_lifetime(app: Harness) -> None:
     assert await app.page.evaluate("count") == 1
 
 
+async def test_source_heading_in_learned_frame(app: Harness, capsys: pytest.CaptureFixture[str]) -> None:
+    from dokimos.core.report import journal
+    from dokimos.core.run_events import Observation
+    from test_report import issue, start
+    from test_report import record as report
+
+    details = ref(await home_snapshot(app), "button Details")
+    assert (await app.act([Step("wait", details)])).ok
+    page = nav.ensure_page(app.conn, "/items/:id")
+    chain = "#form >> iframe[name=details]"
+    assert nav.page_frame(app.conn, page) == chain
+    await app.page.frames[-1].set_content("<h1>Open</h1>")
+    seed = SavedLocator(page, "heading_open", aria_role="heading", aria_name="Open")
+    nav.upsert_locator(app.conn, seed, source=True)
+    assert report(start(), "headings") == 0
+    for case, method, target, cache in (
+        ("C0", "explicit", "role:heading:Open", ()),
+        ("C1", "source", "heading_open", ((1, "stored", "heading_open"),)),
+        ("C2", "verified", "heading_open", ((1, "reused", "heading_open"),)),
+    ):
+        token = issue(capsys, case, run="headings")
+        result = await app.act([Step("wait", target), Step("check", target, "text=Open")], run_id=token)
+        with journal("headings", write=False) as (events, _):
+            observation = events[-1]
+        assert isinstance(observation, Observation) and observation.began.binding.case == case
+        record(
+            f"heading {method}",
+            ms=observation.duration_ms,
+            reused=int(result.cache == ((1, "reused", target),)),
+        )
+        assert result.ok and result.steps_completed == observation.completed == 2, result.error
+        assert result.cache == cache and not result.healed_locators
+    assert nav.get_locator(app.conn, page, seed.intent) == msgspec.structs.replace(seed, frame_chain=chain)
+    assert seed.intent not in nav.control_sources(app.conn, page)[0]
+
+
+async def test_source_without_frame_rejects_conflicting_page(app: Harness) -> None:
+    await home_snapshot(app)
+    page = nav.ensure_page(app.conn, "/items/:id")
+    nav.learn_frame(app.conn, page, "#form >> iframe[name=details]")
+    seed = SavedLocator(page, "details", test_id="deep", aria_role="button", aria_name="Details")
+    nav.upsert_locator(app.conn, seed, source=True)
+    await app.page.evaluate("""() => {
+        window.hits=0
+        document.body.insertAdjacentHTML('beforeend',
+            '<button data-testid="deep" onclick="hits++">Details</button>')
+    }""")
+    inner = app.page.frames[-1]
+    for content in ("<button data-testid=deep>Details</button>", "<button>Other</button>"):
+        await inner.set_content(content + "<script>document.onclick=()=>document.title='clicked'</script>")
+        result = await app.act([Step("click", "details")])
+        assert not result.ok and not result.cache and "Ambiguous" in str(result.error)
+        assert await inner.title() == "" and await app.page.evaluate("hits") == 0
+    assert seed.intent in nav.control_sources(app.conn, page)[0]
+
+
+async def test_nested_frame_requires_clear_unique_ancestors(app: Harness) -> None:
+    await home_snapshot(app)
+    page = nav.ensure_page(app.conn, "/items/:id")
+    nav.learn_frame(app.conn, page, "#form >> iframe[name=details]")
+    nav.upsert_locator(app.conn, SavedLocator(page, "details", test_id="deep"), source=True)
+    outer, inner = app.page.frames[-2:]
+    await outer.evaluate("""() => {
+        document.body.insertAdjacentHTML('beforeend', '<button data-testid=deep>Details</button>')
+    }""")
+    click = Step("click", "details")
+    conflict = await app.act([click])
+    assert not conflict.ok and not conflict.cache
+    await outer.get_by_test_id("deep").evaluate("el => el.remove()")
+    await app.page.evaluate("""() => {
+        document.body.insertAdjacentHTML('beforeend', '<div style="position:fixed;inset:0"></div>')
+    }""")
+    app.page.set_default_timeout(300)
+    blocked = await app.act([click])
+    assert not blocked.ok and not blocked.cache
+    await app.page.evaluate("""() => {
+        document.body.lastElementChild.remove()
+        document.body.insertAdjacentHTML('beforeend', '<iframe id=form></iframe>')
+    }""")
+    duplicate = await app.act([click])
+    assert not duplicate.ok and not duplicate.cache
+    assert await inner.get_by_test_id("deep").get_attribute("title") is None
+
+
+async def test_role_is_required_even_when_source_only_knows_the_id(app: Harness) -> None:
+    await home_snapshot(app)
+    page = nav.ensure_page(app.conn, "/items/:id")
+    seed = SavedLocator(page, "form_action", "#form", test_id="v1", aria_role="link")
+    nav.upsert_locator(app.conn, seed, source=True)
+    app.page.set_default_timeout(300)
+    result = await app.act([Step("click", seed.intent)])
+    assert not result.ok and not result.cache
+    assert await app.page.frame_locator("#form").locator("#save").get_attribute("title") is None
+
+
 async def test_first_visit_uses_source_label_and_text_in_frame(app: Harness) -> None:
     page = nav.ensure_page(app.conn, "/items/:id")
     for key, selector in (("label_amount", "label:Amount"), ("text_submit", "text:Submit")):
@@ -2920,6 +3027,25 @@ async def test_ui_check_private_seeds_and_absence(app: Harness) -> None:
     assert (await app.act([Step("check", "role:form:Order", "visible")])).ok
 
 
+async def test_ui_check_requires_the_whole_framed_identity(app: Harness) -> None:
+    details = ref(await home_snapshot(app), "button Details")
+    assert (await app.act([Step("wait", details, save_as="details")])).ok
+    button = app.page.frames[-1].get_by_test_id("deep")
+    await button.evaluate("el => el.removeAttribute('data-testid')")
+    for value in ("visible", "count=1", "enabled"):
+        mismatch = await app.act([Step("check", "details", value)])
+        assert mismatch.check_failed is True and not mismatch.cache
+    assert not (await app.act([Step("check", "details", "hidden")])).ok
+    await app.page.frames[-1].set_content("<p>Loaded</p>")
+    assert (await app.act([Step("check", "details", "visible")])).check_failed is True
+    assert (await app.act([Step("check", "details", "hidden")])).ok
+    for change in ("el.hidden=true", "el.remove()"):
+        await app.page.locator("#form").evaluate("el=>" + change)
+        for target in ("details", "testid:deep"):
+            result = await app.act([Step("check", target, "count=0")])
+            assert not result.ok and result.check_failed is msgspec.UNSET
+
+
 async def test_ui_check_rejects_replaced_and_conflicting_identity(app: Harness) -> None:
     await app.act([Step("goto", "/check-button")])
     page = nav.ensure_page(app.conn, "/check-button")
@@ -3026,6 +3152,34 @@ async def test_batch_rejects_stale_and_recycled_refs_before_click(app: Harness) 
     )
     assert changed.steps_completed == 1 and "Stale reference" in str(changed.error)
     assert await app.page.evaluate("hits") == 0
+
+
+async def test_recycled_nested_row_cannot_reuse_an_unscoped_intent(app: Harness) -> None:
+    await home_snapshot(app)
+    frame = app.page.frames[-1]
+    await frame.set_content("""
+        <table><tr><td>Order A</td><td><button id="slot" onclick="hits++">Edit</button></td></tr></table>
+        <script>let hits=0</script>""")
+    edit = ref(await app.snapshot(), "button Edit")
+    selected = await app.act([Step("click", edit)])
+    assert selected.ok and not selected.cache
+    page = nav.ensure_page(app.conn, "/items/:id")
+    nav.upsert_locator(
+        app.conn,
+        SavedLocator(
+            page,
+            "edit",
+            "#form >> iframe[name=details]",
+            aria_role="button",
+            aria_name="Edit",
+            stable_selector="#slot",
+        ),
+    )
+    await frame.evaluate("document.querySelector('td').textContent='Order B'")
+    for step in (Step("click", "edit"), Step("click", edit), Step("check", "edit", "visible")):
+        result = await app.act([step])
+        assert not result.ok and result.steps_completed == 0
+    assert await frame.evaluate("hits") == 1
 
 
 async def test_bounded_scroll_replaces_refs_and_finds_deferred_rows(app: Harness) -> None:
