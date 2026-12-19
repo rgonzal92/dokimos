@@ -182,9 +182,9 @@ def trial(root: Path, way: Path, out: Path, budget: float, selected_only: bool =
                     app = base / f"app{i}"
                     copy_files(way, app, files)
                     private = app / ".dokimos"
-                    private.mkdir()
-                    (private / "plans").mkdir()
-                    (private / "runs").mkdir()
+                    private.mkdir(mode=0o700)
+                    (private / "plans").mkdir(mode=0o700)
+                    (private / "runs").mkdir(mode=0o700)
                     (private / "config.toml").write_text(
                         '[app]\nbase_url="http://127.0.0.1:5173"\n'
                         'allowed_hosts=["localhost:3100","localhost:3200","localhost:3300"]\n'
@@ -193,11 +193,11 @@ def trial(root: Path, way: Path, out: Path, budget: float, selected_only: bool =
                     )
                     for attempt in (1, 2):
                         folder = out / f"{i}-{attempt}"
-                        folder.mkdir()
+                        folder.mkdir(mode=0o700)
                         if i == 2:
                             (private / "plans/selected.md").write_text(plan)
                         home = base / f"viewer-{i}-{attempt}"
-                        home.mkdir()
+                        home.mkdir(mode=0o700)
                         viewer_login(app, home)
                         shutil.copyfile(private / "config.toml", folder / "config.toml")
                         try:
@@ -205,7 +205,7 @@ def trial(root: Path, way: Path, out: Path, budget: float, selected_only: bool =
                         finally:
                             for sub in ("runs", "plans"):
                                 shutil.move(private / sub, folder / sub)
-                                (private / sub).mkdir()
+                                (private / sub).mkdir(mode=0o700)
                         if server.poll() is not None:
                             raise ValueError("isolated server stopped")
                         budget = remaining(budget, result)
@@ -254,7 +254,7 @@ prefix,flag,data=cmd.partition(" --record ")
 if re.fullmatch(r'''[a-zA-Z0-9 _./:'"-]+''',prefix):
     args=parse(prefix)
     if len(args)==5 and args[:4]==[sys.argv[1],sys.argv[3],sys.argv[2],'report']:
-        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}",args[4]): sys.exit(2)
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}",args[4]): sys.exit(2)
         if flag and not re.fullmatch(r"'[{][^']*[}]'",data): sys.exit(2)
         sys.exit(0)
 if all(metadata(c.strip()) for c in cmd.removesuffix(' 2>&1').split('&&')): sys.exit(0)
