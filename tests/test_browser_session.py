@@ -3079,6 +3079,87 @@ async def test_batch_recovery(app: Harness, capsys: pytest.CaptureFixture[str]) 
     assert "check_failed" in report and ".dokimos/runs/trial/fail-" in report
 
 
+async def test_rejected_read_can_start_a_fresh_attempt(
+    app: Harness, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from dokimos.surface.cli import main
+    from test_report import issue, record, start
+
+    run = "preflight"
+    assert record(start(), run) == 0
+    token = issue(capsys, run=run)
+    invalid = await app.act([HOME, Step("wait", "e1")], run_id=token)
+    assert "snapshot_id" in str(invalid.error) and invalid.steps_completed == 0
+    assert app.page.url == "about:blank"
+    with pytest.raises(ValueError, match="evidence"):
+        await app.act([HOME], run_id=token)
+    assert record(dict(kind="batch", case="C0", attempt=1, revision="abc", record="item1"), run) == 1
+    assert "new read-only Attempt" in capsys.readouterr().err
+    fresh = issue(capsys, attempt=2, run=run)
+    assert fresh != token
+    assert (await app.act([HOME], run_id=fresh, screenshot=True)).ok
+    assert record(dict(kind="batch", case="C0", attempt=2, revision="abc", record="item1"), run) == 0
+    with pytest.raises(ValueError, match="evidence"):
+        await app.act([Step("click", "text:Open")], run_id=capsys.readouterr().out.strip())
+    assert not await app.page.locator("dialog").is_visible()
+    assert main(argv=["report", run]) == 0
+    report = capsys.readouterr().out
+    assert '"error":"preflight"' in report and "Uncertain action" not in report
+
+
+async def test_fresh_scoped_wait_after_wrong_frame_timeout(
+    app: Harness, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from dokimos.surface.cli import main
+    from test_report import issue, record, start
+
+    run = "wrong-frame"
+    assert record(start(), run) == 0
+    token = issue(capsys, run=run)
+    app.page.set_default_timeout(750)
+    failed = await app.act([HOME, Step("wait", "testid:v1")], run_id=token)
+    app.page.set_default_timeout(4000)
+    assert "timed out" in str(failed.error) and failed.steps_completed == 1
+    claim = dict(kind="assessment", case="C0", actual="Submit visible", conclusion="match", decisive=True)
+    assert record(claim | dict(attempt=1, batch=token), run) == 0
+    assert main(argv=["report", run]) == 0
+    assert "## C0 BLOCKED" in capsys.readouterr().out
+    fresh = issue(capsys, attempt=2, run=run)
+    frame = frame_scopes(await app.snapshot())[0]
+    assert (await app.act([Step("wait", "testid:v1", scope=frame)], run_id=fresh, screenshot=True)).ok
+    assert record(claim | dict(attempt=2, batch=fresh), run) == 0
+    assert main(argv=["report", run]) == 0
+    report = capsys.readouterr().out
+    assert "wait_timeout" in report and "## C0 PASS" in report and "Uncertain action" not in report
+    independent = issue(capsys, "C1", run=run)
+    assert (await app.act([Step("fill", "css:#note", "new")], run_id=independent)).ok
+
+
+@pytest.mark.parametrize(
+    ("run", "steps"),
+    [
+        ("rejected-write", [Step("click", "e1")]),
+        ("skipped-write", [Step("wait", "text:Missing"), Step("click", "text:Open")]),
+        ("completed-write", [Step("click", "text:Open"), Step("wait", "text:Missing")]),
+        ("unknown-wait", [Step("wait", "unknown-intent")]),
+        ("auth", [Step("goto", "/session"), Step("wait", "text:Missing")]),
+    ],
+)
+async def test_unsafe_batch_stays_locked(
+    app: Harness, capsys: pytest.CaptureFixture[str], run: str, steps: list[Step]
+) -> None:
+    from test_report import issue, record, start
+
+    assert record(start(), run) == 0
+    token = issue(capsys, run=run)
+    assert (await app.act([Step("goto", "/shell")])).ok
+    app.page.set_default_timeout(200)
+    failed = await app.act(steps, run_id=token)
+    assert not failed.ok
+    assert record(dict(kind="batch", case="C0", attempt=1, revision="abc", record="item1"), run) == 1
+    assert "Record locked by an uncertain action. Never replay." in capsys.readouterr().err
+
+
 async def test_interrupted_batch(app: Harness, capsys: pytest.CaptureFixture[str]) -> None:
     from dokimos.surface.cli import main
     from test_report import record, start
@@ -3114,6 +3195,7 @@ async def test_interrupted_batch(app: Harness, capsys: pytest.CaptureFixture[str
     with pytest.raises(asyncio.CancelledError):
         await task
     assert record(batch, "interrupt") == 1
+    assert "Record locked" in capsys.readouterr().err
     assert record(batch | {"record": "other"}, "interrupt") == 0
     assert main(argv=["report", "interrupt"]) == 0
     assert "Uncertain action" in capsys.readouterr().out

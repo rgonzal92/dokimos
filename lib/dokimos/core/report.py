@@ -10,6 +10,7 @@ from pathlib import Path
 
 import msgspec
 
+from dokimos.core import SettingsError
 from dokimos.core.build import running_build
 from dokimos.core.files import safe_file
 from dokimos.core.run_events import (
@@ -31,6 +32,8 @@ from dokimos.core.sanitize import fence, mask
 LIMIT = 65536
 MAX_RUN = 4 * 1024 * 1024
 BATCH_PREFIX = "b."
+READ_ONLY = {"goto", "wait", "check", "scroll", "field_state"}
+RECOVERABLE = {"preflight", "wait_timeout"}
 
 
 def unique(items: list[str]) -> set[str]:
@@ -40,32 +43,47 @@ def unique(items: list[str]) -> set[str]:
 
 
 def uncertain(events: list[Event]) -> list[Began]:
+    safe = {None, *RECOVERABLE}
     completed = {
         e.began.binding.batch
         for e in events
         if isinstance(e, Observation)
-        and (not e.error or e.error == "check_failed" and e.completed == len(e.began.ops) - 1)
+        and (e.error in safe or e.error == "check_failed" and e.completed + 1 == len(e.began.ops))
     }
     return [e for e in events if isinstance(e, Began) and e.binding.batch not in completed]
 
 
+def same_attempt(a: Batch | Decision | Assessment, b: Batch | Fault | Assessment) -> bool:
+    return a.case == b.case and a.attempt == b.attempt
+
+
+def pending_recovery(events: list[Event], batch: Batch) -> Batch | None:
+    for e in reversed(events):
+        if isinstance(e, Observation) and (prior := e.began.binding).record == batch.record:
+            if e.error in RECOVERABLE:
+                return prior
+            if not e.error and not same_attempt(prior, batch):
+                break
+    return None
+
+
 def validate_batch(events: list[Event], event: Batch) -> None:
     active = next((e for e in reversed(events) if isinstance(e, Decision)), None)
-    if not active or (active.case, active.attempt) != (event.case, event.attempt):
+    if not active or not same_attempt(active, event):
         raise ValueError
-    if active.rule in ("Gap", "Stale Case"):
-        raise ValueError
-    if not active.verified and active.rule != "Prerequisite":
+    if active.rule in ("Gap", "Stale Case") or not active.verified and active.rule != "Prerequisite":
         raise ValueError
     if not (active.authorized and active.source.strip() and active.expected.strip()):
         raise ValueError
     if active.rule == "Suggestion" and not (
         active.revision == event.revision and active.conditions.strip() and active.checkpoint.strip()
     ):
-        raise ValueError
-    if any(isinstance(e, Assessment) and (e.case, e.attempt) == (event.case, event.attempt) for e in events):
-        raise ValueError
+        raise SettingsError("Suggestion needs a matching revision, conditions and checkpoint.")
     if any(e.binding.record == event.record for e in uncertain(events)):
+        raise SettingsError("Record locked by an uncertain action. Never replay.")
+    if (prior := pending_recovery(events, event)) and same_attempt(prior, event):
+        raise SettingsError("Start a new read-only Attempt with a fresh batch ID.")
+    if any(isinstance(e, Assessment) and same_attempt(e, event) for e in events):
         raise ValueError
     if not ID.fullmatch(event.record) or not ID.fullmatch(event.revision):
         raise ValueError
@@ -107,7 +125,7 @@ def check_stop(events: list[Event], event: Event) -> None:
     last = events[-1]
     if isinstance(event, Fault):
         active = next((e for e in reversed(events) if isinstance(e, Decision)), None)
-        if not active or (event.case, event.attempt) != (active.case, active.attempt):
+        if not active or not same_attempt(active, event):
             raise ValueError
         if not ID.fullmatch(event.cause) or not event.basis.strip() or not event.basis.isprintable():
             raise ValueError
@@ -137,15 +155,9 @@ def for_case(events: list[Event], case: str) -> list[Event]:
 def validate_browser(events: list[Event], event: Began | Observation) -> None:
     if not events or events[-1] != (event.binding if isinstance(event, Began) else event.began):
         raise ValueError
-    if isinstance(event, Began):
+    if isinstance(event, Began) and set(event.ops) - READ_ONLY:
         decision = next(e for e in reversed(events) if isinstance(e, Decision))
-        if decision.rule in ("Suggestion", "Prerequisite") and set(event.ops) - {
-            "goto",
-            "wait",
-            "check",
-            "scroll",
-            "field_state",
-        }:
+        if decision.rule in ("Suggestion", "Prerequisite") or pending_recovery(events, event.binding):
             raise ValueError
 
 
@@ -177,7 +189,7 @@ def validate(events: list[Event], event: Event) -> None:
             if not isinstance(last, Observation) or last.began.binding.batch != event.batch:
                 raise ValueError
             b = last.began.binding
-            if (b.case, b.attempt) != (event.case, event.attempt):
+            if not same_attempt(b, event):
                 raise ValueError
             return
         if (
@@ -418,17 +430,14 @@ def render(events: list[Event], interrupted: bool = False) -> str:
     return "\n\n".join(lines)
 
 
-def display(e: Event) -> str:
+def display(e: Event | Case) -> str:
     return fence(msgspec.json.encode(e).decode(), LIMIT, LIMIT)
 
 
 def case_evidence(case: Case, status: str, events: list[Event]) -> list[str]:
-    lines = []
     related = for_case(events, case.id)
     duration = sum(o.duration_ms for o in related if isinstance(o, Observation))
-    lines.append(f"## {case.id} {status} {case.intent}")
-    lines.append(f"Case Evidence · {duration} ms")
-    lines.append(fence(msgspec.json.encode(case).decode(), LIMIT, LIMIT))
+    lines = [f"## {case.id} {status} {case.intent}", f"Case Evidence · {duration} ms", display(case)]
     lines.extend(display(e) for e in related if not isinstance(e, Batch))
     lines.extend(
         f"Uncertain action on {x.binding.record}. Never replay."

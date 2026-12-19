@@ -9,8 +9,8 @@ from time import monotonic_ns
 import msgspec
 
 from dokimos.core.build import running_build
-from dokimos.core.models import Act, MacroStep, Outcome, opt_str
-from dokimos.core.report import journal
+from dokimos.core.models import Act, MacroStep, Outcome, StepResult, opt_str
+from dokimos.core.report import READ_ONLY, journal
 from dokimos.core.run_events import Batch, Began, Observation
 from dokimos.store import db
 
@@ -68,7 +68,10 @@ def _validate_steps(steps: list[MacroStep]) -> str | None:
 
 
 async def record_batch(
-    cmd: Act, run: str, act: Callable[[Act], Awaitable[Outcome]], clock: Callable[[], int] = monotonic_ns
+    cmd: Act,
+    run: str,
+    act: Callable[[Act], Awaitable[tuple[StepResult, str | None]]],
+    clock: Callable[[], int] = monotonic_ns,
 ) -> Outcome:
     try:
         with journal(run) as (events, append):
@@ -78,19 +81,14 @@ async def record_batch(
             began = Began(batch, db.now_ms(), [step.op for step in cmd.steps])
             append(began)
             started = clock()
-            outcome = await act(msgspec.structs.replace(cmd, run_id=run))
-            result = outcome.result
-            if result is None:
-                raise ValueError
-            error = None
-            if not result.ok:
-                error = (
-                    "check_failed"
-                    if result.check_failed is True
-                    else "auth"
-                    if result.auth_expired
-                    else "execution"
-                )
+            result, recovery = await act(msgspec.structs.replace(cmd, run_id=run))
+            error = None if result.ok else "execution"
+            if result.auth_expired:
+                error = "auth"
+            elif result.check_failed is True:
+                error = "check_failed"
+            elif recovery and set(began.ops) <= READ_ONLY:
+                error = recovery
             append(
                 Observation(
                     began,
@@ -102,6 +100,6 @@ async def record_batch(
                     error,
                 )
             )
-            return outcome
+            return Outcome(result=result)
     except (ValueError, OSError) as exc:
         raise ValueError("Invalid batch or unavailable evidence. Stop. Never replay.") from exc
