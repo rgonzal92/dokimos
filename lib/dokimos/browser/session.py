@@ -122,7 +122,6 @@ class LivePage:
         signal = self._monitor.pending_401
         if not signal or self.expired or self._auth_unverified:
             return None
-        status = None
         try:
             async with asyncio.timeout(35):
                 tab = await self._monitor.verification_tab()
@@ -140,16 +139,15 @@ class LivePage:
         return self.health_error(check_url=False) or LOCAL_401
 
     async def _check_page(self, *, check_tab: bool = True) -> None:
-        if reason := self.health_error(check_tab=check_tab):
-            raise ValueError(reason)
-        if self._monitor.pending_401:
-            raise ValueError(LOCAL_401)
+        def require_healthy() -> None:
+            reason = self.health_error(check_tab=check_tab)
+            if reason or self._monitor.pending_401:
+                raise ValueError(reason or LOCAL_401)
+
+        require_healthy()
         await self._monitor.watch_windows(self.page)
         await self._view.check_documents()
-        if reason := self.health_error(check_tab=check_tab):
-            raise ValueError(reason)
-        if self._monitor.pending_401:
-            raise ValueError(LOCAL_401)
+        require_healthy()
 
     def _current_location(self) -> tuple[str, str | None, int]:
         if not self.cfg.app.allowed(self.page.url):
@@ -176,27 +174,16 @@ class LivePage:
         self._location = url, route, page_id
         return self._location
 
-    def _capture_rule(self) -> FieldRule | None:
-        try:
+    def _field_rule(self) -> FieldRule | None:
+        with suppress(OSError, ValueError):
             return self._load_cfg().field_state
-        except (OSError, ValueError):
-            return None
+        return None
 
-    async def _capture(self, cmd: Snapshot | Act) -> str:
-        cursor = cmd.cursor if isinstance(cmd, Snapshot) else None
-        limit = cmd.max_lines if isinstance(cmd, Snapshot) else 55
+    async def _capture(self, cmd: Snapshot) -> str:
         intents = []
-        if cursor is None and cmd.find is None:
+        if cmd.cursor is None and cmd.find is None:
             intents = [item.intent for item in nav.list_locators(self.conn, self._current_location()[2])]
-        return await self._view.capture(
-            intents,
-            cmd.scope,
-            limit,
-            cursor,
-            cmd.find,
-            rule=self._capture_rule(),
-            snapshot_id=cmd.snapshot_id,
-        )
+        return await self._view.capture(cmd, intents, self._field_rule())
 
     async def execute(self, cmd: Snapshot | Act) -> Outcome:
         self._monitor.phase = "snapshot, no action" if isinstance(cmd, Snapshot) else "batch before actions"
@@ -237,14 +224,7 @@ class LivePage:
             safe = rejected and not self.health_error() and not self._monitor.pending_401
             return result, "preflight" if safe else None
         if cmd.steps[0].op == "field_state":
-            if reason := await self._resolve_401():
-                return StepResult(False, 0, "", auth_expired=self.expired, error=reason), None
-            result = await self._observe(cmd.steps[0])
-            if reason := await self._resolve_401():
-                result = StepResult(
-                    False, 0, "", auth_expired=self.expired, error=reason, evidence=result.evidence
-                )
-            return result, None
+            return await self._observe(cmd.steps[0]), None
         return await self._execute(cmd, batch, requested=requested)
 
     async def _control(
@@ -273,20 +253,18 @@ class LivePage:
         return target.commit(self.conn)
 
     async def _observe(self, step: MacroStep) -> StepResult:
-        state, _, counts = await self._monitor.run(
-            lambda: self._view.observe_field(
-                step.target or "", lambda: self._load_cfg().field_state, check=self._check_page
+        reason = await self._resolve_401()
+        counts = None
+        if not reason:
+            state, _, counts = await self._monitor.run(
+                lambda: self._view.observe_field(step.target or "", self._field_rule, check=self._check_page)
             )
-        )
-        if state is None:
-            reason = (
-                self.health_error(check_url=False)
-                or "Field state unknown. Check the private rule and fresh ref."
-            )
-            return StepResult(False, 0, "", auth_expired=self.expired, error=reason, evidence=counts)
-        if blocked := self.health_error(check_url=False):
-            return StepResult(False, 0, "", auth_expired=self.expired, error=blocked, evidence=counts)
-        return StepResult(True, 1, "", field_state=state, evidence=counts)
+            blocked = self.health_error(check_url=False)
+            reason = (await self._resolve_401()) or blocked
+            if state is not None and not reason:
+                return StepResult(True, 1, "", field_state=state, evidence=counts)
+            reason = reason or "Field state unknown. Check the private rule and fresh ref."
+        return StepResult(False, 0, "", auth_expired=self.expired, error=reason, evidence=counts)
 
     async def _settle(self, op: str, steps: list[MacroStep], *, last: bool) -> None:
         if op != "wait" and (
@@ -434,7 +412,8 @@ class LivePage:
             url, route, _ = self._current_location()
             if (cmd.snapshot or scrolling) and not error and not self._monitor.stopped:
                 with suppress(Error, ValueError):
-                    snap_text = await self._capture(cmd)
+                    request = Snapshot(cmd.scope, find=cmd.find, snapshot_id=cmd.snapshot_id)
+                    snap_text = await self._capture(request)
                 if snap_text is msgspec.UNSET:
                     error = "Snapshot interrupted. Take a fresh snapshot. Never replay the action."
             changed = requested and await self._checkpoint.changed(cmd, batch, self.page.url)

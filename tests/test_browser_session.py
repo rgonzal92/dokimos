@@ -2245,18 +2245,18 @@ async def test_generation_limit_and_filter_clipping() -> None:
     )
     view = View(page, count(9_999_999_999_997))
     for query in ("hidden", "clipped"):
-        assert "No match" in await view.capture(["hidden"], None, 1, None, query)
-    final = await view.capture([], None, 1, None)
+        assert "No match" in await view.capture(Snapshot(max_lines=1, find=query), ["hidden"])
+    final = await view.capture(Snapshot(max_lines=1), [])
     assert final.startswith("snapshot=s9999999999999\n") and "next=s9999999999999:1" in final
     assert "\ne1 button" in final
     cursor = final.split("next=")[1].split()[0]
-    assert "hidden" not in await view.capture([], None, 55, cursor)
+    assert "hidden" not in await view.capture(Snapshot(cursor=cursor), [])
     with pytest.raises(ValueError, match="exhausted"):
-        await view.capture([], None, 1, None)
+        await view.capture(Snapshot(max_lines=1), [])
     with pytest.raises(ValueError, match="exhausted"):
         view.resolve_ref("s9999999999999:e1", None)
     with pytest.raises(ValueError, match="exhausted"):
-        await view.capture([], None, 55, cursor)
+        await view.capture(Snapshot(cursor=cursor), [])
 
 
 async def test_stale_wait_and_mount(app: Harness) -> None:
@@ -2590,6 +2590,26 @@ async def test_field_observation(numbers: Harness) -> None:
     assert await frame.evaluate("edits") == 0
     assert numbers.conn.execute("PRAGMA data_version").fetchone()[0] == before
     assert not list(Path(".dokimos").glob("runs/*"))
+
+
+async def test_field_401_before_and_during_observation(numbers: Harness) -> None:
+    read = Step("field_state", await number_ref(numbers))
+    await numbers.page.evaluate("fetch('/401').then(() => null)")
+    before = await numbers.act([read])
+    assert not before.ok and before.error and "Sign-in verified" in before.error
+    assert before.field_state is msgspec.UNSET and before.evidence is None
+
+    await numbers.page.frames[-1].evaluate("""() => {
+        const raf = window.requestAnimationFrame;
+        window.requestAnimationFrame = callback => {
+            window.requestAnimationFrame = raf;
+            top.fetch('/401').then(() => raf(callback));
+        };
+    }""")
+    during = await numbers.act([read])
+    assert not during.ok and during.error == before.error and during.steps_completed == 0
+    assert during.field_state is msgspec.UNSET and not during.screenshot_path
+    assert during.evidence and during.evidence["http"] == during.evidence["unassigned_http"] == 1
 
 
 async def test_field_no_slot_and_controls(numbers: Harness) -> None:
@@ -2934,7 +2954,7 @@ async def test_main_frame_ref_shortcuts(app: Harness) -> None:
     textbox.count.return_value = 1
     textbox.evaluate.return_value = [None, ""]
     view = View(browser, count(1))
-    search = ref(await view.capture([], None, 55, None), "textbox Search")
+    search = ref(await view.capture(Snapshot(), []), "textbox Search")
     page = nav.ensure_page(app.conn, "/counts")
     control = await locators.control(view, app.conn, Step("fill", search, "van"), "/counts", page)
     textbox.element_handle.assert_not_called()

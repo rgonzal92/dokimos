@@ -25,11 +25,6 @@
  "lib/dokimos/browser/shared/protocol.py::Client.call": {
   "complexity": 15
  },
- "lib/dokimos/browser/snapshot.py::Snapshot.capture": {
-  "complexity": 17,
-  "lines": 46,
-  "params": 7
- },
  "lib/dokimos/codemap/csharp.py::extract": {
   "complexity": 23,
   "lines": 118
