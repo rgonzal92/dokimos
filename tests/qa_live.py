@@ -250,6 +250,13 @@ def metadata(command):
         names=args[3:] if args[1:3] in (['-c','%F'],['-c','%F %n']) else args[1:]
     else: return False
     return names and all(n.removeprefix(sys.argv[2]+'/').rstrip('/') in paths for n in names)
+prefix,flag,data=cmd.partition(" --record ")
+if re.fullmatch(r'''[a-zA-Z0-9 _./:'"-]+''',prefix):
+    args=parse(prefix)
+    if len(args)==5 and args[:4]==[sys.argv[1],sys.argv[3],sys.argv[2],'report']:
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}",args[4]): sys.exit(2)
+        if flag and not re.fullmatch(r"'[{][^']*[}]'",data): sys.exit(2)
+        sys.exit(0)
 if all(metadata(c.strip()) for c in cmd.removesuffix(' 2>&1').split('&&')): sys.exit(0)
 if not re.fullmatch(r'''[a-zA-Z0-9 _./:"'-]+''',cmd): sys.exit(2)
 args=parse(cmd)
