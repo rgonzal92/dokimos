@@ -65,11 +65,7 @@ rule => {
 def _frame_may_match(frame: Frame, origin: str) -> bool:
     parsed = urlsplit(frame.url)
     if parsed.scheme in {"http", "https"} and parsed.netloc:
-        host = parsed.netloc
-        if (parsed.scheme == "http" and host.endswith(":80")) or (
-            parsed.scheme == "https" and host.endswith(":443")
-        ):
-            host = host.rsplit(":", 1)[0]
+        host = parsed.netloc.removesuffix(":80" if parsed.scheme == "http" else ":443")
         return f"{parsed.scheme}://{host}" == origin
     # about:blank, srcdoc, and blob frames inherit origin dynamically; verify via JS.
     return True
@@ -80,8 +76,6 @@ async def _unique_frame(page: Page, rule: FieldRule) -> Frame | None:
     if url.path != rule.route or url.query or url.fragment:
         return None
     candidates = [frame for frame in page.frames if _frame_may_match(frame, rule.frame_origin)]
-    if not candidates:
-        return None
 
     async def count_in(frame: Frame) -> int:
         if await frame.evaluate("self.origin") != rule.frame_origin:
@@ -89,10 +83,7 @@ async def _unique_frame(page: Page, rule: FieldRule) -> Frame | None:
         return await frame.get_by_test_id(rule.group).count()
 
     counts = await asyncio.gather(*(count_in(frame) for frame in candidates))
-    matched = [frame for frame, count in zip(candidates, counts, strict=True) if count == 1]
-    if len(matched) != 1 or any(count > 1 for count in counts):
-        return None
-    return matched[0]
+    return candidates[counts.index(1)] if sum(counts) == 1 else None
 
 
 _SAMPLE_RAF = (

@@ -12,6 +12,7 @@ from dokimos.browser import _refs as refs
 from dokimos.browser.field_state import FieldPin
 from dokimos.core.config import FieldRule
 from dokimos.core.models import Act, FieldState, MacroStep, opt_str
+from dokimos.core.models import Snapshot as SnapshotRequest
 from dokimos.core.sanitize import PRIVATE, evidence_text, fence, mask, private
 
 
@@ -59,7 +60,6 @@ class Snapshot:
         self._fill_run: str | None = None
         self._fills: list[JSHandle] = []
         self._pin: FieldPin | None = None
-        self._numbers: dict[int, str] = {}
         self._delivered: set[str] = set()
         self._cleanup: set[asyncio.Task[None]] = set()
         self._tokens: dict[int, _Token] = {}
@@ -194,7 +194,7 @@ class Snapshot:
         if self._generation:
             self._previous, self._reason = self._generation, reason
             self._generation = ""
-        for box in (self._numbers, self._delivered, self._tokens, self._rows, self._refs, self._frames):
+        for box in (self._delivered, self._tokens, self._rows, self._refs, self._frames):
             box.clear()
         self._cursor = None
 
@@ -323,21 +323,12 @@ class Snapshot:
         self.release_pin()
         return None
 
-    async def capture(
-        self,
-        intents: list[str],
-        scope: str | None,
-        max_lines: int,
-        cursor: str | None,
-        find: str | None = None,
-        *,
-        rule: FieldRule | None = None,
-        snapshot_id: str | None = None,
-    ) -> str:
+    async def capture(self, cmd: SnapshotRequest, intents: list[str], rule: FieldRule | None = None) -> str:
+        scope, cursor, find = cmd.scope, cmd.cursor, cmd.find
         # A cursor already names its snapshot, so snapshot_id is ignored and the cursor rules apply.
         if cursor is None:
-            scope = refs.qualify_ref(scope, snapshot_id)
-        if not 1 <= max_lines <= 200:
+            scope = refs.qualify_ref(scope, cmd.snapshot_id)
+        if not 1 <= cmd.max_lines <= 200:
             raise ValueError("Use 1 to 200 snapshot lines.")
         _validate_find(find)
         if cursor is None:
@@ -346,6 +337,11 @@ class Snapshot:
             raise ValueError("Invalid cursor combination. Use cursor alone.")
         elif cursor != self._cursor:
             raise self._invalid(cursor, cursor=True)
+        result, rows = self._slice(cursor, cmd.max_lines)
+        await self._deliver(rows)
+        return result
+
+    def _slice(self, cursor: str | None, max_lines: int) -> tuple[str, range]:
         start = end = int(refs.split(cursor)[1]) if cursor else 0
         size = 0
         while end < len(self._rows) and end - start < max_lines:
@@ -365,27 +361,25 @@ class Snapshot:
                 body[0] += " … " + footer
             else:
                 body.append(footer)
-        for index in range(start, end):
-            if token := self._tokens.pop(index, None):
-                self._register(token)
         result = f"snapshot={self._generation}\n" + fence("\n".join(body), max_lines)
-        if pin := self._pin:
-            delivered = [self._numbers[i] for i in range(start, end) if i in self._numbers]
-            if delivered:
-                try:
-                    async with asyncio.timeout(1):
-                        if not await pin.valid() or pin is not self._pin:
-                            self.release_pin()
-                        else:
-                            self._delivered.update(delivered)
-                except (Error, TimeoutError):
-                    self.release_pin()
-        return result
+        return result, range(start, end)
 
-    def _register(self, token: _Token) -> None:
-        self._refs[token.ref] = token.role, token.name
-        if token.frame:
-            self._frames[token.frame] = refs.split(token.ref)[1]
+    async def _deliver(self, rows: range) -> None:
+        numbers = []
+        for index in rows:
+            if token := self._tokens.pop(index, None):
+                self._refs[token.ref] = token.role, token.name
+                if token.frame:
+                    self._frames[token.frame] = refs.split(token.ref)[1]
+                if token.role == "spinbutton":
+                    numbers.append(token.ref)
+        if numbers and (pin := self._pin):
+            with suppress(Error, TimeoutError):
+                async with asyncio.timeout(1):
+                    if await pin.valid() and pin is self._pin:
+                        self._delivered.update(numbers)
+                        return
+            self.release_pin()
 
     async def _render(
         self, intents: list[str], scope: str | None, query: str, rule: FieldRule | None
@@ -420,7 +414,6 @@ class Snapshot:
         elif intents and not query:
             line = "Cached (effects unknown): " + ", ".join(intents[:25])
             self._rows.insert(1, evidence_text(" ".join(line.splitlines()))[:500])
-            self._numbers = {i + int(i >= 1): ref for i, ref in self._numbers.items()}
             self._tokens = {i + int(i >= 1): token for i, token in self._tokens.items()}
 
     def _walk(self, node: Any, depth: int, query: str) -> None:
@@ -452,6 +445,4 @@ class Snapshot:
         if len(self._rows) == index + 1 and query not in role.casefold() and not _matches(query, label):
             self._rows.pop()
         elif ref:
-            if self._pin and role == "spinbutton":
-                self._numbers[index] = ref
             self._tokens[index] = _Token(ref, role, name if mask(name) == name else "", frame)
