@@ -156,3 +156,15 @@ def test_trial_allows_plan_metadata_only(tmp_path: Path) -> None:
             timeout=5,
         )
         assert proc.returncode == code
+
+
+def test_selected_plan_declares_intent_and_scores_both_cases(tmp_path: Path) -> None:
+    import json
+
+    from qa import review_runs
+    from qa_live import PLAN, WORKLOAD
+
+    plan = PLAN.format(created="fixture", build="test", revision="sample")
+    (tmp_path / "trial.json").write_text(json.dumps({"plan": plan}))
+    result = review_runs(tmp_path, {}, {"sessions": {"rerun": {"task": WORKLOAD[2]}}}, {"rerun": []})
+    assert result["rerun"]["counts"]["PASS"] == [2, 0]

@@ -184,7 +184,12 @@ def review_runs(
                 targets = ["devices"]
             elif task.startswith("run "):
                 plan = json.loads((out / "trial.json").read_text())["plan"]
-                expected = {i: "PASS" for i in re.findall(r"(?m)^(D\d+) P\d PLANNED", plan)}
+                expected = {
+                    i: "PASS"
+                    for i in re.findall(
+                        r"(?m)^(?:\| )?(D\d+) (?:P\d PLANNED|\| CHECK BEHAVIOR .* PLANNED \|)", plan
+                    )
+                }
                 targets = ["devices", "explorer", "insights"]
             else:
                 raise ValueError("unknown workload")

@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -18,13 +19,7 @@ from dokimos.surface import build_info
 DATA = Path.home() / ".claude/plugins/data/dokimos-inline"
 TOKENS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")
 WORKLOAD = ("test FLEET-104", "bug-hunt /devices", "run .dokimos/plans/selected.md D1 D2")
-PLAN = """# Devices regression on fictional staging
-Viewer Jordan Lee at Haven Freight, five minutes saved, /devices, heading Devices.
-Source: Wayline fixture FLEET-109 criterion 3. No Live Effects.
-D1 P1 PLANNED Select Offline 5 then search North. Expect only WL-1073, 1 of 6 trackers shown.
-D2 P1 PLANNED With D1 filters, visit Explorer and Insights and return to Devices.
-Expect the same single tracker and North filter. Capture the list after returning.
-"""
+PLAN = Path(__file__).with_name("qa_selected.md").read_text()
 
 
 def remaining(limit: float, result: dict[str, Any]) -> float:
@@ -111,10 +106,16 @@ def trial(root: Path, way: Path, out: Path, budget: float, selected_only: bool =
                 "pyproject.toml",
             ],
         )
+        manifest = json.loads((out / "manifest.json").read_text())
+        plan = PLAN.format(
+            created=datetime.now(UTC).isoformat(),
+            build=build_info(),
+            revision=manifest["revisions"][way.name],
+        )
         (out / "trial.json").write_text(
             json.dumps(
                 dict(
-                    plan=PLAN,
+                    plan=plan,
                     workload=WORKLOAD[2:] if selected_only else WORKLOAD,
                     limit=budget,
                     viewer="Jordan Lee",
@@ -193,7 +194,7 @@ def trial(root: Path, way: Path, out: Path, budget: float, selected_only: bool =
                         folder = out / f"{i}-{attempt}"
                         folder.mkdir()
                         if i == 2:
-                            (private / "plans/selected.md").write_text(PLAN)
+                            (private / "plans/selected.md").write_text(plan)
                         home = base / f"viewer-{i}-{attempt}"
                         home.mkdir()
                         viewer_login(app, home)
