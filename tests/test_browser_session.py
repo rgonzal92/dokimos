@@ -491,9 +491,12 @@ async def test_failed_cache_commit(app: Harness, monkeypatch: pytest.MonkeyPatch
 
 async def test_ambiguous_then_missing_label(app: Harness) -> None:
     await app.act([HOME])
+    form = app.page.frame_locator("#form")
+    await form.frame_locator("iframe[name=details]").get_by_role("button", name="Details").wait_for()
     submit = ref(await app.snapshot(), "button Submit")
-    assert (await app.act([Step("click", submit, save_as="confirm")])).ok
-    control = app.page.frame_locator("#form").locator("#save")
+    saved = await app.act([Step("click", submit, save_as="confirm")])
+    assert saved.ok, saved.error
+    control = form.locator("#save")
     await control.evaluate("el => el.after(el.cloneNode(true))")
     result = await app.act([Step("click", "confirm")])
     assert not result.ok and "Ambiguous" in str(result.error)
