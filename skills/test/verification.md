@@ -165,3 +165,5 @@ Unseen rows stay BLOCKED.
    value, validity, persistence, error reason or missed change. Never repeat an
    edit. Report positive error counts as observed with details withheld and
    cause unknown. Required missing evidence still means BLOCKED.
+
+Use the shared report command in `${CLAUDE_PLUGIN_ROOT}/skills/run/report.md` for all three workflows. Preserve the original Ticket Scope and separate unselected cases from blocked work.

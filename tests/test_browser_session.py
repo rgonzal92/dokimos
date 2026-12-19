@@ -3091,3 +3091,113 @@ async def test_interrupted_batch(app: Harness, capsys: pytest.CaptureFixture[str
     assert record(batch | {"record": "other"}, "interrupt") == 0
     assert main(argv=["report", "interrupt"]) == 0
     assert "Uncertain action" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("command", ["run", "test", "bug-hunt"])
+async def test_graded_scope(app: Harness, capsys: pytest.CaptureFixture[str], command: str) -> None:
+    from dokimos.surface.cli import main
+    from test_report import record, start
+
+    assert record(start(command), command) == 0
+
+    async def check(case: str, attempt: int, contradiction: bool = False) -> None:
+        key = dict(case=case, attempt=attempt)
+        assert (
+            record(
+                dict(
+                    kind="decision",
+                    **key,
+                    note="Visit home",
+                    expected="Open hidden" if contradiction else "Open visible",
+                    source="AC1",
+                    authorized=True,
+                    verified=True,
+                ),
+                command,
+            )
+            == 0
+        )
+        capsys.readouterr()
+        assert record(dict(kind="batch", **key, revision="abc", record="item"), command) == 0
+        token = capsys.readouterr().out.strip()
+        result = await app.act(
+            [HOME, Step("check", "role:button:Open", "hidden" if contradiction else "visible")],
+            run_id=token,
+            screenshot=True,
+        )
+        assert result.ok != contradiction
+        assert (
+            record(
+                dict(
+                    kind="assessment",
+                    **key,
+                    batch=token,
+                    actual="Open visible",
+                    conclusion="contradiction" if contradiction else "match",
+                    decisive=True,
+                ),
+                command,
+            )
+            == 0
+        )
+
+    await check("C0", 1)
+    await check("C1", 1)
+    assert main(argv=["report", command]) == 0
+    text = capsys.readouterr().out
+    if command == "test":
+        assert "Ticket verdict BLOCKED" in text and "PASS 2 · FAIL 0 · BLOCKED 18" in text
+    elif command == "run":
+        assert "Not reassessed" in text and text.count("Not rerun") == 18 and "Execution Scope PASS" in text
+    else:
+        assert "No confirmed defects found" in text
+    await check("C1", 2, True)
+    await check("C1", 3)
+    assert main(argv=["report", command]) == 0
+    report = capsys.readouterr().out
+    assert "PASS 1 · FAIL 1" in report
+    assert {
+        "test": "Ticket verdict FAIL",
+        "run": "Execution Scope FAIL",
+        "bug-hunt": "Confirmed defects found",
+    }[command] in report
+    assert main(argv=["report", command]) == 0
+    assert capsys.readouterr().out == report
+
+
+@pytest.mark.parametrize("revision,decisive", [("unknown", True), ("abc", False)])
+async def test_inconclusive_proof(
+    app: Harness, capsys: pytest.CaptureFixture[str], revision: str, decisive: bool
+) -> None:
+    from dokimos.surface.cli import main
+    from test_report import record, start
+
+    run = "proof-" + revision
+    assert record(start(), run) == 0
+    key = dict(case="C0", attempt=1)
+    assert (
+        record(
+            dict(
+                kind="decision",
+                **key,
+                note="Visit home",
+                expected="Open visible",
+                source="AC1",
+                authorized=True,
+                verified=True,
+            ),
+            run,
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert record(dict(kind="batch", **key, revision=revision, record="item"), run) == 0
+    token = capsys.readouterr().out.strip()
+    assert (await app.act([HOME], run_id=token, screenshot=True)).ok
+    claim = dict(
+        kind="assessment", **key, batch=token, actual="Open visible", conclusion="match", decisive=decisive
+    )
+    assert record(claim | dict(case="C1"), run) == 1
+    assert record(claim, run) == 0
+    assert main(argv=["report", run]) == 0
+    assert "## C0 BLOCKED" in capsys.readouterr().out
