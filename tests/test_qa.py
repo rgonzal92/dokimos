@@ -158,9 +158,13 @@ def test_trial_restricts_plan_metadata_and_report_commands(tmp_path: Path) -> No
     from qa_live import FENCE
 
     plan = ".dokimos/plans/selected.md"
-    example = re.search(r"`(stat [^`]+)`", Path("skills/run/SKILL.md").read_text())
-    assert example and ".dokimos/plans/example.md" in example[1]
-    check = example[1].replace(".dokimos/plans/example.md", plan)
+    root, plans, example = re.findall(r"`(stat [^`]+)`", Path("skills/run/SKILL.md").read_text())
+    assert [root, plans, example] == [
+        "stat -c '%F' '.dokimos'",
+        "stat -c '%F' '.dokimos/plans'",
+        "stat -c '%F' '.dokimos/plans/example.md'",
+    ]
+    check = example.replace(".dokimos/plans/example.md", plan)
     report = f"/plugin /data {tmp_path} report qa-1"
     record = report + """ --record '{"kind":"decision","note":"a > b"}'"""
     for cmd, code in [
@@ -170,7 +174,13 @@ def test_trial_restricts_plan_metadata_and_report_commands(tmp_path: Path) -> No
         (record.replace("a > b", "'$(id)'"), 2),
         (record.replace("qa-1", "../foreign"), 2),
         (record.replace("/data", "/other"), 2),
+        (root, 0),
+        (plans, 0),
         (check, 0),
+        ("ls -la .dokimos", 2),
+        ("stat .dokimos", 2),
+        ("stat -c '%F' .dokimos/", 2),
+        (f"{root} && {plans}", 2),
         (f"{check} && ls -la .dokimos/plans/ | head", 2),
         (f"stat -c '%F %n' {tmp_path}/{plan}", 0),
         (f"ls -l {plan}", 0),
@@ -185,7 +195,7 @@ def test_trial_restricts_plan_metadata_and_report_commands(tmp_path: Path) -> No
             text=True,
             timeout=5,
         )
-        assert proc.returncode == code
+        assert proc.returncode == code, cmd
 
 
 def test_selected_plan_declares_intent_and_scores_both_cases(tmp_path: Path) -> None:
