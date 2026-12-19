@@ -5,9 +5,9 @@ import posixpath
 import re
 import sqlite3
 from collections import defaultdict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from collections.abc import Set as AbstractSet
-from typing import Any, Literal
+from typing import Literal
 
 import msgspec
 
@@ -57,23 +57,6 @@ _REV_VARIANTS: dict[str, tuple[str, ...]] = {}
 for _variant, _stem in VARIANTS.items():
     _REV_VARIANTS[_stem] = (*_REV_VARIANTS.get(_stem, ()), _variant)
 _STR_LIST_DECODER = msgspec.json.Decoder(list[str])
-
-
-class _MaxKey:
-    __slots__ = ("key",)
-
-    def __init__(self, key: tuple[Any, ...]) -> None:
-        self.key = key
-
-    def __lt__(self, other: "_MaxKey") -> bool:
-        return self.key > other.key
-
-
-def _push_top(heap: list[_MaxKey], key: tuple[Any, ...], limit: int = 101) -> None:
-    if len(heap) < limit:
-        heapq.heappush(heap, _MaxKey(key))
-    elif key < heap[0].key:
-        heapq.heapreplace(heap, _MaxKey(key))
 
 
 class Partial(Exception):
@@ -656,12 +639,11 @@ class SourceGraph:
         primary: bool,
         add_gap: Callable[[str, GapTier, StatusFlag | None], None],
     ) -> set[int]:
-        # Split names occur in FTS terms along with paths. Score in Python with a bounded 101-item heap.
         query = " OR ".join(f'"{term}"' for term in sorted(terms))
         cur = self._conn.cursor()
         cur.row_factory = None
-        if primary:
-            heap: list[_MaxKey] = []
+
+        def components() -> Iterator[tuple[str, str, str, int]]:
             sql = """SELECT n.node_id, n.repo_id, n.rel_path, n.name
                      FROM code_fts JOIN code_nodes n ON code_fts.rowid=n.node_id
                      WHERE code_fts MATCH ? AND n.kind='component'"""
@@ -669,12 +651,9 @@ class SourceGraph:
                 if idx & 127 == 0:
                     self.check()
                 if len(words(name) & terms) >= 2:
-                    _push_top(heap, (repo, rel, name, nid))
-            top = sorted(item.key for item in heap)
-            found = [row[3] for row in top]
-        else:
-            matched: list[_MaxKey] = []
-            fallback: list[_MaxKey] = []
+                    yield repo, rel, name, nid
+
+        def definitions() -> Iterator[tuple[bool, int, str, str, str, str, int]]:
             decode_aliases = _STR_LIST_DECODER.decode
             sql = """SELECT n.node_id, n.repo_id, n.rel_path, n.kind, n.name,
                             CASE WHEN instr(n.attrs,'"aliases"')>0 AND length(n.attrs) BETWEEN 1 AND ?
@@ -688,21 +667,16 @@ class SourceGraph:
                 if idx & 127 == 0:
                     self.check()
                 cov = len(words(name) & terms)
-                alias_hit = False
-                if cov == 0 and aliases_json:
-                    for alias in decode_aliases(aliases_json):
-                        if words(alias) & terms:
-                            alias_hit = True
-                            break
-                key = (-cov, repo, rel, kind, name, nid)
-                if cov > 0 or alias_hit:
-                    if not matched and fallback:
-                        fallback.clear()
-                    _push_top(matched, key)
-                elif not matched:
-                    _push_top(fallback, key)
-            top = sorted(item.key for item in (matched or fallback))
-            found = [row[5] for row in top]
+                match = cov or (aliases_json and any(words(a) & terms for a in decode_aliases(aliases_json)))
+                yield not match, -cov, repo, rel, kind, name, nid
+
+        if primary:
+            found = [row[-1] for row in heapq.nsmallest(101, components())]
+        else:
+            top = heapq.nsmallest(101, definitions())
+            # File paths are indexed too. Use those hits only when no name or alias matched.
+            use_paths = bool(top and top[0][0])
+            found = [row[-1] for row in top if row[0] == use_paths]
         if len(found) > 100:
             add_gap("partial: additional search hits omitted", 0, None)
         return set(found[:100])
