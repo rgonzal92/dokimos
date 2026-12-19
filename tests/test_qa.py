@@ -274,6 +274,33 @@ def test_trial_accounts_for_actual_usage(tmp_path: Path, limit: str, task: str) 
     assert usage["seconds"] == 2 and usage["response_bytes"] == 2
 
 
+@pytest.mark.parametrize("change", ["file-link", "directory-link", "oversized", "too-many"])
+def test_fixture_rejects_unsafe_or_unbounded_changes(tmp_path: Path, change: str) -> None:
+    from qa_live import fixture_revision
+
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "index.html").write_text("<head>seeded</head>")
+    revision = fixture_revision(site)
+    dependencies = tmp_path / "dependencies"
+    dependencies.mkdir()
+    (dependencies / "private.js").write_text("skipped")
+    (site / "node_modules").symlink_to(dependencies)
+    assert fixture_revision(site) == revision
+    changed = site / "added"
+    if change == "file-link":
+        changed.symlink_to(dependencies / "private.js")
+    elif change == "directory-link":
+        changed.symlink_to(dependencies)
+    elif change == "oversized":
+        changed.write_bytes(bytes(1_048_577))
+    else:
+        for i in range(4096):
+            (site / str(i)).touch()
+    with pytest.raises(ValueError, match="unsafe or oversized fixture"):
+        fixture_revision(site)
+
+
 def test_trial_stops_on_fixture_change(tmp_path: Path) -> None:
     import subprocess
     from typing import Any
