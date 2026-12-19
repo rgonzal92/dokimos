@@ -164,10 +164,10 @@ def validate_browser(events: list[Event], event: Began | Observation) -> None:
 def validate_review(events: list[Event], event: Review) -> None:
     if not events or not isinstance(events[0], Start) or isinstance(events[-1], Fault):
         raise ValueError
-    if event.resolved and (
-        not event.evidence.strip() or not unique(event.resolved) <= set(events[0].questions + events[0].gaps)
-    ):
-        raise ValueError
+    if event.resolved:
+        known = events[0].questions + events[0].gaps + gaps(events[0], events)
+        if not event.evidence.strip() or not unique(event.resolved) <= set(known):
+            raise ValueError
 
 
 def validate(events: list[Event], event: Event) -> None:
@@ -270,19 +270,22 @@ def journal(
         yield events, append
 
 
+def needs_review(kind: str) -> bool:
+    return kind in ("console", "page") or kind.startswith("unassigned_")
+
+
 def complete(o: Observation, a: Assessment) -> bool:
     counts = o.counts or {}
     required = {"console", "page", "http", "graphql_checked", "graphql_errors", "graphql_incomplete"}
-    if counts.get("graphql_incomplete") or o.began.binding.revision.lower() in (
-        "unknown",
-        "pending",
-        "unverified",
-    ):
+    batch = o.began.binding
+    if batch.revision.lower() in ("unknown", "pending", "unverified"):
+        return False
+    if counts.get("graphql_incomplete") or batch.graphql_required and not counts.get("graphql_checked"):
         return False
     if not required <= counts.keys() or o.duration_ms < 0:
         return False
     if (
-        any(v and k != "graphql_checked" and not k.startswith("unassigned_") for k, v in counts.items())
+        any(v and k != "graphql_checked" and not needs_review(k) for k, v in counts.items())
         and not a.explanation.strip()
     ):
         return False
@@ -349,16 +352,16 @@ def outcome(case: Case, events: list[Event], findings: dict[str, list[str]], rev
 
 def gaps(start: Start, events: list[Event]) -> list[str]:
     pending = dict.fromkeys(start.gaps + start.questions)
-    for e in events:
+    for entry, e in enumerate(events, 1):
         if isinstance(e, Review):
             for item in e.resolved:
                 pending.pop(item, None)
             if any(e.counts.values()) and not e.evidence.strip():
-                pending["Unexplained reset activity"] = None
-        if isinstance(e, Observation) and any(
-            v and k.startswith("unassigned_") for k, v in (e.counts or {}).items()
-        ):
-            pending["Unassigned activity"] = None
+                pending[f"Unexplained reset activity at entry {entry}"] = None
+        elif isinstance(e, Observation):
+            for kind, count in (e.counts or {}).items():
+                if count and needs_review(kind):
+                    pending[f"{kind} in {e.began.binding.batch}"] = None
     return list(pending)
 
 

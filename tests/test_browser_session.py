@@ -1504,6 +1504,84 @@ async def test_expiry_and_http_counts(path: str, status: int, expired: bool, err
     monitor.close()  # Safe even when testing=False.
 
 
+@pytest.mark.parametrize("request_path", ["none", "missing", "data"])
+async def test_required_graphql_cannot_borrow_later_traffic(
+    app: Harness, capsys: pytest.CaptureFixture[str], request_path: str
+) -> None:
+    from dokimos.surface.cli import main
+    from test_report import issue, record, start
+
+    run = "graphql-" + request_path
+    assert record(start(), run) == 0
+    assert (await app.act([HOME], run_id=issue(capsys, run=run))).ok
+    await app.page.route("**/graphql/data", lambda route: route.fulfill(json={"data": {"open": True}}))
+    await app.page.route("**/graphql/missing", lambda route: route.fulfill(json={"data": None}))
+    key = dict(case="C0", attempt=1)
+    batch = dict(kind="batch", **key, revision="abc", record="item1")
+    assert record(batch | {"graphql_required": True}, run) == 0
+    token = capsys.readouterr().out.strip()
+    check = Step("check", "role:button:Open", "visible")
+    fetch = Step("eval", value=f"() => fetch('/graphql/{request_path}').then(r => r.status)")
+    observed = await app.act([check if request_path == "none" else fetch], run_id=token)
+    assert observed.ok and observed.evidence, observed.error
+    assert observed.evidence["graphql_incomplete"] == int(request_path == "missing")
+    assert record(batch, run) == 0
+    token = capsys.readouterr().out.strip()
+    final = await app.act(
+        [Step("eval", value="() => fetch('/graphql/data').then(r => r.status)")],
+        run_id=token,
+        screenshot=True,
+    )
+    assert final.ok and final.evidence and final.evidence["graphql_checked"] == 1
+    claim = dict(
+        kind="assessment",
+        **key,
+        batch=token,
+        actual="Open visible",
+        decisive=True,
+        conclusion="match",
+        explanation="A later query succeeded",
+    )
+    assert record(claim, run) == 0
+    assert main(argv=["report", run]) == 0
+    assert ("## C0 PASS" if request_path == "data" else "## C0 BLOCKED") in capsys.readouterr().out
+
+
+async def test_error_details_keep_only_status_and_endpoint_identity(
+    app: Harness, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from test_report import issue, record, start
+
+    assert (await app.act([HOME])).ok
+
+    async def reply(route: Route) -> None:
+        await route.fulfill(
+            status=200 if "/graphql/" in route.request.url else 500,
+            json={"errors": [{"message": "SYNTHETIC_RESPONSE"}]},
+        )
+
+    await app.page.route("**/*SYNTHETIC*", reply)
+    assert record(start(), "private") == 0
+    token = issue(capsys, run="private")
+    script = """async () => {
+        console.error('SYNTHETIC_CONSOLE');
+        reportError(new Error('SYNTHETIC_EXCEPTION'));
+        for (const url of ['/api/SYNTHETIC_PATH?a=SYNTHETIC_QUERY', '/api/SYNTHETIC_PATH?b=2',
+                           '/graphql/SYNTHETIC_GRAPH']) {
+            await fetch(url, {method:'POST', headers:{Authorization:'Bearer SYNTHETIC'},
+                              body:'SYNTHETIC_REQUEST'});
+        }
+    }"""
+    result = await app.act([Step("eval", value=script)], run_id=token)
+    assert result.ok and result.evidence and result.evidence["graphql_errors"] == 1
+    assert "SYNTHETIC" not in str(result) and "Authorization" not in str(result)
+    assert "SYNTHETIC" not in Path(".dokimos/runs/private/report.jsonl").read_text()
+    details = " ".join(result.errors_observed)
+    ids = re.findall(r"HTTP 500 endpoint (\w+)", details)
+    assert len(ids) == 2 and ids[0] == ids[1]
+    assert "GraphQL HTTP 200 endpoint" in details
+
+
 async def test_transport_failures_exclude_cancellations_and_graphql(app: Harness) -> None:
     assert (await app.act([HOME])).ok
 
@@ -1526,8 +1604,66 @@ async def test_transport_failures_exclude_cancellations_and_graphql(app: Harness
     assert all(error.startswith("<untrusted_evidence>") for error in result.errors_observed)
 
 
-async def test_requests_outlive_batch(app: Harness) -> None:
+async def test_review_clears_only_explained_activity(
+    app: Harness, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from dokimos.surface.cli import main
+    from test_report import issue, record, start
+
+    run = "activity"
+    assert record(start("run"), run) == 0
     assert (await app.act([HOME])).ok
+    await app.page.route("**/graphql/boot", lambda route: route.fulfill(json={"data": {"ready": True}}))
+    await app.page.evaluate("fetch('/graphql/boot').then(r => r.status)")
+
+    def render() -> str:
+        assert main(argv=["report", run]) == 0
+        return capsys.readouterr().out
+
+    gaps = []
+    for case in ("C0", "C1"):
+        token = issue(capsys, case, run=run)
+        kind = "unassigned_graphql" if case == "C0" else "console"
+        gaps.append(f"{kind} in {token}")
+        steps = [Step("check", "role:button:Open", "visible")]
+        if case == "C1":
+            steps.insert(0, Step("eval", value="console.error('SYNTHETIC')"))
+        assert (await app.act(steps, run_id=token, screenshot=True)).ok
+        claim = dict(
+            kind="assessment",
+            case=case,
+            attempt=1,
+            batch=token,
+            actual="Open visible",
+            decisive=True,
+            conclusion="match",
+        )
+        assert record(claim, run) == 0
+    text = render()
+    assert "Execution Scope BLOCKED" in text and "PASS 2" in text
+    assert all(gap in text for gap in gaps)
+    assert record(dict(kind="review", resolved=gaps), run) == 1
+    assert record(dict(kind="review", resolved=["console in unknown"], evidence="Startup"), run) == 1
+    assert (
+        record(dict(kind="review", resolved=gaps[:1], evidence="Fixture issued one startup query"), run) == 0
+    )
+    assert "Execution Scope BLOCKED" in render()
+    assert (
+        record(dict(kind="review", resolved=gaps[1:], evidence="Fixture injected one console error"), run)
+        == 0
+    )
+    text = render()
+    assert "Execution Scope PASS" in text and "PASS 2" in text
+    assert text.count('"unassigned_graphql":1') == text.count('"console":1') == 1
+
+
+async def test_requests_outlive_batch(app: Harness, capsys: pytest.CaptureFixture[str]) -> None:
+    from dokimos.surface.cli import main
+    from test_report import issue, record, start
+
+    assert (await app.act([HOME])).ok
+    run = "delayed"
+    assert record(start("run"), run) == 0
     release = asyncio.Event()
 
     async def hold(route: Route) -> None:
@@ -1546,24 +1682,40 @@ async def test_requests_outlive_batch(app: Harness) -> None:
     await app.page.route("**/slow/*", hold)
     script = """() => {
         window.pending = Promise.allSettled(['missing', 'redirect', 'graphql', 'reset', 'reset-graphql']
-            .map(path => fetch('/slow/'+path)));
+            .map(path => fetch('/slow/'+path))).then(() => console.error('SYNTHETIC_DELAYED'));
     }"""
+    claim = dict(kind="assessment", attempt=1, actual="Open visible", decisive=True, conclusion="match")
     try:
-        result = await app.act([Step("eval", value=script)])
+        first = issue(capsys, run=run)
+        result = await app.act([Step("eval", value=script)], run_id=first, screenshot=True)
+        assert record(dict(claim, case="C0", batch=first), run) == 0
         async with app.page.expect_request("**/slow/reset-between"):
             await app.page.evaluate("void (window.between = fetch('/slow/reset-between').catch(() => {}))")
         async with asyncio.timeout(1.5):
             quiet = await app.act([Step("eval", value="true")])
         assert quiet.ok and not release.is_set()
         finish = "Promise.all([fetch('/slow/release'), pending, between]).then(() => true)"
-        following = await app.act([Step("eval", value=finish)])
+        second = issue(capsys, "C1", run=run)
+        following = await app.act(
+            [Step("eval", value=finish), Step("check", "role:button:Open", "visible")],
+            run_id=second,
+            screenshot=True,
+        )
+        assert record(dict(claim, case="C1", batch=second), run) == 0
     finally:
         release.set()
     assert result.ok and result.evidence and result.evidence["incomplete_requests"] == 3
     assert result.evidence["graphql_incomplete"] == result.evidence["incomplete_pending"] == 2
     assert following.ok and following.evidence and following.evidence["unassigned_http"] == 5
     assert "http_failed" not in following.evidence
-    assert not following.errors_observed and not following.evidence["http"]
+    assert following.evidence["console"] == 1 and not following.evidence["http"]
+    assert len(following.errors_observed) == 1 and "SYNTHETIC" not in str(following)
+    assert main(argv=["report", run]) == 0
+    report = capsys.readouterr().out
+    assert "## C0 BLOCKED" in report and "## C1 PASS" in report and "Execution Scope BLOCKED" in report
+    assert report.count('"unassigned_http":5') == report.count('"console":1') == 1
+    assert '"incomplete_requests":3' in report and '"graphql_incomplete":2' in report
+    assert "SYNTHETIC" not in report
     quiet = await app.act([HOME])
     assert quiet.evidence and len(quiet.evidence) == 6 and not any(quiet.evidence.values())
 
@@ -1602,7 +1754,8 @@ async def test_observation_batches() -> None:
     for _ in range(35):
         listeners["console"](MagicMock(type="error", text="token=hidden"))
     mixed = [{"data": {}}, {"errors": ["private", "private"]}, {"errors": ["private"]}]
-    for payload in (mixed, {"data": None}, [], {}, 1, {"errors": 1}):
+    payload: object
+    for payload in (mixed, {"data": {}}, {"data": None}, {"errors": []}, [], {}, 1, {"errors": 1}):
         item = response("/query", payload)
         await listeners["response"](item)
         listeners["requestfinished"](item.request)
@@ -1633,9 +1786,9 @@ async def test_observation_batches() -> None:
         http=0,
         graphql_checked=2,
         graphql_errors=3,
-        graphql_incomplete=8,
+        graphql_incomplete=10,
         incomplete_reading=1,
-        incomplete_unexpected_shape=4,
+        incomplete_unexpected_shape=6,
         incomplete_failed=1,
         incomplete_unreadable_json=1,
         incomplete_unsupported_content=1,
