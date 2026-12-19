@@ -86,6 +86,8 @@ Check selection, the required fields and switching records. Include failure or
 hidden states only if
 relevant and authorized. Keep unrelated configuration screens and exhaustive
 boundaries out of scope.
+Review each shared rule once within its approved scope. Recheck on changes and
+apply step 2 of `${CLAUDE_PLUGIN_ROOT}/skills/run/report.md` before testing.
 A conflict blocks that expectation. An observed pass cannot settle it.
 
 ## Evidence
