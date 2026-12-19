@@ -79,3 +79,12 @@ batch ID and collect new Case Evidence. A successful read permits a later
 Attempt to proceed under its own authorization. A missing observation,
 an uncertain action or a skipped write still locks the record. Older
 execution errors lack this distinction and stay locked.
+
+## Amendment on transitions
+
+Set `transition` to true when recording a Test Case that compares a
+starting state with a later state. Require separate screenshots before
+and after the change, both in the same Attempt. Begin with a read-only
+check or wait and keep the same record alias throughout. A reviewer must
+still verify that the images show both states. Older journals omit the
+flag and retain their original evidence rules.

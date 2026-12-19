@@ -189,8 +189,7 @@ def validate(events: list[Event], event: Event) -> None:
             last = prior[-1] if prior else None
             if not isinstance(last, Observation) or last.began.binding.batch != event.batch:
                 raise ValueError
-            b = last.began.binding
-            if not same_attempt(b, event):
+            if not same_attempt(last.began.binding, event):
                 raise ValueError
             return
         attempts = (e.attempt for e in events if isinstance(e, Decision) and e.case == event.case)
@@ -313,6 +312,7 @@ def grade(case: Case, d: Decision, proof: list[Observation], a: Assessment) -> s
         or first.screenshot == last.screenshot
         or not first.began.ops
         or set(first.began.ops) - {"check", "wait"}
+        or any(o.began.binding.record != first.began.binding.record for o in proof)
     ):
         return "BLOCKED"
     if d.rule == "Suggestion" and a.confirmation != Confirmation(

@@ -3679,7 +3679,9 @@ async def test_repeated_check_keeps_both_endpoints(
         assert "## C0 BLOCKED" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("before", ["other-case", "earlier-attempt", "after-click", "same-case"])
+@pytest.mark.parametrize(
+    "before", ["other-case", "earlier-attempt", "other-record", "after-click", "same-case"]
+)
 async def test_transition_needs_its_own_start(
     app: Harness, capsys: pytest.CaptureFixture[str], before: str
 ) -> None:
@@ -3705,7 +3707,8 @@ async def test_transition_needs_its_own_start(
     if source == "C0" or attempt == 2:
         token = issue(capsys, "C1", run=before, attempt=attempt)
     else:
-        assert record(dict(kind="batch", **key, revision="abc", record="item1"), before) == 0
+        alias = "item2" if before == "other-record" else "item1"
+        assert record(dict(kind="batch", **key, revision="abc", record=alias), before) == 0
         token = capsys.readouterr().out.strip()
     assert (await app.act(last, run_id=token, screenshot=True)).ok
     claim = dict(
