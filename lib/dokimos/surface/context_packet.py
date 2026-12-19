@@ -337,7 +337,7 @@ def _page_details(
     if more or len(evidence_text("\n".join(bugs)).encode()) > SECTIONS[-1][1]:
         bugs.insert(0, "Findings omitted. Run finding list --route <path>")
     if regressed:
-        controls.insert(0, f"Warning: a11y_regressed={regressed} (Intent Locators lost accessible names)")
+        controls.insert(0, f"Warning: a11y_regressed={regressed} (saved role or accessible name unavailable)")
     return lines, controls, bugs
 
 

@@ -820,6 +820,33 @@ async def detached(host: owner.Owner) -> None:
 
 
 @pytest.mark.asyncio
+async def test_shared_source_check_keeps_the_hint_until_verified_use() -> None:
+    from contextlib import closing
+
+    from dokimos.core.models import Locator
+    from dokimos.store import db, navigation
+
+    async with attached_owner() as session:
+        client = Client(session.host.cfg, build_info(), host=_NO_START)
+        try:
+            with closing(db.connect(owner.DATABASE)) as conn:
+                page = navigation.ensure_page(conn, "/items/:id")
+                navigation.learn_frame(conn, page, "#form >> iframe[name=details]")
+                navigation.upsert_locator(conn, Locator(page, "details", test_id="deep"), source=True)
+                visit = act(MacroStep("goto", "/items/1"), MacroStep("wait", "text:Details"))
+                opened = (await client.call(visit)).result
+                assert opened and opened.ok
+                observed = (await client.call(act(MacroStep("check", "details", "text=Details")))).result
+                assert observed and observed.ok and not observed.cache
+                assert "details" in navigation.control_sources(conn, page)[0]
+                action = act(MacroStep("wait", "details"), MacroStep("click", "details"))
+                used = (await client.call(action)).result
+                assert used and used.ok and used.cache == ((1, "stored", "details"), (2, "reused", "details"))
+        finally:
+            client.close()
+
+
+@pytest.mark.asyncio
 async def test_owner_roundtrip_and_exclusion() -> None:
     async with attached_owner() as session:
         host = session.host

@@ -108,8 +108,9 @@ A conflict blocks that expectation. An observed pass cannot settle it.
 - Live masked captures are independent of the map. Eligible runtime failures
   attempt one even if unrequested. Early rejection, expiry or a write failure
   can leave none. Fresh snapshots combine the live tree and cached names. Paging
-  reuses rows. Saved identities resolve against live controls in their stored
-  frames. `healed_locators` lists repaired intents after successful use.
+  reuses rows. A source hint can use the known Page frame. UI Checks cannot
+  repair or save identities. For row controls verify the record and use a
+  current Snapshot Ref. `healed_locators` lists repaired intents after successful use.
 - A popup request can stop actions before the tab opens. Count only reported
   popup or download events. Browser-managed temporary files are possible. Do not
   open a child tab or read, copy or upload output. Keep unseen document contents
