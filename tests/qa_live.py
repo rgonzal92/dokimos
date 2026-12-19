@@ -10,7 +10,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
+from typing import Any, Literal
 
 from playwright.sync_api import sync_playwright
 
@@ -21,19 +21,22 @@ DATA = Path.home() / ".claude/plugins/data/dokimos-inline"
 TOKENS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")
 WORKLOAD = ("test FLEET-104", "bug-hunt /devices", "run .dokimos/plans/selected.md D1 D2")
 PLAN = Path(__file__).with_name("qa_selected.md").read_text()
+type Budget = float | Literal["unlimited"]
 
 
-def remaining(limit: float, result: dict[str, Any]) -> float:
+def remaining(limit: Budget, result: dict[str, Any]) -> Budget:
     cost = result.get("total_cost_usd")
     if (
         not isinstance(cost, (int, float))
-        or not 0 < cost < limit
+        or not math.isfinite(cost)
+        or cost <= 0
+        or (limit != "unlimited" and cost >= limit)
         or result.get("is_error") is not False
         or not result.get("num_turns")
         or any(not isinstance(result.get("usage", {}).get(k), int) for k in TOKENS)
     ):
         raise ValueError("stop: incomplete session, missing host accounting or exhausted budget")
-    return limit - cost
+    return limit if limit == "unlimited" else limit - cost
 
 
 def copy_files(repo: Path, dest: Path, paths: list[str]) -> None:
@@ -87,8 +90,8 @@ def viewer_login(app: Path, home: Path) -> None:
             raise ValueError(result.text)
 
 
-def trial(root: Path, way: Path, out: Path, budget: float, selected_only: bool = False) -> None:
-    if not budget or not math.isfinite(budget) or budget <= 0:
+def trial(root: Path, way: Path, out: Path, budget: Budget, selected_only: bool = False) -> None:
+    if budget != "unlimited" and (not math.isfinite(budget) or budget <= 0):
         raise ValueError("explicit positive USD budget required")
     with TemporaryDirectory() as temp:
         base = Path(temp)
@@ -271,7 +274,7 @@ def session(
     plugin: Path,
     env: dict[str, str],
     task: str,
-    budget: float,
+    budget: Budget,
     out: Path,
     home: Path,
     *,
@@ -325,8 +328,7 @@ def session(
         str(plugin),
         "--permission-mode",
         "dontAsk",
-        "--max-budget-usd",
-        str(budget),
+        *([] if budget == "unlimited" else ["--max-budget-usd", str(budget)]),
         "--tools",
         "Read,Write,Edit,Bash",
         "--allowedTools",

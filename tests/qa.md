@@ -42,14 +42,16 @@ Playwright export and module assertions for that.
 Stop the Wayline server first. Reserve ports 5173, 3100, 3200 and 3300.
 Use a signed-in Claude Code installation supporting restricted mode,
 the prepared Dokimos inline runtime and explicit authorization for the
-fictional Viewer login and a total estimated USD limit. Never run in CI.
+fictional Viewer login and spending. Never run in CI.
 
 ```sh
 uv run --no-sync python tests/qa.py live "$base/live" --budget "$APPROVED_USD"
 ```
 
 The limit applies to this invocation only. Deduct earlier host costs from
-the authorized total before a rerun. Stop on missing host accounting.
+the authorized total before a rerun. With explicit approval for uncapped
+spending, use `--budget unlimited`. This removes the dollar limit for the
+same six sessions. Both modes record costs and stop on missing host accounting.
 The host estimate can differ from billing. The runner uses a local copy
 with a fictional session seed and checks a separate signed-out tab.
 The ticket adapter accepts only the fictional FLEET-104 read. Each workload

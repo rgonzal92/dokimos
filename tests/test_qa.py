@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from qa import score
 
 
@@ -30,13 +32,26 @@ def test_review_errors() -> None:
 
 
 def test_missing_accounting_stops_trials() -> None:
-    import pytest
-
     from qa_live import remaining
 
     for result in ({}, {"total_cost_usd": 11}, {"total_cost_usd": 1, "is_error": True}):
         with pytest.raises(ValueError, match="stop"):
             remaining(10, result)
+        with pytest.raises(ValueError, match="stop"):
+            remaining("unlimited", result)
+
+
+def test_live_trial_requires_an_explicit_budget(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+
+    for budget in ([], ["--budget", "inf"], ["--budget", "0"], ["--budget", "nan"]):
+        proc = subprocess.run(  # noqa: S603 - invalid CLI inputs only
+            [sys.executable, "tests/qa.py", "live", str(tmp_path), *budget],
+            capture_output=True,
+            timeout=10,
+        )
+        assert proc.returncode == 2 and b"unlimited" in proc.stderr
 
 
 def test_repeat_score(tmp_path: Path) -> None:
@@ -199,14 +214,20 @@ def test_conflicting_findings_block_completion() -> None:
     assert result["unsupported"] == ["bogus"]
 
 
-def test_trial_accounts_for_actual_usage(tmp_path: Path) -> None:
+@pytest.mark.parametrize("limit", ["10", "unlimited"])
+def test_trial_accounts_for_actual_usage(tmp_path: Path, limit: str) -> None:
     import json
     import subprocess
     from typing import Any
 
+    from qa import budget
     from qa_live import TOKENS, remaining, session
 
     def host(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        if limit == "unlimited":
+            assert "--max-budget-usd" not in args
+        else:
+            assert args[args.index("--max-budget-usd") + 1] == "10.0"
         result = dict(
             type="result",
             total_cost_usd=0.75,
@@ -226,12 +247,13 @@ def test_trial_accounts_for_actual_usage(tmp_path: Path) -> None:
         tmp_path / "plugin",
         {"PATH": ""},
         "test FLEET-104",
-        10,
+        budget(limit),
         out,
         tmp_path,
         run=host,
         clock=lambda: next(times),
     )
-    assert remaining(10, result) == 9.25
+    assert remaining(budget(limit), result) == ("unlimited" if limit == "unlimited" else 9.25)
     usage = json.loads((out / "usage.json").read_text())
+    assert usage["limit"] == budget(limit) and usage["cost"] == 0.75
     assert usage["seconds"] == 2 and usage["response_bytes"] == 2
