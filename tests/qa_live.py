@@ -8,6 +8,7 @@ import subprocess
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, Literal
@@ -48,6 +49,17 @@ def copy_files(repo: Path, dest: Path, paths: list[str]) -> None:
         target.parent.mkdir(exist_ok=True, parents=True)
         shutil.copyfile(repo / name, target)
         target.chmod(0o700 if os.access(repo / name, os.X_OK) else 0o600)
+
+
+def fixture_revision(site: Path) -> str:
+    """Identify the served sources including the Viewer seed, excluding linked dependencies."""
+    digest = sha256()
+    for file in sorted(site.rglob("*")):
+        if file.is_file():
+            digest.update(
+                file.relative_to(site).as_posix().encode() + b"\0" + sha256(file.read_bytes()).digest()
+            )
+    return digest.hexdigest()
 
 
 def viewer_login(app: Path, home: Path) -> None:
@@ -110,16 +122,32 @@ def trial(root: Path, way: Path, out: Path, budget: Budget, selected_only: bool 
                 "pyproject.toml",
             ],
         )
-        manifest = json.loads((out / "manifest.json").read_text())
+        site = base / "site"
+        files = ["apps", "libs", "tools", "index.html", "tsconfig*.json", "vite.config.ts", "package.json"]
+        copy_files(way, site, files)
+        (site / "node_modules").symlink_to(way / "node_modules")
+        index = site / "index.html"
+        index.write_text(
+            index.read_text().replace(
+                "<head>",
+                """<head>
+        <script>if(window===top && !sessionStorage.started){
+          sessionStorage.started='1'
+          if(location.search!=='?control') sessionStorage.setItem('wayline.demoRole','Viewer')
+        }</script>""",
+            )
+        )
+        revision = fixture_revision(site)
         plan = PLAN.format(
             created=datetime.now(UTC).isoformat(),
             build=build_info(),
-            revision=manifest["revisions"][way.name],
+            revision=revision,
         )
         (out / "trial.json").write_text(
             json.dumps(
                 dict(
                     plan=plan,
+                    revision=revision,
                     workload=WORKLOAD[2:] if selected_only else WORKLOAD,
                     limit=budget,
                     viewer="Jordan Lee",
@@ -149,21 +177,6 @@ def trial(root: Path, way: Path, out: Path, budget: Budget, selected_only: bool 
         )
         adapter.chmod(0o700)
         env = {**os.environ, "PATH": f"{base}:/usr/bin", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
-        site = base / "site"
-        files = ["apps", "libs", "tools", "index.html", "tsconfig*.json", "vite.config.ts", "package.json"]
-        copy_files(way, site, files)
-        (site / "node_modules").symlink_to(way / "node_modules")
-        index = site / "index.html"
-        index.write_text(
-            index.read_text().replace(
-                "<head>",
-                """<head>
-        <script>if(window===top && !sessionStorage.started){
-          sessionStorage.started='1'
-          if(location.search!=='?control') sessionStorage.setItem('wayline.demoRole','Viewer')
-        }</script>""",
-            )
-        )
         with subprocess.Popen([site / "node_modules/.bin/vite"], cwd=site, env=env) as server:  # noqa: S603 - local Vite
             try:
                 with sync_playwright() as pw:
@@ -202,9 +215,13 @@ def trial(root: Path, way: Path, out: Path, budget: Budget, selected_only: bool 
                         home = base / f"viewer-{i}-{attempt}"
                         home.mkdir(mode=0o700)
                         viewer_login(app, home)
+                        if server.poll() is not None:
+                            raise ValueError("isolated server stopped")
                         shutil.copyfile(private / "config.toml", folder / "config.toml")
                         try:
-                            result = session(app, plugin, env, task, budget, folder, home)
+                            result = session(
+                                app, plugin, env, task, budget, folder, home, site=site, revision=revision
+                            )
                         finally:
                             for sub in ("runs", "plans"):
                                 shutil.move(private / sub, folder / sub)
@@ -278,9 +295,13 @@ def session(
     out: Path,
     home: Path,
     *,
+    site: Path,
+    revision: str,
     run: Callable[..., subprocess.CompletedProcess[bytes]] = subprocess.run,
     clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, Any]:
+    if fixture_revision(site) != revision:
+        raise ValueError("fixture revision changed")
     start = clock()
     mcp = {
         "mcpServers": {
@@ -312,6 +333,10 @@ def session(
         "/usr/bin/claude",
         "-p",
         "/dokimos:" + task,
+        "--append-system-prompt",
+        "Deployment Evidence for this disposable Wayline fixture only. The trial runner verified "
+        f"http://127.0.0.1:5173 serves the seeded application revision {revision}. "
+        "This supplies no expected results, fix confirmation or permission to act.",
         "--output-format",
         "stream-json",
         "--verbose",
@@ -355,6 +380,7 @@ def session(
         json.dumps(
             dict(
                 task=task,
+                revision=revision,
                 **calls(events),
                 limit=budget,
                 seconds=clock() - start,
@@ -367,4 +393,6 @@ def session(
         )
     )
     proc.check_returncode()
+    if fixture_revision(site) != revision:
+        raise ValueError("fixture revision changed")
     return result
