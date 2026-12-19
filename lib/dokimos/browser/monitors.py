@@ -11,17 +11,7 @@ from typing import Any
 from urllib.parse import urlsplit
 from weakref import WeakSet
 
-from playwright.async_api import (
-    BrowserContext,
-    CDPSession,
-    ConsoleMessage,
-    Dialog,
-    Error,
-    Frame,
-    Page,
-    Request,
-    Response,
-)
+from playwright import async_api as pw
 
 from dokimos.browser.auth import sign_in_url
 from dokimos.core.config import App
@@ -29,7 +19,7 @@ from dokimos.core.sanitize import fence
 from dokimos.store.db import fingerprint
 
 
-def _endpoint(request: Request) -> str:
+def _endpoint(request: pw.Request) -> str:
     url = urlsplit(request.url)
     return "endpoint " + fingerprint(request.method, url.scheme, url.hostname, url.port, url.path)[:12]
 
@@ -61,41 +51,41 @@ class _Request:
 
 class Monitor:
     def __init__(
-        self, page: Page, app: App, *, testing: bool = False, clock: Callable[[], float] = time.time
+        self, page: pw.Page, app: App, *, testing: bool = False, clock: Callable[[], float] = time.time
     ):
         self.app, self._page = app, page
         self.phase = "idle, no action started"
         self.expiry = self.pending_401 = ""
         self._verify_401 = testing
         self._clock = clock
-        self.stopped = self._listening = self._closed = self._popup_pending = False
+        self.stopped = self._closed = self._popup_pending = False
         self._errors: deque[str] = deque(maxlen=30)
-        self._pending: set[Request] = set()
-        self._owned: WeakSet[Request] = WeakSet()
-        self._reading: set[Request] = set()
-        self._background: set[Request] = set()
-        self._active: dict[Request, _Request] = {}
+        self._pending: set[pw.Request] = set()
+        self._owned: WeakSet[pw.Request] = WeakSet()
+        self._reading: set[pw.Request] = set()
+        self._background: set[pw.Request] = set()
+        self._active: dict[pw.Request, _Request] = {}
         self._counts = self._empty()
         self._reasons: Counter[str] = Counter()
         self._unassigned: Counter[str] = Counter()
         self._executing, self._last = not testing, time.monotonic()
         self._changed = asyncio.Event()
-        self._context: BrowserContext | None = None
-        self._windows: CDPSession | None = None
+        self._watched_context: pw.BrowserContext | None = None
+        self._windows: pw.CDPSession | None = None
         self._listeners: list[tuple[Any, Any]] = [
             ("console", self._console),
             ("dialog", self._dialog),
-            ("pageerror", self._on_pageerror),
+            ("pageerror", lambda _: self._report("page", "pageerror")),
             ("request", self._start),
             ("requestfinished", self._end),
             ("requestfailed", self._end),
             ("response", self._response),
-            *((("popup", self._popup), ("download", self._on_download)) if testing else ()),
         ]
         if testing:
+            self._listeners.append(("popup", self._popup))
+            self._listeners.append(("download", lambda _: self._report("download")))
             self._listeners.append(("framenavigated", self._navigation))
-            self._context = page.context
-            self._listen()
+            self._listen(page.context)
             self.stopped = len(page.context.pages) > 1
         for event, handler in self._listeners:
             page.on(event, handler)
@@ -112,9 +102,9 @@ class Monitor:
         if not self.expiry:
             self.expiry = self._signal(signal)
 
-    async def verification_tab(self) -> Page:
+    async def verification_tab(self) -> pw.Page:
         context = self._page.context
-        opened: list[Page] = []
+        opened: list[pw.Page] = []
         with self.paused():
             context.on("page", opened.append)
             tab = None
@@ -125,50 +115,43 @@ class Monitor:
                 context.remove_listener("page", opened.append)
                 self.stopped |= any(page != tab for page in opened)
 
-    def _navigation(self, frame: Frame) -> None:
+    def _navigation(self, frame: pw.Frame) -> None:
         if frame == self._page.main_frame and sign_in_url(frame.url, self.app):
             self.expire("login navigation")
 
-    async def _dialog(self, dialog: Dialog) -> None:
+    async def _dialog(self, dialog: pw.Dialog) -> None:
         self._report("dialog", f"dialog {dialog.type}")
-        with suppress(Error):
+        with suppress(pw.Error):
             await dialog.dismiss()
 
-    def _on_pageerror(self, _: object) -> None:
-        self._report("page", "pageerror")
-
-    def _on_download(self, _: object) -> None:
-        self._report("download")
-
-    def _listen(self) -> None:
-        if self._context is not None and not self._listening and not self._closed:
-            self._context.on("page", self._extra_page)
-            self._listening = True
+    def _listen(self, context: pw.BrowserContext) -> None:
+        context.on("page", self._extra_page)
+        self._watched_context = context
 
     def close(self) -> None:
         self._closed = True
         targets: list[tuple[Any, Any, Any]] = [(self._page, e, h) for e, h in self._listeners]
-        if self._listening and self._context is not None:
-            targets.append((self._context, "page", self._extra_page))
-            self._listening = False
+        if self._watched_context is not None:
+            targets.append((self._watched_context, "page", self._extra_page))
+            self._watched_context = None
         if self._windows is not None:
             targets.append((self._windows, "Page.windowOpen", self._window_open))
             self._windows = None
         for source, event, handler in targets:
-            with suppress(AttributeError, Error):
+            with suppress(AttributeError, pw.Error):
                 source.remove_listener(event, handler)
 
     @contextmanager
     def paused(self) -> Iterator[None]:
-        was_listening = self._listening
-        if was_listening and self._context is not None:
-            self._context.remove_listener("page", self._extra_page)
-            self._listening = False
+        context = self._watched_context
+        if context is not None:
+            context.remove_listener("page", self._extra_page)
+            self._watched_context = None
         try:
             yield
         finally:
-            if was_listening:
-                self._listen()
+            if context is not None and not self._closed:
+                self._listen(context)
 
     async def run[T](self, action: Callable[[], Awaitable[T]]) -> tuple[T, tuple[str, ...], dict[str, int]]:
         self._executing = True
@@ -182,7 +165,7 @@ class Monitor:
     def _empty() -> dict[str, int]:
         return dict(console=0, page=0, http=0, graphql_checked=0, graphql_errors=0, graphql_incomplete=0)
 
-    async def watch_windows(self, page: Page) -> None:
+    async def watch_windows(self, page: pw.Page) -> None:
         if self._windows is None:
             # Chrome signals the request before Playwright can confirm the popup's first response.
             windows = await page.context.new_cdp_session(page)
@@ -202,17 +185,17 @@ class Monitor:
         self.stopped = True
         self._changed.set()
 
-    def _popup(self, child: Page) -> None:
+    def _popup(self, child: pw.Page) -> None:
         self._popup_pending = False
         self.stopped = True
         self._changed.set()
         self._report("popup")
 
-        def detach(_: Page) -> None:
+        def detach(_: pw.Page) -> None:
             child.remove_listener("framenavigated", observe)
             child.remove_listener("close", detach)
 
-        def observe(frame: Frame) -> None:
+        def observe(frame: pw.Frame) -> None:
             if frame is child.main_frame and frame.url.startswith("blob:"):
                 detach(child)
                 self._report("popup_blob_seen")
@@ -246,12 +229,12 @@ class Monitor:
         if text is not None:
             self._errors.append(fence(text, 3, 300))
 
-    def _console(self, message: ConsoleMessage) -> None:
+    def _console(self, message: pw.ConsoleMessage) -> None:
         # Chrome also logs HTTP failures, including ignored ones, without a URL.
         if message.type == "error" and not message.text.startswith("Failed to load resource:"):
             self._report("console", "console.error")
 
-    def _start(self, request: Request) -> None:
+    def _start(self, request: pw.Request) -> None:
         path = urlsplit(request.url).path
         if any(fnmatchcase(path, p) for p in self.app.ignore_noise):
             return
@@ -279,7 +262,7 @@ class Monitor:
             else:
                 self._unassigned["unassigned_graphql"] += 1
 
-    def _end(self, request: Request) -> None:
+    def _end(self, request: pw.Request) -> None:
         state = self._active.pop(request, None)
         if request in self._pending:
             self._pending.remove(request)
@@ -298,19 +281,18 @@ class Monitor:
                 self._unassigned["unassigned_http"] += 1
 
     def _unauthorized(self) -> None:
-        if self._verify_401:
-            if not self.pending_401:
-                self.pending_401 = self._signal("HTTP 401")
-        else:
+        if not self._verify_401:
             self.expire("HTTP 401")
+        elif not self.pending_401:
+            self.pending_401 = self._signal("HTTP 401")
 
-    async def _response(self, response: Response) -> None:
+    async def _response(self, response: pw.Response) -> None:
         request = response.request
         first_party = self.app.allowed(response.url)
         if first_party and response.status == 401:
             self._unauthorized()
         elif request.resource_type == "document" and 300 <= response.status < 400:
-            with suppress(Error):
+            with suppress(pw.Error):
                 if response.frame == self._page.main_frame and sign_in_url(response.url, self.app):
                     self.expire("login redirect")
         if not (state := self._active.get(request)):
@@ -327,7 +309,7 @@ class Monitor:
         if request in self._owned and state.graph:
             await self._read_graphql(response, mime)
 
-    async def _read_graphql(self, response: Response, mime: str) -> None:
+    async def _read_graphql(self, response: pw.Response, mime: str) -> None:
         request = response.request
         if not mime.partition(";")[0].strip().endswith(("/json", "+json")):
             self._reasons["unsupported_content"] += 1
@@ -337,7 +319,7 @@ class Monitor:
         self._changed.set()
         try:
             body = await response.json()
-        except (Error, ValueError):
+        except (pw.Error, ValueError):
             if counts is self._counts:
                 self._reasons["unreadable_json"] += 1
             return
