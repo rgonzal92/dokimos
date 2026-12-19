@@ -7,7 +7,7 @@ Use the actual launcher paths throughout. Append each redacted JSON object with
 `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" report RUN --record '<JSON>'`
 
 Use JSON escape `\u0027` for apostrophes. Never include secrets, personal data,
-field values or raw traffic. Keep each entry under 64 KiB. Stop immediately on
+field values or raw traffic. Keep each entry under 64 KiB and the run under 4 MiB. Stop immediately on
 write failure. Never edit the record directly.
 
 1. Start once. Use command `test` for ticket verification, `run` for a supplied
@@ -34,6 +34,12 @@ write failure. Never edit the record directly.
    and propose a replacement in note (limit 10 → 20 means test 21 instead of 11).
    Never request a batch for either blocked state. Continue independent checks
    and consolidate replacements and questions at the end.
+
+   If Intent was UNCONFIRMED, set `confirmed_intent` only after the user
+   confirms the goal. Record that answer in note. After a deployment change
+   prior results need fresh safe proof. To supersede a failure include
+   `deployment_fix` with evidence linking the new revision to the correction.
+   Never replay a Live Effect for coverage.
 
    For a safe read-only suggestion, use rule `Suggestion`, source for the basis,
    expected for the proposed rule, and include revision, checkpoint and verified
@@ -75,7 +81,15 @@ write failure. Never edit the record directly.
    reproduction steps and every symptom in actual. For incidental observations,
    assess the case expectation separately. Set `relevance` to `unrelated` with
    cited `exclusion` evidence or `unknown` when unclear. Unknown relevance blocks
-   PASS. Use `cause` only with separate `independent_evidence`.
+   PASS. When the same check exposes more defects, include `incidentals`
+   as separate redacted strings with each ID, match basis and Exclusion.
+   Leave uncertain symptoms separate and use unknown for unclear relevance.
+   Use `cause` only with separate `independent_evidence`.
+
+   Record reset counts outside cases with `{"kind":"review","counts":{"unassigned_http":1}}`.
+   Include `evidence` only when every count is explained. For resolved Gaps
+   and questions use their exact original text and cite the answer, e.g.
+   `{"kind":"review","resolved":["Which role?"],"evidence":"User confirmed Viewer"}`.
 
 5. Omit `--record` and its argument to render Markdown for recovery or the final
    response. Report its totals and verdicts unchanged. Only test grades a ticket.
@@ -83,6 +97,8 @@ write failure. Never edit the record directly.
    when rendering. Read legacy Markdown directly without regrading.
 
 ## Execution faults
+
+Stop after three consecutive distinct cases blocked by the same confirmed automation or environment problem. Count repeated Attempts once. PASS or confirmed FAIL resets the count. Continue safe independent checks across a shared defect. Pause on unclear causes.
 
 Record execution problems before the next Attempt using the same launcher and `report RUN --record` with single-quoted JSON such as
 `{"kind":"fault","case":"C1","attempt":1,"category":"automation","cause":"missing-list","basis":"Snapshot lacks required list selector"}`. Use a stable cause ID and independent evidence. Similar wording or a failed UI Check alone proves no cause. Use automation or environment for confirmed shared faults, safety for immediate stops when storage is safe, independent for isolated blocks. For unknown causes record unknown and pause until investigated, then append the confirmed classification for that Attempt. Never replay uncertain actions.

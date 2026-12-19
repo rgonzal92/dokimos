@@ -240,3 +240,14 @@ def test_invalid_page_number_does_not_echo_input(capsys: pytest.CaptureFixture[s
         cli.main(argv=["finding", "list", "--route", "/orders", "--page", "password=private"])
     error = capsys.readouterr().err
     assert "private" not in error and "positive result page number" in error
+
+
+def test_conflict_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workspace(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    args = ["finding", "add", "--route", "/items", "--title", "Save", "--symptom"]
+    assert cli.main(argv=[*args, "Timeout"]) == 0
+    assert cli.main(argv=[*args, "Slow"]) == 1
+    assert "Keep this observation separate" in capsys.readouterr().err

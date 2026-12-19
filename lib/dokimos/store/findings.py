@@ -7,6 +7,7 @@ import sqlite3
 import msgspec
 from blake3 import blake3
 
+from dokimos.core import SettingsError
 from dokimos.core.endpoints import normalize_route
 from dokimos.core.models import Finding
 from dokimos.core.sanitize import mask
@@ -73,7 +74,7 @@ def add_finding(conn: sqlite3.Connection, finding: Finding) -> str:
         },
     ).fetchone()
     if row is None:
-        raise ValueError("Finding conflict. Keep this observation separate in the Run Report.")
+        raise SettingsError("Finding conflict. Keep this observation separate in the Run Report.")
     return str(row[0])
 
 

@@ -78,7 +78,7 @@ def test_unsafe_record(tmp_path: Path) -> None:
     assert not (tmp_path / "trial").exists()
 
 
-def test_malformed_and_private_record() -> None:
+def test_malformed_and_private_record(capsys: pytest.CaptureFixture[str]) -> None:
     assert record(start("bug-hunt")) == 0
     file = Path(".dokimos/runs/trial/report.jsonl")
     file.chmod(0o644)
@@ -87,6 +87,7 @@ def test_malformed_and_private_record() -> None:
     with file.open("ab") as stream:
         stream.write(b'["trial",')
     assert main(argv=["report", "trial"]) == 1
+    assert "Interrupted" in capsys.readouterr().out
     assert record(dict(kind="decision", case="C0", attempt=1, note="Confirmed")) == 1
 
 

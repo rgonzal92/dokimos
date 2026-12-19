@@ -590,9 +590,14 @@ def test_ask_once_at_end() -> None:
         assert [rules.index(part) for part in end] == sorted(rules.index(part) for part in end)
         stop = (
             "Stop immediately for sign-in, account, Agency, browser start, project or ownership, "
-            "build or version mismatch or report-saving problems. Stop after three consecutive distinct "
-            "cases blocked by the same confirmed automation or environment problem."
+            "build or version mismatch or report-saving problems. Apply Execution faults in "
+            "`${CLAUDE_PLUGIN_ROOT}/skills/run/report.md`"
         )
+        shared = (ROOT / "skills/run/report.md").read_text()
+        assert (
+            "Stop after three consecutive distinct "
+            "cases blocked by the same confirmed automation or environment problem."
+        ) in shared
         assert stop in rules
         agency = rules[rules.index("With a Standing Approval and another Agency selected") :]
         switch = (
