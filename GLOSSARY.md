@@ -4,6 +4,8 @@ Dokimos helps an agent test a web application: it maps the application's source,
 reads tickets, drives a signed-in browser and records findings, all kept local
 to the user.
 
+Terms marked *planned* describe agreed behavior that is not yet available.
+
 ## Source Map and code evidence
 
 **Workspace**: The local project folder that holds Dokimos settings and private
@@ -41,9 +43,19 @@ file and digest in the Source Map. Its kind is a Setting, Contract, Requirement,
 Observation or Code Lead. _Avoid_: knowledge input, knowledge record (outside
 the CLI command name)
 
-**Requirement**: An Evidence Declaration of a documented rule that the user
-approved personally. With a user rule, it is the only source that can support
+**Requirement**: An **Evidence Declaration** of a documented rule that the user
+approved personally for a specific scope. Currently, only an applicable
+**Requirement** or a direct user rule can establish the expected result for
 PASS or FAIL. _Avoid_: criterion, expected
+
+**General QA Requirement** (planned): A **Requirement** that applies across
+supported **Pages** or interactions within a reviewed scope, even when a
+ticket omits that rule.
+
+**Trusted Jira Criterion** (planned): A clear, undisputed expectation from a
+Jira source the user trusts for that project, either the dedicated acceptance
+criteria field or the explicitly headed Acceptance Criteria section. It grants
+no permission for a **Live Effect**.
 
 **Setting** and **Contract**: Evidence Declarations in which a setting
 definition or a documented contract asserts a relationship. They need no
@@ -59,6 +71,9 @@ never a verdict. _Avoid_: technical lead, unverified lead, link
 **Gap**: A recorded limit of a lookup or plan, such as an unresolved link, an
 offline root or a case with no sourced rule. A Gap never counts as a pass. An
 unresolved warning is one kind of Gap.
+
+**Exclusion**: A candidate check or dependency shown by cited evidence to
+fall outside the requested scope. Uncertain relevance remains a **Gap**.
 
 **30-day File Changes**: The number of distinct files within six links of a Page
 changed in the last 30 days. It orders results and proves no risk. _Avoid_:
@@ -81,11 +96,9 @@ clipped, `ticket` shows it in pages of Fenced Output.
 
 ## Planning and verdicts
 
-**Test Plan**: A private, editable list of Test Cases saved by a generate
-command for a later run. A smoke plan holds 3 to 7 core-path cases. A regression
-plan holds up to 20 and adds Affected Views. It grants no approval and proves
-nothing until a run checks it. A run saves a confirmed suggestion back to its
-original row as PLANNED, with the user as its source.
+**Test Plan**: A private, editable list of **Test Cases** for a later run,
+with **Affected Views** for regression testing. A plan grants no approval
+and provides no evidence of execution.
 
 **Test Case**: One planned check with an intent, source, steps, an expected
 result and a status of PLANNED, UNCONFIRMED or BLOCKED. A run ends it as PASS,
@@ -94,6 +107,10 @@ FAIL (the verdict) or BLOCKED. _Avoid_: scenario, test (for a single row)
 **Case Intent**: The goal for one Test Case. REPRODUCE checks a symptom, VERIFY
 FIX checks a deployed correction and CHECK BEHAVIOR checks a rule. UNCONFIRMED
 means the goal needs clarification independently of the rule.
+
+**Deployment Evidence**: Confirmation of which application revisions are
+running in the target environment. For VERIFY FIX, it must link each part of
+the correction to the revision running there.
 
 **Risk Priority**: The order for checking a risk, from P0 (critical) to P3
 (minor). It does not establish a rule or grant approval.
@@ -106,17 +123,19 @@ without using a browser Test Case slot.
 a role, Agency, flag, data or earlier state. Unobserved values stay unknown.
 _Avoid_: precondition, setup step
 
+**Designated Test Record**: A record identified for testing by the user or
+by an agreed selection rule within an **Agency**. Designation alone grants
+no permission for a **Live Effect**.
+
 **Candidate Rule**: A Constraint from the Source Map on a matched Page, offered
 in the Context Packet as a possible acceptance criterion. It becomes an
 Unconfirmed Case only when a plan uses it, and never counts as a Requirement.
 _Avoid_: suggested criterion, derived requirement
 
-**Unconfirmed Case**: A Test Case whose expected result is only a suggestion
-with a stated basis. It gets no verdict until the user confirms it, which makes
-the user its source. In a bug hunt, once confirmed at the end question,
-same-run, same-build Case Evidence already gathered safely can support its
-verdict without re-running read-only steps; earlier runs or builds never receive
-retroactive verdicts.
+**Unconfirmed Case**: A **Test Case** whose suggested expectation has a stated
+basis and awaits user confirmation. Confirmation makes the user the source of
+the expectation, and PASS or FAIL still requires complete **Case Evidence**
+from the same run.
 
 **Affected Views**: The table in a regression plan linking each changed rule,
 through its code path, to every view that shows it and the Test Case that checks
@@ -126,6 +145,10 @@ it.
 creates before any browser launch or page access (after an optional Info-only
 Check). It holds the selected Test Cases, prerequisites and each result.
 _Avoid_: log, results file
+
+**Hunt Result** (planned): A summary of an exploratory run in terms of
+confirmed defects and the scope actually explored. It is separate from
+individual **Test Case** verdicts and an overall ticket verdict.
 
 **Case Evidence**: What a PASS or FAIL needs from the live browser: expected and
 actual result, a screenshot and passive error counts. _Avoid_: proof (except as
@@ -161,6 +184,10 @@ A paging token that continues the same Snapshot. Any action cancels it.
 source seed comes from mapped code or tests. It becomes browser-verified after a
 successful live match. Neither proves a Live Effect or grants approval. _Avoid_:
 saved control, cached control, cached locator, saved intent, anchor
+
+**Navigation Workflow** (planned): A verified sequence of read-only steps
+to reach a specific **Page** or record using supplied inputs. It includes
+the **Prerequisites**, intermediate checkpoints and destination checks.
 
 **Frame Chain**:
 The ordered selectors for the frames between the page and a control.
