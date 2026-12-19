@@ -193,15 +193,9 @@ def validate(events: list[Event], event: Event) -> None:
             if not same_attempt(b, event):
                 raise ValueError
             return
-        if (
-            not event.note.strip()
-            or not event.note.isprintable()
-            or event.attempt < 1
-            or any(
-                isinstance(e, Decision) and e.case == event.case and e.attempt >= event.attempt
-                for e in events
-            )
-        ):
+        attempts = (e.attempt for e in events if isinstance(e, Decision) and e.case == event.case)
+        previous = max(attempts, default=0)
+        if not event.note.strip() or not event.note.isprintable() or event.attempt <= previous:
             raise ValueError
 
 
@@ -313,7 +307,14 @@ def grade(case: Case, d: Decision, proof: list[Observation], a: Assessment) -> s
         return "BLOCKED"
     if not proof or not a.actual.strip() or not a.decisive or a.conclusion == "uncertain":
         return "BLOCKED"
-    last = proof[-1]
+    first, last = proof[0], proof[-1]
+    if case.transition and (
+        not first.screenshot
+        or first.screenshot == last.screenshot
+        or not first.began.ops
+        or set(first.began.ops) - {"check", "wait"}
+    ):
+        return "BLOCKED"
     if d.rule == "Suggestion" and a.confirmation != Confirmation(
         last.began.binding.revision, d.checkpoint, d.conditions, d.expected, last.began.binding.build
     ):

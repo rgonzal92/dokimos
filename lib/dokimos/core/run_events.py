@@ -12,6 +12,7 @@ class Case(msgspec.Struct, forbid_unknown_fields=True, omit_defaults=True):
     criteria: list[str]
     pages: list[str]
     prerequisites: list[str]
+    transition: bool = False
 
 
 class Start(msgspec.Struct, tag="start", tag_field="kind", forbid_unknown_fields=True, omit_defaults=True):
