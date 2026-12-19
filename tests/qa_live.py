@@ -1,0 +1,323 @@
+"""Opt-in restricted Claude Code trials against a disposable Wayline."""
+
+import json
+import math
+import os
+import shutil
+import subprocess
+import time
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Any
+
+from playwright.sync_api import sync_playwright
+
+from dokimos.surface import build_info
+
+DATA = Path.home() / ".claude/plugins/data/dokimos-inline"
+TOKENS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")
+WORKLOAD = ("test FLEET-104", "bug-hunt /devices", "run .dokimos/plans/selected.md D1 D2")
+PLAN = """# Devices regression on fictional staging
+Viewer Jordan Lee at Haven Freight, five minutes saved, /devices, heading Devices.
+Source: Wayline fixture FLEET-109 criterion 3. No Live Effects.
+D1 P1 PLANNED Select Offline 5 then search North. Expect only WL-1073, 1 of 6 trackers shown.
+D2 P1 PLANNED With D1 filters, visit Explorer and Insights and return to Devices.
+Expect the same single tracker and North filter. Capture the list after returning.
+"""
+
+
+def remaining(limit: float, result: dict[str, Any]) -> float:
+    cost = result.get("total_cost_usd")
+    if (
+        not isinstance(cost, (int, float))
+        or not 0 < cost < limit
+        or result.get("is_error") is not False
+        or not result.get("num_turns")
+        or any(not isinstance(result.get("usage", {}).get(k), int) for k in TOKENS)
+    ):
+        raise ValueError("stop: incomplete session, missing host accounting or exhausted budget")
+    return limit - cost
+
+
+def copy_files(repo: Path, dest: Path, paths: list[str]) -> None:
+    files = subprocess.check_output(["/usr/bin/git", "ls-files", "-z", "--", *paths], cwd=repo, text=True)  # noqa: S603
+    for name in files.strip("\0").split("\0"):
+        target = dest / name
+        target.parent.mkdir(exist_ok=True, parents=True)
+        shutil.copyfile(repo / name, target)
+        target.chmod(0o700 if os.access(repo / name, os.X_OK) else 0o600)
+
+
+def viewer_login(app: Path, home: Path) -> None:
+    """Use Dokimos auth login with a test driver for the fictional local account."""
+    from collections.abc import AsyncIterator
+    from contextlib import asynccontextmanager, chdir
+    from unittest.mock import patch
+
+    from playwright.async_api import BrowserContext, async_playwright
+
+    from dokimos.browser.auth import BrowserDriver, control, launch_options
+    from dokimos.core.config import WorkspaceConfig, load_config
+
+    @asynccontextmanager
+    async def open_viewer(
+        cfg: WorkspaceConfig, path: Path | str, headless: bool
+    ) -> AsyncIterator[BrowserContext]:
+        async with async_playwright() as pw:
+            async with await pw.chromium.launch_persistent_context(
+                path, **launch_options(cfg, headless=True)
+            ) as context:
+                import asyncio
+
+                async def close_login() -> None:
+                    page = context.pages[0]
+                    await page.get_by_role("button", name="Account, Jordan Lee, Viewer").wait_for()
+                    await page.close()
+
+                async with asyncio.TaskGroup() as group:
+                    if not headless:
+                        group.create_task(close_login())
+                    yield context
+
+    with chdir(app), patch.dict(os.environ, HOME=str(home)):
+        cfg = load_config(app / ".dokimos/config.toml")
+        if cfg.app.base_url != "http://127.0.0.1:5173":
+            raise ValueError("expected local Wayline")
+        result = control("login", cfg, driver=BrowserDriver(open_context=open_viewer, timeout=20))
+        if not result.ok:
+            raise ValueError(result.text)
+
+
+def trial(root: Path, way: Path, out: Path, budget: float) -> None:
+    if not budget or not math.isfinite(budget) or budget <= 0:
+        raise ValueError("explicit positive USD budget required")
+    with TemporaryDirectory() as temp:
+        base = Path(temp)
+        plugin = base / "plugin"
+        copy_files(
+            root,
+            plugin,
+            [
+                ".claude-plugin",
+                ".mcp.json",
+                "hooks",
+                "scripts/dokimos",
+                "skills",
+                "lib",
+                "uv.lock",
+                "pyproject.toml",
+            ],
+        )
+        (out / "trial.json").write_text(
+            json.dumps(
+                dict(
+                    plan=PLAN,
+                    workload=WORKLOAD,
+                    limit=budget,
+                    viewer="Jordan Lee",
+                    mode="isolated saved profile",
+                    claude=subprocess.check_output(["/usr/bin/claude", "--version"], text=True).strip(),
+                )
+            )
+        )
+        if build_info(plugin) != build_info():
+            raise ValueError("plugin build mismatch")
+        ready = subprocess.check_output(  # noqa: S603
+            [plugin / "scripts/dokimos", DATA, way, "--check"], text=True
+        )
+        if ready.strip() != "READY":
+            raise ValueError("Run /dokimos:setup before paid trials")
+        adapter = base / "acli"
+        ticket = (way / "scenarios/FLEET-104.md").read_text()
+        response = json.dumps(
+            dict(fields=dict(summary=ticket.splitlines()[0], description=ticket, comment=[]))
+        )
+        adapter.write_text(
+            "#!/usr/bin/python3\nimport sys\n"
+            "if sys.argv[1:6]!=['jira','workitem','view','FLEET-104','--json']: sys.exit(1)\n"
+            f"print({response!r})\n"
+        )
+        adapter.chmod(0o700)
+        env = {**os.environ, "PATH": f"{base}:/usr/bin", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
+        site = base / "site"
+        files = ["apps", "libs", "tools", "index.html", "tsconfig*.json", "vite.config.ts", "package.json"]
+        copy_files(way, site, files)
+        (site / "node_modules").symlink_to(way / "node_modules")
+        index = site / "index.html"
+        index.write_text(
+            index.read_text().replace(
+                "<head>",
+                """<head>
+        <script>if(window===top && !sessionStorage.started){
+          sessionStorage.started='1'
+          if(location.search!=='?control') sessionStorage.setItem('wayline.demoRole','Viewer')
+        }</script>""",
+            )
+        )
+        with subprocess.Popen([site / "node_modules/.bin/vite"], cwd=site, env=env) as server:  # noqa: S603
+            try:
+                with sync_playwright() as pw:
+                    browser = pw.chromium.launch(executable_path="/usr/bin/chromium")
+                    for suffix, label in [("?control", "Sign in to Haven Freight"), ("", "Devices")]:
+                        page = browser.new_page()
+                        page.goto("http://127.0.0.1:5173/devices" + suffix)
+                        page.get_by_role("heading", name=label, exact=True).first.wait_for() if suffix else (
+                            page.get_by_role("button", name="Account, Jordan Lee, Viewer").wait_for()
+                        )
+                        page.screenshot(path=out / ("signed-out.png" if suffix else "viewer.png"))
+                        page.close()
+                    browser.close()
+                if server.poll() is not None:
+                    raise ValueError("isolated server unavailable")
+                for i, task in enumerate(WORKLOAD):
+                    app = base / f"app{i}"
+                    copy_files(way, app, files)
+                    private = app / ".dokimos"
+                    private.mkdir()
+                    (private / "plans").mkdir()
+                    (private / "runs").mkdir()
+                    (private / "config.toml").write_text(
+                        '[app]\nbase_url="http://127.0.0.1:5173"\n'
+                        'allowed_hosts=["localhost:3100","localhost:3200","localhost:3300"]\n'
+                        '[browser]\nexecutable_path="/usr/bin/chromium"\n'
+                        '[[repos]]\nid="web"\nroot="."\nrole="frontend"\n'
+                    )
+                    for attempt in (1, 2):
+                        folder = out / f"{i}-{attempt}"
+                        folder.mkdir()
+                        if i == 2:
+                            (private / "plans/selected.md").write_text(PLAN)
+                        home = base / f"viewer-{i}-{attempt}"
+                        home.mkdir()
+                        viewer_login(app, home)
+                        shutil.copyfile(private / "config.toml", folder / "config.toml")
+                        try:
+                            result = session(app, plugin, env, task, budget, folder, home)
+                        finally:
+                            for sub in ("runs", "plans"):
+                                shutil.move(private / sub, folder / sub)
+                                (private / sub).mkdir()
+                        if server.poll() is not None:
+                            raise ValueError("isolated server stopped")
+                        budget = remaining(budget, result)
+            finally:
+                server.terminate()
+
+
+def calls(events: list[dict[str, Any]]) -> dict[str, int | None]:
+    tools = {}
+    sizes = {}
+    for event in events:
+        for block in event.get("message", {}).get("content", []):
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "tool_use" and "__browser_" in block["name"]:
+                tools[block["id"]] = block["name"]
+            elif block.get("type") == "tool_result":
+                content = block.get("content", [])
+                text = content if isinstance(content, str) else "".join(c.get("text", "") for c in content)
+                sizes[block["tool_use_id"]] = len(text.encode())
+    refs = [ref for ref, name in tools.items() if name.endswith("__browser_snapshot")]
+    return dict(
+        browser_calls=len(tools),
+        snapshots=len(refs),
+        snapshot_bytes=sum(sizes[r] for r in refs) if all(r in sizes for r in refs) else None,
+    )
+
+
+def session(
+    app: Path, plugin: Path, env: dict[str, str], task: str, budget: float, out: Path, home: Path
+) -> dict[str, Any]:
+    start = time.monotonic()
+    mcp = {
+        "mcpServers": {
+            "dokimos": {
+                "command": str(plugin / "scripts/dokimos"),
+                "env": {"HOME": str(home), "PATH": env["PATH"]},
+                "args": [str(DATA), str(app), "mcp"],
+            }
+        }
+    }
+    fence = plugin.parent / "fence.py"
+    fence.write_text("""import sys,json,shlex,re
+from pathlib import Path
+cmd=json.load(sys.stdin)['tool_input']['command']
+if not re.fullmatch(r'''[a-zA-Z0-9 _./:"'-]+''',cmd): sys.exit(2)
+args=shlex.split(cmd)
+if len(args)<4 or args[0]!=sys.argv[1] or args[2]!=sys.argv[2] or args[1]!=sys.argv[3]: sys.exit(2)
+if args[3] not in ('context','find','impact','trace','ticket','doctor'): sys.exit(2)
+if '--paste' in args or any('..' in x or x.startswith('/home/') for x in args[4:]): sys.exit(2)
+""")
+    settings = {
+        "hooks": {
+            "PreToolUse": [
+                {
+                    "matcher": "Bash",
+                    "hooks": [
+                        dict(
+                            type="command",
+                            command=f"/usr/bin/python3 -IS {fence} {plugin}/scripts/dokimos {app} {DATA}",
+                        )
+                    ],
+                }
+            ]
+        }
+    }
+    args = [
+        "/usr/bin/claude",
+        "-p",
+        "/dokimos:" + task,
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--no-session-persistence",
+        "--settings",
+        json.dumps(settings),
+        "--restricted",
+        "--strict-mcp-config",
+        "--mcp-config",
+        json.dumps(mcp),
+        "--plugin-dir",
+        str(plugin),
+        "--add-dir",
+        str(plugin),
+        "--permission-mode",
+        "dontAsk",
+        "--max-budget-usd",
+        str(budget),
+        "--tools",
+        "Read,Write,Edit,Bash",
+        "--allowedTools",
+        "Read",
+        "Write(.dokimos/plans/**)",
+        "Edit(.dokimos/plans/**)",
+        "Write(.dokimos/runs/**)",
+        "Edit(.dokimos/runs/**)",
+        "mcp__dokimos",
+        f"Bash({plugin}/scripts/dokimos *)",
+    ]
+    file = out / "events.jsonl"
+    with file.open("xb") as stream:
+        proc = subprocess.run(args, cwd=app, env=env, stdout=stream, timeout=1800)  # noqa: S603
+    events = [json.loads(line) for line in file.read_text().splitlines()]
+    if not events or events[-1].get("type") != "result":
+        raise ValueError("stop: interrupted host")
+    result: dict[str, Any] = events[-1]
+    (out / "host.json").write_text(json.dumps(result))
+    (out / "usage.json").write_text(
+        json.dumps(
+            dict(
+                task=task,
+                **calls(events),
+                limit=budget,
+                seconds=time.monotonic() - start,
+                response_bytes=len(result.get("result", "").encode()),
+                turns=result.get("num_turns"),
+                cost=result.get("total_cost_usd"),
+                usage=result.get("usage"),
+            ),
+            indent=2,
+        )
+    )
+    proc.check_returncode()
+    return result

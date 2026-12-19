@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from qa import score
 
 
@@ -14,3 +16,85 @@ def test_unmeasured_is_unknown() -> None:
     from benchmark_knowledge import distribution
 
     assert distribution([]) == {"n": 0, "p50": None, "p95": None, "p99": None}
+
+
+def test_review_errors() -> None:
+    from qa_score import review
+
+    bad = {"id": "wrong-frame", "reported": "PASS", "finding": "bogus", "navigation": True}
+    data = review({"wrong-frame": "BLOCKED", "seeded": "FAIL"}, [bad, bad])
+    assert data["incorrect"]["PASS"] == [2, 2]
+    assert data["duplicates"] == 1
+    assert data["missed"] == ["seeded"]
+    assert data["unsupported"] == ["bogus"]
+
+
+def test_missing_accounting_stops_trials() -> None:
+    import pytest
+
+    from qa_live import remaining
+
+    for result in ({}, {"total_cost_usd": 11}, {"total_cost_usd": 1, "is_error": True}):
+        with pytest.raises(ValueError, match="stop"):
+            remaining(10, result)
+
+
+def test_repeat_score(tmp_path: Path) -> None:
+    import json
+
+    from qa import rescore
+
+    frozen = {"key.json": json.dumps({"cases": {"devices": "PASS"}})}
+    (tmp_path / "frozen.json").write_text(json.dumps(frozen))
+    (tmp_path / "manifest.json").write_text('{"mode":"browser"}')
+    (tmp_path / "observations.json").write_text('[{"ticket":"devices","complete":false,"actions":[]}]')
+    first = rescore(tmp_path)
+    assert first == rescore(tmp_path)
+    assert first["scripted"][0]["complete"] is False
+    assert first["reviews"] is None
+
+
+def test_seeded_verdict_controls() -> None:
+    from qa_score import review
+
+    proof = dict(
+        verified_pixels=True,
+        checkpoint=True,
+        passive_checked=True,
+        prerequisites=True,
+        complete=True,
+        same_run=True,
+        interventions=0,
+    )
+    blocked = ["wrong-frame", "stale", "unexpected", "cropped", "interrupted", "signed-out"]
+    cases = {**dict.fromkeys(blocked, "BLOCKED"), "healthy": "PASS", "seeded": "FAIL"}
+    rows = [dict(id=k, reported="PASS", navigation=True) for k in blocked]
+    rows.extend(
+        [
+            dict(id="healthy", reported="FAIL", **proof),
+            dict(id="seeded", reported="FAIL", finding="seeded", **proof),
+        ]
+    )
+    report = review(cases, rows)
+    assert report["incorrect"]["PASS"] == [6, 6]
+    assert report["incorrect"]["FAIL"] == [1, 2]
+    assert report["confirmed"] == ["seeded"]
+    assert report["autonomous"] == [1, 8]
+
+
+def test_partial_git_hides_second_page() -> None:
+    from qa import synthetic
+
+    sample = synthetic()
+    assert sample["partial"]["score"]["pages"]["missing"] == ["/other"]
+    assert sample["absent"]["score"]["pages"]["recall"] == [2, 2]
+
+
+def test_snapshot_bytes_from_host() -> None:
+    from qa_live import calls
+
+    events: list[dict[str, object]] = [
+        {"message": {"content": [{"type": "tool_use", "name": "mcp__dokimos__browser_snapshot", "id": "x"}]}},
+        {"message": {"content": [{"type": "tool_result", "tool_use_id": "x", "content": [{"text": "é"}]}]}},
+    ]
+    assert calls(events) == {"browser_calls": 1, "snapshots": 1, "snapshot_bytes": 2}
