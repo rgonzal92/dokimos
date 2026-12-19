@@ -55,3 +55,8 @@ write failure. Never edit the record directly.
    response. Report its totals and verdicts unchanged. Only test grades a ticket.
    State observed limits for hunts. Do not rerun actions or update Findings
    when rendering. Read legacy Markdown directly without regrading.
+
+## Execution faults
+
+Record execution problems before the next Attempt using the same launcher and `report RUN --record` with single-quoted JSON such as
+`{"kind":"fault","case":"C1","attempt":1,"category":"automation","cause":"missing-list","basis":"Snapshot lacks required list selector"}`. Use a stable cause ID and independent evidence. Similar wording or a failed UI Check alone proves no cause. Use automation or environment for confirmed shared faults, safety for immediate stops when storage is safe, independent for isolated blocks. For unknown causes record unknown and pause until investigated, then append the confirmed classification for that Attempt. Never replay uncertain actions.

@@ -82,7 +82,15 @@ class Observation(msgspec.Struct, tag="observation", tag_field="kind", forbid_un
     error: str | None
 
 
-Input = Start | Decision | Batch | Assessment
+class Fault(msgspec.Struct, tag="fault", tag_field="kind", forbid_unknown_fields=True):
+    case: str
+    attempt: int
+    category: Literal["automation", "environment", "unknown", "safety", "independent"]
+    cause: str
+    basis: str
+
+
+Input = Start | Decision | Batch | Assessment | Fault
 Event = Input | Began | Observation
 LIMIT = 65536
 
@@ -130,6 +138,44 @@ def validate_start(events: list[Event], event: Start) -> None:
             raise ValueError
 
 
+def repeated(events: list[Event], last: Fault) -> bool:
+    cases = set()
+    blocked = False
+    for e in reversed(events):
+        if isinstance(e, Fault) and not blocked:
+            if (e.category, e.cause) != (last.category, last.cause):
+                break
+            cases.add(e.case)
+            blocked = True
+        if isinstance(e, Decision):
+            if not blocked:
+                break
+            blocked = False
+    return len(cases) >= 3
+
+
+def check_stop(events: list[Event], event: Event) -> None:
+    last = events[-1]
+    if isinstance(event, Fault):
+        active = next((e for e in reversed(events) if isinstance(e, Decision)), None)
+        if not active or (event.case, event.attempt) != (active.case, active.attempt):
+            raise ValueError
+        if not ID.fullmatch(event.cause) or not event.basis.strip() or not event.basis.isprintable():
+            raise ValueError
+        if isinstance(last, Assessment) or isinstance(last, Fault) and last.category != "unknown":
+            raise ValueError
+        return
+    if isinstance(last, Fault) and (
+        not isinstance(event, Decision)
+        or last.category in ("unknown", "safety")
+        or last.category != "independent"
+        and repeated(events, last)
+    ):
+        raise ValueError
+    if isinstance(event, Batch):
+        validate_batch(events, event)
+
+
 def validate(events: list[Event], event: Event) -> None:
     if isinstance(event, (Began, Observation)):
         if not events or events[-1] != (event.binding if isinstance(event, Began) else event.began):
@@ -139,6 +185,9 @@ def validate(events: list[Event], event: Event) -> None:
     else:
         if not events or not isinstance(events[0], Start) or event.case not in events[0].selected:
             raise ValueError
+        check_stop(events, event)
+        if isinstance(event, (Fault, Batch)):
+            return
         if isinstance(event, Assessment):
             last = events[-1]
             if not isinstance(last, Observation) or last.began.binding.batch != event.batch:
@@ -146,9 +195,6 @@ def validate(events: list[Event], event: Event) -> None:
             b = last.began.binding
             if (b.case, b.attempt) != (event.case, event.attempt):
                 raise ValueError
-            return
-        if isinstance(event, Batch):
-            validate_batch(events, event)
             return
         if (
             not event.note.strip()
@@ -333,7 +379,7 @@ def render(events: list[Event]) -> str:
         lines.append(f"Case Evidence · {sum(o.duration_ms for o in observations)} ms")
         for e in events:
             if (
-                isinstance(e, (Decision, Assessment))
+                isinstance(e, (Decision, Assessment, Fault))
                 and e.case == case.id
                 or isinstance(e, Observation)
                 and e in observations
