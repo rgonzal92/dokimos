@@ -98,3 +98,8 @@ use reported verdicts as denominators. Compare the two usage records per
 workload. Snapshot bytes count text from explicit Snapshot calls. Host
 input, cache creation, cache reads, output and final response bytes are
 separate. Keep all logs and results private.
+
+For a fresh pair after a blocked selected run, add `--selected-only` to
+the live invocation with a new folder and the remaining authorized amount.
+The trial hook allows metadata checks on the selected plan and its plan
+and report directories. Other shell access remains restricted.

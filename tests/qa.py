@@ -250,7 +250,9 @@ def rescore(out: Path) -> dict[str, Any]:
             }
             known = [m["cost"] for m in data["sessions"].values() if m.get("cost") is not None]
             data["known_usd"] = sum(known) if known else None
-            data["estimated_usd"] = sum(known) if len(known) == 6 else None
+            trial_file = out / "trial.json"
+            total = 2 * len(json.loads(trial_file.read_text())["workload"]) if trial_file.exists() else 6
+            data["estimated_usd"] = sum(known) if len(known) == total else None
         if (out / "reviews.json").exists():
             data["ticket"] = frozen["FLEET-104.md"]
             data["reviews"] = review_runs(out, key, data, json.loads((out / "reviews.json").read_text()))
@@ -266,6 +268,7 @@ def main() -> None:
     parser.add_argument("mode", choices=["source", "browser", "live", "score"])
     parser.add_argument("folder", type=Path)
     parser.add_argument("--budget", type=float)
+    parser.add_argument("--selected-only", action="store_true")
     args = parser.parse_args()
     out = args.folder.resolve()
     os.umask(0o077)
@@ -294,7 +297,7 @@ def main() -> None:
     if args.mode == "live":
         from qa_live import trial
 
-        trial(ROOT, WAY, out, args.budget)
+        trial(ROOT, WAY, out, args.budget, args.selected_only)
     if args.mode == "source":
         try:
             command(sys.executable, str(SC / "check_source.py"), "--json", str(raw), cwd=WAY)
