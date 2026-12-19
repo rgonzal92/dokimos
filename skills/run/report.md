@@ -19,10 +19,12 @@ write failure. Never edit the record directly.
    `plan`. Every entry in a case's `criteria` or `pages` list must match a
    string in the corresponding top-level list exactly. Use unique entries
    and exact case IDs in `selected`. Put the plan path, build, approval and other context in the
-   first decision's `note`.
+   first decision's `note`. Set `"transition":true` on each case that compares
+   before and after, including a count across two intervals. Omit it or use
+   `false` when the expectation checks only the final state.
 
 ```json
-{"kind":"start","command":"test","ticket":"ABC-1","criteria":["AC1"],"pages":["/items"],"cases":[{"id":"C1","intent":"CHECK BEHAVIOR","criteria":["AC1"],"pages":["/items"],"prerequisites":["Viewer"]}],"selected":["C1"],"gaps":[],"exclusions":[],"questions":[],"actions":[]}
+{"kind":"start","command":"test","ticket":"ABC-1","criteria":["AC1"],"pages":["/items"],"cases":[{"id":"C1","intent":"CHECK BEHAVIOR","criteria":["AC1"],"pages":["/items"],"prerequisites":["Viewer"],"transition":false}],"selected":["C1"],"gaps":[],"exclusions":[],"questions":[],"actions":[]}
 ```
 
 2. Record each Attempt before acting. Increase attempt on a new Attempt.
@@ -151,9 +153,16 @@ write failure. Never edit the record directly.
    `screenshot=true`. Dokimos can center that target within the scroll limit
    and checks visibility through the frames around capture. For a wide or
    tall comparison take separate read-only checkpoints of each side on the
-   same verified record. Capture each required state of a transition.
+   same verified record.
    Reuse automatic failure captures. Keep original masks. Never request a
    picture with a Field State Check or replay a trigger for evidence.
+
+   For a transition, capture both states in the same case and Attempt.
+   Before any trigger, use only `check` or `wait` in the first batch with
+   `screenshot=true`. Recheck the starting state even if another case
+   established it. After the change, check and capture the final state.
+   Inspect both images. If either is missing, mark the case BLOCKED.
+   Never replay the trigger to replace evidence.
 
    For planned repetitions of one nonvisual UI Check, keep the same case,
    Attempt, conditions and record. Use one check per fresh batch. Request

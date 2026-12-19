@@ -489,6 +489,9 @@ def test_research_before_browser_use(skill: str) -> None:
     assert "Before each batch, follow step 3 in `${CLAUDE_PLUGIN_ROOT}/skills/run/report.md`" in text
     shared = " ".join((ROOT / "skills/run/report.md").read_text().split())
     for rule in (
+        'Set `"transition":true` on each case that compares before and after',
+        "capture both states in the same case and Attempt",
+        "Before any trigger, use only `check` or `wait` in the first batch",
         "`Suggestion` and `Prerequisite` allow only safe `goto`, `wait`, `check`, `scroll` and `field_state`",
         "Never click, fill, select or press keys in either Attempt, even for a search, filter or tab",
         "record the check as BLOCKED",

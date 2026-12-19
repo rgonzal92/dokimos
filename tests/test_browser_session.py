@@ -3679,6 +3679,43 @@ async def test_repeated_check_keeps_both_endpoints(
         assert "## C0 BLOCKED" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("before", ["other-case", "earlier-attempt", "after-click", "same-case"])
+async def test_transition_needs_its_own_start(
+    app: Harness, capsys: pytest.CaptureFixture[str], before: str
+) -> None:
+    from dokimos.surface.cli import main
+    from test_report import issue, record, start
+
+    scope = start("run")
+    cases = scope["cases"]
+    assert isinstance(cases, list)
+    cases[1]["transition"] = True
+    assert record(scope, before) == 0
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""<button onclick="this.textContent='Open'">Closed</button>""")
+    source = "C0" if before == "other-case" else "C1"
+    token = issue(capsys, source, run=before)
+    click = Step("click", "role:button:Closed")
+    closed = Step("check", "role:button:Closed", "visible")
+    opened = Step("check", "role:button:Open", "visible")
+    first, last = ([click, opened], [opened]) if before == "after-click" else ([closed], [click, opened])
+    assert (await app.act(first, run_id=token, screenshot=True)).ok
+    attempt = 2 if before == "earlier-attempt" else 1
+    key = dict(case="C1", attempt=attempt)
+    if source == "C0" or attempt == 2:
+        token = issue(capsys, "C1", run=before, attempt=attempt)
+    else:
+        assert record(dict(kind="batch", **key, revision="abc", record="item1"), before) == 0
+        token = capsys.readouterr().out.strip()
+    assert (await app.act(last, run_id=token, screenshot=True)).ok
+    claim = dict(
+        kind="assessment", **key, batch=token, actual="Closed to Open", decisive=True, conclusion="match"
+    )
+    assert record(claim, before) == 0
+    assert main(argv=["report", before]) == 0
+    assert ("## C1 PASS" if before == "same-case" else "## C1 BLOCKED") in capsys.readouterr().out
+
+
 async def test_batch_recovery(app: Harness, capsys: pytest.CaptureFixture[str]) -> None:
     from dokimos.surface.cli import main
     from test_report import issue, record, start
