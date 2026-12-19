@@ -13,6 +13,7 @@ import msgspec
 from playwright.async_api import Error, FrameLocator, Page
 from playwright.async_api import Locator as Element
 
+from dokimos.browser._act import unsafe_check_css
 from dokimos.browser._checkpoint import FIELDS, Checkpoint, disposed
 from dokimos.browser._refs import absence
 from dokimos.browser.snapshot import Snapshot
@@ -103,15 +104,12 @@ async def _owner_chain(element: Element) -> str | None:
 
 
 _ROWS = "tr,li,[role=row],[role=listitem]"
-_SAFE_CSS = re.compile(
-    r"""(?:[.\w#* ,+~-]|>(?!>)|\[(?:data-[\w-]+|id|name|class|type|role|aria-label)(?:=[\w."'-]+)?\])+"""
-)
 
 
 async def _explicit(root: Page | FrameLocator | Element, target: str, step: MacroStep) -> Element:
     if step.op != "check":
         return _target(root, target)
-    if target.startswith("css:") and not _SAFE_CSS.fullmatch(target[4:]):
+    if unsafe_check_css(target):
         raise ValueError("Use a simple CSS selector for a UI check.")
     element = _target(root, target)
     if not target.startswith(("text:", "role:")):
