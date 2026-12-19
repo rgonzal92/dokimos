@@ -2,8 +2,7 @@
 
 import re
 import sqlite3
-from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager, suppress
+from collections.abc import Callable
 from functools import reduce
 from hashlib import sha256
 from pathlib import Path
@@ -11,9 +10,10 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import msgspec
-from playwright.async_api import ElementHandle, Error, FrameLocator, Page
+from playwright.async_api import Error, FrameLocator, Page
 from playwright.async_api import Locator as Element
 
+from dokimos.browser._checkpoint import FIELDS, Checkpoint, disposed
 from dokimos.browser._refs import absence
 from dokimos.browser.snapshot import Snapshot
 from dokimos.core.config import WorkspaceConfig, load_config
@@ -70,15 +70,6 @@ class Control(msgspec.Struct, frozen=True):
             return None, None
 
 
-@asynccontextmanager
-async def _disposed(handle: ElementHandle) -> AsyncIterator[ElementHandle]:
-    try:
-        yield handle
-    finally:
-        with suppress(Error):
-            await handle.dispose()
-
-
 def _role(root: Page | FrameLocator | Element, role: Any, name: str | None = None) -> Element:
     return root.get_by_role(role, name=name, exact=True)
 
@@ -91,11 +82,11 @@ def _frame(page: Page, chain: str) -> Page | FrameLocator:
 
 
 async def _owner_chain(element: Element) -> str | None:
-    async with _disposed(await element.element_handle()) as handle:
+    async with disposed(await element.element_handle()) as handle:
         frame = await handle.owner_frame()
         selectors = []
         while frame and frame.parent_frame:
-            async with _disposed(await frame.frame_element()) as owner:
+            async with disposed(await frame.frame_element()) as owner:
                 css = await owner.evaluate("""el => {
                     if (el.id) return '#' + CSS.escape(el.id);
                     for (const key of ['data-testid','name','title']) {
@@ -111,7 +102,6 @@ async def _owner_chain(element: Element) -> str | None:
         return " >> ".join(reversed(selectors))
 
 
-_FIELDS = "input,textarea,select,option,[contenteditable],[role=textbox],[role=spinbutton]"
 _ROWS = "tr,li,[role=row],[role=listitem]"
 _SAFE_CSS = re.compile(
     r"""(?:[.\w#* ,+~-]|>(?!>)|\[(?:data-[\w-]+|id|name|class|type|role|aria-label)(?:=[\w."'-]+)?\])+"""
@@ -128,7 +118,7 @@ async def _explicit(root: Page | FrameLocator | Element, target: str, step: Macr
         return element
     if mask(target) != target:
         raise ValueError("Use a non-sensitive selector for a UI check.")
-    fields = f":is({_FIELDS})"
+    fields = f":is({FIELDS})"
     safe = f":not({fields}):not(:has({fields}))"
     role = target.startswith("role:")
     if role:
@@ -273,7 +263,7 @@ async def _approved_button(
 ) -> Element:
     candidates, _ = await _candidates(_frame(page, anchor.frame_chain), anchor, MacroStep("wait"))
     exact = reduce(Element.and_, candidates)
-    async with _disposed(await element.element_handle()) as node:
+    async with disposed(await element.element_handle()) as node:
         if await exact.count() != 1 or not await exact.evaluate("(el,ref)=>el===ref", node):
             raise ValueError("Ambiguous control.")
     origin = urlsplit(page.url)[:2]
@@ -390,7 +380,7 @@ async def _matches(element: Element, value: str) -> bool:
                     if (el.closest(fields) || el.querySelector(fields)) throw new Error();
                     return el.innerText?.trim().replace(/\s+/g, ' ') === expected;
                 }""",
-                [_FIELDS, expected],
+                [FIELDS, expected],
             )
         )
     raise ValueError("Invalid UI check.")
@@ -400,7 +390,9 @@ class CheckFailed(ValueError):
     pass
 
 
-async def check(view: Snapshot, conn: sqlite3.Connection, step: MacroStep, page_id: int) -> None:
+async def check(
+    view: Snapshot, conn: sqlite3.Connection, step: MacroStep, page_id: int, checkpoint: Checkpoint | None
+) -> None:
     value = opt_str(step.value) or ""
     if opt_str(step.save_as) is not None:
         raise ValueError("Omit save_as for a UI check.")
@@ -413,6 +405,8 @@ async def check(view: Snapshot, conn: sqlite3.Connection, step: MacroStep, page_
             raise ValueError("Verify the row using a fresh Snapshot Ref.")
         if cached and not absence(step) and not await element.count():
             raise CheckFailed("UI check failed (target absent).")
+        if checkpoint and await element.count() == 1 and await element.is_visible():
+            await checkpoint.reveal(view, element, step)
         if value in ("valid", "invalid", "retained"):
             if await view.check_fill(element, value):
                 return

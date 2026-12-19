@@ -15,11 +15,13 @@ from playwright.async_api import TimeoutError as BrowserTimeout
 
 from dokimos.browser import auth, locators
 from dokimos.browser._act import record_batch, save_png, validate_act
+from dokimos.browser._checkpoint import Checkpoint
 from dokimos.browser.monitors import Monitor
 from dokimos.browser.snapshot import Snapshot as View
 from dokimos.core.config import FieldRule, WorkspaceConfig, load_config
 from dokimos.core.models import Act, MacroStep, Outcome, Snapshot, StepResult, opt_str
 from dokimos.core.report import BATCH_PREFIX
+from dokimos.core.run_events import Batch
 from dokimos.core.sanitize import fence, mask, private
 from dokimos.store import db
 from dokimos.store import navigation as nav
@@ -59,6 +61,7 @@ class LivePage:
         page.set_default_timeout(4000)
         page.set_default_navigation_timeout(30000)
         self._view = View(page, generations)
+        self._checkpoint = Checkpoint()
         self._monitor = Monitor(page, cfg.app, testing=True)
 
     def clean_blank(self) -> bool:
@@ -76,6 +79,7 @@ class LivePage:
     def drain_background(self, *, clear_snapshot: str | None = None) -> dict[str, int]:
         if clear_snapshot is not None:
             self._view.clear_fills()
+            self._checkpoint = Checkpoint()
             self._view.clear(clear_snapshot)
             return self._monitor.checkpoint()
         return self._monitor.take_unassigned()
@@ -218,7 +222,8 @@ class LivePage:
         finally:
             self._monitor.phase = "idle, no action started"
 
-    async def _act(self, cmd: Act) -> tuple[StepResult, str | None]:
+    async def _act(self, cmd: Act, batch: Batch | None = None) -> tuple[StepResult, str | None]:
+        requested = self._checkpoint.requested(cmd, batch)
         reason = self.health_error(check_url=False)
         rejected = not reason
         reason = reason or validate_act(cmd)
@@ -244,7 +249,7 @@ class LivePage:
                     False, 0, "", auth_expired=self.expired, error=reason, evidence=result.evidence
                 )
             return result, None
-        return await self._execute(cmd)
+        return await self._execute(cmd, batch, requested=requested)
 
     async def _scroll(self, scope: str | None) -> None:
         if self._view.scrolls >= 5:
@@ -265,22 +270,18 @@ class LivePage:
         self._view.clear("scrolled")
 
     async def _control(
-        self, step: MacroStep, route: str | None, page_id: int
+        self, step: MacroStep, route: str | None, page_id: int, *, proof: bool
     ) -> tuple[str | None, str | None]:
-        if step.op == "scroll":
-            await self._scroll(opt_str(step.scope))
-            return None, None
         if step.op == "check":
-            await locators.check(self._view, self.conn, step, page_id)
+            await locators.check(self._view, self.conn, step, page_id, self._checkpoint if proof else None)
             return None, None
         target = await locators.control(self._view, self.conn, step, route, page_id, load_cfg=self._load_cfg)
-        if reason := self.health_error():
-            raise ValueError(reason)
-        if self._monitor.pending_401:
-            raise ValueError(LOCAL_401)
+        await self._check_page()
         val = opt_str(step.value)
         if step.op == "wait":
             await target.element.wait_for(state="visible")
+            if proof:
+                await self._checkpoint.reveal(self._view, target.element, step)
         elif step.op in ("click", "hover"):
             await getattr(target.element, step.op)()
         elif val is None:
@@ -364,10 +365,12 @@ class LivePage:
         return tuple(sorted(keys)) or msgspec.UNSET
 
     async def _run_step(
-        self, step: MacroStep, route: str | None, page_id: int, values: list[str]
+        self, step: MacroStep, route: str | None, page_id: int, values: list[str], *, proof: bool
     ) -> tuple[str | None, str | None]:
         val, scope = opt_str(step.value), opt_str(step.scope)
-        if step.op == "goto":
+        if step.op == "scroll":
+            await self._scroll(scope)
+        elif step.op == "goto":
             dest = urljoin(
                 self.cfg.app.base_url if self.page.url == "about:blank" else self.page.url, step.target or ""
             )
@@ -388,18 +391,20 @@ class LivePage:
         elif step.op == "wait":
             try:
                 async with asyncio.timeout(4):
-                    return await self._control(step, route, page_id)
+                    return await self._control(step, route, page_id, proof=proof)
             except (BrowserTimeout, TimeoutError) as exc:
                 raise _WaitTimeout(self._timeout_hint(step)) from exc
         else:
-            return await self._control(step, route, page_id)
+            return await self._control(step, route, page_id, proof=proof)
         return None, None
 
-    async def _execute(self, cmd: Act) -> tuple[StepResult, str | None]:
+    async def _execute(
+        self, cmd: Act, batch: Batch | None, *, requested: bool
+    ) -> tuple[StepResult, str | None]:
         self._view.begin_fill_batch(cmd.run_id)
         scrolling = cmd.steps[0].op == "scroll"
         self._view.cancel_cursor()
-        completed, healed, cache = 0, [], []
+        completed, cache = 0, []
         values: list[str] = []
         failure = None
         error = path = route = None
@@ -407,23 +412,22 @@ class LivePage:
         url = ""
 
         async def run_steps() -> None:
-            nonlocal completed, failure, error, path, url, route, snap_text
-            url, route, page_id = self._current_location()
+            nonlocal completed, failure, error
+            _, route, page_id = self._current_location()
             try:
                 for position, step in enumerate(cmd.steps, 1):
                     if completed:
                         await self._view.validate([step])
                     await self._check_page()
                     self._monitor.phase = f"step {position}, action may have run"
-                    outcome, intent = await self._run_step(step, route, page_id, values)
+                    proof = requested and position == len(cmd.steps)
+                    outcome, intent = await self._run_step(step, route, page_id, values, proof=proof)
                     if outcome and intent:
                         cache.append((position, outcome, mask(intent)))
-                        if outcome == "healed":
-                            healed.append(intent)
                     if not cmd.burst:
                         await self._settle(step.op, cmd.steps, last=position == len(cmd.steps))
                     await self._check_page(check_tab=False)
-                    url, route, page_id = self._current_location()
+                    _, route, page_id = self._current_location()
                     completed += 1
                     if self._monitor.stopped:
                         raise ValueError(TAB_STOP)
@@ -444,17 +448,26 @@ class LivePage:
                 await self._view.check_documents()
             if interruption := (await self._resolve_401()) or self.health_error(check_url=False):
                 error, failure = interruption, None
+            await capture()
+
+        async def capture() -> None:
+            nonlocal url, route, error, failure, snap_text, path
             self._monitor.phase = f"evidence after {completed} completed steps"
-            url, route, page_id = self._current_location()
+            url, route, _ = self._current_location()
             if (cmd.snapshot or scrolling) and not error and not self._monitor.stopped:
                 with suppress(Error, ValueError):
                     snap_text = await self._capture(cmd)
                 if snap_text is msgspec.UNSET:
                     error = "Snapshot interrupted. Take a fresh snapshot. Never replay the action."
-            if (cmd.screenshot or error) and url and not self.health_error(check_tab=False):
+            changed = requested and await self._checkpoint.changed(cmd, batch, self.page.url)
+            take = cmd.screenshot or error or changed or (requested and self._monitor.activity)
+            if take and url and not self.health_error(check_tab=False):
                 path = await self._screenshot(cmd.run_id, error)
                 if not path and not error:
                     error = "Cannot save the screenshot. Check the local run folder."
+
+            if not await self._checkpoint.verified():
+                error, failure = "Checkpoint cropped or obscured. Use separate checks. Never replay.", None
 
         _, errors, counts = await self._monitor.run(run_steps)
         if self.page.is_closed():
@@ -468,7 +481,7 @@ class LivePage:
             steps_completed=completed,
             current_url=url,
             matched_route=route,
-            healed_locators=tuple(healed),
+            healed_locators=tuple(name for _, state, name in cache if state == "healed"),
             errors_observed=errors,
             screenshot_path=None if self.expired else path,
             auth_expired=self.expired,

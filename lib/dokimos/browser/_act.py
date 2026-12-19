@@ -70,7 +70,7 @@ def _validate_steps(steps: list[MacroStep]) -> str | None:
 async def record_batch(
     cmd: Act,
     run: str,
-    act: Callable[[Act], Awaitable[tuple[StepResult, str | None]]],
+    act: Callable[[Act, Batch | None], Awaitable[tuple[StepResult, str | None]]],
     clock: Callable[[], int] = monotonic_ns,
 ) -> Outcome:
     try:
@@ -81,7 +81,8 @@ async def record_batch(
             began = Began(batch, db.now_ms(), [step.op for step in cmd.steps])
             append(began)
             started = clock()
-            result, recovery = await act(msgspec.structs.replace(cmd, run_id=run))
+            single = batch if began.ops == ["check"] else None
+            result, recovery = await act(msgspec.structs.replace(cmd, run_id=run), single)
             error = None if result.ok else "execution"
             if result.auth_expired:
                 error = "auth"

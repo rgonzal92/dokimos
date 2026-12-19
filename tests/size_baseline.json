@@ -11,8 +11,7 @@
   "params": 7
  },
  "lib/dokimos/browser/session.py::LivePage._execute.run_steps": {
-  "complexity": 17,
-  "lines": 48
+  "complexity": 12
  },
  "lib/dokimos/browser/shared/owner.py": {
   "lines": 620

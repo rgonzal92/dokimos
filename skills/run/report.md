@@ -129,9 +129,26 @@ write failure. Never edit the record directly.
 {"run_id":"BATCH_ID","snapshot_id":"SNAPSHOT_ID","steps":[{"op":"wait","scope":"FRAME","target":"role:textbox:Amount"},{"op":"check","scope":"FRAME","target":"role:button:Submit","value":"visible"}]}
 ```
 
+   For safe visual proof end the batch with a unique `wait` or UI Check and
+   `screenshot=true`. Dokimos can center that target within the scroll limit
+   and checks visibility through the frames around capture. For a wide or
+   tall comparison take separate read-only checkpoints of each side on the
+   same verified record. Capture each required state of a transition.
+   Reuse automatic failure captures. Keep original masks. Never request a
+   picture with a Field State Check or replay a trigger for evidence.
+
+   For planned repetitions of one nonvisual UI Check, keep the same case,
+   Attempt, conditions and record. Use one check per fresh batch. Request
+   `screenshot=true` on the first and final verification. In between, omit
+   it only for identical checks on the same connection. Dokimos retains
+   each observation and captures changes in target, accessible state or
+   passive activity. Stop on unexpected effects. Assess the whole sequence
+   once, including every failure. A final success cannot erase a mismatch.
+
 4. Assess the actual test after its last observation, holding suggestions
    until confirmation. Use the exact last batch ID in `batch`.
-   Inspect pixels for the claimed checkpoint. Set decisive false for a crop,
+   Inspect each image for the claimed state. A path alone proves nothing.
+   Set decisive false for a crop,
    missing interval, partial action, missing proof or uncertain state.
    Use match, contradiction or uncertain. A failed UI Check alone cannot
    establish contradiction. Include explanation only when evidence accounts

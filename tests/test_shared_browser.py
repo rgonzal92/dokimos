@@ -1288,6 +1288,14 @@ async def test_shared_batch(capsys: pytest.CaptureFixture[str]) -> None:
             token = issue(capsys, attempt=3)
             corrected = await client.call(Request.tool(Act([check], run_id=token, screenshot=True)))
             assert corrected.result and corrected.result.ok
+            for disabled in (False, True):
+                await session.page.get_by_text("Open").evaluate("(el,flag)=>el.disabled=flag", disabled)
+                assert record(dict(kind="batch", case="C0", attempt=3, revision="abc", record="item1")) == 0
+                repeated = await client.call(
+                    Request.tool(Act([check], run_id=capsys.readouterr().out.strip()))
+                )
+                assert repeated.result and repeated.result.ok
+                assert bool(repeated.result.screenshot_path) is disabled
             assert main(argv=["report", "trial"]) == 0
             text = capsys.readouterr().out
             assert ".dokimos/runs/trial/step-" in text and "graphql_checked" in text
