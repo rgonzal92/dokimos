@@ -194,7 +194,7 @@
   "lines": 50
  },
  "lib/dokimos/store/codemap_store/_graph.py": {
-  "lines": 782
+  "lines": 756
  },
  "lib/dokimos/store/codemap_store/_graph.py::SourceGraph.get": {
   "complexity": 15,
@@ -204,31 +204,27 @@
   "complexity": 45,
   "lines": 145
  },
- "lib/dokimos/store/codemap_store/_graph.py::SourceGraph.search_ids": {
-  "complexity": 14,
-  "lines": 49
- },
  "lib/dokimos/store/codemap_store/_graph.py::open_workspace": {
   "params": 7
  },
  "lib/dokimos/store/codemap_store/_impact.py": {
-  "lines": 628
+  "lines": 602
  },
  "lib/dokimos/store/codemap_store/_impact.py::_ImpactRun.format_chain": {
   "complexity": 11,
   "lines": 55
  },
  "lib/dokimos/store/codemap_store/_impact.py::_ImpactRun.match_targets": {
-  "complexity": 15,
-  "lines": 57
+  "complexity": 11,
+  "lines": 49
  },
  "lib/dokimos/store/codemap_store/_impact.py::_ImpactRun.prerequisites": {
   "complexity": 16,
   "lines": 51
  },
  "lib/dokimos/store/codemap_store/_impact.py::compute_impact": {
-  "complexity": 43,
-  "lines": 202
+  "complexity": 33,
+  "lines": 169
  },
  "lib/dokimos/surface/cli.py::_doctor": {
   "complexity": 12,

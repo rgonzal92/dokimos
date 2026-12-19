@@ -1087,6 +1087,26 @@ export function Leaf(){useGenerated();useQuery(Hand)}""",
         assert ("__generated__/graphql.ts" in out) != missing, out
 
 
+@pytest.mark.parametrize("count", [100, 101])
+@pytest.mark.parametrize("primary", [False, True])
+def test_phrase_cutoff_breaks_ties_by_name_and_ignores_path_hits(
+    tmp_path: Path, count: int, primary: bool
+) -> None:
+    cfg = workspace(tmp_path)
+    names = [f"LanternBeacon{i:03d}" for i in range(count)]
+    (tmp_path / "web/Lantern.tsx").write_text(
+        "\n".join(f"function {name}(){{return <span/>}}" for name in ["Noise", *reversed(names)])
+    )
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        graph = store.open_workspace(conn, cfg, max_nodes=200, max_links=400, check=lambda: None).graph
+        gaps: list[str] = []
+        found = graph.search_ids({"lantern", "beacon"}, primary, lambda text, *_: gaps.append(text))
+        graph.get(found, headers=True)
+        assert sorted(graph.nodes[n].item.name for n in found) == names[:100]
+        assert gaps == (["partial: additional search hits omitted"] if count > 100 else [])
+
+
 def test_phrase_search_bounded_queries_and_variant_controls(tmp_path: Path) -> None:
     from dokimos.codemap.sync import sync_repos
     from dokimos.core.models import Locator

@@ -2,7 +2,7 @@
 
 import sqlite3
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 
 import msgspec
 
@@ -15,14 +15,6 @@ from dokimos.store import db, navigation
 from dokimos.store.codemap_store import _impact_edges as edges
 from dokimos.store.codemap_store import _pages
 from dokimos.store.codemap_store._evidence import Entry
-from dokimos.store.codemap_store._pages import (
-    Impact,
-    ImpactNode,
-    Rule,
-    constraints_for,
-    finish_impact,
-    select_pages,
-)
 
 _WIDE_LIMIT = 1000
 _DIRECT_MAX_HOPS = 16
@@ -45,12 +37,26 @@ def _label(kind: str, name: str) -> str:
     return declared_page_route(name) if kind == "route" else name
 
 
+def _link_sources(rows: Iterable[edges.Edge], roots: set[int]) -> set[int]:
+    graph: dict[int, list[int]] = defaultdict(list)
+    for src, dst, _ in rows:
+        graph[src].append(dst)
+    sources: set[int] = set()
+    pending = roots
+    for _ in range(_DIRECT_MAX_HOPS + 1):
+        if not pending:
+            break
+        sources.update(pending)
+        pending = {dst for src in pending for dst in graph.get(src, ())} - sources
+    return sources
+
+
 class _ImpactRun:
     def __init__(self, conn: sqlite3.Connection, targets: list[str]) -> None:
         routes = {navigation.mapped_route(conn, x) if x.startswith("/") else x for x in targets}
         self.conn, self.targets = conn, targets
         self.names = {x for x in routes if x is not None}
-        self.nodes: dict[int, ImpactNode] = {}
+        self.nodes: dict[int, _pages.ImpactNode] = {}
         self.symbols: dict[int, Symbol] = {}
         self.cur = conn.cursor()
         self.cur.row_factory = None
@@ -79,6 +85,18 @@ class _ImpactRun:
         helpers = {r[2].lower() for r in rows if r[1] == "function"}
         exact = helpers.intersection(r[2].lower() for r in rows if r[2] in self.names)
         return [r for r in rows if r[2] in self.names or r[2].lower() not in exact]
+
+    def _record_node(self, node: int, kind: str, name: str, missing: int | None) -> None:
+        if missing:
+            self.unavailable.add(node)
+        if node not in self.competing:
+            self.labels[node] = _label(kind, name)
+        if kind == "function":
+            self.hidden_helpers.add(node)
+        elif kind == "component":
+            self.components.add(node)
+        elif kind == "operation":
+            self.operations.add(node)
 
     def match_targets(self) -> None:
         definitions: dict[str, set[int]] = defaultdict(set)
@@ -117,15 +135,7 @@ class _ImpactRun:
             if node in seen:
                 continue
             seen.add(node)
-            if missing:
-                self.unavailable.add(node)
-            self.labels[node] = _label(kind, name)
-            if kind == "function":
-                self.hidden_helpers.add(node)
-            elif kind == "component":
-                self.components.add(node)
-            elif kind == "operation":
-                self.operations.add(node)
+            self._record_node(node, kind, name, missing)
             low = name.lower()
             if low in self.targets_lower and kind in {"store", "value", "symbol", "component", "function"}:
                 definitions[low].add(node)
@@ -156,17 +166,8 @@ class _ImpactRun:
             )
         else:
             return
-        for node, kind, name, unavail in rows:
-            if unavail:
-                self.unavailable.add(node)
-            if node not in self.competing:
-                self.labels[node] = _label(kind, name)
-            if kind == "function":
-                self.hidden_helpers.add(node)
-            elif kind == "component":
-                self.components.add(node)
-            elif kind == "operation":
-                self.operations.add(node)
+        for row in rows:
+            self._record_node(*row)
 
     def load_summaries(self, nodes: set[int], *, details: bool) -> None:
         for node, kind, name, repo, path, line, attrs in self.cur.execute(
@@ -176,7 +177,7 @@ class _ImpactRun:
             WHERE node_id IN (SELECT value FROM json_each(?)) ORDER BY node_id""",
             (details, store._MAX_SUMMARY, store._ids(nodes - self.nodes.keys())),
         ):
-            self.nodes[node] = ImpactNode(kind, name, f"{repo}:{path}", line)
+            self.nodes[node] = _pages.ImpactNode(kind, name, f"{repo}:{path}", line)
             if attrs:
                 self.symbols[node] = store._SYM_DECODER.decode(attrs)
 
@@ -236,12 +237,12 @@ class _ImpactRun:
 
     def choose(
         self, chosen: list[sqlite3.Row], more: list[str], details: bool, packet: bool
-    ) -> tuple[Impact, dict[int, str]]:
+    ) -> tuple[_pages.Impact, dict[int, str]]:
         if self.roots:
             self.load_summaries(set(self.roots), details=False)
             for node in self.roots:
                 self.exact(node, self.symbols.get(node))
-        selected = select_pages(self.conn, chosen, self.reasons, more, details, packet)
+        selected = _pages.select_pages(self.conn, chosen, self.reasons, more, details, packet)
         pages = {p["node_id"]: p["route_pattern"] for p in chosen[: len(selected.pages)] if p["node_id"]}
         self.near = store._paths_from(self.graph, set(pages))
         if packet and selected.more:
@@ -272,7 +273,7 @@ class _ImpactRun:
 
     def format_chain(
         self, markers: Callable[..., str], pages: dict[int, str], packet: bool
-    ) -> tuple[tuple[str, ...], tuple[Rule, ...]]:
+    ) -> tuple[tuple[str, ...], tuple[_pages.Rule, ...]]:
         chain, rules = sorted(self.notes), list[tuple[tuple[bool, int], str, str, tuple[str, str, str]]]()
         # Conditions nearest a shown Page come first, so a full rules section keeps them.
         near = self.near
@@ -333,11 +334,11 @@ class _ImpactRun:
                 chain.append(line)
         chain[len(self.notes) : len(self.notes)] = [line for _, line in sorted(matches)]
         chain[:0] = [line for _, line in sorted(direct)]
-        constraints = constraints_for(self.conn, self.reachable, page, self.gates if packet else None)
+        constraints = _pages.constraints_for(self.conn, self.reachable, page, self.gates if packet else None)
         rules.extend(((False, 0), *rule) for rule in self.render_rules(pages, packet))
         return tuple(chain), (*constraints, *(r[1:] for r in sorted(rules, key=lambda r: r[0])))
 
-    def render_rules(self, pages: dict[int, str], packet: bool) -> Iterator[Rule]:
+    def render_rules(self, pages: dict[int, str], packet: bool) -> Iterator[_pages.Rule]:
         for node in sorted(pages.keys() & self.nodes.keys()):
             for effect in symbol.effects if (symbol := self.symbols.get(node)) else ():
                 if effect.action == "renders" and effect.when and not (packet and access_check(effect.when)):
@@ -357,7 +358,7 @@ def compute_impact(
     *,
     ranked: bool = False,
     packet: bool = False,
-) -> Impact:
+) -> _pages.Impact:
     """`ranked` targets list the most relevant first, and Pages reached from them rank higher."""
     targets = [target] if isinstance(target, str) else target
     # A route names its Page, never a row filed by its old name (test_named_id_route_joins_browser_knowledge).
@@ -383,7 +384,7 @@ def compute_impact(
             t.notes.update(
                 note for note, keys in fact.failed_aliases.items() if not t.targets_lower.isdisjoint(keys)
             )
-        return Impact(chain=tuple(sorted(t.notes)))
+        return _pages.Impact(chain=tuple(sorted(t.notes)))
 
     t.roots = {p["node_id"]: p["page_id"] for p in pages if p["route_pattern"] in t.names and p["node_id"]}
     # A record URL reaches its declared route through the Page, not by the route's written name.
@@ -402,38 +403,17 @@ def compute_impact(
             ok = walk.fetch(fwd_biz, _WIDE_LIMIT, reverse=True, business=True) is not None
 
     full_scan = not ok
-    raw_edges: list[tuple[int, int, str]]
+    page_roots = {p["node_id"] for p in pages if p["node_id"]} if has_links else set()
     if full_scan:
         t.hydrate()
         raw_edges = walk.all_edges(t.hidden_helpers)
         if has_links:
-            adj: dict[int, list[int]] = defaultdict(list)
-            for src, dst, _ in raw_edges:
-                adj[src].append(dst)
-            sources = set()
-            pending = t.start | {p["node_id"] for p in pages if p["node_id"]}
-            for _ in range(_DIRECT_MAX_HOPS + 1):
-                if not pending:
-                    break
-                sources.update(pending)
-                pending = {dst for src in pending for dst in adj.get(src, ())} - sources
+            sources = _link_sources(raw_edges, t.start | page_roots)
             sources.update(t.operations)
     else:
         if has_links:
-            page_roots = {p["node_id"] for p in pages if p["node_id"]} & touched
-            if page_roots:
-                raw_adj: dict[int, list[int]] = defaultdict(list)
-                for src, dst, _ in walk.edges:
-                    raw_adj[src].append(dst)
-                pending = set(page_roots)
-                seen_pages = set(page_roots)
-                for _ in range(_DIRECT_MAX_HOPS + 1):
-                    if not pending:
-                        break
-                    sources.update(pending)
-                    nxt_p = {dst for src in pending for dst in raw_adj.get(src, ())} - seen_pages
-                    seen_pages.update(nxt_p)
-                    pending = nxt_p
+            if roots := page_roots & touched:
+                sources.update(_link_sources(walk.edges, roots))
             if t.start:
                 op_srcs = {
                     r[0]
@@ -470,16 +450,16 @@ def compute_impact(
                     warnings[key].add(store._UNVERIFIED)
             warnings[key].update(fact.issues)
 
-    if alias_links:
-        apply_links(alias_links)
-    if has_links:
-        todo = sources - links.keys()
-        if todo:
+    def load_links() -> bool:
+        if has_links and (todo := sources - links.keys()):
             fetched = store._load_links(conn, todo)
             links.update(fetched)
             apply_links(fetched)
+        return bool(t.competing or any(f.wrapped or f.tentative for f in links.values()))
 
-    has_markers = bool(t.competing or any(f.wrapped or f.tentative for f in links.values()))
+    if alias_links:
+        apply_links(alias_links)
+    has_markers = load_links()
 
     def markers(*paths: tuple[int, ...]) -> str:
         if not has_markers:
@@ -599,13 +579,7 @@ def compute_impact(
         added = walk.fetch(extra_related, cap=None)
         if added:
             t.hydrate({n for s, d, _ in added for n in (s, d)})
-            if has_links:
-                todo = sources - links.keys()
-                if todo:
-                    fetched = store._load_links(conn, todo)
-                    links.update(fetched)
-                    apply_links(fetched)
-                    has_markers = bool(t.competing or any(f.wrapped or f.tentative for f in links.values()))
+            has_markers = load_links()
             index_edges(sorted(walk.allowed(added)), resort=True)
     t.reachable = store._paths_from(t.graph, related, overflow=overflow)
     relevant.update(t.reachable)
@@ -625,4 +599,4 @@ def compute_impact(
     if capped:
         chain = (edges.SHARED_GAP, *chain)
     prerequisites = t.prerequisites(shown_pages, declared or ()) if include_details else ()
-    return finish_impact(visible, chain, rules, prerequisites, len(t.labels))
+    return _pages.finish_impact(visible, chain, rules, prerequisites, len(t.labels))
