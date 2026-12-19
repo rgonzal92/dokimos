@@ -54,11 +54,30 @@ def copy_files(repo: Path, dest: Path, paths: list[str]) -> None:
 def fixture_revision(site: Path) -> str:
     """Identify the served sources including the Viewer seed, excluding linked dependencies."""
     digest = sha256()
-    for file in sorted(site.rglob("*")):
-        if file.is_file():
-            digest.update(
-                file.relative_to(site).as_posix().encode() + b"\0" + sha256(file.read_bytes()).digest()
-            )
+    folders = [site]
+    files = []
+    remaining_entries = 4096
+    remaining_bytes = 32 * 1024 * 1024
+    try:
+        while folders:
+            with os.scandir(folders.pop()) as entries:
+                for entry in entries:
+                    remaining_entries -= 1
+                    if remaining_entries < 0:
+                        raise ValueError
+                    file = Path(entry.path)
+                    if file == site / "node_modules" and entry.is_symlink() and entry.is_dir():
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        folders.append(file)
+                    else:
+                        files.append(file)
+        for file in sorted(files):
+            data = read_regular(file, private=False, limit=min(remaining_bytes, 1024 * 1024))
+            remaining_bytes -= len(data)
+            digest.update(file.relative_to(site).as_posix().encode() + b"\0" + sha256(data).digest())
+    except (OSError, ValueError) as exc:
+        raise ValueError("unsafe or oversized fixture") from exc
     return digest.hexdigest()
 
 
