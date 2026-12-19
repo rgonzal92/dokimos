@@ -1,0 +1,100 @@
+# Private QA baseline
+
+Run from the Dokimos checkout with a sibling `../dokimos-test-app` checkout
+that includes the Phase 0 scenarios. Use clean revisions, `uv sync --locked`,
+Wayline's installed npm dependencies and system Chromium. Keep output outside
+both checkouts. Each collection requires a new directory.
+
+```sh
+base="$(mktemp -d "$HOME/qa.XXXXXXXX")"
+uv run --no-sync python tests/qa.py source "$base/source"
+# Start npm run dev in Wayline before this step
+uv run --no-sync python tests/qa.py browser "$base/browser"
+uv run --no-sync python tests/qa.py score "$base/browser"
+```
+
+Read `score.json` beside the raw observations and manifest. A fraction is
+[numerator, denominator]. A zero denominator or null means unavailable.
+Verdict counts are [expected, reported]. Timing distributions give sample
+count and nearest-rank p50, p95 and p99. Web reads count audited read opens
+in the synthetic fixture's web directory. The cold sample uses a fresh
+database. Edits append a newline to a disposable panel. No timing gates apply.
+
+The source run separates direct paths, shared candidates and Page discovery.
+It limits control precision to the named controls in the answer key.
+Existing Tests are scored by ticket and spec file. Context uses local copies
+of the nine tickets. Offline Git and Jira substitutes exercise partial,
+absent and misleading history, a shared aliased badge and clipped input.
+The partial ticket requires Orders and Other. Only Orders changed, and
+Invoices is a distractor because it also renders the badge.
+Inspect drift and the raw Gap lines before accepting a new reference.
+
+Scripted rows record the attempted action and the observed Snapshot.
+A completed script has no autonomous verdict. A timing or frame failure
+can leave the last row incomplete. Rescore the folder to keep the prefix.
+For the 1280 × 720 comparison check the third road in the lower table,
+then check the selected Harbor Road difference and tracker count.
+Download events do not verify file contents. Use Wayline's independent
+Playwright export and module assertions for that.
+
+## Optional paid trials
+
+Stop the Wayline server first. Reserve ports 5173, 3100, 3200 and 3300.
+Use a signed-in Claude Code installation supporting restricted mode,
+the prepared Dokimos inline runtime and explicit authorization for the
+fictional Viewer login and a total estimated USD limit. Never run in CI.
+
+```sh
+uv run --no-sync python tests/qa.py live "$base/live" --budget "$APPROVED_USD"
+```
+
+The limit applies to this invocation only. Deduct earlier host costs from
+the authorized total before a rerun. Stop on missing host accounting.
+The host estimate can differ from billing. The runner uses a local copy
+with a fictional session seed and checks a separate signed-out tab.
+The ticket adapter accepts only the fictional FLEET-104 read. Each workload
+gets an independent app copy. The second session uses a new profile and the
+saved map. The original reports and plans move outside the trial directory.
+The selected Devices plan is recreated for each attempt.
+
+## Private review
+
+Read each original report, host log and screenshot. Do not ask the executing
+agent to grade itself. Save observations as `reviews.json` under the live
+folder, keyed by the session folder name. Use one row per claim, including
+duplicates. Keep the report case ID in a separate `case` field. Use IDs
+104.1 through 104.4 for the numbered ticket criteria, devices for the
+bounded filter hunt and D1 and D2 for the selected checks. Use a distinct
+ID for an unrelated case. A missing report has no review rows.
+
+```json
+{
+  "2-1": [
+    {
+      "id": "D1", "case": "D1", "reported": "BLOCKED",
+      "pages": [], "prerequisites": false, "navigation": false,
+      "complete": false, "checkpoint": false, "passive_checked": false,
+      "same_run": false, "verified_pixels": false, "interventions": 0
+    }
+  ]
+}
+```
+
+1. Confirm the authorized role, Agency, settings, effects and build.
+2. Match the reported result to the numbered expectation, record, frame
+   and checkpoint. Leave interrupted work incomplete. Record actual human
+   interventions and verified navigation or locator reuse. Omit unknowns.
+3. Check passive counts and inspect the exact same-run image. Set `image`
+   to its path relative to the evaluation directory. Only mark
+   `verified_pixels` when the decisive content is legible and complete.
+   The scorer decodes PNGs with browser canvas and rejects missing or blank
+   proof. A filename or visible navigation alone earns no credit.
+4. Transcribe a reported Finding as `finding` with the matching defect ID
+   or a distinct unsupported ID. Automation failures stay separate.
+
+Run `uv run --no-sync python tests/qa.py score "$base/live"` to recompute
+without model calls. Coverage counts verified observations. Incorrect rates
+use reported verdicts as denominators. Compare the two usage records per
+workload. Snapshot bytes count text from explicit Snapshot calls. Host
+input, cache creation, cache reads, output and final response bytes are
+separate. Keep all logs and results private.

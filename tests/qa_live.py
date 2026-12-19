@@ -12,6 +12,7 @@ from typing import Any
 
 from playwright.sync_api import sync_playwright
 
+from dokimos.core.files import read_regular
 from dokimos.surface import build_info
 
 DATA = Path.home() / ".claude/plugins/data/dokimos-inline"
@@ -40,7 +41,9 @@ def remaining(limit: float, result: dict[str, Any]) -> float:
 
 
 def copy_files(repo: Path, dest: Path, paths: list[str]) -> None:
-    files = subprocess.check_output(["/usr/bin/git", "ls-files", "-z", "--", *paths], cwd=repo, text=True)  # noqa: S603
+    files = subprocess.check_output(  # noqa: S603 - fixed Git paths
+        ["/usr/bin/git", "ls-files", "-z", "--", *paths], cwd=repo, text=True, timeout=30
+    )
     for name in files.strip("\0").split("\0"):
         target = dest / name
         target.parent.mkdir(exist_ok=True, parents=True)
@@ -116,14 +119,16 @@ def trial(root: Path, way: Path, out: Path, budget: float) -> None:
                     limit=budget,
                     viewer="Jordan Lee",
                     mode="isolated saved profile",
-                    claude=subprocess.check_output(["/usr/bin/claude", "--version"], text=True).strip(),
+                    claude=subprocess.check_output(
+                        ["/usr/bin/claude", "--version"], text=True, timeout=30
+                    ).strip(),
                 )
             )
         )
         if build_info(plugin) != build_info():
             raise ValueError("plugin build mismatch")
-        ready = subprocess.check_output(  # noqa: S603
-            [plugin / "scripts/dokimos", DATA, way, "--check"], text=True
+        ready = subprocess.check_output(  # noqa: S603 - verified build
+            [plugin / "scripts/dokimos", DATA, way, "--check"], text=True, timeout=60
         )
         if ready.strip() != "READY":
             raise ValueError("Run /dokimos:setup before paid trials")
@@ -154,7 +159,7 @@ def trial(root: Path, way: Path, out: Path, budget: float) -> None:
         }</script>""",
             )
         )
-        with subprocess.Popen([site / "node_modules/.bin/vite"], cwd=site, env=env) as server:  # noqa: S603
+        with subprocess.Popen([site / "node_modules/.bin/vite"], cwd=site, env=env) as server:  # noqa: S603 - local Vite
             try:
                 with sync_playwright() as pw:
                     browser = pw.chromium.launch(executable_path="/usr/bin/chromium")
@@ -298,8 +303,8 @@ if '--paste' in args or any('..' in x or x.startswith('/home/') for x in args[4:
     ]
     file = out / "events.jsonl"
     with file.open("xb") as stream:
-        proc = subprocess.run(args, cwd=app, env=env, stdout=stream, timeout=1800)  # noqa: S603
-    events = [json.loads(line) for line in file.read_text().splitlines()]
+        proc = subprocess.run(args, cwd=app, env=env, stdout=stream, timeout=1800)  # noqa: S603 - restricted host
+    events = [json.loads(line) for line in read_regular(file, limit=128 * 1024 * 1024).splitlines()]
     if not events or events[-1].get("type") != "result":
         raise ValueError("stop: interrupted host")
     result: dict[str, Any] = events[-1]
