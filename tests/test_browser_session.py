@@ -1960,7 +1960,8 @@ async def test_review_clears_only_explained_activity(
     from test_report import issue, record, start
 
     run = "activity"
-    assert record(start("run"), run) == 0
+    ready = "Open control visibility unknown"
+    assert record(start("run") | dict(gaps=[ready]), run) == 0
     assert (await app.act([HOME])).ok
     await app.page.route("**/graphql/boot", lambda route: route.fulfill(json={"data": {"ready": True}}))
     await app.page.evaluate("fetch('/graphql/boot').then(r => r.status)")
@@ -1990,6 +1991,11 @@ async def test_review_clears_only_explained_activity(
         assert record(claim, run) == 0
     text = render()
     assert "Execution Scope BLOCKED" in text and "PASS 2" in text
+    assert ready in text
+    evidence = f"Open visible in {token}"
+    assert record(dict(kind="review", resolved=[ready], evidence=evidence), run) == 0
+    text = render()
+    assert "Execution Scope BLOCKED" in text
     assert all(gap in text for gap in gaps)
     assert record(dict(kind="review", counts={"unassigned_graphql": 1}), run) == 1
     assert render() == text
