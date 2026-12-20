@@ -44,3 +44,10 @@ At 15,919 production lines, the previous limit left 81 lines. Reconciling
 ticket requirements, Git changes and affected Pages is estimated to add
 600–1,000 lines. The user approved a 17,000-line limit, leaving 81–481
 lines for corrections if the work stays within that estimate.
+
+## Raise the production limit to 19,000 lines
+
+At 16,560 production lines, the previous limit left 440 lines. Planning
+tests by risk, running live checks and tracking fixes across pages are
+estimated to add 1,320–2,100 lines. The user approved a 19,000-line limit,
+leaving 340–1,120 lines for corrections if the work stays within that estimate.
