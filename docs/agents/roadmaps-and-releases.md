@@ -3,27 +3,9 @@
 ## When asked for a roadmap
 
 Save the proposal under `.roadmap/` and stop. Separate verified findings from
-assumptions. Use synthetic examples. Keep the plan, reviewer reports and private
-application details out of Git. Put questions for the work agent in the reply
-for manual, redacted relay.
-
-## When asked to run reviewers
-
-1. Match the selected roadmap title and path to the task before dispatch. For
-   the private coordinator, follow `~/.local/share/dokimos-review/README.md`
-   when available. Check the preview's plan revision, commit and requested
-   reviewers. Give each reviewer a clean checkout of that commit, the same
-   frozen plan and checksum, and only their own prior findings alongside the
-   changes since the last round.
-2. Request independent reviews concurrently. Wait for all reports before
-   editing. Resume interrupted waits without sending more prompts to active
-   reviewers. Reject stale or incomplete reports.
-3. Preserve every round. Check each finding against evidence, combine duplicates
-   and explain conflicts. Revise the plan where justified. Repeat the review on
-   each revision.
-4. Only unanimous `Ready for Approval` with no open changes completes review.
-   Summarize the changes and each reviewer's decision. Present the plan for user
-   approval and stop.
+assumptions. Use synthetic examples. Keep the plan and private application
+details out of Git. Put questions for the work agent in the reply for manual,
+redacted relay.
 
 Begin implementation only when the user asks to implement.
 
