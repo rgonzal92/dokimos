@@ -13,6 +13,8 @@ from dokimos.core.config import Jira
 from dokimos.core.files import read_regular
 from dokimos.core.sanitize import mask
 
+from ._criteria import Criterion, extract, flatten, origin
+
 type Runner = Callable[[list[str], int], subprocess.CompletedProcess[str]]
 
 
@@ -24,6 +26,14 @@ class Ticket(NamedTuple):
     failed: bool = False
     links: str = ""
     partial: bool = False
+    site: str = ""
+    key: str = ""
+    claims: tuple[Criterion, ...] = ()
+
+    def cited_criteria(self) -> str:
+        if not self.claims:
+            return self.criteria
+        return "\n".join(f"{c.status} [{c.source}] {c.expected}" for c in self.claims)
 
 
 def ticket_key(target: str, jira: Jira) -> str:
@@ -34,33 +44,13 @@ def ticket_key(target: str, jira: Jira) -> str:
     return target.upper() if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*-\d+", target) else ""
 
 
-def _flatten_adf(node: Any) -> str:
-    if isinstance(node, str):
-        return node
-    if isinstance(node, list):
-        return "".join(map(_flatten_adf, node))
-    if not isinstance(node, dict):
-        return ""
-    kind = node.get("type")
-    if kind == "text":
-        return str(node.get("text", ""))
-    if kind == "hardBreak":
-        return "\n"
-    body = _flatten_adf(node.get("content"))
-    if kind == "listItem":
-        return "- " + body
-    if kind == "heading":
-        return "## " + body + "\n"
-    return body + "\n" if kind in {"paragraph", "codeBlock", "tableRow"} else body
-
-
 def _links(links: object) -> str:
     titles = []
     for link in links if isinstance(links, list) else ():
         issue = link.get("outwardIssue") or link.get("inwardIssue") if isinstance(link, dict) else None
         if isinstance(issue, dict) and isinstance(key := issue.get("key"), str):
             fields = issue.get("fields", issue)
-            title = _flatten_adf(fields.get("summary")) if isinstance(fields, dict) else ""
+            title = flatten(fields.get("summary")) if isinstance(fields, dict) else ""
             titles.append(f"{key} {title}".strip())
     return mask("\n".join(titles))
 
@@ -97,30 +87,25 @@ def _comments(data: object, full: bool) -> _Comments:
         return _Comments([], 1)
     kept = rows if full else rows[-3:]
     items = [
-        (str(c.get("id", "")), _flatten_adf(c.get("body", c)))
-        if isinstance(c, dict)
-        else ("", _flatten_adf(c))
+        (str(c.get("id", "")), flatten(c.get("body", c))) if isinstance(c, dict) else ("", flatten(c))
         for c in kept
     ]
     expected = max(total, len(rows)) if isinstance(total, int) else len(rows)
     return _Comments(items, expected)
 
 
-def _parse(raw: str, jira: Jira, *, live: bool = False, full: bool = False) -> tuple[Ticket, _Comments]:
+def _parse(raw: str, jira: Jira, *, key: str = "", full: bool = False) -> tuple[Ticket, _Comments]:
     if not raw.strip():
         raise ValueError("Empty ticket copy")
     links = ""
     comments = _Comments([], 0)
-    if live or raw.lstrip().startswith("{"):
+    site = ""
+    if key or raw.lstrip().startswith("{"):
         doc = msgspec.json.decode(raw, type=dict[str, Any])
+        site = origin(doc, key)
         fields = doc.get("fields", doc)
         if not isinstance(fields, dict):
             raise ValueError("Missing ticket fields")
-        summary = _flatten_adf(fields.get("summary"))
-        description = _flatten_adf(fields.get("description"))
-        criteria = _flatten_adf(fields.get(jira.acceptance_criteria_field))
-        if not (summary + description + criteria).strip() and not fields.get("attachment"):
-            raise ValueError("Invalid response")
         comments = _comments(fields.get("comment") or fields.get("comments") or [], full)
         if full:
             links = _links(fields.get("issuelinks"))
@@ -128,20 +113,21 @@ def _parse(raw: str, jira: Jira, *, live: bool = False, full: bool = False) -> t
         summary, _, description = raw.strip().partition("\n")
         if re.match(r"(?i)^[ #*]*acceptance criteria\b", summary):
             summary, description = "", raw.strip()
-        criteria = ""
-    if not criteria.strip() and (
-        heading := re.search(r"(?im)^[ \t#*]*acceptance criteria\b[ \t:*]*(?:\n|$|(?=\S))", description)
-    ):
-        tail = description[heading.end() :]
-        criteria = re.split(r"(?m)^#{1,6}\s+", tail, maxsplit=1)[0]
-        description = description[: heading.start()] + tail[len(criteria) :]
+        fields = dict(summary=summary, description=description)
+    summary = flatten(fields.get("summary"))
+    description, criteria, rules = extract(fields, jira.acceptance_criteria_field, site, key)
+    if not (summary + flatten(fields.get("description")) + criteria).strip() and not fields.get("attachment"):
+        raise ValueError("Invalid response")
     ticket = Ticket(
         mask(summary).strip(),
         mask(description).strip(),
-        mask(criteria).strip(),
+        criteria,
         comments.text(),
         links=links,
         partial=comments.partial(),
+        site=site,
+        key=key if site else "",
+        claims=rules,
     )
     return ticket, comments
 
@@ -196,7 +182,7 @@ def read_ticket(
         raw, reason = _call(cmd, jira.ticket_timeout_seconds, run)
         if raw is not None:
             try:
-                ticket, comments = _parse(raw, jira, live=True, full=full)
+                ticket, comments = _parse(raw, jira, key=key, full=full)
                 if full and ticket.partial:
                     return _complete_comments(key, jira, run, ticket, comments)
                 return ticket

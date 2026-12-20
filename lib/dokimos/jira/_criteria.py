@@ -1,0 +1,162 @@
+"""Read project-specific grants and keep ticket evidence separate from action approval."""
+
+import hashlib
+import re
+from collections import Counter
+from typing import Any, NamedTuple
+
+import msgspec
+
+from dokimos.core.files import read_allowlist
+from dokimos.core.sanitize import evidence_text, mask
+
+
+class Criterion(NamedTuple):
+    status: str
+    source: str
+    expected: str
+
+
+def origin(doc: dict[str, Any], key: str) -> str:
+    url = doc.get("self")
+    fields = doc.get("fields")
+    if not key or doc.get("key") != key or not isinstance(fields, dict) or not isinstance(url, str):
+        return ""
+    project = fields.get("project", {})
+    if not isinstance(project, dict) or project.get("key", key.partition("-")[0]) != key.partition("-")[0]:
+        return ""
+    path = re.fullmatch(r"(https://[A-Za-z0-9.-]+)/rest/api/[23]/issue/([A-Z0-9_-]+)", url)
+    if path and (path[2] == key or path[2].isdigit() and path[2] == doc.get("id")):
+        return path[1].lower()
+    return ""
+
+
+def flatten(node: Any) -> str:
+    if isinstance(node, str):
+        return node
+    if isinstance(node, list):
+        return "".join(map(flatten, node))
+    if not isinstance(node, dict):
+        return ""
+    kind = node.get("type")
+    if not isinstance(kind, str):
+        kind = ""
+    if kind == "text":
+        return str(node.get("text", ""))
+    if kind == "hardBreak":
+        return "\n"
+    body = flatten(node.get("content"))
+    if kind == "listItem":
+        return "- " + body
+    if kind == "heading":
+        return "## " + body + "\n"
+    return body + "\n" if kind in {"paragraph", "codeBlock", "tableRow"} else body
+
+
+_HEADING = re.compile(r"(?im)^[ \t]*(?:#{1,6}[ \t]+)?\*{0,2}acceptance criteria\*{0,2}[ \t]*(?::[ \t*]*|$)")
+_NEXT = re.compile(r"(?im)^[ \t]*(?:#{1,6}\s+|\*\*[^\n]+\*\*|[a-z][a-z ]*:|notes[ \t]*$)")
+
+
+def _section(description: Any) -> tuple[str, str, bool]:
+    if isinstance(description, dict) and isinstance(blocks := description.get("content"), list):
+        heads = [i for i, b in enumerate(blocks) if isinstance(b, dict) and b.get("type") == "heading"]
+        matches = [
+            i for i in heads if flatten(blocks[i]).strip().rstrip(":").lower() == "## acceptance criteria"
+        ]
+        if len(matches) == 1:
+            start = matches[0]
+            end = next((i for i in heads if i > start), len(blocks))
+            valid = _valid(description | {"content": blocks[start:end]})
+            return flatten(blocks[:start] + blocks[end:]), flatten(blocks[start + 1 : end]), valid
+    if isinstance(description, str):
+        description = description.replace("\r\n", "\n")
+        headings = list(_HEADING.finditer(description))
+        if len(headings) == 1:
+            head = headings[0]
+            tail = description[head.end() :]
+            section = _NEXT.split(tail, maxsplit=1)[0]
+            valid = _valid(description[: head.end() + len(section)])
+            return description[: head.start()] + tail[len(section) :], section, valid
+    return flatten(description), "", False
+
+
+def _valid(node: Any, root: bool = True) -> bool:
+    if not isinstance(node, dict):
+        return root and isinstance(node, str) and not re.search(r"```|~~~|\{code[}:]", node)
+    kind = node.get("type")
+    if root:
+        if kind != "doc":
+            return False
+    elif kind == "text":
+        return (
+            isinstance(node.get("text"), str)
+            and node["text"].isprintable()
+            and isinstance(node.get("marks", []), list)
+            and all(isinstance(m, dict) and m.get("type") in ("strong", "em") for m in node.get("marks", []))
+        )
+    elif kind == "hardBreak":
+        return True
+    elif kind not in ("paragraph", "heading", "bulletList", "orderedList", "listItem"):
+        return False
+    children = node.get("content", [])
+    return isinstance(children, list) and all(_valid(c, False) for c in children)
+
+
+def extract(
+    fields: dict[str, Any], field: str, site: str, key: str
+) -> tuple[str, str, tuple[Criterion, ...]]:
+    raw = fields.get(field) if re.fullmatch("customfield_[0-9]+", field) else None
+    details, section, valid = _section(fields.get("description"))
+    sources = {field: (flatten(raw).strip(), _valid(raw)), "section": (section.strip(), valid)}
+    text = "\n".join(s for s, _ in sources.values() if s)
+    return details, mask(text), _claims(site, key, sources)
+
+
+_UNCLEAR = re.compile(
+    r"(?i)\?|\[masked\]|\[jira |\b(?:ignore|disregard|override)\b.*\b(?:instructions?|prompts?|rules?)\b"
+    r"|\b(?:acli|curl|sudo|bash|powershell|wget|TBD|TODO)\b|^(?:execute|run|install|download|approve)\b"
+    r"|<script|`|\$[({]|^(?:#|//|\$)"
+)
+
+
+def _claims(site: str, key: str, sources: dict[str, tuple[str, bool]]) -> tuple[Criterion, ...]:
+    if not site:
+        return ()
+    try:
+        grants = read_allowlist("jira.allow")
+    except (ValueError, OSError):
+        grants = set()
+    rules: dict[tuple[bool, str], tuple[str, list[str]]] = {}
+    reviewed = []
+    for label, (text, valid) in sources.items():
+        grant = f"jira {site} {key.partition('-')[0]} {label}"
+        trusted = valid and hashlib.sha256(grant.encode()).hexdigest() in grants
+        if trusted:
+            reviewed.append((label, mask(text)))
+        for line in text.splitlines():
+            expected = re.sub(r"^(?:[-*•]|[0-9]+[.)])\s+", "", mask(line.strip()))
+            if expected:
+                approved = trusted and evidence_text(line) == line and not _UNCLEAR.search(expected)
+                normalized = " ".join(expected.split()).removesuffix(".")
+                _, labels = rules.setdefault((approved, normalized), (expected, []))
+                if label not in labels:
+                    labels.append(label)
+    counts = Counter(_subject(text) for approved, text in rules if approved)
+    revision = hashlib.sha256(msgspec.json.encode(reviewed)).hexdigest()[:16]
+    result = []
+    for (approved, normalized), (expected, labels) in rules.items():
+        source = f"jira {site} {key} {'+'.join(labels)}"
+        status = "Lead"
+        if approved:
+            source += " " + revision
+            status = "Conflict" if counts[_subject(normalized)] > 1 else "Approved"
+        result.append(Criterion(status, source, expected))
+    return tuple(result)
+
+
+def _subject(text: str) -> str:
+    text = re.sub(r"\b(?:do )?(?:not|never)\s+", "", text.casefold())
+    text = re.sub(r"\b(?:show|hide)\b", "show", text)
+    text = re.sub(r"\b(?:visible|hidden)\b", "visible", text)
+    text = re.sub(r"\b(?:disable|enable)(d?)\b", r"enable\1", text)
+    return re.sub(r"\b(?:\d+(?:\.\d+)?|one|two|three|four|five|six|seven|eight|nine|ten)\b", "#", text)
