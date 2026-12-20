@@ -376,6 +376,8 @@ def test_shared_browser_guidance(tmp_path: Path) -> None:
 
 PLANNING = (
     "3 targeted reads",
+    "`repo-root=.` in the Context Packet footer",
+    "Never prepend the ID",
     "40 lines",
     "linked stories",
     "Prerequisites",
