@@ -2,6 +2,7 @@ import stat
 from itertools import groupby
 from pathlib import Path
 
+from dokimos.core._preparation import settings_current
 from dokimos.core.files import safe_file
 from dokimos.core.run_events import (
     UNKNOWN_REVISIONS,
@@ -113,6 +114,10 @@ def outcome(
             proof.append(e)
         elif isinstance(e, Assessment) and decision and len(proof) == issued:
             verdict = grade(start, case, decision, proof, e)
+            if verdict == "PASS" and not settings_current(
+                events, case, proof[-1].began.binding, decision.live
+            ):
+                verdict = "BLOCKED"
             observed = proof[-1].began.binding.revision
             if verdict == "FAIL":
                 failures.setdefault(observed, e.finding or f"for {case.id}")

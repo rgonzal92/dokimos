@@ -13,7 +13,7 @@ import msgspec
 from dokimos.core import SettingsError
 from dokimos.core._plan import Plan
 from dokimos.core._preparation import authorize as authorize
-from dokimos.core._preparation import check_history, cleanup
+from dokimos.core._preparation import check_history, cleanup, settings_current
 from dokimos.core.build import running_build
 from dokimos.core.config import load_config
 from dokimos.core.files import safe_file
@@ -226,6 +226,8 @@ def check_deployment(events: list[Event], event: Batch | Began) -> None:
     batch = event.binding if isinstance(event, Began) else event
     active = next(e for e in reversed(events) if isinstance(e, Decision))
     case = next(c for c in start.cases if c.id == batch.case)
+    if not settings_current(events, case, batch, active.live, dispatch=True):
+        raise SettingsError("Recheck the shared setting and its version before dependent work.")
     if live := active.live:
         if not batch.bound(live) or active.revision and active.revision != batch.revision:
             raise SettingsError("Bind live Prerequisites to the current Snapshot and record.")

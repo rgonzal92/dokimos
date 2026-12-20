@@ -1,5 +1,6 @@
 """Bind every preparation effect to its own approval in this run."""
 
+import re
 from collections.abc import Iterator
 from hashlib import sha256
 from pathlib import Path
@@ -9,7 +10,17 @@ import msgspec
 from dokimos.core import SettingsError
 from dokimos.core.config import WorkspaceConfig, load_config
 from dokimos.core.files import read_allowlist
-from dokimos.core.run_events import UNKNOWN_REVISIONS, Batch, Began, Decision, Event, Live, Observation
+from dokimos.core.run_events import (
+    UNKNOWN_REVISIONS,
+    Batch,
+    Began,
+    Case,
+    Decision,
+    Event,
+    Live,
+    Observation,
+    Start,
+)
 
 
 def _digest(batch: Batch, live: Live, effect: str, cfg: WorkspaceConfig) -> str:
@@ -32,11 +43,14 @@ def authorize(batch: Batch, live: Live) -> dict[str, str]:
     if not change or batch.record != change.record or batch.revision.lower() in UNKNOWN_REVISIONS:
         raise ValueError
     cfg = load_config()
+    if re.search(r"prod(?:uction)?(?:[^a-z]|$)", cfg.app.base_url, re.I):
+        raise SettingsError("Only staging changes are allowed.")
     standing = cfg.standing_approval
     routine: tuple[str, ...] = ()
     if (
         standing
         and not cfg.browser.shared
+        and not change.shared
         and not change.restore
         and standing.agency == live.agency[1]
         and (not standing.role or standing.role == live.role[1])
@@ -67,16 +81,38 @@ def _changes(events: list[Event]) -> Iterator[tuple[Batch, Live, bool]]:
             live = e.live
         elif isinstance(e, Began) and live and live.prepare:
             result = seen.get(e.binding.batch)
-            if not result or result.error not in ("prerequisite", "safety") or result.completed:
-                verified = result and result.live_checked and not result.error and result.completed == 1
+            if (
+                live.prepare.shared
+                or not result
+                or result.error not in ("prerequisite", "safety")
+                or result.completed
+            ):
+                verified = (
+                    result
+                    and result.live_checked
+                    and not result.error
+                    and result.completed == 1
+                    and (not live.prepare.shared or result.setting_result == live.row(result=True))
+                )
                 yield e.binding, live, bool(verified)
+
+
+def _same_target(original: Batch, before: Live) -> bool:
+    if not before.prepare:
+        return False
+    effect = before.prepare.effects[0]
+    return original.grants.get(effect, "").endswith(_digest(original, before, effect, load_config()))
 
 
 def _restore(original: Batch, before: Live, batch: Batch, live: Live) -> bool:
     previous, change = before.prepare, live.prepare
     if not previous or not change or not before.state or not live.state:
         return False
-    effect = previous.effects[0]
+    if previous.shared or change.shared:
+        if not previous.shared or not change.shared:
+            return False
+        if previous.shared.result() != (change.shared.version, change.shared.receipt):
+            return False
     return (
         previous.cleanup == "restore"
         and not previous.restore
@@ -86,8 +122,48 @@ def _restore(original: Batch, before: Live, batch: Batch, live: Live) -> bool:
         and (change.record, change.designation) == (previous.record, previous.designation)
         and change.after == before.state[1]
         and live == msgspec.structs.replace(before, state=(before.state[0], previous.after), prepare=change)
-        and original.grants.get(effect, "").endswith(_digest(original, before, effect, load_config()))
+        and _same_target(original, before)
     )
+
+
+def settings_current(
+    events: list[Event], case: Case, batch: Batch, live: Live | None, *, dispatch: bool = False
+) -> bool:
+    required = set(case.shared)
+    start = events[0]
+    if live and live.prepare and isinstance(start, Start):
+        if live.prepare.shared:
+            required.discard(batch.record)
+        elif any(batch.record in c.shared for c in start.cases):
+            return False
+    latest = {b.record: (b, old, ok) for b, old, ok in _changes(events) if old.prepare and old.prepare.shared}
+    for alias, (prior, before, verified) in latest.items():
+        if live and live.prepare and alias == batch.record:
+            continue
+        expected = before.row(result=True)
+        markers = (*live.flags, *live.settings, *live.row()) if live else ()
+        referenced = (
+            live
+            and live.agency == before.agency
+            and (
+                live.identity == before.identity
+                or bool({s for s, _ in expected} & {s for s, _ in (*live.flags, *live.settings)})
+            )
+        )
+        if not referenced and alias not in required and prior.case != batch.case and alias != batch.record:
+            continue
+        if (
+            not verified
+            or not live
+            or (live.account, live.agency, live.role) != (before.account, before.agency, before.role)
+            or (prior.build, prior.revision) != (batch.build, batch.revision)
+            or not set(expected).issubset(markers)
+            or dispatch
+            and not _same_target(prior, before)
+        ):
+            return False
+        required.discard(alias)
+    return not required
 
 
 def check_history(events: list[Event], batch: Batch, live: Live) -> None:

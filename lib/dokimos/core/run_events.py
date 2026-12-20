@@ -19,6 +19,11 @@ class Case(msgspec.Struct, forbid_unknown_fields=True, omit_defaults=True):
     prerequisites: list[str]
     transition: bool = False
     protected: bool = False
+    shared: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if any(not ID.fullmatch(alias) or private(alias) for alias in self.shared):
+            raise ValueError
 
 
 class Start(msgspec.Struct, tag="start", tag_field="kind", forbid_unknown_fields=True, omit_defaults=True):
@@ -82,6 +87,29 @@ class Deployment(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
 
 
 Marker = tuple[str, str]
+_RESTRICTED = re.compile(
+    r"permis|secur|access|auth(?:entication|orization|\b)|admin|privilege|mfa|2fa|sso|role|"
+    r"prod(?:uction)?\b|polic(?:y|ies)|grant|login|protect|firewall|encryption",
+    re.I,
+)
+
+
+class SharedSetting(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    protection: str
+    version: Marker
+    receipt: Marker
+    operation: str
+
+    def __post_init__(self) -> None:
+        if self.protection != "staging-display-cas" or not re.fullmatch(
+            r"v(?:0|[1-9][0-9]{0,4})", self.version[1]
+        ):
+            raise ValueError
+        if not ID.fullmatch(self.operation) or self.operation == self.receipt[1] or private(self.operation):
+            raise ValueError
+
+    def result(self) -> tuple[Marker, Marker]:
+        return (self.version[0], f"v{int(self.version[1][1:]) + 1}"), (self.receipt[0], self.operation)
 
 
 class Preparation(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_defaults=True):
@@ -92,6 +120,7 @@ class Preparation(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_
     after: str
     cleanup: Literal["restore", "manual", "none"]
     restore: str = ""
+    shared: SharedSetting | None = None
 
     def __post_init__(self) -> None:
         if not self.effects or len(self.effects) != len(set(self.effects)):
@@ -120,9 +149,42 @@ class Live(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_default
     def component(self) -> tuple[Marker, ...]:
         return (self.ready, *self.flags, *self.settings, *(self.comparison or ()))
 
-    def __post_init__(self) -> None:
-        if self.prepare and (not self.state or self.state[1] == self.prepare.after):
+    def row(self, *, result: bool = False) -> tuple[Marker, ...]:
+        if not self.identity or not self.state:
+            return ()
+        change = self.prepare
+        state = (self.state[0], change.after) if result and change else self.state
+        if not change or not (shared := change.shared):
+            return self.identity, state
+        if result:
+            return self.identity, state, *shared.result()
+        return self.identity, state, shared.version, shared.receipt, ("button", change.button)
+
+    def _check_change(self, change: Preparation) -> None:
+        if not self.identity or not self.state or self.state[1] == change.after:
             raise ValueError
+        labels = (*self.ready, *self.identity, *self.state, change.record, change.button, change.after)
+        if any(_RESTRICTED.search(x) for x in (*labels, self.route, self.frame_origin, self.agency[1])):
+            raise ValueError
+        shared = change.shared
+        if not shared:
+            if re.search(r"shared|global|feature.?flag|\b(?:On|Off) v[0-9]+\b", " ".join(labels), re.I):
+                raise ValueError
+            return
+        if (
+            not re.search(r"\bstaging\b", self.ready[1], re.I)
+            or int(shared.version[1][1:]) > (99998 if change.restore else 99997)
+            or change.designation != "user"
+            or change.button != f"{self.identity[1]} {change.after} {shared.version[1]} {shared.operation}"
+            or {self.state[1], change.after} != {"On", "Off"}
+            or change.cleanup != ("none" if change.restore else "restore")
+            or set(change.effects) - {"save", "edit"}
+        ):
+            raise ValueError
+
+    def __post_init__(self) -> None:
+        if self.prepare:
+            self._check_change(self.prepare)
         if (
             bool(self.identity) != bool(self.state)
             or private(self.route)
@@ -133,9 +195,7 @@ class Live(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_default
             raise ValueError
         if self.comparison and self.comparison[0][1] == self.comparison[1][1]:
             raise ValueError
-        pairs = [self.account, self.agency, self.role, *self.component()]
-        if self.identity and self.state:
-            pairs.extend((self.identity, self.state))
+        pairs = [self.account, self.agency, self.role, *self.component(), *self.row()]
         if len(pairs) > 20 or len({p[0] for p in pairs}) != len(pairs):
             raise ValueError
         for pair in pairs:
@@ -295,6 +355,7 @@ class Observation(
     error: str | None
     errors_observed: tuple[str, ...] = ()
     live_checked: bool = False
+    setting_result: tuple[Marker, ...] = ()
 
     def activity(self) -> set[str]:
         counts = self.counts or {}

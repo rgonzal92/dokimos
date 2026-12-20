@@ -63,18 +63,24 @@ async def _needed(component: Locator, live: Live, batch: Batch, step: MacroStep)
     change = live.prepare
     if not change or not live.state or step.target != "role:button:" + change.button:
         raise ValueError
-    if not change.restore and await component.evaluate(
-        r"""(root, [selector, value, fields]) => [...root.querySelectorAll(selector)].some(
+    if (
+        not change.shared
+        and not change.restore
+        and await component.evaluate(
+            r"""(root, [selector, value, fields]) => [...root.querySelectorAll(selector)].some(
                 el => !el.closest(fields) && !el.querySelector(fields)
                     && el.innerText?.trim().replace(/\s+/g, ' ') === value)""",
-        [live.state[0], change.after, FIELDS],
-        timeout=500,
+            [live.state[0], change.after, FIELDS],
+            timeout=500,
+        )
     ):
         raise ValueError
     authorize(batch, live)
 
 
-async def verify(view: Snapshot, live: Live, batch: Batch, step: MacroStep, route: str | None) -> None:
+async def verify(
+    view: Snapshot, live: Live, batch: Batch, step: MacroStep, route: str | None, *, result: bool = False
+) -> None:
     try:
         parse_selector(step.target or "", True)
         body = view.page.locator("body")
@@ -91,9 +97,9 @@ async def verify(view: Snapshot, live: Live, batch: Batch, step: MacroStep, rout
             row = view.resolve_ref(batch.row, None)
             if not row or row[1] not in ("row", "listitem"):
                 raise ValueError
-            if not await _match(row[0], live.identity, live.state, record=True):
+            if not await _match(row[0], *live.row(result=result), record=True):
                 raise ValueError
-            if live.prepare:
+            if live.prepare and not result:
                 await _needed(component, live, batch, step)
         if step.op == "click" and not await ready_to_click(view, step):
             raise ValueError
@@ -104,6 +110,4 @@ async def verify(view: Snapshot, live: Live, batch: Batch, step: MacroStep, rout
 async def confirm(view: Snapshot, live: Live, batch: Batch, step: MacroStep, route: str | None) -> None:
     if not live.state or not live.prepare:
         raise ValueError
-    expected = (live.state[0], live.prepare.after)
-    confirmed = msgspec.structs.replace(live, state=expected, prepare=None)
-    await verify(view, confirmed, batch, msgspec.structs.replace(step, op="check"), route)
+    await verify(view, live, batch, msgspec.structs.replace(step, op="check"), route, result=True)
