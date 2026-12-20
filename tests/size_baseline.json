@@ -54,7 +54,7 @@
  },
  "lib/dokimos/codemap/trace/_explain.py::_Explanation.expand": {
   "complexity": 21,
-  "lines": 80
+  "lines": 79
  },
  "lib/dokimos/codemap/trace/_explain.py::_Explanation.parent_inputs": {
   "complexity": 18,

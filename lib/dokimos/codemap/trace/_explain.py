@@ -317,6 +317,7 @@ class _Explanation:
     def include(self, root: int, focus: int | None = None, reachable: set[int] | None = None) -> None:
         run, g = self.run, self.g
         origin = g.nodes[root]
+        self.sites.update(g.roots({root}).values())
         self.head.append(f"Saved {fmt.title(origin.item)} ({safe(origin.site)}), parent coverage unchecked")
         if focus is not None:
             self.focus = self.field_owner = focus
@@ -447,8 +448,7 @@ class _Explanation:
             g.check()
             for entry, label in run.entries:
                 f = entry.fact
-                relevant = f.subject in self.sites or f.subject in self.keys
-                if entry.spec.id in seen_records or not relevant:
+                if entry.spec.id in seen_records or not entry.matches(self.keys, self.sites):
                     continue
                 seen_records.add(entry.spec.id)
                 if label == "expected":

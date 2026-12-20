@@ -14,7 +14,7 @@ from dokimos.browser._refs import REF_TOKEN
 from dokimos.core.build import running_build
 from dokimos.core.models import Act, MacroStep, Outcome, StepResult, opt_str
 from dokimos.core.report import BATCH_PREFIX, READ_ONLY, journal
-from dokimos.core.run_events import Batch, Began, Observation
+from dokimos.core.run_events import Batch, Began, Decision, Observation
 from dokimos.core.sanitize import mask
 from dokimos.store import db
 
@@ -164,6 +164,7 @@ async def record_batch(
             started = clock()
             single = batch if began.ops == ["check"] else None
             result, recovery = await act(msgspec.structs.replace(cmd, run_id=run), single)
+            general = next(e.general for e in reversed(events) if isinstance(e, Decision))
             error = None if result.ok else "execution"
             if result.auth_expired:
                 error = "auth"
@@ -171,6 +172,8 @@ async def record_batch(
                 error = "check_failed"
             elif recovery and set(began.ops) <= READ_ONLY:
                 error = recovery
+            elif general and not (result.current_url + "/").startswith(general.application.rstrip("/") + "/"):
+                error = "application mismatch"
             append(
                 Observation(
                     began,

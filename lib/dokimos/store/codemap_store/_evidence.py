@@ -17,6 +17,7 @@ from dokimos.core.files import read_regular as _read
 from dokimos.core.sanitize import PRIVATE
 from dokimos.core.sanitize import shown as safe
 from dokimos.store import db
+from dokimos.store.codemap_store._general import CHECKPOINTS, Scope
 
 LABEL = re.compile(r"[a-zA-Z_][a-zA-Z0-9_.-]{0,63}")
 REVISION = 12
@@ -102,13 +103,25 @@ class Record(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_defau
     bound: int | None = None
     role: str = ""
     build: str = ""
+    general: Scope | None = None
 
     def links_target(self) -> bool:
-        return self.relation in {"requires", "depends", "precedes", "maps"}
+        return not self.general and self.relation in {"requires", "depends", "precedes", "maps"}
 
     def __post_init__(self) -> None:
         for value in (self.target, self.reason, self.scope, self.role or "all", self.build or "any"):
             check_label(value)
+        if self.general:
+            for name in self.general.prerequisites:
+                check_label(name)
+            if (
+                (self.subject, self.relation) != ("Page", "requires")
+                or self.target not in CHECKPOINTS
+                or not self.role
+                or not self.build
+                or self.when
+            ):
+                raise ValueError("Check the General QA Requirement")
         check_value(self.bound)
         if (self.relation in {"minimum", "maximum"}) != (self.bound is not None):
             raise ValueError("Invalid boundary")
@@ -129,15 +142,44 @@ class Record(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_defau
             raise ValueError("Condition too large")
 
 
-class Entry(msgspec.Struct, frozen=True):
+class Entry(msgspec.Struct, frozen=True, omit_defaults=True):
     spec: KnowledgeInput
     fact: Record
     grant: str
+    supported: tuple[str, ...] = ()
+
+    def matches(self, keys: set[str], sites: set[str]) -> bool:
+        if self.fact.general:
+            return not sites.isdisjoint(self.supported)
+        return self.fact.subject in keys or self.fact.subject in sites
+
+    def current(
+        self, conn: sqlite3.Connection, root: Path, cfg: WorkspaceConfig, env: "WorkspaceEnv"
+    ) -> "Entry":
+        if not (scope := self.fact.general):
+            return self
+        if (
+            cfg.app.base_url != scope.application
+            or not cfg.app.allowed(scope.application)
+            or db.meta(conn, "knowledge:proposal:" + self.spec.id) != self.grant
+            or load_entry(self.spec, root, env=env) != self
+            or not (pages := scope.supported(conn, self.spec.repo))
+        ):
+            raise StaleSource
+        return msgspec.structs.replace(self, supported=pages)
 
 
 def format_claim(entry: Entry, label: str) -> str:
     f = entry.fact
     scope = "/".join(filter(None, [f.scope, f.role, f.build]))
+    if g := f.general:
+        pages = ", ".join(entry.supported or g.include)
+        omitted = ", ".join(g.exclude) or "none"
+        return (
+            f"General QA [{entry.spec.id} {scope}] {f.target} · {CHECKPOINTS[f.target]} · {g.application} "
+            f"include {pages} · exclude {omitted} · needs {', '.join(g.prerequisites)} "
+            f"({safe(entry.spec.repo + ':' + f.source)}:{f.line}) {entry.grant if entry.supported else ''}"
+        )
     bound = f" {f.bound}" if f.bound is not None else ""
     cond = " if " + f.when.render() if f.when else ""
     return (
@@ -158,6 +200,7 @@ class UnsafeEvidence(ValueError):
 class WorkspaceEnv(msgspec.Struct, frozen=True):
     workspace_dir: Path | None = None
     read_grants: Callable[[], set[str]] | None = None
+    preview: Callable[[str], None] | None = None
 
     def cwd(self) -> str:
         return str(self.workspace_dir if self.workspace_dir is not None else Path.cwd())
@@ -221,6 +264,8 @@ def identity(
     spec: KnowledgeInput, fact: Record, root: Path, source: Path | None, env: WorkspaceEnv = DEFAULT_ENV
 ) -> str:
     # Keep the original four-part grant byte-for-byte for existing approvals.
+    if fact.general:
+        return db.fingerprint(env.cwd(), str(root), spec, fact, CHECKPOINTS[fact.target])
     if source is None:
         return db.fingerprint(env.cwd(), str(root), spec, fact)
     return db.fingerprint(env.cwd(), str(root), str(source), spec, fact)
@@ -237,6 +282,8 @@ def load_entry(
         fact = msgspec.convert(data, type=Record)
     except RecursionError as exc:
         raise ValueError("Evidence nesting limit") from exc
+    if fact.general and spec.purpose != "requirement":
+        raise ValueError("General rules require personal review")
     if spec.purpose == "requirement" and not fact.source.endswith(".md"):
         raise ValueError("Pin the reviewed specification")
     if spec.purpose == "observation" and not fact.build:
@@ -364,6 +411,7 @@ def read_entries(
             raise ValueError("Unconfigured evidence")
         try:
             source = _citation_root(spec, roots, configured)
+            entry = entry.current(conn, roots[spec.repo], cfg, env)
         except (OSError, ValueError):
             gaps[_STALE_GAP] = None
             continue
@@ -418,4 +466,6 @@ def propose(
         if generation != db.meta(conn, GENERATION):
             raise ValueError("Map changed")
         db.put(conn, "knowledge:proposal:" + entry.spec.id, entry.grant)
+    if env.preview and entry.fact.general:
+        env.preview(format_claim(entry, "proposal"))
     return entry.grant

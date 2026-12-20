@@ -24,6 +24,11 @@ write failure. Never edit the record directly.
    Put planned observations such as signed-in role, Agency and active filters
    in Prerequisites. Keep observed sign-in separate from the required
    role and Agency. Review each independently. Keep missing requirements open.
+   Cite a verified sign-in in the decision note. If sign-in is known,
+   ask only about the missing required role or Agency at the end.
+   For a General QA Requirement use one supported Page and its exact target
+   (`Render`, `Interact`, `Persist` or `Withhold`) as the case's sole criterion.
+   Keep every business criterion separate.
    Use only the keys shown below for `start` and its cases. Omit `note` and
    `plan`. Every entry in a case's `criteria` or `pages` list must match a
    string in the corresponding top-level list exactly. Use unique entries
@@ -70,6 +75,16 @@ write failure. Never edit the record directly.
    and propose a replacement in note (limit 10 → 20 means test 21 instead of 11).
    Never request a batch for either blocked state. Continue independent checks
    and consolidate replacements and questions at the end.
+
+   For a General QA Requirement use `Current` only after confirming the goal,
+   scope and live Prerequisites. Use the target as `expected` and the full
+   personal review digest as `source`. Include observed conditions on the
+   decision and verify them again on assessment, for example
+   `"general":{"application":"https://app.example.test","role":"Viewer","build":"v1","prerequisites":["Ready"]}`.
+   Use the deployed application revision as `build` and each batch's `revision`.
+   Verify the exact application and ready marker in the correct frame.
+   Never copy conditions from the plan as observations. If a check stops
+   applying, record a Gap, preserve earlier evidence and continue independent cases.
 
    Record the goal's source in `note` and the applicable rule and its source
    in `expected` and `source`. A direct user rule must come from the current
@@ -242,6 +257,13 @@ write failure. Never edit the record directly.
    Matching rows cannot prove retention. If the check is unavailable,
    keep the field claim BLOCKED and preserve independent list evidence.
 
+   For `Persist` prepare the designated record first with independent permission.
+   Use a transition. After the starting image, issue one authorized Save
+   click alone. Capture visible success with a separate check or wait and
+   screenshot. Reopen the same record safely with `goto` alone. Verify the
+   saved change without refilling. Never repeat the save. If the effect,
+   confirmation or safe reopening is uncertain, keep the case BLOCKED.
+
    For planned repetitions of one nonvisual UI Check, keep the same case,
    Attempt, conditions and record. Use one check per fresh batch. Request
    `screenshot=true` on the first and final verification of each sequence,
@@ -267,6 +289,15 @@ write failure. Never edit the record directly.
 ```json
 {"kind":"assessment","case":"C1","attempt":2,"batch":"BATCH_ID","actual":"Submit visible","conclusion":"match","decisive":true}
 ```
+
+   For General QA finish with a successful read-only check or wait and
+   screenshot on the reviewed Page. For `Interact` first perform the
+   independently permitted ordinary interaction. Require a reproducible
+   current contradiction before FAIL. Confirm the same unexpected state in
+   two final successful read-only checks or waits with separate images.
+   Describe the repeated observation in `explanation`. Keep raw exception
+   text out of the report. Expiry, a slow response,
+   a broken locator or a missing image alone leaves the check BLOCKED.
 
    Before assessment, follow Recording Findings in
    `${CLAUDE_PLUGIN_ROOT}/skills/test/verification.md`. Add a confirmed
