@@ -1,7 +1,6 @@
 """Hash local sources before opening the short SQLite write transaction."""
 
 import os
-import re
 import sqlite3
 import stat
 import time
@@ -26,13 +25,12 @@ from dokimos.store import db
 from dokimos.store.codemap_store import MapChanged as MapChanged
 from dokimos.store.codemap_store import SyncResult as SyncResult
 
-EXTRACTION_REVISION = 9
+EXTRACTION_REVISION = 10
 _HISTORY = ("log", "--since=30 days ago", "--format=", "--name-only", "-z", "--relative", "--", ".")
 SKIP = {".git", ".dokimos", "node_modules", "dist", "build", "bin", "obj", ".venv"}
 SUFFIXES = {".ts", ".tsx", ".js", ".jsx", ".cs", ".graphql", ".gql"}
 _TS_SUFFIXES = frozenset({".ts", ".tsx", ".js", ".jsx"})
 ASSETS = {".json", ".svg", ".png"}
-_CONFIG_FILE = re.compile(r"(ts|js)config(?:\..+)?\.json")
 _RACY_WINDOW_NS = 2_000_000_000
 _MOD_DECODER = msgspec.json.Decoder(ts.Module)
 
@@ -119,7 +117,7 @@ def _walk_scandir(root_str: str, include: Callable[[str], bool]) -> Iterator[tup
                 continue
             info = entry.stat(follow_symlinks=False)
             mode = info.st_mode
-            if stat.S_ISREG(mode) or (stat.S_ISLNK(mode) and _CONFIG_FILE.fullmatch(name)):
+            if stat.S_ISREG(mode) or (stat.S_ISLNK(mode) and ts.config_file(name)):
                 yield prefix + name, entry.path, info
         for item in reversed(dirs):
             stack.append(item)
@@ -165,7 +163,7 @@ def _scan(
         except FileNotFoundError:
             continue
         mode = info.st_mode
-        if stat.S_ISREG(mode) or (stat.S_ISLNK(mode) and _CONFIG_FILE.fullmatch(os.path.basename(file))):
+        if stat.S_ISREG(mode) or (stat.S_ISLNK(mode) and ts.config_file(path)):
             yield path, file, info
 
 
@@ -308,7 +306,7 @@ def sync_repos(
             cur_stat = (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
             versions[file] = cur_stat
             ext = os.path.splitext(path)[1]
-            if ext in ASSETS and not _CONFIG_FILE.fullmatch(os.path.basename(path)):
+            if ext in ASSETS and not ts.config_file(path, frames=True):
                 assets.add(path)
                 batch.configs.append((repo.id, path, "asset"))
                 repo_configs.append((path, "asset"))

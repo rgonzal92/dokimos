@@ -18,7 +18,7 @@ from dokimos.core.models import AliasOrigin, Symbol, package_import
 from dokimos.core.sanitize import evidence_text, shown, shown_pattern
 from dokimos.store import db
 from dokimos.store import navigation as nav
-from dokimos.store.codemap_store import _evidence, _readers, _sources
+from dokimos.store.codemap_store import _applications, _evidence, _readers, _sources
 from dokimos.store.codemap_store._evidence import CODE_LEAD as CODE_LEAD
 from dokimos.store.codemap_store._evidence import DEFAULT_ENV as DEFAULT_ENV
 from dokimos.store.codemap_store._evidence import OBSERVED as OBSERVED
@@ -52,7 +52,9 @@ _VALUE_KINDS = frozenset({"ts_enum", "value"})
 _SEARCH_ONLY_KINDS: frozenset[str] = frozenset({"unresolved", "ui_text"})
 # Bind as `kind NOT IN (SELECT value FROM json_each(?))`.
 _SEARCH_ONLY_JSON = msgspec.json.encode(sorted(_SEARCH_ONLY_KINDS)).decode()
-_DELTA_SKIP_KINDS = frozenset({"operation", "fragment", "resolver", "registration", "api"})
+_DELTA_SKIP_KINDS = frozenset(
+    "operation fragment resolver registration api handler validator input enum".split()
+)
 _SOURCE_EXTS = (".ts", ".tsx", ".js", ".jsx", ".cs", ".graphql", ".gql")
 _CODE_NODE_TRIGGERS = (
     "DROP TRIGGER IF EXISTS code_nodes_insert",
@@ -906,7 +908,7 @@ def _link_references(
     state: _LinkState,
     aliases: dict[tuple[str, str], dict[str, list[AliasOrigin]]],
 ) -> tuple[set[tuple[int, int, str]], dict[tuple[str, AliasOrigin], str]]:
-    nodes, files, lookup, links, errors = state.nodes, state.files, state.lookup, state.links, state.errors
+    nodes, files, links, errors = state.nodes, state.files, state.links, state.errors
     failures: dict[tuple[str, AliasOrigin], str] = {}
     for file, refs in errors.items():
         for ref, reason in refs.items():
@@ -914,13 +916,7 @@ def _link_references(
                 failures[file[0], origin] = reason
     inventory = {(r, p) for r, p in conn.execute("SELECT repo_id,rel_path FROM indexed_files")}
     inventory.update((r, posixpath.splitext(p)[0].removesuffix("/index")) for r, p in list(inventory))
-    tmpl_buckets: dict[tuple[int, str | None], list[int]] = defaultdict(list)
-    for i, s in nodes.items():
-        if s.kind == "api" and "{" in s.name:
-            segs = s.name.partition(" ")[0].casefold().split("/")
-            first = segs[1] if len(segs) > 1 and "{" not in segs[1] else None
-            tmpl_buckets[len(segs), first].append(i)
-    tmpl_cache: dict[str, set[int]] = {}
+    apps = _applications.Applications(conn, state)
     edges: set[tuple[int, int, str]] = set()
 
     @lru_cache(maxsize=4096)
@@ -937,26 +933,7 @@ def _link_references(
             source, _, name = target.rpartition("#")
             error = errors.get(file, {}).get(target)
             if kind == "api":
-                targets = set()
-                if target.startswith("/"):
-                    pool = lookup.get(("api", target.lower()))
-                    if not pool:
-                        folded = target.casefold()
-                        pool = tmpl_cache.get(folded)
-                        if pool is None:
-                            segs = folded.split("/")
-                            cand = tmpl_buckets.get((len(segs), segs[1] if len(segs) > 1 else None), ())
-                            wild = tmpl_buckets.get((len(segs), None), ())
-                            pool = {i for i in (*cand, *wild) if endpoint_matches(nodes[i].name, target)}
-                            tmpl_cache[folded] = pool
-                    for verb in {
-                        e.value for e in item.effects if e.action == "requests" and e.subject == target
-                    }:
-                        actions = {i for i in pool if nodes[i].category == verb}
-                        if len(actions) == 1 and not nodes[next(iter(actions))].ambiguous:
-                            targets.update(actions)
-                        elif actions:
-                            links[idx].issues.append("endpoint method ambiguous")
+                targets = apps.endpoints(idx, target)
             elif kind == "inner":
                 fmap = state.by_file.get(repo + ":" + path)
                 targets = {
@@ -1010,7 +987,7 @@ def _link_references(
                     n for n in (fmap.get(name.lower(), ()) if fmap else ()) if nodes[n].kind == "store"
                 }
             else:
-                targets = lookup.get((kind, name.lower()), set())
+                targets = apps.named(idx, kind, name)
             if kind in {"render", "event", "call", "import", "operation"}:
                 for dst in targets:
                     if target in item.wrapped:
@@ -1041,7 +1018,17 @@ def _module_paths(base: str) -> str:
 
 
 def _link_identity(item: Symbol) -> tuple[object, ...]:
-    return item.aliases, item.exported, item.owner, item.category, item.ambiguous, item.inputs
+    return (
+        item.aliases,
+        item.exported,
+        item.owner,
+        item.category,
+        item.ambiguous,
+        item.inputs,
+        item.frame,
+        item.route_matcher,
+        item.frame_factory,
+    )
 
 
 def _symbol_settings(item: Symbol) -> list[tuple[str, str]]:
