@@ -172,6 +172,8 @@ async def record_batch(
             batch = events[-1]
             if not isinstance(batch, Batch) or batch.batch != cmd.run_id or batch.build != running_build():
                 raise ValueError
+            if batch.grants and cmd.burst:
+                raise ValueError
             began = Began(batch, db.now_ms(), [step.op for step in cmd.steps])
             append(began)
             started = clock()

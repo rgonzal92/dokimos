@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 
+import msgspec
 from playwright.async_api import Error, Locator
 
 from dokimos.browser._act import parse_selector
@@ -10,6 +11,7 @@ from dokimos.browser.locators import ready_to_click
 from dokimos.browser.snapshot import Snapshot
 from dokimos.core.config import WorkspaceConfig
 from dokimos.core.models import MacroStep, opt_str
+from dokimos.core.report import authorize
 from dokimos.core.run_events import Batch, Live, Marker
 
 
@@ -57,6 +59,21 @@ async def verify_session(
     raise UnsafeSession("Stop. Account, staging Agency or configuration unverified.")
 
 
+async def _needed(component: Locator, live: Live, batch: Batch, step: MacroStep) -> None:
+    change = live.prepare
+    if not change or not live.state or step.target != "role:button:" + change.button:
+        raise ValueError
+    if not change.restore and await component.evaluate(
+        r"""(root, [selector, value, fields]) => [...root.querySelectorAll(selector)].some(
+                el => !el.closest(fields) && !el.querySelector(fields)
+                    && el.innerText?.trim().replace(/\s+/g, ' ') === value)""",
+        [live.state[0], change.after, FIELDS],
+        timeout=500,
+    ):
+        raise ValueError
+    authorize(batch, live)
+
+
 async def verify(view: Snapshot, live: Live, batch: Batch, step: MacroStep, route: str | None) -> None:
     try:
         parse_selector(step.target or "", True)
@@ -76,7 +93,17 @@ async def verify(view: Snapshot, live: Live, batch: Batch, step: MacroStep, rout
                 raise ValueError
             if not await _match(row[0], live.identity, live.state, record=True):
                 raise ValueError
+            if live.prepare:
+                await _needed(component, live, batch, step)
         if step.op == "click" and not await ready_to_click(view, step):
             raise ValueError
     except (Error, ValueError):
         raise Unavailable("Live Prerequisite missing, ambiguous or stale. Recheck this case.") from None
+
+
+async def confirm(view: Snapshot, live: Live, batch: Batch, step: MacroStep, route: str | None) -> None:
+    if not live.state or not live.prepare:
+        raise ValueError
+    expected = (live.state[0], live.prepare.after)
+    confirmed = msgspec.structs.replace(live, state=expected, prepare=None)
+    await verify(view, confirmed, batch, msgspec.structs.replace(step, op="check"), route)

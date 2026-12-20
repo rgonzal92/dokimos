@@ -430,6 +430,15 @@ class LivePage:
                 return
             self._monitor.phase = f"evidence after {completed} completed steps"
             url, route, _ = self._current_location()
+            if not error and live and live.prepare and batch:
+                try:
+                    await _prerequisites.verify_session(self._view, live, self.cfg, self._load_cfg)
+                    await _prerequisites.confirm(self._view, live, batch, cmd.steps[0], route)
+                except _prerequisites.UnsafeSession as exc:
+                    failure, error = type(exc), str(exc)
+                    return
+                except ValueError:
+                    error = "Preparation result uncertain. Never replay."
             if (cmd.snapshot or scrolling) and not error and not self._monitor.stopped:
                 with suppress(Error, ValueError):
                     request = Snapshot(cmd.scope, find=cmd.find, snapshot_id=cmd.snapshot_id)
