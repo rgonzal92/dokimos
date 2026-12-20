@@ -688,6 +688,29 @@ def test_storage_editor_must_write_the_same_storage_area(tmp_path: Path) -> None
                 assert ("Possible editor /invoices" in text) == (area == "localStorage"), text
 
 
+def test_same_file_store_change_agrees_with_full_sync(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    page = tmp_path / "web/Panel.tsx"
+    source = """export const rootStore = new RootStore()
+export const extraStore = new ExtraStore()
+export function Panel(){return rootStore.name}
+const route = <Route path="/panel" element={<Panel/>}/>"""
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+
+        def readers(store: str) -> list[str]:
+            return [p.route_pattern for p in compute_impact(conn, cfg, store).pages]
+
+        page.write_text(source)
+        sync_repos(conn, cfg.repos)
+        assert readers("rootStore") == ["/panel"]
+        assert not readers("extraStore")
+        page.write_text(source.replace("rootStore.name", "extraStore.name"))
+        for full in (False, True):
+            sync_repos(conn, cfg.repos, full=full)
+            assert readers("extraStore") == ["/panel"]
+            assert not readers("rootStore")
+
+
 def test_shared_parent_input_cites_one_call_without_adding_pages(tmp_path: Path) -> None:
     cfg = workspace(tmp_path)
     (tmp_path / "web/App.tsx").write_text("""function readThreshold(){return 5}

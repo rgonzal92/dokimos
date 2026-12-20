@@ -86,8 +86,8 @@
   "params": 7
  },
  "lib/dokimos/codemap/ts/__init__.py::analyze_repo": {
-  "complexity": 15,
-  "lines": 72,
+  "complexity": 13,
+  "lines": 63,
   "params": 8
  },
  "lib/dokimos/codemap/ts/_behavior.py::called": {
@@ -106,15 +106,15 @@
   "lines": 43
  },
  "lib/dokimos/codemap/ts/_extract.py": {
-  "lines": 601
+  "lines": 595
  },
  "lib/dokimos/codemap/ts/_extract.py::extract_root": {
   "complexity": 27,
   "lines": 99
  },
  "lib/dokimos/codemap/ts/_extract.py::extract_root.walk": {
-  "complexity": 92,
-  "lines": 367,
+  "complexity": 86,
+  "lines": 349,
   "params": 13
  },
  "lib/dokimos/codemap/ts/_modules.py": {
@@ -146,17 +146,14 @@
   "complexity": 11
  },
  "lib/dokimos/store/codemap_store/__init__.py": {
-  "lines": 1545
+  "lines": 1510
  },
  "lib/dokimos/store/codemap_store/__init__.py::_candidates": {
   "complexity": 11
  },
- "lib/dokimos/store/codemap_store/__init__.py::_delta_candidates": {
-  "lines": 50
- },
  "lib/dokimos/store/codemap_store/__init__.py::_delta_relink_file": {
-  "complexity": 22,
-  "lines": 105
+  "complexity": 21,
+  "lines": 91
  },
  "lib/dokimos/store/codemap_store/__init__.py::_forwarding": {
   "lines": 43
@@ -166,7 +163,7 @@
  },
  "lib/dokimos/store/codemap_store/__init__.py::_link_references": {
   "complexity": 36,
-  "lines": 114
+  "lines": 109
  },
  "lib/dokimos/store/codemap_store/__init__.py::_load_symbols": {
   "complexity": 16,
@@ -177,7 +174,7 @@
  },
  "lib/dokimos/store/codemap_store/__init__.py::_try_delta_commit": {
   "complexity": 17,
-  "lines": 106,
+  "lines": 88,
   "params": 8
  },
  "lib/dokimos/store/codemap_store/__init__.py::commit_sync": {

@@ -184,6 +184,18 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
         item.refs.append(("guard", text))
         result.append(Symbol("guard", text, found.range().start.line + 1, category=category))
 
+    def route_symbol(line: int, info: tuple[str, list[tuple[str, str]], str]) -> Symbol:
+        path, branches, note = info
+        route = Symbol("route", path, line)
+        if note:
+            route.issues.append(note)
+        for handle, when in branches:
+            ref = imports.get(handle, handle)
+            reference_to(route, handle, ref)
+            if when:
+                route.effects.append(Effect(line, "renders", ref.rpartition("#")[2], when=when))
+        return route
+
     def walk(
         node: SgNode,
         owner: Symbol,
@@ -235,16 +247,8 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
                 if found_route:
                     route_matched = True
                     line = node.range().start.line + 1
-                    path, branches, note = found_route
-                    inputs.render(node, path)
-                    route = Symbol("route", path, line)
-                    if note:
-                        route.issues.append(note)
-                    for handle, when in branches:
-                        ref = imports.get(handle, handle)
-                        reference_to(route, handle, ref)
-                        if when:
-                            route.effects.append(Effect(line, "renders", ref.rpartition("#")[2], when=when))
+                    route = route_symbol(line, found_route)
+                    inputs.render(node, route.name)
                     for call in node.find_all(kind="call_expression"):
                         if (fn := call.field("function")) and PERMISSION_CALL.fullmatch(fn.text()):
                             add_condition(route, call)
@@ -273,17 +277,7 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
 
         elif kind == "object":
             if found_route := behavior.route_info(node, bindings.routes):
-                line = node.range().start.line + 1
-                path, branches, note = found_route
-                route = Symbol("route", path, line)
-                if note:
-                    route.issues.append(note)
-                for handle, when in branches:
-                    ref = imports.get(handle, handle)
-                    reference_to(route, handle, ref)
-                    if when:
-                        route.effects.append(Effect(line, "renders", ref.rpartition("#")[2], when=when))
-                result.append(route)
+                result.append(route_symbol(node.range().start.line + 1, found_route))
 
         elif kind in {"string", "template_string"}:
             result.extend(_documents.inline(node, owner))

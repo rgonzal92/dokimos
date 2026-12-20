@@ -119,31 +119,21 @@ def analyze_repo(
     errors: dict[str, dict[str, str]] = {}
     updated: set[str] = set()
 
+    modules = changed_mods
+    view: Mapping[str, Module]
     if skip_unchanged_bind:
         reused.update(unchanged_list)
-        if changed_sources:
-            view = _ModuleView(all_paths, changed_mods, cached_interfaces)
-            resolver = Resolver(Projects(configs, view, assets, excluded), view)
-            for path, mod in changed_mods.items():
-                binding = resolver.bind(path)
-                aliases[path] = binding.aliases
-                errors[path] = binding.errors
-                mod.aliases = binding.aliases
-                mod.errors = binding.errors
-                mod.signature = _binding_signature(binding)
-                parsed: SgNode | None = roots.pop(path, None)
-                if parsed is None:
-                    parsed = SgRoot(changed_sources[path], "tsx").root()
-                symbols[path] = extract_root(parsed, binding)
-        return RepoExtraction(symbols, reused, changed_mods, aliases, errors, updated)
-
-    preload = getattr(cached_interfaces, "preload", None)
-    if callable(preload):
-        preload()
-    modules: dict[str, Module] = dict(changed_mods)
-    for path in unchanged_list:
-        modules[path] = cached_interfaces[path]
-    resolver = Resolver(Projects(configs, modules, assets, excluded), modules)
+        if not changed_sources:
+            return RepoExtraction(symbols, reused, modules, aliases, errors, updated)
+        view = _ModuleView(all_paths, modules, cached_interfaces)
+    else:
+        preload = getattr(cached_interfaces, "preload", None)
+        if callable(preload):
+            preload()
+        for path in unchanged_list:
+            modules[path] = cached_interfaces[path]
+        view = modules
+    resolver = Resolver(Projects(configs, view, assets, excluded), view)
     for path, mod in modules.items():
         is_changed = path in changed_sources
         prev_aliases, prev_errors, prev_sig = mod.aliases, mod.errors, mod.signature
