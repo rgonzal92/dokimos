@@ -160,6 +160,8 @@ def validate_browser(events: list[Event], event: Began | Observation) -> None:
         raise ValueError
     if isinstance(event, Began) and set(event.ops) - READ_ONLY:
         decision = next(e for e in reversed(events) if isinstance(e, Decision))
+        if decision.general and decision.expected == "Persist":
+            event.check_save(events)
         if decision.rule in ("Suggestion", "Prerequisite") or pending_recovery(events, event.binding):
             raise ValueError
 
@@ -295,7 +297,7 @@ def image_bytes(filename: str) -> int:
 def grade(case: Case, d: Decision, proof: list[Observation], a: Assessment) -> str:
     if d.rule == "Prerequisite" or (case.intent == "UNCONFIRMED" and not d.confirmed_intent):
         return "BLOCKED"
-    if not proof or not a.actual.strip() or not a.decisive or a.conclusion == "uncertain":
+    if not proof or not a.supports(case, d, proof):
         return "BLOCKED"
     first, last = proof[0], proof[-1]
     if case.transition and (
@@ -464,7 +466,7 @@ def fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return dict(pairs)
 
 
-def report(run: str, record: str | None) -> int:
+def report(run: str, record: str | None, review: Callable[[list[Event], Input], None]) -> int:
     event = None
     if record is not None:
         if len(record.encode()) > LIMIT:
@@ -485,6 +487,7 @@ def report(run: str, record: str | None) -> int:
         if event is None:
             print(render(events))
         else:
+            review(events, event)
             append(event)
             if isinstance(event, Batch):
                 print(event.batch)

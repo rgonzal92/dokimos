@@ -231,7 +231,7 @@ class _ImpactRun:
                 )
             if gated := list(dict.fromkeys(x for n in seen for x in gates.get(n, ()))):
                 lines.append(f"{route} gated by " + "; ".join(gated))
-        claims = _pages.matched_claims(keys, declared)
+        claims = _pages.matched_claims(keys, set(pages.values()), declared)
         lines.extend(_pages.setting_writers(self.conn, keys))
         return (*claims, *lines, *requests, *(line for _, line in sorted(dict.fromkeys(actions))))
 

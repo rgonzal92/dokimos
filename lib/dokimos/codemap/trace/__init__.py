@@ -102,6 +102,10 @@ def explain(
     def action(run: Run, g: SourceGraph) -> tuple[list[str], bool]:
         if kind in {"route", "phrase"}:
             return lookup(run, g, target, focus, phrase=kind == "phrase")
+        if kind == "criterion":
+            for entry, label in run.entries:
+                if entry.fact.general and entry.spec.id == target:
+                    return [store.format_claim(entry, label)], False
         return subject(run, g, target, criterion=kind == "criterion"), False
 
     return _execute(

@@ -157,10 +157,10 @@ def constraints_for(
     return constraints
 
 
-def matched_claims(keys: set[str], declared: Sequence[tuple[Entry, str]]) -> list[str]:
+def matched_claims(keys: set[str], pages: set[str], declared: Sequence[tuple[Entry, str]]) -> list[str]:
     # As in Trace, only approved or declared prerequisites can expand the search.
     chosen: dict[int, tuple[Entry, str]] = {}
-    while found := [(i, e) for i, e in enumerate(declared) if i not in chosen and e[0].fact.subject in keys]:
+    while found := [(i, e) for i, e in enumerate(declared) if i not in chosen and e[0].matches(keys, pages)]:
         for i, (entry, label) in found:
             chosen[i] = entry, label
             if label in {CODE_LEAD, OBSERVED}:

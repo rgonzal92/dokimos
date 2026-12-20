@@ -48,9 +48,10 @@ approved personally for a specific scope. Currently, only an applicable
 **Requirement** or a direct user rule can establish the expected result for
 PASS or FAIL. _Avoid_: criterion, expected
 
-**General QA Requirement** (planned): A **Requirement** that applies across
-supported **Pages** or interactions within a reviewed scope, even when a
-ticket omits that rule.
+**General QA Requirement**: A **Requirement** for rendering, interaction
+stability, save persistence or withholding raw exceptions. One personal
+review covers the named **Pages** in one application under a specific role,
+build and set of **Prerequisites**. It supplies only that expectation.
 
 **Trusted Jira Criterion** (planned): A clear, undisputed expectation from a
 Jira source the user trusts for that project, either the dedicated acceptance

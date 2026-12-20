@@ -149,6 +149,55 @@ require a numeric `bound`. Use `when` for conditional rules. Combine `eq`,
 single-term `not`. A missing input stays unknown. For example, an inclusive
 minimum of 5 rules out 4. At 5 the other prerequisites still matter.
 
+### General QA Requirements
+
+During setup you can propose any of these expectations separately. Each
+starts off. Choose one application, supported Pages, role, deployed build
+and observable Prerequisites for each. A rule supplies no goal or permission
+to act. Business expectations still need a separate source.
+
+| Target | Conditions and checkpoint |
+| --- | --- |
+| `Render` | After the agreed ready marker appears, the Page shows usable content. |
+| `Interact` | After an ordinary permitted interaction the Page responds without crashing. |
+| `Persist` | After a single authorized save and visible confirmation, reopening the same record safely shows the change. Never repeat a write to collect proof. |
+| `Withhold` | The user-facing screen shows no raw exception or stack trace. |
+
+Use one `requirement` entry and one reviewed Markdown citation per rule.
+The example below uses the same configuration as R1 above. Keep the
+declaration private, document what `Ready` means on each Page and replace
+the sample values and digest before review.
+
+```json
+{
+  "subject": "Page", "relation": "requires", "target": "Render",
+  "scope": "Billing", "role": "Viewer", "build": "v1",
+  "reason": "Usability", "source": "criteria.md", "line": 3,
+  "digest": "<BLAKE3>",
+  "general": {
+    "application": "https://app.example.test",
+    "include": ["/orders", "/invoices"],
+    "exclude": ["/other"],
+    "prerequisites": ["Ready"]
+  }
+}
+```
+
+Use the exact configured base URL and canonical Page patterns from the
+Source Map. Include only unambiguous routes in the declaration's repository.
+A Page must appear in `include`. Use `exclude` to document deliberate
+omissions, or `[]`. List up to 50 Pages in total, with no duplicates,
+overlap or wildcards. Use short non-sensitive identifiers for role, build
+and 1 to 20 prerequisites so the preview can show the entire scope.
+Each prerequisite must hold. Omit `when` for these four rules.
+
+Follow [Personal review](#personal-review) for each choice. Compare the
+proposal preview with the cited text, scope and checkpoint before granting
+its digest. A changed rule or scope needs fresh review. Removing approval
+stops new decisions and assessments from relying on it. Earlier reports
+remain historical. Context and Trace show approved scope for planning.
+Each verdict also requires current conditions and Case Evidence.
+
 ### Cite code in another configured repository
 
 Keep a private declaration in `specs` and cite a file in `api`. Both must

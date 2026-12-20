@@ -17,6 +17,16 @@ missing goals, skip browser access and include them in the end question.
 Continue independent checks. Ask once at the end about only unresolved
 items by case ID, separating goals, rules and approvals.
 
+Select General QA Requirements once per investigation from the Context
+Packet. For a saved plan check current Trace by criterion ID or Page when
+needed. Reuse each review digest and checkpoint across dependent cases and
+carry them into the Run Report. Intersect the supported Pages with the
+requested scope. Never add cases to a saved selection or infer a goal.
+Business rules need their own authority. For example, a ready form can
+render correctly while displaying the wrong price. Check the price only
+against a separate applicable rule. Revalidate changed inputs as in
+`${CLAUDE_PLUGIN_ROOT}/skills/run/report.md`.
+
 ## Layout
 
 `/dokimos:generate-smoke` and `/dokimos:generate-regression` write a Test Plan

@@ -35,6 +35,13 @@ class _AttemptEvent(msgspec.Struct, tag_field="kind", forbid_unknown_fields=True
     attempt: int
 
 
+class GeneralQA(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    application: str
+    role: str
+    build: str
+    prerequisites: tuple[str, ...]
+
+
 class Decision(_AttemptEvent, tag="decision"):
     note: str
     confirmed_intent: Intent | None = None
@@ -47,6 +54,7 @@ class Decision(_AttemptEvent, tag="decision"):
     revision: str = ""
     checkpoint: str = ""
     conditions: str = ""
+    general: GeneralQA | None = None
 
 
 class Confirmation(msgspec.Struct, forbid_unknown_fields=True, omit_defaults=True):
@@ -72,6 +80,37 @@ class Assessment(_AttemptEvent, tag="assessment"):
     cause: str = ""
     independent_evidence: str = ""
     require_same_record: bool = False
+    general: GeneralQA | None = None
+
+    def supports(self, case: Case, decision: Decision, proof: list["Observation"]) -> bool:
+        if not self.actual.strip() or not self.decisive or self.conclusion == "uncertain":
+            return False
+        if not decision.general:
+            return True
+        if self.general != decision.general or any(o.error or [o.route] != case.pages for o in proof):
+            return False
+        contradiction = self.conclusion == "contradiction"
+        reads = proof[-2:] if contradiction else proof[-1:]
+        if any(set(o.began.ops) - {"check", "wait"} for o in reads):
+            return False
+        ops = [o.began.ops for o in proof]
+        if decision.expected == "Interact" and not any(
+            {"click", "press", "fill", "select", "hover"}.intersection(batch) for batch in ops
+        ):
+            return False
+        if decision.expected == "Persist":
+            if ["click"] not in ops:
+                return False
+            saved = ops.index(["click"]) + 1
+            if (
+                saved + 2 >= len(ops)
+                or not proof[saved].screenshot
+                or set(ops[saved]) - {"check", "wait"}
+                or ["goto"] not in ops[saved + 1 :]
+            ):
+                return False
+        images = {o.screenshot for o in reads if o.screenshot}
+        return not contradiction or (len(images) == 2 and bool(self.explanation.strip()))
 
     def __post_init__(self) -> None:
         if any(not item.strip() or not item.isprintable() for item in self.incidentals):
@@ -96,6 +135,12 @@ class Began(msgspec.Struct, tag="began", tag_field="kind", forbid_unknown_fields
     binding: Batch
     at: int
     ops: list[str]
+
+    def check_save(self, events: list["Event"]) -> None:
+        if self.ops != ["click"] or any(
+            isinstance(e, Began) and e.binding.case == self.binding.case and "click" in e.ops for e in events
+        ):
+            raise ValueError
 
 
 class Observation(

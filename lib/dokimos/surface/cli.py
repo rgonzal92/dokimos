@@ -74,8 +74,9 @@ def _init() -> None:
 def _local_report(args: argparse.Namespace) -> int:
     if args.command == "report":
         from dokimos.core.report import report
+        from dokimos.surface._qa import review
 
-        return report(args.run, args.record)
+        return report(args.run, args.record, partial(review, DATABASE))
     try:
         files, pages, controls, hits, repairs, regressed = db.inventory(DATABASE)
     except FileNotFoundError:
@@ -170,14 +171,16 @@ def _map(args: argparse.Namespace, cfg: WorkspaceConfig) -> int:
 
 
 def _knowledge(args: argparse.Namespace, cfg: WorkspaceConfig) -> int:
-    from dokimos.store.codemap_store import propose_evidence
+    from dokimos.core.sanitize import fence
+    from dokimos.store.codemap_store import WorkspaceEnv, propose_evidence
 
     if not cfg.repos:
         raise SettingsError("Configure source repositories before using the map.")
     if not DATABASE.is_file():
         raise SettingsError("No saved map. Run /dokimos:map first.")
     with closing(db.connect(DATABASE)) as conn:
-        digest = propose_evidence(conn, cfg, args.file)
+        env = WorkspaceEnv(preview=lambda text: print(fence(text, max_chars=16384)))
+        digest = propose_evidence(conn, cfg, args.file, env=env)
     print("Unreviewed proposal. Review personally before granting this digest:", digest)
     return 0
 
