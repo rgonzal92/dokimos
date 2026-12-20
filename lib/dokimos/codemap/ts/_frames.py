@@ -62,6 +62,11 @@ def _sender(body: SgNode, b: Bindings) -> FrameMessage | None:
     posts = body.find_all(pattern="$A.ref.current?.contentWindow?.postMessage($D,$A.origin)")
     if not frames or not active or not render or len(posts) != 1:
         return None
+    props = properties(render["PROPS"])
+    if props.keys() - {"ref", "className"} or len(props) != sum(
+        c.is_named() for c in render["PROPS"].children()
+    ):
+        return None
     post = posts[0]
     fields = _fields(post["D"])
     config = b.configs.get(frames["JSON"].text())
@@ -71,7 +76,7 @@ def _sender(body: SgNode, b: Bindings) -> FrameMessage | None:
         not config
         or render["A"].text() != active["A"].text()
         or render["F"].text() != frames["F"].text()
-        or not (ref := properties(render["PROPS"]).get("ref"))
+        or not (ref := props.get("ref"))
         or ref.text() != render["X"].text() + ".ref"
         or writes[active["A"].text()] != 1
         or writes[active["M"].text()]

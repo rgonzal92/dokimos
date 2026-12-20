@@ -14,6 +14,7 @@ class Applications:
         front = [key for key in roles if roles[key] == "frontend"]
         back = [key for key in roles if roles[key] == "backend"]
         self.pair = {front[0]: back[0]} if len(back) == len(front) == 1 else {}
+        self.schemas = {api: web for web, api in self.pair.items()}
         self.templates: dict[tuple[int, str | None], list[int]] = defaultdict(list)
         self.cache: dict[str, set[int]] = {}
         for i, s in state.nodes.items():
@@ -27,7 +28,8 @@ class Applications:
         repo = files[idx][0]
         targets = {i for i in pool if files[i][0] == repo}
         if not targets and kind != "operation":
-            targets = {i for i in pool if files[i][0] == self.pair.get(repo)}
+            other = self.pair.get(repo) or (self.schemas.get(repo) if kind == "input" else None)
+            targets = {i for i in pool if files[i][0] == other}
         if pool and not targets:
             self.state.links[idx].issues.append("unverified application for " + kind)
         return targets
