@@ -90,7 +90,7 @@ the same way when reading the saved map.
 
 **Context Packet**: A short briefing for a ticket, route, symbol or `--diff`
 base. It combines touched files, affected Pages, the code chain, Candidate
-Rules, Rules and Prerequisites, Intent Locators and open Findings. The chain
+Rules, Rules and Prerequisites, Intent Locators and active Findings. The chain
 identifies GraphQL queries, mutations and subscriptions. Candidate Rules include
 HTML input bounds. Rules and Prerequisites lists approved Requirements first,
 then other matched declarations, role and permission gates, feature flags,
@@ -177,7 +177,7 @@ the plan column name)
 a ticket check alone establishes neither relevance to **Ticket Scope** nor
 cause. _Avoid_: bug, issue
 
-**Finding Status** (planned): The latest verified state of a local **Finding**.
+**Finding Status**: The latest verified state of a local **Finding**.
 OPEN means a confirmed defect awaits verification of a fix, VERIFIED FIXED
 means every distinct affected behavior passed under the original failure
 conditions, and REOPENED means the same defect was confirmed again.

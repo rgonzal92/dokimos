@@ -177,8 +177,12 @@ sequence number and revision. A timeout leaves the check unresolved.
 Review results.
 
 - `/dokimos:findings` lists saved defects. Add words to search or an ID for
-  details. Use `/dokimos:findings --route /orders` for open Findings on one
-  Page. Add `--page 2` to continue when prompted.
+  its history. Use `/dokimos:findings --route /orders` for open and reopened
+  Findings on one page. Add `--page 2` to continue when prompted.
+  Confirmed observations can share an ID across pages. A matching title
+  alone leaves them separate. Verification needs fresh evidence for every
+  affected behavior on the corrected deployment. One confirmed recurrence
+  reopens the defect. Reading the report never changes its status.
 - `/dokimos:audit` reviews tool use, cache reuse and avoidable work in your
   latest run.
 - `/dokimos:debrief` prepares a redacted summary of Dokimos issues for you to
