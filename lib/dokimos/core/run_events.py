@@ -73,6 +73,10 @@ class GeneralQA(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     prerequisites: tuple[str, ...]
 
 
+def _known(value: str) -> bool:
+    return bool(ID.fullmatch(value) and value.lower() not in UNKNOWN_REVISIONS)
+
+
 class Deployment(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     source: Literal["visible", "history", "user"]
     observed_ms: int
@@ -86,16 +90,13 @@ class Deployment(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
             0 < self.observed_ms <= at
             and self.environment
             and self.environment == target
-            and ID.fullmatch(self.component)
-            and ID.fullmatch(self.revision)
+            and _known(self.component)
+            and _known(self.revision)
             and self.revision != build
-            and self.revision.lower() not in UNKNOWN_REVISIONS
         )
 
     def matches(self, target: str, correction: str, build: str, at: int) -> bool:
-        return bool(
-            self.current(target, build, at) and ID.fullmatch(correction) and self.correction == correction
-        )
+        return bool(self.current(target, build, at) and _known(correction) and self.correction == correction)
 
 
 Marker = tuple[str, str]
@@ -253,7 +254,7 @@ class Rollout(
     def linked(self, case: Case, fix: str) -> bool:
         linked = {p.component for p in self.components if p.correction == fix}
         parts = case.fix_components or case.dependencies
-        return bool(parts and ID.fullmatch(fix) and set(parts) <= linked)
+        return bool(parts and _known(fix) and set(parts) <= linked)
 
 
 class Intermittent(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_defaults=True):
