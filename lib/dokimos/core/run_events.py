@@ -256,6 +256,34 @@ class Rollout(
         return bool(parts and ID.fullmatch(fix) and set(parts) <= linked)
 
 
+class Intermittent(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_defaults=True):
+    frequency: str
+    trigger: str
+    impact: str
+    independence: str
+    threshold: int
+    rationale: str
+    generation: Marker
+    revision: str
+    target: str
+    value: str
+    visual: bool = True
+
+    def __post_init__(self) -> None:
+        details = (self.frequency, self.trigger, self.impact, self.independence, self.rationale)
+        if not all(s.strip() and s.isprintable() for s in details) or not 2 <= self.threshold <= 100:
+            raise ValueError
+        if not re.fullmatch(r"[1-9][0-9]{0,5}", self.generation[1]) or not self.target or not self.value:
+            raise ValueError
+
+    def number(self, offset: int) -> int:
+        return int(self.generation[1]) + offset
+
+    def bind(self, live: Live, revision: str, offset: int) -> Live:
+        readings = (*live.flags, (self.revision, revision), (self.generation[0], str(self.number(offset))))
+        return msgspec.structs.replace(live, flags=readings)
+
+
 class Decision(_AttemptEvent, tag="decision"):
     note: str
     confirmed_intent: Intent | None = None
@@ -271,6 +299,8 @@ class Decision(_AttemptEvent, tag="decision"):
     general: GeneralQA | None = None
     deployment: Deployment | None = None
     live: Live | None = None
+    intermittent: Intermittent | None = None
+    offset: int = 0
 
     def check_preparation(self) -> None:
         change = self.live and self.live.prepare
@@ -405,6 +435,8 @@ class Observation(
     errors_observed: tuple[str, ...] = ()
     live_checked: bool = False
     setting_result: tuple[Marker, ...] = ()
+    last_clean: tuple[str, str] | None = None
+    generation: int = 0
 
     def activity(self) -> set[str]:
         counts = self.counts or {}

@@ -52,13 +52,15 @@ async def _visible(node: ElementHandle) -> bool:
 
 
 class Checkpoint:
+    sampling = False
+    pending: bytes | None = None
     _target: tuple[Locator, ElementHandle] | None = None
     _series: tuple[str, str, int] | None = None
     _state: int | None = None
 
     def requested(self, cmd: Act, batch: Batch | None) -> bool:
         self._target = None
-        series = (cmd.run_id, batch.case, batch.attempt) if batch else None
+        series = (cmd.run_id, batch.case, 0 if self.sampling else batch.attempt) if batch else None
         repeat = series is not None and self._series == series
         self._series = series if cmd.screenshot or repeat else None
         return cmd.screenshot or repeat

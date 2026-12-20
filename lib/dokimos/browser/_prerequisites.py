@@ -1,9 +1,11 @@
 """Verify visible public labels without returning any page values."""
 
+import re
 from collections.abc import Callable
 
 import msgspec
 from playwright.async_api import Error, Locator
+from playwright.async_api import TimeoutError as BrowserTimeout
 
 from dokimos.browser._act import parse_selector
 from dokimos.browser._checkpoint import FIELDS
@@ -20,6 +22,10 @@ class UnsafeSession(ValueError):
 
 
 class Unavailable(ValueError):
+    pass
+
+
+class WaitTimeout(ValueError):
     pass
 
 
@@ -108,7 +114,24 @@ async def verify(
         raise Unavailable("Live Prerequisite missing, ambiguous or stale. Recheck this case.") from None
 
 
-async def confirm(view: Snapshot, live: Live, batch: Batch, step: MacroStep, route: str | None) -> None:
-    if not live.state or not live.prepare:
+async def wait_sample(view: Snapshot, live: Live, batch: Batch) -> None:
+    root = await view.live_root(batch.snapshot_id, batch.frame)
+    selector, number = live.flags[-1]
+    target = root.locator(selector).filter(has_text=re.compile(rf"^\s*{number}\s*$"))
+    try:
+        await target.wait_for(state="visible", timeout=1500)
+    except BrowserTimeout as exc:
+        raise WaitTimeout("Independent sample timed out.") from exc
+
+
+async def confirm(
+    view: Snapshot, live: Live, batch: Batch, step: MacroStep | None, route: str | None
+) -> None:
+    if not step:
+        return
+    if not live.prepare:
+        await verify(view, live, batch, step, route)
+        return
+    if not live.state:
         raise ValueError
     await verify(view, live, batch, msgspec.structs.replace(step, op="check"), route, result=True)

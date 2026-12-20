@@ -106,6 +106,9 @@ def timeline(start: Start, events: list[Event], case: Case) -> tuple[list[Rollou
             deployments.append(e)
             active = None
         elif isinstance(e, Decision) and e.case == case.id:
+            if active and e.offset:
+                active.decision = e
+                continue
             active = None
             if not start.started_ms or e.rule not in ("Prerequisite", "Preparation"):
                 active = Attempt(e, len(deployments))

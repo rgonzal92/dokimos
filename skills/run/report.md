@@ -376,6 +376,10 @@ write failure. Never edit the record directly.
    saved change without refilling. Never repeat the save. If the effect,
    confirmation or safe reopening is uncertain, keep the case BLOCKED.
 
+   For an intermittent symptom, plan independent Attempts before testing.
+   Follow `${CLAUDE_PLUGIN_ROOT}/skills/run/intermittent.md`. Repeating a
+   check against one unchanged sample cannot verify an intermittent fix.
+
    For planned repetitions of one nonvisual UI Check, keep the same case,
    Attempt, conditions and record. Use one check per fresh batch. Request
    `screenshot=true` on the first and final verification of each sequence,
