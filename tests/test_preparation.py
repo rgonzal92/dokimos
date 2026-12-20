@@ -197,7 +197,10 @@ async def test_shared_owner_has_no_standing_approval(
             assert record(start("run")) == 0
             assert record(DECISION | dict(live=LIVE | dict(prepare=CHANGE))) == 0
             assert record(BATCH) == 1
+            approve("save", capsys)
+            assert record(BATCH | dict(snapshot_id="s2", row="s2:e4")) == 1
             assert "save " in capsys.readouterr().err
+            assert record(BATCH) == 0
             assert session.page.url.endswith("/items/1")
         finally:
             client.close()
@@ -274,6 +277,8 @@ def test_preparation_rejects_untrusted_or_mismatched_authority(
         dict(after="Draft"),
     ):
         assert record(DECISION | dict(live=LIVE | dict(prepare=CHANGE | bad))) == 1
+    untrimmed = LIVE | dict(prepare=CHANGE | dict(after="Pending "))
+    assert record(DECISION | dict(expected="Pending ", live=untrimmed)) == 1
     assert record(DECISION | dict(rule="Current", live=LIVE | dict(prepare=CHANGE))) == 1
     assert record(DECISION | dict(live=LIVE | dict(prepare=CHANGE))) == 0
     assert record(BATCH | dict(record="different")) == 1
