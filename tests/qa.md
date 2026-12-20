@@ -122,7 +122,7 @@ ID for an unrelated case. A missing report has no review rows.
    states and verify the intervening interval change or navigation. A label
    describing the rule or a previous case's image cannot establish persistence.
    When D2 requires the same search filter, verify a successful `retained`
-   check on return. Matching rows alone cannot prove the masked field value.
+   check on return. Matching rows alone cannot prove that the field kept its value.
 4. Transcribe a reported Finding as `finding` with the matching defect ID
    or a distinct unsupported ID. Automation failures stay separate.
 

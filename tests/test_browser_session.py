@@ -790,7 +790,7 @@ async def test_checkpoint_shows_the_whole_nested_comparison(
         <header style="position:sticky;top:0;height:32px;background:red"></header>
         <div role="table" aria-label="Comparison"
             style="margin-block:500px;background:lime;width:640px;height:180px">
-            <input value="private" style="width:120px;height:24px;box-sizing:border-box">
+            <input value="private" style="width:120px;height:24px;box-sizing:border-box;border-radius:0">
         </div>`""")
     _, scope = frame_scopes(await app.snapshot())
     target = Step(op, "role:table:Comparison", "visible" if op == "check" else msgspec.UNSET, scope)
@@ -816,7 +816,7 @@ async def test_checkpoint_shows_the_whole_nested_comparison(
     }""",
         image,
     )
-    assert pixels == [640 * 180 - 120 * 24, 120 * 24]
+    assert pixels == [640 * 180 - 120 * 24, 0]
 
     await page.evaluate("""document.body.insertAdjacentHTML('beforeend',
         '<div style="position:fixed;inset:0 0 50% 0;background:red"></div>')""")
@@ -917,12 +917,13 @@ async def test_oversized_comparison_needs_two_read_only_checkpoints(
         assert "## C0 PASS" in capsys.readouterr().out
 
 
-async def test_masked_choices_and_visible_selection(app: Harness) -> None:
+async def test_original_screenshots_and_private_snapshot_values(app: Harness) -> None:
     assert (await app.act([HOME])).ok
     page = app.page
     await page.set_content("""
         <style>body {margin:0} input,div,iframe,select{display:block;width:180px;height:36px}</style>
         <input type="date" value="2026-01-01">
+        <input type="search" value="North">
         <input type="password" value="masked-sentinel">
         <div role="combobox" autocomplete="on" aria-expanded="false"></div>
         <div contenteditable></div>
@@ -935,29 +936,11 @@ async def test_masked_choices_and_visible_selection(app: Harness) -> None:
     assert "West" in tree and "[selected=True]" in tree
     result = await app.act([Step("wait", "css:select")], screenshot=True)
     assert result.ok and result.screenshot_path and "sentinel" not in str(result)
-    # Decode the actual PNG with the browser, without adding an image library.
-    image = base64.b64encode(Path(result.screenshot_path).read_bytes()).decode()
-    masked = await page.evaluate(
-        """async png => {
-        const img = new Image();
-        img.src = 'data:image/png;base64,' + png;
-        await img.decode();
-        const canvas = document.createElement('canvas');
-        canvas.width = img.width; canvas.height = img.height;
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(img, 0, 0);
-        return Array.from(document.body.children, el => {
-            const {x,y} = el.getBoundingClientRect();
-            const [r,g,b] = ctx.getImageData(x+24,y+18,1,1).data;
-            return r===255 && g===0 && b===255;
-        });
-    }""",
-        image,
-    )
-    assert masked == [True, True, True, True, True, False]
+    original = await page.screenshot()
+    assert Path(result.screenshot_path).read_bytes() == original
     failure = await app.act([Step("wait", "css:input")])
     assert not failure.ok and failure.screenshot_path and "sentinel" not in str(failure)
-    assert Path(failure.screenshot_path).read_bytes() == Path(result.screenshot_path).read_bytes()
+    assert Path(failure.screenshot_path).read_bytes() == original
 
 
 async def test_validation_cannot_prove_retention(app: Harness) -> None:

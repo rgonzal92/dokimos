@@ -213,7 +213,7 @@ write failure. Never edit the record directly.
    For safe visual proof end the batch with a unique `wait` or UI Check and
    `screenshot=true`. Dokimos can center that target within the scroll limit
    and checks its visibility through the frames around capture.
-   Reuse automatic failure captures. Keep original masks. Never request a
+   Reuse automatic failure captures. Keep original images private. Never request a
    picture with a Field State Check or replay a trigger for evidence.
 
    For comparisons, inspect the screenshot and verify every claimed value

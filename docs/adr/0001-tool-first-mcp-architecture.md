@@ -89,3 +89,12 @@ The `graphql_during_load` count marks those starts so even a successful
 background poll cannot satisfy a required operation. Verify the intended
 operation independently. Requests that started outside the batch stay
 unassigned. No later check can repair missing evidence.
+
+## Amendment on original browser screenshots
+
+Keep the original viewport PNG on successful checks and automatic failure
+captures. A tester can compare what appeared in a field with the surrounding
+page. The browser controls how password fields render. Every visible value
+can appear in the image. Keep the existing private storage, sign-in stops,
+Field State restrictions and separate protections for text output. A
+persistence check still needs the same control verified on return.

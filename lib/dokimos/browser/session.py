@@ -282,9 +282,7 @@ class LivePage:
 
     async def _screenshot(self, run_id: str, error: str | None) -> str | None:
         with suppress(Error, OSError, ValueError):
-            fields = "input, textarea, [contenteditable], [autocomplete]"
-            masks = [frame.locator(fields) for frame in self.page.frames]
-            png = await self.page.screenshot(mask=masks)
+            png = await self.page.screenshot()
             if not self._monitor.pending_401 and not self.health_error(check_tab=False):
                 return await asyncio.to_thread(save_png, run_id, "fail" if error else "step", png)
         return None

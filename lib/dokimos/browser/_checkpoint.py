@@ -1,4 +1,4 @@
-"""Keep a masked browser checkpoint tied to the verified live control."""
+"""Keep a browser checkpoint tied to the verified live control."""
 
 import asyncio
 from collections.abc import AsyncIterator

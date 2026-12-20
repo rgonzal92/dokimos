@@ -105,7 +105,7 @@ A conflict blocks that expectation. An observed pass cannot settle it.
 - In headless checks a manual report cannot establish the agent's actual result.
   Never request another export, sign-in or mode change for proof. Keep values
   and files local.
-- Live masked captures are independent of the map. Eligible runtime failures
+- Original browser screenshots are independent of the map. Eligible runtime failures
   attempt one even if unrequested. Early rejection, expiry or a write failure
   can leave none. Fresh snapshots combine the live tree and cached names. Paging
   reuses rows. A source hint can use the known Page frame. UI Checks cannot
