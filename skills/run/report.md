@@ -46,13 +46,21 @@ write failure. Never edit the record directly.
    A label stating the rule cannot prove it holds across states.
    Use `false` for a single state only.
 
-   Add `"protected":true` when a case needs a specific eligible record,
-   a role-dependent control, a prerequisite flag or setting, or independent
-   proof of hidden comparison inputs. Use the live checks in step 2.
-   A displayed value, locally selected filter or returned row under test
-   alone remains an ordinary check. Never require the expected result as
-   a prerequisite. Every case still needs the initial identity and readiness
-   review.
+   Decide what needs independent verification **before** writing start.
+   Check sign-in, account, Agency, role, frame and readiness for every case.
+   Never require the expected result as a prerequisite.
+
+   - For an ordinary read of a report, local filter or returned row, omit
+     `protected`. A visible condition of the result belongs in the assertion.
+     For example, when comparing totals under a displayed time window,
+     verify the displayed condition in both images alongside the same row.
+     Recheck it before each dependent action. Block on missing or changed
+     conditions. A displayed condition cannot prove a saved setting.
+   - Add `"protected":true` for a specific eligible record, role-dependent
+     control, prerequisite flag or setting, hidden comparison or preparation.
+     For example, proving that a report uses the account's configured time
+     window requires independent proof of that setting. Use the live checks
+     in step 2. Never downgrade a protected case to bypass missing evidence.
 
    Before recording the scope, identify cases that depend on a shared
    change or more than one deployed component. For multiple components
