@@ -16,7 +16,8 @@ write failure. Never edit the record directly.
    criteria and Pages independent of plan edits. Use an empty ticket for ticketless work.
    Include evidence for Exclusions and unresolved Gaps, questions and next actions.
    Put planned observations such as signed-in role, Agency and active filters
-   in Prerequisites. If still unknown after checking, keep the Gap open.
+   in Prerequisites. Keep observed sign-in separate from the required
+   role and Agency. Review each independently. Keep missing requirements open.
    Use only the keys shown below for `start` and its cases. Omit `note` and
    `plan`. Every entry in a case's `criteria` or `pages` list must match a
    string in the corresponding top-level list exactly. Use unique entries
@@ -109,7 +110,7 @@ write failure. Never edit the record directly.
    visible, hidden, disabled, enabled, checked, unchecked, pressed, expanded,
    readonly, editable, `count=<N>` or exact visible `text=<expected>` outside
    fields. Never use `text=` on a dropdown or other form field. Use simple
-   CSS only. For multiword labels use a listed Ref or named role.
+   CSS only. Avoid attribute selectors. For labels use a listed Ref or named role.
    The values valid, invalid and retained require
    the exact non-sensitive control filled in this run.
 

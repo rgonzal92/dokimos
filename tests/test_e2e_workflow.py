@@ -481,6 +481,7 @@ def test_research_before_browser_use(skill: str) -> None:
         ):
             assert part in before
     else:
+        assert "Compare creation and run timestamps in the same time zone" in before
         assert "Gaps" in before
         assert "skills/run/plan-format.md" in before and "The plan grants no approval" in before
         assert before.index(".dokimos/plans/") < note and "Never refresh the map" in before
