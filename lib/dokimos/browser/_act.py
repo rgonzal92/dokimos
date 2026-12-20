@@ -1,4 +1,4 @@
-"""Validate browser action batches and save their masked screenshots."""
+"""Validate browser action batches and save their original screenshots."""
 
 import re
 from collections.abc import Awaitable, Callable

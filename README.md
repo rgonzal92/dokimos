@@ -122,6 +122,10 @@ A UI Check can verify a live control and save screenshot and error evidence in
 one browser call. A failed check stops the remaining steps. Text checks exclude
 form values.
 
+**Screenshots save everything visible in the browser**, including form
+values, on both success and failure. Dokimos saves the original image.
+Use fictional data and review images before sharing them.
+
 Both `/dokimos:test` and `/dokimos:run` save any suggestions you confirm or
 correct in the original plan. Only those rows change. Later runs reuse your
 answers. You still control which actions can change staging.
