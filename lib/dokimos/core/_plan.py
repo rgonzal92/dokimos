@@ -1,0 +1,122 @@
+"""Read-only risk selection before writing a Test Plan or starting a run."""
+
+from typing import Literal
+
+import msgspec
+
+from dokimos.core.build import running_build
+from dokimos.core.config import load_config
+from dokimos.core.run_events import ID, UNKNOWN_REVISIONS, Deployment, Intent
+from dokimos.core.sanitize import shown
+
+_INTENT = {
+    "rule": "CHECK BEHAVIOR",
+    "symptom": "REPRODUCE",
+    "unknown": "UNCONFIRMED",
+}
+
+
+class _Check(msgspec.Struct, forbid_unknown_fields=True):
+    page: str
+    risk: str
+    conditions: str
+    checkpoint: str
+
+    def key(self) -> tuple[str, ...]:
+        return self.page, self.risk, self.conditions, self.checkpoint
+
+
+class _Assertion(_Check):
+    file: str
+    line: int
+    revision: str
+
+
+class _Candidate(_Check):
+    id: str
+    priority: Literal["P0", "P1", "P2", "P3"]
+    source: str
+    basis: Literal["rule", "symptom", "unknown"]
+    deployment: Deployment | None = None
+    deployment_fix: str = ""
+    goal: Intent | None = None
+    assertion: _Assertion | None = None
+    outside: Literal["unit", "API", "manual"] | None = None
+    expand: str = ""
+    required: bool = False
+
+    def coverage(self) -> str:
+        proof = self.assertion
+        if (
+            not proof
+            or not proof.file.strip()
+            or proof.line < 1
+            or proof.revision.strip().lower() in {"", *UNKNOWN_REVISIONS}
+        ):
+            return "unknown"
+        if proof.page != self.page or proof.risk != self.risk:
+            return "unrelated"
+        return "full" if proof.key() == self.key() else "partial"
+
+
+class Plan(msgspec.Struct, forbid_unknown_fields=True, tag="plan", tag_field="kind"):
+    mode: Literal["regression", "smoke", "bug-hunt"]
+    cases: list[_Candidate]
+    progress: dict[str, str] = {}
+    stop: Literal["equivalent", "unrelated", "limit", "safety"] | None = None
+
+    def slot(self, c: _Candidate, slots: dict[str, str], progress: bool) -> str:
+        hunt = self.mode == "bug-hunt"
+        key = c.page if hunt else c.id
+        if key in slots:
+            return slots[key]
+        if self.mode == "smoke" and c.priority > "P1":
+            return "Gap smoke priority"
+        initial, maximum = {"bug-hunt": (10, 15), "regression": (20, 24), "smoke": (7, 7)}[self.mode]
+        if len(slots) >= maximum:
+            return "Gap cap"
+        if len(slots) < initial:
+            slots[key] = "selected"
+        elif self.stop:
+            return f"Gap {self.stop}"
+        elif not progress:
+            return "Gap no progress"
+        elif not c.expand.strip():
+            return "Gap reason"
+        else:
+            slots[key] = "expanded"
+        return slots[key]
+
+    def select(self, at: int) -> str:
+        target = load_config().app.base_url if any(c.deployment for c in self.cases) else ""
+        lines = []
+        slots: dict[str, str] = {}
+        progress = False
+        seen: dict[tuple[str, ...], str] = {}
+        for c in sorted(self.cases, key=lambda c: (c.priority, not c.required, c.coverage() == "full")):
+            if not ID.fullmatch(c.id) or shown(c.id) != c.id:
+                raise ValueError
+            if not all(item.strip() for item in (*c.key(), c.source)):
+                raise ValueError
+            deployed = (
+                c.deployment
+                and ID.fullmatch(c.deployment.revision)
+                and c.deployment.matches(target, c.deployment_fix, running_build(), at)
+            )
+            intent = c.goal or ("VERIFY FIX" if deployed else _INTENT[c.basis])
+            blocked = intent == "VERIFY FIX" and not deployed
+            key = intent, *c.key(), c.outside or ""
+            first = seen.setdefault(key, c.id)
+            if first != c.id:
+                disposition = f"duplicate {first}"
+            elif c.outside:
+                disposition = f"outside {c.outside}"
+            else:
+                disposition = self.slot(c, slots, progress)
+                if disposition == "selected" and self.progress.get(c.id, "").strip():
+                    progress = True
+            line = f"{c.id} | {intent} | {c.coverage()} | {disposition}"
+            lines.append(line + (" | BLOCKED deployment" if blocked else ""))
+        if self.mode == "smoke" and len(slots) < 3:
+            lines.append("Gap fewer than 3 distinct smoke checks")
+        return "\n".join(lines)

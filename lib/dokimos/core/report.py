@@ -11,6 +11,7 @@ from pathlib import Path
 import msgspec
 
 from dokimos.core import SettingsError
+from dokimos.core._plan import Plan
 from dokimos.core.build import running_build
 from dokimos.core.config import load_config
 from dokimos.core.files import safe_file
@@ -393,12 +394,21 @@ def fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return dict(pairs)
 
 
+def _decode_record(record: str) -> Input | Plan:
+    if len(record.encode()) > LIMIT:
+        raise ValueError
+    event: Input | Plan = msgspec.convert(json.loads(record, object_pairs_hook=fields), type=Input | Plan)
+    return event
+
+
 def report(run: str, record: str | None, review: Callable[[list[Event], Input], None]) -> int:
-    event = None
-    if record is not None:
-        if len(record.encode()) > LIMIT:
+    event = _decode_record(record) if record is not None else None
+    if isinstance(event, Plan):
+        if not ID.fullmatch(run):
             raise ValueError
-        event = msgspec.convert(json.loads(record, object_pairs_hook=fields), type=Input)
+        unique([c.id for c in event.cases])
+        print(fence(event.select(time.time_ns() // 1_000_000), LIMIT, LIMIT))
+        return 0
     if isinstance(event, Assessment) and event.confirmation:
         if event.confirmation.build:
             raise ValueError
