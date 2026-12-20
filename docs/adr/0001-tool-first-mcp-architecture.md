@@ -76,3 +76,14 @@ and actual text. Failure stops the batch and triggers its usual screenshot. A
 passing batch needs `screenshot=true` for Case Evidence. Both paths keep the
 Passive Monitor counts. When a tree is needed, `snapshot=true` accepts the same
 `find` and `scope` as `browser_snapshot`.
+
+## Amendment on frame startup
+
+During a batch the monitor waits for allowed documents and child frame
+DOMContentLoaded within the existing two-second settling deadline. An
+unfinished load records `frame_load_incomplete` and blocks that attempt.
+GraphQL requests during startup still receive the usual response checks.
+The `graphql_during_load` count marks those starts so even a successful
+background poll cannot satisfy a required operation. Verify the intended
+operation independently. Requests that started outside the batch stay
+unassigned. No later check can repair missing evidence.

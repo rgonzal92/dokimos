@@ -51,13 +51,19 @@ class _Request:
 
 class Monitor:
     def __init__(
-        self, page: pw.Page, app: App, *, testing: bool = False, clock: Callable[[], float] = time.time
+        self,
+        page: pw.Page,
+        app: App,
+        *,
+        testing: bool = False,
+        clock: Callable[[], float] = time.time,
+        monotonic: Callable[[], float] = time.monotonic,
     ):
         self.app, self._page = app, page
         self.phase = "idle, no action started"
         self.expiry = self.pending_401 = ""
         self._verify_401 = testing
-        self._clock = clock
+        self._clock, self._now = clock, monotonic
         self.stopped = self._closed = self._popup_pending = False
         self._errors: deque[str] = deque(maxlen=30)
         self._pending: set[pw.Request] = set()
@@ -65,11 +71,13 @@ class Monitor:
         self._reading: set[pw.Request] = set()
         self._background: set[pw.Request] = set()
         self._loading_frames: set[pw.Frame] = set()
+        self._documents: set[pw.Request] = set()
+        self._opening = False
         self._active: dict[pw.Request, _Request] = {}
         self._counts = self._empty()
         self._reasons: Counter[str] = Counter()
         self._unassigned: Counter[str] = Counter()
-        self._executing, self._last = not testing, time.monotonic()
+        self._executing, self._last = not testing, monotonic()
         self._changed = asyncio.Event()
         self._watched_context: pw.BrowserContext | None = None
         self._windows: pw.CDPSession | None = None
@@ -121,6 +129,7 @@ class Monitor:
             self.expire("login navigation")
         elif self._executing and frame != self._page.main_frame and self.app.allowed(frame.url):
             self._loading_frames.add(frame)
+            self._opening = True
             self._changed.set()
 
     async def _dialog(self, dialog: pw.Dialog) -> None:
@@ -257,25 +266,33 @@ class Monitor:
         assigned = self._executing and (previous is None or previous in self._owned)
         if assigned:
             self._owned.add(request)
+            if request.resource_type == "document" and self.app.allowed(request.url):
+                self._documents.add(request)
+                self._changed.set()
         self._active[request] = _Request(graph)
         if fetch:
             self._pending.add(request)
             if not assigned:
                 self._background.add(request)
-            self._last = time.monotonic()
+            self._last = self._now()
             self._changed.set()
         if graph:
             if assigned:
                 self._counts["graphql_incomplete"] += 1
+                if self._opening or self._documents:
+                    self._report("graphql_during_load")
             else:
                 self._unassigned["unassigned_graphql"] += 1
 
     def _end(self, request: pw.Request) -> None:
         state = self._active.pop(request, None)
+        if request in self._documents:
+            self._documents.remove(request)
+            self._changed.set()
         if request in self._pending:
             self._pending.remove(request)
             self._background.discard(request)
-            self._last = time.monotonic()
+            self._last = self._now()
             self._changed.set()
         if not state:
             return
@@ -352,25 +369,35 @@ class Monitor:
             )
 
     async def settle(self) -> None:
-        start = time.monotonic()
+        start = self._now()
         deadline = start + 2.0
         while True:
-            now = time.monotonic()
+            now = self._now()
             remaining = deadline - now
             if remaining <= 0:
+                if self._documents or self._loading_frames:
+                    self._report("frame_load_incomplete")
                 return
             self._changed.clear()
             if self._loading_frames:
                 frame = self._loading_frames.pop()
-                with suppress(pw.Error):
+                try:
                     await frame.wait_for_load_state("domcontentloaded", timeout=remaining * 1000)
-                    self._last = time.monotonic()
+                except pw.Error:
+                    if not frame.is_detached():
+                        self._report("frame_load_incomplete")
+                self._last = self._now()
                 continue
-            if self._popup_pending or not self._owned.isdisjoint(self._pending | self._reading):
+            if (
+                self._documents
+                or self._popup_pending
+                or not self._owned.isdisjoint(self._pending | self._reading)
+            ):
                 timeout = remaining
             else:
                 quiet_left = 0.05 - (now - max(start, self._last))
                 if quiet_left <= 0:
+                    self._opening = False
                     return
                 timeout = min(remaining, quiet_left)
             with suppress(TimeoutError):
@@ -379,6 +406,8 @@ class Monitor:
     def drain(self) -> tuple[tuple[str, ...], dict[str, int]]:
         self._executing = False
         self._loading_frames.clear()
+        self._documents.clear()
+        self._opening = False
         pending = 0
         for request in self._pending.intersection(self._owned):
             state = self._active[request]

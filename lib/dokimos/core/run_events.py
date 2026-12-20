@@ -110,6 +110,16 @@ class Observation(
     error: str | None
     errors_observed: tuple[str, ...] = ()
 
+    def activity(self) -> set[str]:
+        counts = self.counts or {}
+        kinds = {k for k, n in counts.items() if n} - {"graphql_checked", "graphql_during_load"}
+        if "graphql_incomplete" in kinds:
+            kinds = {k for k in kinds if k == "incomplete_requests" or not k.startswith("incomplete_")}
+        checked = counts.get("graphql_checked", 0) - counts.get("graphql_during_load", 0)
+        if self.began.binding.graphql_required and checked <= 0:
+            kinds.add("graphql_incomplete")
+        return kinds
+
 
 class Fault(_AttemptEvent, tag="fault"):
     category: Literal["automation", "environment", "unknown", "safety", "independent"]

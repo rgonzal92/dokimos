@@ -35,6 +35,7 @@ MAX_RUN = 4 * 1024 * 1024
 BATCH_PREFIX = "b."
 READ_ONLY = {"goto", "wait", "check", "scroll", "field_state"}
 RECOVERABLE = {"preflight", "wait_timeout", "cropped"}
+INCOMPLETE = {"graphql_incomplete", "frame_load_incomplete"}
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 
 
@@ -264,16 +265,6 @@ def journal(
         yield events, append
 
 
-def activity(o: Observation) -> set[str]:
-    counts = o.counts or {}
-    kinds = {k for k, n in counts.items() if n and k != "graphql_checked"}
-    if "graphql_incomplete" in kinds:
-        kinds = {k for k in kinds if k == "incomplete_requests" or not k.startswith("incomplete_")}
-    if o.began.binding.graphql_required and not counts.get("graphql_checked"):
-        kinds.add("graphql_incomplete")
-    return kinds
-
-
 def needs_review(kind: str) -> bool:
     return kind in ("console", "page") or kind.startswith("unassigned_")
 
@@ -283,8 +274,8 @@ def complete(o: Observation, a: Assessment) -> bool:
     required = {"console", "page", "http", "graphql_checked", "graphql_errors", "graphql_incomplete"}
     if o.began.binding.revision.lower() in ("unknown", "pending", "unverified"):
         return False
-    kinds = activity(o)
-    if not required <= counts.keys() or o.duration_ms < 0 or "graphql_incomplete" in kinds:
+    kinds = o.activity()
+    if not required <= counts.keys() or o.duration_ms < 0 or INCOMPLETE & kinds:
         return False
     if not a.explanation.strip() and not all(map(needs_review, kinds)):
         return False
@@ -375,8 +366,8 @@ def gaps(start: Start, events: list[Event]) -> list[str]:
                 pending[f"Unexplained reset activity at entry {entry}"] = None
         elif isinstance(e, Observation):
             b = e.began.binding
-            for kind in sorted(activity(e)):
-                if needs_review(kind) or kind == "graphql_incomplete" or (b.case, b.attempt) not in explained:
+            for kind in sorted(e.activity()):
+                if needs_review(kind) or kind in INCOMPLETE or (b.case, b.attempt) not in explained:
                     pending[f"{kind} in {b.batch}"] = None
     return list(pending)
 
