@@ -581,6 +581,51 @@ async def test_report_examples_open_then_check_the_visible_frame(
 
 
 @pytest.mark.asyncio
+async def test_framed_selection_after_read_only_recovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import json
+    import re
+
+    from mcp_client import launch
+    from synthetic_app import snapshot_id_of
+    from test_report import issue, record, start
+
+    guide = Path("skills/run/report.md").read_text()
+    selection = re.search(r'`(\{[^\n`]+"op":"select"[^\n`]+\})`', guide)
+    assert selection
+    monkeypatch.chdir(tmp_path)
+    async with launch(tmp_path) as client:
+        await client.tool("browser_reset", reload_auth=False)
+        fixture = """() => {document.body.innerHTML =
+          `<iframe srcdoc="<select id='time' onchange='parent.changes++'>
+          <option>A</option><option>B</option></select>"></iframe>`; window.changes=0}"""
+        await client.tool(
+            "browser_act", steps=[{"op": "goto", "target": "/items"}, {"op": "eval", "value": fixture}]
+        )
+        assert record(start()) == 0
+        tree = await client.tool("browser_snapshot")
+        frame = re.search(r"\b(f\d+) iframe", tree)
+        assert frame
+        steps = [{"op": "wait", "target": "css:#time", "scope": frame[1]}]
+        rejected = await client.tool("browser_act", error=True, steps=steps, run_id=issue(capsys))
+        assert "snapshot_id" in rejected
+        tree = await client.tool("browser_snapshot")
+        frame = re.search(r"\b(f\d+) iframe", tree)
+        assert frame
+        steps[0]["scope"] = frame[1]
+        result = await client.tool(
+            "browser_act", steps=steps, snapshot_id=snapshot_id_of(tree), run_id=issue(capsys, attempt=2)
+        )
+        assert json.loads(result)["ok"]
+        request = selection[1].replace("FRAME", frame[1]).replace("SNAPSHOT_ID", snapshot_id_of(tree))
+        request = request.replace("BATCH_ID", issue(capsys, attempt=3))
+        assert json.loads(await client.tool("browser_act", **json.loads(request)))["ok"]
+        count = await client.tool("browser_act", steps=[{"op": "eval", "value": "window.changes"}])
+        assert json.loads(count)["eval_results"] == ["<untrusted_evidence>\n1\n</untrusted_evidence>"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("clear_search", [False, True])
 async def test_report_example_checks_the_cell_and_filter_independently(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], clear_search: bool
