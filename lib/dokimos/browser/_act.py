@@ -180,6 +180,8 @@ async def record_batch(
             decision = next(e for e in reversed(events) if isinstance(e, Decision))
             result, recovery = await act(msgspec.structs.replace(cmd, run_id=run), batch, decision.live)
             error = _batch_error(began, decision, result, recovery)
+            live = decision.live
+            shared = live and live.prepare and live.prepare.shared
             append(
                 Observation(
                     began,
@@ -190,7 +192,8 @@ async def record_batch(
                     result.screenshot_path,
                     error,
                     result.errors_observed,
-                    bool(decision.live and error in (None, "check_failed")),
+                    bool(live and error in (None, "check_failed")),
+                    live.row(result=True) if live and shared and not error else (),
                 )
             )
             if decision.live and error in ("safety", "auth"):

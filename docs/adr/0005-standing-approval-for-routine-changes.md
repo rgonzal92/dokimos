@@ -56,3 +56,14 @@ state on the same record and check the conditions again for dependent
 work. If the outcome is uncertain, preserve a safe reference and show
 the outstanding cleanup. Never infer a retry or permission to undo.
 Restoration requires its own approval and a verified original change.
+
+## Shared settings
+
+A shared change can affect other users, so require a separate personal
+grant even for a routine save. Limit automation to public staging display
+switches with a confirmed application contract. The application must
+reject a stale version at write time and supply a new version and a
+unique success receipt. A reread of the same value cannot distinguish an
+untouched setting from one changed twice. Confirm ownership before an
+approved restore and verify its result. Otherwise leave recovery to the
+user. Dependent checks require fresh evidence after either change.

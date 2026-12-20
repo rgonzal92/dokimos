@@ -474,6 +474,33 @@ Never infer deletion or automatically undo or repeat a change. On conflict,
 interruption or missing confirmation preserve the redacted reference and
 outstanding cleanup. Apply all existing stops.
 
+## Shared settings
+
+Automate only a public On/Off display setting on staging. Require the user
+to confirm the application's contract before approving each effect. Its
+server must reject stale versions at write time, advance the version by
+one without reuse, and return a unique receipt for this operation only on
+success. A visible value or version alone cannot establish this. If unsure,
+leave it unchanged. Never automate production, permissions or security
+controls. No Standing Approval applies.
+
+List the setting alias in each dependent case's `shared` array at start.
+Use Preparation above with user designation, a visible `ready` label
+containing “Staging”, the setting name as `identity`, and its original
+`state`. Show the exact Agency, name, change, version and cleanup for
+approval. For example, for Compact rows currently Off, add this to `prepare`.
+
+`"shared":{"protection":"staging-display-cas","version":["#version","v7"],"receipt":["#receipt","initial"],"operation":"apply"}`
+
+Require one visible row button named `Compact rows On v7 apply` with that
+exact text, value, version and application-issued operation ID. Use only
+public labels, save or edit effects and `cleanup` of `restore`. Verify
+`setting_result` and recheck all four markers in `live.settings` for every
+dependent action. For a separately approved restore use the verified version
+and receipt and a new operation ID. Recheck prerequisites after either
+change. On conflict or interruption keep the batch reference for manual
+recovery. Never retry. Continue independent cases unless a stop applies.
+
 ## Read-only recovery
 
 Render `report RUN` without `--record`. Confirm the failed batch ID and
