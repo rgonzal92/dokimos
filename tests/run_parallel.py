@@ -33,15 +33,22 @@ GROUPS: dict[str, Args] = {
         "tests/test_context_packet.py",
         "tests/test_core_and_budgets.py",
         "tests/test_codemap_sync.py",
+        "tests/test_finding_history.py",
+        "tests/test_prerequisites.py",
     ),
     "D": (
         "tests/test_map_accuracy.py",
         "tests/test_offline_planning.py",
         "tests/test_parallel_runner.py",
+        "tests/test_finding_status.py",
+        "tests/test_preparation.py",
     ),
     "E": (
         "tests/test_knowledge.py",
         "tests/test_source_tracing.py",
+        "tests/test_shared_settings.py",
+        "tests/test_deployment.py",
+        "tests/test_intermittent.py",
     ),
 }
 HOSTED_ORDER = ("B", "A1", "A2", "A3", "D", "A4", "E", "A5")
@@ -88,7 +95,7 @@ def selections(
     browsers = {name: (BROWSER, f"--dokimos-browser-group={name}") for name in BROWSER_GROUPS}
     last = {"C": tuple(f"--ignore={name}" for name in files)}
     if hosted:
-        # Pair Chrome workers with non-browser workers so each CI runner warms Chrome before M or C.
+        # Each CI runner warms Chrome before the timed checks in M or C.
         pool = {**browsers, **groups}
         ordered = [name for name in HOSTED_ORDER if name in pool]
         ordered.extend(name for name in pool if name not in ordered)
