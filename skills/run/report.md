@@ -15,6 +15,8 @@ write failure. Never edit the record directly.
    unselected rows. Select every case for ticket verification. Keep all original
    criteria and Pages independent of plan edits. Use an empty ticket for ticketless work.
    Include evidence for Exclusions and unresolved Gaps, questions and next actions.
+   Put planned observations such as signed-in role, Agency and active filters
+   in Prerequisites. If still unknown after checking, keep the Gap open.
    Use only the keys shown below for `start` and its cases. Omit `note` and
    `plan`. Every entry in a case's `criteria` or `pages` list must match a
    string in the corresponding top-level list exactly. Use unique entries
@@ -288,7 +290,13 @@ write failure. Never edit the record directly.
    and questions use their exact original text and cite the answer, e.g.
    `{"kind":"review","resolved":["Which role?"],"evidence":"User confirmed Viewer"}`.
 
-5. Omit `--record` and its argument to render Markdown for recovery or the final
+5. Revisit every initial Gap and question before the final report. For a
+   previously unknown fact now directly observed, record a review with its
+   exact text and the batch ID that proves it. A displayed setting cannot
+   establish its source. An observed role cannot supply a required role or
+   permission. Preserve unresolved scope, coverage and conflicting evidence.
+
+   Omit `--record` and its argument to render Markdown for recovery or the final
    response. Report its totals and verdicts unchanged. Only test grades a ticket.
    State observed limits for hunts. Do not rerun actions or update Findings
    when rendering. Read legacy Markdown directly without regrading.

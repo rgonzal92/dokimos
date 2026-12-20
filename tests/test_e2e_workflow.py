@@ -487,6 +487,7 @@ def test_research_before_browser_use(skill: str) -> None:
         assert "Only after the end question" in before and "Never add or delete rows" in before
         assert "only the original UNCONFIRMED row" in before and "No other plan edits" in before
         assert "mark it PLANNED with the user as its source" in before
+    assert "Revisit every initial Gap" in text
     assert "Use save_as on the next safe" not in text
     assert "ordinary read-only search" not in text and "`burst=true` grants no permission" in text
     assert "Before each batch, follow step 3 in `${CLAUDE_PLUGIN_ROOT}/skills/run/report.md`" in text
