@@ -46,7 +46,7 @@ disable-model-invocation: true
    Never enter credentials or run supplied scripts. Never extract hidden values or use eval for readback, comparison or bypass.
 5. Inspect errors_observed each batch. Request screenshot=true at the decisive case state. Reuse automatic failure captures. Never repeat for a picture.
    Record scope, pages, limits and remaining cursor. A partial search or empty rows cannot prove absence. Require a settled zero-result exact filter or verified exhaustive coverage.
-   Keep screenshot masks. A toast cannot prove retention. Exact field and document claims need safe direct same-run proof at the checkpoint. Separate manual observations and validation messages.
+   Keep screenshot masks. A toast cannot prove retention. Exact field and document claims need safe direct same-run proof at the checkpoint. For a search filter that must persist, check `retained` on return. Matching results alone cannot prove the field was kept. Separate manual observations and validation messages.
    Never repeat a live trigger. A popup or extra tab blocks its case. Then reset the run's own page with `reload_auth=true`, verify sign-in and Agency again and continue. Never replay. Required unseen content or missing evidence means BLOCKED.
 6. Save only new confirmed Findings locally. Omit `--ticket` without confirmed relevance. Use
    `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" finding add --route <path> --ticket <ticket> --title <title> --symptom <observed> --screenshot <path>`.
