@@ -192,7 +192,7 @@ def _observation(
     error = _batch_error(began, d, result, recovery)
     live = d.live
     checked = bool(live and error in (None, "check_failed"))
-    return Observation(
+    obs = Observation(
         began,
         elapsed // 1_000_000,
         result.steps_completed,
@@ -205,6 +205,19 @@ def _observation(
         live.row(result=True) if live and live.prepare and live.prepare.shared and not error else (),
         generation=d.intermittent.number(d.offset) if checked and d.intermittent else 0,
     )
+    if (
+        error == "check_failed"
+        and not live
+        and 0 <= obs.completed < len(began.ops) - 1
+        and began.ops[obs.completed] == "check"
+        and set(began.ops) <= {"check", "wait"}
+        and obs.screenshot
+        and obs.has_counts()
+        and not obs.errors_observed
+        and not obs.activity()
+    ):
+        obs.error = "partial_check_failed"
+    return obs
 
 
 async def _run(

@@ -553,6 +553,8 @@ def test_research_before_browser_use(skill: str) -> None:
         "verify the displayed condition in both images",
         "A displayed condition cannot prove a saved setting",
         "Never downgrade a protected case",
+        "Never concatenate cells",
+        "`partial_check_failed` means an assertion stopped a batch",
         "a count that always uses the same snapshot",
         "capture both states in the same case and Attempt",
         "Before any trigger, use only `check` or `wait` in the first batch",

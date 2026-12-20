@@ -255,6 +255,8 @@ write failure. Never edit the record directly.
    readonly, editable, `count=<N>` or exact visible `text=<expected>` outside
    fields. Never use `text=` on a dropdown or other form field. Use simple
    CSS only. Avoid attribute selectors. For labels use a listed Ref or named role.
+   Check table values on individual cells. Never concatenate cells for a
+   whole-row `text=` check. Use `visible` on the row Ref for the image.
    The values valid, invalid and retained require
    the exact non-sensitive control filled in this run.
 
@@ -489,6 +491,11 @@ nothing. Apply all stop rules first, including Execution faults below.
 - `cropped` means a completed read-only check or wait saved an image that
   could not show the whole target. Use separate read-only checkpoints on
   the same verified record. Never replay the trigger.
+- `partial_check_failed` means an assertion stopped a batch containing
+  only checks and waits. Preserve the failure image. If that image proves
+  a targeting or formatting mistake, record the fault and verify the same
+  expectation once with fresh checks or waits. Never change the expected
+  values or dismiss a possible defect. If unclear, stop for investigation.
 
 For each of these errors, preserve the failed Attempt as BLOCKED. Record the fault
 and its basis. With verified continuity take one fresh Snapshot on an open

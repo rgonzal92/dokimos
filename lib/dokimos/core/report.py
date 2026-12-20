@@ -46,7 +46,7 @@ from dokimos.core.sanitize import fence, mask
 LIMIT = 65536
 MAX_RUN = 4 * 1024 * 1024
 BATCH_PREFIX = "b."
-RECOVERABLE = {"preflight", "wait_timeout", "cropped"}
+RECOVERABLE = {"preflight", "wait_timeout", "cropped", "partial_check_failed"}
 
 
 def unique(items: list[str]) -> set[str]:

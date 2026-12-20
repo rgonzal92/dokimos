@@ -80,6 +80,15 @@ Attempt to proceed under its own authorization. A missing observation,
 an uncertain action or a skipped write still locks the record. Older
 execution errors lack this distinction and stay locked.
 
+An assertion mismatch partway through ordinary checks and waits can
+leave later reads unexecuted. The browser records `partial_check_failed`
+only when the entire batch consists of those two operations, the failure
+image was saved and passive activity is clean. The failed Attempt remains
+blocked. A demonstrated targeting or formatting error can be checked in
+a fresh read-only Attempt. Keep the original assertion and failure image.
+Older partial mismatches and batches containing even a skipped action
+remain locked.
+
 ## Amendment on transitions
 
 Set `transition` to true when recording a Test Case that compares a
