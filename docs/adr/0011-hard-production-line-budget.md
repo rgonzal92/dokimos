@@ -37,3 +37,10 @@ is saved by the hook.
 
 This decision leaves the other budgets, frozen baselines and release checks
 in place.
+
+## Raise the production limit to 17,000 lines
+
+At 15,919 production lines, the previous limit left 81 lines. Reconciling
+ticket requirements, Git changes and affected Pages is estimated to add
+600–1,000 lines. The user approved a 17,000-line limit, leaving 81–481
+lines for corrections if the work stays within that estimate.
