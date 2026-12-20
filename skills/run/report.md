@@ -105,7 +105,9 @@ write failure. Never edit the record directly.
    applying, record a Gap, preserve earlier evidence and continue independent cases.
 
    Record the goal's source in `note` and the applicable rule and its source
-   in `expected` and `source`. A direct user rule must come from the current
+   in `expected` and `source`. Reserve Jira citations in `source` for a
+   Trusted Jira Criterion. Put related ticket context for a user rule in
+   `note`. A direct user rule must come from the current
    conversation and cover this case. Check `authorized` separately.
    Hold UNCONFIRMED Intent until the user confirms the goal. Then include
    `confirmed_intent` on each new decision for that case. Record the answer

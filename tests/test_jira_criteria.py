@@ -340,12 +340,15 @@ def test_copying_a_label_or_a_citation_cannot_replace_case_scope_or_authorizatio
         dict(source=citation_text.replace(ISSUE, "PROJ-2")),
         dict(source=f"Approved [{citation_text}] Show ETA"),
         dict(source=f"[{citation_text}]"),
+        dict(source=f"Copied from {citation_text}"),
+        dict(source="Pasted Jira comment"),
     ]
     for attempt, invalid in enumerate(invalid_decisions, 1):
         assert record(decision | invalid | dict(attempt=attempt)) == 0
         assert record(batch | dict(attempt=attempt)) == 1
-    assert record(decision | dict(attempt=6)) == 0
-    assert record(batch | dict(attempt=6)) == 0
+    next_attempt = len(invalid_decisions) + 1
+    assert record(decision | dict(attempt=next_attempt)) == 0
+    assert record(batch | dict(attempt=next_attempt)) == 0
 
 
 @pytest.mark.parametrize("structured", [False, True])

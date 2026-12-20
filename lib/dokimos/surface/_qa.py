@@ -44,6 +44,7 @@ def _jira_gap(start: Start, case: Case, decision: Decision) -> str:
         decision.general
         or case.criteria != [decision.expected]
         or (case.intent == "UNCONFIRMED" and not decision.confirmed_intent)
+        or not decision.source.startswith("jira https://")
         or decision.source.split()[2:3] != [key]
         or decision.rule != "Current"
     ):
@@ -77,7 +78,7 @@ def review(database: Path, events: list[Event], event: Input) -> None:
     case = next((c for c in events[0].cases if c.id == event.case), None)
     if not active or not case or event.case not in events[0].selected:
         return
-    if re.search(r"(?i)(?:^\s*(?:trusted )?|\[)jira\b", active.source):
+    if re.search(r"(?i)\bjira\b", active.source):
         gap = _jira_gap(events[0], case, active)
     elif active.general and (
         active.rule != "Current"
