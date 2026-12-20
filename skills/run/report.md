@@ -106,7 +106,8 @@ write failure. Never edit the record directly.
    `{"op":"check","target":"testid:save","value":"disabled"}`. Use lowercase
    visible, hidden, disabled, enabled, checked, unchecked, pressed, expanded,
    readonly, editable, `count=<N>` or exact visible `text=<expected>` outside
-   fields. Use simple CSS only. The values valid, invalid and retained require
+   fields. Never use `text=` on a dropdown or other form field. Use simple
+   CSS only. The values valid, invalid and retained require
    the exact non-sensitive control filled in this run.
 
    Immediately before **each** browser_act, request a batch with the verified
@@ -159,9 +160,14 @@ write failure. Never edit the record directly.
    After an action changes the view, confirm its effect and inspect a fresh
    Snapshot before using a dependent Ref in a new batch. Keep uncertain waits
    and checks out of the action batch. When a list and its details panel
-   repeat text, avoid `text:`. For a read-only check, verify the row and
-   target a unique cell such as `role:cell:Open` or a fresh row Ref in a new
-   batch for the same case and Attempt. Never replay the action.
+   repeat text, avoid `text:`. Check each unique cell such as `role:cell:Open`
+   in a new read-only batch for the same case and Attempt. Never replay the action.
+   A row button can cover individual cells. **End the screenshot batch on
+   the whole row** using its fresh Ref. For exactly one expected result,
+   after checking the cells, finish with
+   `{"op":"check","target":"css:table tbody tr","value":"count=1"}`
+   scoped to the verified table and frame. Confirm each value is legible
+   in the image. Keep obscured or unreadable claims BLOCKED.
    Resolve activity only with evidence explaining that event, such as an
    independent source matched to the observed state.
 
@@ -199,8 +205,10 @@ write failure. Never edit the record directly.
 
    For a transition, capture both states in the same case and Attempt.
    Before any trigger, use only `check` or `wait` in the first batch with
-   `screenshot=true`. Verify the current state without reloading. Recheck
-   it even if another case established it. Then make the planned change,
+   `screenshot=true`. Start from the current state without reloading.
+   Finish any necessary authorized setup in an earlier Attempt. Even a
+   selection before the first image invalidates transition proof.
+   Recheck the start even if another case established it. Then make the planned change,
    e.g. choose a different interval or navigate away and back. Check and
    capture the final state.
    Inspect both images. If either is missing, mark the case BLOCKED.

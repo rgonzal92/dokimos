@@ -596,13 +596,16 @@ async def test_report_example_checks_the_cell_and_filter_independently(
     examples = [json.loads(s) for s in re.findall(r"`(\{[^\n`]+\})`", guide)]
     click = next(e for e in examples if e.get("steps", [{}])[0].get("op") == "click")
     retained = next(e for e in examples if e.get("value") == "retained")
+    row = next(e for e in examples if e.get("value") == "count=1")
     monkeypatch.chdir(tmp_path)
     async with launch(tmp_path) as client:
         await client.tool("browser_reset", reload_auth=False)
         fixture = """() => { document.body.innerHTML = `
             <input type="search" aria-label="Search">
             <button onclick="this.nextElementSibling.hidden=false; CLEAR">Show list</button>
-            <table hidden><tr><td>Open</td></tr></table><aside>Open</aside>` }"""
+            <table hidden><tr><th><button>Details</button></th><td>Open</td></tr></table>
+            <aside>Open</aside>
+            <style>tr{position:relative} th button::after{content:"";position:absolute;inset:0}</style>` }"""
         fixture = fixture.replace("CLEAR", "this.previousElementSibling.value=''" if clear_search else "")
         await client.tool(
             "browser_act", steps=[{"op": "goto", "target": "/items"}, {"op": "eval", "value": fixture}]
@@ -637,8 +640,9 @@ async def test_report_example_checks_the_cell_and_filter_independently(
             screenshot=True,
             steps=[
                 {"op": "check", "target": "text:Open", "value": "count=2"},
-                {"op": "check", "target": target[1], "value": "visible"},
                 retained,
+                {"op": "check", "target": target[1], "value": "visible"},
+                row,
             ],
         )
         result = json.loads(checked)

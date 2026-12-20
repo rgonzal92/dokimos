@@ -426,7 +426,7 @@ class LivePage:
             if not await self._checkpoint.verified():
                 recovery = "cropped" if not error else None
                 failure = None
-                error = error or "Checkpoint cropped or obscured. Use separate checks. Never replay."
+                error = error or "Checkpoint cropped or obscured. For cells, check the row. Never replay."
 
         _, errors, counts = await self._monitor.run(run_steps)
         if self.page.is_closed():
