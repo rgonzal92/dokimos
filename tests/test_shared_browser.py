@@ -1302,6 +1302,10 @@ async def test_shared_batch(capsys: pytest.CaptureFixture[str]) -> None:
                 )
                 assert repeated.result and repeated.result.ok
                 assert bool(repeated.result.screenshot_path) is disabled
+            await session.page.get_by_text("Open").evaluate("el=>el.disabled=false")
+            token = issue(capsys, attempt=4)
+            opened = await client.call(Request.tool(Act([MacroStep("click", "text:Open")], run_id=token)))
+            assert opened.result and opened.result.ok and await session.page.locator("dialog").is_visible()
             assert main(argv=["report", "trial"]) == 0
             text = capsys.readouterr().out
             assert ".dokimos/runs/trial/step-" in text and "graphql_checked" in text

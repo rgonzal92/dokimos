@@ -114,7 +114,12 @@ write failure. Never edit the record directly.
    application revision and a stable redacted record alias. Both use the
    same character and length limits as RUN. Copy the exact
    single-use ID it prints into top-level `run_id`. Never use the RUN name,
-   invent an ID or reuse one. Request one ID at a time. Keep the same RUN,
+   invent an ID or reuse one. **Before sending, check every target and scope.**
+   If any uses a short Ref or frame token, put `snapshot_id` beside `run_id`
+   even for a selector, even if the previous call used that ID.
+   A recovery Attempt stays read-only after success. Start a separately
+   authorized Attempt before any click, selection, fill or key.
+   Request one ID at a time. Keep the same RUN,
    case, Attempt and record for related batches. Never switch alias to bypass
    uncertain effects. Use the active Attempt number, here 1 for setup and
    2 for the C1 test. Finish its batches before the next decision. Capture
@@ -156,6 +161,9 @@ write failure. Never edit the record directly.
    through with the Cursor if needed. Verify each frame level.
    Copy only the frame token printed beside the iframe in that unfiltered
    Snapshot into each selector's `steps[i].scope`. Never infer it from a Ref.
+   For an authorized framed selection, copy SNAPSHOT_ID and FRAME together
+   before adding the selector and option. Use the actual verified values.
+   `{"run_id":"BATCH_ID","snapshot_id":"SNAPSHOT_ID","steps":[{"op":"select","scope":"FRAME","target":"css:#time","value":"B"}],"snapshot":true}`
 
    After an action changes the view, confirm its effect and inspect a fresh
    Snapshot before using a dependent Ref in a new batch. Keep uncertain waits
@@ -303,9 +311,13 @@ page. Recheck sign-in, Agency, route, record and frame. Keep the same case
 and record alias, increase `attempt` in a new decision and request a new
 single-use batch ID. For targeting errors, correct the scope or Snapshot ID
 once. Keep the assertion unchanged. Use only permitted read-only steps until
-successful.
-Any later action requires a separate authorized Attempt with verified
-Prerequisites. Never bypass a locked record or replay uncertain actions.
+successful. **End that Attempt before acting.** For example, after a
+rejected read in Attempt 1 and a successful correction in Attempt 2,
+verify Prerequisites and record a new authorized decision for Attempt 3.
+For a transition, capture the starting state again in Attempt 3 using
+checks or waits before navigating. Keep both images in Attempt 3.
+If the trigger may already have run, stop. Never bypass a locked record
+or replay uncertain actions.
 
 ## Execution faults
 
