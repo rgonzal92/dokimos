@@ -993,3 +993,26 @@ function App(){
         assert not result.pages
         for output in ("\n".join(result.chain), explain(conn, cfg, "/loop")):
             assert "6 components" in output and "First.limit" in output
+
+
+def test_find_keeps_exact_readers_visible_when_many_pages_share_an_input(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    routes = "".join(f'<Route path="/list{i}" element={{<List limit={{limit}}/>}}/>' for i in range(12))
+    (tmp_path / "web/Reader.tsx").write_text(f"""function readLimit(){{return 5}}
+function saveLimit(){{return 1}}
+function List({{limit}}){{return <i>{{limit}}</i>}}
+function Ignore(){{return saveLimit()}}
+function Screen(){{
+  const limit = readLimit()
+  return <Routes>{routes}<Route path="/ignore" element={{<Ignore limit={{limit}}/>}}/></Routes>
+}}""")
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        text = explain(conn, cfg, "readLimit", kind="phrase")
+        assert "web:Reader.tsx#readLimit" in text
+        assert {s.split()[0] for s in text.splitlines() if s.startswith("/")} == {
+            f"/list{i}" for i in range(12)
+        }
+        assert len(text.encode()) <= 1200
+        writer = explain(conn, cfg, "saveLimit", kind="phrase")
+        assert "/ignore" in writer and "/list" not in writer

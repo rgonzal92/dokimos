@@ -634,10 +634,12 @@ def _find_phrase(run: Run, g: store.SourceGraph, phrase: str) -> tuple[tuple[int
     primary = g.search_ids(terms, True, run.add_gap) if len(terms) > 1 and not terms & ACTIONS else set()
     matches = primary or g.search_ids(terms, False, run.add_gap)
     reasons: list[tuple[int, str]] = []
-    qualified: dict[int, int] = {}
+    readers: dict[str, set[str]] = defaultdict(set)
+    qualified: dict[int, tuple[int, int]] = {}
     ancestors: dict[int, set[int]] = {}
     uncertain = run.has_partial_gap()
     g.get(matches, headers=True)
+    matches = {i for i in matches if g.nodes[i].item.name == phrase} or matches
     run.kept = ["Possible match " + safe(g.nodes[i].key) for i in sorted(matches)[:5]]
     all_reach = g.raw("render" if primary else "backward", matches) if matches else set()
     batched = bool(matches) and len(all_reach) <= g.max_nodes
@@ -678,16 +680,17 @@ def _find_phrase(run: Run, g: store.SourceGraph, phrase: str) -> tuple[tuple[int
             uncertain = True
             run.add_gap("Ambiguous route or binding. Check a qualified definition.", flag="ambiguous")
         for root, path in routes.items():
-            branch = {root} | g.descend_render(root, parents)
+            if candidate in g.nodes[root].readers and node.item.name == phrase:
+                readers[safe(node.key)].add(safe(declared_page_route(path)))
+                continue
+            branch = g.descend_render(root, parents)
             covered = set().union(*(store.words(g.nodes[k].item.name) for k in branch))
             hit = store.words(node.item.name) & terms
-            score = len(terms & covered) * 10 + len(hit)
-            if not primary and not hit:
-                score = 1
+            score = len(terms & covered) * 10 + len(hit) if primary or hit else 1
             tag = "name match" if hit else "path or alias lead"
             reasons.append((-score, f"{safe(declared_page_route(path))}  {safe(node.key)}  {tag}"))
             if primary and terms <= covered:
-                qualified[candidate] = root
+                qualified[candidate] = root, candidate
     # Only fold descendants that have no independent path to a route.
     choices = set(qualified)
     for child in qualified:
@@ -695,8 +698,7 @@ def _find_phrase(run: Run, g: store.SourceGraph, phrase: str) -> tuple[tuple[int
             if not g.has_independent_route(child, parent):
                 choices.discard(child)
     if len(choices) == 1 and not uncertain:
-        focus = next(iter(choices))
-        return (qualified[focus], focus), []
+        return qualified[choices.pop()], []
     if primary:
         extra = g.search_ids(terms, False, run.add_gap) - primary
         if extra:
@@ -721,10 +723,7 @@ def _find_phrase(run: Run, g: store.SourceGraph, phrase: str) -> tuple[tuple[int
                     reasons.append(
                         (-hit_count, f"{safe(declared_page_route(path))}  {safe(node.key)}  possible match")
                     )
-    leads = g.control_leads(terms, run.add_gap) + [s for _, s in sorted(reasons)]
-    if not leads:
-        return None, ["No match in indexed vocabulary. Check a name or route."]
-    return None, ["Choose a Page or definition."] + list(dict.fromkeys(leads))[:5]
+    return None, fmt.choices(g.control_leads(terms, run.add_gap), reasons, readers)
 
 
 def lookup(

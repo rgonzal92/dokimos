@@ -46,7 +46,7 @@
   "params": 7
  },
  "lib/dokimos/codemap/trace/_explain.py": {
-  "lines": 903
+  "lines": 902
  },
  "lib/dokimos/codemap/trace/_explain.py::_Explanation._collect": {
   "complexity": 34,
@@ -65,8 +65,8 @@
   "lines": 71
  },
  "lib/dokimos/codemap/trace/_explain.py::_find_phrase": {
-  "complexity": 25,
-  "lines": 99
+  "complexity": 24,
+  "lines": 98
  },
  "lib/dokimos/codemap/trace/_explain.py::_paths": {
   "complexity": 16,

@@ -63,6 +63,17 @@ def format_rules(item: Symbol) -> list[str]:
     return [describe_rule(field, kind, value) for field, kind, value in item.rules]
 
 
+def choices(controls: list[str], reasons: list[tuple[int, str]], readers: dict[str, set[str]]) -> list[str]:
+    if not (controls or reasons or readers):
+        return ["No match in indexed vocabulary. Check a name or route."]
+    lines = ["Choose a Page or definition."]
+    for name, pages in sorted(readers.items()):
+        lines.append(f"Pages reading {name}. Trace a route for the source path.")
+        lines.extend(f"{page}  input" for page in sorted(pages))
+    leads = controls + [s for _, s in sorted(reasons)]
+    return lines + list(dict.fromkeys(leads))[:5]
+
+
 def format_reply(
     lines: list[str],
     gaps: Iterable[Gap],
