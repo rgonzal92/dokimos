@@ -117,7 +117,10 @@ ID for an unrelated case. A missing report has no review rows.
    The scorer decodes PNGs with browser canvas and rejects missing or blank
    proof. The journal beside the image must record that exact screenshot
    for the same run and `case`. For the selected plan, `case` must match
-   `id`. A filename or visible navigation alone earns no credit.
+   `id`. Use the final image. For 104.3 and D2, require a transition with
+   separate before and after images in that case and attempt. Inspect both
+   states and verify the intervening interval change or navigation. A label
+   describing the rule or a previous case's image cannot establish persistence.
 4. Transcribe a reported Finding as `finding` with the matching defect ID
    or a distinct unsupported ID. Automation failures stay separate.
 

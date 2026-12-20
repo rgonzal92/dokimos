@@ -20,8 +20,12 @@ write failure. Never edit the record directly.
    string in the corresponding top-level list exactly. Use unique entries
    and exact case IDs in `selected`. Put the plan path, build, approval and other context in the
    first decision's `note`. Set `"transition":true` on each case that compares
-   before and after, including a count across two intervals. Omit it or use
-   `false` when the expectation checks only the final state.
+   before and after. Check the user's full rule before writing start.
+   Include persistence across navigation (“same filters remain on return”)
+   and a count that always uses the same snapshot (“unchanged across
+   intervals”). Both require a fresh image in this case before the change.
+   A label stating the rule cannot prove it holds across states.
+   Use `false` for a single state only.
 
    Carry each Case Intent into `cases[].intent`. Include unresolved goals
    and rules by ID in `questions`. In the Test Plan example the user gave
@@ -192,8 +196,10 @@ write failure. Never edit the record directly.
 
    For a transition, capture both states in the same case and Attempt.
    Before any trigger, use only `check` or `wait` in the first batch with
-   `screenshot=true`. Recheck the starting state even if another case
-   established it. After the change, check and capture the final state.
+   `screenshot=true`. Verify the current state without reloading. Recheck
+   it even if another case established it. Then make the planned change,
+   e.g. choose a different interval or navigate away and back. Check and
+   capture the final state.
    Inspect both images. If either is missing, mark the case BLOCKED.
    Never replay the trigger to replace evidence.
 

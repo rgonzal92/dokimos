@@ -235,7 +235,7 @@ def review_runs(
                     or usage is not None
                     and usage.get("complete", historical) is True
                     and (not usage["task"].startswith("run ") or row["id"] == case)
-                    and reported_image(out, run, ref, case)
+                    and reported_image(out, run, ref, case, row["id"] in ("104.3", "D2"), data["images"])
                 )
             )
         report = review(expected, rows)
