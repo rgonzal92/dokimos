@@ -281,10 +281,12 @@ def _planning_commands(commands: argparse._SubParsersAction[argparse.ArgumentPar
     report.add_argument("--record")
     ticket = commands.add_parser("ticket", help="Read a full ticket one page at a time")
     ticket.add_argument("key")
-    ticket.add_argument("--page", type=int, default=1)
+    ticket.add_argument("--page", type=int)
     ticket.add_argument("--question", help="Investigate one missing rule, risk, dependency or decision")
     ticket.add_argument("--after", help="Continue the same Jira question using the printed value")
     ticket.add_argument("--done", action="store_true", help="Discard this investigation's remaining evidence")
+    ticket.add_argument("--attachment", metavar="ID", help="Check one attachment's metadata only")
+    ticket.add_argument("--site", help="Approved HTTPS Jira origin for --attachment")
     context = commands.add_parser("context", help="Summarize a ticket, route, symbol or branch changes")
     given = context.add_mutually_exclusive_group(required=True)
     given.add_argument("target", nargs="?")
@@ -307,6 +309,16 @@ def _ticket(args: argparse.Namespace, cfg: WorkspaceConfig) -> int:
     from dokimos.jira.client import ticket_key
     from dokimos.surface._ticket import show
 
+    if args.attachment is not None or args.site is not None:
+        from dokimos.jira.attachments import attachment_gap
+
+        if args.paste is not None or args.page is not None or args.after is not None or args.done:
+            print("Gap. Use attachment mode alone. No Jira access. Continue independent checks.")
+        else:
+            print(attachment_gap(cfg.jira, args.key, args.site, args.attachment, args.question))
+        return 0
+    if args.page is None:
+        args.page = 1
     key = ticket_key(args.key, cfg.jira)
     if not key or args.page < 1:
         raise SettingsError("Supply a ticket key and a positive page number.")
