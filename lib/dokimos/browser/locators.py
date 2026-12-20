@@ -104,6 +104,7 @@ async def _owner_chain(element: Element) -> str | None:
 
 
 _ROWS = "tr,li,[role=row],[role=listitem]"
+_EXPLICIT = ("role:", "text:", "css:", "testid:")
 
 
 async def _explicit(root: Page | FrameLocator | Element, target: str, step: MacroStep) -> Element:
@@ -148,7 +149,7 @@ async def _resolve(
     root = view.root(scope, allow_iframe_owner=False)
     if checking and isinstance(root, Element) and await root.count() != 1:
         raise ValueError("UI check scope unavailable. Take a new snapshot.")
-    if target.startswith(("role:", "text:", "css:", "testid:")):
+    if target.startswith(_EXPLICIT):
         chain = "" if scope else await _default_chain(view.page, conn, page_id, step)
         element = await _explicit(root if scope else _frame(view.page, chain), target, step)
         info = named_role(target) if opt_str(step.save_as) else None
@@ -384,6 +385,23 @@ async def _matches(view: Snapshot, element: Element, value: str) -> bool:
 
 class CheckFailed(ValueError):
     pass
+
+
+async def check_targets(
+    view: Snapshot, conn: sqlite3.Connection, steps: list[MacroStep], page_id: int
+) -> None:
+    """Reject ambiguous selectors before a check-only batch starts. Recheck at execution."""
+    for position, step in enumerate(steps, 1):
+        if not (step.target or "").startswith(_EXPLICIT):
+            continue
+        if check_value(step).startswith("count="):
+            continue
+        element, *_ = await _resolve(view, conn, step, page_id)
+        if await element.count() > 1:
+            raise ValueError(
+                f"UI check unavailable. Step {position} matches several elements. "
+                "Use a fresh Snapshot Ref for the intended one."
+            )
 
 
 async def check(

@@ -3603,6 +3603,48 @@ async def test_idle_login_interrupts_snapshot(app: Harness) -> None:
     assert re.search(r"\d{2}:\d{2}:\d{2} UTC", str(caught.value))
 
 
+STATUS_TABLES = """
+    <table aria-label="History"><tr><td>Pending</td></tr></table>
+    <table aria-label="Current"><tr aria-label="Open"><td>Open</td></tr></table>"""
+
+
+@pytest.mark.parametrize("position", [1, 2])
+async def test_ambiguous_table_check_stops_before_the_first_step(
+    app: Harness, capsys: pytest.CaptureFixture[str], position: int
+) -> None:
+    from dokimos.surface.cli import main
+    from test_report import issue, record, start
+
+    await home_snapshot(app)
+    await app.page.frames[-1].set_content(STATUS_TABLES)
+    tree = await app.snapshot()
+    scope = frame_scopes(tree)[-1]
+    first = Step("check", ref(tree, "cell Open"), "visible")
+    broad = Step("check", "css:table[aria-label] tbody tr", "visible", scope)
+    run = f"ambiguous-tables-{position}"
+    assert record(start(), run) == 0
+    steps = [first, broad] if position == 2 else [broad]
+    failed = await app.act(steps, run_id=issue(capsys, run=run), screenshot=True)
+    assert not failed.ok and failed.steps_completed == 0, failed
+    assert f"Step {position}" in str(failed.error) and not failed.screenshot_path
+    assert main(argv=["report", run]) == 0
+    assert '"error":"preflight"' in capsys.readouterr().out
+    row = ref(await app.snapshot(), "row Open")
+    fresh = issue(capsys, attempt=2, run=run)
+    result = await app.act([Step("check", row, "visible")], run_id=fresh, screenshot=True)
+    assert result.ok and result.screenshot_path
+
+
+async def test_explicit_counts_and_unique_checks_in_the_same_frame(app: Harness) -> None:
+    await home_snapshot(app)
+    await app.page.frames[-1].set_content(STATUS_TABLES)
+    scope = frame_scopes(await app.snapshot())[-1]
+    count = Step("check", "css:table[aria-label] tbody tr", "count=2", scope)
+    current = Step("check", "css:table[aria-label=Current] tbody tr", "visible", scope)
+    result = await app.act([count, current])
+    assert result.ok and result.steps_completed == 2
+
+
 async def test_duplicate_rows_in_one_frame_need_the_intended_table(app: Harness) -> None:
     await home_snapshot(app)
     frame = app.page.frames[-1]
