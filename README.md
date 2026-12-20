@@ -32,9 +32,17 @@ open page.
 
 For Jira, sign in to `acli`. If the Context Packet says `Ticket clipped`, use
 `dokimos ticket PROJ-123` and follow the `--page` hints. Add `--paste @file` on
-every page to read a local copy offline. The command reads only that ticket and
-its available comments. It shows linked keys and titles without opening the
-linked issues or downloading attachments.
+every page to read a local copy offline. By default the command reads that
+ticket and its available comments. For a specific question, Dokimos can
+follow selected Jira links up to two steps on the same verified site.
+Comments and copies can help you investigate. They cannot set a passing result.
+
+In [Jira setup](skills/setup/jira.md), you can trust a project's dedicated
+field, its headed Acceptance Criteria section, both or neither. Neither is
+trusted by default. Dokimos checks the source again before grading. A separate
+opt-in lets it check attachment metadata. It never downloads attachments.
+If an image or recording matters, it asks for the smallest useful still,
+excerpt or timestamped description when it collects open questions.
 
 ## Updates
 
@@ -93,6 +101,9 @@ Understand the code. These read the saved map and never open the browser.
 - `/dokimos:explain side panel` [explains saved behavior](docs/knowledge.md)
   without refreshing the map.
 - `/dokimos:impact src/Panel.tsx` lists the pages and rules a change can affect.
+  The preview shows up to ten pages. To investigate an omitted page, reuse
+  the printed `--after` value with the same target and limit. If the saved map
+  changed, restart just that lookup.
 
 Plan checks. These save a private Test Plan in `.dokimos/plans/` that you can
 read and edit. Where a ticket lacks a rule, the plan suggests an expected result
@@ -106,8 +117,12 @@ correct every suggestion. A run never passes or fails an unconfirmed case.
 Both accept a ticket, route, symbol, feature phrase or `--diff <base>` (for
 example, `--diff main`). The Context Packet lists Existing Tests by Page so both
 plans can focus on gaps. A Playwright title alone cannot prove coverage. Dynamic
-routes or helpers may leave tests unlisted. Plans list uncovered risks under
-Gaps. Checks that require a unit test, an API test or manual work appear under
+routes or helpers may leave tests unlisted. Plans connect each ticket claim
+and affected page to a check, a reason for exclusion with evidence, or a Gap.
+A shared component alone makes a page a lead. Running selected cases still
+grades only that selection.
+
+Checks that require a unit test, an API test or manual work appear under
 Outside browser and don't count toward the limit.
 
 Run checks on staging. These use the browser and save evidence.
