@@ -281,3 +281,26 @@ async def recovered_transition(
     assert main(argv=["report", run]) == 0
     report = capsys.readouterr().out
     assert "## C0 PASS" in report and "Missing snapshot ID" in report and "preflight" in report
+
+
+@pytest.mark.parametrize("command", ["test", "run"])
+def test_scope_links_each_claim_and_page_without_excusing_uncovered_work(
+    command: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    scope = start(command)
+    case = dict(id="C1", intent="CHECK BEHAVIOR", criteria=["AC1"], pages=["/orders"], prerequisites=[])
+    scope.update(
+        criteria=["AC1", "AC2"],
+        pages=["/orders", "/returns"],
+        cases=[case],
+        selected=["C1"],
+        exclusions=["AC2 and /returns ranked too low"],
+    )
+    if command == "run":
+        scope["cases"] = [case, case | dict(id="C2", criteria=["AC2"], pages=["/returns"])]
+    assert record(scope) == 0
+    assert main(argv=["report", "trial"]) == 0
+    text = capsys.readouterr().out
+    assert '"AC1":["C1"]' in text and '"/orders":["C1"]' in text
+    assert ("AC2 uncovered" in text and "/returns uncovered" in text) == (command == "test")
+    assert ("C2 Not rerun" in text) == (command == "run")

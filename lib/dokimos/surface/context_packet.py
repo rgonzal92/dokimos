@@ -139,11 +139,19 @@ _STOPWORDS = frozenset(
 )
 
 
-def _keywords(ticket: Ticket) -> str:
-    """Build a search for file names or UI Text sharing words with the ticket."""
-    text = " ".join((ticket.summary, ticket.criteria, ticket.description))
+def _keywords(ticket: Ticket) -> tuple[str, tuple[str, ...]]:
+    """Keep literal names and phrases separate from the ranked file search."""
+    text = mask("\n".join((ticket.summary, ticket.criteria, ticket.description)))
+    named = re.findall(r"""["“‘'`]([\w -]{1,80})["”’'`]""", text)
+    named += re.findall(r"\b(?:and|or)\s+([A-Z]\w*)", text)
+    routes = re.compile(r"(?<![\w:/])/(?!/)[\w:/-]+")
+    named += routes.findall(text)
+    text = routes.sub(" ", text)
+    named += re.findall(r"\b[A-Z]\w+(?: [a-z]\w+){1,4}", text)
     words = [w for w in re.findall(r"[a-zA-Z]\w{2,}", text) if w.lower() not in _STOPWORDS]
-    return " OR ".join(f'"{word}"' for word in dict.fromkeys(w.lower() for w in words[:400]))
+    terms = dict.fromkeys(w.lower() for w in words[:400])
+    query = " OR ".join(f'"{w}"' for w in terms)
+    return query, tuple(dict.fromkeys([*named[:100], *terms]))
 
 
 class _MapState(NamedTuple):
@@ -190,10 +198,15 @@ def _sync(
 
 
 def _read_map(
-    conn: sqlite3.Connection, config: WorkspaceConfig, state: _MapState, targets: list[str], query: str
+    conn: sqlite3.Connection,
+    config: WorkspaceConfig,
+    state: _MapState,
+    targets: list[str],
+    query: str,
+    names: tuple[str, ...],
 ) -> tuple[_MapState, store.PacketMap | None]:
     try:
-        result = store.read_packet(conn, config, targets, query=query, synced=state.synced)
+        result = store.read_packet(conn, config, targets, query=query, names=names, synced=state.synced)
     except (store.MapRefreshRequired, store.IncompatibleMap) as exc:
         if state.kind == "synced":
             raise
@@ -353,10 +366,10 @@ def _render(
     gaps: list[tuple[str, str]] | None = None,
 ) -> str:
     targets = touched if touched is not None else [target]
-    query = _keywords(ticket) if wording and not ticket.failed else ""
+    query, names = _keywords(ticket) if wording and not ticket.failed else ("", ())
     result = None
     if conn is not None and (config.repos or map_state.kind != "synced"):
-        map_state, result = _read_map(conn, config, map_state, targets, query)
+        map_state, result = _read_map(conn, config, map_state, targets, query, names)
     impact = result.impact if result else store.Impact()
     pages, controls, bugs = (
         _page_details(conn, config, impact, target, ticket.summary if query else "")

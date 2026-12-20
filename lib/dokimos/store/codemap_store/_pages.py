@@ -110,7 +110,7 @@ def select_pages(
     reasons: dict[int, str],
     more: list[str],
     details: bool,
-    packet: bool,
+    packet: dict[str, str] | None,
 ) -> Impact:
     anchors = _components(conn, chosen) if details else {}
     pages = tuple(
@@ -119,14 +119,14 @@ def select_pages(
             p["route_pattern"],
             p["churn_30d"],
             p["frame_chain"] or "",
-            reasons[p["page_id"]],
+            (packet or {}).get(p["route_pattern"], "") + reasons[p["page_id"]],
             shown(anchors[p["page_id"]]) if p["page_id"] in anchors else "",
         )
         for p in chosen
     )
     impact = Impact(pages, more=tuple(dict.fromkeys(more)))
     while (
-        packet
+        packet is not None
         and impact.pages
         and len(evidence_text("\n".join(impact.page_lines())).encode()) > Impact.PAGE_BUDGET
     ):

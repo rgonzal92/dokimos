@@ -150,12 +150,16 @@ def test_seeded_verdict_controls() -> None:
     assert report["autonomous"] == [1, 8]
 
 
-def test_partial_git_hides_second_page() -> None:
+def test_partial_git_recovers_second_page_without_promoting_shared_or_misleading_hits() -> None:
     from qa import synthetic
 
     sample = synthetic()
-    assert sample["partial"]["score"]["pages"]["missing"] == ["/other"]
-    assert sample["absent"]["score"]["pages"]["recall"] == [2, 2]
+    for name in ("partial", "absent", "alias", "clipped"):
+        assert sample[name]["score"]["pages"]["recall"] == [2, 2]
+    assert sample["partial"]["score"]["pages"]["extra"] == ["/invoices"]
+    assert "/invoices Git lead · shared Invoices" in sample["partial"]["packet"]
+    assert sample["misleading"]["score"]["pages"]["recall"] == [0, 2]
+    assert "/other [tentative:" in sample["misleading"]["packet"]
 
 
 def test_snapshot_bytes_from_host() -> None:
