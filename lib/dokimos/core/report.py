@@ -12,6 +12,8 @@ import msgspec
 
 from dokimos.core import SettingsError
 from dokimos.core._plan import Plan
+from dokimos.core._preparation import authorize as authorize
+from dokimos.core._preparation import check_history, cleanup
 from dokimos.core.build import running_build
 from dokimos.core.config import load_config
 from dokimos.core.files import safe_file
@@ -163,6 +165,8 @@ def validate_browser(events: list[Event], event: Began | Observation) -> None:
         raise ValueError
     if isinstance(event, Began):
         decision = next(e for e in reversed(events) if isinstance(e, Decision))
+        if decision.rule == "Preparation" and event.ops != ["click"]:
+            raise ValueError
         if decision.live and (
             not event.ops or set(event.ops[:-1]) - {"check"} or event.ops[-1] not in ("check", "click")
         ):
@@ -200,9 +204,15 @@ def validate(events: list[Event], event: Event) -> None:
         if isinstance(event, Assessment):
             prior = for_case(events, event.case)
             binding = prior[-1].began.binding if prior and isinstance(prior[-1], Observation) else None
-            if not binding or binding.batch != event.batch or not same_attempt(binding, event):
+            if (
+                not binding
+                or binding.grants
+                or binding.batch != event.batch
+                or not same_attempt(binding, event)
+            ):
                 raise ValueError
             return
+        event.check_preparation()
         attempts = (e.attempt for e in events if isinstance(e, Decision) and e.case == event.case)
         previous = max(attempts, default=0)
         if not event.note.strip() or not event.note.isprintable() or event.attempt <= previous:
@@ -219,6 +229,9 @@ def check_deployment(events: list[Event], event: Batch | Began) -> None:
     if live := active.live:
         if not batch.bound(live) or active.revision and active.revision != batch.revision:
             raise SettingsError("Bind live Prerequisites to the current Snapshot and record.")
+        check_history(events, batch, live)
+        if live.prepare:
+            batch.grants = authorize(batch, live)
     elif batch.row or batch.frame or batch.snapshot_id or case.protected and active.rule != "Prerequisite":
         raise SettingsError("This case needs live Prerequisites.")
     if active.rule != "Prerequisite" and active.requires_deployment(start, case):
@@ -373,6 +386,7 @@ def render(events: list[Event], interrupted: bool = False) -> str:
         summary(start, results, uncovered, pending),
         *(display(e) for e in events if isinstance(e, Review)),
         totals,
+        *cleanup(events),
         *(f"Finding {key} · {', '.join(cases)}" for key, cases in findings.items()),
         *(
             fence(f"Exclusion {e.case} {e.finding} · {e.exclusion}", LIMIT, LIMIT)
@@ -382,8 +396,7 @@ def render(events: list[Event], interrupted: bool = False) -> str:
         scope_text(start, pending + uncovered, scope),
     ]
     for case in start.cases:
-        status = results.get(case.id, "Not rerun")
-        lines.extend(case_evidence(case, status, events))
+        lines.extend(case_evidence(case, results.get(case.id, "Not rerun"), events))
     return "\n\n".join(lines)
 
 
@@ -431,7 +444,7 @@ def report(run: str, record: str | None, review: Callable[[list[Event], Input], 
             raise ValueError
         event.confirmation.build = running_build()
     if isinstance(event, Batch):
-        if event.batch or event.build or event.environment:
+        if event.batch or event.build or event.environment or event.grants:
             raise ValueError
         event.batch, event.build = f"{BATCH_PREFIX}{secrets.token_hex(6)}.{run}", running_build()
     if isinstance(event, Start):

@@ -84,6 +84,25 @@ class Deployment(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
 Marker = tuple[str, str]
 
 
+class Preparation(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_defaults=True):
+    record: str
+    designation: Literal["user", "rule"]
+    button: str
+    effects: tuple[Literal["save", "create", "edit", "send", "command", "delete"], ...]
+    after: str
+    cleanup: Literal["restore", "manual", "none"]
+    restore: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.effects or len(self.effects) != len(set(self.effects)):
+            raise ValueError
+        if not ID.fullmatch(self.record) or private(self.record):
+            raise ValueError
+        for name in (self.button, self.after):
+            if not re.fullmatch(r"[\w ./-]{1,80}", name) or private(name) or not name.strip():
+                raise ValueError
+
+
 class Live(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_defaults=True):
     route: str
     account: Marker
@@ -96,11 +115,14 @@ class Live(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_default
     flags: tuple[Marker, ...] = ()
     settings: tuple[Marker, ...] = ()
     comparison: tuple[Marker, Marker, Marker] | None = None
+    prepare: Preparation | None = None
 
     def component(self) -> tuple[Marker, ...]:
         return (self.ready, *self.flags, *self.settings, *(self.comparison or ()))
 
     def __post_init__(self) -> None:
+        if self.prepare and (not self.state or self.state[1] == self.prepare.after):
+            raise ValueError
         if (
             bool(self.identity) != bool(self.state)
             or private(self.route)
@@ -134,13 +156,18 @@ class Decision(_AttemptEvent, tag="decision"):
     source: str = ""
     authorized: bool = False
     verified: bool = False
-    rule: Literal["Current", "Stale Case", "Gap", "Suggestion", "Prerequisite"] = "Gap"
+    rule: Literal["Current", "Stale Case", "Gap", "Suggestion", "Prerequisite", "Preparation"] = "Gap"
     revision: str = ""
     checkpoint: str = ""
     conditions: str = ""
     general: GeneralQA | None = None
     deployment: Deployment | None = None
     live: Live | None = None
+
+    def check_preparation(self) -> None:
+        change = self.live and self.live.prepare
+        if (self.rule == "Preparation") != bool(change) or change and self.expected != change.after:
+            raise ValueError
 
     def requires_deployment(self, start: Start, case: Case) -> bool:
         return start.started_ms > 0 and "VERIFY FIX" in (case.intent, self.confirmed_intent)
@@ -232,6 +259,7 @@ class Batch(_AttemptEvent, tag="batch"):
     snapshot_id: str = ""
     row: str = ""
     frame: str = ""
+    grants: dict[str, str] = {}
 
     def bound(self, live: Live) -> bool:
         return bool(
