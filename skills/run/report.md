@@ -15,6 +15,12 @@ write failure. Never edit the record directly.
    unselected rows. Select every case for ticket verification. Keep all original
    criteria and Pages independent of plan edits. Use an empty ticket for ticketless work.
    Include evidence for Exclusions and unresolved Gaps, questions and next actions.
+   **Every entry in `gaps` or `questions` blocks the whole run.** Keep only
+   unresolved evidence and scope there, including all Context Packet Gaps.
+   Put verified facts, dates and setup details in the first decision note.
+   The Dokimos build and application revision identify different systems.
+   They never need to match each other. Keep an unknown application revision
+   or a conflict with Deployment Evidence open.
    Put planned observations such as signed-in role, Agency and active filters
    in Prerequisites. Keep observed sign-in separate from the required
    role and Agency. Review each independently. Keep missing requirements open.
