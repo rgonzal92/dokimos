@@ -91,3 +91,26 @@ longer match, stop before acting and flag the Intent Locator. Keep the original
 identity for exact verification and disable further automatic repairs. An
 Intent Locator has no record identity, so use current Snapshot Refs for
 controls inside rows and list items.
+
+## Partial maps and shared inputs (2026-12-20)
+
+Keep every configured repository identity in the same transaction. A
+missing directory at the start of a scan has no verification timestamp.
+Include availability in the Generation and rebuild affected links from
+available inputs. Withhold dependent declarations. A failed Git listing
+or a change during scanning leaves the previous Generation intact.
+An ordinary sync can restore the missing inputs.
+
+Store bounded reader evidence on the existing symbols and links. Require
+an unambiguous binding through at most six components. Show a shared
+dependency as a candidate. Keep standalone initialization separate from
+the guarded parent message. A message path needs compatible frame routing,
+origins, fields, state and a consuming expression. Keep writes injected
+into a separate browser context out of the application's setting editors.
+
+Resolve unqualified operation documents within their repository. For
+server references prefer the same repository and allow a unique configured
+frontend and backend pair. Check the HTTP method and route or GraphQL
+binding. Where the application cannot be determined, record a Gap.
+These links explain indexed code. Deployment and runtime delivery still
+require independent verification.
