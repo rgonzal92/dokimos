@@ -1377,25 +1377,65 @@ async def test_idle_errors_stay_outside_the_next_case(app: Harness) -> None:
     assert "unassigned_" not in empty and "reset_id" not in empty
 
 
-@pytest.mark.parametrize("errors", [False, True])
-async def test_child_startup_stays_with_navigation(app: Harness, errors: bool) -> None:
-    assert (await app.act([HOME])).ok
+@pytest.mark.parametrize("hold", ["document", "script", "timeout", "poll"])
+async def test_child_startup_stays_with_navigation(
+    app: Harness, hold: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from dokimos.surface.cli import main
+    from test_report import issue, record, start
+
+    run = "child-start-" + hold
+    assert record(start(), run) == 0
+    assert (await app.act([HOME], run_id=issue(capsys, run=run))).ok
+    entered, release = asyncio.Event(), asyncio.Event()
 
     async def child(route: Route) -> None:
+        if hold == "document":
+            entered.set()
+            await release.wait()
         await route.fulfill(content_type="text/html", body='<script defer src="/boot.js"></script>')
 
     async def boot(route: Route) -> None:
-        await asyncio.sleep(0.18)  # Hold the frame document beyond the first network quiet period.
-        await route.fulfill(content_type="text/javascript", body="fetch('/graphql/boot')")
+        entered.set()
+        await release.wait()
+        code = "" if hold == "poll" else "fetch('/graphql/boot')"
+        await route.fulfill(content_type="text/javascript", body=code)
 
+    errors = hold == "script"
     body = {"errors": [{"message": "private"}]} if errors else {"data": {"ready": True}}
     await app.page.route("**/frame/2", child)
     await app.page.route("**/boot.js", boot)
     await app.page.route("**/graphql/boot", lambda route: route.fulfill(json=body))
-    opening = await app.act([Step("goto", "/items/2")], snapshot=True)
-    assert opening.ok and opening.evidence and opening.evidence["graphql_checked"] == 1
-    assert opening.evidence["graphql_errors"] == int(errors)
-    assert "private" not in str(opening.errors_observed)
+    batch = dict(
+        kind="batch", case="C0", attempt=1, revision="abc", record="item1", graphql_required=hold == "poll"
+    )
+    assert record(batch, run) == 0
+    token = capsys.readouterr().out.strip()
+    task = asyncio.create_task(app.act([Step("goto", "/items/2")], run_id=token, screenshot=True))
+    try:
+        await asyncio.wait_for(entered.wait(), 4)
+        if hold != "timeout":
+            await asyncio.wait({task}, timeout=0.15)
+            if hold == "poll":
+                await app.page.evaluate("fetch('/graphql/boot')")
+            release.set()
+        opening = await asyncio.wait_for(task, 5)
+    finally:
+        release.set()
+    assert opening.ok and opening.evidence
+    claim = dict(kind="assessment", case="C0", attempt=1, batch=token, actual="Open visible")
+    if hold == "timeout":
+        assert opening.evidence["frame_load_incomplete"]
+        claim["explanation"] = "Unrelated"
+    else:
+        assert opening.evidence["graphql_checked"] == opening.evidence["graphql_during_load"] == 1
+        assert opening.evidence["graphql_errors"] == int(errors)
+        assert "private" not in str(opening.errors_observed)
+    assert record(claim | dict(conclusion="match", decisive=True), run) == 0
+    assert main(argv=["report", run]) == 0
+    assert ("## C0 PASS" if hold == "document" else "## C0 BLOCKED") in capsys.readouterr().out
+    if hold == "timeout":
+        return
     await app.page.evaluate("fetch('/graphql/boot')")
     other = await app.act([Step("check", "text:Open", "visible")])
     assert other.evidence and other.evidence["unassigned_graphql"] == 1

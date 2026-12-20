@@ -128,6 +128,8 @@ write failure. Never edit the record directly.
    `"graphql_required":true` in its batch request. Missing or incomplete
    checks block that Attempt even if later traffic succeeds. Verify the
    intended operation independently. A count alone cannot identify it.
+   The subset `graphql_during_load` cannot prove the required operation.
+   Keep `frame_load_incomplete` blocked even if a later read succeeds.
 
 ```json
 {"kind":"batch","case":"C1","attempt":1,"revision":"abc","record":"item1"}
