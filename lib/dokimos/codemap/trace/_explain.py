@@ -634,7 +634,7 @@ def _find_phrase(run: Run, g: store.SourceGraph, phrase: str) -> tuple[tuple[int
     primary = g.search_ids(terms, True, run.add_gap) if len(terms) > 1 and not terms & ACTIONS else set()
     matches = primary or g.search_ids(terms, False, run.add_gap)
     reasons: list[tuple[int, str]] = []
-    readers: dict[str, set[str]] = defaultdict(set)
+    grouped: dict[str, set[str]] = defaultdict(set)
     qualified: dict[int, tuple[int, int]] = {}
     ancestors: dict[int, set[int]] = {}
     uncertain = run.has_partial_gap()
@@ -680,8 +680,8 @@ def _find_phrase(run: Run, g: store.SourceGraph, phrase: str) -> tuple[tuple[int
             uncertain = True
             run.add_gap("Ambiguous route or binding. Check a qualified definition.", flag="ambiguous")
         for root, path in routes.items():
-            if candidate in g.nodes[root].readers and node.item.name == phrase:
-                readers[safe(node.key)].add(safe(declared_page_route(path)))
+            if len(routes) > 5 and node.item.name == phrase:
+                grouped[safe(node.key)].add(fmt.choice(path, candidate in g.nodes[root].readers))
                 continue
             branch = g.descend_render(root, parents)
             covered = set().union(*(store.words(g.nodes[k].item.name) for k in branch))
@@ -723,7 +723,7 @@ def _find_phrase(run: Run, g: store.SourceGraph, phrase: str) -> tuple[tuple[int
                     reasons.append(
                         (-hit_count, f"{safe(declared_page_route(path))}  {safe(node.key)}  possible match")
                     )
-    return None, fmt.choices(g.control_leads(terms, run.add_gap), reasons, readers)
+    return None, fmt.choices(g.control_leads(terms, run.add_gap), reasons, grouped)
 
 
 def lookup(
