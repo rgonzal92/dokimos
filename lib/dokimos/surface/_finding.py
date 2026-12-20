@@ -46,6 +46,7 @@ def _list_page(database: Path, args: argparse.Namespace) -> None:
         raise SettingsError("Supply a positive result page number.")
     limit, offset = PAGE_SIZE + 1, (page - 1) * PAGE_SIZE
     with db.snapshot(database) as conn:
+        db.validate_map(conn)
         if args.route is not None:
             path = mask(args.route).strip()
             if not path:
@@ -76,20 +77,20 @@ def run(args: argparse.Namespace, database: Path) -> int:
 
     if args.action == "list":
         _list_page(database, args)
-        return 0
-    with closing(db.connect(database)) as conn:
-        if args.action == "add":
-            finding = Finding(**{name: getattr(args, name) for name in Finding.__struct_fields__})
-            with db.write(conn):
-                finding_id = findings.add_finding(conn, finding)
-                row = findings.get_finding(conn, finding_id)
-            print(finding_id)
-            if row and row["page_id"] is None:
-                print(navigation.AMBIGUOUS_PAGE, "Finding saved.", file=sys.stderr)
-        elif args.action == "show":
+    elif args.action == "show":
+        with db.snapshot(database) as conn:
+            db.validate_map(conn)
             row = findings.get_finding(conn, args.id)
-            if row is None:
-                print("Finding not found.", file=sys.stderr)
-                return 1
-            print(fence("\n".join(f"{k}: {row[k]}" for k in row.keys() if row[k] is not None)))
+        if row is None:
+            print("Finding not found.", file=sys.stderr)
+            return 1
+        print(fence("\n".join(f"{k}: {row[k]}" for k in row.keys() if row[k] is not None)))
+    elif args.action == "add":
+        finding = Finding(**{name: getattr(args, name) for name in Finding.__struct_fields__})
+        with closing(db.connect(database)) as conn, db.write(conn):
+            finding_id = findings.add_finding(conn, finding)
+            row = findings.get_finding(conn, finding_id)
+        print(finding_id)
+        if row and row["page_id"] is None:
+            print(navigation.AMBIGUOUS_PAGE, "Finding saved.", file=sys.stderr)
     return 0
