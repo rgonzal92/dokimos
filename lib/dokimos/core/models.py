@@ -91,6 +91,23 @@ class Input(msgspec.Struct, omit_defaults=True):
     uncertain: bool = False
 
 
+class FrameMessage(msgspec.Struct, omit_defaults=True):
+    config: str
+    line: int
+    matcher: str = ""
+    fields: tuple[str, ...] = ()
+    checked: tuple[str, ...] = ()
+    route: str = ""
+    producers: dict[str, tuple[str, int]] = {}
+    sender: str = ""
+    factory: str = ""
+    env: str = ""
+    state: str = ""
+    paths: tuple[str, ...] = ()
+    guard: int = 0
+    issue: str = ""
+
+
 class Symbol(msgspec.Struct, omit_defaults=True):
     kind: str
     name: str
@@ -100,6 +117,9 @@ class Symbol(msgspec.Struct, omit_defaults=True):
     aliases: list[str] = []
     effects: list[Effect] = []
     inputs: list[Input] = []
+    frame: FrameMessage | None = None
+    route_matcher: bool = False
+    frame_factory: bool = False
     parameters: tuple[str, ...] = ()
     ambiguous: bool = False
     exported: bool = False

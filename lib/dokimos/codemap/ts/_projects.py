@@ -9,6 +9,19 @@ from typing import Any
 
 import msgspec
 
+from dokimos.core.models import AliasOrigin
+from dokimos.core.sanitize import mask, private
+
+
+def config_file(path: str, *, frames: bool = False) -> bool:
+    return bool(re.fullmatch(r"(ts|js)config(?:\..+)?\.json", pp.basename(path))) or (
+        frames
+        and path.endswith(".config.json")
+        and not private(path)
+        and mask(path) == path
+        and not re.search(r"(?:^|/)[.]|private|auth|key|cert|login|vault", path, re.I)
+    )
+
 
 def _seg_regex(seg: str) -> str:
     out: list[str] = []
@@ -135,8 +148,12 @@ class Projects:
         excluded: Callable[[str], bool] | None = None,
     ):
         self.excluded = excluded
-        self.assets = assets
-        self.configs = configs
+        self.frame_files = {
+            p: data for p, data in configs.items() if not config_file(p) and config_file(p, frames=True)
+        }
+        # Keep dynamic imports and re-exports on the asset path, including cached bindings.
+        self.assets = assets | self.frame_files.keys()
+        self.configs = {p: d for p, d in configs.items() if p not in self.frame_files}
         self.files = set(files)
         self.cache: dict[str, Options] = {}
         self._owners: dict[str, Options] = {}
@@ -260,13 +277,25 @@ class Projects:
             return [path]
         return self.modules.get(re.sub(r"\.[jt]sx?$", "", path), [])
 
-    def resolve(self, path: str, module: str, opts: Options) -> tuple[str, str, bool]:
+    def resolve(
+        self,
+        path: str,
+        module: str,
+        opts: Options,
+        configs: dict[str, tuple[str, bytes]] | None = None,
+        binding: AliasOrigin | None = None,
+    ) -> tuple[str, str, bool]:
         """Return a unique local file, a failure reason, and whether an alias was used."""
         folder = pp.dirname(path)
         key = (folder, module, id(opts))
         if key not in self._resolved:
             self._resolved[key] = self._resolve_uncached(folder, module, opts)
-        return self._resolved[key]
+        dest, error, alias = self._resolved[key]
+        if dest and error == "asset import":
+            if configs is not None and binding and binding.key == "default":
+                configs[binding.handle] = dest, self.frame_files[dest]
+            return "", error, alias
+        return dest, error, alias
 
     def _resolve_uncached(self, folder: str, module: str, opts: Options) -> tuple[str, str, bool]:
         relative = module.startswith(".")
@@ -304,7 +333,7 @@ class Projects:
                 if found:
                     return found[0], "", not relative
                 if choice.removesuffix("?raw") in self.assets or choice + ".json" in self.assets:
-                    return "", "asset import", not relative
+                    return choice if choice in self.frame_files else "", "asset import", not relative
             if pattern not in ("", "*") and self.excluded and any(self.excluded(p) for p in choices):
                 return "", "target excluded", True
         except ValueError:

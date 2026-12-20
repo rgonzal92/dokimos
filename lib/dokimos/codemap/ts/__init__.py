@@ -6,12 +6,21 @@ from hashlib import sha256
 import msgspec
 from ast_grep_py import SgNode, SgRoot
 
+from dokimos.codemap.ts import _frames
 from dokimos.codemap.ts._extract import extract_root
 from dokimos.codemap.ts._modules import Bindings, Module, Resolver, describe_root
-from dokimos.codemap.ts._projects import Projects
+from dokimos.codemap.ts._projects import Projects, config_file
 from dokimos.core.models import AliasOrigin, Symbol
 
-__all__ = ["Module", "Projects", "describe_root", "RepoExtraction", "analyze_repo", "extract_source"]
+__all__ = [
+    "Module",
+    "Projects",
+    "config_file",
+    "describe_root",
+    "RepoExtraction",
+    "analyze_repo",
+    "extract_source",
+]
 
 
 class RepoExtraction(msgspec.Struct):
@@ -52,6 +61,7 @@ def _binding_signature(binding: Bindings) -> str:
     """Hash only the binding fields consumed by extract_root so warm sync matches cold sync."""
     parts = (
         binding.imports,
+        binding.configs,
         binding.lazy,
         binding.dynamic,
         binding.operations,
@@ -152,5 +162,5 @@ def analyze_repo(
         mod.signature = digest
         if parsed is None:
             parsed = SgRoot(changed_sources[path] if is_changed else read_source(path), "tsx").root()
-        symbols[path] = extract_root(parsed, binding)
+        symbols[path] = _frames.annotate(extract_root(parsed, binding), parsed, binding, path)
     return RepoExtraction(symbols, reused, modules, aliases, errors, updated)

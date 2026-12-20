@@ -146,7 +146,7 @@
   "complexity": 11
  },
  "lib/dokimos/store/codemap_store/__init__.py": {
-  "lines": 1508
+  "lines": 1495
  },
  "lib/dokimos/store/codemap_store/__init__.py::_candidates": {
   "complexity": 11
@@ -162,8 +162,8 @@
   "complexity": 11
  },
  "lib/dokimos/store/codemap_store/__init__.py::_link_references": {
-  "complexity": 36,
-  "lines": 109
+  "complexity": 28,
+  "lines": 84
  },
  "lib/dokimos/store/codemap_store/__init__.py::_load_symbols": {
   "complexity": 16,

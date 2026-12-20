@@ -202,7 +202,9 @@ def scoped(node: SgNode, name: str, scopes: dict[str, dict[int, str]]) -> str:
     return name
 
 
-def _setting(node: SgNode, name: str, guard: str) -> Effect:
+def _setting(node: SgNode, name: str, guard: str) -> Effect | None:
+    if name in STORAGE_WRITE and node.inside(pattern="$PAGE.addInitScript($$$)"):
+        return None
     args = arguments(node)
     value = ""
     parent = node.parent()

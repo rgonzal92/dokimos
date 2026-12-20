@@ -37,7 +37,25 @@ def parameters(item: Symbol, fn: SgNode, imports: dict[str, str]) -> None:
     else:
         args = [param] if (param := fn.field("parameter")) else []
     item.parameters = tuple(identifier(arg.text()) for arg in args)
-    if item.kind != "component" or not args or not (body := fn.field("body")):
+    body = fn.field("body")
+    if item.kind == "function" and len(args) == 2 and body and len(body.children()) == 3:
+        check = body.find(pattern="return $LIST.includes($ROUTE)")
+        if not check:
+            check = body.find(pattern="return $LIST.some($P=>$M($P,$ROUTE))")
+            if check and imports.get(check["M"].text()) != "react-router-dom#matchPath":
+                return
+        item.route_matcher = bool(check and (check["LIST"].text(), check["ROUTE"].text()) == item.parameters)
+    if item.kind == "function" and len(args) == 4 and body and args[1].kind() == "object_pattern":
+        frame = body.find(pattern="return $CREATE($TAG,{$$$,src:$O,$$$,...$P})")
+        item.frame_factory = bool(
+            frame
+            and frame["TAG"].text()[1:-1] == "iframe"
+            and imports.get(frame["CREATE"].text()) == "react#createElement"
+            and frame["O"].text() == "origin"
+            and "origin" in names(args[1])
+            and frame["P"].text() == item.parameters[3]
+        )
+    if item.kind != "component" or not args or not body:
         return
     bindings = _bindings(body, args[0])
     if bindings:

@@ -2,7 +2,7 @@
 
 from collections.abc import Iterator
 
-from dokimos.core.models import Input
+from dokimos.core.models import FrameMessage, Input
 from dokimos.core.sanitize import readable, shown
 from dokimos.store import codemap_store as store
 
@@ -54,29 +54,87 @@ def reader(state: "store._LinkState", route_id: int, item: Input, stops: list[st
     return ""
 
 
-def link(state: "store._LinkState") -> Iterator[tuple[int, int, str]]:
-    gaps: dict[int, list[str]] = {}
-    for idx, route in state.nodes.items():
-        if route.kind != "route" or route.ambiguous:
-            continue
-        for item in route.inputs:
-            if not item.producer:
-                continue
-            producer = _resolve(state, idx, item.producer, "call")
-            stops: list[str] = []
-            if producer is None or not (proof := reader(state, idx, item, stops)):
-                reason = stops[0] if stops else "unverified producer"
-                message = f"unresolved input at {_at(state, idx, item.line)} — {reason}"
-                state.links[idx].issues.append(message)
-                if producer is not None:
-                    gaps.setdefault(producer, []).append(message)
-                continue
+def _message(
+    state: "store._LinkState", idx: int, item: Input, recv: FrameMessage, server: FrameMessage | None
+) -> tuple[int | None, str]:
+    if recv.issue:
+        return None, recv.issue
+    if state.nodes[idx].name not in recv.paths:
+        return None, "route missing or ambiguous in frame configuration"
+    if not server or server.config != recv.config or server.env != recv.env:
+        return None, "parent origin configuration"
+    src = _resolve(state, idx, recv.sender, "render")
+    if src is None or not (post := state.nodes[src].frame) or post.config != recv.config:
+        return None, "sender or target origin"
+    factory = _resolve(state, src, post.factory, "call")
+    if not factory or not state.nodes[factory].frame_factory:
+        return None, "frame source"
+    matcher = _resolve(state, src, post.matcher, "call")
+    if (
+        not matcher
+        or not state.nodes[matcher].route_matcher
+        or _resolve(state, idx, recv.matcher, "call") != matcher
+        or post.route != recv.route
+    ):
+        return None, "route matcher"
+    if post.fields != recv.fields or recv.state != item.state or item.field not in recv.checked:
+        return None, "message fields or state"
+    if item.field not in post.producers:
+        return None, "sender value"
+    ref, line = post.producers[item.field]
+    if (producer := _resolve(state, src, ref, "call")) is None:
+        return None, "sender call"
+    return producer, (
+        f"{shown(state.nodes[producer].name)} ({_at(state, src, line)}) → postMessage.{shown(item.field)} "
+        f"({_at(state, src, post.line)}) → parent message ({_at(state, idx, recv.guard)}) "
+        f"→ {shown(item.state + '.' + item.field)} ({_at(state, idx, recv.line)})"
+    )
+
+
+def _sources(state: "store._LinkState", idx: int, item: Input, server: FrameMessage | None) -> dict[int, str]:
+    starts: dict[int, str] = {}
+    issues = state.links[idx].issues
+    if (
+        item.state
+        and (owner := _resolve(state, idx, item.parent, "render"))
+        and (recv := state.nodes[owner].frame)
+    ):
+        producer, detail = _message(state, idx, item, recv, server)
+        if producer is not None:
+            starts[producer] = detail
+        elif item.producer or item.field not in recv.fields or recv.issue:
+            issues.append(f"unresolved frame message at {_at(state, idx, item.line)} — {detail}")
+    if item.producer:
+        producer = _resolve(state, idx, item.producer, "call")
+        if producer is None:
+            issues.append(f"unresolved input at {_at(state, idx, item.line)} — unverified producer")
+        else:
             name = shown(state.nodes[producer].name)
             start = f"{name} → {shown(item.binding)} ({_at(state, idx, item.call_line)})"
             if item.state:
                 start += " → initial state " + shown(item.state + "." + item.field)
-            state.links[idx].readers[producer] = start + " → " + proof
-            yield idx, producer, "reader"
+            if producer in starts:
+                start = starts[producer] + " or " + start
+            starts[producer] = start
+    return starts
+
+
+def link(state: "store._LinkState") -> Iterator[tuple[int, int, str]]:
+    gaps: dict[int, list[str]] = {}
+    servers = {state.files[i][0]: state.nodes[i].frame for i in state.lookup["frame", "origin"]}
+    for idx, route in state.nodes.items():
+        if route.kind != "route" or route.ambiguous:
+            continue
+        for item in route.inputs:
+            for producer, start in _sources(state, idx, item, servers.get(state.files[idx][0])).items():
+                stops: list[str] = []
+                if not (proof := reader(state, idx, item, stops)):
+                    message = f"unresolved input at {_at(state, idx, item.line)} — {stops[0]}"
+                    state.links[idx].issues.append(message)
+                    gaps.setdefault(producer, []).append(message)
+                    continue
+                state.links[idx].readers[producer] = start + " → " + proof
+                yield idx, producer, "reader"
     for producer, issues in gaps.items():
         extra = f" (+{len(issues) - 1} more)" if len(issues) > 1 else ""
         state.links[producer].issues.append("Gap: " + issues[0] + extra)

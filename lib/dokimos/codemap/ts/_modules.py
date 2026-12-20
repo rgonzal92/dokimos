@@ -82,6 +82,7 @@ class Bindings(msgspec.Struct, omit_defaults=True):
     routes: dict[str, tuple[str, str]] = {}
     documents: set[str] = set()
     project_error: str = ""
+    configs: dict[str, tuple[str, bytes]] = {}
 
 
 _UNWRAP = frozenset("parenthesized_expression non_null_expression as_expression satisfies_expression".split())
@@ -485,8 +486,8 @@ class Resolver:
             return "./" + pp.relpath(dest, folder) + "#" + key
 
         def resolve(module: str, key: str, handle: str) -> str:
-            dest, error, alias = self.projects.resolve(path, module, opts)
             origin = AliasOrigin(path, module, key, handle)
+            dest, error, alias = self.projects.resolve(path, module, opts, result.configs, origin)
             raw = module + "#" + (handle if key in ("default", "*") else key)
             if not dest and not alias and not module.startswith(".") and not error:
                 return raw
@@ -546,7 +547,6 @@ class Resolver:
             result.imports[handle] = resolve(module, key, handle)
         for handle, module in info.lazy.items():
             result.lazy[handle] = resolve(module, "default", handle)
-        # Recheck literal dynamic imports against the current asset inventory even on reuse.
         for module in sorted(set(info.dynamic).difference(info.lazy.values())):
             result.dynamic[module] = resolve(module, "*", dynamic_name(module))
         for name, doc in info.hooks.items():
