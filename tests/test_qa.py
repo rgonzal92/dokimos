@@ -604,21 +604,24 @@ async def test_framed_selection_after_read_only_recovery(
             "browser_act", steps=[{"op": "goto", "target": "/items"}, {"op": "eval", "value": fixture}]
         )
         assert record(start()) == 0
-        tree = await client.tool("browser_snapshot")
-        frame = re.search(r"\b(f\d+) iframe", tree)
-        assert frame
-        steps = [{"op": "wait", "target": "css:#time", "scope": frame[1]}]
+
+        async def current_frame() -> tuple[str, str]:
+            tree = await client.tool("browser_snapshot")
+            match = re.search(r"\b(f\d+) iframe", tree)
+            assert match
+            return snapshot_id_of(tree), match[1]
+
+        _, frame = await current_frame()
+        steps = [{"op": "wait", "target": "css:#time", "scope": frame}]
         rejected = await client.tool("browser_act", error=True, steps=steps, run_id=issue(capsys))
         assert "snapshot_id" in rejected
-        tree = await client.tool("browser_snapshot")
-        frame = re.search(r"\b(f\d+) iframe", tree)
-        assert frame
-        steps[0]["scope"] = frame[1]
+        sid, frame = await current_frame()
+        steps[0]["scope"] = frame
         result = await client.tool(
-            "browser_act", steps=steps, snapshot_id=snapshot_id_of(tree), run_id=issue(capsys, attempt=2)
+            "browser_act", steps=steps, snapshot_id=sid, run_id=issue(capsys, attempt=2)
         )
         assert json.loads(result)["ok"]
-        request = selection[1].replace("FRAME", frame[1]).replace("SNAPSHOT_ID", snapshot_id_of(tree))
+        request = selection[1].replace("FRAME", frame).replace("SNAPSHOT_ID", sid)
         request = request.replace("BATCH_ID", issue(capsys, attempt=3))
         assert json.loads(await client.tool("browser_act", **json.loads(request)))["ok"]
         count = await client.tool("browser_act", steps=[{"op": "eval", "value": "window.changes"}])

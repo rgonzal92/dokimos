@@ -339,6 +339,8 @@ class Snapshot:
             raise self._invalid(cursor, cursor=True)
         result, rows = self._slice(cursor, cmd.max_lines)
         await self._deliver(rows)
+        if (scope or find) and len(self.page.frames) > 1:
+            result += "\nFiltered. Before acting, take an unfiltered browser_snapshot. Drop old scopes."
         return result
 
     def _slice(self, cursor: str | None, max_lines: int) -> tuple[str, range]:
