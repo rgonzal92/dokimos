@@ -7,7 +7,7 @@ from dokimos.core.sanitize import readable, shown
 from dokimos.store import codemap_store as store
 
 
-def _resolve(state: store._LinkState, src: int, ref: str, kind: str) -> int | None:
+def _resolve(state: "store._LinkState", src: int, ref: str, kind: str) -> int | None:
     file = state.files[src]
     if "#" in ref and not ref.startswith("."):
         return None
@@ -19,12 +19,12 @@ def _resolve(state: store._LinkState, src: int, ref: str, kind: str) -> int | No
     return None
 
 
-def _at(state: store._LinkState, src: int, line: int) -> str:
+def _at(state: "store._LinkState", src: int, line: int) -> str:
     repo, path = state.files[src]
     return shown(f"{repo}:{path}:{line}")
 
 
-def reader(state: store._LinkState, route_id: int, item: Input, stops: list[str] | None = None) -> str:
+def reader(state: "store._LinkState", route_id: int, item: Input, stops: list[str] | None = None) -> str:
     parts = []
     src = route_id
     for _ in range(6):
@@ -54,7 +54,7 @@ def reader(state: store._LinkState, route_id: int, item: Input, stops: list[str]
     return ""
 
 
-def link(state: store._LinkState) -> Iterator[tuple[int, int, str]]:
+def link(state: "store._LinkState") -> Iterator[tuple[int, int, str]]:
     gaps: dict[int, list[str]] = {}
     for idx, route in state.nodes.items():
         if route.kind != "route" or route.ambiguous:
