@@ -415,11 +415,13 @@ def _brief(ticket: Ticket, key: str, wording: bool, room: int) -> str:
         else "No formal criteria. Heading example “Acceptance Criteria: Show the summary”"
     )
     header = f"Ticket read. {state}"
+    if ticket.criteria and not ticket.claims:
+        header += " Leads only."
     warning = "Ticket clipped. Read ticket <KEY> for full text."
     comments = ("[Comments omitted]\n" if ticket.partial else "") + ticket.comments
     limit = SECTIONS[0][1]
     summary = mask(summary)[:limit]
-    criteria = "Criteria\n" + mask(ticket.criteria)[:limit] if ticket.criteria else ""
+    criteria = "Criteria\n" + mask(ticket.cited_criteria())[:limit] if ticket.criteria else ""
     details = "Details\n" + mask(ticket.description)[:limit] if ticket.description else ""
     recent = "Recent comments\n" + mask(comments)[:limit] if comments else ""
     text = "\n".join(

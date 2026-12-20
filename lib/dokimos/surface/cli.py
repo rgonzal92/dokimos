@@ -308,9 +308,10 @@ def _ticket(args: argparse.Namespace, cfg: WorkspaceConfig) -> int:
     if not key or args.page < 1:
         raise SettingsError("Supply a ticket key and a positive page number.")
     ticket = read_ticket(key, cfg.jira, args.paste, full=True)
+    label = "Acceptance Criteria" if ticket.claims else "Acceptance Criteria · Leads only"
     fields = (
         ("Summary", ticket.summary),
-        ("Acceptance Criteria", ticket.criteria),
+        (label, ticket.cited_criteria()),
         ("Description", ticket.description),
         ("Comments", ticket.comments),
         ("Linked issues", ticket.links),

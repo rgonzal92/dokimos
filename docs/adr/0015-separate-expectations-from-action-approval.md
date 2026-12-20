@@ -1,6 +1,6 @@
 # 15. Separate expected results from permission to act
 
-Status: Accepted. Jira trust remains planned.
+Status: Accepted
 
 A ticket can say that saving an order sends a receipt. That describes the
 expected result. Sending a message still requires the user's explicit approval,
@@ -47,3 +47,36 @@ Only the approval paths in ADR-0005 cover Live Effects. Designating a test
 record, verifying a navigation path or confirming an expectation grants no
 such permission. Changing a shared setting requires explicit authorization
 for that change, even when the control says “Save”.
+
+## Amendment on Jira evidence
+
+Store one SHA-256 per source in the user's private `jira.allow` under
+ADR-0006. Hash the exact string `jira <site> <project> <source>` without
+a newline. Use the lowercase HTTPS origin, uppercase project key, and
+either the dedicated `customfield_<digits>` ID or `section`. This keeps
+a settings edit from transferring approval to another field. Only the
+user edits the file. See [setup](../../skills/setup/jira.md).
+
+Verify the issue key and the issue's top-level `self` reference from the
+same live read. Require an HTTPS Jira issue path ending in its key or
+matching ID. Ignore origins in copied data and prose. If the connection
+omits this evidence, preserve the text as leads. Never follow the URL.
+
+Use one expectation per line. An explicit section ends at the next
+heading. Ambiguous headings cannot establish a rule. Combine equivalent
+list formatting while retaining both approved sources. Flag simple
+numeric disagreements, negations and opposite states. Review the entire
+meaning and conditions before grading. Withhold a disputed rule until
+clarified even if no automatic check caught the conflict.
+
+Keep the existing journal format. Use the issue key as the ticket,
+the exact expectation as the case's sole criterion and decision's
+`expected`, and `jira <site> <key> <sources> <digest>` as `source`.
+Join equivalent sources with `+`, field first. Use the first 16 hex digits
+of SHA-256 of the compact JSON array of approved source names paired with
+their masked texts as the digest.
+A condition added elsewhere in the approved criteria can change the
+meaning of an unchanged line. Recheck all approved content on each new
+decision, batch request and assessment. Review changes before using a
+new citation. Rendering history makes no Jira request and retains the
+original verdict. A grant covers no action or instruction in the ticket.

@@ -1,5 +1,6 @@
 """Check a new decision or observation against the reviewed scope, leaving history intact."""
 
+import re
 import sqlite3
 from pathlib import Path
 
@@ -35,6 +36,36 @@ def current(database: Path, case: Case, decision: Decision) -> bool:
     return False
 
 
+def _jira_gap(start: Start, case: Case, decision: Decision) -> str:
+    from dokimos.jira.client import read_ticket
+
+    key = start.ticket
+    if (
+        decision.general
+        or case.criteria != [decision.expected]
+        or (case.intent == "UNCONFIRMED" and not decision.confirmed_intent)
+        or decision.source.split()[2:3] != [key]
+        or decision.rule != "Current"
+    ):
+        return "Jira criterion outside this case or ticket."
+    try:
+        ticket = read_ticket(key, load_config().jira)
+    except (OSError, ValueError):
+        return "Jira settings unavailable."
+    if not ticket.site or not decision.source.startswith(f"jira {ticket.site} "):
+        return "Cannot verify the Jira site and issue."
+    for claim in ticket.claims:
+        if claim.expected != decision.expected:
+            continue
+        if claim.status == "Conflict":
+            return "Conflicting Jira criteria. Clarify this rule."
+        if claim.status == "Approved" and claim.source == decision.source:
+            return ""
+        if claim.status == "Lead" and claim.source == decision.source.rpartition(" ")[0]:
+            return "Jira source no longer approved or unclear."
+    return "Jira criterion or its sources changed. Review the original case."
+
+
 def review(database: Path, events: list[Event], event: Input) -> None:
     if not events or not isinstance(events[0], Start) or not isinstance(event, (Decision, Batch, Assessment)):
         return
@@ -43,17 +74,28 @@ def review(database: Path, events: list[Event], event: Input) -> None:
         active = next(prior, None)
     else:
         active = event
-    if not active or not active.general:
-        return
     case = next((c for c in events[0].cases if c.id == event.case), None)
-    valid = active.rule == "Current" and case and current(database, case, active)
-    gap = "General QA Requirement unavailable or outside scope. Verify approval and conditions."
+    if not active or not case or event.case not in events[0].selected:
+        return
+    if re.search(r"(?i)(?:^\s*(?:trusted )?|\[)jira\b", active.source):
+        gap = _jira_gap(events[0], case, active)
+    elif active.general and (
+        active.rule != "Current"
+        or not current(database, case, active)
+        or (isinstance(event, Batch) and event.revision != active.general.build)
+        or (isinstance(event, Assessment) and event.general != active.general)
+    ):
+        gap = "General QA Requirement unavailable or outside scope. Verify approval and conditions."
+    else:
+        return
+    if not gap:
+        return
     if isinstance(event, Batch):
-        if not valid or event.revision != active.general.build:
-            raise SettingsError(gap)
-    elif isinstance(event, Decision) and not valid:
-        event.rule = "Gap"
+        raise SettingsError(gap)
+    if isinstance(event, Decision):
+        if event.rule != "Stale Case":
+            event.rule = "Gap"
         event.note += " " + gap
-    elif isinstance(event, Assessment) and (not valid or event.general != active.general):
+    else:
         event.decisive = False
         event.actual += " " + gap

@@ -44,19 +44,21 @@ Observation or Code Lead. _Avoid_: knowledge input, knowledge record (outside
 the CLI command name)
 
 **Requirement**: An **Evidence Declaration** of a documented rule that the user
-approved personally for a specific scope. Currently, only an applicable
-**Requirement** or a direct user rule can establish the expected result for
-PASS or FAIL. _Avoid_: criterion, expected
+approved personally for a specific scope. An applicable **Requirement**, a
+**Trusted Jira Criterion** or a direct user rule can establish the expected
+result for PASS or FAIL. _Avoid_: criterion, expected
 
 **General QA Requirement**: A **Requirement** for rendering, interaction
 stability, save persistence or withholding raw exceptions. One personal
 review covers the named **Pages** in one application under a specific role,
 build and set of **Prerequisites**. It supplies only that expectation.
 
-**Trusted Jira Criterion** (planned): A clear, undisputed expectation from a
-Jira source the user trusts for that project, either the dedicated acceptance
-criteria field or the explicitly headed Acceptance Criteria section. It grants
-no permission for a **Live Effect**.
+**Trusted Jira Criterion**: A clear, undisputed expectation from a current
+live issue on a verified Jira site. The user personally approves the
+dedicated acceptance criteria field, the explicitly headed Acceptance
+Criteria section or both for that project. The default is neither. A copy
+cannot establish trust. A criterion supplies neither **Case Intent** nor
+permission for a **Live Effect**.
 
 **Setting** and **Contract**: Evidence Declarations in which a setting
 definition or a documented contract asserts a relationship. They need no
