@@ -20,6 +20,7 @@ from dokimos.browser.snapshot import Snapshot
 from dokimos.core.config import WorkspaceConfig, load_config
 from dokimos.core.files import read_allowlist
 from dokimos.core.models import Locator, MacroStep, opt_str
+from dokimos.core.run_events import SHARED_CONTROL
 from dokimos.core.sanitize import NUMBER, fence, intent_name, private
 from dokimos.store import db
 from dokimos.store import navigation as nav
@@ -135,10 +136,19 @@ async def _explicit(root: Page | FrameLocator | Element, target: str, step: Macr
     return element.and_(root.locator(safe))
 
 
-async def ready_to_click(view: Snapshot, step: MacroStep) -> bool:
+async def ready_to_click(view: Snapshot, step: MacroStep, *, shared: bool) -> bool:
     root = view.root(opt_str(step.scope), allow_iframe_owner=False)
     target = await _explicit(root, step.target or "", step)
-    return await target.count() == 1 and await target.is_visible() and await target.is_enabled()
+    if await target.count() != 1 or not await target.is_visible() or not await target.is_enabled():
+        return False
+    versioned = await target.evaluate(
+        """(el, pattern) => new RegExp(pattern, 'i').test(
+            el.closest('button,[role=button]')?.innerText
+        )""",
+        SHARED_CONTROL,
+        timeout=500,
+    )
+    return versioned is shared
 
 
 async def _resolve(

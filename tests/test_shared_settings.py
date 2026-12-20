@@ -146,6 +146,22 @@ async def test_high_risk_or_unprotected_controls_never_get_a_batch(browser: Harn
     assert app.requests == 0
 
 
+async def test_ordinary_click_cannot_trigger_versioned_setting(
+    browser: Harness, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run = "ordinary"
+    app = Display()
+    await app.open(browser, run)
+    live = MARKERS | dict(state=["#value", "Off"])
+    assert record(DECISION | dict(rule="Current", live=live), run) == 0
+    scope = await binding(browser)
+    capsys.readouterr()
+    assert record(BATCH | scope, run) == 0
+    token = capsys.readouterr().out.strip()
+    result = await browser.act([Step("click", "css:button", scope=scope["row"])], token)
+    assert not result.ok and result.steps_completed == app.requests == 0
+
+
 async def test_production_target_cannot_request_approval(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -99,6 +99,7 @@ class Deployment(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
 
 
 Marker = tuple[str, str]
+SHARED_CONTROL = r"\b(?:On|Off)\s+v[0-9]+\b"
 _RESTRICTED = re.compile(
     r"permis|secur|access|auth(?:entication|orization|\b)|admin|privilege|mfa|2fa|sso|role|"
     r"prod(?:uction)?\b|polic(?:y|ies)|grant|login|protect|firewall|encryption",
@@ -180,7 +181,7 @@ class Live(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_default
             raise ValueError
         shared = change.shared
         if not shared:
-            if re.search(r"shared|global|feature.?flag|\b(?:On|Off) v[0-9]+\b", " ".join(labels), re.I):
+            if re.search(r"shared|global|feature.?flag|" + SHARED_CONTROL, " ".join(labels), re.I):
                 raise ValueError
             return
         if (
