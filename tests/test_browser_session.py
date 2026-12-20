@@ -3603,6 +3603,25 @@ async def test_idle_login_interrupts_snapshot(app: Harness) -> None:
     assert re.search(r"\d{2}:\d{2}:\d{2} UTC", str(caught.value))
 
 
+async def test_duplicate_rows_in_one_frame_need_the_intended_table(app: Harness) -> None:
+    await home_snapshot(app)
+    frame = app.page.frames[-1]
+    await frame.set_content("""
+        <table aria-label="History"><tr aria-label="Status"><td>Open</td></tr></table>
+        <table aria-label="Current"><tr aria-label="Status"><td>Open</td></tr></table>""")
+    scope = frame_scopes(await app.snapshot())[-1]
+    broad = await app.act([Step("check", "css:table tbody tr", "visible", scope)])
+    assert not broad.ok and "UI check unavailable" in str(broad.error)
+    tree = await app.snapshot()
+    rows = re.findall(r"(s\d+:f\d+e\d+) row Status", long_refs(tree))
+    assert len(rows) == 2 and tree.index("table History") < tree.index("table Current")
+    await frame.locator("table[aria-label=History] td").evaluate("el => el.textContent = 'Closed'")
+    stale = await app.act([Step("check", rows[0], "visible")])
+    assert not stale.ok and "Stale reference" in str(stale.error)
+    proof = await app.act([Step("check", rows[1], "visible")], screenshot=True)
+    assert proof.ok and proof.screenshot_path
+
+
 async def test_batch_rejects_stale_and_recycled_refs_before_click(app: Harness) -> None:
     assert (await app.act([HOME])).ok
     await app.page.set_content("""

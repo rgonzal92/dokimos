@@ -199,7 +199,7 @@ def review_runs(
     out: Path, trial: dict[str, Any], key: dict[str, Any], data: dict[str, Any], reviews: dict[str, Any]
 ) -> dict[str, Any]:
     from qa_live import WORKLOAD
-    from qa_score import reported_image, review
+    from qa_score import missing_plan_gaps, reported_image, review
 
     tasks = {
         f"{i}-{attempt}": task
@@ -266,6 +266,8 @@ def review_runs(
                 )
             )
         report = review(expected, rows)
+        if run in tasks and tasks[run].startswith("run "):
+            report["missing_plan_gaps"] = missing_plan_gaps(out / run, trial["plan"], set(expected))
         if targets:
             report["pages"] = score({"pages": targets}, {"pages": report["verified_pages"]})["pages"]
         reports[run] = report

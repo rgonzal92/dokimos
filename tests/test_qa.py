@@ -419,6 +419,28 @@ def test_selected_plan_scores_only_finished_sessions(tmp_path: Path, status: str
     assert result["2-2"]["autonomous"] == [0, 2]
 
 
+@pytest.mark.parametrize("in_scope", [True, False])
+def test_saved_plan_gap_cannot_live_only_in_a_note(tmp_path: Path, in_scope: bool) -> None:
+    from dokimos.core.report import encode
+    from dokimos.core.run_events import Case, Decision, Start
+    from qa import review_runs
+    from qa_live import PLAN, WORKLOAD
+
+    trial = dict(plan=PLAN, workload=WORKLOAD[2:], instructions={})
+    folder = tmp_path / "2-1/runs/example"
+    folder.mkdir(parents=True)
+    gap = "Existing test coverage unknown"
+    cases = [Case(key, "CHECK BEHAVIOR", [], [], []) for key in ("D1", "D2")]
+    start = Start("run", "", [], [], cases, ["D1", "D2"], gaps=[gap + " (plan Gap)"] if in_scope else [])
+    (folder / "report.jsonl").write_bytes(
+        encode("example", start) + encode("example", Decision("D1", 1, gap))
+    )
+    data = dict(mode="live", sessions={"2-1": {"task": WORKLOAD[2]}}, images={})
+    results = review_runs(tmp_path, trial, {}, data, {})
+    assert results["2-1"]["missing_plan_gaps"] == ([] if in_scope else [gap.lower()])
+    assert results["2-2"]["missing_plan_gaps"] is None
+
+
 def test_conflicting_findings_block_completion() -> None:
     from qa_score import review
 

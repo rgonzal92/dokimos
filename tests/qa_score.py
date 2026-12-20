@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+import re
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -14,23 +15,42 @@ from dokimos.core.report import MAX_RUN, encode, validate
 from dokimos.core.run_events import Event, Observation, Start
 
 
+def journal(report: Path) -> list[Event]:
+    events: list[Event] = []
+    try:
+        for line in read_regular(report, limit=MAX_RUN, private=False).splitlines(keepends=True):
+            _, event = msgspec.json.decode(line, type=tuple[str, Event])
+            if encode(report.parent.name, event) != line:
+                return []
+            validate(events, event)
+            events.append(event)
+    except (OSError, ValueError):
+        return []
+    return events
+
+
+def missing_plan_gaps(session: Path, plan: str, selected: set[str]) -> list[str] | None:
+    """Each Gaps line in the frozen smoke fixture starts with one unresolved fact."""
+    expected = re.findall(r"^Gaps: ([^.\n]+)", plan, re.MULTILINE)
+    reports = (session / "runs").glob("*/report.jsonl")
+    report = next(reports, None)
+    if not expected or report is None or next(reports, None) is not None:
+        return None
+    events = journal(report)
+    if not events or not isinstance(start := events[0], Start):
+        return None
+    if start.command != "run" or set(start.selected) != selected:
+        return None
+    return [gap for gap in expected if not any(gap.casefold() in g.casefold() for g in start.gaps)]
+
+
 def reported_image(
     out: Path, session: str, ref: str, case: str, transition: bool, images: dict[str, Any]
 ) -> bool:
     image = Path(ref)
     if image.parent.parent != Path(session, "runs") or not case:
         return False
-    report = out / image.parent / "report.jsonl"
-    events: list[Event] = []
-    try:
-        for line in read_regular(report, limit=MAX_RUN, private=False).splitlines(keepends=True):
-            _, event = msgspec.json.decode(line, type=tuple[str, Event])
-            if encode(image.parent.name, event) != line:
-                return False
-            validate(events, event)
-            events.append(event)
-    except (OSError, ValueError):
-        return False
+    events = journal(out / image.parent / "report.jsonl")
     proof = [e for e in events if isinstance(e, Observation) and e.began.binding.case == case]
     if not proof or proof[-1].screenshot != f".dokimos/runs/{image.parent.name}/{image.name}":
         return False
