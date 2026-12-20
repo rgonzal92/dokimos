@@ -28,7 +28,7 @@ constraints and links across its source files. _Avoid_: codemap (except the
 module name), index, saved map
 
 **Generation**: The identifier of the saved Source Map inputs a lookup reads.
-Each sync makes a new one, and an answer holds only for its Generation.
+An unchanged sync can reuse it. An answer holds only for its Generation.
 
 **Constraint**: A rule that limits valid inputs or determines when a user can
 take an action, such as a required field, a disabled control or a role check. A

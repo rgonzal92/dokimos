@@ -1,6 +1,6 @@
 # 15. Separate expected results from permission to act
 
-Status: Accepted for future implementation
+Status: Accepted. Jira trust remains planned.
 
 A ticket can say that saving an order sends a receipt. That describes the
 expected result. Sending a message still requires the user's explicit approval,
@@ -12,6 +12,17 @@ Keep Case Intent, the expected result and authorization for each Live Effect
 independent. A direct user rule or a personally approved Requirement can
 establish an expectation. A General QA Requirement can cover several Pages
 within its reviewed scope.
+
+Review rendering, interaction stability, persistence and withholding raw
+exceptions independently. Bind each personal grant to its checkpoint,
+cited source, application, exact Page list, exclusions, role, build and
+Prerequisites. Keep existing specific grants unchanged. Check current
+scope and approval again before relying on the rule in a new decision,
+batch or assessment. Revocation leaves historical reports intact.
+
+A persistence check can observe a single authorized save and reopen the
+same record. A contradiction requires repeatable read-only evidence.
+Never repeat a write to prove a failure.
 
 Confirming a suggestion establishes a rule for that run only. Anyone who
 can edit a Test Plan can change the wording while keeping the attribution.

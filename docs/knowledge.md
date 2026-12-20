@@ -1,6 +1,12 @@
 # Explain a feature from the saved map
 
-Run `/dokimos:map` to index the configured repositories. Then try
+Setup indexes the confirmed repositories once. Check the saved Generation,
+file counts and Gaps separately from browser readiness. If a repository is
+offline, you can still use the verified sources. Bring it back and run
+`/dokimos:map` to refresh the index. If a Git listing fails or the inputs
+change during scanning, the previous verified map stays in place.
+
+Try
 `/dokimos:explain side panel when clicking a signal`. This explains saved
 behavior offline. It can return several candidates or a gap. To review a
 particular screen use its route.
@@ -260,6 +266,17 @@ functions. A name match alone cannot establish a call. A helper with more than
 ten distinct callers stops the search and leaves a Gap. Target that helper or
 its file directly to see up to ten Pages by default and the count omitted. The
 Context Packet can show fewer when its Page list fills up.
+
+For a shared input, look for the producer, the field passed to each
+component and the expression that reads it. Trace follows up to six
+components. A shared helper alone leaves a candidate. Use Trace on an
+individual Page to see the binding or the first unresolved step.
+
+For a frame, check the sender, parent and origin checks, state update and
+Page together. Dokimos recognizes a shared local `*.config.json` route
+table with a supported Vite origin definition. Initial state can also
+come from a standalone Page load. That path alone cannot establish that
+a shell sent the value. Neither path proves delivery in a running browser.
 
 A conditional `component` property can give two possible destinations.
 The saved location is the opening tag. A custom wrapper can supply a route
