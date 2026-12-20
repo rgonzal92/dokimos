@@ -1377,6 +1377,31 @@ async def test_idle_errors_stay_outside_the_next_case(app: Harness) -> None:
     assert "unassigned_" not in empty and "reset_id" not in empty
 
 
+@pytest.mark.parametrize("errors", [False, True])
+async def test_child_startup_stays_with_navigation(app: Harness, errors: bool) -> None:
+    assert (await app.act([HOME])).ok
+
+    async def child(route: Route) -> None:
+        await route.fulfill(content_type="text/html", body='<script defer src="/boot.js"></script>')
+
+    async def boot(route: Route) -> None:
+        await asyncio.sleep(0.18)  # Hold the frame document beyond the first network quiet period.
+        await route.fulfill(content_type="text/javascript", body="fetch('/graphql/boot')")
+
+    body = {"errors": [{"message": "private"}]} if errors else {"data": {"ready": True}}
+    await app.page.route("**/frame/2", child)
+    await app.page.route("**/boot.js", boot)
+    await app.page.route("**/graphql/boot", lambda route: route.fulfill(json=body))
+    opening = await app.act([Step("goto", "/items/2")], snapshot=True)
+    assert opening.ok and opening.evidence and opening.evidence["graphql_checked"] == 1
+    assert opening.evidence["graphql_errors"] == int(errors)
+    assert "private" not in str(opening.errors_observed)
+    await app.page.evaluate("fetch('/graphql/boot')")
+    other = await app.act([Step("check", "text:Open", "visible")])
+    assert other.evidence and other.evidence["unassigned_graphql"] == 1
+    assert other.evidence["graphql_checked"] == 0
+
+
 async def test_between_batch_events(app: Harness) -> None:
     assert (await app.act([HOME])).ok
     await app.page.set_content("""

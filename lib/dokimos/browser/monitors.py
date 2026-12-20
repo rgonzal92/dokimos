@@ -64,6 +64,7 @@ class Monitor:
         self._owned: WeakSet[pw.Request] = WeakSet()
         self._reading: set[pw.Request] = set()
         self._background: set[pw.Request] = set()
+        self._loading_frames: set[pw.Frame] = set()
         self._active: dict[pw.Request, _Request] = {}
         self._counts = self._empty()
         self._reasons: Counter[str] = Counter()
@@ -118,6 +119,9 @@ class Monitor:
     def _navigation(self, frame: pw.Frame) -> None:
         if frame == self._page.main_frame and sign_in_url(frame.url, self.app):
             self.expire("login navigation")
+        elif self._executing and frame != self._page.main_frame and self.app.allowed(frame.url):
+            self._loading_frames.add(frame)
+            self._changed.set()
 
     async def _dialog(self, dialog: pw.Dialog) -> None:
         self._report("dialog", f"dialog {dialog.type}")
@@ -356,6 +360,12 @@ class Monitor:
             if remaining <= 0:
                 return
             self._changed.clear()
+            if self._loading_frames:
+                frame = self._loading_frames.pop()
+                with suppress(pw.Error):
+                    await frame.wait_for_load_state("domcontentloaded", timeout=remaining * 1000)
+                    self._last = time.monotonic()
+                continue
             if self._popup_pending or not self._owned.isdisjoint(self._pending | self._reading):
                 timeout = remaining
             else:
@@ -368,6 +378,7 @@ class Monitor:
 
     def drain(self) -> tuple[tuple[str, ...], dict[str, int]]:
         self._executing = False
+        self._loading_frames.clear()
         pending = 0
         for request in self._pending.intersection(self._owned):
             state = self._active[request]
