@@ -127,10 +127,6 @@ class Monitor:
     def _navigation(self, frame: pw.Frame) -> None:
         if frame == self._page.main_frame and sign_in_url(frame.url, self.app):
             self.expire("login navigation")
-        elif self._executing and frame != self._page.main_frame and self.app.allowed(frame.url):
-            self._loading_frames.add(frame)
-            self._opening = True
-            self._changed.set()
 
     async def _dialog(self, dialog: pw.Dialog) -> None:
         self._report("dialog", f"dialog {dialog.type}")
@@ -191,7 +187,9 @@ class Monitor:
 
     @property
     def busy(self) -> bool:
-        return bool(self._pending or self._reading or self._popup_pending)
+        return bool(
+            self._pending or self._reading or self._popup_pending or self._documents or self._loading_frames
+        )
 
     @property
     def activity(self) -> bool:
@@ -251,6 +249,14 @@ class Monitor:
         if message.type == "error" and not message.text.startswith("Failed to load resource:"):
             self._report("console", "console.error")
 
+    def _child_document(self, request: pw.Request) -> bool:
+        if request.resource_type != "document" or not self.app.allowed(request.url):
+            return False
+        try:
+            return request.frame != self._page.main_frame
+        except pw.Error:
+            return True
+
     def _start(self, request: pw.Request) -> None:
         path = urlsplit(request.url).path
         if any(fnmatchcase(path, p) for p in self.app.ignore_noise):
@@ -266,7 +272,7 @@ class Monitor:
         assigned = self._executing and (previous is None or previous in self._owned)
         if assigned:
             self._owned.add(request)
-            if request.resource_type == "document" and self.app.allowed(request.url):
+            if self._child_document(request):
                 self._documents.add(request)
                 self._changed.set()
         self._active[request] = _Request(graph)
@@ -288,6 +294,12 @@ class Monitor:
         state = self._active.pop(request, None)
         if request in self._documents:
             self._documents.remove(request)
+            if not request.failure and not request.redirected_to:
+                try:
+                    self._loading_frames.add(request.frame)
+                    self._opening = True
+                except pw.Error:
+                    self._report("frame_load_incomplete")
             self._changed.set()
         if request in self._pending:
             self._pending.remove(request)
@@ -404,6 +416,8 @@ class Monitor:
                 await asyncio.wait_for(self._changed.wait(), timeout)
 
     def drain(self) -> tuple[tuple[str, ...], dict[str, int]]:
+        if self._documents or self._loading_frames:
+            self._counts["frame_load_incomplete"] = 1
         self._executing = False
         self._loading_frames.clear()
         self._documents.clear()
