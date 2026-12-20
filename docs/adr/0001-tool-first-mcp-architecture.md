@@ -80,7 +80,10 @@ Passive Monitor counts. When a tree is needed, `snapshot=true` accepts the same
 ## Amendment on frame startup
 
 During a batch the monitor waits for allowed child documents and their
-DOMContentLoaded within the existing two-second settling deadline. An
+load event within the existing two-second settling deadline. An async
+script can start a query after DOMContentLoaded. Ending observation there
+can leave that query unassigned during the next Snapshot. Waiting for load
+also includes slow frame resources in the same deadline. An
 unfinished load, even during screenshot capture, records
 `frame_load_incomplete` and blocks that attempt. A history update without
 a document request leaves the current frame ready.

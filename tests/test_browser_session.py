@@ -1360,7 +1360,7 @@ async def test_idle_errors_stay_outside_the_next_case(app: Harness) -> None:
     assert "unassigned_" not in empty and "reset_id" not in empty
 
 
-@pytest.mark.parametrize("hold", ["document", "script", "timeout", "poll"])
+@pytest.mark.parametrize("hold", ["document", "script", "async", "timeout", "poll"])
 async def test_child_startup_stays_with_navigation(
     app: Harness, hold: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1376,7 +1376,8 @@ async def test_child_startup_stays_with_navigation(
         if hold == "document":
             entered.set()
             await release.wait()
-        await route.fulfill(content_type="text/html", body='<script defer src="/boot.js"></script>')
+        mode = "async" if hold == "async" else "defer"
+        await route.fulfill(content_type="text/html", body=f'<script {mode} src="/boot.js"></script>')
 
     async def boot(route: Route) -> None:
         entered.set()
@@ -1416,7 +1417,7 @@ async def test_child_startup_stays_with_navigation(
         assert "private" not in str(opening.errors_observed)
     assert record(claim | dict(conclusion="match", decisive=True), run) == 0
     assert main(argv=["report", run]) == 0
-    assert ("## C0 PASS" if hold == "document" else "## C0 BLOCKED") in capsys.readouterr().out
+    assert ("## C0 PASS" if hold in ("document", "async") else "## C0 BLOCKED") in capsys.readouterr().out
     if hold == "timeout":
         return
     await app.page.evaluate("fetch('/graphql/boot')")

@@ -394,7 +394,7 @@ class Monitor:
             if self._loading_frames:
                 frame = self._loading_frames.pop()
                 try:
-                    await frame.wait_for_load_state("domcontentloaded", timeout=remaining * 1000)
+                    await frame.wait_for_load_state("load", timeout=remaining * 1000)
                 except pw.Error:
                     if not frame.is_detached():
                         self._report("frame_load_incomplete")
