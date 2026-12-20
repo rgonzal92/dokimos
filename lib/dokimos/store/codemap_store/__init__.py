@@ -115,7 +115,7 @@ class FileExtract(msgspec.Struct, frozen=True):
     seeds: Seeds = []
     module_json: str | None = None
 
-    def stored_json(self) -> str | None:
+    def _stored_json(self) -> str | None:
         if self.module_json is not None:
             return self.module_json
         return msgspec.json.encode(self.seeds).decode() if self.seeds else None
@@ -606,7 +606,7 @@ def _prepare_symbols(symbols: list[Symbol]) -> dict[tuple[str, str], Symbol]:
 
 def _index_file(conn: sqlite3.Connection, entry: FileExtract, saved: int) -> None:
     repo, path = entry.repo, entry.path
-    row = (repo, path, entry.digest, entry.lang, saved, entry.stored_json())
+    row = (repo, path, entry.digest, entry.lang, saved, entry._stored_json())
     conn.execute("INSERT INTO indexed_files VALUES (?,?,?,?,?,?)", row)
     for item in _prepare_symbols(entry.symbols).values():
         terms = _TERMS.sub(" ", " ".join([path, item.name, *item.aliases]))
@@ -1281,7 +1281,7 @@ def _try_delta_commit(
         conn.execute(
             "UPDATE indexed_files SET blake3_hash=?,lang=?,last_synced_ms=?,module_json=? "
             "WHERE repo_id=? AND rel_path=?",
-            (entry.digest, entry.lang, saved, entry.stored_json(), entry.repo, entry.path),
+            (entry.digest, entry.lang, saved, entry._stored_json(), entry.repo, entry.path),
         )
         for node_id, old_sym, new_sym in updates:
             conn.execute(
