@@ -198,10 +198,14 @@ write failure. Never edit the record directly.
    repeat text, avoid `text:`. Check each unique cell such as `role:cell:Open`
    in a new read-only batch for the same case and Attempt. Never replay the action.
    A row button can cover individual cells. **End the screenshot batch on
-   the whole row** using its fresh Ref. For exactly one expected result,
-   after checking the cells, finish with
+   the whole row** using its fresh Ref. With multiple tables in one frame,
+   use the fresh row Ref from the intended table for the final visible check.
+   A frame scope cannot select a table. A broad CSS selector can match
+   rows in several tables and invalidate the entire checkpoint. Verify
+   row counts within the intended table using the complete Snapshot.
+   Only for a single table with exactly one expected result, finish with
    `{"op":"check","target":"css:table tbody tr","value":"count=1"}`
-   scoped to the verified table and frame. Confirm each value is legible
+   in its verified frame. Confirm each value is legible
    in the image. Keep obscured or unreadable claims BLOCKED.
    Resolve activity only with evidence explaining that event, such as an
    independent source matched to the observed state.
