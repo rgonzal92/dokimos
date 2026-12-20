@@ -1000,7 +1000,8 @@ def test_find_keeps_exact_readers_visible_when_many_pages_share_an_input(tmp_pat
     routes = "".join(f'<Route path="/list{i}" element={{<List limit={{limit}}/>}}/>' for i in range(12))
     (tmp_path / "web/Reader.tsx").write_text(f"""function readLimit(){{return 5}}
 function saveLimit(){{return 1}}
-function List({{limit}}){{return <i>{{limit}}</i>}}
+function useRows(){{return 4}}
+function List({{limit}}){{const count=useRows();return <i>{{limit}}{{count}}</i>}}
 function Ignore(){{return saveLimit()}}
 function Screen(){{
   const limit = readLimit()
@@ -1016,3 +1017,8 @@ function Screen(){{
         assert len(text.encode()) <= 1200
         writer = explain(conn, cfg, "saveLimit", kind="phrase")
         assert "/ignore" in writer and "/list" not in writer
+        helper = explain(conn, cfg, "useRows", kind="phrase")
+        assert {s.split()[0] for s in helper.splitlines() if s.startswith("/")} == {
+            f"/list{i}" for i in range(12)
+        }
+        assert "name match" in helper and "  input" not in helper
