@@ -4526,7 +4526,7 @@ async def test_child_filter_keeps_its_query(app: Harness) -> None:
     assert "graphql_during_load" not in result.evidence
 
 
-async def test_frame_starts_during_capture(app: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_frame_starts_during_capture(app: Harness) -> None:
     assert (await app.act([HOME])).ok
     entered, release = asyncio.Event(), asyncio.Event()
 
@@ -4536,18 +4536,19 @@ async def test_frame_starts_during_capture(app: Harness, monkeypatch: pytest.Mon
         await route.fulfill(content_type="text/html", body="Ready")
 
     await app.page.route("**/slow-child", hold)
-    screenshot = app.page.screenshot
+    monitor = Monitor(app.page, app.cfg.app, testing=True)
 
-    async def capture(**kwargs: Any) -> bytes:
+    async def capture() -> bytes:
         await app.page.evaluate(
             "document.body.appendChild(document.createElement('iframe')).src='/slow-child'"
         )
         await asyncio.wait_for(entered.wait(), 3)
-        return await screenshot(**kwargs)
+        return await app.page.screenshot()
 
-    monkeypatch.setattr(app.page, "screenshot", capture)
     try:
-        result = await app.act([Step("wait", "text:Open")], screenshot=True)
-        assert result.evidence and result.evidence["frame_load_incomplete"] == 1
+        _, _, counts = await monitor.run(capture)
+        assert counts["frame_load_incomplete"] == 1
+        assert "frame_load_incomplete" not in monitor.checkpoint()
     finally:
         release.set()
+        monitor.close()
