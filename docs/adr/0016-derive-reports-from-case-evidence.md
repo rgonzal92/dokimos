@@ -122,3 +122,17 @@ the browser before acting. A session or Agency mismatch stops the run.
 An unavailable record or flag blocks the checks that depend on it.
 Preserve the original screenshot whenever evidence is captured. Keep
 live values out of reusable selection rules.
+
+## Resuming checks after a deployment
+
+Store each component's deployed revision and source of confirmation with
+the run. The browser records the actual component set used by a check.
+On a change or resume, keep credit only when every relevant revision
+and condition is confirmed unchanged. An omitted dependency keeps the
+check open. Never automatically repeat a write.
+
+Keep failures on the revision where they occurred, even after another
+attempt succeeds. A correction needs new evidence on a changed revision,
+under the original conditions and at the same checkpoint. A rollback
+brings back the original failure. Collecting prerequisites and preparing
+records earn no case credit.

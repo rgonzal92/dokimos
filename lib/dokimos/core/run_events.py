@@ -20,9 +20,17 @@ class Case(msgspec.Struct, forbid_unknown_fields=True, omit_defaults=True):
     transition: bool = False
     protected: bool = False
     shared: tuple[str, ...] = ()
+    dependencies: tuple[str, ...] = ()
+    fix_components: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        if any(not ID.fullmatch(alias) or private(alias) for alias in self.shared):
+        if (
+            any(not ID.fullmatch(alias) or private(alias) for alias in self.shared)
+            or not set(self.fix_components) <= set(self.dependencies)
+            or len(set(self.fix_components)) != len(self.fix_components)
+            or any(not ID.fullmatch(name) for name in self.dependencies)
+            or len(set(self.dependencies)) != len(self.dependencies)
+        ):
             raise ValueError
 
 
@@ -73,16 +81,20 @@ class Deployment(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     revision: str
     correction: str
 
-    def matches(self, target: str, correction: str, build: str, at: int) -> bool:
+    def current(self, target: str, build: str, at: int) -> bool:
         return bool(
             0 < self.observed_ms <= at
             and self.environment
             and self.environment == target
             and ID.fullmatch(self.component)
-            and ID.fullmatch(self.correction)
-            and self.correction == correction
+            and ID.fullmatch(self.revision)
             and self.revision != build
             and self.revision.lower() not in UNKNOWN_REVISIONS
+        )
+
+    def matches(self, target: str, correction: str, build: str, at: int) -> bool:
+        return bool(
+            self.current(target, build, at) and ID.fullmatch(correction) and self.correction == correction
         )
 
 
@@ -208,6 +220,41 @@ class Live(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_default
                 raise ValueError
 
 
+class Recheck(msgspec.Struct, forbid_unknown_fields=True, omit_defaults=True):
+    source: Literal["visible", "user"]
+    observed_ms: int
+    conditions: str
+    live: Live | None = None
+
+
+class Rollout(
+    msgspec.Struct, tag="deployment", tag_field="kind", forbid_unknown_fields=True, omit_defaults=True
+):
+    reason: Literal["start", "resume", "change"]
+    components: tuple[Deployment, ...]
+    checked: dict[str, Recheck] = {}
+    environment: str = ""
+    build: str = ""
+    since: int = 0
+    at: int = 0
+
+    def revisions(self, case: Case) -> tuple[str, ...]:
+        revisions = []
+        for name in case.dependencies:
+            found = [p for p in self.components if p.component == name]
+            if len(found) != 1 or not found[0].current(self.environment, self.build, self.at):
+                return ()
+            if found[0].observed_ms < self.since:
+                return ()
+            revisions.append(found[0].revision)
+        return tuple(revisions)
+
+    def linked(self, case: Case, fix: str) -> bool:
+        linked = {p.component for p in self.components if p.correction == fix}
+        parts = case.fix_components or case.dependencies
+        return bool(parts and ID.fullmatch(fix) and set(parts) <= linked)
+
+
 class Decision(_AttemptEvent, tag="decision"):
     note: str
     confirmed_intent: Intent | None = None
@@ -320,6 +367,7 @@ class Batch(_AttemptEvent, tag="batch"):
     row: str = ""
     frame: str = ""
     grants: dict[str, str] = {}
+    components: dict[str, str] = {}
 
     def bound(self, live: Live) -> bool:
         return bool(
@@ -389,5 +437,5 @@ class Review(msgspec.Struct, tag="review", tag_field="kind", forbid_unknown_fiel
             raise SettingsError("Reset already recorded. Review the report without repeating the reset.")
 
 
-Input = Review | Start | Decision | Batch | Assessment | Fault
+Input = Review | Start | Decision | Batch | Assessment | Fault | Rollout
 Event = Input | Began | Observation

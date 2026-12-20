@@ -10,19 +10,20 @@ from pathlib import Path
 
 import msgspec
 
-from dokimos.core import SettingsError
+from dokimos.core import SettingsError, _deployment
 from dokimos.core._plan import Plan
 from dokimos.core._preparation import authorize as authorize
 from dokimos.core._preparation import check_history, cleanup, settings_current
 from dokimos.core.build import running_build
-from dokimos.core.config import load_config
 from dokimos.core.files import safe_file
 from dokimos.core.grading import (
     INCOMPLETE,
+    current_revision,
     for_case,
     image_bytes,
     needs_review,
     outcome,
+    prevent_replay,
 )
 from dokimos.core.grading import READ_ONLY as READ_ONLY
 from dokimos.core.run_events import (
@@ -37,6 +38,7 @@ from dokimos.core.run_events import (
     Input,
     Observation,
     Review,
+    Rollout,
     Start,
 )
 from dokimos.core.sanitize import fence, mask
@@ -85,8 +87,8 @@ def pending_recovery(events: list[Event], batch: Batch) -> Batch | None:
 
 
 def validate_batch(events: list[Event], event: Batch) -> None:
-    active = next((e for e in reversed(events) if isinstance(e, Decision)), None)
-    if not active or not same_attempt(active, event):
+    active = next((e for e in reversed(events) if isinstance(e, (Decision, Rollout))), None)
+    if not isinstance(active, Decision) or not same_attempt(active, event):
         raise ValueError
     if active.rule in ("Gap", "Stale Case") or not active.verified and active.rule != "Prerequisite":
         raise ValueError
@@ -179,10 +181,13 @@ def validate_browser(events: list[Event], event: Began | Observation) -> None:
             raise ValueError
 
 
-def validate_review(events: list[Event], event: Review) -> None:
+def validate_review(events: list[Event], event: Review | Rollout) -> None:
     if not events or not isinstance(events[0], Start) or isinstance(events[-1], Fault):
         raise ValueError
-    if event.resolved:
+    if isinstance(event, Rollout):
+        if not set(event.checked) <= set(events[0].selected):
+            raise ValueError
+    elif event.resolved:
         known = events[0].questions + events[0].gaps + gaps(events[0], events)
         if not event.evidence.strip() or not unique(event.resolved) <= set(known):
             raise ValueError
@@ -191,7 +196,7 @@ def validate_review(events: list[Event], event: Review) -> None:
 def validate(events: list[Event], event: Event) -> None:
     if isinstance(event, (Began, Observation)):
         validate_browser(events, event)
-    elif isinstance(event, Review):
+    elif isinstance(event, (Review, Rollout)):
         validate_review(events, event)
     elif isinstance(event, Start):
         validate_start(events, event)
@@ -236,12 +241,15 @@ def check_deployment(events: list[Event], event: Batch | Began) -> None:
             batch.grants = authorize(batch, live)
     elif batch.row or batch.frame or batch.snapshot_id or case.protected and active.rule != "Prerequisite":
         raise SettingsError("This case needs live Prerequisites.")
-    if active.rule != "Prerequisite" and active.requires_deployment(start, case):
-        target = load_config().app.base_url if active.deployment else ""
-        if isinstance(event, Batch):
-            event.environment = target
-        if batch.environment != target or not active.deployed(start, batch, time.time_ns() // 1_000_000):
-            raise SettingsError("VERIFY FIX needs current Deployment Evidence for this correction.")
+    if active.rule == "Prerequisite":
+        return
+    rollout = next((e for e in reversed(events) if isinstance(e, Rollout)), None)
+    if rollout or active.deployment or active.conditions and active.checkpoint:
+        _deployment.bind(event, case, rollout)
+    if not _deployment.permits(start, case, active, batch, time.time_ns() // 1_000_000, rollout):
+        raise SettingsError(
+            "Check current Deployment Evidence and conditions. VERIFY FIX needs a linked correction."
+        )
 
 
 def path(run: str, create: bool) -> Path:
@@ -297,6 +305,10 @@ def journal(
             validate(events, event)
             if isinstance(event, (Batch, Began)):
                 check_deployment(events, event)
+            if isinstance(event, Began):
+                prevent_replay(events, event)
+            if isinstance(event, Rollout):
+                _deployment.stamp(events, event, time.time_ns() // 1_000_000)
             if isinstance(event, Review) and (event.counts or event.reset_id):
                 event.validate_reset(events)
             if isinstance(event, Assessment):
@@ -364,9 +376,10 @@ def render(events: list[Event], interrupted: bool = False) -> str:
     if not isinstance(start, Start):
         raise ValueError
     findings: dict[str, list[str]] = {}
-    revision = next((e.binding.revision for e in reversed(events) if isinstance(e, Began)), "")
+    history: list[str] = []
+    revision = current_revision(start, events)
     results = {
-        c.id: "BLOCKED" if interrupted else outcome(start, c, events, findings, revision)
+        c.id: "BLOCKED" if interrupted else outcome(start, c, events, findings, revision, history)
         for c in start.cases
         if c.id in start.selected
     }
@@ -378,16 +391,14 @@ def render(events: list[Event], interrupted: bool = False) -> str:
         for item, ids in group.items()
         if covered.isdisjoint(ids)
     ]
-    totals = " · ".join(
-        f"{status} {list(results.values()).count(status)}" for status in ("PASS", "FAIL", "BLOCKED")
-    )
     pending = gaps(start, events)
     lines = [
         f"# /dokimos:{start.command}",
         fence(start.ticket) if start.ticket else "",
         summary(start, results, uncovered, pending),
-        *(display(e) for e in events if isinstance(e, Review)),
-        totals,
+        *(display(e) for e in events if isinstance(e, (Review, Rollout))),
+        " · ".join(f"{s} {list(results.values()).count(s)}" for s in ("PASS", "FAIL", "BLOCKED")),
+        *history,
         *cleanup(events),
         *(f"Finding {key} · {', '.join(cases)}" for key, cases in findings.items()),
         *(
@@ -446,7 +457,7 @@ def report(run: str, record: str | None, review: Callable[[list[Event], Input], 
             raise ValueError
         event.confirmation.build = running_build()
     if isinstance(event, Batch):
-        if event.batch or event.build or event.environment or event.grants:
+        if event.batch or event.build or event.environment or event.components or event.grants:
             raise ValueError
         event.batch, event.build = f"{BATCH_PREFIX}{secrets.token_hex(6)}.{run}", running_build()
     if isinstance(event, Start):

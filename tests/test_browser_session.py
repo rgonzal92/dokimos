@@ -4308,6 +4308,7 @@ async def test_graded_scope(app: Harness, capsys: pytest.CaptureFixture[str], co
     assert record(start(command), command) == 0
 
     revision, fix = "abc", ""
+    deployment: dict[str, object] | None = None
 
     async def check(case: str, attempt: int, contradiction: bool = False) -> None:
         key = dict(case=case, attempt=attempt)
@@ -4318,7 +4319,10 @@ async def test_graded_scope(app: Harness, capsys: pytest.CaptureFixture[str], co
                     **key,
                     note="Visit home",
                     deployment_fix=fix,
-                    expected="Open hidden" if contradiction else "Open visible",
+                    deployment=deployment,
+                    conditions="Viewer in Sample Agency",
+                    checkpoint="Items",
+                    expected="Open visible",
                     source="AC1",
                     rule="Current",
                     authorized=True,
@@ -4331,8 +4335,11 @@ async def test_graded_scope(app: Harness, capsys: pytest.CaptureFixture[str], co
         capsys.readouterr()
         assert record(dict(kind="batch", **key, revision=revision, record="item"), command) == 0
         token = capsys.readouterr().out.strip()
+        assert (await app.act([HOME])).ok
+        if contradiction:
+            await app.page.add_style_tag(content="button {display:none}")
         result = await app.act(
-            [HOME, Step("check", "role:button:Open", "hidden" if contradiction else "visible")],
+            [Step("check", "role:button:Open", "visible")],
             run_id=token,
             screenshot=True,
         )
@@ -4343,7 +4350,7 @@ async def test_graded_scope(app: Harness, capsys: pytest.CaptureFixture[str], co
                     kind="assessment",
                     **key,
                     batch=token,
-                    actual="Open visible",
+                    actual="Open missing" if contradiction else "Open visible",
                     conclusion="contradiction" if contradiction else "match",
                     decisive=True,
                 ),
@@ -4382,7 +4389,26 @@ async def test_graded_scope(app: Harness, capsys: pytest.CaptureFixture[str], co
     fix = "Release linked to corrected control"
     await check("C1", 5)
     assert main(argv=["report", command]) == 0
+    note_only = capsys.readouterr().out
+    journal = Path(".dokimos/runs", command, "report.jsonl")
+    original = journal.read_text()
+    journal.write_text(re.sub(r',"started_ms":\d+', "", original))
+    assert main(argv=["report", command]) == 0
     assert "PASS 1 · FAIL 0" in capsys.readouterr().out
+    journal.write_text(original)
+    fix = "TEST-1"
+    deployment = dict(
+        source="user",
+        observed_ms=db.now_ms(),
+        environment=app.cfg.app.base_url,
+        component="web",
+        revision=revision,
+        correction=fix,
+    )
+    await check("C1", 6)
+    assert main(argv=["report", command]) == 0
+    assert "PASS 1 · FAIL 0" in capsys.readouterr().out
+    assert "PASS 0" in note_only
 
 
 @pytest.mark.parametrize("revision,decisive", [("unknown", True), ("abc", False)])

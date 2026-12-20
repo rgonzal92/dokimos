@@ -2,12 +2,13 @@ import stat
 from itertools import groupby
 from pathlib import Path
 
+from dokimos.core._deployment import Attempt, permits, retained
+from dokimos.core._deployment import timeline as timeline
 from dokimos.core._preparation import settings_current
 from dokimos.core.files import safe_file
 from dokimos.core.run_events import (
     UNKNOWN_REVISIONS,
     Assessment,
-    Batch,
     Began,
     Case,
     Confirmation,
@@ -15,6 +16,7 @@ from dokimos.core.run_events import (
     Event,
     Observation,
     Review,
+    Rollout,
     Start,
 )
 
@@ -26,9 +28,35 @@ def for_case(events: list[Event], case: str) -> list[Event]:
     return [
         e
         for e in events
-        if not isinstance(e, (Start, Began, Review))
+        if not isinstance(e, (Start, Began, Review, Rollout))
         and (e.began.binding.case if isinstance(e, Observation) else e.case) == case
     ]
+
+
+def prevent_replay(events: list[Event], event: Began) -> None:
+    if not set(event.ops) - READ_ONLY:
+        return
+    batch, changed = event.binding, False
+    assessed = {e.batch for e in events if isinstance(e, Assessment)}
+    for e in reversed(events):
+        if isinstance(e, Rollout):
+            changed = True
+        if isinstance(e, Began) and (changed or e.binding.revision != batch.revision):
+            if e.binding.case == batch.case and e.binding.batch in assessed:
+                raise ValueError
+            if (e.binding.case == batch.case or e.binding.record == batch.record) and set(e.ops) - READ_ONLY:
+                raise ValueError
+
+
+def current_revision(start: Start, events: list[Event]) -> str:
+    revision = ""
+    setup = False
+    for e in events:
+        if isinstance(e, Decision):
+            setup = start.started_ms > 0 and e.rule in ("Prerequisite", "Preparation")
+        elif isinstance(e, Began) and not (setup and e.binding.revision.lower() in UNKNOWN_REVISIONS):
+            revision = e.binding.revision
+    return revision
 
 
 def needs_review(kind: str) -> bool:
@@ -58,8 +86,15 @@ def image_bytes(filename: str) -> int:
     return image.st_size if safe_file(image) and stat.S_ISREG(image.st_mode) else 0
 
 
-def grade(start: Start, case: Case, d: Decision, proof: list[Observation], a: Assessment) -> str:
-    if d.rule == "Prerequisite" or (case.intent == "UNCONFIRMED" and not d.confirmed_intent):
+def grade(
+    start: Start,
+    case: Case,
+    d: Decision,
+    proof: list[Observation],
+    a: Assessment,
+    rollout: Rollout | None = None,
+) -> str:
+    if d.rule in ("Prerequisite", "Preparation") or (case.intent == "UNCONFIRMED" and not d.confirmed_intent):
         return "BLOCKED"
     if not proof or not a.supports(case, d, proof) or (case.protected and not d.live):
         return "BLOCKED"
@@ -86,7 +121,7 @@ def grade(start: Start, case: Case, d: Decision, proof: list[Observation], a: As
         or o.began.binding.revision != last.began.binding.revision
         or o.began.binding.build != last.began.binding.build
         or (d.live and (not o.live_checked or not o.began.binding.bound(d.live)))
-        or (d.requires_deployment(start, case) and not d.deployed(start, o.began.binding, o.began.at))
+        or not permits(start, case, d, o.began.binding, o.began.at, rollout)
         or (o.screenshot and not image_bytes(o.screenshot))
         for o in proof
     ):
@@ -96,34 +131,70 @@ def grade(start: Start, case: Case, d: Decision, proof: list[Observation], a: As
     return "FAIL" if a.conclusion == "contradiction" else "PASS"
 
 
+def disposition(
+    case: Case, attempts: list[Attempt], rollouts: list[Rollout], verdict: str, versions: tuple[str, ...]
+) -> tuple[str, str]:
+    if not rollouts:
+        return verdict, ""
+    last = attempts[-1]
+    if not rollouts[-1].revisions(case):
+        return "BLOCKED", "blocked · missing or conflicting Deployment Evidence"
+    if not last.assessment or verdict == "BLOCKED":
+        return "BLOCKED", "blocked · fresh proof needed"
+    if last.epoch < len(rollouts):
+        reason = retained(case, last, rollouts[last.epoch :], versions)
+        if reason:
+            if any(set(o.began.ops) - READ_ONLY for a in attempts for o in a.proof):
+                return "BLOCKED", "blocked · never repeat a write"
+            return "BLOCKED", "recheck · " + reason
+        return verdict, "retained · unchanged components and conditions"
+    if any(a.assessment and a.epoch < last.epoch for a in attempts):
+        return verdict, "repeated · fresh read-only evidence"
+    return verdict, ""
+
+
 def outcome(
-    start: Start, case: Case, events: list[Event], findings: dict[str, list[str]], revision: str
+    start: Start,
+    case: Case,
+    events: list[Event],
+    findings: dict[str, list[str]],
+    revision: str,
+    history: list[str],
 ) -> str:
-    failures: dict[str, str] = {}
-    verdict = "BLOCKED"
-    decision = None
-    proof: list[Observation] = []
-    issued = 0
-    for e in for_case(events, case.id):
-        if isinstance(e, Decision):
-            decision, proof, issued = e, [], 0
+    rollouts, attempts = timeline(start, events, case)
+    if not attempts:
+        return "BLOCKED"
+    current = rollouts[-1].revisions(case) if rollouts else (revision,)
+    failures: list[tuple[tuple[str, ...], Attempt]] = []
+    verdict, versions = "BLOCKED", tuple[str, ...]()
+    for attempt in attempts:
+        verdict = "BLOCKED"
+        if not attempt.assessment or not attempt.proof:
+            continue
+        release = rollouts[attempt.epoch - 1] if attempt.epoch else None
+        versions = release.revisions(case) if release else (attempt.proof[-1].began.binding.revision,)
+        verdict = grade(start, case, attempt.decision, attempt.proof, attempt.assessment, release)
+        if verdict == "FAIL":
+            failures.append((versions, attempt))
+        if (
+            verdict == "PASS"
+            and failures
+            and not all(attempt.corrected(start, case, old, release) for _, old in failures)
+        ):
             verdict = "BLOCKED"
-        elif isinstance(e, Batch):
-            issued += 1
-        elif isinstance(e, Observation):
-            proof.append(e)
-        elif isinstance(e, Assessment) and decision and len(proof) == issued:
-            verdict = grade(start, case, decision, proof, e)
-            if verdict == "PASS" and not settings_current(
-                events, case, proof[-1].began.binding, decision.live
-            ):
-                verdict = "BLOCKED"
-            observed = proof[-1].began.binding.revision
-            if verdict == "FAIL":
-                failures.setdefault(observed, e.finding or f"for {case.id}")
-            if observed != revision or (failures and not decision.deployment_fix.strip()):
-                verdict = "BLOCKED"
-    if revision in failures:
-        findings.setdefault(failures[revision], []).append(case.id)
+        if verdict == "PASS" and not settings_current(
+            events, case, attempt.proof[-1].began.binding, attempt.decision.live
+        ):
+            verdict = "BLOCKED"
+        if start.started_ms and (failures or rollouts):
+            parts = (f"{name}={rev}" for name, rev in zip(case.dependencies, versions, strict=False))
+            label = ",".join(parts) if release else versions[0]
+            history.append(f"{case.id} Attempt {attempt.decision.attempt} · {label} · {verdict}")
+    verdict, reason = disposition(case, attempts, rollouts, verdict, versions)
+    failure = next((old.assessment for key, old in failures if key == current), None)
+    if failure:
+        findings.setdefault(failure.finding or f"for {case.id}", []).append(case.id)
         return "FAIL"
-    return verdict
+    if reason:
+        history.append(f"Deployment {case.id} · {reason}")
+    return verdict if versions == current else "BLOCKED"
