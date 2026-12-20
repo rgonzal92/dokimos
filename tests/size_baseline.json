@@ -50,7 +50,7 @@
  },
  "lib/dokimos/codemap/trace/_explain.py::_Explanation._collect": {
   "complexity": 34,
-  "lines": 138
+  "lines": 137
  },
  "lib/dokimos/codemap/trace/_explain.py::_Explanation.expand": {
   "complexity": 21,
@@ -106,11 +106,11 @@
   "lines": 43
  },
  "lib/dokimos/codemap/ts/_extract.py": {
-  "lines": 595
+  "lines": 588
  },
  "lib/dokimos/codemap/ts/_extract.py::extract_root": {
-  "complexity": 27,
-  "lines": 99
+  "complexity": 25,
+  "lines": 92
  },
  "lib/dokimos/codemap/ts/_extract.py::extract_root.walk": {
   "complexity": 86,
@@ -152,8 +152,8 @@
   "complexity": 11
  },
  "lib/dokimos/store/codemap_store/__init__.py::_delta_relink_file": {
-  "complexity": 21,
-  "lines": 91
+  "complexity": 20,
+  "lines": 89
  },
  "lib/dokimos/store/codemap_store/__init__.py::_forwarding": {
   "lines": 43
@@ -194,7 +194,7 @@
  },
  "lib/dokimos/store/codemap_store/_graph.py::SourceGraph.neighbors": {
   "complexity": 45,
-  "lines": 145
+  "lines": 144
  },
  "lib/dokimos/store/codemap_store/_graph.py::open_workspace": {
   "params": 7
@@ -215,7 +215,7 @@
   "lines": 51
  },
  "lib/dokimos/store/codemap_store/_impact.py::compute_impact": {
-  "complexity": 33,
+  "complexity": 32,
   "lines": 169
  },
  "lib/dokimos/surface/cli.py::_doctor": {

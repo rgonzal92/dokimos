@@ -800,3 +800,196 @@ function forOne(){return 1}""")
         ]
         assert "Gap: additional parent inputs omitted" in chain
         assert "Possible input" not in str(compute_impact(conn, cfg, "forOne").chain)
+
+
+def test_only_the_page_reading_the_parent_value_through_a_wrapper(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    web = tmp_path / "web"
+    (web / "limit.ts").write_text("export function readLimit(){return 5}")
+    (web / "Views.tsx").write_text("""export function Wrapper({limit: cutoff}){
+  return <Badge minutes={cutoff}/>
+}
+function Badge({minutes: floor}){
+  return <span>{floor}</span>
+}
+export function Ignored({limit}){return null}""")
+    (web / "Shell.tsx").write_text("""import {readLimit as load} from './limit'
+import {Wrapper as Screen, Ignored} from './Views'
+function Shell(){
+  const saved = load()
+  return <Routes>
+    <Route path="/reader" element={<Screen limit={saved}/>}/>
+    <Route path="/ignored" element={<Ignored limit={saved}/>}/>
+  </Routes>
+}""")
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        impact = compute_impact(conn, cfg, "readLimit")
+        assert [p.route_pattern for p in impact.pages] == ["/reader"]
+        for path in (impact.pages[0].reason, explain(conn, cfg, "/reader")):
+            for part in (
+                "readLimit",
+                "saved",
+                "web:Shell.tsx:4",
+                "web:Shell.tsx:6",
+                "Wrapper.limit",
+                "cutoff",
+                "web:Views.tsx:2",
+                "Badge.minutes",
+                "displays floor",
+                "web:Views.tsx:5",
+            ):
+                assert part in path, path
+
+
+def test_conditional_route_traces_initial_state_separately_from_a_message(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    (tmp_path / "web/Panel.tsx").write_text("""function readLimit(){return 5}
+function App(){
+  const [page, setPage] = useState(() => {
+    const limit = readLimit()
+    return {limit}
+  })
+  return <Route path="/panel" element={admin ? <Panel saved={page.limit}/> : <p>Denied</p>}/>
+}
+function Panel({saved}){
+  const [field, setField] = useState(String(saved))
+  return <input value={field}/>
+}""")
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        result = compute_impact(conn, cfg, "readLimit")
+        assert [p.route_pattern for p in result.pages] == ["/panel"]
+        for text in (result.pages[0].reason, explain(conn, cfg, "/panel")):
+            assert "initial state page.limit" in text and "String(saved)" in text and "message" not in text
+
+
+def test_shared_parser_corroborates_a_reader_but_cannot_establish_one(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    (tmp_path / "web/readers.tsx").write_text("""function parse(x){return +x}
+function readLimit(){return parse(localStorage.getItem('limit'))}
+function Simple({limit}){return <i>{limit}</i>}
+function Other(){return parse('0')}
+function Both({limit}){return parse(limit)}
+function App(){
+  const limit = readLimit()
+  return <Routes>
+    <Route path="/a" element={<Simple limit={limit}/>}/>
+    <Route path="/b" element={<Other limit={limit}/>}/>
+    <Route path="/z" element={<Both limit={limit}/>}/>
+  </Routes>
+}""")
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        first, second, candidate = compute_impact(conn, cfg, "readLimit").pages
+        assert first.route_pattern == "/z" and "parse(limit)" in first.reason
+        assert second.route_pattern == "/a" and "displays limit" in second.reason
+        assert candidate.route_pattern == "/b" and candidate.reason.startswith("shared ")
+        assert any("parse(limit)" in p.reason for p in compute_impact(conn, cfg, "limit").pages)
+
+
+@pytest.mark.parametrize(
+    ("assign", "body"),
+    [
+        ("let saved = readLimit(); saved = 3", "return <b>{amount}</b>"),
+        ("const saved = readLimit()", "amount = 3; return <b>{amount}</b>"),
+        ("const saved = readLimit()", "return rows.map(amount => <b>{amount}</b>)"),
+        ("const saved = readLimit()", "if (ready) { const amount = 5; return <b>{amount}</b> }"),
+        ("const saved = readLimit()", "return <Unknown limit={amount}/>"),
+        ("const saved = readLimit()", "return <Sibling limit={amount} {...other}/>"),
+    ],
+)
+def test_input_stops_at_an_unverified_binding(tmp_path: Path, assign: str, body: str) -> None:
+    cfg = workspace(tmp_path)
+    (tmp_path / "web/App.tsx").write_text(f"""function readLimit(){{return 5}}
+function Panel({{limit: amount}}){{{body}}}
+function Sibling({{limit}}){{return <b>{{limit}}</b>}}
+function App(){{
+  {assign}
+  return <Route path="/panel" element={{<Panel limit={{saved}}/>}}/>
+}}""")
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        result = compute_impact(conn, cfg, "readLimit")
+        assert not result.pages
+        for output in ("\n".join(result.chain), explain(conn, cfg, "/panel")):
+            assert "Gap: unresolved input" in output and "web:App.tsx:6" in output
+
+
+def test_edited_reader_and_alias_match_a_fresh_map(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    web = tmp_path / "web"
+    source = """import {Wrapper} from './Wrapper'
+function readLimit(){return 5}
+function other(){return 3}
+function Shell(){
+  const value = readLimit()
+  return <Route path="/reader" element={<Wrapper limit={value}/>}/>
+}"""
+    wrapper = """import {Badge} from './Badge'
+export function Wrapper({limit: amount}){
+  return <Badge field={amount}/>
+}"""
+    badge = """export function Badge({field: minutes}){
+  return <span>{minutes}</span>
+}"""
+    (web / "Wrapper.tsx").write_text(wrapper)
+    (web / "Shell.tsx").write_text(source)
+
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        for file, text, expected in (
+            ("Badge", badge, "displays minutes"),
+            ("Shell", source.replace("return 5", "return other() + 1"), "displays minutes"),
+            ("Badge", badge.replace("minutes", "cutoff"), "displays cutoff"),
+            (
+                "Badge",
+                "export function Badge(props){const alias=props.field;return <i>{alias}</i>}",
+                "displays alias",
+            ),
+            ("Badge", badge.replace("{minutes}", "5"), ""),
+            ("Wrapper", wrapper.replace("<Badge field={amount}/>", "<i>{amount}</i>"), "displays amount"),
+        ):
+            (web / f"{file}.tsx").write_text(text)
+            sync_repos(conn, cfg.repos)
+            result = compute_impact(conn, cfg, "readLimit")
+            with closing(db.connect(tmp_path / "fresh.db")) as fresh:
+                sync_repos(fresh, cfg.repos, full=True)
+                cold = compute_impact(fresh, cfg, "readLimit")
+                assert (result.pages, result.chain) == (cold.pages, cold.chain)
+            trace = explain(conn, cfg, "/reader")
+            if expected:
+                assert expected in result.pages[0].reason and expected in trace
+            else:
+                assert not result.pages and "unresolved input" in trace
+
+
+@pytest.mark.parametrize(("parameter", "spread"), [("", "{...other}"), ("readLimit", ""), ("Panel", "")])
+def test_overridden_route_value_does_not_confirm_reader(tmp_path: Path, parameter: str, spread: str) -> None:
+    cfg = workspace(tmp_path)
+    (tmp_path / "web/source.tsx").write_text(f"""function readLimit(){{return 5}}
+function Panel({{limit}}){{return <i>{{limit}}</i>}}
+function Shell({parameter}){{
+  const saved = readLimit()
+  return <Route path="/reader" element={{<Panel limit={{saved}} {spread}/>}}/>
+}}""")
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        assert not compute_impact(conn, cfg, "readLimit").pages
+        assert "unresolved input" in explain(conn, cfg, "/reader")
+
+
+def test_reader_explains_where_the_component_limit_stops_a_cycle(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    (tmp_path / "web/cycle.tsx").write_text("""function readLimit(){return 5}
+function First({limit}){return <Second value={limit}/>}
+function Second({value}){return <First limit={value}/>}
+function App(){
+  const saved = readLimit()
+  return <Route path="/loop" element={<First limit={saved}/>}/>
+}""")
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        result = compute_impact(conn, cfg, "readLimit")
+        assert not result.pages
+        for output in ("\n".join(result.chain), explain(conn, cfg, "/loop")):
+            assert "6 components" in output and "First.limit" in output

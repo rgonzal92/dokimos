@@ -78,6 +78,19 @@ class Effect(msgspec.Struct, omit_defaults=True):
         return f"{self.storage}:{self.subject}" if self.storage else self.subject
 
 
+class Input(msgspec.Struct, omit_defaults=True):
+    field: str
+    binding: str
+    line: int
+    target: str = ""
+    prop: str = ""
+    parent: str = ""
+    state: str = ""
+    producer: str = ""
+    call_line: int = 0
+    uncertain: bool = False
+
+
 class Symbol(msgspec.Struct, omit_defaults=True):
     kind: str
     name: str
@@ -86,6 +99,7 @@ class Symbol(msgspec.Struct, omit_defaults=True):
     rules: list[tuple[str, str, str]] = []
     aliases: list[str] = []
     effects: list[Effect] = []
+    inputs: list[Input] = []
     parameters: tuple[str, ...] = ()
     ambiguous: bool = False
     exported: bool = False

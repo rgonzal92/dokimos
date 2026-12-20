@@ -1,0 +1,191 @@
+"""Local bindings between a producer, JSX attributes and component uses."""
+
+from collections import Counter
+
+from ast_grep_py import SgNode
+
+from dokimos.codemap.ts._behavior import arguments, expression, identifier, properties, unwrap
+from dokimos.codemap.ts._modules import names
+from dokimos.core.models import Effect, Input, Symbol
+
+
+def _writes(body: SgNode) -> Counter[str]:
+    changes: Counter[str] = Counter()
+    kinds = {
+        "variable_declarator": "name",
+        "function_declaration": "name",
+        "arrow_function": "parameter",
+        "catch_clause": "parameter",
+        "required_parameter": "pattern",
+        "optional_parameter": "pattern",
+        "assignment_expression": "left",
+        "augmented_assignment_expression": "left",
+        "update_expression": "argument",
+    }
+    for node in body.find_all(any=[{"kind": k} for k in kinds]):
+        if target := node.field(kinds[node.kind()]):
+            if target.kind() == "member_expression":
+                changes[target.text()] += 1
+            else:
+                changes.update(names(target))
+    return changes
+
+
+def parameters(item: Symbol, fn: SgNode, imports: dict[str, str]) -> None:
+    if params := fn.field("parameters"):
+        args = [p.field("pattern") or p for p in params.children() if p.is_named()]
+    else:
+        args = [param] if (param := fn.field("parameter")) else []
+    item.parameters = tuple(identifier(arg.text()) for arg in args)
+    if item.kind != "component" or not args or not (body := fn.field("body")):
+        return
+    bindings = _bindings(body, args[0])
+    if bindings:
+        _uses(item, body, imports, bindings)
+
+
+def _bindings(body: SgNode, arg: SgNode) -> dict[str, str]:
+    bindings = {}
+    for key in arg.children():
+        if key.kind() in {"pair_pattern", "shorthand_property_identifier_pattern"}:
+            bindings[(key.field("value") or key).text()] = (key.field("key") or key).text()
+    if arg.kind() == "identifier":
+        for member in body.find_all(kind="member_expression"):
+            base, _, prop = member.text().partition(".")
+            if base == arg.text() and prop.isidentifier():
+                bindings[member.text()] = prop
+    if not bindings:
+        return {}
+    writes = _writes(body)
+    bindings = {k: v for k, v in bindings.items() if not writes[k] and not writes[k.partition(".")[0]]}
+    for decl in body.find_all(kind="variable_declarator"):
+        lhs, rhs, statement = decl.field("name"), decl.field("value"), decl.parent()
+        if lhs and rhs and statement and statement.parent() == body and _constant(decl, statement):
+            if writes[lhs.text()] == 1 and rhs.text() in bindings:
+                bindings[lhs.text()] = bindings[rhs.text()]
+    return bindings
+
+
+def _overridden(child: SgNode, prop: str) -> bool:
+    keys = [c.children()[0].text() for c in child.children() if c.kind() == "jsx_attribute"]
+    return keys.count(prop) != 1 or any(c.kind() == "jsx_expression" for c in child.children())
+
+
+def _uses(item: Symbol, body: SgNode, imports: dict[str, str], bindings: dict[str, str]) -> None:
+    for expr in body.find_all(kind="jsx_expression"):
+        local = unwrap(expr).text()
+        if local not in bindings or not (parent := expr.parent()):
+            continue
+        field, line = bindings[local], expr.range().start.line + 1
+        if parent.kind() == "jsx_element":
+            item.inputs.append(Input(field, "displays " + local, line))
+        elif parent.kind() == "jsx_attribute" and (child := parent.parent()) and (tag := child.field("name")):
+            if _overridden(child, parent.children()[0].text()):
+                continue
+            target = imports.get(tag.text(), tag.text())
+            item.inputs.append(Input(field, local, line, target, parent.children()[0].text()))
+
+    for call in body.find_all(kind="call_expression"):
+        if not (fn_name := call.field("function")) or fn_name.kind() != "identifier":
+            continue
+        args = arguments(call)
+        for arg in args[:6]:
+            if (local := arg.text()) in bindings:
+                values = ", ".join(expression(a) for a in args[:6])
+                detail = f"{identifier(fn_name.text())}({values})"
+                item.inputs.append(Input(bindings[local], detail, arg.range().start.line + 1))
+
+
+def _returns_field(block: SgNode, name: str) -> bool:
+    return any(
+        prop.kind() == "shorthand_property_identifier" and prop.text() == name
+        for statement in block.children()
+        if statement.kind() == "return_statement"
+        for result in statement.children()
+        if result.kind() == "object"
+        for prop in result.children()
+    )
+
+
+def _constant(node: SgNode, statement: SgNode) -> bool:
+    return node.kind() == "variable_declarator" and statement.children()[0].kind() == "const"
+
+
+class RouteInputs:
+    def __init__(self, imports: dict[str, str]) -> None:
+        self.imports = imports
+        self.mutable: set[tuple[SgNode, str]] = set()
+        self.writes: dict[SgNode, Counter[str]] = {}
+        self.calls: dict[tuple[SgNode, str], tuple[Effect, str, str, str]] = {}
+
+    def remember(self, owner: Symbol, node: SgNode, fact: Effect) -> None:
+        if owner.kind != "component" or fact.action != "calls" or fact.binding == "?":
+            return
+        parents = node.ancestors()
+        if len(parents) < 3 or parents[0].kind() != "variable_declarator":
+            return
+        block = parents[2]
+        if not (fn := node.field("function")) or fn.kind() != "identifier":
+            return
+        ref = self.imports.get(fn.text(), fn.text())
+        self.calls[block, fact.binding] = fact, ref, fn.text(), ""
+        if not _constant(parents[0], parents[1]):
+            self.mutable.add((block, fact.binding))
+            return
+        if len(parents) < 9 or not _constant(parents[6], parents[7]):
+            return
+        arrow, _, call, declaration, _, outer = parents[3:9]
+        hook, state = call.field("function"), declaration.field("name")
+        if arrow.kind() != "arrow_function" or not hook or hook.text() != "useState":
+            return
+        if not state or state.kind() != "array_pattern":
+            return
+        first = state.children()[1]
+        if first.kind() == "identifier" and _returns_field(block, fact.binding):
+            self.calls[outer, f"{first.text()}.{fact.binding}"] = fact, ref, fn.text(), ""
+
+    def render(self, node: SgNode, route: Symbol, owner: Symbol) -> None:
+        block = next((n for n in node.ancestors() if n.kind() == "statement_block"), None)
+        if block and (element := properties(node).get("element")):
+            if block not in self.writes:
+                self.writes[block] = _writes(block.parent() or block)
+            if element.kind() == "ternary_expression":
+                for field in ("consequence", "alternative"):
+                    if branch := element.field(field):
+                        self._child(unwrap(branch), route, owner, block)
+            else:
+                self._child(element, route, owner, block)
+
+    def _child(self, child: SgNode, route: Symbol, owner: Symbol, block: SgNode) -> None:
+        if child.kind() == "jsx_element":
+            child = child.children()[0]
+        if not (tag := child.field("name")) or not tag.text()[:1].isupper():
+            return
+        target = self.imports.get(tag.text(), tag.text())
+        for prop, value in properties(child).items():
+            if value.kind() not in {"identifier", "member_expression"}:
+                continue
+            name = value.text()
+            state, _, field = name.rpartition(".")
+            key = block, name
+            line = value.range().start.line + 1
+            item = Input(field, name, line, target, prop, owner.name, state)
+            writes = self.writes[block]
+            item.uncertain = (
+                key in self.mutable
+                or writes[state or name] > 1
+                or bool(state and writes[name])
+                or bool(writes[tag.text()])
+                or _overridden(child, prop)
+            )
+            if key in self.calls:
+                fact, ref, caller, first = self.calls[key]
+                item.uncertain |= bool(writes[caller])
+                if not item.uncertain:
+                    if not first:
+                        self.calls[key] = fact, ref, caller, route.name
+                    elif not fact.shared_input and first != route.name:
+                        fact.shared_input = True
+                item.producer, item.call_line, item.binding = ref, fact.line, fact.binding
+            if item.producer or state:
+                route.inputs.append(item)
