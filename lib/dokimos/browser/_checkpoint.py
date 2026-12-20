@@ -63,7 +63,7 @@ class Checkpoint:
         self._series = series if cmd.screenshot or repeat else None
         return cmd.screenshot or repeat
 
-    async def changed(self, cmd: Act, batch: Batch | None, url: str) -> bool:
+    async def changed(self, cmd: Act, batch: Batch | None, view: Snapshot) -> bool:
         previous, self._state = self._state, None
         self._shown = False
         if self._target:
@@ -75,7 +75,9 @@ class Checkpoint:
                 if await node.evaluate("(el,s)=>!!(el.closest(s)||el.querySelector(s))", FIELDS):
                     return True
                 tree = await element.aria_snapshot_json(mode="ai", timeout=500)
-                state = (cmd.steps[0], cmd.snapshot_id, batch.revision, batch.record, url)
+                if batch.row or batch.frame:
+                    await view.page.aria_snapshot_json(mode="ai")
+                state = (cmd.steps[0], cmd.snapshot_id, batch.revision, batch.record, view.page.url)
                 self._state = hash((state, msgspec.json.encode(tree))) if tree else None
         return self._state is None or self._state != previous
 

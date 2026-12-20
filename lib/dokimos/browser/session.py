@@ -13,14 +13,14 @@ import msgspec
 from playwright.async_api import Error, Page
 from playwright.async_api import TimeoutError as BrowserTimeout
 
-from dokimos.browser import auth, locators
+from dokimos.browser import _prerequisites, auth, locators
 from dokimos.browser._act import record_batch, save_png, validate_act
 from dokimos.browser._checkpoint import Checkpoint
 from dokimos.browser.monitors import Monitor
 from dokimos.browser.snapshot import Snapshot as View
 from dokimos.core.config import FieldRule, WorkspaceConfig, load_config
 from dokimos.core.models import Act, MacroStep, Outcome, Snapshot, StepResult, opt_str
-from dokimos.core.run_events import Batch
+from dokimos.core.run_events import Batch, Live
 from dokimos.core.sanitize import fence, mask, private
 from dokimos.store import db
 from dokimos.store import navigation as nav
@@ -205,19 +205,24 @@ class LivePage:
         finally:
             self._monitor.phase = "idle, no action started"
 
-    async def _act(self, cmd: Act, batch: Batch | None = None) -> tuple[StepResult, str | None]:
-        requested = self._checkpoint.requested(cmd, batch)
+    async def _act(self, cmd: Act, batch: Batch | None, live: Live | None) -> tuple[StepResult, str | None]:
+        single = len(cmd.steps) == 1 and cmd.steps[0].op == "check"
+        requested = self._checkpoint.requested(cmd, batch if single else None)
         reason = self.health_error(check_url=False)
         rejected = not reason
         reason = reason or validate_act(cmd)
         if not reason:
             try:
+                if live:
+                    await _prerequisites.verify_session(self._view, live, self.cfg, self._load_cfg)
                 cmd = await self._view.qualify(cmd)
                 if all(s.op == "check" for s in cmd.steps):
                     await self._check_page()
                     await locators.check_targets(
-                        self._view, self.conn, cmd.steps, self._current_location()[2]
+                        self._view, self.conn, cmd.steps, 0 if live else self._current_location()[2]
                     )
+            except _prerequisites.UnsafeSession as exc:
+                return StepResult(False, 0, "", error=str(exc)), "safety"
             except (Error, ValueError) as exc:
                 rejected = isinstance(exc, ValueError)
                 reason = self.health_error() or (
@@ -230,7 +235,7 @@ class LivePage:
             return result, "preflight" if safe else None
         if cmd.steps[0].op == "field_state":
             return await self._observe(cmd.steps[0]), None
-        return await self._execute(cmd, batch, requested=requested)
+        return await self._execute(cmd, batch, live, requested=requested)
 
     async def _control(
         self, step: MacroStep, route: str | None, page_id: int, *, proof: bool
@@ -358,7 +363,7 @@ class LivePage:
         return None, None
 
     async def _execute(
-        self, cmd: Act, batch: Batch | None, *, requested: bool
+        self, cmd: Act, batch: Batch | None, live: Live | None, *, requested: bool
     ) -> tuple[StepResult, str | None]:
         self._view.begin_fill_batch(cmd.run_id)
         scrolling = cmd.steps[0].op == "scroll"
@@ -370,17 +375,27 @@ class LivePage:
         snap_text: str | msgspec.UnsetType = msgspec.UNSET
         url = ""
 
+        async def prepare(step: MacroStep, route: str | None) -> None:
+            if completed:
+                await self._view.validate([step])
+                if live:
+                    await _prerequisites.verify_session(self._view, live, self.cfg, self._load_cfg)
+            if live and batch:
+                await _prerequisites.verify(self._view, live, batch, step, route)
+
         async def run_steps() -> None:
             nonlocal completed, failure, error
             _, route, page_id = self._current_location()
             try:
                 for position, step in enumerate(cmd.steps, 1):
-                    if completed:
-                        await self._view.validate([step])
+                    if completed or live:
+                        await prepare(step, route)
                     await self._check_page()
                     self._monitor.phase = f"step {position}, action may have run"
                     proof = requested and position == len(cmd.steps)
-                    outcome, intent = await self._run_step(step, route, page_id, values, proof=proof)
+                    outcome, intent = await self._run_step(
+                        step, route, 0 if live else page_id, values, proof=proof
+                    )
                     if outcome and intent:
                         cache.append((position, outcome, mask(intent)))
                     if not cmd.burst:
@@ -411,6 +426,8 @@ class LivePage:
 
         async def capture() -> None:
             nonlocal url, route, error, failure, snap_text, path, recovery
+            if failure is _prerequisites.UnsafeSession:
+                return
             self._monitor.phase = f"evidence after {completed} completed steps"
             url, route, _ = self._current_location()
             if (cmd.snapshot or scrolling) and not error and not self._monitor.stopped:
@@ -419,7 +436,7 @@ class LivePage:
                     snap_text = await self._capture(request)
                 if snap_text is msgspec.UNSET:
                     error = "Snapshot interrupted. Take a fresh snapshot. Never replay the action."
-            changed = requested and await self._checkpoint.changed(cmd, batch, self.page.url)
+            changed = requested and await self._checkpoint.changed(cmd, batch, self._view)
             take = cmd.screenshot or error or changed or (requested and self._monitor.activity)
             if take and url and not self.health_error(check_tab=False):
                 path = await self._screenshot(cmd.run_id, error)
@@ -457,4 +474,6 @@ class LivePage:
         )
         if failure is _WaitTimeout:
             recovery = "wait_timeout"
+        if failure in (_prerequisites.UnsafeSession, _prerequisites.Unavailable):
+            return result, "safety" if failure is _prerequisites.UnsafeSession else "prerequisite"
         return result, recovery if path and not post else None

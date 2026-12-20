@@ -22,7 +22,7 @@ from dokimos.browser.session import SAVED_EXPIRY, TAB_STOP, LivePage
 from dokimos.browser.shared import Client, Reply, Request
 from dokimos.core.config import WorkspaceConfig, load_config
 from dokimos.core.models import Act, Command, Outcome, Reset, Snapshot, StepResult
-from dokimos.core.run_events import Batch
+from dokimos.core.run_events import Batch, Live
 from dokimos.store import db
 
 RESET_FAILED = "Reset failed. Get approval before retrying browser_reset."
@@ -291,7 +291,9 @@ class Browser:
                     reason = "Field state needs a current snapshot."
                 if reason:
 
-                    async def reject(_: Act, _batch: Batch | None) -> tuple[StepResult, str | None]:
+                    async def reject(
+                        _: Act, _batch: Batch | None, _live: Live | None
+                    ) -> tuple[StepResult, str | None]:
                         expired = blocked is not None and blocked.cause == "sign_in"
                         result = StepResult(False, 0, "", auth_expired=expired, error=reason)
                         return result, None if blocked else "preflight"

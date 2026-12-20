@@ -57,7 +57,13 @@ def uncertain(events: list[Event]) -> list[Began]:
         e.began.binding.batch
         for e in events
         if isinstance(e, Observation)
-        and (e.error in safe or e.error == "check_failed" and e.completed + 1 == len(e.began.ops))
+        and (
+            e.error in safe
+            or e.error == "check_failed"
+            and e.completed + 1 == len(e.began.ops)
+            or e.error in ("prerequisite", "safety")
+            and not set(e.began.ops[: e.completed]) - {"check"}
+        )
     }
     return [e for e in events if isinstance(e, Began) and e.binding.batch not in completed]
 
@@ -155,8 +161,14 @@ def check_stop(events: list[Event], event: Event) -> None:
 def validate_browser(events: list[Event], event: Began | Observation) -> None:
     if not events or events[-1] != (event.binding if isinstance(event, Began) else event.began):
         raise ValueError
-    if isinstance(event, Began) and set(event.ops) - READ_ONLY:
+    if isinstance(event, Began):
         decision = next(e for e in reversed(events) if isinstance(e, Decision))
+        if decision.live and (
+            not event.ops or set(event.ops[:-1]) - {"check"} or event.ops[-1] not in ("check", "click")
+        ):
+            raise ValueError
+        if not set(event.ops) - READ_ONLY:
+            return
         if decision.general and decision.expected == "Persist":
             event.check_save(events)
         if decision.rule in ("Suggestion", "Prerequisite") or pending_recovery(events, event.binding):
@@ -204,6 +216,11 @@ def check_deployment(events: list[Event], event: Batch | Began) -> None:
     batch = event.binding if isinstance(event, Began) else event
     active = next(e for e in reversed(events) if isinstance(e, Decision))
     case = next(c for c in start.cases if c.id == batch.case)
+    if live := active.live:
+        if not batch.bound(live) or active.revision and active.revision != batch.revision:
+            raise SettingsError("Bind live Prerequisites to the current Snapshot and record.")
+    elif batch.row or batch.frame or batch.snapshot_id or case.protected and active.rule != "Prerequisite":
+        raise SettingsError("This case needs live Prerequisites.")
     if active.rule != "Prerequisite" and active.requires_deployment(start, case):
         target = load_config().app.base_url if active.deployment else ""
         if isinstance(event, Batch):
