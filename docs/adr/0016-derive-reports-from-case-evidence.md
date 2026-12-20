@@ -107,3 +107,18 @@ Attempt, record alias, Dokimos build and application revision. Dokimos sets
 assessments keep the original rule that only transitions require a single
 alias. A reviewer must verify that the images show every required row of
 each compared table.
+
+## Binding new checks to the live application
+
+Dokimos stamps the start of each new journal. Earlier reports retain
+their original evidence rules. A fix check needs a correction linked
+to the component running in this environment. Recheck that link when
+issuing a batch, at browser execution and when grading its observations.
+Keep the application revision separate from the Dokimos build.
+
+For dependent actions, bind the observed conditions to the current
+Snapshot, document and selected record. Recheck the public markers in
+the browser before acting. A session or Agency mismatch stops the run.
+An unavailable record or flag blocks the checks that depend on it.
+Preserve the original screenshot whenever evidence is captured. Keep
+live values out of reusable selection rules.
