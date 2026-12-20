@@ -80,3 +80,17 @@ meaning of an unchanged line. Recheck all approved content on each new
 decision, batch request and assessment. Review changes before using a
 new citation. Rendering history makes no Jira request and retains the
 original verdict. A grant covers no action or instruction in the ticket.
+
+## Choosing cases by risk
+
+Use the user's goal first. When it covers several cases, cite the evidence
+that assigns each case to that goal. A rule, a reported symptom and a
+deployed correction support different checks even on the same page.
+Leave ambiguous goals open. Selecting a ticket, route or saved row alone
+does not resolve one.
+
+The planning preview compares the cited risk, page, conditions and
+checkpoint with the assertion the agent inspected. The agent remains
+responsible for reading the assertion and checking its source. A file
+match or full automation coverage cannot remove a requested check.
+The preview neither edits the saved selection nor authorizes an action.
