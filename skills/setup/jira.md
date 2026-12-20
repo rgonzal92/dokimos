@@ -1,10 +1,13 @@
-# Personal Jira criteria
+# Personal Jira choices
 
 In the setup question offer four choices for a specific HTTPS site and
 project key. Default to neither. The user can trust the dedicated field
 only, the explicitly headed Acceptance Criteria section only, or both.
 Explain that each choice applies to current criteria on that project
-across Workspaces. A chat answer alone changes no permission.
+across Workspaces. In the same question offer **attachment metadata**
+separately, off by default. This permits checking a named attachment on
+that project. It grants no criteria trust or download access. A chat
+answer alone changes no permission.
 
 Use the user's project key and exact dedicated field ID, if supplied, in
 `[jira]` as `project_key` and `acceptance_criteria_field`. These settings
@@ -22,18 +25,28 @@ passes, the user can create a missing file with
 Show the exact site, project and source for review. The user can calculate
 the SHA-256 of each chosen line locally. Replace the example with the
 verified lowercase site without a trailing slash, uppercase project key
-and exact field ID or literal `section`. Use one space between words.
+and exact field ID or literal `section`. Only for the separate attachment
+choice use `attachments`. Use one space between words.
 
 ```sh
 printf %s 'jira https://jira.example.test PROJ customfield_10000' | sha256sum
 printf %s 'jira https://jira.example.test PROJ section' | sha256sum
+printf %s 'jira https://jira.example.test PROJ attachments' | sha256sum
 ```
 
 The user adds just the 64 lowercase hex digits for each choice, one per
-line. To revoke, remove that line. To return to neither, remove both for
-that site and project. Leave other approvals alone.
+line. To revoke, remove that line. To trust neither criteria source, remove the
+field and section lines for that site and project. To disable attachment
+metadata, remove its line separately. Leave other approvals alone.
 
 A live read must verify the site and issue. A missing or invalid file,
 an unverifiable response or a copy supplies leads only. A Trusted Jira
 Criterion can establish an expectation. It never supplies Case Intent,
 permits a Live Effect or changes read-only Jira access.
+
+For attachment evidence use the configured project key and approved site
+per Evidence in `${CLAUDE_PLUGIN_ROOT}/skills/test/verification.md`.
+The built-in Jira reader and Guard support ticket views and attachment
+lists only for this check. On installation changes, recheck local tool
+help and the Guard before use. If uncertain, skip the lookup. Never add
+credentials, sign in again for attachments or make Guard exceptions.
