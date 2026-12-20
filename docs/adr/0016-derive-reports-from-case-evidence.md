@@ -136,3 +136,19 @@ attempt succeeds. A correction needs new evidence on a changed revision,
 under the original conditions and at the same checkpoint. A rollback
 brings back the original failure. Collecting prerequisites and preparing
 records earn no case credit.
+
+## Intermittent checks
+
+For a predictable, independent read, record the expected frequency,
+impact, trigger, isolation test, stop rule and required sample count
+before observing results. Use one local call with a new Attempt and batch
+for each observed generation. Verify the live revision and sequence
+number at the checkpoint. A stale sample or automation timeout cannot
+prove a defect or a fix. Treat a confirmed recurrence as a failure even
+when earlier observations were clean.
+
+Keep separate observations for every sample. When a nonvisual check
+has the same result and state, retain the first and final original
+images. Keep the preceding clean image when a run stops early, plus
+the distinct states and any failure images that are safe to capture.
+Visual checks keep every capture.

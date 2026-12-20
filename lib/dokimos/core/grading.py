@@ -2,6 +2,7 @@ import stat
 from itertools import groupby
 from pathlib import Path
 
+from dokimos.core import _intermittent
 from dokimos.core._deployment import Attempt, permits, retained
 from dokimos.core._deployment import timeline as timeline
 from dokimos.core._preparation import settings_current
@@ -110,7 +111,11 @@ def grade(
         last.began.binding.revision, d.checkpoint, d.conditions, d.expected, last.began.binding.build
     ):
         return "BLOCKED"
-    if not last.screenshot or not all(complete(o, a) for o in proof):
+    if (
+        not last.screenshot
+        or not all(complete(o, a) for o in proof)
+        or not _intermittent.sufficient(d, proof, a)
+    ):
         return "BLOCKED"
     for ops, repeats in groupby(proof, key=lambda o: o.began.ops):
         checks = list(repeats)
@@ -123,6 +128,7 @@ def grade(
         or (d.live and (not o.live_checked or not o.began.binding.bound(d.live)))
         or not permits(start, case, d, o.began.binding, o.began.at, rollout)
         or (o.screenshot and not image_bytes(o.screenshot))
+        or (o.last_clean and not image_bytes(o.last_clean[1]))
         for o in proof
     ):
         return "BLOCKED"
@@ -176,14 +182,9 @@ def outcome(
         verdict = grade(start, case, attempt.decision, attempt.proof, attempt.assessment, release)
         if verdict == "FAIL":
             failures.append((versions, attempt))
-        if (
-            verdict == "PASS"
-            and failures
-            and not all(attempt.corrected(start, case, old, release) for _, old in failures)
-        ):
-            verdict = "BLOCKED"
-        if verdict == "PASS" and not settings_current(
-            events, case, attempt.proof[-1].began.binding, attempt.decision.live
+        if verdict == "PASS" and (
+            not settings_current(events, case, attempt.proof[-1].began.binding, attempt.decision.live)
+            or not all(attempt.corrected(start, case, old, release) for _, old in failures)
         ):
             verdict = "BLOCKED"
         if start.started_ms and (failures or rollouts):
@@ -192,6 +193,8 @@ def outcome(
             history.append(f"{case.id} Attempt {attempt.decision.attempt} · {label} · {verdict}")
     verdict, reason = disposition(case, attempts, rollouts, verdict, versions)
     failure = next((old.assessment for key, old in failures if key == current), None)
+    if status := _intermittent.progress(case, attempts[-1], "FAIL" if failure else verdict):
+        history.append(status)
     if failure:
         findings.setdefault(failure.finding or f"for {case.id}", []).append(case.id)
         return "FAIL"

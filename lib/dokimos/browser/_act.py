@@ -10,11 +10,12 @@ from typing import get_args, get_type_hints
 import msgspec
 from playwright.async_api import Page
 
-from dokimos.browser._refs import REF_TOKEN
+from dokimos.browser._checkpoint import Checkpoint
+from dokimos.browser._refs import REF_TOKEN, qualify
 from dokimos.core.build import running_build
 from dokimos.core.models import Act, MacroStep, Outcome, StepResult, opt_str
-from dokimos.core.report import BATCH_PREFIX, READ_ONLY, journal
-from dokimos.core.run_events import Batch, Began, Decision, Fault, Live, Observation
+from dokimos.core.report import BATCH_PREFIX, READ_ONLY, batch_id, journal
+from dokimos.core.run_events import Batch, Began, Decision, Event, Fault, Live, Observation
 from dokimos.core.sanitize import mask
 from dokimos.store import db
 
@@ -158,10 +159,105 @@ def _batch_error(began: Began, decision: Decision, result: StepResult, recovery:
     return None if result.ok else "execution"
 
 
+def _request(cmd: Act, batch: Batch, d: Decision) -> tuple[Act, Live | None]:
+    plan = d.intermittent
+    if not plan:
+        return cmd, d.live
+    if not d.live or validate_act(cmd) or len(cmd.steps) != 1 or cmd.snapshot or cmd.burst:
+        raise ValueError
+    step = qualify(cmd).steps[0]
+    if (
+        step.op != "check"
+        or step.target != plan.target
+        or check_value(step) != plan.value
+        or opt_str(step.scope) != (batch.row or batch.frame or None)
+        or cmd.snapshot_id not in (None, batch.snapshot_id)
+    ):
+        raise ValueError
+    parse_selector(plan.target, True)
+    capture = cmd.screenshot or plan.visual or d.offset in (0, plan.threshold - 1)
+    return msgspec.structs.replace(cmd, screenshot=capture), plan.bind(d.live, batch.revision, d.offset)
+
+
+type Action = Callable[[Act, Batch | None, Live | None], Awaitable[tuple[StepResult, str | None]]]
+
+
+def _observation(
+    began: Began,
+    d: Decision,
+    result: StepResult,
+    recovery: str | None,
+    elapsed: int,
+) -> Observation:
+    error = _batch_error(began, d, result, recovery)
+    live = d.live
+    checked = bool(live and error in (None, "check_failed"))
+    return Observation(
+        began,
+        elapsed // 1_000_000,
+        result.steps_completed,
+        result.matched_route,
+        result.evidence,
+        result.screenshot_path,
+        error,
+        result.errors_observed,
+        checked,
+        live.row(result=True) if live and live.prepare and live.prepare.shared and not error else (),
+        generation=d.intermittent.number(d.offset) if checked and d.intermittent else 0,
+    )
+
+
+async def _run(
+    cmd: Act,
+    act: Action,
+    clock: Callable[[], int],
+    checkpoint: Checkpoint,
+    events: list[Event],
+    append: Callable[[Event], None],
+) -> Outcome:
+    batch = events[-1]
+    if not isinstance(batch, Batch) or batch.batch != cmd.run_id or batch.build != running_build():
+        raise ValueError
+    run = cmd.run_id.split(".", 2)[-1]
+    d = next(e for e in reversed(events) if isinstance(e, Decision))
+    if d.offset or batch.grants and cmd.burst:
+        raise ValueError
+    checkpoint.sampling = bool(d.intermittent)
+    deadline = clock() + 30_000_000_000
+    previous, png = "", b""
+    while True:
+        request, live = _request(msgspec.structs.replace(cmd, run_id=run), batch, d)
+        began = Began(batch, db.now_ms(), [step.op for step in cmd.steps])
+        append(began)
+        started = clock()
+        result, recovery = await act(request, batch, live)
+        ended = clock()
+        obs = _observation(began, d, result, recovery, ended - started)
+        stopped = bool(obs.error or obs.activity() or obs.errors_observed)
+        done = stopped or not d.intermittent or d.offset + 1 >= d.intermittent.threshold or ended >= deadline
+        if previous and stopped:
+            obs.last_clean = (previous, save_png(run, "step", png))
+        if done and checkpoint.pending and obs.error not in ("safety", "auth"):
+            obs.screenshot = save_png(run, "step", checkpoint.pending)
+            result = msgspec.structs.replace(result, screenshot_path=obs.screenshot)
+        append(obs)
+        if live and obs.error in ("safety", "auth"):
+            append(Fault(batch.case, batch.attempt, "safety", obs.error, "Session or identity unverified"))
+        if done:
+            return Outcome(result=result)
+        previous, png = (batch.batch, checkpoint.pending) if checkpoint.pending else ("", b"")
+        checkpoint.pending = None
+        d = msgspec.structs.replace(d, attempt=d.attempt + 1, offset=d.offset + 1)
+        batch = msgspec.structs.replace(batch, batch=batch_id(run), attempt=d.attempt)
+        append(d)
+        append(batch)
+
+
 async def record_batch(
     cmd: Act,
-    act: Callable[[Act, Batch | None, Live | None], Awaitable[tuple[StepResult, str | None]]],
+    act: Action,
     clock: Callable[[], int] = monotonic_ns,
+    checkpoint: Checkpoint | None = None,
 ) -> Outcome:
     if not cmd.run_id.startswith(BATCH_PREFIX):
         result, _ = await act(cmd, None, None)
@@ -169,35 +265,10 @@ async def record_batch(
     run = cmd.run_id.split(".", 2)[-1]
     try:
         with journal(run) as (events, append):
-            batch = events[-1]
-            if not isinstance(batch, Batch) or batch.batch != cmd.run_id or batch.build != running_build():
-                raise ValueError
-            if batch.grants and cmd.burst:
-                raise ValueError
-            began = Began(batch, db.now_ms(), [step.op for step in cmd.steps])
-            append(began)
-            started = clock()
-            decision = next(e for e in reversed(events) if isinstance(e, Decision))
-            result, recovery = await act(msgspec.structs.replace(cmd, run_id=run), batch, decision.live)
-            error = _batch_error(began, decision, result, recovery)
-            live = decision.live
-            shared = live and live.prepare and live.prepare.shared
-            append(
-                Observation(
-                    began,
-                    (clock() - started) // 1_000_000,
-                    result.steps_completed,
-                    result.matched_route,
-                    result.evidence,
-                    result.screenshot_path,
-                    error,
-                    result.errors_observed,
-                    bool(live and error in (None, "check_failed")),
-                    live.row(result=True) if live and shared and not error else (),
-                )
-            )
-            if decision.live and error in ("safety", "auth"):
-                append(Fault(batch.case, batch.attempt, "safety", error, "Session or identity unverified"))
-            return Outcome(result=result)
+            return await _run(cmd, act, clock, checkpoint or Checkpoint(), events, append)
     except (ValueError, OSError) as exc:
         raise ValueError("Invalid batch or unavailable evidence. Stop. Never replay.") from exc
+    finally:
+        if checkpoint:
+            checkpoint.sampling = False
+            checkpoint.pending = None

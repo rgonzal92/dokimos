@@ -10,7 +10,7 @@ from pathlib import Path
 
 import msgspec
 
-from dokimos.core import SettingsError, _deployment
+from dokimos.core import SettingsError, _deployment, _intermittent
 from dokimos.core._plan import Plan
 from dokimos.core._preparation import authorize as authorize
 from dokimos.core._preparation import check_history, cleanup, settings_current
@@ -89,6 +89,8 @@ def pending_recovery(events: list[Event], batch: Batch) -> Batch | None:
 def validate_batch(events: list[Event], event: Batch) -> None:
     active = next((e for e in reversed(events) if isinstance(e, (Decision, Rollout))), None)
     if not isinstance(active, Decision) or not same_attempt(active, event):
+        raise ValueError
+    if active.intermittent and events[-1] != active:
         raise ValueError
     if active.rule in ("Gap", "Stale Case") or not active.verified and active.rule != "Prerequisite":
         raise ValueError
@@ -218,6 +220,7 @@ def validate(events: list[Event], event: Event) -> None:
                 raise ValueError
             return
         event.check_preparation()
+        _intermittent.validate(events[0], events, event)
         attempts = (e.attempt for e in events if isinstance(e, Decision) and e.case == event.case)
         previous = max(attempts, default=0)
         if not event.note.strip() or not event.note.isprintable() or event.attempt <= previous:
@@ -421,6 +424,7 @@ def case_evidence(case: Case, status: str, events: list[Event]) -> list[str]:
     related = for_case(events, case.id)
     checked = [o for o in related if isinstance(o, Observation)]
     images = [image_bytes(o.screenshot) for o in checked if o.screenshot]
+    images.extend(image_bytes(o.last_clean[1]) for o in checked if o.last_clean)
     cost = f"{sum(o.duration_ms for o in checked)} ms · {len(images)} captures · {sum(images)} bytes"
     lines = [f"## {case.id} {status} {case.intent}", f"Case Evidence · {cost}", display(case)]
     lines.extend(display(e) for e in related if not isinstance(e, Batch))
@@ -441,7 +445,13 @@ def _decode_record(record: str) -> Input | Plan:
     if len(record.encode()) > LIMIT:
         raise ValueError
     event: Input | Plan = msgspec.convert(json.loads(record, object_pairs_hook=fields), type=Input | Plan)
+    if isinstance(event, Decision) and event.offset:
+        raise ValueError
     return event
+
+
+def batch_id(run: str) -> str:
+    return f"{BATCH_PREFIX}{secrets.token_hex(6)}.{run}"
 
 
 def report(run: str, record: str | None, review: Callable[[list[Event], Input], None]) -> int:
@@ -459,7 +469,7 @@ def report(run: str, record: str | None, review: Callable[[list[Event], Input], 
     if isinstance(event, Batch):
         if event.batch or event.build or event.environment or event.components or event.grants:
             raise ValueError
-        event.batch, event.build = f"{BATCH_PREFIX}{secrets.token_hex(6)}.{run}", running_build()
+        event.batch, event.build = batch_id(run), running_build()
     if isinstance(event, Start):
         event.started_ms = time.time_ns() // 1_000_000
         validate([], event)

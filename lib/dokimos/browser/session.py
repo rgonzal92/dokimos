@@ -34,10 +34,6 @@ TAB_STOP = (
 )
 
 
-class _WaitTimeout(ValueError):
-    pass
-
-
 class LivePage:
     """Interact with one already-open Playwright page, owning health, snapshots and passive monitoring."""
 
@@ -201,7 +197,7 @@ class LivePage:
                 if reason := (await self._resolve_401()) or self.health_error():
                     return Outcome(error=reason)
                 return Outcome(text=text)
-            return await record_batch(cmd, self._act)
+            return await record_batch(cmd, self._act, checkpoint=self._checkpoint)
         finally:
             self._monitor.phase = "idle, no action started"
 
@@ -290,10 +286,13 @@ class LivePage:
         root = self._view.describe_root(opt_str(step.scope), step.target)
         return f"Locator timed out in {root}. Check frame, readiness, visibility and active filters."
 
-    async def _screenshot(self, run_id: str, error: str | None) -> str | None:
+    async def _screenshot(self, run_id: str, error: str | None, keep: bool) -> str | None:
         with suppress(Error, OSError, ValueError):
             png = await self.page.screenshot()
             if not self._monitor.pending_401 and not self.health_error(check_tab=False):
+                if not keep:
+                    self._checkpoint.pending = png
+                    return None
                 return await asyncio.to_thread(save_png, run_id, "fail" if error else "step", png)
         return None
 
@@ -357,7 +356,7 @@ class LivePage:
                 async with asyncio.timeout(4):
                     return await self._control(step, route, page_id, proof=proof)
             except (BrowserTimeout, TimeoutError) as exc:
-                raise _WaitTimeout(self._timeout_hint(step)) from exc
+                raise _prerequisites.WaitTimeout(self._timeout_hint(step)) from exc
         else:
             return await self._control(step, route, page_id, proof=proof)
         return None, None
@@ -376,6 +375,9 @@ class LivePage:
         url = ""
 
         async def prepare(step: MacroStep, route: str | None) -> None:
+            if self._checkpoint.sampling and live and batch:
+                await _prerequisites.wait_sample(self._view, live, batch)
+                await _prerequisites.verify_session(self._view, live, self.cfg, self._load_cfg)
             if completed:
                 await self._view.validate([step])
                 if live:
@@ -430,15 +432,21 @@ class LivePage:
                 return
             self._monitor.phase = f"evidence after {completed} completed steps"
             url, route, _ = self._current_location()
-            if not error and live and live.prepare and batch:
+            sampling = self._checkpoint.sampling
+            if live and batch and (sampling or (live.prepare and not error)):
                 try:
                     await _prerequisites.verify_session(self._view, live, self.cfg, self._load_cfg)
-                    await _prerequisites.confirm(self._view, live, batch, cmd.steps[0], route)
+                    step = cmd.steps[0] if not error or failure is locators.CheckFailed else None
+                    await _prerequisites.confirm(self._view, live, batch, step, route)
                 except _prerequisites.UnsafeSession as exc:
                     failure, error = type(exc), str(exc)
                     return
-                except ValueError:
-                    error = "Preparation result uncertain. Never replay."
+                except ValueError as exc:
+                    error, failure = (
+                        (str(exc), type(exc))
+                        if sampling
+                        else ("Preparation result uncertain. Never replay.", None)
+                    )
             if (cmd.snapshot or scrolling) and not error and not self._monitor.stopped:
                 with suppress(Error, ValueError):
                     request = Snapshot(cmd.scope, find=cmd.find, snapshot_id=cmd.snapshot_id)
@@ -447,9 +455,9 @@ class LivePage:
                     error = "Snapshot interrupted. Take a fresh snapshot. Never replay the action."
             changed = requested and await self._checkpoint.changed(cmd, batch, self._view)
             take = cmd.screenshot or error or changed or (requested and self._monitor.activity)
-            if take and url and not self.health_error(check_tab=False):
-                path = await self._screenshot(cmd.run_id, error)
-                if not path and not error:
+            if (take or sampling) and url and not self.health_error(check_tab=False):
+                path = await self._screenshot(cmd.run_id, error, bool(take))
+                if not path and not error and not self._checkpoint.pending:
                     error = "Cannot save the screenshot. Check the local run folder."
 
             if not await self._checkpoint.verified():
@@ -481,7 +489,7 @@ class LivePage:
             check_failed=failure is locators.CheckFailed or msgspec.UNSET,
             query_keys=self._query_keys() if url and not self.expired else msgspec.UNSET,
         )
-        if failure is _WaitTimeout:
+        if failure is _prerequisites.WaitTimeout:
             recovery = "wait_timeout"
         if failure in (_prerequisites.UnsafeSession, _prerequisites.Unavailable):
             return result, "safety" if failure is _prerequisites.UnsafeSession else "prerequisite"
