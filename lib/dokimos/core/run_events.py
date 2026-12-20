@@ -5,6 +5,8 @@ import msgspec
 
 from dokimos.core import SettingsError
 
+ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
+UNKNOWN_REVISIONS = {"unknown", "pending", "unverified"}
 Intent = Literal["REPRODUCE", "VERIFY FIX", "CHECK BEHAVIOR"]
 
 
@@ -28,6 +30,7 @@ class Start(msgspec.Struct, tag="start", tag_field="kind", forbid_unknown_fields
     questions: list[str] = []
     exclusions: list[str] = []
     actions: list[str] = []
+    started_ms: int = 0
 
     def scope(self) -> dict[str, dict[str, list[str]]]:
         """Link claims and Pages to the selected checks, including unassigned ticket work."""
@@ -55,6 +58,15 @@ class GeneralQA(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     prerequisites: tuple[str, ...]
 
 
+class Deployment(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    source: Literal["visible", "history", "user"]
+    observed_ms: int
+    environment: str
+    component: str
+    revision: str
+    correction: str
+
+
 class Decision(_AttemptEvent, tag="decision"):
     note: str
     confirmed_intent: Intent | None = None
@@ -68,6 +80,26 @@ class Decision(_AttemptEvent, tag="decision"):
     checkpoint: str = ""
     conditions: str = ""
     general: GeneralQA | None = None
+    deployment: Deployment | None = None
+
+    def requires_deployment(self, start: Start, case: Case) -> bool:
+        return start.started_ms > 0 and "VERIFY FIX" in (case.intent, self.confirmed_intent)
+
+    def deployed(self, start: Start, batch: "Batch", at: int) -> bool:
+        proof = self.deployment
+        return bool(
+            proof
+            and start.started_ms <= proof.observed_ms <= at
+            and proof.environment
+            and proof.environment == batch.environment
+            and ID.fullmatch(proof.component)
+            and ID.fullmatch(proof.correction)
+            and proof.correction == self.deployment_fix
+            and proof.revision == batch.revision
+            and proof.revision != batch.build
+            and (not self.revision or self.revision == proof.revision)
+            and proof.revision.lower() not in UNKNOWN_REVISIONS
+        )
 
 
 class Confirmation(msgspec.Struct, forbid_unknown_fields=True, omit_defaults=True):
@@ -142,6 +174,7 @@ class Batch(_AttemptEvent, tag="batch"):
     batch: str = ""
     build: str = ""
     graphql_required: bool = False
+    environment: str = ""
 
 
 class Began(msgspec.Struct, tag="began", tag_field="kind", forbid_unknown_fields=True, omit_defaults=True):

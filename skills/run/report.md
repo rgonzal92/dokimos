@@ -113,6 +113,18 @@ write failure. Never edit the record directly.
    `confirmed_intent` on each new decision for that case. Record the answer
    in `note` and resolve only answered questions in step 4.
 
+   For every VERIFY FIX Attempt, including a newly confirmed goal, first
+   link the correction to the running revision. Prefer visible deployment
+   evidence (`visible`), then authorized read-only deployment history
+   (`history`), then explicit user confirmation (`user`). Cite it in `note`.
+   A merge, ticket status or Dokimos build cannot establish deployment.
+   Keep dependent work BLOCKED until confirmed. A read-only Prerequisite
+   can gather evidence. Include both decision fields, for example
+   `"deployment_fix":"ABC-1","deployment":{"source":"visible","observed_ms":1797782400000,"environment":"https://app.example.test","component":"web","revision":"abc","correction":"ABC-1"}`.
+   Use the actual observation time in Unix milliseconds during this run,
+   exact configured base URL and matching batch revision. Use short IDs
+   like RUN for the component and correction. Recheck on resume.
+
    After a deployment change prior results need fresh safe proof.
    To supersede a failure include
    `deployment_fix` with evidence linking the new revision to the correction.

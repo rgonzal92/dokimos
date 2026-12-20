@@ -4226,6 +4226,80 @@ async def test_interrupted_batch(app: Harness, capsys: pytest.CaptureFixture[str
     assert "Uncertain action" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("intent", ["VERIFY FIX", "UNCONFIRMED"])
+async def test_grade_fix_evidence_and_preserve_older_reports(
+    app: Harness, capsys: pytest.CaptureFixture[str], intent: str
+) -> None:
+    from dokimos.surface.cli import main
+    from test_report import record, start
+
+    run = "verify-" + intent.split()[0]
+    case = dict(id="C0", intent=intent, criteria=["AC1"], pages=["/items"], prerequisites=[])
+    assert record(start() | dict(cases=[case], selected=["C0"]), run) == 0
+    proof = dict(
+        source="visible",
+        observed_ms=db.now_ms(),
+        environment=app.cfg.app.base_url,
+        component="web",
+        revision="abc",
+        correction="TEST-1",
+    )
+    key = dict(case="C0", attempt=1)
+    decision = dict(
+        kind="decision",
+        **key,
+        note="Verified in release panel",
+        source="User",
+        rule="Current",
+        confirmed_intent="VERIFY FIX" if intent == "UNCONFIRMED" else None,
+        authorized=True,
+        verified=True,
+        expected="Open visible",
+        deployment_fix="TEST-1",
+        deployment=proof,
+    )
+    assert record(decision, run) == 0
+    capsys.readouterr()
+    assert record(dict(kind="batch", **key, revision="abc", record="item1"), run) == 0
+    token = capsys.readouterr().out.strip()
+    config = Path(".dokimos/config.toml")
+    original = config.read_text()
+    try:
+        config.write_text(original.replace(app.cfg.app.base_url, app.cfg.app.base_url + "/other"))
+        with pytest.raises(ValueError, match="Invalid batch"):
+            await app.act([HOME], token)
+    finally:
+        config.write_text(original)
+    assert (await app.act([HOME, Step("check", "role:button:Open", "visible")], token, True)).ok
+    assert (
+        record(
+            dict(
+                kind="assessment",
+                **key,
+                batch=token,
+                actual="Open visible",
+                conclusion="match",
+                decisive=True,
+            ),
+            run,
+        )
+        == 0
+    )
+    assert main(argv=["report", run]) == 0
+    assert "Ticket verdict PASS" in capsys.readouterr().out
+
+    journal = Path(".dokimos/runs", run, "report.jsonl")
+    without_proof = re.sub(r',"deployment":\{[^}]+\}', "", journal.read_text())
+    without_proof = re.sub(r',"environment":"[^"]+"', "", without_proof)
+    journal.write_text(without_proof)
+    assert main(argv=["report", run]) == 0
+    assert "Ticket verdict BLOCKED" in capsys.readouterr().out
+    journal.write_text(re.sub(r',"started_ms":\d+', "", without_proof))
+    for _ in range(2):
+        assert main(argv=["report", run]) == 0
+        assert "Ticket verdict PASS" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("command", ["run", "test", "bug-hunt"])
 async def test_graded_scope(app: Harness, capsys: pytest.CaptureFixture[str], command: str) -> None:
     from dokimos.surface.cli import main
