@@ -510,6 +510,8 @@ def test_research_before_browser_use(skill: str) -> None:
         assert "Gaps" in before
         assert "skills/run/plan-format.md" in before and "The plan grants no approval" in before
         assert before.index(".dokimos/plans/") < note and "Never refresh the map" in before
+        assert "Copy every unresolved plan Gap into `start.gaps`" in before
+        assert "unknown Existing Test coverage" in before
         assert "Only after the end question" in before and "Never add or delete rows" in before
         assert "only the original UNCONFIRMED row" in before and "No other plan edits" in before
         assert "mark it PLANNED with the user as its source" in before
