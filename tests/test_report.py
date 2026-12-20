@@ -1,8 +1,12 @@
 import json
+import re
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import pytest
 
+from dokimos.browser.shared.protocol import Reply
+from dokimos.core.models import Act, MacroStep, Outcome, Snapshot
 from dokimos.surface.cli import main
 
 
@@ -213,3 +217,67 @@ def test_incomplete_suggestion(missing: str, capsys: pytest.CaptureFixture[str])
     assert record(dict(kind="batch", case="C0", attempt=1, revision="abc", record="item1")) == 1
     message = capsys.readouterr().err
     assert "Suggestion" in message and missing in message and "permissions" not in message
+
+
+async def recovered_transition(
+    execute: Callable[[Act | Snapshot], Awaitable[Outcome | Reply]], capsys: pytest.CaptureFixture[str]
+) -> None:
+    from synthetic_app import snapshot_id_of
+
+    run = "recover-trip"
+    case = dict(
+        id="C0",
+        intent="CHECK BEHAVIOR",
+        criteria=["AC1"],
+        pages=["/items"],
+        prerequisites=["Viewer"],
+        transition=True,
+    )
+    assert record(start("run") | dict(cases=[case], selected=["C0"]), run) == 0
+    fixture = """() => { window.visits=0; document.body.innerHTML = `
+        <section id="list"><input type="search" aria-label="Filter"><p>Order 24</p>
+        <button onclick="visits++;list.hidden=true;away.hidden=false;
+          history.pushState({},'', '/away')">Leave</button></section>
+        <button id="away" hidden onclick="list.hidden=false;away.hidden=true;history.back()">Return</button>
+          ` }"""
+    search = "role:searchbox:Filter"
+    setup = [MacroStep("goto", "/items/1"), MacroStep("eval", value=fixture), MacroStep("fill", search, "24")]
+    ready = (await execute(Act(setup, run_id=run, snapshot=True))).result
+    assert ready and ready.ok and isinstance(ready.snapshot, str)
+    expected = "Filter and Order 24 remain on return"
+
+    def begin(attempt: int) -> str:
+        return issue(capsys, run=run, attempt=attempt, expected=expected)
+
+    def batch() -> str:
+        assert record(dict(kind="batch", case="C0", attempt=3, revision="abc", record="item1"), run) == 0
+        return capsys.readouterr().out.strip()
+
+    def read(tree: str) -> list[MacroStep]:
+        field = re.search(r"(e\d+) searchbox Filter", tree)
+        assert field
+        return [MacroStep("wait", field[1])]
+
+    failed = (await execute(Act(read(ready.snapshot), begin(1)))).result
+    assert failed and not failed.ok and "snapshot_id" in str(failed.error)
+    assert main(argv=["report", run]) == 0
+    assert '"error":"preflight"' in capsys.readouterr().out
+    fault = dict(kind="fault", case="C0", attempt=1, category="automation", cause="missing-id")
+    assert record(fault | dict(basis="Missing snapshot ID"), run) == 0
+    tree = (await execute(Snapshot())).text
+    corrected = (await execute(Act(read(tree), begin(2), snapshot_id=snapshot_id_of(tree)))).result
+    assert corrected and corrected.ok
+    checks = [MacroStep("check", search, "retained"), MacroStep("check", "text:Order 24", "visible")]
+    before = (await execute(Act(checks, begin(3), screenshot=True))).result
+    assert before and before.ok and before.screenshot_path, before and before.error
+    for label in ("Leave", "Return"):
+        moved = (await execute(Act([MacroStep("click", "text:" + label)], batch()))).result
+        assert moved and moved.ok
+    last = batch()
+    after = (await execute(Act(checks, last, screenshot=True))).result
+    assert after and after.ok and after.screenshot_path and after.screenshot_path != before.screenshot_path
+    claim = dict(kind="assessment", case="C0", attempt=3, batch=last, actual=expected)
+    assert record(claim | dict(conclusion="match", decisive=True), run) == 0
+    assert main(argv=["report", run]) == 0
+    report = capsys.readouterr().out
+    assert "## C0 PASS" in report and "Missing snapshot ID" in report and "preflight" in report

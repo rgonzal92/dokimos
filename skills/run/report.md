@@ -107,7 +107,8 @@ write failure. Never edit the record directly.
    visible, hidden, disabled, enabled, checked, unchecked, pressed, expanded,
    readonly, editable, `count=<N>` or exact visible `text=<expected>` outside
    fields. Never use `text=` on a dropdown or other form field. Use simple
-   CSS only. The values valid, invalid and retained require
+   CSS only. For multiword labels use a listed Ref or named role.
+   The values valid, invalid and retained require
    the exact non-sensitive control filled in this run.
 
    Immediately before **each** browser_act, request a batch with the verified
@@ -157,7 +158,7 @@ write failure. Never edit the record directly.
    Locator there. Reserve `save_as` for safe clicks, fills or selects on
    stable controls elsewhere.
 
-   Top-level `scope` only filters a Snapshot. Omit step scope for main-page
+   Omit top-level `scope` and `find` on every `browser_act`. Omit step scope for main-page
    selectors. Before choosing a frame after `find` or `scope`, get a fresh
    unfiltered Snapshot. Use only its Snapshot ID and listed tokens. Page
    through with the Cursor if needed. Verify each frame level.

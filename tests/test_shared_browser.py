@@ -1312,3 +1312,16 @@ async def test_shared_batch(capsys: pytest.CaptureFixture[str]) -> None:
             assert "preflight" in text and "wait_timeout" in text and "Uncertain action" not in text
         finally:
             client.close()
+
+
+@pytest.mark.asyncio
+async def test_shared_recovered_transition(capsys: pytest.CaptureFixture[str]) -> None:
+    from test_report import recovered_transition
+
+    async with attached_owner() as session:
+        client = Client(session.host.cfg, build_info(), host=_NO_START)
+        try:
+            await recovered_transition(lambda cmd: client.call(Request.tool(cmd)), capsys)
+            assert await session.page.evaluate("window.visits") == 1
+        finally:
+            client.close()

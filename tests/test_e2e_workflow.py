@@ -518,7 +518,8 @@ def test_research_before_browser_use(skill: str) -> None:
     for rule in (
         "same batch",
         "UI Check",
-        "top-level `find` or `scope`",
+        "Never add top-level `find` or `scope` to `browser_act`",
+        "take an unfiltered `browser_snapshot` before acting",
         '{"op":"goto","target":"/sample"}',
         "unscoped",
         "verify the effect",

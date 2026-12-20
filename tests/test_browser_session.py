@@ -2345,6 +2345,8 @@ async def test_filtered_view_registry(app: Harness) -> None:
     assert len(known_iframes) == 2
     subtree = await app.snapshot(scope=dialog, find="quantity")
     assert "textbox Quantity" in subtree and "Unrelated" not in subtree
+    assert "Filtered" not in whole and "Filtered" in subtree
+    assert "unfiltered browser_snapshot" in await app.snapshot(find="Details")
     expected = (await app.snapshot(find="not-here")).partition("\n")[2]
     assert "No match in this accessible view" in expected
     for query in ("private-value", "masked-sentinel", "Invisible", ".*", "token=", old, "X" * 80):
@@ -4502,3 +4504,10 @@ async def test_read_only_prerequisite(app: Harness, capsys: pytest.CaptureFixtur
     assert "## C0 BLOCKED" in capsys.readouterr().out
     assert record(decision | dict(attempt=3, rule="Current", authorized=True, verified=True), run) == 0
     assert record(batch | dict(attempt=3), run) == 0
+
+
+async def test_recovered_transition(app: Harness, capsys: pytest.CaptureFixture[str]) -> None:
+    from test_report import recovered_transition
+
+    await recovered_transition(app.browser.execute, capsys)
+    assert await app.page.evaluate("window.visits") == 1
