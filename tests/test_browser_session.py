@@ -4511,3 +4511,43 @@ async def test_recovered_transition(app: Harness, capsys: pytest.CaptureFixture[
 
     await recovered_transition(app.browser.execute, capsys)
     assert await app.page.evaluate("window.visits") == 1
+
+
+async def test_child_filter_keeps_its_query(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.route("**/graphql/filter", lambda route: route.fulfill(json={"data": {"items": []}}))
+    update = """() => {
+        const child = document.querySelector('iframe').contentWindow;
+        child.history.pushState({}, '', '?filter=Open');
+        return child.fetch('/graphql/filter').then(r => r.status);
+    }"""
+    result = await app.act([Step("eval", value=update)])
+    assert result.ok and result.evidence and result.evidence["graphql_checked"] == 1
+    assert "graphql_during_load" not in result.evidence
+
+
+async def test_frame_starts_during_capture(app: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert (await app.act([HOME])).ok
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def hold(route: Route) -> None:
+        entered.set()
+        await release.wait()
+        await route.fulfill(content_type="text/html", body="Ready")
+
+    await app.page.route("**/slow-child", hold)
+    screenshot = app.page.screenshot
+
+    async def capture(**kwargs: Any) -> bytes:
+        await app.page.evaluate(
+            "document.body.appendChild(document.createElement('iframe')).src='/slow-child'"
+        )
+        await asyncio.wait_for(entered.wait(), 3)
+        return await screenshot(**kwargs)
+
+    monkeypatch.setattr(app.page, "screenshot", capture)
+    try:
+        result = await app.act([Step("wait", "text:Open")], screenshot=True)
+        assert result.evidence and result.evidence["frame_load_incomplete"] == 1
+    finally:
+        release.set()

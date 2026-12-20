@@ -79,9 +79,11 @@ Passive Monitor counts. When a tree is needed, `snapshot=true` accepts the same
 
 ## Amendment on frame startup
 
-During a batch the monitor waits for allowed documents and child frame
+During a batch the monitor waits for allowed child documents and their
 DOMContentLoaded within the existing two-second settling deadline. An
-unfinished load records `frame_load_incomplete` and blocks that attempt.
+unfinished load, even during screenshot capture, records
+`frame_load_incomplete` and blocks that attempt. A history update without
+a document request leaves the current frame ready.
 GraphQL requests during startup still receive the usual response checks.
 The `graphql_during_load` count marks those starts so even a successful
 background poll cannot satisfy a required operation. Verify the intended
