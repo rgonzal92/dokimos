@@ -140,6 +140,9 @@ write failure. Never edit the record directly.
    a fresh Snapshot. Pass its `snapshot_id` with short Refs and frame tokens.
 
    Omit `steps[i].scope` for a Ref used as `target`, even in a frame.
+   For a verified click, copy the listed Ref and ID from the same fresh
+   Snapshot. Keep both `scope` and `find` out of the request.
+   `{"run_id":"BATCH_ID","snapshot_id":"SNAPSHOT_ID","steps":[{"op":"click","target":"REF"}],"snapshot":true}`
    Use `scroll` alone with only `steps[i].scope` set to a frame or scrollable
    subtree Ref. For controls in table headers, rows or lists, verify the
    current record and use a fresh Ref. Never use `save_as` or an Intent
@@ -202,6 +205,14 @@ write failure. Never edit the record directly.
    capture the final state.
    Inspect both images. If either is missing, mark the case BLOCKED.
    Never replay the trigger to replace evidence.
+
+   When the rule includes keeping a filter or typed value, verify the
+   original non-sensitive field after returning. Use a UI Check such as
+   `{"op":"check","target":"role:searchbox:Search","value":"retained"}`
+   with the live selector, frame and Snapshot ID. This compares privately
+   with the value filled earlier in this run. Never read it back or refill.
+   Matching rows cannot prove retention. If the check is unavailable,
+   keep the field claim BLOCKED and preserve independent list evidence.
 
    For planned repetitions of one nonvisual UI Check, keep the same case,
    Attempt, conditions and record. Use one check per fresh batch. Request

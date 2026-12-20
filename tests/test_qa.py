@@ -581,43 +581,68 @@ async def test_report_examples_open_then_check_the_visible_frame(
 
 
 @pytest.mark.asyncio
-async def test_report_example_checks_the_cell_when_details_repeat_its_text(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("clear_search", [False, True])
+async def test_report_example_checks_the_cell_and_filter_independently(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], clear_search: bool
 ) -> None:
     import json
     import re
 
     from mcp_client import launch
+    from synthetic_app import snapshot_id_of
     from test_report import issue, record, start
 
     guide = Path("skills/run/report.md").read_text()
+    examples = [json.loads(s) for s in re.findall(r"`(\{[^\n`]+\})`", guide)]
+    click = next(e for e in examples if e.get("steps", [{}])[0].get("op") == "click")
+    retained = next(e for e in examples if e.get("value") == "retained")
     monkeypatch.chdir(tmp_path)
     async with launch(tmp_path) as client:
         await client.tool("browser_reset", reload_auth=False)
         fixture = """() => { document.body.innerHTML = `
-            <button onclick="this.nextElementSibling.hidden=false">Show list</button>
+            <input type="search" aria-label="Search">
+            <button onclick="this.nextElementSibling.hidden=false; CLEAR">Show list</button>
             <table hidden><tr><td>Open</td></tr></table><aside>Open</aside>` }"""
+        fixture = fixture.replace("CLEAR", "this.previousElementSibling.value=''" if clear_search else "")
         await client.tool(
             "browser_act", steps=[{"op": "goto", "target": "/items"}, {"op": "eval", "value": fixture}]
         )
         assert record(start()) == 0
-        changed = await client.tool(
+        filled = await client.tool(
             "browser_act",
             run_id=issue(capsys),
-            steps=[{"op": "click", "target": "role:button:Show list"}],
+            steps=[{"op": "fill", "target": "role:searchbox:Search", "value": "Open"}],
             snapshot=True,
         )
+        tree = json.loads(filled)["snapshot"]
+        button = re.search(r"(e\d+) button Show list", tree)
+        assert button
+        batch = dict(kind="batch", case="C0", attempt=1, revision="abc", record="item1")
+        assert record(batch) == 0
+        request = json.loads(
+            json.dumps(click)
+            .replace("REF", button[1])
+            .replace("SNAPSHOT_ID", snapshot_id_of(tree))
+            .replace("BATCH_ID", capsys.readouterr().out.strip())
+        )
+        changed = await client.tool("browser_act", **request)
         assert "cell Open" in json.loads(changed)["snapshot"]
-        assert record(dict(kind="batch", case="C0", attempt=1, revision="abc", record="item1")) == 0
+        assert record(batch) == 0
         target = re.search(r"`(role:cell:[^`]+)`", guide)
         assert target
         checked = await client.tool(
             "browser_act",
+            error=clear_search,
             run_id=capsys.readouterr().out.strip(),
             screenshot=True,
             steps=[
                 {"op": "check", "target": "text:Open", "value": "count=2"},
                 {"op": "check", "target": target[1], "value": "visible"},
+                retained,
             ],
         )
-        assert json.loads(checked)["screenshot_path"]
+        result = json.loads(checked)
+        assert result["screenshot_path"]
+        assert result["ok"] is not clear_search
+        if clear_search:
+            assert result["error"] == "UI check failed (retained)."
