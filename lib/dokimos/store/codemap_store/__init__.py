@@ -115,6 +115,11 @@ class FileExtract(msgspec.Struct, frozen=True):
     seeds: Seeds = []
     module_json: str | None = None
 
+    def stored_json(self) -> str | None:
+        if self.module_json is not None:
+            return self.module_json
+        return msgspec.json.encode(self.seeds).decode() if self.seeds else None
+
 
 class SyncBatch(msgspec.Struct):
     repos: tuple[Repo, ...]
@@ -601,12 +606,7 @@ def _prepare_symbols(symbols: list[Symbol]) -> dict[tuple[str, str], Symbol]:
 
 def _index_file(conn: sqlite3.Connection, entry: FileExtract, saved: int) -> None:
     repo, path = entry.repo, entry.path
-    stored_json = (
-        entry.module_json
-        if entry.module_json is not None
-        else (msgspec.json.encode(entry.seeds).decode() if entry.seeds else None)
-    )
-    row = (repo, path, entry.digest, entry.lang, saved, stored_json)
+    row = (repo, path, entry.digest, entry.lang, saved, entry.stored_json())
     conn.execute("INSERT INTO indexed_files VALUES (?,?,?,?,?,?)", row)
     for item in _prepare_symbols(entry.symbols).values():
         terms = _TERMS.sub(" ", " ".join([path, item.name, *item.aliases]))
@@ -998,12 +998,7 @@ def _link_references(
                         if notice not in links[idx].issues:
                             links[idx].issues.append(notice)
                     elif source.startswith("."):
-                        warning = Symbol("unresolved", "link:" + target, item.line, reason=reason)
-                        conn.execute(
-                            """INSERT OR IGNORE INTO code_nodes(repo_id,rel_path,kind,name,terms,line,attrs)
-                            VALUES(?,?,'unresolved',?,'',?,?)""",
-                            (repo, path, warning.name, item.line, msgspec.json.encode(warning).decode()),
-                        )
+                        _unresolved_link(conn, file, target, item.line, reason)
                     continue
             elif kind in _LOCAL_KINDS:
                 targets = state.local_lookup.get((file, kind, name.lower()), set())
@@ -1027,9 +1022,24 @@ def _link_references(
     return edges, failures
 
 
+def _unresolved_link(
+    conn: sqlite3.Connection, file: tuple[str, str], target: str, line: int, reason: str
+) -> None:
+    warning = Symbol("unresolved", "link:" + target, line, reason=reason)
+    conn.execute(
+        """INSERT OR IGNORE INTO code_nodes(repo_id,rel_path,kind,name,terms,line,attrs)
+        VALUES(?,?,'unresolved',?,'',?,?)""",
+        (*file, warning.name, line, msgspec.json.encode(warning).decode()),
+    )
+
+
 def _module_paths(base: str) -> str:
     paths = [base, *(base + e for e in _SOURCE_EXTS), *(base + "/index" + e for e in _SOURCE_EXTS)]
     return msgspec.json.encode(paths).decode()
+
+
+def _link_identity(item: Symbol) -> tuple[list[str], bool, str, str, bool]:
+    return item.aliases, item.exported, item.owner, item.category, item.ambiguous
 
 
 def _symbol_settings(item: Symbol) -> list[tuple[str, str]]:
@@ -1078,26 +1088,13 @@ def _delta_candidates(
             local_matches = _match_pool(nodes, local_pool, name, kind, False, allow_values=False)
             if local_matches:
                 return local_matches, files
-        repo_pool = [
-            n
-            for n in fetch(
-                "SELECT node_id,rel_path,attrs FROM code_nodes WHERE name COLLATE NOCASE=? AND repo_id=?",
-                (name, repo),
-            )
-            if nodes[n].kind not in _VALUE_KINDS
-        ]
-        return _match_pool(nodes, repo_pool, name, kind, False, allow_values=False), files
-    if "/" not in source and (source != "member" or kind != "call"):
+    elif "/" not in source and (source != "member" or kind != "call"):
         return set(), {}
-    repo_pool = [
-        n
-        for n in fetch(
-            "SELECT node_id,rel_path,attrs FROM code_nodes WHERE name COLLATE NOCASE=? AND repo_id=?",
-            (name, repo),
-        )
-        if nodes[n].kind not in _VALUE_KINDS
-    ]
-    if source != "member":
+    repo_pool = fetch(
+        "SELECT node_id,rel_path,attrs FROM code_nodes WHERE name COLLATE NOCASE=? AND repo_id=?",
+        (name, repo),
+    )
+    if source and source != "member":
         repo_pool = [n for n in repo_pool if nodes[n].exported and not nodes[n].ambiguous]
         if package_import(target):
             peer = posixpath.join(posixpath.dirname(path), name)
@@ -1160,29 +1157,15 @@ def _delta_relink_file(
                         reason = "exported but unindexed" if exists else "no local target"
                     else:
                         reason = "multiple candidates"
-                    warning = Symbol("unresolved", "link:" + target, item.line, reason=reason)
-                    conn.execute(
-                        """INSERT OR IGNORE INTO code_nodes(repo_id,rel_path,kind,name,terms,line,attrs)
-                        VALUES(?,?,'unresolved',?,'',?,?)""",
-                        (repo, path, warning.name, item.line, msgspec.json.encode(warning).decode()),
-                    )
+                    _unresolved_link(conn, file, target, item.line, reason)
                     continue
-            elif kind in _LOCAL_KINDS:
+            elif kind in _LOCAL_KINDS or (kind == "store" and not source):
                 targets = {
                     r[0]
                     for r in conn.execute(
                         "SELECT node_id FROM code_nodes "
                         "WHERE repo_id=? AND rel_path=? AND kind=? AND name COLLATE NOCASE=?",
                         (repo, path, kind, name),
-                    )
-                }
-            elif kind == "store" and not source:
-                targets = {
-                    r[0]
-                    for r in conn.execute(
-                        "SELECT node_id FROM code_nodes "
-                        "WHERE repo_id=? AND rel_path=? AND kind='store' AND name COLLATE NOCASE=?",
-                        (repo, path, name),
                     )
                 }
             else:
@@ -1267,20 +1250,7 @@ def _try_delta_commit(
             node_id, old_sym = old_rows[key]
             if (
                 new_sym.kind in _DELTA_SKIP_KINDS
-                or (
-                    old_sym.aliases,
-                    old_sym.exported,
-                    old_sym.owner,
-                    old_sym.category,
-                    old_sym.ambiguous,
-                )
-                != (
-                    new_sym.aliases,
-                    new_sym.exported,
-                    new_sym.owner,
-                    new_sym.category,
-                    new_sym.ambiguous,
-                )
+                or _link_identity(old_sym) != _link_identity(new_sym)
                 or old_sym.fragments
                 or new_sym.fragments
                 or old_sym.spreads
@@ -1308,15 +1278,10 @@ def _try_delta_commit(
         plan_rows.append((entry, updates, needs_relink))
 
     for entry, updates, needs_relink in plan_rows:
-        stored_json = (
-            entry.module_json
-            if entry.module_json is not None
-            else (msgspec.json.encode(entry.seeds).decode() if entry.seeds else None)
-        )
         conn.execute(
             "UPDATE indexed_files SET blake3_hash=?,lang=?,last_synced_ms=?,module_json=? "
             "WHERE repo_id=? AND rel_path=?",
-            (entry.digest, entry.lang, saved, stored_json, entry.repo, entry.path),
+            (entry.digest, entry.lang, saved, entry.stored_json(), entry.repo, entry.path),
         )
         for node_id, old_sym, new_sym in updates:
             conn.execute(
