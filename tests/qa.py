@@ -42,6 +42,16 @@ WAY = ROOT.parent / "dokimos-test-app"
 SC = WAY / "scenarios"
 
 
+def changes(known_missing: dict[str, list[str]], scores: dict[str, Any]) -> dict[str, Any]:
+    """Compare individual omissions against the same frozen answer key."""
+    result = {}
+    for name, missing in known_missing.items():
+        before, now = set(missing), set(scores[name]["missing"])
+        if before != now:
+            result[name] = {"lost": sorted(now - before), "recovered": sorted(before - now)}
+    return result
+
+
 def pages(body: str) -> list[str]:
     return re.findall(r"(?m)^(/\S+)", body.partition("## Impacted Pages")[2].split("## ")[0])
 
@@ -106,21 +116,36 @@ def source(key: dict[str, Any], raw: dict[str, list[str]]) -> dict[str, Any]:
     for label in ("impact", "find", "path", "context", "tests", "controls", "shared"):
         wanted[label] = []
         found[label] = []
+    proofs = key.get("threshold_paths")
+    if proofs:
+        wanted["threshold_trace"] = routes
+        found["threshold_trace"] = []
     for symbol, targets in key["impact"].items():
+        expected = {}
         for p in targets.split():
-            wanted["impact"].append(f"{symbol} /{p}")
+            pair = f"{symbol} /{p}"
+            wanted["impact"].append(pair)
             component = key["components"].get(p, queries.get(p))
             via = key["via"].get(symbol, {}).get(p)
             chain = " → ".join(filter(None, [component, via, symbol]))
-            if symbol == "readThreshold":
+            if symbol == "readThreshold" and proofs:
+                chain = proofs["sender"] + proofs["readers"][p]
+                trace = "trace /" + p.replace(":id", ":trackerId")
+                if chain in raw.get(trace, []):
+                    found["threshold_trace"].append("/" + p)
+            elif symbol == "readThreshold":
                 chain = "shell → readThreshold → " + component
-            wanted["path"].append(f"/{p} {chain}")
+            expected["/" + p] = chain
+            wanted["path"].append(pair if proofs else f"/{p} {chain}")
         found["impact"].extend(f"{symbol} {p}" for p in raw[symbol])
         for line in raw["impact " + symbol]:
             if match := re.match(r"(/\S+) \([^)]*\) (.*)", line):
                 p, path = match.groups()
                 if path.startswith("shared "):
                     found["shared"].append(p + " " + path[7:])
+                elif proofs:
+                    pair = f"{symbol} {p}"
+                    found["path"].append(pair if path == expected.get(p) else f"{pair} {path}")
                 else:
                     found["path"].append(p + " " + path)
         found["find"].extend(symbol + " " + s.split()[0] for s in raw["find " + symbol] if s.startswith("/"))
@@ -148,6 +173,8 @@ def source(key: dict[str, Any], raw: dict[str, list[str]]) -> dict[str, Any]:
     result["impact_candidates"] = score(
         {"pages": ["DeviceDetails /" + p for p in key["shared"]]}, {"pages": result["impact"]["extra"]}
     )["pages"]
+    if "known_missing" in key:
+        result["changes"] = changes(key["known_missing"], result)
     result["drift"] = {k: [v, result[k]["recall"]] for k, v in reference.items() if result[k]["recall"] != v}
     missing = sorted("readThreshold " + p for p in routes if p not in ("/admin", "/insights"))
     if result["impact"]["missing"] != missing:

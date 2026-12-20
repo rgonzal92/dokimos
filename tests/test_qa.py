@@ -14,6 +14,59 @@ def test_wrong_explanation() -> None:
     assert result["path"]["precision"] == [0, 1]
 
 
+def test_preview_and_trace_need_their_own_complete_proof() -> None:
+    from qa import source
+
+    sender = "readThreshold (a:1) → message (a:2) → parent (b:1) or initial"
+    reader = " → Admin.threshold (b:3) → displays threshold (c:4)"
+    proof = sender + reader
+    key = dict(
+        queries={},
+        impact={"readThreshold": "admin"},
+        components={"admin": "Admin"},
+        via={},
+        shared={},
+        tickets={},
+        threshold_paths={"sender": sender, "readers": {"admin": reader}},
+    )
+    raw = {
+        "Indexed routes": ["/admin"],
+        "Pages traced to source": ["/admin"],
+        "GraphQL operations": [],
+        "Page to query": [],
+        "controls": [],
+        "readThreshold": ["/admin"],
+        "find readThreshold": [],
+        "trace /admin": [proof],
+    }
+
+    def check(path: str) -> dict[str, dict[str, list[int]]]:
+        return source(key, {**raw, "impact readThreshold": [f"/admin (changes 1) {path}"]})
+
+    assert check(proof)["path"]["recall"] == [1, 1]
+    for wrong in (
+        sender,
+        "initial" + reader,
+        proof.replace("a:2", "a:3"),
+        "shared " + proof,
+        "shell → readThreshold → Admin",
+        proof.replace("Admin", "Other"),
+    ):
+        result = check(wrong)
+        assert result["path"]["recall"] == [0, 1]
+        assert result["threshold_trace"]["recall"] == [1, 1]
+    raw["trace /admin"] = [sender]
+    assert check(proof)["threshold_trace"]["recall"] == [0, 1]
+
+
+def test_equal_totals_do_not_hide_a_lost_link() -> None:
+    from qa import changes
+
+    current = score({"impact": ["a", "b", "c"]}, {"impact": ["a", "c", "lead"]})
+    assert changes({"impact": ["c"]}, current) == {"impact": {"lost": ["b"], "recovered": ["c"]}}
+    assert changes({"impact": ["b"]}, current) == {}
+
+
 def test_unmeasured_is_unknown() -> None:
     from benchmark_knowledge import distribution
 
