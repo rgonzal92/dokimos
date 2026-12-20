@@ -66,6 +66,18 @@ class Deployment(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     revision: str
     correction: str
 
+    def matches(self, target: str, correction: str, build: str, at: int) -> bool:
+        return bool(
+            0 < self.observed_ms <= at
+            and self.environment
+            and self.environment == target
+            and ID.fullmatch(self.component)
+            and ID.fullmatch(self.correction)
+            and self.correction == correction
+            and self.revision != build
+            and self.revision.lower() not in UNKNOWN_REVISIONS
+        )
+
 
 class Decision(_AttemptEvent, tag="decision"):
     note: str
@@ -89,16 +101,10 @@ class Decision(_AttemptEvent, tag="decision"):
         proof = self.deployment
         return bool(
             proof
-            and start.started_ms <= proof.observed_ms <= at
-            and proof.environment
-            and proof.environment == batch.environment
-            and ID.fullmatch(proof.component)
-            and ID.fullmatch(proof.correction)
-            and proof.correction == self.deployment_fix
+            and start.started_ms <= proof.observed_ms
+            and proof.matches(batch.environment, self.deployment_fix, batch.build, at)
             and proof.revision == batch.revision
-            and proof.revision != batch.build
             and (not self.revision or self.revision == proof.revision)
-            and proof.revision.lower() not in UNKNOWN_REVISIONS
         )
 
 
