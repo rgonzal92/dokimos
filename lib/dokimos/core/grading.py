@@ -65,12 +65,10 @@ def needs_review(kind: str) -> bool:
 
 
 def complete(o: Observation, a: Assessment) -> bool:
-    counts = o.counts or {}
-    required = {"console", "page", "http", "graphql_checked", "graphql_errors", "graphql_incomplete"}
     if o.began.binding.revision.lower() in UNKNOWN_REVISIONS:
         return False
     kinds = o.activity()
-    if not required <= counts.keys() or o.duration_ms < 0 or INCOMPLETE & kinds:
+    if not o.has_counts() or o.duration_ms < 0 or INCOMPLETE & kinds:
         return False
     if not a.explanation.strip() and not all(map(needs_review, kinds)):
         return False

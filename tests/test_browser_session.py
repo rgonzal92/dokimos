@@ -4165,6 +4165,7 @@ async def test_fresh_scoped_wait_after_wrong_frame_timeout(
         ("rejected-write", [Step("click", "e1")]),
         ("invalid-after-write", [Step("click", "text:Open"), Step("check", "text:Open", "unpressed")]),
         ("skipped-write", [Step("wait", "text:Missing"), Step("click", "text:Open")]),
+        ("check-before-write", [Step("check", "text:Missing", "visible"), Step("click", "text:Open")]),
         ("completed-write", [Step("click", "text:Open"), Step("wait", "text:Missing")]),
         ("unknown-wait", [Step("wait", "unknown-intent")]),
         ("auth", [Step("goto", "/session"), Step("wait", "text:Missing")]),
@@ -4183,6 +4184,38 @@ async def test_unsafe_batch_stays_locked(
     assert not failed.ok
     assert record(dict(kind="batch", case="C0", attempt=1, revision="abc", record="item1"), run) == 1
     assert "Record locked by an uncertain action. Never replay." in capsys.readouterr().err
+
+
+async def test_partial_table_check_needs_new_read_only_proof(
+    app: Harness, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from dokimos.surface.cli import main
+    from test_report import issue, record, start
+
+    run = "partial-table"
+    assert record(start(), run) == 0
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("<table><tr><td>North</td><td>11</td></tr></table>")
+    row = Step("check", "css:tr", "visible")
+    cell = Step("check", "role:cell:11", "visible")
+    steps = [Step("wait", "css:table"), Step("check", "css:tr", "text=North11"), cell]
+    failed = await app.act(steps, run_id=issue(capsys, run=run, expected="North 11"), screenshot=True)
+    assert failed.check_failed and failed.steps_completed == 1 and failed.screenshot_path
+    batch = dict(kind="batch", case="C0", attempt=1, revision="abc", record="item1")
+    assert record(batch, run) == 1
+    assert "new read-only Attempt" in capsys.readouterr().err
+    assert main(argv=["report", run]) == 0
+    report = capsys.readouterr().out
+    assert "partial_check_failed" in report and "## C0 BLOCKED" in report
+    fresh = issue(capsys, attempt=2, run=run, expected="North 11")
+    with pytest.raises(ValueError, match="evidence"):
+        await app.act([Step("click", "css:tr")], run_id=fresh)
+    assert (await app.act([cell, row], run_id=fresh, screenshot=True)).ok
+    claim = dict(kind="assessment", case="C0", attempt=2, batch=fresh, actual="North 11")
+    assert record(claim | dict(decisive=True, conclusion="match"), run) == 0
+    assert main(argv=["report", run]) == 0
+    report = capsys.readouterr().out
+    assert failed.screenshot_path in report and "## C0 PASS" in report
 
 
 async def test_interrupted_batch(app: Harness, capsys: pytest.CaptureFixture[str]) -> None:

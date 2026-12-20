@@ -439,6 +439,10 @@ class Observation(
     last_clean: tuple[str, str] | None = None
     generation: int = 0
 
+    def has_counts(self) -> bool:
+        required = {"console", "page", "http", "graphql_checked", "graphql_errors", "graphql_incomplete"}
+        return required <= (self.counts or {}).keys()
+
     def activity(self) -> set[str]:
         counts = self.counts or {}
         kinds = {k for k, n in counts.items() if n} - {"graphql_checked", "graphql_during_load"}
