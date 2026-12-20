@@ -14,7 +14,7 @@ from dokimos.browser._refs import REF_TOKEN
 from dokimos.core.build import running_build
 from dokimos.core.models import Act, MacroStep, Outcome, StepResult, opt_str
 from dokimos.core.report import BATCH_PREFIX, READ_ONLY, journal
-from dokimos.core.run_events import Batch, Began, Decision, Observation
+from dokimos.core.run_events import Batch, Began, Decision, Fault, Live, Observation
 from dokimos.core.sanitize import mask
 from dokimos.store import db
 
@@ -145,13 +145,26 @@ def _validate_target(step: MacroStep, target: str, value: str | None) -> None:
         parse_selector(target, step.op == "check")
 
 
+def _batch_error(began: Began, decision: Decision, result: StepResult, recovery: str | None) -> str | None:
+    if result.auth_expired:
+        return "auth"
+    if result.check_failed is True:
+        return "check_failed"
+    if recovery and (set(began.ops) <= READ_ONLY or recovery in ("safety", "prerequisite")):
+        return recovery
+    general = decision.general
+    if general and not (result.current_url + "/").startswith(general.application.rstrip("/") + "/"):
+        return "application mismatch"
+    return None if result.ok else "execution"
+
+
 async def record_batch(
     cmd: Act,
-    act: Callable[[Act, Batch | None], Awaitable[tuple[StepResult, str | None]]],
+    act: Callable[[Act, Batch | None, Live | None], Awaitable[tuple[StepResult, str | None]]],
     clock: Callable[[], int] = monotonic_ns,
 ) -> Outcome:
     if not cmd.run_id.startswith(BATCH_PREFIX):
-        result, _ = await act(cmd, None)
+        result, _ = await act(cmd, None, None)
         return Outcome(result=result)
     run = cmd.run_id.split(".", 2)[-1]
     try:
@@ -162,18 +175,9 @@ async def record_batch(
             began = Began(batch, db.now_ms(), [step.op for step in cmd.steps])
             append(began)
             started = clock()
-            single = batch if began.ops == ["check"] else None
-            result, recovery = await act(msgspec.structs.replace(cmd, run_id=run), single)
-            general = next(e.general for e in reversed(events) if isinstance(e, Decision))
-            error = None if result.ok else "execution"
-            if result.auth_expired:
-                error = "auth"
-            elif result.check_failed is True:
-                error = "check_failed"
-            elif recovery and set(began.ops) <= READ_ONLY:
-                error = recovery
-            elif general and not (result.current_url + "/").startswith(general.application.rstrip("/") + "/"):
-                error = "application mismatch"
+            decision = next(e for e in reversed(events) if isinstance(e, Decision))
+            result, recovery = await act(msgspec.structs.replace(cmd, run_id=run), batch, decision.live)
+            error = _batch_error(began, decision, result, recovery)
             append(
                 Observation(
                     began,
@@ -184,8 +188,11 @@ async def record_batch(
                     result.screenshot_path,
                     error,
                     result.errors_observed,
+                    bool(decision.live and error in (None, "check_failed")),
                 )
             )
+            if decision.live and error in ("safety", "auth"):
+                append(Fault(batch.case, batch.attempt, "safety", error, "Session or identity unverified"))
             return Outcome(result=result)
     except (ValueError, OSError) as exc:
         raise ValueError("Invalid batch or unavailable evidence. Stop. Never replay.") from exc

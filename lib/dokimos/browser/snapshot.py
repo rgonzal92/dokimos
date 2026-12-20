@@ -272,6 +272,17 @@ class Snapshot:
     def main_ref(self, target: str) -> bool:
         return target in self._refs and refs.split(target)[1].startswith("e")
 
+    async def live_root(self, snapshot_id: str, frame: str) -> Locator:
+        if not snapshot_id or snapshot_id != self._generation:
+            raise self._invalid(snapshot_id)
+        if not frame:
+            return self.page.locator("body")
+        await self.validate([], frame)
+        owner = self._frames.get(frame)
+        if not owner or not await self.page.get_by_ref(owner).is_visible():
+            raise self._invalid(frame)
+        return self.page.get_by_ref(owner).content_frame.locator("body")
+
     def resolve_ref(self, target: str, scope: str | None) -> tuple[Locator, str, str] | None:
         if target in self._refs:
             if scope is not None:

@@ -4,6 +4,7 @@ from typing import Literal
 import msgspec
 
 from dokimos.core import SettingsError
+from dokimos.core.sanitize import private
 
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 UNKNOWN_REVISIONS = {"unknown", "pending", "unverified"}
@@ -17,6 +18,7 @@ class Case(msgspec.Struct, forbid_unknown_fields=True, omit_defaults=True):
     pages: list[str]
     prerequisites: list[str]
     transition: bool = False
+    protected: bool = False
 
 
 class Start(msgspec.Struct, tag="start", tag_field="kind", forbid_unknown_fields=True, omit_defaults=True):
@@ -79,6 +81,51 @@ class Deployment(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
         )
 
 
+Marker = tuple[str, str]
+
+
+class Live(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_defaults=True):
+    route: str
+    account: Marker
+    agency: Marker
+    role: Marker
+    ready: Marker
+    identity: Marker | None = None
+    state: Marker | None = None
+    frame_origin: str = ""
+    flags: tuple[Marker, ...] = ()
+    settings: tuple[Marker, ...] = ()
+    comparison: tuple[Marker, Marker, Marker] | None = None
+
+    def component(self) -> tuple[Marker, ...]:
+        return (self.ready, *self.flags, *self.settings, *(self.comparison or ()))
+
+    def __post_init__(self) -> None:
+        if (
+            bool(self.identity) != bool(self.state)
+            or private(self.route)
+            or not re.fullmatch(r"/[\w./:-]*", self.route)
+        ):
+            raise ValueError
+        if self.frame_origin and not re.fullmatch(r"https?://[\w.-]+(?::\d+)?", self.frame_origin):
+            raise ValueError
+        if self.comparison and self.comparison[0][1] == self.comparison[1][1]:
+            raise ValueError
+        pairs = [self.account, self.agency, self.role, *self.component()]
+        if self.identity and self.state:
+            pairs.extend((self.identity, self.state))
+        if len(pairs) > 20 or len({p[0] for p in pairs}) != len(pairs):
+            raise ValueError
+        for pair in pairs:
+            if (
+                not re.fullmatch(r"[#.]?[a-zA-Z_][\w-]{0,79}", pair[0])
+                or not re.fullmatch(r"[\w .:/-]{1,80}", pair[1])
+                or not pair[1].strip()
+                or any(map(private, pair))
+            ):
+                raise ValueError
+
+
 class Decision(_AttemptEvent, tag="decision"):
     note: str
     confirmed_intent: Intent | None = None
@@ -93,6 +140,7 @@ class Decision(_AttemptEvent, tag="decision"):
     conditions: str = ""
     general: GeneralQA | None = None
     deployment: Deployment | None = None
+    live: Live | None = None
 
     def requires_deployment(self, start: Start, case: Case) -> bool:
         return start.started_ms > 0 and "VERIFY FIX" in (case.intent, self.confirmed_intent)
@@ -181,6 +229,18 @@ class Batch(_AttemptEvent, tag="batch"):
     build: str = ""
     graphql_required: bool = False
     environment: str = ""
+    snapshot_id: str = ""
+    row: str = ""
+    frame: str = ""
+
+    def bound(self, live: Live) -> bool:
+        return bool(
+            re.fullmatch(r"s[0-9]{1,13}", self.snapshot_id)
+            and bool(live.identity) == bool(self.row)
+            and bool(live.frame_origin) == bool(self.frame)
+            and (not self.frame or re.fullmatch(self.snapshot_id + r":f\d+", self.frame))
+            and (not self.row or re.fullmatch((self.frame or self.snapshot_id + ":") + r"e\d+", self.row))
+        )
 
 
 class Began(msgspec.Struct, tag="began", tag_field="kind", forbid_unknown_fields=True, omit_defaults=True):
@@ -206,6 +266,7 @@ class Observation(
     screenshot: str | None
     error: str | None
     errors_observed: tuple[str, ...] = ()
+    live_checked: bool = False
 
     def activity(self) -> set[str]:
         counts = self.counts or {}

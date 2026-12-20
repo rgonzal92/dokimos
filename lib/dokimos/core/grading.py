@@ -60,7 +60,7 @@ def image_bytes(filename: str) -> int:
 def grade(start: Start, case: Case, d: Decision, proof: list[Observation], a: Assessment) -> str:
     if d.rule == "Prerequisite" or (case.intent == "UNCONFIRMED" and not d.confirmed_intent):
         return "BLOCKED"
-    if not proof or not a.supports(case, d, proof):
+    if not proof or not a.supports(case, d, proof) or (case.protected and not d.live):
         return "BLOCKED"
     first, last = proof[0], proof[-1]
     if case.transition and (
@@ -84,6 +84,7 @@ def grade(start: Start, case: Case, d: Decision, proof: list[Observation], a: As
         ((case.transition or a.require_same_record) and o.began.binding.record != last.began.binding.record)
         or o.began.binding.revision != last.began.binding.revision
         or o.began.binding.build != last.began.binding.build
+        or (d.live and (not o.live_checked or not o.began.binding.bound(d.live)))
         or (d.requires_deployment(start, case) and not d.deployed(start, o.began.binding, o.began.at))
         or (o.screenshot and not image_bytes(o.screenshot))
         for o in proof
