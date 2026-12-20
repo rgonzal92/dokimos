@@ -135,6 +135,12 @@ async def _explicit(root: Page | FrameLocator | Element, target: str, step: Macr
     return element.and_(root.locator(safe))
 
 
+async def ready_to_click(view: Snapshot, step: MacroStep) -> bool:
+    root = view.root(opt_str(step.scope), allow_iframe_owner=False)
+    target = await _explicit(root, step.target or "", step)
+    return await target.count() == 1 and await target.is_visible() and await target.is_enabled()
+
+
 async def _resolve(
     view: Snapshot, conn: sqlite3.Connection, step: MacroStep, page_id: int
 ) -> tuple[Element, Locator | None, bool, tuple[str, str] | None, str | None]:

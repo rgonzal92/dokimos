@@ -70,6 +70,7 @@ class Snapshot:
         self._cursor: str | None = None
         self._cancelled: str | None = None
         self._generation, self._previous, self._reason = "", "", "unknown"
+        self._navigated_since_snapshot = False
         self._documents: dict[Frame, JSHandle] = {}
         self._navigated: set[Frame] = set()
         page.on("framenavigated", self._navigated.add)
@@ -84,6 +85,7 @@ class Snapshot:
     async def check_documents(self) -> None:
         """Keep Refs on history updates while rejecting replaced documents (ADR-0004)."""
         while self._navigated:
+            self._navigated_since_snapshot = True
             frame = self._navigated.pop()
             if handle := self._documents.get(frame):
                 try:
@@ -273,7 +275,12 @@ class Snapshot:
         return target in self._refs and refs.split(target)[1].startswith("e")
 
     async def live_root(self, snapshot_id: str, frame: str) -> Locator:
-        if not snapshot_id or snapshot_id != self._generation:
+        if (
+            not snapshot_id
+            or snapshot_id != self._generation
+            or self._navigated_since_snapshot
+            or self._navigated
+        ):
             raise self._invalid(snapshot_id)
         if not frame:
             return self.page.locator("body")
@@ -418,6 +425,7 @@ class Snapshot:
             raise
         self.clear("tree replaced")
         self._generation = f"s{generation}"
+        self._navigated_since_snapshot = False
         self._pin = pin
         self._identity = identity
         for node in tree:

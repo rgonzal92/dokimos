@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from dokimos.core.models import Act
@@ -34,6 +36,7 @@ BATCH = dict(kind="batch", case="C0", attempt=1, revision="abc", record="sample"
 ROW = """<h1>Orders</h1>
     <table><tr><td class="order">Sample</td><td class="state">Pending</td>
     <td><button onclick="document.title='clicked'">Details</button></td></tr></table>"""
+HEADER = '<span id="account">Sandbox</span><span id="agency">North</span><span id="role">Viewer</span>'
 
 
 @pytest.mark.parametrize("agency", ["North", "South"])
@@ -148,8 +151,7 @@ async def test_protected_record_admits_only_one_final_click(
 ) -> None:
     await browser.reset(reload_auth=False)
     assert (await browser.act([Step("goto", "/items/1")])).ok
-    header = '<span id="account">Sandbox</span><span id="agency">North</span><span id="role">Viewer</span>'
-    await browser.page.set_content(header + ROW)
+    await browser.page.set_content(HEADER + ROW)
     tree = await browser.snapshot()
     row = ref(tree, "row(?!group)")
     read = Step("check", "css:.state", "text=Pending", scope=row)
@@ -194,3 +196,60 @@ async def test_protected_record_admits_only_one_final_click(
         else:
             assert reply.error or reply.result and not reply.result.ok
             assert await browser.page.title() == ""
+
+
+@pytest.mark.parametrize(
+    "cause", ["history", "reset", "role", "late", "duplicate", "ambiguous", "login", "config"]
+)
+async def test_changes_between_request_and_click(
+    browser: Harness, capsys: pytest.CaptureFixture[str], cause: str
+) -> None:
+    async def open_page() -> str:
+        await browser.reset(reload_auth=False)
+        assert (await browser.act([Step("goto", "/items/1")])).ok
+        await browser.page.set_content(HEADER + ROW)
+        if cause == "late":
+            await browser.page.evaluate("document.querySelector('button').disabled=true")
+        if cause == "duplicate":
+            await browser.page.evaluate("""const row=document.querySelector('tr');
+                row.parentElement.append(row.cloneNode(true))""")
+        return await browser.snapshot()
+
+    run = f"changed-{cause}"
+    assert record(start("run"), run) == 0
+    assert record(DECISION | dict(live=LIVE), run) == 0
+    tree = await open_page()
+    row = ref(tree, "row(?!group)")
+    capsys.readouterr()
+    assert record(BATCH | dict(snapshot_id=snapshot_id_of(tree), row=row), run) == 0
+    token = capsys.readouterr().out.strip()
+    config = Path(".dokimos/config.toml")
+    prior = config.read_text()
+    if cause == "history":
+        await browser.page.evaluate("history.pushState({},'', '/items/2')")
+    elif cause == "reset":
+        assert await open_page() != tree
+    elif cause == "role":
+        await browser.page.evaluate("document.querySelector('#role').innerText='Manager'")
+    elif cause == "late":
+        await browser.page.evaluate("""setTimeout(() => {
+            document.querySelector('#role').innerText='Manager';
+            document.querySelector('button').disabled=false;
+        }, 500)""")
+    elif cause == "duplicate":
+        assert tree.count("button Details") == 2
+    elif cause == "ambiguous":
+        await browser.page.evaluate("document.body.append(document.querySelector('h1').cloneNode(true))")
+    elif cause == "login":
+        await browser.page.goto(browser.cfg.app.base_url.rstrip("/") + "/redirect")
+    else:
+        config.write_text(prior + "\nheadless=false\n")
+    try:
+        result = await browser.act([Step("click", "role:button:Details", scope=row)], token)
+    finally:
+        if cause == "config":
+            config.write_text(prior)
+    assert not result.ok and result.steps_completed == 0
+    if cause != "login":
+        assert await browser.page.title() == ""
+    assert record(DECISION | dict(case="C1"), run) == (1 if cause in ("login", "config") else 0)

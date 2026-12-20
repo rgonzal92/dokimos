@@ -6,6 +6,7 @@ from playwright.async_api import Error, Locator
 
 from dokimos.browser._act import parse_selector
 from dokimos.browser._checkpoint import FIELDS
+from dokimos.browser.locators import ready_to_click
 from dokimos.browser.snapshot import Snapshot
 from dokimos.core.config import WorkspaceConfig
 from dokimos.core.models import MacroStep, opt_str
@@ -20,22 +21,24 @@ class Unavailable(ValueError):
     pass
 
 
-async def _match(root: Locator, *markers: Marker) -> bool:
+async def _match(root: Locator, *markers: Marker, record: bool = False) -> bool:
     return bool(
         await root.evaluate(
-            r"""(root,[markers,fields]) => {
+            r"""(root,[markers,fields,record]) => {
             const seen = new Set();
-            return markers.every(([selector, expected]) => {
-                const nodes = root.querySelectorAll(selector), node = nodes[0];
-                if (nodes.length !== 1 || seen.has(node)) return false;
-                if (node.closest(fields) || node.querySelector(fields)) return false;
-                seen.add(node);
-                return node.checkVisibility({opacityProperty:true,visibilityProperty:true})
+            return markers.every(([selector, expected], index) => {
+                const matches = node => !node.closest(fields) && !node.querySelector(fields)
+                    && node.checkVisibility({opacityProperty:true,visibilityProperty:true})
                     && node.offsetWidth && node.offsetHeight
                     && node.innerText?.trim().replace(/\s+/g,' ') === expected;
+                const nodes = root.querySelectorAll(selector), node = nodes[0];
+                if (nodes.length !== 1 || seen.has(node) || !matches(node)) return false;
+                seen.add(node);
+                return !record || index !== 0
+                    || [...root.ownerDocument.querySelectorAll(selector)].filter(matches).length === 1;
             });
         }""",
-            [markers, FIELDS],
+            [markers, FIELDS, record],
             timeout=500,
         )
     )
@@ -71,7 +74,9 @@ async def verify(view: Snapshot, live: Live, batch: Batch, step: MacroStep, rout
             row = view.resolve_ref(batch.row, None)
             if not row or row[1] not in ("row", "listitem"):
                 raise ValueError
-            if not await _match(row[0], live.identity, live.state):
+            if not await _match(row[0], live.identity, live.state, record=True):
                 raise ValueError
+        if step.op == "click" and not await ready_to_click(view, step):
+            raise ValueError
     except (Error, ValueError):
         raise Unavailable("Live Prerequisite missing, ambiguous or stale. Recheck this case.") from None
