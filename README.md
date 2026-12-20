@@ -160,6 +160,20 @@ runs save, create and edit in your named agency without asking. Deletes,
 messages and commands to equipment always wait for you. Claude Code asks you
 before anything edits `.dokimos/config.toml`.
 
+Dokimos looks for an eligible existing record first. If preparation is
+needed, designate a test record and check each proposed effect. Personal
+grants are specific to the change and run. Shared staging display switches
+also need an application that can reject concurrent edits and confirm who
+made the change. Restoration needs its own approval. If confirmation is
+missing, the report lists the work left for you. See
+[record preparation and shared settings](skills/run/preparation.md).
+
+When a deployment changes, confirm which components are running. Dokimos
+keeps results only for checks with unchanged dependencies and conditions.
+For [intermittent symptoms](skills/run/intermittent.md), it can collect
+independent read-only samples in one browser call when the app shows a
+sequence number and revision. A timeout leaves the check unresolved.
+
 Review results.
 
 - `/dokimos:findings` lists saved defects. Add words to search or an ID for
