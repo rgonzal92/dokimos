@@ -18,7 +18,7 @@ from dokimos.core.models import AliasOrigin, Symbol, package_import
 from dokimos.core.sanitize import evidence_text, shown, shown_pattern
 from dokimos.store import db
 from dokimos.store import navigation as nav
-from dokimos.store.codemap_store import _evidence, _sources
+from dokimos.store.codemap_store import _evidence, _readers, _sources
 from dokimos.store.codemap_store._evidence import CODE_LEAD as CODE_LEAD
 from dokimos.store.codemap_store._evidence import DEFAULT_ENV as DEFAULT_ENV
 from dokimos.store.codemap_store._evidence import OBSERVED as OBSERVED
@@ -215,6 +215,7 @@ def _wrapper(name: str) -> str:
 
 
 class _Links(msgspec.Struct, omit_defaults=True):
+    readers: dict[int, str] = {}
     issues: list[str] = []
     failed_aliases: dict[str, set[str]] = {}
     tentative: set[int] = set()
@@ -1039,8 +1040,8 @@ def _module_paths(base: str) -> str:
     return msgspec.json.encode(paths).decode()
 
 
-def _link_identity(item: Symbol) -> tuple[list[str], bool, str, str, bool]:
-    return item.aliases, item.exported, item.owner, item.category, item.ambiguous
+def _link_identity(item: Symbol) -> tuple[object, ...]:
+    return item.aliases, item.exported, item.owner, item.category, item.ambiguous, item.inputs
 
 
 def _symbol_settings(item: Symbol) -> list[tuple[str, str]]:
@@ -1114,9 +1115,7 @@ def _delta_relink_file(
     for idx, item in items:
         if item.kind == "unresolved":
             continue
-        node_links = _Links()
-        if item.issues:
-            node_links.issues.extend(item.issues)
+        node_links = _Links(issues=item.issues.copy())
         new_edges: set[tuple[int, int, str]] = set()
         references = set(item.refs)
         for kind, target in sorted(references):
@@ -1252,12 +1251,7 @@ def _try_delta_commit(
             if (
                 new_sym.kind in _DELTA_SKIP_KINDS
                 or _link_identity(old_sym) != _link_identity(new_sym)
-                or old_sym.fragments
-                or new_sym.fragments
-                or old_sym.spreads
-                or new_sym.spreads
-                or old_sym.forwards
-                or new_sym.forwards
+                or any(s.fragments or s.spreads or s.forwards for s in (old_sym, new_sym))
                 or _symbol_settings(old_sym) != _symbol_settings(new_sym)
                 or _symbol_guards(old_sym) != _symbol_guards(new_sym)
             ):
@@ -1268,7 +1262,12 @@ def _try_delta_commit(
                 or old_sym.issues != new_sym.issues
             )
             if refs_changed:
-                if has_churn or new_sym.kind == "route":
+                if (
+                    has_churn
+                    or new_sym.kind == "route"
+                    or not needs_relink
+                    and _load_links(conn, {n for n, _ in old_rows.values()})
+                ):
                     return False
                 for rkind, rtarget in new_sym.refs:
                     _, _, rname = rtarget.rpartition("#")
@@ -1338,6 +1337,7 @@ def _link(
     # Re-evaluate cross-file evidence but write only the edge delta.
     edges, failures = _link_references(conn, state, aliases)
     edges.update(_link_fragments(state))
+    edges.update(_readers.link(state))
     _save_resolvers(state.nodes, state.files, state.links)
     conn.execute("DELETE FROM meta WHERE key GLOB 'source:links:*'")
     conn.executemany(

@@ -188,10 +188,10 @@ class _Explanation:
             g.check()
             node = g.nodes[node_id]
             item = node.item
-            site = safe(node.site)
-            name = fmt.title(item)
+            site, name = safe(node.site), fmt.title(item)
             defn = f"{item.kind} {name} ({site})"
             proof_lines.append(defn)
+            proof_lines.extend(node.readers.values())
             if node.id in g.unavailable:
                 continue
             if item.kind == "api" and len([e for e in item.effects if e.action == "handles"]) != 1:
@@ -236,9 +236,8 @@ class _Explanation:
                 has_events |= effect.action == "event"
                 detail, withheld = describe_effect(effect)
                 line = f"{name} {detail} ({at_file}:{effect.line})"
-                base_tier: Literal[1, 2] = (
-                    1 if (not withheld and effect.when) or effect.action == "event" else 2
-                )
+                lead = (not withheld and bool(effect.when)) or effect.action == "event"
+                base_tier: Literal[1, 2] = 1 if lead else 2
                 if effect.action == "event" and node.id in self.callers:
                     caller_events[line] = effect.subject.endswith(".onClick")
                 proof_lines.append(line)
@@ -355,6 +354,7 @@ class _Explanation:
             self.parent_inputs()
         else:
             self.nodes.update(g.walk({root}))
+            self.head.extend(origin.readers.values())
             self.head.extend(_memories(run, g, origin.item.name))
         self.refs.add(self.citation(g.nodes[focus] if focus is not None else origin))
 

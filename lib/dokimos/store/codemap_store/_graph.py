@@ -68,6 +68,7 @@ class Node(msgspec.Struct):
     repo: str
     path: str
     item: Symbol
+    readers: dict[int, str] = {}
 
     @property
     def key(self) -> str:
@@ -260,6 +261,8 @@ class SourceGraph:
             facts = metadata.get(src)
             chosen: set[tuple[str, int]] = set()
             if facts:
+                owner.readers = facts.readers
+                chosen.update(("reader", i) for i in raw[src].get("reader", ()))
                 for issue in facts.issues:
                     self.unmatched[src].add(classify_saved_issue(issue, facts.failed_aliases))
                 for dst, (line, wrapper_name) in facts.wrapped.items():
@@ -283,11 +286,8 @@ class SourceGraph:
                     item = self.nodes[dst].item
                     if dst in self.unavailable and item.kind in _ALIASED_KINDS:
                         unknown_aliases[edge].add(dst)
-                    names = (
-                        (item.name,)
-                        if item.kind in {"component", "function", "symbol"}
-                        else (item.name, *item.aliases)
-                    )
+                    simple = item.kind in {"component", "function", "symbol"}
+                    names = (item.name,) if simple else (item.name, *item.aliases)
                     for alias in names:
                         by_name[edge, alias.lower()].add(dst)
             for kind, target in set(owner.item.refs):

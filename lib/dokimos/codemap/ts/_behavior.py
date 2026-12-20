@@ -314,64 +314,6 @@ def render_binding(node: SgNode, tag: str, in_jsx_expr: bool) -> str:
     )[:256]
 
 
-def _returns_field(block: SgNode, name: str) -> bool:
-    return any(
-        prop.kind() == "shorthand_property_identifier" and prop.text() == name
-        for statement in block.children()
-        if statement.kind() == "return_statement"
-        for result in statement.children()
-        if result.kind() == "object"
-        for prop in result.children()
-    )
-
-
-def _constant(node: SgNode, statement: SgNode) -> bool:
-    return node.kind() == "variable_declarator" and statement.children()[0].kind() == "const"
-
-
-class RouteInputs:
-    def __init__(self) -> None:
-        self.calls: dict[tuple[SgNode, str], tuple[Effect, str]] = {}
-
-    def remember(self, owner: Symbol, node: SgNode, fact: Effect) -> None:
-        if owner.kind != "component" or fact.action != "calls" or fact.binding == "?":
-            return
-        parents = node.ancestors()
-        if len(parents) < 3 or not _constant(parents[0], parents[1]):
-            return
-        block = parents[2]
-        self.calls[block, fact.binding] = fact, ""
-        if len(parents) < 9 or not _constant(parents[6], parents[7]):
-            return
-        arrow, _, call, declaration, _, outer = parents[3:9]
-        hook, state = call.field("function"), declaration.field("name")
-        if arrow.kind() != "arrow_function" or not hook or hook.text() != "useState":
-            return
-        if not state or state.kind() != "array_pattern":
-            return
-        first = state.children()[1]
-        if first.kind() == "identifier" and _returns_field(block, fact.binding):
-            self.calls[outer, f"{first.text()}.{fact.binding}"] = fact, ""
-
-    def render(self, node: SgNode, path: str) -> None:
-        child = properties(node).get("element")
-        if not child or child.kind() not in {"jsx_self_closing_element", "jsx_element"}:
-            return
-        if child.kind() == "jsx_element":
-            child = child.children()[0]
-        block = next((n for n in node.ancestors() if n.kind() == "statement_block"), None)
-        if not block:
-            return
-        for prop in properties(child).values():
-            key = block, prop.text()
-            if prop.kind() in {"identifier", "member_expression"} and key in self.calls:
-                fact, first = self.calls[key]
-                if not first:
-                    self.calls[key] = fact, path
-                elif not fact.shared_input and first != path:
-                    fact.shared_input = True
-
-
 def destinations(node: SgNode, condition: str = "") -> Iterator[tuple[str, str]]:
     node = unwrap(node)
     if node.kind() == "ternary_expression":

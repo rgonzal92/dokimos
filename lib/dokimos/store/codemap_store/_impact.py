@@ -364,9 +364,8 @@ def compute_impact(
     # A route names its Page, never a row filed by its old name (test_named_id_route_joins_browser_knowledge).
     t = _ImpactRun(conn, targets)
     t.match_targets()
-    pages = conn.execute(
-        "SELECT p.*,pn.node_id FROM pages p LEFT JOIN page_nodes pn USING(page_id)"
-    ).fetchall()
+    page_sql = "SELECT p.*,pn.node_id FROM pages p LEFT JOIN page_nodes pn USING(page_id)"
+    pages = conn.execute(page_sql).fetchall()
     matched = bool(t.start) or any(p["route_pattern"] in t.names for p in pages)
     has_links = conn.execute("SELECT 1 FROM meta WHERE key GLOB 'source:links:*'").fetchone()
     # Rejected resolvers and failed aliases can warn even outside the matched paths.
@@ -543,7 +542,8 @@ def compute_impact(
             tier, length, steps, via = min(choices)
             # A Page reaching more of the leading ranked targets comes first.
             score = -sum(1 / (1 + o) for o in {t.order[h] for h in hits if h in t.order}) if ranked else 0
-            found.append((tier, score, length, -p["churn_30d"], p["route_pattern"], i, steps, via))
+            priority = length, not (root in shared and edges.reader_path(links, steps, tier))
+            found.append((tier, score, priority, -p["churn_30d"], p["route_pattern"], i, steps, via))
     chosen: list[sqlite3.Row] = []
     related, relevant = set(t.start), set(t.start)
     more: list[str] = []
@@ -560,15 +560,16 @@ def compute_impact(
         reason = (
             "exact route"
             if not tier
-            else " → ".join(t.labels[n] for n in steps[1:] if n not in t.hidden_helpers) or route
+            else edges.reader_path(links, steps, tier)
+            or " → ".join(t.labels[n] for n in steps[1:] if n not in t.hidden_helpers)
+            or route
         )
         if tier == 2:
             tail = " ← ".join(t.labels[n] for n in reversed(forward[via][:-1]) if n not in t.hidden_helpers)
             reason = f"shared {reason} ← {tail}"
         other = forward[via] if tier == 2 else ()
         prefix = markers(steps, other)
-        relevant.update(steps)
-        relevant.update(other)
+        relevant.update(steps, other)
         t.reasons[page["page_id"]] = prefix + reason
         if prefix and not t.roots:
             for entry in (*steps, *other):
@@ -596,7 +597,6 @@ def compute_impact(
     include_details = declared is not None
     visible, shown_pages = t.choose(chosen, more, include_details, packet)
     chain, rules = t.format_chain(markers, shown_pages, packet)
-    if capped:
-        chain = (edges.SHARED_GAP, *chain)
+    chain = (edges.SHARED_GAP, *chain) if capped else chain
     prerequisites = t.prerequisites(shown_pages, declared or ()) if include_details else ()
     return _pages.finish_impact(visible, chain, rules, prerequisites, len(t.labels))

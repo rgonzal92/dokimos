@@ -18,7 +18,7 @@ _READ = """SELECT e.src,e.dst,
     CASE WHEN e.kind IN ('call','event') AND d.kind!='function' THEN 'reference' ELSE e.kind END
     FROM code_edges e JOIN code_nodes d ON d.node_id=e.dst
     WHERE CASE WHEN e.kind IN ('call','event') THEN """
-_SELECT = _READ + _RESOLVED + " ELSE d.kind!='function' OR e.kind='inner' END"
+_SELECT = _READ + _RESOLVED + " ELSE d.kind!='function' OR e.kind IN ('inner','reader') END"
 _ALL = _SELECT + " ORDER BY e.src,e.dst"
 _IN_LIST = " IN (SELECT value FROM json_each(?))"
 _FORWARD = _SELECT + " AND e.src" + _IN_LIST
@@ -55,6 +55,12 @@ def possible_inputs(cur: sqlite3.Cursor, helpers: set[int]) -> set[str]:
     if len(rows) > 1:
         notes.add("Gap: additional parent inputs omitted")
     return notes
+
+
+def reader_path(links: dict[int, store._Links], steps: tuple[int, ...], tier: int) -> str:
+    if tier == 1 and len(steps) >= 2 and (facts := links.get(steps[0])):
+        return facts.readers.get(steps[1], "")
+    return ""
 
 
 class Walk:

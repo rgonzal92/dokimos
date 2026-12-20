@@ -6,7 +6,7 @@ from collections import Counter
 from ast_grep_py import SgNode
 
 from dokimos.codemap.ts import _behavior as behavior
-from dokimos.codemap.ts import _controls, _documents, _fields
+from dokimos.codemap.ts import _controls, _documents, _fields, _inputs
 from dokimos.codemap.ts._modules import (
     LITERAL_IMPORT,
     Bindings,
@@ -124,14 +124,7 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
         if name in bindings.lazy:
             reference_to(item, name, bindings.lazy[name])
             item.effects.append(Effect(item.line, "renders", bindings.lazy[name].rpartition("#")[2]))
-        if params := fn.field("parameters"):
-            item.parameters = tuple(
-                behavior.identifier((p.field("pattern") or p).text())
-                for p in params.children()
-                if p.is_named()
-            )
-        elif param := fn.field("parameter"):
-            item.parameters = (behavior.identifier(param.text()),)
+        _inputs.parameters(item, fn, imports)
         if body := fn.field("body"):
             btext = body.text()
             if btext.startswith("{") and "return" in btext and _FORWARD_RE.fullmatch(btext):
@@ -170,7 +163,7 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
             item.effects.append(fact)
 
     texts, controls = list[Symbol](), _controls.Controls()
-    inputs = behavior.RouteInputs()
+    inputs = _inputs.RouteInputs(imports)
 
     def add_text(text: str, found: SgNode) -> None:
         text = _controls.public_text(text)
@@ -248,7 +241,7 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
                     route_matched = True
                     line = node.range().start.line + 1
                     route = route_symbol(line, found_route)
-                    inputs.render(node, route.name)
+                    inputs.render(node, route, owner)
                     for call in node.find_all(kind="call_expression"):
                         if (fn := call.field("function")) and PERMISSION_CALL.fullmatch(fn.text()):
                             add_condition(route, call)
