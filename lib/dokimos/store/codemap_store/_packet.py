@@ -11,7 +11,7 @@ from dokimos.store import codemap_store as store
 from dokimos.store import db, navigation
 from dokimos.store.codemap_store import _impact
 from dokimos.store.codemap_store._evidence import GENERATION, Entry, read_entries
-from dokimos.store.codemap_store._pages import Impact
+from dokimos.store.codemap_store._pages import Impact, Window
 from dokimos.store.codemap_store._sources import source_notice
 
 
@@ -80,7 +80,7 @@ def _reconcile(
     seeds = list(named)
     if not keyword or prior.pages or prior.more:
         seeds.extend(targets)
-    return _impact.compute_impact(conn, seeds, declared=entries, ranked=keyword, packet=evidence)
+    return _impact.compute_impact(conn, seeds, Window(10), entries, ranked=keyword, packet=evidence)
 
 
 def compute_impact(
@@ -90,16 +90,19 @@ def compute_impact(
     top: int = 10,
     declared: Sequence[tuple[Entry, str]] | None = (),
     *,
-    ranked: bool = False,
+    after: str | None = None,
 ) -> Impact:
-    """Rank Pages by target order when ranked. Pass declared=None to omit packet-only details."""
+    """Pass declared=None to omit packet-only details."""
     if top < 1:
         raise ValueError("Expected a positive page limit")
-    store.check_workspace(conn, cfg)
-    impact = _impact.compute_impact(conn, target, top, declared, ranked=ranked)
+    generation, _ = store.check_workspace(conn, cfg)
+    database = conn.execute("PRAGMA database_list").fetchone()[2]
+    scope = db.fingerprint(database, cfg.app.base_url, cfg.repos, target, top)
+    window = Window(top, scope, generation[:24], after)
+    impact = _impact.compute_impact(conn, target, window, declared)
     if notice := source_notice(conn, cfg):
-        return msgspec.structs.replace(impact, chain=(notice, *impact.chain))
-    return impact
+        impact = msgspec.structs.replace(impact, chain=(notice, *impact.chain))
+    return window.preview(impact) if declared is None else impact
 
 
 def read_packet(
@@ -132,14 +135,14 @@ def read_packet(
         entries, notice = [], "Gap: Workspace evidence unavailable. Declarations unreadable. Run trace."
     named, missing = _named_pages(conn, names) if names else ({}, "")
     notice = "\n".join(filter(None, (source_notice(conn, cfg), notice, missing)))
-    impact = _impact.compute_impact(conn, targets, declared=entries, packet={}) if targets else Impact()
+    impact = _impact.compute_impact(conn, targets, Window(10), entries, packet={}) if targets else Impact()
     keyword = more_matches = False
     if query and not (impact.pages or impact.more):
         matches, more_matches = _keyword_matches(conn, query)
         if matches:
             targets, keyword = matches, True
             if not named or store.words(query) - {"or"} - store.words(" ".join(named)):
-                impact = _impact.compute_impact(conn, targets, declared=entries, ranked=True, packet={})
+                impact = _impact.compute_impact(conn, targets, Window(10), entries, ranked=True, packet={})
                 named = {k: v for k, v in named.items() if k not in {p.route_pattern for p in impact.pages}}
 
     if named:

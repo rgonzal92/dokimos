@@ -16,6 +16,7 @@ from dokimos.store.codemap_store import GapTier, StatusFlag
 from dokimos.store.db import fingerprint
 
 _MAP_METADATA_BYTES = 130
+_PROOF_BYTES = 1800
 STATUS_ORDER: tuple[StatusFlag, ...] = ("offline", "stale", "withheld", "ambiguous", "competing", "conflict")
 
 
@@ -78,6 +79,32 @@ def choices(controls: list[str], reasons: list[tuple[int, str]], grouped: dict[s
     return lines + list(dict.fromkeys(leads))[:5]
 
 
+def proof_page(lines: list[str], page: int) -> list[str]:
+    """Fit at most ten complete proof lines, independently of changes to the gap list."""
+    pages: list[list[str]] = [[]]
+    room = _PROOF_BYTES
+    for line in lines:
+        cost = len(evidence_text(line).encode()) + 1
+        if cost > _PROOF_BYTES:
+            line = f"Gap: proof excerpt clipped ({cost - 1} bytes). Check the cited source."
+            cost = len(line) + 1
+        if cost > room or len(pages[-1]) == 10:
+            pages.append([])
+            room = _PROOF_BYTES
+        pages[-1].append(line)
+        room -= cost
+    if page > len(pages):
+        raise ValueError("Invalid page")
+    left = sum(map(len, pages[page:]))
+    next_page = f" · {left} lines remaining. Repeat with --page {page + 1}" if left else ""
+    return [f"Proof {page}/{len(pages)}{next_page}", *pages[page - 1]]
+
+
+def _notice_room(cap: int, entries: list[str], *, proof: bool) -> int:
+    reserve = 420 + _PROOF_BYTES if proof else 300
+    return cap - reserve - sum(len(x.encode()) + 1 for x in entries)
+
+
 def format_reply(
     lines: list[str],
     gaps: Iterable[Gap],
@@ -136,7 +163,7 @@ def format_reply(
         if suffix == cursor or not re.fullmatch(r"[1-9][0-9]{0,7}", suffix) or int(suffix) >= len(notices):
             return fence("Saved gaps changed or continuation invalid. Restart the original query.")
         offset = int(suffix)
-    available = cap - 300 - sum(len(x.encode()) + 1 for x in entries)
+    available = _notice_room(cap, entries, proof=not (scope or stop))
     end = offset
     for safe_notice in notices[offset : offset + limit]:
         cost = len(safe_notice.encode()) + 1

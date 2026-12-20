@@ -6,12 +6,14 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 
 import pytest
+from blake3 import blake3
 
 from dokimos.codemap.sync import sync_repos
+from dokimos.core.config import load_config
 from dokimos.core.models import MapQuery
 from dokimos.store import db
 from dokimos.surface import build_info, cli
-from dokimos.surface.map_lookup import lookup
+from dokimos.surface.map_lookup import Answer, lookup
 from sample_code import workspace
 
 
@@ -66,10 +68,10 @@ def test_each_lookup_answers_from_the_saved_map(mapped: Path, query: MapQuery, e
         (MapQuery("trace", target="/orders", source=1), "Trace takes no source"),
         (MapQuery("trace", target="/orders", top=3), "Select one trace target"),
         (MapQuery("trace", target="/orders", focus=""), "Select one trace target"),
+        (MapQuery("impact", target="   "), "Impact needs a target"),
         (MapQuery("impact", target="x", top=0), "Impact needs a target and a positive top"),
         (MapQuery("impact", top=2), "Impact needs a target and a positive top"),
         (MapQuery("impact", target="x", gaps="secret"), "Impact needs a target and a positive top"),
-        (MapQuery("impact", target="x", after="secret"), "Impact takes no source"),
         (MapQuery("unresolved"), "Use a source from 1 to 3."),
         (MapQuery("unresolved", source=4), "Use a source from 1 to 3."),
         (MapQuery("unresolved", source=0), "Use a source from 1 to 3."),
@@ -211,3 +213,131 @@ def test_cli_keeps_its_exit_codes(
         cli.main(argv=["map", "unresolved", "--source", "4"])
     assert invalid.value.code == 2
     assert "unresolved" in (error := capsys.readouterr().err) and "Use a source from 1 to 3." in error
+
+
+def test_impact_continues_only_the_omitted_threshold_reader(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    routes = "".join(f'<Route path="/a{i}" element={{<List threshold={{limit}}/>}}/>' for i in range(10))
+    (tmp_path / "web/Reader.tsx").write_text(f"""function readThreshold(){{return 5}}
+function List({{threshold}}){{return <i>{{threshold}}</i>}}
+function Activity({{threshold}}){{return <span>{{threshold}}</span>}}
+function App(){{
+  const limit = readThreshold()
+  return <Routes>{routes}
+    <Route path="/activity" element={{<Activity threshold={{limit}}/>}}/>
+  </Routes>
+}}""")
+    database = tmp_path / ".dokimos/state.db"
+    with closing(db.connect(database)) as conn:
+        sync_repos(conn, cfg.repos)
+    question = MapQuery("impact", target="readThreshold")
+    first = lookup(database, question).text
+    assert re.findall(r"(?m)^(/\S+)", first) == [f"/a{i}" for i in range(10)]
+    assert "affected Pages not shown (1)" in first
+    cursor = first.split("--after ")[1].split()[0]
+    next_page = MapQuery("impact", target="readThreshold", after=cursor)
+    second = lookup(database, next_page).text
+    assert re.findall(r"(?m)^(/\S+)", second) == ["/activity"], second
+    assert (
+        "readThreshold → limit (web:Reader.tsx:5) → Activity.threshold (web:Reader.tsx:7) "
+        "→ displays threshold (web:Reader.tsx:3)" in second
+    )
+    assert "--after" not in second and lookup(database, question).text == first
+    assert lookup(database, MapQuery("impact", target="List", after=cursor)).outcome != "ok"
+
+
+def test_impact_keeps_continuations_scoped_before_restarting_on_change(mapped: Path) -> None:
+    def ask(*, after: str | None = None, target: str = "StatusBadge", top: int = 1) -> Answer:
+        return lookup(mapped, MapQuery("impact", target=target, top=top, after=after))
+
+    first = ask()
+    cursor = first.text.split("--after ")[1].split()[0]
+    assert "/invoices" in first.text
+    second = ask(after=cursor)
+    assert "/orders" in second.text and "component Invoices" not in second.text
+    assert second == ask(after=cursor, target="  StatusBadge  ")
+    assert second == ask(after=cursor)
+    other = mapped.parents[1] / "copy/.dokimos"
+    other.mkdir(parents=True)
+    clone = other / "state.db"
+    with db.snapshot(mapped) as source_db, closing(db.connect(clone)) as dest:
+        source_db.backup(dest)
+    other.joinpath("config.toml").write_bytes(mapped.with_name("config.toml").read_bytes())
+    assert lookup(clone, MapQuery("impact", target="StatusBadge", top=1, after=cursor)).outcome != "ok"
+    config = mapped.with_name("config.toml")
+    original = config.read_text()
+    config.write_text(original.replace("app.example", "another.example"))
+    assert ask(after=cursor).outcome != "ok"
+    config.write_text(original)
+    with closing(db.connect(mapped)) as conn:
+        conn.execute("UPDATE pages SET churn_30d=99 WHERE route_pattern='/orders'")
+        conn.commit()
+        assert ask(after=cursor).outcome != "ok"
+        root = mapped.parents[1]
+        source = root / "web/Orders.tsx"
+        source.write_text("export function Orders(){return null}")
+        assert "/orders" in ask().text
+        sync_repos(conn, load_config(config).repos)
+    for bad in ("secret", cursor[:-1] + "2", cursor.replace(cursor[0], "x", 1), cursor + "1"):
+        assert ask(after=bad).outcome != "ok"
+    assert ask(after=cursor, target="Badge").outcome != "ok"
+    assert ask(after=cursor, top=2).outcome != "ok"
+    restarted = ask(after=cursor)
+    assert restarted.outcome == "ok" and "Generation changed" in restarted.text
+    assert "/invoices" in restarted.text and "/orders" not in restarted.text
+
+
+def test_proof_paging_keeps_the_last_binding_when_ten_lines_exceed_the_byte_limit(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    component = "Screen" + "明" * 85
+    props = [f"amount{i}" for i in range(9)]
+    (tmp_path / "web/Details.tsx").write_text(
+        f"function {component}({{{','.join(props)}}}){{return <section>"
+        + "".join(f"<b>{{{prop}}}</b>" for prop in props)
+        + f'</section>}}\nconst r=<Route path="/detail" element={{<{component}/>}}/>'
+    )
+    database = tmp_path / ".dokimos/state.db"
+    with closing(db.connect(database)) as conn:
+        sync_repos(conn, cfg.repos)
+    trace = lookup(database, MapQuery("trace", target="/detail", focus=component)).text
+    citation = trace.split("Proof --cite ")[1].splitlines()[0]
+    source = tmp_path / "web/Details.tsx"
+    digest = blake3(source.read_bytes()).hexdigest()
+    source.rename(source.with_name("Moved.tsx"))
+    first = lookup(database, MapQuery("trace", cite=citation, page=1)).text
+    assert "Proof 1/2" in first and "lines omitted" not in first, first
+    second = lookup(database, MapQuery("trace", cite=citation, page=2)).text
+    assert "Proof 2/2" in second and "lines omitted" not in second
+    for reply in (first, second):
+        assert f"cited source digest {digest}" in reply
+    assert "displays amount8" not in first and "displays amount8" in second
+    for prop in props:
+        assert (first + second).count("displays " + prop) == 1
+    assert max(len(text.encode()) for text in (first, second)) < 3000
+
+
+def test_byte_limited_impact_continues_after_last_complete_page(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    routes = [f"/view{i:02}-" + "明" * 120 for i in range(90)]
+    (tmp_path / "web/Wide.tsx").write_text(
+        "function Reader(){return <b/>}\n"
+        + "".join(
+            f'const r{i}=<Route path="{route}" element={{<Reader/>}}/>\n' for i, route in enumerate(routes)
+        )
+    )
+    database = tmp_path / ".dokimos/state.db"
+    with closing(db.connect(database)) as conn:
+        sync_repos(conn, cfg.repos)
+    answers = []
+    cursor = None
+    for _ in range(2):
+        result = lookup(database, MapQuery("impact", target="Reader", top=90, after=cursor))
+        assert result.outcome == "ok"
+        assert len(result.text.encode()) < 30000
+        answers.extend(re.findall(r"(?m)^(/\S+)", result.text))
+        if not cursor:
+            assert f"affected Pages not shown ({90 - len(answers)})" in result.text
+            cursor = result.text.split("--after ")[1].split()[0]
+        else:
+            assert "--after" not in result.text
+    assert answers == routes

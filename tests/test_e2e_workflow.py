@@ -1220,3 +1220,24 @@ def test_ticket_planning_checks_for_missing_views_before_selecting_cases() -> No
         "ambiguous and budget-exhausted omissions as Gaps",
     ):
         assert requirement in guide
+
+
+def test_investigation_continues_only_a_named_gap_within_the_shared_limits() -> None:
+    skills = ROOT / "skills"
+    guide = " ".join((skills / "test/verification.md").read_text().split())
+    for phrase in (
+        "one shared budget",
+        "5 lookups",
+        "30,000 bytes",
+        "60 seconds",
+        "Find returns only a control",
+        "source digest",
+        "caller, definition, assertion or binding",
+        "repeated cursor",
+        "remaining count or unknown",
+        "never refresh",
+    ):
+        assert phrase in guide
+    for skill in ("impact", "explain"):
+        rule = (skills / skill / "SKILL.md").read_text()
+        assert "--after" in rule and "Generation" in rule and "verification.md" in rule

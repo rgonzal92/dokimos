@@ -242,7 +242,6 @@ def _parser(prog: str, *, auth_only: bool) -> tuple[argparse.ArgumentParser, arg
         help="Show saved import targets with --files, hiding sensitive names",
     )
     warnings.add_argument("--reason", help="Exact reason label with --files, e.g. 'no local target'")
-    warnings.add_argument("--after", help="Continue the same --files lookup with the printed value")
     find = commands.add_parser("find", help="Find a saved feature")
     find.add_argument("target")
     find.add_argument("--gaps")
@@ -254,8 +253,7 @@ def _parser(prog: str, *, auth_only: bool) -> tuple[argparse.ArgumentParser, arg
     trace.add_argument("--criterion")
     trace.add_argument("--cite")
     trace.add_argument("--page", type=int)
-    record = group("knowledge", "Propose workspace evidence").add_parser("record")
-    record.add_argument("file", type=Path)
+    group("knowledge", "Propose workspace evidence").add_parser("record").add_argument("file", type=Path)
     impact = commands.add_parser(
         "impact",
         help="Find affected pages and rules",
@@ -266,6 +264,8 @@ def _parser(prog: str, *, auth_only: bool) -> tuple[argparse.ArgumentParser, arg
     )
     impact.add_argument("target")
     impact.add_argument("--top", type=int, default=10)
+    for lookup in (warnings, impact):
+        lookup.add_argument("--after", help="Continue the same lookup with the printed value")
     _planning_commands(commands)
     auth_commands()
     group("browser", "Manage the Shared Browser").add_parser(

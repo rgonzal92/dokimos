@@ -457,11 +457,7 @@ def propose(
     entry = load_entry(spec, roots[spec.repo], env=env)
     with db.write(conn):
         if entry.spec.purpose == "link":
-            row = conn.execute(
-                "SELECT blake3_hash FROM indexed_files WHERE repo_id=? AND rel_path=?",
-                (entry.spec.repo, entry.fact.source),
-            ).fetchone()
-            if not row or row[0] != entry.fact.digest:
+            if db.source_digest(conn, entry.spec.repo, entry.fact.source) != entry.fact.digest:
                 raise ValueError("Refresh before recording a Code Lead")
         if generation != db.meta(conn, GENERATION):
             raise ValueError("Map changed")
