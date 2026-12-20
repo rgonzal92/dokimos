@@ -278,6 +278,10 @@ def test_trial_restricts_plan_metadata_and_report_commands(tmp_path: Path) -> No
         "other claim",
         "wrong image",
         "missing case",
+        "unmarked transition",
+        "only after",
+        "both states",
+        "blank before",
         "symlink",
         "complete",
     ],
@@ -297,12 +301,14 @@ def test_selected_plan_scores_only_finished_sessions(tmp_path: Path, status: str
         if not historical or status == "interrupted":
             sessions["2-1"]["complete"] = status != "interrupted"
     image = "2-2/runs/proof/step.png" if status == "other session" else "2-1/runs/proof/step.png"
-    case = "D2" if status in ("wrong case", "other claim") else "D1"
+    persistence = status in ("unmarked transition", "only after", "both states", "blank before")
+    case = "D2" if persistence or status in ("wrong case", "other claim") else "D1"
     path = ".dokimos/runs/proof/" + ("other.png" if status == "wrong image" else "step.png")
     batch = Batch(case, 1, "abc", "item1", "b.123.proof", "sample")
     began = Began(batch, 10, ["wait"])
+    transition = persistence and status != "unmarked transition"
     events: list[Event] = [
-        Start("run", "", [], [], [Case(case, "CHECK BEHAVIOR", [], [], [])], [case]),
+        Start("run", "", [], [], [Case(case, "CHECK BEHAVIOR", [], [], [], transition)], [case]),
         Decision(
             case,
             1,
@@ -317,6 +323,15 @@ def test_selected_plan_scores_only_finished_sessions(tmp_path: Path, status: str
         began,
         Observation(began, 50, 1, "/devices", {}, path, None),
     ]
+    images = {image: {"ink_rows": 20}}
+    if persistence and status != "only after":
+        first = Began(Batch(case, 1, "abc", "item1", "b.122.proof", "sample"), 1, ["check"])
+        images[image.replace("step", "before")] = {"ink_rows": 0 if status == "blank before" else 20}
+        events[2:2] = [
+            first.binding,
+            first,
+            Observation(first, 5, 1, "/devices", {}, path.replace("step", "before"), None),
+        ]
     folder = (tmp_path / image).parent
     folder.mkdir(parents=True)
     if status != "no report":
@@ -329,9 +344,9 @@ def test_selected_plan_scores_only_finished_sessions(tmp_path: Path, status: str
                 (folder / "report.jsonl").symlink_to(report)
         journal = b"".join(encode(run, event) for event in events)
         report.write_bytes(journal[:-1] if status == "truncated" else journal)
-    data = dict(mode="live", sessions=sessions, images={image: {"ink_rows": 20}})
+    data = dict(mode="live", sessions=sessions, images=images)
     row = dict(
-        id="D1",
+        id="D2" if persistence else "D1",
         reported="PASS",
         image=image,
         verified_pixels=True,
@@ -343,10 +358,10 @@ def test_selected_plan_scores_only_finished_sessions(tmp_path: Path, status: str
         interventions=0,
     )
     if status != "missing case":
-        row["case"] = "D2" if status == "other claim" else "D1"
+        row["case"] = "D2" if status == "other claim" else row["id"]
     result = review_runs(tmp_path, trial, {}, data, {"2-1": [row]})
     assert result["2-1"]["counts"]["PASS"] == [2, 1]
-    credited = status == "complete" or historical and status == "missing case"
+    credited = status in ("complete", "both states") or historical and status == "missing case"
     assert result["2-1"]["autonomous"] == [int(credited), 2]
     assert result["2-2"]["autonomous"] == [0, 2]
 

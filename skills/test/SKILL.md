@@ -10,6 +10,7 @@ disable-model-invocation: true
 This shortcut chains a Context Packet refresh, `/dokimos:generate-regression` and `/dokimos:run`. To review cases before they run, use those commands directly.
 
 1. Validate `$ARGUMENTS` as a ticket key or number. If setup is missing, stop and use /dokimos:setup. Never write to Jira.
+   The ticket selects scope. Without an explicit goal in this conversation, use UNCONFIRMED Intent for every case and skip browser access. Still plan, record and ask once at the end.
    If resuming after context loss, verify this run's exact plan, report and instructions or stop for explicit /dokimos:test invocation.
 2. Refresh the Source Map and get the Context Packet once with `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" context "<ticket>"`.
    Only if the command fails, run `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" context --no-sync "<ticket>"` once. Stop if that fails. Never sync twice.

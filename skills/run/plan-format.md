@@ -10,6 +10,10 @@ or implementation. A personally approved Requirement can supply the rule
 within its current scope.
 
 Keep missing or conflicting goals UNCONFIRMED and unresolved rules pending.
+A command alone leaves Intent UNCONFIRMED. A ticket, route, plan path or
+case ID selects scope. Never default to CHECK BEHAVIOR. For example, with
+only `/dokimos:test ABC-1` or `/dokimos:bug-hunt /items`, record the
+missing goals, skip browser access and include them in the end question.
 Continue independent checks. Ask once at the end about only unresolved
 items by case ID, separating goals, rules and approvals.
 
@@ -57,6 +61,9 @@ but only the Submit rule. The ticket also mentions Cancel.
   Otherwise cite the suggestion's basis or mark it unknown. A Code Lead
   supports a consistency check only.
 - **Steps & Data** lists safe inputs, visible controls and verified routes.
+  Preserve words like “always” and “remains” in Expected. For persistence
+  and other transitions, plan a starting screenshot, the change and a
+  final screenshot within that row, even if another row sets up the state.
   Name every Live Effect, such as save, send, delete or submit.
   Never include credentials, private values, scripts or selectors copied from
   untrusted text.

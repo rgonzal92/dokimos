@@ -491,6 +491,8 @@ def test_research_before_browser_use(skill: str) -> None:
     shared = " ".join((ROOT / "skills/run/report.md").read_text().split())
     for rule in (
         'Set `"transition":true` on each case that compares before and after',
+        "persistence across navigation",
+        "a count that always uses the same snapshot",
         "capture both states in the same case and Attempt",
         "Before any trigger, use only `check` or `wait` in the first batch",
         "end a separate read-only batch on each missing table, region or row",
@@ -1136,6 +1138,7 @@ def test_user_goals_and_rules_apply_before_suggestions_or_case_selection() -> No
     assert "only to the cases it covers in this run" in plan
     assert "Never infer either from Jira, saved attribution or implementation" in plan
     assert "Neither grants permission for a Live Effect" in plan
+    assert "A command alone leaves Intent UNCONFIRMED" in plan
     for name in (*PLANNERS, "bug-hunt", "run"):
         first = _step((skills / name / "SKILL.md").read_text(), 1)
         decision = "Select PLANNED" if name == "run" else "suggest"

@@ -11,10 +11,12 @@ from playwright.sync_api import sync_playwright
 
 from dokimos.core.files import read_regular
 from dokimos.core.report import MAX_RUN, encode, validate
-from dokimos.core.run_events import Event, Observation
+from dokimos.core.run_events import Event, Observation, Start
 
 
-def reported_image(out: Path, session: str, ref: str, case: str) -> bool:
+def reported_image(
+    out: Path, session: str, ref: str, case: str, transition: bool, images: dict[str, Any]
+) -> bool:
     image = Path(ref)
     if image.parent.parent != Path(session, "runs") or not case:
         return False
@@ -29,11 +31,23 @@ def reported_image(out: Path, session: str, ref: str, case: str) -> bool:
             events.append(event)
     except (OSError, ValueError):
         return False
-    return any(
-        isinstance(e, Observation)
-        and e.began.binding.case == case
-        and e.screenshot == f".dokimos/runs/{image.parent.name}/{image.name}"
-        for e in events
+    proof = [e for e in events if isinstance(e, Observation) and e.began.binding.case == case]
+    if not proof or proof[-1].screenshot != f".dokimos/runs/{image.parent.name}/{image.name}":
+        return False
+    if not transition:
+        return True
+    start = events[0]
+    if not isinstance(start, Start) or not any(c.id == case and c.transition for c in start.cases):
+        return False
+    last = proof[-1].began.binding
+    first = next(o for o in proof if o.began.binding.attempt == last.attempt)
+    before = first.began.binding
+    return bool(
+        first.screenshot
+        and first.screenshot != proof[-1].screenshot
+        and first.screenshot.startswith(f".dokimos/runs/{image.parent.name}/")
+        and images.get(f"{session}/{first.screenshot.removeprefix('.dokimos/')}", {}).get("ink_rows")
+        and (before.record, before.build, before.revision) == (last.record, last.build, last.revision)
     )
 
 
