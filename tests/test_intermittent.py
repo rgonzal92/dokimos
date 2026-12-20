@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 
 from dokimos.core.models import MacroStep as Step
+from dokimos.surface.cli import main
 from synthetic_app import snapshot_id_of
 from test_browser_session import HOME, Harness
 from test_browser_session import browser as browser
@@ -111,6 +112,30 @@ async def test_recurrence_stops_one_local_call_and_preserves_last_clean(
     text = report(capsys, run)
     assert "PASS 0 · FAIL 1 · BLOCKED 0" in text and "3 captures" in text
     assert text == report(capsys, run)
+    last = events(run, "observation")[-1]
+    final = last["began"]["binding"]["batch"]
+    args = [
+        "finding",
+        "add",
+        "--route",
+        last["route"],
+        "--title",
+        "Intermittent feed",
+        "--symptom",
+        "Status mismatch",
+        "--batch",
+        final,
+        "--trigger",
+        str(PROFILE["trigger"]),
+    ]
+    assert main(argv=args) == 0
+    key = capsys.readouterr().out.strip()
+    assert main(argv=["finding", "show", key]) == 0
+    detail = capsys.readouterr().out
+    assert final in detail and last["screenshot"] in detail and "Attempt 4" in detail
+    Path(last["last_clean"][1]).chmod(0o400)
+    assert main(argv=["finding", "show", key]) == 0
+    assert "Evidence unavailable or changed" in capsys.readouterr().out
 
 
 async def test_no_fresh_sample_is_not_a_recurrence_or_a_fix(

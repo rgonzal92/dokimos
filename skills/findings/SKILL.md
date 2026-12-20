@@ -1,7 +1,7 @@
 ---
 name: findings
 description: List saved local defects, search them or show one in detail.
-argument-hint: "[(search words | --route <path>) [--page <n>] | finding ID]"
+argument-hint: "[(search words | --route <path> | finding ID) [--page <n>]]"
 disable-model-invocation: true
 ---
 
@@ -20,6 +20,10 @@ If setup is missing, stop and direct the user to `/dokimos:setup`. Run one comma
 A list shows ID, status, severity, route and title, newest first. Search results are ranked by match.
 All lists start at page 1 by default. Pass on the next page number printed outside the fence and repeat the same command with that number to continue.
 Detail can add the symptom, ticket, endpoint, HTTP status, first and last sighting and screenshot path.
+Use `--page <n>` on detail to continue after five linked observations. Keep
+each Page's batch, run ticket, conditions, steps, symptom and image reference
+together. The original attribution stays separate. Report changed or missing
+evidence as a Gap. Omitted text needs the original private report.
 Report "No findings." as no results for this request and "Finding not found." as an unknown ID. Report any other failure
 as unreadable findings with its message. Never treat an unreadable store as empty.
 

@@ -416,9 +416,11 @@ write failure. Never edit the record directly.
    a broken locator or a missing image alone leaves the check BLOCKED.
 
    Before assessment, follow Recording Findings in
-   `${CLAUDE_PLUGIN_ROOT}/skills/test/verification.md`. Add a confirmed
-   `finding` ID with `match_basis` for each affected case. Include redacted
-   reproduction steps and every symptom in actual. For incidental observations,
+   `${CLAUDE_PLUGIN_ROOT}/skills/test/verification.md`. Set `finding` and
+   `match_basis` only for a confirmed existing ID. Put the observed symptom
+   in `actual`. Use the decision's `checkpoint` and `conditions` fields and
+   keep the redacted reproduction steps in `note`. Save the Finding after
+   assessment with the final batch ID. For incidental observations,
    assess the case expectation separately. Set `relevance` to `unrelated` with
    cited `exclusion` evidence or `unknown` when unclear. Unknown relevance blocks
    PASS. When the same check exposes more defects, include `incidentals`
