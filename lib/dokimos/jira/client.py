@@ -13,7 +13,7 @@ from dokimos.core.config import Jira
 from dokimos.core.files import read_regular
 from dokimos.core.sanitize import mask
 
-from ._criteria import Criterion, extract, flatten, origin
+from ._criteria import Criterion, _subject, extract, flatten, origin
 
 type Runner = Callable[[list[str], int], subprocess.CompletedProcess[str]]
 
@@ -29,6 +29,8 @@ class Ticket(NamedTuple):
     site: str = ""
     key: str = ""
     claims: tuple[Criterion, ...] = ()
+    related: tuple[str, ...] = ()
+    cited_comments: str = ""
 
     def cited_criteria(self) -> str:
         if not self.claims:
@@ -44,15 +46,16 @@ def ticket_key(target: str, jira: Jira) -> str:
     return target.upper() if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*-\d+", target) else ""
 
 
-def _links(links: object) -> str:
-    titles = []
+def _links(links: object) -> dict[str, str]:
+    titles = {}
     for link in links if isinstance(links, list) else ():
         issue = link.get("outwardIssue") or link.get("inwardIssue") if isinstance(link, dict) else None
         if isinstance(issue, dict) and isinstance(key := issue.get("key"), str):
             fields = issue.get("fields", issue)
             title = flatten(fields.get("summary")) if isinstance(fields, dict) else ""
-            titles.append(f"{key} {title}".strip())
-    return mask("\n".join(titles))
+            if re.fullmatch(r"[A-Z][A-Z0-9_]*-[0-9]+", key):
+                titles[key] = mask(f"{key} {title}".strip())
+    return titles
 
 
 class _Comments(NamedTuple):
@@ -61,6 +64,16 @@ class _Comments(NamedTuple):
 
     def text(self) -> str:
         return mask("\n".join(body for _, body in self.rows)).strip()
+
+    def cited(self) -> str:
+        lines = [body.strip() for _, body in self.rows]
+        conflict = len({_subject(line) for line in lines}) < len(set(lines))
+        rows = [
+            f"Comment {ident if ident.isdecimal() else f'#{i}'} · Lead\n{body}"
+            for i, (ident, body) in enumerate(self.rows, 1)
+        ]
+        prefix = "Gap. Possible conflicting comments.\n" if conflict else ""
+        return prefix + mask("\n".join(rows))
 
     def partial(self) -> bool:
         return len(self.rows) < self.total
@@ -97,7 +110,7 @@ def _comments(data: object, full: bool) -> _Comments:
 def _parse(raw: str, jira: Jira, *, key: str = "", full: bool = False) -> tuple[Ticket, _Comments]:
     if not raw.strip():
         raise ValueError("Empty ticket copy")
-    links = ""
+    links = {}
     comments = _Comments([], 0)
     site = ""
     if key or raw.lstrip().startswith("{"):
@@ -123,7 +136,9 @@ def _parse(raw: str, jira: Jira, *, key: str = "", full: bool = False) -> tuple[
         mask(description).strip(),
         criteria,
         comments.text(),
-        links=links,
+        links="\n".join(links.values()),
+        related=tuple(links),
+        cited_comments=comments.cited() if full else "",
         partial=comments.partial(),
         site=site,
         key=key if site else "",
@@ -169,7 +184,13 @@ def auth_status(live: bool, timeout: int, *, run: Runner | None = None) -> str:
 
 
 def read_ticket(
-    key: str, jira: Jira, paste: str | None = None, *, run: Runner | None = None, full: bool = False
+    key: str,
+    jira: Jira,
+    paste: str | None = None,
+    *,
+    run: Runner | None = None,
+    full: bool = False,
+    site: str | None = None,
 ) -> Ticket:
     if paste is not None:
         data = read_regular(Path(paste.removeprefix("@")), private=False, limit=8 * 1024 * 1024)
@@ -183,6 +204,8 @@ def read_ticket(
         if raw is not None:
             try:
                 ticket, comments = _parse(raw, jira, key=key, full=full)
+                if site is not None and (not ticket.site or site and ticket.site != site):
+                    return ticket
                 if full and ticket.partial:
                     return _complete_comments(key, jira, run, ticket, comments)
                 return ticket
@@ -205,5 +228,7 @@ def _complete_comments(
             return ticket
         if comments.rows:
             comments = original.merge(comments)
-            return ticket._replace(comments=comments.text(), partial=comments.partial())
+            return ticket._replace(
+                comments=comments.text(), partial=comments.partial(), cited_comments=comments.cited()
+            )
     return ticket
