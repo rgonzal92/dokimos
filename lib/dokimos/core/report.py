@@ -279,7 +279,7 @@ def encode(run: str, event: Event) -> bytes:
 
 @contextmanager
 def journal(
-    run: str, *, create: bool = False, write: bool = True
+    run: str, *, create: bool = False, write: bool = True, display_interruption: bool = True
 ) -> Iterator[tuple[list[Event], Callable[[Event], None]]]:
     flags = os.O_RDWR | os.O_APPEND if write else os.O_RDONLY
     if create:
@@ -293,8 +293,9 @@ def journal(
         events: list[Event] = []
         while raw := stream.readline(LIMIT + 2):
             if not write and events and not raw.endswith(b"\n") and len(raw) <= LIMIT:
-                print("# Interrupted record · BLOCKED · Never replay. Valid prefix only.")
-                print(render(events, interrupted=True))
+                if display_interruption:
+                    print("# Interrupted record · BLOCKED · Never replay. Valid prefix only.")
+                    print(render(events, interrupted=True))
                 raise ValueError
             _, saved = msgspec.json.decode(raw, type=tuple[str, Event])
             if raw != encode(run, saved):

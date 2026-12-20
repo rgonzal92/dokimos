@@ -114,3 +114,18 @@ frontend and backend pair. Check the HTTP method and route or GraphQL
 binding. Where the application cannot be determined, record a Gap.
 These links explain indexed code. Deployment and runtime delivery still
 require independent verification.
+
+## Finding evidence across Pages and runs
+
+Keep the original Finding row and its attribution. Index confirmed Page
+associations and links to individual batches in separate namespaces of
+the existing version 1 metadata. Store these links in the same transaction
+as the explicit recording. Preserve them during source refresh. Treat a
+matching fingerprint as a lead. Different symptoms or uncertain matches
+need separate IDs even when they share a fingerprint.
+
+The original private journal owns the reproduction steps, conditions and
+observations. Bind each link to a digest of that evidence and the original
+images. Resolve only the requested page of links. A missing file or changed
+digest leaves a visible evidence gap. A list operation never needs to open
+the journals. Keep reports, lookups and Jira read-only.

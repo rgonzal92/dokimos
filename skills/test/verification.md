@@ -142,12 +142,23 @@ No status change follows from planning.
 
 ## Recording Findings
 
-Before saving a confirmed defect, compare existing Findings by symptom, rule
-and reproduction evidence. Link a confirmed match by ID in the Run Report
-without adding it again. Group only confirmed shared defects. Keep uncertain
-matches and conflicting observations separate in the report. A fingerprint
-alone cannot establish a match. On a Finding conflict preserve the original
-record and report the new observation separately.
+Before assessment, compare the observed behavior, rule, checkpoint, trigger,
+verified conditions (including role), symptom and shared dependencies with
+the original Case Evidence. Use the exact Page pattern recorded by the
+browser. A title, fingerprint or shared component alone proves no match.
+For a confirmed match set `finding` to the original ID and explain the
+comparison in `match_basis`. Otherwise omit both. Keep possible matches
+separate. Mention any missing or conflicting evidence in the Run Report.
+
+After a confirmed FAIL, save each observation once with the step 6 command.
+Use the assessment's final batch ID, exact `actual` for `--symptom`, and a
+short redacted `--trigger` such as "Recalculate". Include `--dependency` with
+the verified shared operation from the first failure onward to link Pages.
+Use the same trigger and dependency for a confirmed match. Each can have
+up to 180 characters. Keep each Page's own steps in the decision note.
+If recording is interrupted, retry only the identical command after checking
+the report. Preserve conflicts separately. Never drop `--batch`, rewrite
+evidence or repeat browser actions to force a match.
 
 Only attach a ticket to a new Finding with proven relevance. Discovery during
 a ticket check proves neither relevance nor cause. A pre-existing in-scope

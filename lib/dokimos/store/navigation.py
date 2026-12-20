@@ -240,7 +240,8 @@ def refresh_pages(conn: sqlite3.Connection, previous: str) -> None:
     conn.execute(
         """DELETE FROM meta WHERE key GLOB 'finding:legacy:*' AND value NOT IN (
            SELECT substr(route_pattern,1,instr(route_pattern||'#','#')-1)
-           FROM pages JOIN findings USING(page_id))"""
+           FROM pages JOIN findings USING(page_id)
+           UNION ALL SELECT value FROM meta WHERE key GLOB 'finding:page:*')"""
     )
     conn.executemany(
         "INSERT OR IGNORE INTO meta VALUES ('finding:legacy:'||?,?)", ((r, r) for r in _legacy_routes(conn))
@@ -252,6 +253,7 @@ def refresh_pages(conn: sqlite3.Connection, previous: str) -> None:
            AND NOT EXISTS (SELECT 1 FROM page_nodes WHERE page_id=pages.page_id)
            AND NOT EXISTS (SELECT 1 FROM locator_cache WHERE page_id=pages.page_id)
            AND NOT EXISTS (SELECT 1 FROM route_samples WHERE route_pattern=pages.route_pattern)
+           AND NOT EXISTS (SELECT 1 FROM meta WHERE key='finding:page:'||pages.route_pattern)
            AND page_id NOT IN (SELECT page_id FROM findings WHERE page_id IS NOT NULL)
            AND page_id NOT IN (SELECT target_page_id FROM nav_macros)"""
     )
