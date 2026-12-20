@@ -369,6 +369,40 @@ def test_init_and_doctor(workspace: Path) -> None:
     assert "config.toml" in hint and "/dokimos:setup" in hint and "dokimos init" not in hint
 
 
+@pytest.mark.parametrize("kind", ["missing", "empty", "unreadable", "incompatible"])
+def test_finding_reads_preserve_unavailable_storage(workspace: Path, kind: str) -> None:
+    cli.WORK.mkdir()
+    cli.CONFIG.write_text("")
+    if kind == "empty":
+        cli.DATABASE.touch()
+    elif kind == "unreadable":
+        cli.DATABASE.write_bytes(b"not a database")
+    elif kind == "incompatible":
+        with closing(db.connect(cli.DATABASE)) as conn:
+            conn.execute("PRAGMA user_version=2")
+    before = None if kind == "missing" else cli.DATABASE.read_bytes()
+    for args in (("list",), ("show", "missing")):
+        assert "Cannot complete finding" in run("finding", *args, code=1)
+        assert (cli.DATABASE.read_bytes() if cli.DATABASE.exists() else None) == before
+
+
+def test_finding_reads_during_and_after_exclusive_lock(workspace: Path) -> None:
+    cli.WORK.mkdir()
+    cli.CONFIG.write_text("")
+    key = run("finding", "add", "--route", "/items", "--title", "Save", "--symptom", "Timeout").strip()
+    with closing(sqlite3.connect(cli.DATABASE)) as other:
+        other.execute("PRAGMA journal_mode=DELETE")
+        before = list(other.iterdump())
+        other.execute("BEGIN EXCLUSIVE")
+        for args in (("list",), ("show", key)):
+            assert "Cannot complete finding" in run("finding", *args, code=1)
+        other.rollback()
+        assert key in run("finding", "list")
+        assert "status: OPEN" in run("finding", "show", key)
+        assert "not found" in run("finding", "show", "missing", code=1)
+        assert list(other.iterdump()) == before
+
+
 def test_finding_commands(workspace: Path) -> None:
     run("init")
     args = [
