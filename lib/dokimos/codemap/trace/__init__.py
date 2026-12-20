@@ -80,7 +80,7 @@ def _execute(
     return reply(
         run.kept if g else [],
         not g or len(run.kept) <= 1,
-        f"partial: {stage} stopped ({stop}). Remaining dependencies and conflict checks incomplete. "
+        f"Gap: partial: {stage} stopped ({stop}). Paths remaining unknown and conflict checks incomplete. "
         "Check a cited location or specify a definition.",
     )
 
@@ -128,6 +128,13 @@ def proof(
     budget: Budget = DEFAULT_BUDGET,
 ) -> str:
     """Expand one cited proof page without forwarding-call compression."""
+
+    def action(run: Run, g: SourceGraph) -> tuple[list[str], bool]:
+        lines, node = proof_lines(run, g, citation, page)
+        digest = db.source_digest(conn, node.repo, node.path) or "unknown"
+        lines[0] += f" · cited source digest {digest}"
+        return lines, False
+
     return _execute(
         conn,
         cfg,
@@ -135,5 +142,5 @@ def proof(
         cursor=None,
         scope_parts=None,
         compress=False,
-        action=lambda run, g: (proof_lines(run, g, citation, page), False),
+        action=action,
     )

@@ -883,8 +883,8 @@ def subject(run: Run, g: store.SourceGraph, key: str, *, criterion: bool) -> lis
     return report.render()
 
 
-def proof_lines(run: Run, g: store.SourceGraph, reference: str, page: int) -> list[str]:
-    generation, _, selector = reference.partition(".")
+def proof_lines(run: Run, g: store.SourceGraph, ref: str, page: int) -> tuple[list[str], store.Node]:
+    generation, _, selector = ref.partition(".")
     kind, _, key = selector.partition(":")
     if not generation or generation != g.generation[:12] or page < 1:
         raise ValueError("Expired proof")
@@ -897,6 +897,6 @@ def proof_lines(run: Run, g: store.SourceGraph, reference: str, page: int) -> li
     run.add_gap("Parent conditions and permissions unverified.")
     report.nodes = g.walk(chosen)
     report.render()
-    if (page - 1) * 10 >= len(report.proof):
+    if not report.proof:
         raise ValueError("Invalid page")
-    return [f"Proof {page}/{(len(report.proof) + 9) // 10}"] + report.proof[(page - 1) * 10 : page * 10]
+    return fmt.proof_page(report.proof, page), g.nodes[next(iter(chosen))]

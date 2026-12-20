@@ -59,6 +59,14 @@ def _invalid(q: MapQuery, repo_count: int) -> str | None:
         if not (target.startswith("/") or symbol or file) or q != MapQuery("context", target=target):
             return "Context needs only a route, symbol or file. Use the launcher for tickets or changes."
         return None
+    if q.mode == "impact":
+        if (
+            not (q.target or "").strip()
+            or q.top < 1
+            or q != MapQuery("impact", target=q.target, top=q.top, after=q.after)
+        ):
+            return "Impact needs a target and a positive top. Only after is optional."
+        return None
     if q.source is not None or q.reason is not None or q.after is not None or q.files or q.details:
         return f"{q.mode.capitalize()} takes no source, files, details, reason or after."
     if q.mode == "trace":
@@ -71,12 +79,8 @@ def _invalid(q: MapQuery, repo_count: int) -> str | None:
         ):
             return "Select one trace target. Use focus with a route or page with cite."
         return None
-    if q.mode == "find":
-        if not q.target or q != MapQuery("find", target=q.target, gaps=q.gaps):
-            return "Find needs a target and takes only gaps."
-        return None
-    if not q.target or q.top < 1 or q != MapQuery("impact", target=q.target, top=q.top):
-        return "Impact needs a target and a positive top, and takes nothing else."
+    if not q.target or q != MapQuery("find", target=q.target, gaps=q.gaps):
+        return "Find needs a target and takes only gaps."
     return None
 
 
@@ -110,7 +114,9 @@ def lookup(database: Path, query: MapQuery, started: float | None = None) -> Ans
         return Answer(REFRESH_REQUIRED, "failed")
     except (OSError, sqlite3.Error, ValueError) as exc:
         if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT:
-            return Answer(f"{_TASKS[query.mode]} timed out. No results returned.", "failed")
+            return Answer(
+                f"Gap: {_TASKS[query.mode]} timed out. No results returned. Remaining unknown.", "failed"
+            )
         return Answer(CHECK_INPUTS, "failed")
 
 
@@ -122,7 +128,7 @@ def _read(conn: sqlite3.Connection, cfg: WorkspaceConfig, q: MapQuery, started: 
 
         return saved_context(conn, cfg, q.target or "")
     if q.mode == "impact":
-        return impact_report(conn, cfg, q.target or "", q.top)
+        return impact_report(conn, cfg, (q.target or "").strip(), q.top, q.after)
     if q.mode == "unresolved":
         from dokimos.core.sanitize import fence
         from dokimos.store.codemap_store import source_gaps

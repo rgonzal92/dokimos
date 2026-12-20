@@ -353,7 +353,7 @@ class _ImpactRun:
 def compute_impact(
     conn: sqlite3.Connection,
     target: str | list[str],
-    top: int = 10,
+    window: _pages.Window,
     declared: Sequence[tuple[Entry, str]] | None = (),
     *,
     ranked: bool = False,
@@ -547,10 +547,10 @@ def compute_impact(
     chosen: list[sqlite3.Row] = []
     related, relevant = set(t.start), set(t.start)
     more: list[str] = []
-    for tier, _, _, _, route, i, steps, via in sorted(found):
+    for tier, _, _, _, route, i, steps, via in window.remaining(sorted(found), pages, capped):
         page = pages[i]
         capped.discard(page["page_id"])
-        if len(chosen) == top:
+        if len(chosen) == window.top:
             if page["page_id"] not in t.reasons:
                 more.append(route)
             continue
@@ -589,11 +589,11 @@ def compute_impact(
     if rejected:
         t.notes.add(store._UNVERIFIED)
     if -1 in direct_overflow:
-        t.notes.add(f"partial: reverse search stopped at {_DIRECT_NODE_LIMIT} nodes. Check source.")
+        t.notes.add(_pages.stopped(f"reverse search stopped at {_DIRECT_NODE_LIMIT} nodes"))
     elif direct_overflow:
-        t.notes.add(f"partial: paths deeper than {_DIRECT_MAX_HOPS} links not checked. Check source.")
+        t.notes.add(_pages.stopped(f"paths deeper than {_DIRECT_MAX_HOPS} links not checked"))
     if overflow:
-        t.notes.add("partial: paths deeper than 6 links not checked. Check source.")
+        t.notes.add(_pages.stopped("paths deeper than 6 links not checked"))
     include_details = declared is not None
     visible, shown_pages = t.choose(chosen, more, include_details, packet)
     chain, rules = t.format_chain(markers, shown_pages, packet is not None)

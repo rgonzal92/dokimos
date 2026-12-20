@@ -8,7 +8,9 @@ from dokimos.core.sanitize import shown
 from dokimos.store import codemap_store as store
 
 _SHARED_CONSUMERS = 5
-SHARED_GAP = f"Gap: shared dependency with at least {_SHARED_CONSUMERS} consumers. Some Pages omitted."
+SHARED_GAP = (
+    f"Gap: shared dependency with at least {_SHARED_CONSUMERS} consumers. Some Pages omitted. Count unknown."
+)
 Edge = tuple[int, int, str]
 BUSINESS = frozenset({"render", "store", "operation", "api", "inner", "call", "event"})
 _RESOLVED = """NOT EXISTS (
@@ -132,7 +134,7 @@ class Walk:
         for ids, links in ((roots, self.downstream), (targets, self.upstream)):
             for node in ids:
                 for helper in links.get(node, ()):
-                    yield f"Gap: {labels[helper]} has more than {_LIMIT} callers. Check it directly."
+                    yield f"Gap: {labels[helper]} has more than {_LIMIT} callers. Remaining unknown."
 
 
 def shared_paths(

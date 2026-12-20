@@ -217,12 +217,18 @@ def test_deep_paths_found_and_deeper_report_partial(tmp_path: Path) -> None:
         deep = compute_impact(conn, cfg, "TooDeep")
         assert not deep.pages
         assert "partial: paths deeper than 16 links not checked" in "\n".join(deep.chain)
+        stopped = command(tmp_path, "impact", "TooDeep")
+        assert "Gap:" in stopped and "remaining unknown" in stopped and "--after" not in stopped
+        assert "No matches" not in stopped
+        assert "/toodeep" in command(tmp_path, "find", "TooDeep")
+        assert "web:TooDeep.tsx:1" in command(tmp_path, "trace", "--focus", "TooDeep", "--", "/toodeep")
         # The 8,000-node cap emits a visible partial notice.
         many = "".join(f"export function M{i}(){{return <Leaf/>}}\n" for i in range(8001))
         (web / "Many.tsx").write_text("import {Leaf} from './Leaf'\n" + many)
         sync_repos(conn, cfg.repos)
         capped = compute_impact(conn, cfg, "useDeepStore")
         assert "partial: reverse search stopped at 8000 nodes" in "\n".join(capped.chain)
+        assert "remaining unknown" in "\n".join(capped.chain)
 
 
 def test_unchanged_sync_is_fast(tmp_path: Path) -> None:

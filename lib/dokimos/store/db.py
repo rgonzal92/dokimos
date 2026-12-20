@@ -28,6 +28,13 @@ def put(conn: sqlite3.Connection, key: str, value: str) -> None:
     conn.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (key, value))
 
 
+def source_digest(conn: sqlite3.Connection, repo: str, path: str) -> str | None:
+    row = conn.execute(
+        "SELECT blake3_hash FROM indexed_files WHERE repo_id=? AND rel_path=?", (repo, path)
+    ).fetchone()
+    return str(row[0]) if row and re.fullmatch("[0-9a-f]{64}", row[0]) else None
+
+
 def fingerprint(*parts: object) -> str:
     return sha256(msgspec.json.encode(parts)).hexdigest()
 

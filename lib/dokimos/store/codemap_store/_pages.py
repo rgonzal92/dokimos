@@ -1,16 +1,79 @@
 """Display information shared by Impact and the Context Packet."""
 
+import re
 import sqlite3
 from collections.abc import Callable, Iterable, Sequence
 from typing import ClassVar
 
 import msgspec
 
+from dokimos.core import SettingsError
 from dokimos.core.endpoints import matches
 from dokimos.core.models import Effect, Symbol
 from dokimos.core.sanitize import describe_effect, describe_rule, evidence_text, readable, shown
 from dokimos.store import codemap_store as store
+from dokimos.store import db
 from dokimos.store.codemap_store._evidence import CODE_LEAD, OBSERVED, Entry, format_claim
+
+type Rank = tuple[int, float, tuple[int, bool], int, str, int, tuple[int, ...], int]
+_INVALID = "Invalid Impact continuation or changed order. Restart this lookup without --after."
+
+
+def stopped(reason: str) -> str:
+    return f"Gap: partial: {reason}. Paths remaining unknown. Try a focused Find or Trace."
+
+
+class Window:
+    def __init__(self, top: int, query: str = "", generation: str = "", after: str | None = None) -> None:
+        self.top, self.query, self.generation = top, query, generation
+        self.start = 0
+        self.restarted = False
+        self.order = ""
+        if after is None:
+            return
+        match = re.fullmatch(r"([a-f0-9]{24})\.([a-f0-9]{24})\.[a-f0-9]{24}\.([1-9][0-9]{0,8})", after)
+        if not match or after != self.cursor(match[1], match[2], int(match[3])):
+            raise SettingsError(_INVALID)
+        if match[1] != generation:
+            self.restarted = True
+        else:
+            self.order, self.start = match[2], int(match[3])
+
+    def cursor(self, generation: str, order: str, position: int) -> str:
+        digest = db.fingerprint(self.query, generation, order, position)[:24]
+        return f"{generation}.{order}.{digest}.{position}"
+
+    def remaining(self, ranked: list[Rank], pages: list[sqlite3.Row], capped: set[int]) -> list[Rank]:
+        if not self.query:
+            return ranked
+        ordered: dict[int, Rank] = {}
+        for match in ranked:
+            ordered.setdefault(pages[match[5]]["page_id"], match)
+        order = db.fingerprint([(m[4], m[3]) for m in ordered.values()])[:24]
+        if self.start and (order != self.order or self.start >= len(ordered)):
+            raise SettingsError(_INVALID)
+        self.order = order
+        capped.difference_update(ordered)
+        return list(ordered.values())[self.start :]
+
+    def preview(self, impact: "Impact") -> "Impact":
+        """Reserve room for history, gaps, continuation, and fencing before counting complete Pages."""
+        room = Impact.REPORT_BYTES - 900
+        for index, page in enumerate(impact.pages):
+            room -= len(evidence_text(page.impact_line()).encode()) + 1
+            if room < 0:
+                if not index:
+                    raise SettingsError("Gap: Impact path too long. Paths remaining unknown. Use Trace.")
+                impact = msgspec.structs.replace(
+                    impact,
+                    pages=impact.pages[:index],
+                    more=tuple(p.route_pattern for p in impact.pages[index:]) + impact.more,
+                )
+                break
+        after = (
+            self.cursor(self.generation, self.order, self.start + len(impact.pages)) if impact.more else ""
+        )
+        return msgspec.structs.replace(impact, after=after, restarted=self.restarted)
 
 
 class ImpactedPage(msgspec.Struct, frozen=True):
@@ -21,6 +84,9 @@ class ImpactedPage(msgspec.Struct, frozen=True):
     reason: str
     component: str = ""
 
+    def impact_line(self) -> str:
+        return f"{self.route_pattern} (30-day File Changes {self.churn_30d}) {self.reason}"
+
     def heading(self) -> str:
         component = f" · component {self.component}" if self.component else ""
         reason = "" if self.reason == self.route_pattern else f" {self.reason}"
@@ -29,6 +95,7 @@ class ImpactedPage(msgspec.Struct, frozen=True):
 
 class Impact(msgspec.Struct, frozen=True):
     PAGE_BUDGET: ClassVar[int] = 1000
+    REPORT_BYTES: ClassVar[int] = 30000
     pages: tuple[ImpactedPage, ...] = ()
     chain: tuple[str, ...] = ()
     rules: tuple[str, ...] = ()
@@ -39,6 +106,8 @@ class Impact(msgspec.Struct, frozen=True):
     # The shown Page each rule sits under, or "" for none: its Candidate Rules.
     rule_pages: tuple[str, ...] = ()
     visited: int = 0
+    after: str = ""
+    restarted: bool = False
     rule_sources: tuple[tuple[str, str, str], ...] = ()
 
     def page_lines(self) -> list[str]:

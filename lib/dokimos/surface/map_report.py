@@ -184,15 +184,29 @@ def _coverage(
     return lines
 
 
-def impact_report(conn: sqlite3.Connection, cfg: WorkspaceConfig, target: str, top: int = 10) -> str:
+def impact_report(
+    conn: sqlite3.Connection, cfg: WorkspaceConfig, target: str, top: int = 10, after: str | None = None
+) -> str:
     with db.read(conn):
-        ranked = store.compute_impact(conn, cfg, target, top, declared=None)
+        ranked = store.compute_impact(conn, cfg, target, top, declared=None, after=after)
         history = store.history_status(conn) if ranked.pages else None
-    lines = [f"{p.route_pattern} (30-day File Changes {p.churn_30d}) {p.reason}" for p in ranked.pages]
+    lines = [p.impact_line() for p in ranked.pages]
     if history is not None:
         lines.insert(0, _history_line(history))
+    if ranked.restarted:
+        lines.insert(0, "Generation changed. Restarted this Impact lookup from the first Page.")
     if ranked.more:
-        lines.append(f"Gaps: affected Pages not shown ({len(ranked.more)})")
-    lines.extend((*ranked.chain, *ranked.rules))
-    body = "\n".join(lines) or "No matches. Run /dokimos:map or use the launcher with 'map sync'."
-    return fence(body, max_lines=max(1, len(lines)), max_chars=30000, whole_lines=True)
+        lines.append(
+            f"Gaps: affected Pages not shown ({len(ranked.more)}). Repeat with --after {ranked.after}"
+        )
+    room = ranked.REPORT_BYTES - len(fence("").encode()) - len(evidence_text("\n".join(lines)).encode()) - 128
+    details = (*ranked.chain, *ranked.rules)
+    for index, detail in enumerate(details):
+        room -= len(evidence_text(detail).encode()) + 1
+        if room < 0:
+            lines.append(f"Gap: Additional lines omitted. {len(details) - index} lines clipped. Try Trace.")
+            break
+        lines.append(detail)
+    if not ranked.pages and not details:
+        lines.append("No matches in saved evidence. Paths remaining unknown. Try Find or Trace.")
+    return fence("\n".join(lines), max_lines=len(lines), max_chars=ranked.REPORT_BYTES, whole_lines=True)

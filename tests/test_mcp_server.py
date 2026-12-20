@@ -934,6 +934,19 @@ async def test_map_query_is_read_only_and_starts_no_browser(tmp_path: Path) -> N
             expected = lookup(db_path, msgspec.convert(args, MapQuery)).text
             assert strip_ms(await client.tool("map_query", **args)) == strip_ms(expected), args
 
+        first = command(tmp_path, "impact", "--top", "1", "--", "StatusBadge").rstrip()
+        assert await client.tool("map_query", mode="impact", target="StatusBadge", top=1) == first
+        after = first.split("--after ")[1].split()[0]
+        second = await client.tool("map_query", mode="impact", target="StatusBadge", top=1, after=after)
+        assert "/orders" in second and "/invoices" not in second
+        assert (
+            second
+            == command(tmp_path, "impact", "--top", "1", "--after", after, "--", "StatusBadge").rstrip()
+        )
+        assert "Invalid Impact" in await client.tool(
+            "map_query", mode="impact", target="StatusBadge", top=1, after=after + "1", error=True
+        )
+
         # Warm route trace latency over stdio MCP (excluding cold import).
         timings = []
         for _ in range(10):
