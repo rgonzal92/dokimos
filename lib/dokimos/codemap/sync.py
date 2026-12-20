@@ -90,7 +90,12 @@ def _parallel_map[K, V](items: list[K], fn: Callable[[K], V]) -> list[V]:
         return list(pool.map(fn, items))
 
 
-def _walk_scandir(root_str: str) -> Iterator[tuple[str, str, os.stat_result]]:
+def _supported(name: str) -> bool:
+    ext = os.path.splitext(name)[1]
+    return ext in SUFFIXES or ext in ASSETS
+
+
+def _walk_scandir(root_str: str, include: Callable[[str], bool]) -> Iterator[tuple[str, str, os.stat_result]]:
     root_real = os.path.realpath(root_str)
     sep = os.sep
     stack: list[tuple[str, str]] = [(root_str, "")]
@@ -110,8 +115,7 @@ def _walk_scandir(root_str: str) -> Iterator[tuple[str, str, os.stat_result]]:
             if entry.is_dir(follow_symlinks=False):
                 dirs.append((entry.path, prefix + name + "/"))
                 continue
-            ext = os.path.splitext(name)[1]
-            if ext not in SUFFIXES and ext not in ASSETS:
+            if not include(name):
                 continue
             info = entry.stat(follow_symlinks=False)
             mode = info.st_mode
@@ -130,10 +134,12 @@ def _present(file: Path) -> bool:
         return False
 
 
-def _scan(root: Path, raw: str | None) -> Iterator[tuple[str, str, os.stat_result]]:
+def _scan(
+    root: Path, raw: str | None, include: Callable[[str], bool] = _supported
+) -> Iterator[tuple[str, str, os.stat_result]]:
     root_str = str(root)
     if raw is None:
-        yield from _walk_scandir(root_str)
+        yield from _walk_scandir(root_str, include)
         return
     # Recheck directories on the pre-commit scan, including replacements during parsing.
     direct: dict[tuple[str, int, int], bool] = {}
@@ -141,8 +147,7 @@ def _scan(root: Path, raw: str | None) -> Iterator[tuple[str, str, os.stat_resul
     for path in sorted(set(raw.split("\0")) - {""}):
         if SKIP.intersection(path.split("/")):
             continue
-        ext = os.path.splitext(path)[1]
-        if ext not in SUFFIXES and ext not in ASSETS:
+        if not include(path):
             continue
         file = root_str + sep + (path if sep == "/" else path.replace("/", sep))
         parent = os.path.dirname(file)
@@ -241,14 +246,19 @@ def sync_repos(
     versions: dict[str, store.FileStat] = {}
     probes: dict[Path, bool] = {}
     withheld_tests = 0
+    unsupported: Counter[str] = Counter()
     batch = store.SyncBatch(repos, knowledge, full)
     legacy_backfill: list[str] = []
-    resolved: list[tuple[Repo, Path]] = []
-    for repo in repos:
-        root = Path(repo.root).expanduser().resolve(strict=True)
-        if not root.is_dir():
-            raise NotADirectoryError(root)
-        resolved.append((repo, root))
+    roots = _git.roots(repos)
+
+    def _available() -> list[tuple[Repo, Path]]:
+        for repo, (root, identity) in roots.items():
+            if not identity:
+                prior = cursor.previous_repos.get(repo.id)
+                batch.updated_repos[repo.id] = store.RepoState.missing(root, repo.role, prior)
+        return [(repo, path) for repo, (path, identity) in roots.items() if identity]
+
+    resolved = _available()
 
     def _repo_git(item: tuple[Repo, Path]) -> tuple[str | None, str | None]:
         """Reserve a null head for non-Git roots. A listed tree without a commit uses an empty head."""
@@ -287,7 +297,14 @@ def sync_repos(
         ts_unchanged: list[str] = []
         ts_digests: dict[str, str] = {}
         specs: dict[str, store.SpecStats | None] = {}
-        for path, file, info in _scan(root, tracked):
+
+        def include(name: str, source: str = repo.id) -> bool:
+            if _supported(name):
+                return True
+            unsupported[source] += 1
+            return False
+
+        for path, file, info in _scan(root, tracked, include):
             cur_stat = (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
             versions[file] = cur_stat
             ext = os.path.splitext(path)[1]
@@ -434,7 +451,7 @@ def sync_repos(
     batch.deleted_files = tuple(old)
     plan = store.prepare_sync(conn, cursor, batch, env=env)
     churn: Counter[tuple[str, str]] = Counter()
-    history: dict[str, str] = {}
+    history = dict.fromkeys(batch.updated_repos.keys() - batch.file_stats.keys(), "unavailable")
     refresh_history = (
         batch.full
         or cursor.upgrade
@@ -448,9 +465,9 @@ def sync_repos(
             for path, mod in get_legacy_interfaces().get(repo_id, {}).items():
                 batch.module_updates[repo_id, path] = msgspec.json.encode(mod).decode()
         if refresh_history:
-            repo_items = list(batch.updated_repos.items())
-            logs = _parallel_map(repo_items, lambda item: git_fn(Path(item[1].root), *_HISTORY))
-            for (key, _), log in zip(repo_items, logs, strict=True):
+            logs = _parallel_map(resolved, lambda item: git_fn(item[1], *_HISTORY))
+            for (repo, _), log in zip(resolved, logs, strict=True):
+                key = repo.id
                 if log is None:
                     history[key] = "unavailable"
                     continue
@@ -468,11 +485,13 @@ def sync_repos(
             }
 
         current: dict[str, store.FileStat] = {}
-        for part in _parallel_map(list(batch.updated_repos.values()), _scan_versions):
+        for part in _parallel_map([s for s in batch.updated_repos.values() if not s.offline], _scan_versions):
             current.update(part)
         if current != versions or any(_present(p) != present for p, present in probes.items()):
             raise MapChanged("Map inputs changed")
+    if roots != _git.roots(repos):
+        raise MapChanged("Map inputs changed")
     result = store.commit_sync(
         conn, plan, churn=churn, history=history, refresh_history=refresh_history, now=now, env=env
     )
-    return msgspec.structs.replace(result, withheld_tests=withheld_tests)
+    return msgspec.structs.replace(result, withheld_tests=withheld_tests, unsupported=dict(unsupported))

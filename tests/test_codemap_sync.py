@@ -176,6 +176,32 @@ def test_failed_git_listing_keeps_previous_generation(tmp_path: Path, failed_pas
         assert store.check_workspace(conn, cfg)[0] != generation
 
 
+@pytest.mark.parametrize("initially_offline", [False, True])
+def test_changing_root_availability_during_scan_keeps_previous_generation(
+    tmp_path: Path, initially_offline: bool
+) -> None:
+    cfg = workspace(tmp_path)
+    api, offline = tmp_path / "api", tmp_path / "offline"
+
+    def changing_git(root: Path, *args: str) -> str | None:
+        if args[0] == "log" and root.name == "web":
+            if initially_offline:
+                offline.rename(api)
+            else:
+                api.rename(offline)
+        return "" if root == api and args[0] == "ls-files" else None
+
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        initial = sync.sync_repos(conn, cfg.repos)
+        if initially_offline:
+            api.rename(offline)
+        with pytest.raises(sync.MapChanged, match="Map inputs changed"):
+            sync.sync_repos(conn, cfg.repos, full=True, run_git=changing_git)
+        assert initial.publication and store.check_workspace(conn, cfg)[0] == initial.publication.generation
+        pages = store.compute_impact(conn, cfg, "StatusValidator").pages
+        assert "/orders" in {p.route_pattern for p in pages}
+
+
 def test_empty_git_listing_cannot_expand_after_git_disappears(tmp_path: Path) -> None:
     cfg = workspace(tmp_path)
     listings = iter(["", None])
@@ -188,9 +214,15 @@ def test_empty_git_listing_cannot_expand_after_git_disappears(tmp_path: Path) ->
             sync.sync_repos(conn, cfg.repos, run_git=git)
         listings = iter(["", ""])
         assert sync.sync_repos(conn, cfg.repos, run_git=git).files == 2
+        offline = (tmp_path / "web").rename(tmp_path / "offline")
+        partial = sync.sync_repos(conn, cfg.repos, run_git=git)
+        assert partial.files == 2
+        offline.rename(tmp_path / "web")
         listings = iter([None])
         with pytest.raises(SettingsError, match="Git.*retry"):
             sync.sync_repos(conn, cfg.repos, run_git=git)
+        assert partial.publication and store.check_workspace(conn, cfg)[0] == partial.publication.generation
+        assert not store.compute_impact(conn, cfg, "StatusBadge").pages
 
 
 @pytest.mark.parametrize("marker", ["HEAD", "GIT_DIR", "GIT_WORK_TREE", "worktree"])
@@ -225,7 +257,7 @@ def test_scan_rechecks_replaced_parent(tmp_path: Path) -> None:
         assert not list(sync._inputs(tmp_path))
 
 
-def test_removal_exclusions_and_missing_repo(tmp_path: Path) -> None:
+def test_removal_and_exclusions(tmp_path: Path) -> None:
     cfg = workspace(tmp_path)
     for directory in sync.SKIP - {".git"}:
         path = tmp_path / "web" / directory
@@ -240,9 +272,8 @@ def test_removal_exclusions_and_missing_repo(tmp_path: Path) -> None:
         assert sync.sync_repos(conn, cfg.repos[:1]).files == 5
         assert conn.execute("SELECT count(*) FROM locator_cache").fetchone()[0] == 0
         assert conn.execute("SELECT count(*) FROM route_samples").fetchone()[0] == 0
-        (tmp_path / "api").rename(tmp_path / "moved")
-        with pytest.raises(FileNotFoundError):
-            sync.sync_repos(conn, cfg.repos)
+        with pytest.raises(ValueError, match="Repository drift"):
+            store.check_workspace(conn, cfg)
         assert {r[0] for r in conn.execute("SELECT rel_path FROM indexed_files")} == {
             "Badge.tsx",
             "Invoices.tsx",
@@ -250,6 +281,47 @@ def test_removal_exclusions_and_missing_repo(tmp_path: Path) -> None:
             "store.ts",
             "status.graphql",
         }
+
+
+def test_all_offline_then_recovered_rebuilds_only_source_evidence(tmp_path: Path) -> None:
+    from dokimos.codemap.trace import explain
+    from dokimos.core.models import Finding
+    from dokimos.store import findings
+    from dokimos.surface.map_report import sync_report
+
+    cfg = workspace(tmp_path)
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        initial = sync.sync_repos(conn, cfg.repos)
+        page = navigation.ensure_page(conn, "/orders")
+        saved = Locator(page, "note", test_id="verified")
+        navigation.upsert_locator(conn, saved)
+        navigation.learn_frame(conn, page, "#browser")
+        navigation.learn_route_sample(conn, "/orders", "/orders", "browser")
+        key = findings.add_finding(conn, Finding("/orders", "Broken", "Crash"))
+        for repo in cfg.repos:
+            Path(repo.root).rename(tmp_path / (repo.id + "-gone"))
+        offline = sync.sync_repos(conn, cfg.repos)
+        assert not offline.files and not offline.pages and not offline.reused
+        assert offline.publication and not offline.publication.roots
+        assert offline.publication != initial.publication
+        assert sync_report(conn, cfg, offline).count("offline at sync") == 3
+        assert not store.compute_impact(conn, cfg, "StatusValidator").pages
+        assert "StatusBadge" not in explain(conn, cfg, "/orders")
+        assert navigation.get_locator(conn, page, "note") == saved
+        assert navigation.page_frame(conn, page) == "#browser"
+        assert navigation.list_route_samples(conn, "/orders") == ["/orders"]
+        assert findings.list_findings(conn)[0]["finding_id"] == key
+        for repo in cfg.repos:
+            (tmp_path / (repo.id + "-gone")).rename(repo.root)
+        assert "offline at sync" in explain(conn, cfg, "/orders")
+        restored = sync.sync_repos(conn, cfg.repos)
+        assert restored.publication == initial.publication
+        assert navigation.get_locator(conn, page, "note") == saved
+        with closing(db.connect(tmp_path / "fresh.db")) as fresh:
+            assert sync.sync_repos(fresh, cfg.repos).publication == restored.publication
+            for db_conn in (conn, fresh):
+                assert "StatusBadge" in explain(db_conn, cfg, "/orders")
+                assert navigation.existing_tests(db_conn, navigation.ensure_page(db_conn, "/orders"))[0] == 1
 
 
 def test_safe_bindings_and_upgrade(tmp_path: Path) -> None:
@@ -1320,6 +1392,17 @@ def test_delta_sync_differential_parity_and_no_monolithic_interfaces(tmp_path: P
 
         # 7. tsconfig edit.
         (web / "tsconfig.json").write_text('{"compilerOptions":{"paths":{"@ui/*":["./*"]}}}')
+        assert_matches_full(conn, expect_delta=False)
+
+        (web / "Leaf.tsx").rename(web / "Moved.tsx")
+        assert_matches_full(conn, expect_delta=False)
+        (web / "barrel.ts").write_text("export { Leaf } from '@ui/Moved';\n")
+        assert_matches_full(conn, expect_delta=False)
+        (web / "tsconfig.json").write_text('{"compilerOptions":{"paths":{"@ui/*":["./different/*"]}}}')
+        assert_matches_full(conn, expect_delta=False)
+        web.rename(tmp_path / "lost")
+        assert_matches_full(conn, expect_delta=False)
+        (tmp_path / "lost").rename(web)
         assert_matches_full(conn, expect_delta=False)
 
 

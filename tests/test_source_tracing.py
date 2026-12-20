@@ -492,10 +492,27 @@ def test_source_summary(tmp_path: Path) -> None:
             write(tmp_path, path + "/" + name, "class Only{}" if i < 3 else "import(foo)")
     out = command(tmp_path, "map", "sync")
     assert "Source 4 files=0 nodes=0" in out and "Source 5 files=0 nodes=0" in out
+    assert "Source 4 unsupported=1" in out and "Source 5 unsupported=1" in out
+    assert "Source 6 unsupported" not in out
     assert "Source 6 files=1 nodes=0" in out and "7 additional source summaries omitted" in out
     assert "unresolved=22" in out.splitlines()[1]
     assert "2 groups omitted. Visible unresolved=20 alias=0. Omitted unresolved=2 alias=0." in out
     assert "Source 24 ts unresolved=1" in command(tmp_path, "map", "unresolved", "--source", "24")
+    (tmp_path / "root23").rename(tmp_path / "offline")
+    assert "Gap: Source 27 (root23) offline" in command(tmp_path, "map", "sync")
+    assert "Gap: Source 27 (root23) offline" in command(tmp_path, "map", "unresolved", "--source", "27")
+
+
+def test_setup_reports_unsupported_expressions_until_fixed(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    source = tmp_path / "web/private-marker.ts"
+    source.write_text("export function choose(){ switch(x){ default:return y } }")
+    for parsed in (9, 0):
+        summary = command(tmp_path, "map", "sync")
+        assert f"parsed={parsed}" in summary and "unsupported syntax in 1 file" in summary
+        assert "private-marker" not in summary
+    source.write_text("export function choose(){ return y }")
+    assert "unsupported syntax" not in command(tmp_path, "map", "sync")
 
 
 def test_multidocument_scale_and_cycle(tmp_path: Path) -> None:

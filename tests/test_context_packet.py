@@ -274,10 +274,12 @@ def test_offline_and_keyword_fallback(tmp_path: Path, monkeypatch: pytest.Monkey
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
         conn.execute("UPDATE indexed_files SET last_synced_ms=253402300799999")
     (tmp_path / "web").rename(tmp_path / "absent")
-    fallback = command(tmp_path, "context", "/orders")
-    assert "Using the last saved map" in fallback
-    assert "\nmap fallback saved=9999-12-31T23:59:59.999+00:00 " in fallback
-    assert "Historical results only." in fallback
+    saved = command(tmp_path, "context", "--no-sync", "/orders")
+    assert "\nmap saved saved=9999-12-31T23:59:59.999+00:00 " in saved
+    assert "Historical only" in saved and "new required" in saved
+    partial = command(tmp_path, "context", "/orders")
+    assert "Gap: Source 1 (web) offline" in partial and "new required" not in partial
+    assert "parsed=0 reused=2" in partial
 
 
 @pytest.mark.parametrize("count", [12, 13])

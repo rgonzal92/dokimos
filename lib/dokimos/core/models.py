@@ -68,6 +68,10 @@ class Effect(msgspec.Struct, omit_defaults=True):
     shared_input: bool = False
 
     @property
+    def has_unknown(self) -> bool:
+        return any("?" in part.replace("??", "") for part in (self.subject, self.value, self.when))
+
+    @property
     def setting_key(self) -> str:
         if self.action not in {"reads", "writes"} or self.subject == "?":
             return ""

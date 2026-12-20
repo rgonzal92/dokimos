@@ -11,6 +11,7 @@ from dokimos.store import db
 from dokimos.store.codemap_store import _impact
 from dokimos.store.codemap_store._evidence import GENERATION, Entry, read_entries
 from dokimos.store.codemap_store._pages import Impact
+from dokimos.store.codemap_store._sources import source_notice
 
 
 class IncompatibleMap(ValueError):
@@ -49,7 +50,10 @@ def compute_impact(
     if top < 1:
         raise ValueError("Expected a positive page limit")
     store.check_workspace(conn, cfg)
-    return _impact.compute_impact(conn, target, top, declared, ranked=ranked)
+    impact = _impact.compute_impact(conn, target, top, declared, ranked=ranked)
+    if notice := source_notice(conn, cfg):
+        return msgspec.structs.replace(impact, chain=(notice, *impact.chain))
+    return impact
 
 
 def read_packet(
@@ -79,6 +83,7 @@ def read_packet(
         notice = "Gap: Workspace evidence incomplete. Run trace." if gaps else ""
     except (ValueError, OSError):
         entries, notice = [], "Gap: Workspace evidence unavailable. Declarations unreadable. Run trace."
+    notice = "\n".join(filter(None, (source_notice(conn, cfg), notice)))
     impact = _impact.compute_impact(conn, targets, declared=entries, packet=True) if targets else Impact()
     keyword = more_matches = False
     if query and not (impact.pages or impact.more):

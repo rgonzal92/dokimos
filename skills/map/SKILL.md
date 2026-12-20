@@ -18,7 +18,7 @@ Without arguments refresh the map.
    `test_files` and `skipped_unbound` (selectors with no clear page). Explain that `seeded_controls`
    counts eligible controls seeded from tests and can repeat on unchanged runs. It proves no live use.
    Snapshots can list Intent Locator names. Screenshots capture the live page. healed_locators lists repaired intents after successful use.
-   Report rejected declarations and counts by source in configuration order. Explain omitted sources and show unresolved counts by extension and reason.
+   Report the Generation, rejected declarations and counts by source in configuration order. List unsupported inputs and offline sources as Gaps. Explain omitted sources and show unresolved counts by extension and reason.
    The first 20 sources get summaries. Up to 21 warning groups fit. Beyond that, report the first 20
    and the visible and omitted totals for each kind. The header adds `unresolved` and `alias` into `warnings`.
    Both modes skip node_modules. Treat same-name package matches as tentative until a local mapping confirms them.

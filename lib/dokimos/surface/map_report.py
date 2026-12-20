@@ -135,26 +135,53 @@ def _history_line(status: store.HistoryStatus, refreshed: int | bool | None = No
 
 
 def sync_report(conn: sqlite3.Connection, cfg: WorkspaceConfig, stats: store.SyncResult) -> str:
-    summary = store.sync_summary(conn, cfg)
+    with db.read(conn):
+        summary = store.sync_summary(conn, cfg)
+        gaps = store.source_gaps(conn, cfg)
     counts = msgspec.structs.asdict(stats)
     refreshed = counts.pop("history_refreshed")
     if not counts["knowledge_gaps"]:
         counts.pop("knowledge_gaps")
     lines = [" ".join(f"{k}={v}" for k, v in counts.items() if isinstance(v, int))]
+    if not stats.publication or stats.publication.generation != summary.generation:
+        raise SettingsError("The Source Map changed before the summary was ready. Retry map sync.")
+    lines.append(f"Generation {summary.generation}")
     if stats.knowledge_gaps:
         for key, reason in summary.gaps[:5]:
             lines.append(f"Declaration {shown(key)} rejected ({reason})")
         if len(summary.gaps) > 5:
             lines.append(f"{len(summary.gaps) - 5} additional declaration gaps.")
-    for index, (files, nodes) in enumerate(summary.repo_counts, 1):
-        lines.append(f"Source {index} files={files} nodes={nodes}")
-    if len(cfg.repos) > 20:
-        lines.append(f"{len(cfg.repos) - 20} additional source summaries omitted.")
+    lines.extend(_coverage(cfg, stats, summary, gaps))
     lines.extend(_breakdown(summary.warnings))
     lines.append("Top routes by 30-day File Changes")
     lines.append(_history_line(summary.history, refreshed))
     lines.extend(f"{route} {count}" for route, count in summary.top_churn_routes)
     return fence("\n".join(lines), max_lines=max(1, len(lines)), max_chars=30000)
+
+
+def _coverage(
+    cfg: WorkspaceConfig, stats: store.SyncResult, summary: store.SyncSummary, gaps: dict[int, str]
+) -> list[str]:
+    lines = []
+    for index, (files, nodes) in enumerate(summary.repo_counts, 1):
+        if index in gaps:
+            lines.append("Gap: " + gaps[index])
+        else:
+            key = cfg.repos[index - 1].id
+            lines.append(f"Source {index} files={files} nodes={nodes} ({shown(key)})")
+            if key in stats.unsupported:
+                lines.append(f"Gap: Source {index} unsupported={stats.unsupported[key]} other file types.")
+            if count := summary.incomplete.get(key):
+                lines.append(
+                    f"Gap: Source {index} unsupported syntax in {count} file{'s' if count > 1 else ''}."
+                )
+    if len(cfg.repos) > 20:
+        lines.append(f"{len(cfg.repos) - 20} additional source summaries omitted.")
+        missing = [gap for index, gap in gaps.items() if index > 20]
+        lines.extend("Gap: " + gap for gap in missing[:5])
+        if len(missing) > 5:
+            lines.append(f"Gap: {len(missing) - 5} more offline sources.")
+    return lines
 
 
 def impact_report(conn: sqlite3.Connection, cfg: WorkspaceConfig, target: str, top: int = 10) -> str:

@@ -19,13 +19,13 @@ from dokimos.core.sanitize import shown as safe
 from dokimos.store import db
 
 LABEL = re.compile(r"[a-zA-Z_][a-zA-Z0-9_.-]{0,63}")
-REVISION = 11
+REVISION = 12
 PUBLISHED = "knowledge:published"
 GENERATION = "knowledge:generation"
 CODE_LEAD = "Code Lead"
 OBSERVED = "observed"
 GAP_REASONS = frozenset(
-    {"missing file", "unsafe file", "stale line or digest", "invalid record", "unindexed source"}
+    {"missing file", "unsafe file", "stale line or digest", "invalid record", "unindexed source", "offline"}
 )
 
 
@@ -273,10 +273,14 @@ def prepare(
     env: WorkspaceEnv = DEFAULT_ENV,
 ) -> Prepared:
     configured = {repo.id: Path(repo.root).expanduser() for repo in repos}
+    offline = configured.keys() - roots.keys()
     hashes = {(repo, path): digest for repo, path, digest in manifest}
     entries: list[Entry] = []
     gaps: list[tuple[str, str]] = []
     for spec in specs:
+        if spec.repo in offline or spec.source_repo in offline:
+            gaps.append((spec.id, "offline"))
+            continue
         try:
             entry = load_entry(spec, roots[spec.repo], _citation_root(spec, roots, configured), env)
         except FileNotFoundError:
@@ -288,7 +292,9 @@ def prepare(
         except ValueError:
             reason = "invalid record"
         else:
-            if (spec.source_repo or spec.purpose == "link") and hashes.get(
+            if ":" in entry.fact.subject and entry.fact.subject.partition(":")[0] in offline:
+                reason = "offline"
+            elif (spec.source_repo or spec.purpose == "link") and hashes.get(
                 (spec.source_repo or spec.repo, entry.fact.source)
             ) != entry.fact.digest:
                 reason = "unindexed source"
