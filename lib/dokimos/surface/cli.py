@@ -282,6 +282,9 @@ def _planning_commands(commands: argparse._SubParsersAction[argparse.ArgumentPar
     ticket = commands.add_parser("ticket", help="Read a full ticket one page at a time")
     ticket.add_argument("key")
     ticket.add_argument("--page", type=int, default=1)
+    ticket.add_argument("--question", help="Investigate one missing rule, risk, dependency or decision")
+    ticket.add_argument("--after", help="Continue the same Jira question using the printed value")
+    ticket.add_argument("--done", action="store_true", help="Discard this investigation's remaining evidence")
     context = commands.add_parser("context", help="Summarize a ticket, route, symbol or branch changes")
     given = context.add_mutually_exclusive_group(required=True)
     given.add_argument("target", nargs="?")
@@ -301,35 +304,13 @@ def _planning_commands(commands: argparse._SubParsersAction[argparse.ArgumentPar
 
 
 def _ticket(args: argparse.Namespace, cfg: WorkspaceConfig) -> int:
-    from dokimos.core.sanitize import MAX_LINES, evidence_text, fence
-    from dokimos.jira.client import read_ticket, ticket_key
+    from dokimos.jira.client import ticket_key
+    from dokimos.surface._ticket import show
 
     key = ticket_key(args.key, cfg.jira)
     if not key or args.page < 1:
         raise SettingsError("Supply a ticket key and a positive page number.")
-    ticket = read_ticket(key, cfg.jira, args.paste, full=True)
-    label = "Acceptance Criteria" if ticket.claims else "Acceptance Criteria · Leads only"
-    fields = (
-        ("Summary", ticket.summary),
-        (label, ticket.cited_criteria()),
-        ("Description", ticket.description),
-        ("Comments", ticket.comments),
-        ("Linked issues", ticket.links),
-    )
-    text = "\n".join(f"{label}\n{body}" for label, body in fields if body)
-    if ticket.partial:
-        text = "[Comments omitted]\n" + text
-    text = "\n".join(evidence_text(text).splitlines())
-    start = 0
-    for page in range(1, args.page + 1):
-        chunk = "".join(text[start : start + 6000].splitlines(keepends=True)[:MAX_LINES])
-        start += len(chunk)
-        if start == len(text) and page < args.page:
-            raise SettingsError("No such ticket page. Start at --page 1.")
-    print(fence(chunk))
-    if start < len(text):
-        print(f"Continue with the same command and --page {args.page + 1}")
-    return int(ticket.failed)
+    return show(key, cfg.jira, args)
 
 
 def _diff_base(text: str) -> str:
