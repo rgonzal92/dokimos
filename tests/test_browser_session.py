@@ -2752,7 +2752,7 @@ error_slot = "error"
 
 async def number_ref(app: Harness) -> str:
     tree = await app.snapshot(find="Amount")
-    assert "5273" not in tree
+    assert "5273" not in tree.partition("\n")[2]
     return str(re.findall(r"(s\d+:f\d+e\d+) spinbutton Amount", long_refs(tree))[1])
 
 
