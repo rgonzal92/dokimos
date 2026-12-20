@@ -46,7 +46,7 @@ def lint(path: Path) -> int:
 
 def main() -> int:
     try:
-        paths = dict.fromkeys(path for path, _ in edits(json.load(sys.stdin)))
+        paths = dict.fromkeys(path for path, _, _ in edits(json.load(sys.stdin)))
     except (ValueError, KeyError, TypeError):
         return 0
     return max(map(lint, paths), default=0)

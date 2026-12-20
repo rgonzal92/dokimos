@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""PreToolUse hook: guard budget increases and frozen baselines."""
+"""Require approval for production cap changes, other budget increases and frozen baselines."""
 
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -10,6 +11,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # Python -I omits the 
 from hook_edits import edits
 
 ROOT = Path(__file__).resolve().parents[1]
+RELEASE = ROOT / "tests/check_release.py"
+APPROVAL = re.compile(r"Approve line cap ([1-9]\d*|[1-9]\d{0,2}(?:,\d{3})+)\.?", re.IGNORECASE)
+CAP_LINE = re.compile(r"^[ \t]*LINE_LIMIT\b.*$", re.MULTILINE)
 BUDGET = re.compile(r"^([A-Z][A-Z_]*_(?:LIMIT|BUDGET)) = ([\d_]+)\b", re.MULTILINE)
 FROZEN = {"tests/size_baseline.json", "tests/vulture_whitelist.py"}
 
@@ -25,40 +29,87 @@ def new_text(tool: str, args: dict[str, object], old: str) -> str:
     return old.replace(before, after) if args.get("replace_all") else old.replace(before, after, 1)
 
 
-def reason(path: Path, added: str | None, event: dict[str, object]) -> str | None:
-    if not path.is_relative_to(ROOT):
+def line_cap(text: str) -> int:
+    lines = CAP_LINE.findall(text)
+    match = (
+        re.fullmatch(r"LINE_LIMIT\s*=\s*([1-9](?:_?\d)*)\s*(?:#.*)?", lines[0]) if len(lines) == 1 else None
+    )
+    if not match:
+        raise ValueError("Keep one numeric LINE_LIMIT in tests/check_release.py.")
+    return int(match[1])
+
+
+def approval(event: dict[str, object], old: int, new: int) -> Path:
+    # Codex has no PreToolUse ask decision. Bind the user's reply to this worktree and turn.
+    session, turn = event.get("session_id"), event.get("turn_id")
+    if not all(isinstance(v, str) and re.fullmatch(r"[\w-]{1,64}", v) for v in (session, turn)):
+        raise ValueError("Missing Codex session or turn.")
+    folder = subprocess.check_output(
+        ["git", "rev-parse", "--absolute-git-dir"],  # noqa: S607 - git from the developer's PATH
+        cwd=ROOT,
+        text=True,
+        timeout=5,
+    ).strip()
+    return Path(folder) / f"dokimos-cap.{session}.{turn}.{old}.{new}"
+
+
+def guard(event: dict[str, object]) -> str | None:
+    cap = None
+    for path, removed, added in edits(event):
+        if not path.is_relative_to(ROOT / "tests"):
+            continue
+        name = path.relative_to(ROOT).as_posix()
+        if name in FROZEN:
+            return f"{name} freezes today's offenders. Shrink code instead of adding entries."
+        if path != RELEASE and added is not None and not BUDGET.search(added):
+            continue
+        if path == RELEASE and removed is None and added is not None:
+            raise ValueError("Keep the production line cap in tests/check_release.py.")
+        old = path.read_text() if path.is_file() else ""
+        if added is None:
+            added = new_text(str(event.get("tool_name")), event["tool_input"], old)
+        before, after = budgets(old), budgets(added)
+        if path == RELEASE:
+            after.pop("LINE_LIMIT", None)
+            if removed is None or CAP_LINE.search(removed) or CAP_LINE.search(added):
+                if cap is not None:
+                    raise ValueError("Change the production line cap only once per patch.")
+                current, proposed = line_cap(old), line_cap(added)
+                if current != proposed:
+                    cap = current, proposed
+        raised = [
+            f"{key} from {before[key]} to {value}"
+            for key, value in after.items()
+            if value > before.get(key, value)
+        ]
+        if raised:
+            return f"Raising {', '.join(raised)}."
+    if cap is None:
         return None
-    name = path.relative_to(ROOT).as_posix()
-    if name in FROZEN:
-        return f"{name} freezes today's offenders. Shrink code instead of adding entries."
-    if not name.startswith("tests/") or (added is not None and not BUDGET.search(added)):
-        return None
-    old = path.read_text() if path.is_file() else ""
-    if added is None:
-        args = event["tool_input"]
-        if not isinstance(args, dict):
-            return None
-        added = new_text(str(event.get("tool_name")), args, old)
-    before, after = budgets(old), budgets(added)
-    raised = [
-        f"{key} from {before[key]} to {value}"
-        for key, value in after.items()
-        if value > before.get(key, value)
-    ]
-    if raised:
-        return f"Raising {', '.join(raised)}. ADR-0011: delete or shrink code before raising a budget."
+    current, proposed = cap
+    why = f"Change the production line cap from {current:,} to {proposed:,}?"
+    if event.get("tool_name") != "apply_patch":
+        return why
+    try:
+        approval(event, current, proposed).unlink()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise ValueError(f'{why} Ask the user to reply "Approve line cap {proposed:,}".') from None
     return None
 
 
 def main() -> int:
     try:
         event = json.load(sys.stdin)
-        for path, added in edits(event):
-            if why := reason(path, added, event):
-                break
-        else:
+        if event.get("hook_event_name") == "UserPromptSubmit":
+            if match := APPROVAL.fullmatch(event["prompt"].strip()):
+                target = int(match[1].replace(",", ""))
+                approval(event, line_cap(RELEASE.read_text()), target).touch(mode=0o600, exist_ok=False)
             return 0
-    except (ValueError, OSError):
+        why = guard(event)
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        print(error, file=sys.stderr)
+        return 2
+    if why is None:
         return 0
     if event.get("tool_name") == "apply_patch":
         print(why, "Ask the user to make the change if approved.", file=sys.stderr)

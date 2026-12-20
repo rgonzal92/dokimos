@@ -21,7 +21,19 @@ limit leaves 156 lines for corrections at the high end of that estimate.
 The separate limits on individual functions, modules and tool definitions
 still apply.
 
-## Consequences
+## Approval for production cap changes
 
-Raising the limit is a deliberate release decision. Before proposing it, remove
-dead or write-only code and say what was removed.
+The user's explicit approval of the proposed value is the only prerequisite
+for changing `LINE_LIMIT` in `tests/check_release.py`, in either direction.
+The agent can make the edit after approval. A cleanup audit and a manual
+edit by the user are optional. A lower line count leaves more room under
+the same cap.
+
+Claude Code asks about the proposed edit. Codex checks a user reply naming
+the new cap because its edit hook cannot pause for approval. The hook stores
+an empty marker in the worktree's Git directory for the session, turn and
+exact old and new values. One matching patch consumes it. No prompt text
+is saved by the hook.
+
+This decision leaves the other budgets, frozen baselines and release checks
+in place.

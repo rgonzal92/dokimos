@@ -9,6 +9,22 @@ redacted relay.
 
 Begin implementation only when the user asks to implement.
 
+## Changing the production line cap
+
+Get the user's approval for the exact new cap before raising or lowering it.
+No cleanup is required. Leave the cap alone when the code count falls.
+
+- In Claude Code, use the edit approval prompt.
+- In Codex, the user can trust the project's `UserPromptSubmit` and
+  `PreToolUse` budget hooks through `/hooks`.
+  State the current and proposed caps. Ask for a standalone message such as
+  `Approve line cap 17,000` with the proposed number. Apply the approved
+  change in that turn. Approval covers one change in this worktree.
+
+Update `LINE_LIMIT` in `tests/check_release.py`, its boundary tests in
+`tests/test_release.py` and the documented count together. See
+[ADR 0011](../adr/0011-hard-production-line-budget.md).
+
 ## When preparing a release
 
 1. Check the changed paths against `SHIPPED` in `tests/check_release.py`. If the

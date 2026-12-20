@@ -55,6 +55,63 @@ def codex_event(body: str) -> dict[str, object]:
     }
 
 
+@pytest.mark.parametrize(("tool", "delta"), [("Edit", 1), ("Write", -1)])
+def test_claude_asks_for_the_exact_production_cap(tool: str, delta: int) -> None:
+    release = ROOT / "tests/check_release.py"
+    current = re.search(r"^LINE_LIMIT = ([\d_]+)", release.read_text(), re.MULTILINE)
+    assert current
+    target = int(current[1]) + delta
+    change = f"LINE_LIMIT = {target:_}"
+    edit = dict(file_path=str(release), old_string=current[0], new_string=change, content=change)
+    result = hook("budget-guard", {"tool_name": tool, "tool_input": edit})
+    decision = json.loads(result.stdout)["hookSpecificOutput"]
+    assert decision["permissionDecision"] == "ask"
+    assert f"{target:,}" in decision["permissionDecisionReason"]
+    assert "shrink" not in decision["permissionDecisionReason"]
+
+
+def test_codex_cap_approval_is_specific_and_single_use(tmp_path: Path) -> None:
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    for name in ("budget-guard", "hook_edits.py"):
+        (scripts / name).write_bytes((ROOT / "scripts" / name).read_bytes())
+    release = tmp_path / "tests/check_release.py"
+    release.parent.mkdir()
+    release.write_text("LINE_LIMIT = 16_000\n")
+    fixture_git(tmp_path, "add", ".")
+
+    def guard(**event: object) -> subprocess.CompletedProcess[str]:
+        return hook(str(scripts / "budget-guard"), {"session_id": "session", "turn_id": "turn", **event})
+
+    def cap_edit(value: str, extra: str = "") -> dict[str, object]:
+        return codex_event(
+            f"*** Update File: {release}\n@@\n-LINE_LIMIT = 16_000\n+LINE_LIMIT = {value}{extra}"
+        )
+
+    prompt = {"hook_event_name": "UserPromptSubmit", "prompt": "Approve line cap 17,000"}
+    request = cap_edit("17_000")
+    assert guard(**cap_edit("16_000")).returncode == 0
+    assert guard(**cap_edit("15_000")).returncode == 2
+    assert guard(**codex_event(f"*** Update File: {release}\n@@\n-LINE_LIMIT = 16_000")).returncode == 2
+    assert guard(**codex_event(f"*** Delete File: {release}")).returncode == 2
+    guard(hook_event_name="UserPromptSubmit", prompt="Do I need to approve line cap 17,000?")
+    denied = guard(**request)
+    assert denied.returncode == 2 and prompt["prompt"] in denied.stderr
+    assert guard(**prompt).returncode == 0
+    assert guard(**request, session_id="other").returncode == 2
+    assert guard(**request, turn_id="later").returncode == 2
+    assert guard(**cap_edit("18_000")).returncode == 2
+    assert guard(**cap_edit("17_000 + 1")).returncode == 2
+    moved = (
+        f"*** Update File: {release}\n*** Move to: next.py\n@@\n-LINE_LIMIT = 16_000\n+LINE_LIMIT = 17_000"
+    )
+    assert guard(**codex_event(moved)).returncode == 2
+    blocked = guard(**cap_edit("17_000", f"\n*** Update File: {release.parent}/size_baseline.json"))
+    assert blocked.returncode == 2 and "size_baseline.json" in blocked.stderr
+    assert guard(**request).returncode == 0
+    assert guard(**request).returncode == 2
+
+
 def test_codex_checks_budget_in_the_second_file_and_allows_decreases() -> None:
     edit = patch_limit_edit(1)["tool_input"]
     assert isinstance(edit, dict)
@@ -140,7 +197,9 @@ def test_codex_runs_the_same_project_hooks_as_claude() -> None:
             event: [re.findall(r"scripts/[\w-]+", c)[0] for c in found] for event, found in commands.items()
         }
 
-    assert scripts(".codex/hooks.json") == scripts(".claude/settings.json")
+    codex = scripts(".codex/hooks.json")
+    assert codex.pop("UserPromptSubmit") == ["scripts/budget-guard"]
+    assert codex == scripts(".claude/settings.json")
 
 
 @pytest.mark.parametrize("config", [".codex/hooks.json", ".claude/settings.json"])
