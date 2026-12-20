@@ -160,6 +160,27 @@ If recording is interrupted, retry only the identical command after checking
 the report. Preserve conflicts separately. Never drop `--batch`, rewrite
 evidence or repeat browser actions to force a match.
 
+A new Finding starts OPEN. Recording a fresh, confirmed recurrence after
+VERIFIED FIXED reopens the same ID, even on just one affected Page.
+For a requested VERIFY FIX, check each distinct behavior in scope under
+the original rule, checkpoint, trigger, record and conditions. Keep the
+same source, shared aliases and dependencies. Link Deployment Evidence
+to the correction on each affected component. Preserve the intermittent
+profile and require at least the original threshold of independent checks.
+Record `finding` and `match_basis` on matching assessments including passes.
+Only identical checkpoints and conditions on the same Page can share
+evidence. Never assign PASS to an unexecuted case or expand the selection.
+
+After assessing those checks and recording failures, run once per matched ID
+with the original trigger and dependency and this run's name.
+`"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" finding verify <id> --run <name> --trigger <trigger> [--dependency <operation>]`
+Report covered and remaining Pages alongside Finding Status. Show the
+exercised cases and any missing proof from the Run Report. Only complete
+verification on one deployment in this run can record VERIFIED FIXED.
+Partial coverage keeps an active Finding open even when a focused case
+passes. Preserve case and ticket verdicts separately. On interruption
+check the saved history and retry only the same recording command.
+
 Only attach a ticket to a new Finding with proven relevance. Discovery during
 a ticket check proves neither relevance nor cause. A pre-existing in-scope
 contradiction still fails. Cite independent evidence for causation.

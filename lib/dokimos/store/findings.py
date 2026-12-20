@@ -136,7 +136,7 @@ def open_findings_for_page(
 ) -> list[sqlite3.Row]:
     filters = """
         WHERE (p.route_pattern=? OR f.finding_id IN (SELECT value FROM meta WHERE key GLOB ?))
-          AND status='OPEN'
+          AND status IN ('OPEN', 'REOPENED')
         ORDER BY last_seen_ms DESC, f.id DESC LIMIT ? OFFSET ?"""
     prefix = route_prefix(conn, route)
     return conn.execute(

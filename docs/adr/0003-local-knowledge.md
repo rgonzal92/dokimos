@@ -129,3 +129,26 @@ observations. Bind each link to a digest of that evidence and the original
 images. Resolve only the requested page of links. A missing file or changed
 digest leaves a visible evidence gap. A list operation never needs to open
 the journals. Keep reports, lookups and Jira read-only.
+
+## Verifying a Finding
+
+Use OPEN, VERIFIED FIXED and REOPENED in the existing status column.
+Active Page lookups include both OPEN and REOPENED. A past verification
+can guide regression checks. It cannot supply evidence for a new case.
+
+Make verification an explicit action. Match each original failure against
+fresh case evidence in a single run on the confirmed corrected deployment.
+Compare the rule, checkpoint, conditions, record, trigger and relevant
+components. Require the full sampling plan for an intermittent symptom.
+Only evidence from every distinct affected behavior permits verification.
+Show missing coverage separately. A later confirmed recurrence reopens
+the same ID.
+
+Commit the observation IDs, evidence links, prior status check and new
+state in one transaction. This keeps an interrupted write from advancing
+the state without its evidence. Duplicate or delayed delivery must never
+repeat a transition. Rendering a report never changes status.
+
+Older clients cannot show all Page links or reopened defects. Preserve
+the database, private journals and images together and use a client that
+understands the status history before relying on an active defect list.

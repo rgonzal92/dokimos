@@ -10,7 +10,7 @@ import msgspec
 from dokimos.core import SettingsError, grading, report
 from dokimos.core.files import read_regular
 from dokimos.core.models import Finding
-from dokimos.core.run_events import Assessment, Case, Decision, Observation, Rollout, Start
+from dokimos.core.run_events import Assessment, Case, Decision, Event, Observation, Rollout, Start
 from dokimos.core.sanitize import mask
 from dokimos.store import db, findings, navigation
 
@@ -23,6 +23,10 @@ class Evidence(msgspec.Struct):
     assessment: Assessment
     verdict: str
     deployment: Rollout | None
+
+    def finished(self) -> int:
+        last = self.proof[-1]
+        return last.began.at + last.duration_ms
 
     def digest(self) -> str:
         folder = report.path(self.assessment.batch.split(".", 2)[2], False).parent
@@ -47,10 +51,12 @@ class Evidence(msgspec.Struct):
         live = d.live
         return (
             d.expected,
+            d.source,
             d.conditions,
             d.checkpoint,
-            self.assessment.actual,
             self.case.transition,
+            self.case.protected,
+            sorted(self.case.shared),
             sorted(self.case.prerequisites),
             d.general and (d.general.application, d.general.role, d.general.prerequisites),
             live
@@ -66,44 +72,47 @@ class Evidence(msgspec.Struct):
         )
 
 
-def load(batch: str) -> Evidence:
+def load(batch: str, *, current: bool = True) -> Evidence:
     if not re.fullmatch(r"b\.[0-9a-f]{12}\..+", batch):
         raise ValueError
     with report.journal(batch.split(".", 2)[2], write=False, display_interruption=False) as (events, _):
-        start = events[0]
-        if not isinstance(start, Start) or not start.started_ms:
-            raise ValueError
-        (a,) = [e for e in events if isinstance(e, Assessment) and e.batch == batch]
-        (case,) = [c for c in start.cases if c.id == a.case]
-        history = events[: events.index(a) + 1]
-        releases, attempts = grading.timeline(start, history, case)
-        (attempt,) = [entry for entry in attempts if entry.assessment == a]
-        release = releases[attempt.epoch - 1] if attempt.epoch else None
-        decision, proof = attempt.decision, attempt.proof
-        if not proof or proof[-1].began.binding.batch != batch:
-            raise ValueError
-        verdict = grading.grade(start, case, decision, proof, a, release)
-        if verdict == "PASS":
-            current = grading.outcome(start, case, events, {}, grading.current_revision(start, events), [])
-            if current != "PASS" or any(
-                isinstance(e, Decision)
-                and e.case == case.id
-                and e.rule not in ("Prerequisite", "Preparation")
-                for e in events[len(history) :]
-            ):
-                verdict = "BLOCKED"
-        return Evidence(start, case, decision, proof, a, verdict, release)
+        return assessed(events, batch, current=current)
 
 
-class Link(msgspec.Struct):
+def assessed(events: list[Event], batch: str, *, current: bool = True) -> Evidence:
+    start = events[0]
+    if not isinstance(start, Start) or not start.started_ms:
+        raise ValueError
+    (a,) = [e for e in events if isinstance(e, Assessment) and e.batch == batch]
+    (case,) = [c for c in start.cases if c.id == a.case]
+    history = events[: events.index(a) + 1]
+    releases, attempts = grading.timeline(start, history, case)
+    (attempt,) = [entry for entry in attempts if entry.assessment == a]
+    release = releases[attempt.epoch - 1] if attempt.epoch else None
+    decision, proof = attempt.decision, attempt.proof
+    if not proof or proof[-1].began.binding.batch != batch:
+        raise ValueError
+    verdict = grading.grade(start, case, decision, proof, a, release)
+    if current and verdict == "PASS":
+        result = grading.outcome(start, case, events, {}, grading.current_revision(start, events), [])
+        if result != "PASS" or any(
+            isinstance(e, Decision) and e.case == case.id and e.rule not in ("Prerequisite", "Preparation")
+            for e in events[len(history) :]
+        ):
+            verdict = "BLOCKED"
+    return Evidence(start, case, decision, proof, a, verdict, release)
+
+
+class Link(msgspec.Struct, omit_defaults=True):
     batch: str
     route: str
     trigger: str
     dependency: str
     digest: str
+    verified: bool = False
 
     def evidence(self) -> Evidence:
-        saved = load(self.batch)
+        saved = load(self.batch, current=False)
         if saved.digest() != self.digest:
             raise SettingsError("Original Case Evidence changed. Keep this observation separate.")
         return saved
@@ -116,6 +125,7 @@ class Link(msgspec.Struct):
             self.trigger == original.trigger
             and self.dependency == original.dependency
             and prior.verdict == "FAIL"
+            and evidence.assessment.actual == prior.assessment.actual
             and evidence.identity() == prior.identity()
         )
 
@@ -128,6 +138,31 @@ def history(conn: sqlite3.Connection, key: str, limit: int, offset: int = 0) -> 
         (f"finding:history:{key}:*", limit, offset),
     )
     return [msgspec.json.decode(row[0], type=Link) for row in rows]
+
+
+def statuses(conn: sqlite3.Connection, key: str) -> list[tuple[int, str]]:
+    rows = conn.execute(
+        "SELECT key,value FROM meta WHERE key GLOB ? ORDER BY key", (f"finding:status:{key}:*",)
+    )
+    return [(0, "OPEN"), *((int(k.split(":")[3]), state) for k, state in rows)]
+
+
+def transition(conn: sqlite3.Connection, row: sqlite3.Row, state: str, evidence: Evidence) -> None:
+    key, before = row["finding_id"], row["status"]
+    last, recorded = statuses(conn, key)[-1]
+    at = evidence.finished()
+    if recorded != before or evidence.proof[0].began.at <= last:
+        raise SettingsError("Check the latest Finding Status. Use fresh Case Evidence.")
+    db.put(conn, f"finding:status:{key}:{at:020d}:{evidence.assessment.batch}", state)
+    if not conn.execute(
+        "UPDATE findings SET status=? WHERE finding_id=? AND status=?", (state, key, before)
+    ).rowcount:
+        raise SettingsError("Finding Status changed. Check the recorded evidence.")
+
+
+def save(conn: sqlite3.Connection, key: str, link: Link, order: int, delivery: str) -> None:
+    db.put(conn, "finding:batch:" + link.batch, f"{key}:{delivery}")
+    db.put(conn, f"finding:history:{key}:{order:020d}:{link.batch}", msgspec.json.encode(link).decode())
 
 
 def _validate(finding: Finding, link: Link, evidence: Evidence) -> None:
@@ -166,6 +201,8 @@ def _associate(conn: sqlite3.Connection, key: str, link: Link, evidence: Evidenc
         navigation.ensure_page(conn, link.route)
         db.put(conn, "finding:page:" + link.route, link.route.partition("#")[0])
         db.put(conn, findings.route_prefix(conn, link.route) + key, key)
+    if row["status"] == "VERIFIED FIXED":
+        transition(conn, row, "REOPENED", evidence)
     conn.execute(
         "UPDATE findings SET last_seen_ms=max(last_seen_ms,?) WHERE finding_id=?", (db.now_ms(), key)
     )
@@ -199,7 +236,5 @@ def record(
         key = findings.add_finding(conn, finding, batch=batch)
     if not possible:
         db.put(conn, candidate, key)
-    db.put(conn, "finding:batch:" + batch, f"{key}:{delivery}")
-    order = last.began.at if evidence.assessment.finding else 0
-    db.put(conn, f"finding:history:{key}:{order:020d}:{batch}", msgspec.json.encode(link).decode())
+    save(conn, key, link, last.began.at if evidence.assessment.finding else 0, delivery)
     return key, possible if possible != key else ""

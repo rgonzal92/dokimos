@@ -37,23 +37,24 @@ async def begin(
     capsys: pytest.CaptureFixture[str],
     run: str,
     intent: str = "VERIFY FIX",
-    **profile: object,
+    revision: str = "abc",
+    profile: dict[str, object] | None = None,
 ) -> str:
     await browser.reset(reload_auth=False)
     assert (await browser.act([HOME])).ok
     await browser.page.set_content(
         HEADER
-        + """
-        <h1>Orders</h1><span id="revision">abc</span>
+        + f"""
+        <h1>Orders</h1><span id="revision">{revision}</span>
         <span id="cycle">1</span><button id="status" onclick="document.title='clicked'">Ready</button>
     """
     )
     tree = await browser.snapshot()
     pages = [LIVE["route"]]
     assert record(scope({"C0": []}, intent=intent, pages=pages) | dict(pages=pages), run) == 0
-    key = dict(case="C0", attempt=1, revision="abc")
-    proof = release(browser, "web", "abc", correction="TEST-1")
-    decision = dict(live=MARKERS, intermittent=PROFILE | profile, expected="Status Ready")
+    key = dict(case="C0", attempt=1, revision=revision)
+    proof = release(browser, "web", revision, correction="TEST-1")
+    decision = dict(live=MARKERS, intermittent=PROFILE | (profile or {}), expected="Status Ready")
     if intent == "VERIFY FIX":
         decision.update(deployment_fix="TEST-1", deployment=proof)
     assert record(DECISION | key | decision, run) == 0
@@ -75,7 +76,7 @@ async def feed(browser: Harness, run: str, count: int, change: str = "", at: int
         await browser.page.evaluate(f"cycle.innerText='{number}'; {update}")
 
 
-def assess(run: str, conclusion: str) -> None:
+def assess(run: str, conclusion: str, finding: str = "") -> None:
     last = events(run, "batch")[-1]
     assert (
         record(
@@ -87,6 +88,8 @@ def assess(run: str, conclusion: str) -> None:
                 actual="Status mismatch" if conclusion == "contradiction" else "Ready",
                 decisive=True,
                 explanation="Compared visible status",
+                finding=finding,
+                match_basis="Same feed and status checkpoint" if finding else "",
                 conclusion=conclusion,
             ),
             run,
@@ -133,6 +136,16 @@ async def test_recurrence_stops_one_local_call_and_preserves_last_clean(
     assert main(argv=["finding", "show", key]) == 0
     detail = capsys.readouterr().out
     assert final in detail and last["screenshot"] in detail and "Attempt 4" in detail
+    fresh = await begin(browser, capsys, "fixed", revision="def")
+    async with asyncio.timeout(8):
+        result, _ = await asyncio.gather(browser.act([CHECK], fresh), feed(browser, "fixed", 5))
+    assert result.ok
+    assess("fixed", "match", key)
+    assert "Ticket verdict PASS" in report(capsys, "fixed")
+    verify = ["finding", "verify", key, "--run", "fixed", "--trigger", str(PROFILE["trigger"])]
+    assert main(argv=verify) == 0
+    assert "VERIFIED FIXED" in capsys.readouterr().out
+    assert "Ticket verdict FAIL" in report(capsys, run)
     Path(last["last_clean"][1]).chmod(0o400)
     assert main(argv=["finding", "show", key]) == 0
     assert "Evidence unavailable or changed" in capsys.readouterr().out
@@ -171,7 +184,7 @@ async def test_clean_samples_need_the_predeclared_threshold_and_their_own_images
             threshold=threshold,
             rationale="Thirty clean reads leave under five percent chance of missing this rate",
         )
-    token = await begin(browser, capsys, run, intent, **profile)
+    token = await begin(browser, capsys, run, intent, profile=profile)
     async with asyncio.timeout(20):
         result, _ = await asyncio.gather(browser.act([CHECK], token), feed(browser, run, threshold))
     assert result.ok

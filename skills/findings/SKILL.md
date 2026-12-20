@@ -20,6 +20,9 @@ If setup is missing, stop and direct the user to `/dokimos:setup`. Run one comma
 A list shows ID, status, severity, route and title, newest first. Search results are ranked by match.
 All lists start at page 1 by default. Pass on the next page number printed outside the fence and repeat the same command with that number to continue.
 Detail can add the symptom, ticket, endpoint, HTTP status, first and last sighting and screenshot path.
+Route lists and Context include OPEN and REOPENED. Use search or detail
+for VERIFIED FIXED history and treat it only as a regression lead. Report
+the status sequence and distinguish failures from verified corrections.
 Use `--page <n>` on detail to continue after five linked observations. Keep
 each Page's batch, run ticket, conditions, steps, symptom and image reference
 together. The original attribution stays separate. Report changed or missing

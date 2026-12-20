@@ -37,6 +37,11 @@ def configure(actions: argparse._SubParsersAction[argparse.ArgumentParser]) -> N
     add.add_argument("--batch", help="Final browser batch of a confirmed failure")
     add.add_argument("--trigger", default="")
     add.add_argument("--dependency", default="")
+    verify = actions.add_parser("verify", help="Record a complete correction from one Run Report")
+    verify.add_argument("id")
+    verify.add_argument("--run", required=True)
+    verify.add_argument("--trigger", required=True)
+    verify.add_argument("--dependency", default="")
     listing = actions.add_parser("list")
     filters = listing.add_mutually_exclusive_group()
     filters.add_argument("--search")
@@ -80,7 +85,7 @@ def _list_page(database: Path, args: argparse.Namespace) -> None:
 
 
 def _detail(link: Link) -> str:
-    label = f"{link.batch} {link.route}"
+    label = f"{link.batch} {link.route} {'Correction' if link.verified else 'Failure'}"
     try:
         evidence = link.evidence()
     except (OSError, ValueError):
@@ -88,6 +93,7 @@ def _detail(link: Link) -> str:
     d, a, last = evidence.decision, evidence.assessment, evidence.proof[-1]
     return (
         f"{label} · {a.case} Attempt {a.attempt} · Revision {last.began.binding.revision} · "
+        f"Record {last.began.binding.record} · Source {d.source} · "
         f"Run ticket {evidence.start.ticket or 'none'} · {last.screenshot} · Conditions {d.conditions} · "
         f"At {d.checkpoint} expected {d.expected} · Observed {a.actual} · Trigger {link.trigger} · "
         f"Dependency {link.dependency or 'unknown'} · Steps {d.note} · {a.match_basis}"
@@ -105,8 +111,11 @@ def _show(database: Path, key: str, page: int) -> int:
             print("Finding not found.", file=sys.stderr)
             return 1
         links = observations.history(conn, key, HISTORY_SIZE + 1, (page - 1) * HISTORY_SIZE)
+        states = observations.statuses(conn, key)
     header = "\n".join(f"{k}: {row[k]}" for k in row.keys() if row[k] is not None)
     lines = [cap_lines(evidence_text(header), 20, 900) if links else header]
+    if len(states) > 1:
+        lines.insert(0, cap_lines(" → ".join(state for _, state in states), max_chars=120))
     for link in links[:HISTORY_SIZE]:
         lines.append(cap_lines(" ".join(evidence_text(_detail(link)).split()), max_chars=990))
     print(fence("\n".join(lines)))
@@ -115,17 +124,36 @@ def _show(database: Path, key: str, page: int) -> int:
     return 0
 
 
+def _verify(args: argparse.Namespace, database: Path) -> None:
+    from dokimos.core.sanitize import fence
+    from dokimos.store import verification
+
+    with closing(db.connect(database)) as conn, db.write(conn):
+        status, exercised, covered, missing = verification.verify(
+            conn, args.id, args.run, args.trigger, args.dependency
+        )
+    print(
+        fence(
+            f"{args.id} {status}\nExercised: {', '.join(exercised) or 'none'}\n"
+            f"Covered {len(covered)}/{len(covered) + len(missing)}: "
+            f"{', '.join(covered) or 'none'}\nRemaining: {', '.join(missing) or 'none'}"
+        )
+    )
+
+
 def run(args: argparse.Namespace, database: Path) -> int:
     from dokimos.core.models import Finding
     from dokimos.core.sanitize import fence
     from dokimos.store import findings, navigation
 
-    if args.action != "add" and not 1 <= args.page <= 2**63 // PAGE_SIZE:
+    if args.action in ("list", "show") and not 1 <= args.page <= 2**63 // PAGE_SIZE:
         raise SettingsError("Supply a positive result page number.")
     if args.action == "list":
         _list_page(database, args)
     elif args.action == "show":
         return _show(database, args.id, args.page)
+    elif args.action == "verify":
+        _verify(args, database)
     elif args.action == "add":
         finding = Finding(**{name: getattr(args, name) for name in Finding.__struct_fields__})
         if args.batch is None and (args.trigger or args.dependency):

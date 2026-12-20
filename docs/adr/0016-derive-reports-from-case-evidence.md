@@ -1,6 +1,6 @@
 # 16. Derive reports and verdicts from structured Case Evidence
 
-Status: Accepted for future implementation
+Status: Accepted
 
 Ticket verification and exploratory testing both need to explain what ran,
 what the browser showed and why each verdict follows. Independently editing
