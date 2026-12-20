@@ -236,7 +236,7 @@ class _ImpactRun:
         return (*claims, *lines, *requests, *(line for _, line in sorted(dict.fromkeys(actions))))
 
     def choose(
-        self, chosen: list[sqlite3.Row], more: list[str], details: bool, packet: bool
+        self, chosen: list[sqlite3.Row], more: list[str], details: bool, packet: dict[str, str] | None
     ) -> tuple[_pages.Impact, dict[int, str]]:
         if self.roots:
             self.load_summaries(set(self.roots), details=False)
@@ -245,7 +245,7 @@ class _ImpactRun:
         selected = _pages.select_pages(self.conn, chosen, self.reasons, more, details, packet)
         pages = {p["node_id"]: p["route_pattern"] for p in chosen[: len(selected.pages)] if p["node_id"]}
         self.near = store._paths_from(self.graph, set(pages))
-        if packet and selected.more:
+        if packet is not None and selected.more:
             self.reachable = {n: path for n, path in self.reachable.items() if n in self.near}
         self.load_summaries(self.reachable.keys() | pages.keys(), details=details)
         return selected, pages
@@ -357,7 +357,7 @@ def compute_impact(
     declared: Sequence[tuple[Entry, str]] | None = (),
     *,
     ranked: bool = False,
-    packet: bool = False,
+    packet: dict[str, str] | None = None,
 ) -> _pages.Impact:
     """`ranked` targets list the most relevant first, and Pages reached from them rank higher."""
     targets = [target] if isinstance(target, str) else target
@@ -596,7 +596,7 @@ def compute_impact(
         t.notes.add("partial: paths deeper than 6 links not checked. Check source.")
     include_details = declared is not None
     visible, shown_pages = t.choose(chosen, more, include_details, packet)
-    chain, rules = t.format_chain(markers, shown_pages, packet)
+    chain, rules = t.format_chain(markers, shown_pages, packet is not None)
     chain = (edges.SHARED_GAP, *chain) if capped else chain
     prerequisites = t.prerequisites(shown_pages, declared or ()) if include_details else ()
     return _pages.finish_impact(visible, chain, rules, prerequisites, len(t.labels))

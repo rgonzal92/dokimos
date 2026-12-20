@@ -1850,3 +1850,64 @@ def test_open_findings_preview_shows_how_to_reach_omissions(tmp_path: Path, coun
     else:
         assert ids[0] not in preview
         assert "omitted" in preview and "finding list --route" in preview
+
+
+@pytest.mark.parametrize("changes", ["", "Orders.tsx", "Orders.tsx\0Payroll.tsx"])
+def test_ticket_names_survive_partial_history(tmp_path: Path, changes: str) -> None:
+    from dokimos.jira.client import Ticket
+    from dokimos.surface.context_packet import packet
+
+    cfg = workspace(tmp_path)
+    web = tmp_path / "web"
+    for name in ("Returns", "Payroll"):
+        (web / f"{name}.tsx").write_text(f"export function {name}(){{return <div/>}}")
+        with (web / "routes.tsx").open("a") as routes:
+            routes.write(
+                f'import {{{name}}} from "./{name}"\n<Route path="/{name.lower()}" element={{<{name}/>}}/>\n'
+            )
+
+    def git(root: Path, *args: str) -> str | None:
+        return changes if root.name == "web" and "--extended-regexp" in args else None
+
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        body = packet(
+            conn, cfg, "PROJ-9", fetch_ticket=lambda *_: Ticket("Orders and Returns", "", "", ""), run_git=git
+        )
+    pages = _section(body, "Impacted Pages")
+    assert pages.count("/returns ") == 1 and "/orders " in pages, pages
+    assert "/other" not in pages and "shared Invoices → StatusBadge" in pages, pages
+    assert ("/payroll" in pages) == ("Payroll" in changes)
+
+
+def test_named_stop_word_survives_in_criteria_without_widening_to_the_route_file(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    history(tmp_path / "web")
+    (tmp_path / "copy").write_text("Orders\nAcceptance Criteria: Repeat on “Other”.")
+    pages = _section(command(tmp_path, "context", "PROJ-123", "--paste", "@copy"), "Impacted Pages")
+    assert "/other " in pages and "shared Invoices" in pages
+
+
+def test_partial_match_searches_unexplained_ui_phrase_and_keeps_git_reason(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    history(tmp_path / "web")
+    _settings_page(tmp_path, "<h2>Notification preferences</h2>")
+    (tmp_path / "copy").write_text("Orders\nAcceptance Criteria: Check Notification preferences.")
+    pages = _section(command(tmp_path, "context", "PROJ-123", "--paste", "@copy"), "Impacted Pages")
+    assert "/settings " in pages and "web:Settings.tsx" in pages
+    assert "/orders " in pages and "Git" in pages and "shared Invoices" in pages
+
+
+def test_ticket_keeps_record_route_canonical_and_unresolved_route_visible(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    web = tmp_path / "web"
+    (web / "refund.tsx").write_text(
+        "export function Refund(){return <div/>}\n"
+        'const routes=<Route path="/orders/:orderId" element={<Refund/>}/>'
+    )
+    history(web)
+    (tmp_path / "copy").write_text("Check /orders/123 and /orders/456 then /unknown")
+    output = command(tmp_path, "context", "PROJ-123", "--paste", "@copy")
+    pages = _section(output, "Impacted Pages")
+    assert pages.count("/orders/:id ") == 1 and "/orders/:id ticket name" in pages
+    assert "/orders ticket name" not in pages
+    assert "Gap: 1 ticket route unresolved" in output

@@ -393,13 +393,12 @@ def summary(start: Start, results: dict[str, str], uncovered: list[str], pending
     return f"Ticket verdict {status}"
 
 
-def scope_text(start: Start, pending: list[str]) -> str:
+def scope_text(start: Start, pending: list[str], scope: dict[str, dict[str, list[str]]]) -> str:
     data = {
         "Exclusions": start.exclusions,
         "Questions and Gaps": pending,
         "Next actions": start.actions,
-        "Criteria": start.criteria,
-        "Pages": start.pages,
+        **scope,
     }
     return fence(msgspec.json.encode({k: v for k, v in data.items() if v}).decode(), LIMIT, MAX_RUN)
 
@@ -415,9 +414,14 @@ def render(events: list[Event], interrupted: bool = False) -> str:
         for c in start.cases
         if c.id in start.selected
     }
-    covered = [c for c in start.cases if results.get(c.id) in ("PASS", "FAIL")]
-    uncovered = [r + " uncovered" for r in start.criteria if not any(r in c.criteria for c in covered)]
-    uncovered.extend(r + " uncovered" for r in start.pages if not any(r in c.pages for c in covered))
+    scope = start.scope()
+    covered = {key for key, status in results.items() if status in ("PASS", "FAIL")}
+    uncovered = [
+        item + " uncovered"
+        for group in scope.values()
+        for item, ids in group.items()
+        if covered.isdisjoint(ids)
+    ]
     totals = " · ".join(
         f"{status} {list(results.values()).count(status)}" for status in ("PASS", "FAIL", "BLOCKED")
     )
@@ -434,7 +438,7 @@ def render(events: list[Event], interrupted: bool = False) -> str:
             for e in events
             if isinstance(e, Assessment) and e.relevance == "unrelated"
         ),
-        scope_text(start, pending + uncovered),
+        scope_text(start, pending + uncovered, scope),
     ]
     for case in start.cases:
         status = results.get(case.id, "Not rerun")

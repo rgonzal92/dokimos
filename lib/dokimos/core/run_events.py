@@ -29,6 +29,19 @@ class Start(msgspec.Struct, tag="start", tag_field="kind", forbid_unknown_fields
     exclusions: list[str] = []
     actions: list[str] = []
 
+    def scope(self) -> dict[str, dict[str, list[str]]]:
+        """Link claims and Pages to the selected checks, including unassigned ticket work."""
+        criteria = {item: list[str]() for item in self.criteria if self.command != "run"}
+        pages = {item: list[str]() for item in self.pages if self.command != "run"}
+        selected = set(self.selected)
+        for case in self.cases:
+            if case.id in selected:
+                for item in case.criteria:
+                    criteria.setdefault(item, []).append(case.id)
+                for item in case.pages:
+                    pages.setdefault(item, []).append(case.id)
+        return {"Criteria": criteria, "Pages": pages}
+
 
 class _AttemptEvent(msgspec.Struct, tag_field="kind", forbid_unknown_fields=True, omit_defaults=True):
     case: str

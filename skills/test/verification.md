@@ -52,6 +52,24 @@ keyword-only matches tentative. If a Gap leaves a Test Case without a
 confirmed rule or prerequisite, withhold its verdict.
 Continue independent cases. With unresolved Gaps, never give overall PASS.
 
+Before selecting checks, list each distinct claim, its source, named Pages,
+conflicts and unexplained wording. Preserve quoted names. For a route, symbol
+or diff hunt, start with the requested target and its actual consumers.
+Compare each claim with the changed files and cited paths even after a Git hit.
+Apply Missing ticket screens to remaining omissions using the same map.
+
+Merge reasons by application and canonical Page. Cite the route and component
+for a confirmed link or the intervening calls for an indirect link. A ticket
+name, phrase or Git match alone cannot establish relevance. A shared-only lead
+such as another Page using the same parser needs evidence that it consumes
+the changed behavior before requiring a check. Mark disputed paths unresolved.
+
+Link each claim and affected Page to a case ID, a cited Exclusion or an explicit Gap.
+An Exclusion must identify the candidate and the evidence showing why it falls
+outside scope. Missing history, low rank and clipping never justify exclusion.
+Keep missing history visible separately from live evidence. When running a
+saved selection, preserve its scope and report other discoveries separately.
+
 ## Recording Findings
 
 Before saving a confirmed defect, compare existing Findings by symptom, rule

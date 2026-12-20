@@ -16,7 +16,7 @@ This shortcut chains a Context Packet refresh, `/dokimos:generate-regression` an
    Only if the command fails, run `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" context --no-sync "<ticket>"` once. Stop if that fails. Never sync twice.
    Record any refresh failure or packet warning as a Gap in the Test Plan.
 3. Read `${CLAUDE_PLUGIN_ROOT}/skills/generate-regression/SKILL.md` and follow it for this ticket.
-   Reuse the Context Packet from step 2 and save the private Test Plan.
+   Reuse the Context Packet from step 2 and save the private Test Plan. Carry each claim, affected Page, cited Exclusion and unresolved Gap into the run.
    Ask nothing during planning. Skip its question after saving. The run's end question lists every UNCONFIRMED suggestion with its basis, missing or conflicting rules and ambiguous goals by ID.
    Unsourced cases with no reasonable suggestion stay BLOCKED. If no safe case remains, skip page access and keep the end question.
 4. Read `${CLAUDE_PLUGIN_ROOT}/skills/run/SKILL.md` and follow it with the saved plan path and no case IDs.

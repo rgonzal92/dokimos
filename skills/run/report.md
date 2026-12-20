@@ -14,7 +14,12 @@ write failure. Never edit the record directly.
    plan, or `bug-hunt` for exploration. Include every case, even blocked or
    unselected rows. Select every case for ticket verification. Keep all original
    criteria and Pages independent of plan edits. Use an empty ticket for ticketless work.
-   Include evidence for Exclusions and unresolved Gaps, questions and next actions.
+   Link each case to the exact criteria and Pages it checks. For ticket
+   verification include uncovered claims and affected Pages at the top level
+   even if no case can run for them. Keep unresolved paths in `gaps`.
+   For each `exclusions` entry name the candidate, cite the source and explain
+   why it falls outside scope. Exclusions grant no coverage. The report lists
+   selected case IDs per criterion and Page. Keep every unselected case intact.
    **Every entry in `gaps` or `questions` blocks the whole run.** Keep only
    unresolved evidence and scope there, including all Context Packet Gaps.
    Put verified facts, dates and setup details in the first decision note.

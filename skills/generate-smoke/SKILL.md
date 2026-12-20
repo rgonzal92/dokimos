@@ -31,6 +31,7 @@ Plan only. Never refresh the map, open the browser, run checks, write findings o
    Record missing links, stale sources, staging Agency, role, sign-in, flags, safe data, route, effects and a unique ready marker.
    Follow the lookup limits and smoke guidance in `${CLAUDE_PLUGIN_ROOT}/skills/test/verification.md`. Skip the Affected Views table.
    Use the Risk Priority and category checklist in `${CLAUDE_PLUGIN_ROOT}/skills/run/plan-format.md`.
+   Reconcile named Pages and unexplained claims under Context Packet Gaps before selecting cases.
    Select 3 to 7 P0–P1 core browser Test Cases. Check readiness, the main action and the key result. List deferred browser risks under Gaps.
    Leave negative inputs, exhaustive boundaries and unrelated screens out unless a critical risk or core criterion requires them.
    From the Context Packet footer outside the evidence fences, record the Source Map time (`saved=`, including `unknown`), Dokimos version (`version=`) and build hash (`build=`). Record the application revision separately as unknown until observed.

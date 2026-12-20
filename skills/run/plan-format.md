@@ -46,6 +46,9 @@ edit or delete rows before a run.
    assumptions, conflicts and Gaps in separate lists. Record authority and scope
    once per shared rule. Link dependent rows to it. Saved user attribution is
    historical. Verify current approval again before execution.
+   For smoke and regression, link each claim and affected Page to the case IDs
+   that check it. Keep a cited Exclusion for a disproved link and a Gap for
+   unresolved or deferred work. Include the evidence for each decision.
 4. **Affected Views.** The table from `verification.md`. Regression plans only.
 5. **Cases.** One row per browser Test Case, highest Risk Priority first.
 
