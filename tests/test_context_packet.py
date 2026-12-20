@@ -108,6 +108,21 @@ def test_map_footer_is_separate(tmp_path: Path) -> None:
             assert len(output) < 7500
 
 
+@pytest.mark.parametrize("root", [".", "src"])
+def test_packet_marks_workspace_relative_citations(tmp_path: Path, root: str) -> None:
+    (tmp_path / ".dokimos").mkdir()
+    (tmp_path / ".dokimos/config.toml").write_text(
+        f'[app]\nbase_url="https://app.test"\n[[repos]]\nid="client"\nroot="{root}"\nrole="frontend"\n'
+    )
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/Home.tsx").write_text('const route = <Route path="/home" element={<Home/>}/>;')
+    output = command(tmp_path, "context", "/home")
+    citation = "client:src/Home.tsx" if root == "." else "client:Home.tsx"
+    assert citation in output
+    assert ("repo-root=." in output.splitlines()[-1]) == (root == ".")
+    assert str(tmp_path) not in output
+
+
 def test_ticket_and_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     workspace(tmp_path)
     history(tmp_path / "web")

@@ -387,6 +387,8 @@ def _render(
         for (title, size), lines in zip(SECTIONS[1:], bodies, strict=True)
     )
     footer = map_state.footer(result.saved_ms if result else None, config)
+    if config.repos and all(Path(repo.root) == Path(".") for repo in config.repos):
+        footer += " repo-root=."
     return _assemble(ticket, key, wording, rest, footer)
 
 
