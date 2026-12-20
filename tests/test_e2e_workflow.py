@@ -540,6 +540,8 @@ def test_research_before_browser_use(skill: str) -> None:
         "table headers, rows or lists",
         "With multiple tables in one frame, use the fresh row Ref from the intended table",
         "A frame scope cannot select a table",
+        "Never add a speculative row selector",
+        "If a check-only batch reports several matches, verify `preflight`",
         "Never use `save_as` or an Intent Locator there",
         "confirm its effect and inspect a fresh Snapshot before using a dependent Ref",
         "frame token printed beside the iframe in that unfiltered Snapshot",

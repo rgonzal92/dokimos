@@ -213,6 +213,11 @@ class LivePage:
         if not reason:
             try:
                 cmd = await self._view.qualify(cmd)
+                if all(s.op == "check" for s in cmd.steps):
+                    await self._check_page()
+                    await locators.check_targets(
+                        self._view, self.conn, cmd.steps, self._current_location()[2]
+                    )
             except (Error, ValueError) as exc:
                 rejected = isinstance(exc, ValueError)
                 reason = self.health_error() or (
