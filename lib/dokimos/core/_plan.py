@@ -98,11 +98,7 @@ class Plan(msgspec.Struct, forbid_unknown_fields=True, tag="plan", tag_field="ki
                 raise ValueError
             if not all(item.strip() for item in (*c.key(), c.source)):
                 raise ValueError
-            deployed = (
-                c.deployment
-                and ID.fullmatch(c.deployment.revision)
-                and c.deployment.matches(target, c.deployment_fix, running_build(), at)
-            )
+            deployed = c.deployment and c.deployment.matches(target, c.deployment_fix, running_build(), at)
             intent = c.goal or ("VERIFY FIX" if deployed else _INTENT[c.basis])
             blocked = intent == "VERIFY FIX" and not deployed
             key = intent, *c.key(), c.outside or ""

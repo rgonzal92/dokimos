@@ -234,12 +234,18 @@ def test_verify_fix_checks_the_current_target() -> None:
         dict(observed_ms=1),
         dict(observed_ms=2**62),
         dict(component=""),
+        dict(component="unknown"),
         dict(correction="TEST-2"),
         dict(revision="pending"),
     ]
     for attempt, fields in enumerate(mismatches, 2):
         assert record(decision | dict(attempt=attempt, deployment=deployment | fields)) == 0
         assert record(batch | dict(attempt=attempt, revision=fields.get("revision", "abc"))) == 1
+    pending = decision | dict(
+        attempt=10, deployment_fix="pending", deployment=deployment | dict(correction="pending")
+    )
+    assert record(pending) == 0
+    assert record(batch | dict(attempt=10)) == 1
 
 
 def test_scope_gaps(capsys: pytest.CaptureFixture[str]) -> None:

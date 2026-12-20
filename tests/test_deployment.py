@@ -247,6 +247,16 @@ async def test_partial_rollout_and_stale_proof_block_actions_until_user_confirma
         == 0
     )
     assert "Ticket verdict BLOCKED" in report(capsys, run)
+    pending = [release(browser, part, "B", correction="unknown") for part in ("web", "api")]
+    assert record(dict(kind="deployment", reason="change", components=pending), run) == 0
+    assert (
+        record(
+            DECISION | dict(case="C0", attempt=10, confirmed_intent="VERIFY FIX", deployment_fix="unknown"),
+            run,
+        )
+        == 0
+    )
+    assert record(dict(kind="batch", case="C0", attempt=10, record="C0", revision="B"), run) == 1
 
 
 async def test_unlinked_dependency_and_replay_cannot_bypass_changed_revision(
