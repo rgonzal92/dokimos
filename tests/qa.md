@@ -29,6 +29,15 @@ The partial ticket requires Orders and Other. Only Orders changed, and
 Invoices is a distractor because it also renders the badge.
 Inspect drift and the raw Gap lines before accepting a new reference.
 
+With a frozen `threshold_paths` key, `path` requires the complete Impact
+explanation for the same symbol and Page, including every source location.
+`threshold_trace` checks the corresponding Trace independently. Keep the
+ten-Page preview separate. Review the sender and each reader against source
+before changing the key. Older captures keep their original short paths.
+`drift` compares against the original baseline. When the key includes
+`known_missing`, inspect `changes` for individual lost or recovered matches
+even when totals agree. Compare extra candidates separately.
+
 Scripted rows record the attempted action and the observed Snapshot.
 A completed script has no autonomous verdict. A timing or frame failure
 can leave the last row incomplete. Rescore the folder to keep the prefix.
