@@ -2,17 +2,34 @@
 
 import os
 import shutil
+import stat
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
 from dokimos.core import SettingsError
+from dokimos.core.config import Repo
 
 type GitRunner = Callable[..., str | None]
 
 
 class GitListingError(SettingsError):
     """Source discovery could not respect Git exclusions."""
+
+
+def roots(repos: tuple[Repo, ...]) -> dict[Repo, tuple[Path, tuple[int, int] | None]]:
+    result = {}
+    for repo in repos:
+        root = Path(repo.root).expanduser().resolve()
+        identity = None
+        try:
+            info = root.stat()
+            if stat.S_ISDIR(info.st_mode) and os.access(root, os.R_OK | os.X_OK):
+                identity = (info.st_dev, info.st_ino)
+        except (FileNotFoundError, NotADirectoryError, PermissionError):
+            pass
+        result[repo] = root, identity
+    return result
 
 
 def git(root: Path, *args: str) -> str | None:

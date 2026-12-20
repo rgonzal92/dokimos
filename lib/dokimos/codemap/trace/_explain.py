@@ -242,7 +242,7 @@ class _Explanation:
                 if effect.action == "event" and node.id in self.callers:
                     caller_events[line] = effect.subject.endswith(".onClick")
                 proof_lines.append(line)
-                if not withheld and fmt.has_unknown(effect):
+                if not withheld and effect.has_unknown:
                     run.add_gap("Unsupported expression at " + site)
                 if effect.action in {"calls", "renders"} and not effect.when:
                     continue
@@ -276,7 +276,7 @@ class _Explanation:
                                     tier=bound_tier,
                                 )
                             )
-                            if not bound_withheld and fmt.has_unknown(bound):
+                            if not bound_withheld and bound.has_unknown:
                                 variant_unknown = True
                 if variants:
                     facts.extend(variants)

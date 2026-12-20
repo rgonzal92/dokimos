@@ -745,9 +745,7 @@ def open_workspace(
     env: _evidence.WorkspaceEnv = _evidence.DEFAULT_ENV,
 ) -> WorkspaceView:
     generation, roots = store.check_workspace(conn, cfg)
-    gaps: list[IssueTag] = []
-    if any(not p.is_dir() for p in roots.values()):
-        gaps.append(("Historical only. Source offline.", 1, "offline"))
+    gaps: list[IssueTag] = [(message, 1, "offline") for message in store.source_gaps(conn, cfg).values()]
     entries, entry_gaps = _evidence.read_entries(conn, cfg, roots, env)
     gaps.extend((g.text, 1 if g.flag == "withheld" else 2, g.flag) for g in entry_gaps)
     graph = SourceGraph(

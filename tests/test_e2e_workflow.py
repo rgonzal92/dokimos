@@ -178,6 +178,31 @@ def test_setup_installation() -> None:
     assert "browser executable" in local and "native Linux" in local
 
 
+def test_setup_indexes_available_sources_once_and_reports_offline_roots(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    missing = (tmp_path / "api").rename(tmp_path / "offline")
+    (tmp_path / "specs/main.spec.ts").rename(tmp_path / "saved.test")
+    report = command(tmp_path, "map", "sync")
+    gap = "Gap: Source 2 (api) offline"
+    assert gap in report and "Source 1 files=6" in report and "Source 3 files=0 nodes=0 (specs)" in report
+    assert "warnings=1" in report and "nonliteral import" in report
+    generation = re.search(r"Generation [0-9a-f]{12,}", report)
+    assert generation
+    for mode, target in (("impact", "StatusBadge"), ("trace", "/orders")):
+        lookup = command(tmp_path, mode, target)
+        assert gap in lookup and "/orders" in lookup and "StatusBadge" in lookup
+        assert "Historical only" not in lookup
+    same = command(tmp_path, "map", "sync")
+    assert "parsed=0 reused=6" in same and generation[0] in same
+    missing.rename(tmp_path / "api")
+    recovered = command(tmp_path, "map", "sync")
+    assert "parsed=1 reused=6" in recovered and gap not in recovered and generation[0] not in recovered
+    assert "/orders" in command(tmp_path, "impact", "StatusValidator")
+    setup = (ROOT / "skills/setup/SKILL.md").read_text().split("## 2.")[1].split("## 3.")[0]
+    assert setup.index(".dokimos/config.toml") < setup.index("`map sync`") < setup.index("`doctor`")
+    assert setup.count("map sync") == 1 and "browser readiness separately" in setup
+
+
 def test_setup_reconnect_before_new_conversation() -> None:
     setup = (ROOT / "skills/setup/SKILL.md").read_text().split("## 3.")[1]
     checks, fallback = setup.split("Only on build mismatch or tool error")

@@ -18,7 +18,7 @@ from dokimos.core.models import AliasOrigin, Symbol, package_import
 from dokimos.core.sanitize import evidence_text, shown, shown_pattern
 from dokimos.store import db
 from dokimos.store import navigation as nav
-from dokimos.store.codemap_store import _evidence
+from dokimos.store.codemap_store import _evidence, _sources
 from dokimos.store.codemap_store._evidence import CODE_LEAD as CODE_LEAD
 from dokimos.store.codemap_store._evidence import DEFAULT_ENV as DEFAULT_ENV
 from dokimos.store.codemap_store._evidence import OBSERVED as OBSERVED
@@ -30,6 +30,8 @@ from dokimos.store.codemap_store._evidence import check_label as check_label
 from dokimos.store.codemap_store._evidence import format_claim as format_claim
 from dokimos.store.codemap_store._seeds import Seeds as Seeds
 from dokimos.store.codemap_store._seeds import seed_navigation as _seed_navigation
+from dokimos.store.codemap_store._sources import RepoState as RepoState
+from dokimos.store.codemap_store._sources import source_gaps as source_gaps
 
 type SpecStats = tuple[int, dict[str, str]]
 type TsCache = dict[str, tuple[str, int, dict[str, bool]]]
@@ -98,12 +100,6 @@ class MapRefreshRequired(ValueError):
 
 class MapChanged(ValueError):
     """Transient conflict while assembling a generation."""
-
-
-class RepoState(msgspec.Struct, frozen=True):
-    root: str
-    role: str
-    head_sha: str | None
 
 
 class FileExtract(msgspec.Struct, frozen=True):
@@ -181,6 +177,7 @@ class SyncResult(msgspec.Struct, frozen=True):
     warnings: int = 0
     withheld_tests: int = 0
     publication: _evidence.Publication | None = None
+    unsupported: dict[str, int] = {}
 
 
 class HistoryStatus(msgspec.Struct, frozen=True):
@@ -205,6 +202,8 @@ class SyncSummary(msgspec.Struct, frozen=True):
     warnings: tuple[WarningEntry, ...]
     history: HistoryStatus
     top_churn_routes: tuple[tuple[str, int], ...]
+    generation: str
+    incomplete: dict[str, int]
 
 
 def _wrapper(name: str) -> str:
@@ -333,9 +332,9 @@ def history_status(conn: sqlite3.Connection) -> HistoryStatus:
     statuses = set(states.values())
     # A previous build can replace the route counts without updating this metadata.
     if (
-        stamp != latest
+        (latest is not None and stamp != latest)
         or states.keys() != times.keys()
-        or any(t != stamp for t in times.values())
+        or any(t != stamp if t is not None else states[k] != "unavailable" for k, t in times.items())
         or statuses - {"available", "empty", "unavailable"}
     ):
         return HistoryStatus(True, latest, "unrecorded")
@@ -357,8 +356,8 @@ def load_sync_cursor(conn: sqlite3.Connection, *, full: bool, extraction_revisio
         if is_mod:
             ts_module_paths[r].add(p)
     prev = {
-        r: RepoState(root, role, head)
-        for r, root, role, head in conn.execute("SELECT repo_id,root,role,head_sha FROM repos")
+        r: RepoState(root, role, head, stamp is None)
+        for r, root, role, head, stamp in conn.execute("SELECT * FROM repos")
     }
     meta = _read_meta_json(conn, "test_extraction", {})
     ok = meta.get("revision") == extraction_revision
@@ -423,11 +422,10 @@ def prepare_sync(
     conn: sqlite3.Connection, cursor: SyncCursor, batch: SyncBatch, *, env: WorkspaceEnv = DEFAULT_ENV
 ) -> SyncPlan:
     b = batch
-    roots = {k: Path(v.root) for k, v in b.updated_repos.items()}
+    roots = {k: Path(v.root) for k, v in b.updated_repos.items() if not v.offline}
     p = _evidence.prepare(conn, b.knowledge, b.repos, roots, b.manifest, env)
-    repo_tuples = {k: (v.root, v.role, v.head_sha) for k, v in b.updated_repos.items()}
     fingerprint = db.fingerprint(
-        _evidence.REVISION, repo_tuples, b.manifest, b.configs, b.knowledge, p.published, p.gaps, b.probes
+        _evidence.REVISION, b.updated_repos, b.manifest, b.configs, b.knowledge, p.published, p.gaps, b.probes
     )
     refresh = (
         bool(b.full or b.changes or b.deleted_files)
@@ -543,7 +541,10 @@ def sync_summary(conn: sqlite3.Connection, cfg: WorkspaceConfig) -> SyncSummary:
                  ORDER BY churn_30d DESC,route_pattern LIMIT 10"""
         routes = tuple((route, int(count)) for route, count in conn.execute(sql))
         warns = warnings(conn, (r.id for r in cfg.repos))
-        return SyncSummary(tuple(gaps), counts, warns, history_status(conn), routes)
+        syntax = _read_meta_json(conn, "source:syntax", [], schema=list[tuple[str, str]])
+        generation = db.meta(conn, _evidence.GENERATION)
+        incomplete = Counter(r for r, _ in syntax)
+        return SyncSummary(tuple(gaps), counts, warns, history_status(conn), routes, generation, incomplete)
 
 
 def _save_resolvers(
@@ -1396,10 +1397,7 @@ def commit_sync(
                 _write_meta_json(conn, "source:history", (saved, history))
                 changes = [[r, p, c] for (r, p), c in sorted(churn.items()) if c]
                 _write_meta_json(conn, "source:churn", changes)
-            _write_meta_json(conn, "source:ts-cache", batch.ts_cache)
-            conn.executemany("DELETE FROM meta WHERE key=?", (("source:stat:" + r,) for (r,) in stale))
-            for repo_id, stat_cache in batch.file_stats.items():
-                _write_meta_json(conn, "source:stat:" + repo_id, stat_cache)
+            _sources.save_inputs(conn, batch, stale)
             legacy = nav.legacy_routes(conn)
             if not _try_delta_commit(
                 conn,
@@ -1427,7 +1425,7 @@ def commit_sync(
                         conn.execute(clear_sql)
                 conn.executemany("DELETE FROM repos WHERE repo_id=?", stale)
                 if refresh_history:
-                    rows = [(k, v.root, v.role, v.head_sha, saved) for k, v in batch.updated_repos.items()]
+                    rows = [v.row(k, saved) for k, v in batch.updated_repos.items()]
                     upsert = (
                         "INSERT INTO repos VALUES(?,?,?,?,?) ON CONFLICT(repo_id) DO UPDATE SET "
                         "root=excluded.root,role=excluded.role,head_sha=excluded.head_sha,"

@@ -34,8 +34,8 @@
   "lines": 52
  },
  "lib/dokimos/codemap/sync.py::sync_repos": {
-  "complexity": 40,
-  "lines": 202,
+  "complexity": 39,
+  "lines": 201,
   "params": 7
  },
  "lib/dokimos/codemap/trace/__init__.py::_execute": {
@@ -146,7 +146,7 @@
   "complexity": 11
  },
  "lib/dokimos/store/codemap_store/__init__.py": {
-  "lines": 1510
+  "lines": 1508
  },
  "lib/dokimos/store/codemap_store/__init__.py::_candidates": {
   "complexity": 11
@@ -178,15 +178,15 @@
   "params": 8
  },
  "lib/dokimos/store/codemap_store/__init__.py::commit_sync": {
-  "complexity": 16,
-  "lines": 118,
+  "complexity": 15,
+  "lines": 115,
   "params": 7
  },
  "lib/dokimos/store/codemap_store/__init__.py::load_sync_cursor": {
   "lines": 50
  },
  "lib/dokimos/store/codemap_store/_graph.py": {
-  "lines": 756
+  "lines": 754
  },
  "lib/dokimos/store/codemap_store/_graph.py::SourceGraph.get": {
   "complexity": 15,

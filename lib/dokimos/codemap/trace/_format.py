@@ -9,7 +9,7 @@ from typing import Literal
 import msgspec
 
 from dokimos.core.endpoints import declared_page_route, normalize_route
-from dokimos.core.models import Effect, Symbol
+from dokimos.core.models import Symbol
 from dokimos.core.sanitize import PRIVATE, describe_rule, evidence_text, fence, operation_kind, shown_pattern
 from dokimos.core.sanitize import shown as safe
 from dokimos.store.codemap_store import GapTier, StatusFlag
@@ -61,10 +61,6 @@ def title(item: Symbol) -> str:
 
 def format_rules(item: Symbol) -> list[str]:
     return [describe_rule(field, kind, value) for field, kind, value in item.rules]
-
-
-def has_unknown(effect: Effect) -> bool:
-    return any("?" in part.replace("??", "") for part in (effect.subject, effect.value, effect.when))
 
 
 def format_reply(

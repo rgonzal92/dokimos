@@ -189,6 +189,30 @@ def declaration(root: Path, purpose: str = "requirement", anchor: str = "Panel.t
     return file
 
 
+def test_partial_refresh_withholds_only_rules_depending_on_the_missing_source(tmp_path: Path) -> None:
+    signals(tmp_path)
+    file = declaration(tmp_path)
+    settings = tmp_path / ".dokimos/config.toml"
+    for item in (file, file.with_name("criteria.md")):
+        item.rename(tmp_path / "specs" / item.name)
+    settings.write_text(settings.read_text().replace('repo="web"', 'repo="specs"'))
+    file = tmp_path / "specs/R1.json"
+    command(tmp_path, "map", "sync")
+    approve(tmp_path, file)
+    command(tmp_path, "map", "sync")
+    for root, applies in (("api", True), ("web", False), ("specs", False)):
+        folder = tmp_path / root
+        gone = folder.rename(tmp_path / "offline")
+        command(tmp_path, "map", "sync")
+        answer = command(tmp_path, "trace", "--criterion", "R1")
+        assert f"({root}) offline" in answer
+        assert ("expected [R1" in answer) == applies
+        assert ("LatestStatus" in command(tmp_path, "context", "--no-sync", "/signals")) == applies
+        gone.rename(folder)
+        command(tmp_path, "map", "sync")
+        assert "expected [R1" in command(tmp_path, "trace", "/signals")
+
+
 def test_personal_evidence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
 ) -> None:

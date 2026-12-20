@@ -124,7 +124,12 @@ def _read(conn: sqlite3.Connection, cfg: WorkspaceConfig, q: MapQuery, started: 
     if q.mode == "impact":
         return impact_report(conn, cfg, q.target or "", q.top)
     if q.mode == "unresolved":
-        return unresolved_report(conn, cfg, q)
+        from dokimos.core.sanitize import fence
+        from dokimos.store.codemap_store import source_gaps
+
+        report = unresolved_report(conn, cfg, q)
+        gap = source_gaps(conn, cfg).get(q.source or 1)
+        return fence("Gap: " + gap) if gap else report
 
     from dokimos.codemap.trace import Budget, explain, proof
 
