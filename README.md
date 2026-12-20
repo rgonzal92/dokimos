@@ -111,13 +111,14 @@ marked `UNCONFIRMED`. After saving, the command asks you once to confirm or
 correct every suggestion. A run never passes or fails an unconfirmed case.
 
 - `/dokimos:generate-smoke PROJ-123` plans 3 to 7 core browser checks (P0–P1).
-- `/dokimos:generate-regression PROJ-123` ranks checks from P0 to P3 and keeps
-  up to 20 browser cases.
+- `/dokimos:generate-regression PROJ-123` ranks checks from P0 to P3. It starts
+  with up to 20 browser cases and can expand to 24 for distinct risks.
 
 Both accept a ticket, route, symbol, feature phrase or `--diff <base>` (for
 example, `--diff main`). The Context Packet lists Existing Tests by Page so both
-plans can focus on gaps. A Playwright title alone cannot prove coverage. Dynamic
-routes or helpers may leave tests unlisted. Plans connect each ticket claim
+plans can focus on gaps. Dokimos checks what the test actually asserts before
+claiming coverage. Dynamic routes or helpers may leave tests unlisted.
+Plans connect each ticket claim
 and affected page to a check, a reason for exclusion with evidence, or a Gap.
 A shared component alone makes a page a lead. Running selected cases still
 grades only that selection.
@@ -131,7 +132,14 @@ Run checks on staging. These use the browser and save evidence.
   case IDs to run every planned case.
 - `/dokimos:test PROJ-123` plans regression cases and runs them in one step.
   Jira access is read-only.
-- `/dokimos:bug-hunt /orders` hunts for defects on a route.
+- `/dokimos:bug-hunt /orders` hunts for defects on a route. It starts with up to
+  10 affected pages and can expand to 15 when new risks justify it.
+
+Your stated goal takes priority. Otherwise Dokimos uses the evidence for
+each check to choose between checking a rule, reproducing a symptom and
+verifying a deployed fix. If the goal is unclear, it asks about that case
+after independent checks. A ticket marked Done cannot prove deployment.
+Selecting saved cases keeps exactly those cases in scope.
 
 A UI Check can verify a live control and save screenshot and error evidence in
 one browser call. A failed check stops the remaining steps. Text checks exclude

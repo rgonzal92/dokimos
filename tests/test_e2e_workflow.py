@@ -21,6 +21,29 @@ LAUNCHER = '"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${C
 PLANNERS = ("generate-smoke", "generate-regression")
 
 
+def skill_text(name: str) -> str:
+    skills = ROOT / "skills"
+    text = (skills / name / "SKILL.md").read_text()
+    if name in PLANNERS:
+        reference = "Read and follow Generator research in `${CLAUDE_PLUGIN_ROOT}/skills/run/plan-format.md`."
+        assert reference in _step(text, 1)
+        guide = (skills / "run/plan-format.md").read_text()
+        research = guide.split("## Generator research\n", 1)[1].split("\n## ", 1)[0]
+        text = text.replace(reference, research.strip())
+    if name in ("run", "bug-hunt"):
+        reference = (
+            "   Before browser access, read and follow **Browser safety and evidence** in "
+            "`${CLAUDE_PLUGIN_ROOT}/skills/run/report.md` for the rest of step 3 and all of steps 4 and 5. "
+            "Return here for step 6. Use the launcher paths from this command."
+        )
+        assert text.count(reference) == 1
+        assert text.index("\n3. Use staging only.") < text.index(reference) < text.index("\n6. ")
+        guide = (skills / "run/report.md").read_text()
+        safety = guide.split("## Browser safety and evidence\n", 1)[1].split("\n## ", 1)[0]
+        text = text.replace(reference, safety.rstrip())
+    return text
+
+
 def test_plugin_contract(tmp_path: Path) -> None:
     plugin = ROOT / ".claude-plugin"
     manifest = msgspec.json.decode((plugin / "plugin.json").read_bytes())
@@ -75,7 +98,7 @@ def test_plugin_contract(tmp_path: Path) -> None:
     assert "doctor --jira" in setup and "usage:" in command(tmp_path, "doctor", "--jira", "--help")
     assert "Never remove a lock" in setup and "symlinks" in setup.lower()
     for skill in ("setup", "run", "bug-hunt"):
-        rules = (ROOT / "skills" / skill / "SKILL.md").read_text()
+        rules = skill_text(skill)
         assert (
             rules.index("reload_auth=false")
             < rules.index("auth status --live")
@@ -102,8 +125,11 @@ def test_plugin_contract(tmp_path: Path) -> None:
     tools: set[str] = set()
     commands = set()
     for name in (*PLANNERS, "map", "explain", "impact", "findings", "run", "bug-hunt", "test"):
-        text = (ROOT / "skills" / name / "SKILL.md").read_text()
-        assert text.startswith(f"---\nname: {name}\ndescription: ") and len(text.splitlines()) < 60
+        text = skill_text(name)
+        assert (
+            text.startswith(f"---\nname: {name}\ndescription: ")
+            and len((ROOT / "skills" / name / "SKILL.md").read_text().splitlines()) < 60
+        )
         assert "Never write to Jira" in text and "repository-wide searches" in text
         assert "PASS" in text and "FAIL" in text and "screenshot" in text and "passive" in text
         assert "acli " not in text and "mcp__" not in text
@@ -321,7 +347,7 @@ def test_setup_workspace_settings() -> None:
 
 @pytest.mark.parametrize("skill", ["run", "bug-hunt"])
 def test_browser_start_after_clear(skill: str) -> None:
-    rules = (ROOT / "skills" / skill / "SKILL.md").read_text()
+    rules = skill_text(skill)
     checks, paths = rules.split("**Recovery only.**")
     recovery, ordinary = paths.split("**Ordinary start.**")
     continuity, fresh = ordinary.split("**Default on first use or broken continuity only.**")
@@ -391,7 +417,7 @@ def test_shared_browser_guidance(tmp_path: Path) -> None:
         ):
             assert phrase in text
     for skill in ("run", "bug-hunt", "audit"):
-        rules = (ROOT / "skills" / skill / "SKILL.md").read_text()
+        rules = skill_text(skill)
         assert "Exclude `prior_activity` and Prior activity" in rules
         if skill != "audit":
             assert "fresh snapshot and verify sign-in and Agency" in rules
@@ -419,7 +445,7 @@ PLANNING = (
 
 @pytest.mark.parametrize("skill", [*PLANNERS, "bug-hunt", "run"])
 def test_planning_keeps_incomplete_evidence_visible(skill: str) -> None:
-    text = (ROOT / "skills" / skill / "SKILL.md").read_text()
+    text = skill_text(skill)
     guide = "`${CLAUDE_PLUGIN_ROOT}/skills/test/verification.md`"
     assert f"Context Packet Gaps in {guide}" in _step(text, 2 if skill == "run" else 1)
     if skill in ("run", "bug-hunt"):
@@ -428,7 +454,7 @@ def test_planning_keeps_incomplete_evidence_visible(skill: str) -> None:
 
 @pytest.mark.parametrize("skill", PLANNERS)
 def test_research_before_plan(skill: str) -> None:
-    text = (ROOT / "skills" / skill / "SKILL.md").read_text()
+    text = skill_text(skill)
     assert "disable-model-invocation: true" in text and "browser_" not in text
     saved = text.index(".dokimos/plans/")
     assert text.index(' context --no-sync "') < text.index("Trace each feature") < saved
@@ -467,7 +493,7 @@ def test_research_before_plan(skill: str) -> None:
 
 @pytest.mark.parametrize("skill", ["run", "bug-hunt"])
 def test_research_before_browser_use(skill: str) -> None:
-    text = (ROOT / "skills" / skill / "SKILL.md").read_text()
+    text = skill_text(skill)
     assert "disable-model-invocation: true" in text
     assert text.index("info_only=true") < text.index("reload_auth=false")
     info = text.index("browser_snapshot with info_only=true alone")
@@ -611,7 +637,7 @@ def _step(text: str, number: int) -> str:
 
 
 def test_ask_once_at_end() -> None:
-    run, hunt = ((ROOT / "skills" / name / "SKILL.md").read_text() for name in ("run", "bug-hunt"))
+    run, hunt = (skill_text(name) for name in ("run", "bug-hunt"))
     assert _step(run, 5) == _step(hunt, 5)
     assert _step(run, 4).splitlines()[0] == _step(hunt, 4).splitlines()[0]
     assert "Select PLANNED and UNCONFIRMED cases" in _step(run, 1)
@@ -705,7 +731,7 @@ def test_browser_case_selection() -> None:
     )
     for tag in ("`unit`", "`API`", "`manual`", "no browser slots"):
         assert tag in outside
-    assert "Never run Outside-Browser Checks" in (ROOT / "skills/run/SKILL.md").read_text()
+    assert "Never run Outside-Browser Checks" in skill_text("run")
     for risk in ("P0", "P1", "P2", "P3", "equivalence partitioning", "idempotency", "Affected Views"):
         assert risk in plan
     validation = plan.split("Before saving")[1]
@@ -745,7 +771,7 @@ def test_plan_handoff() -> None:
     assert "live effect" not in plan
     assert "asks before any Live Effect" not in plan
     assert "asks once at the end about every other Live Effect and every UNCONFIRMED case" in plan
-    test = (ROOT / "skills/test/SKILL.md").read_text()
+    test = skill_text("test")
     assert "unless a rule asks for one" not in test and "one question at the end" in test
     planning = _step(test, 3)
     assert "Ask nothing during planning" in planning and "Skip its question after saving" in planning
@@ -759,7 +785,7 @@ def test_plan_handoff() -> None:
     assert refresh.index(f'`{LAUNCHER} context "<ticket>"`') < refresh.index("Only if the command fails")
     assert f'run `{LAUNCHER} context --no-sync "<ticket>"` once' in refresh and "Gap" in refresh
     assert "skills/generate-regression/SKILL.md" in planning and "Reuse the Context Packet" in planning
-    regression = (ROOT / "skills/generate-regression/SKILL.md").read_text()
+    regression = skill_text("generate-regression")
     assert "For /dokimos:test, reuse its Context Packet and skip the lookup" in _step(regression, 1)
     assert regression.count(f"{LAUNCHER} context ") == 1
     assert "Save a new private plan" in _step(regression, 3)
@@ -826,13 +852,13 @@ def test_verification_reference() -> None:
         "never replay",
     ):
         assert phrase in guide
-    assert "For cross-view claims" in (ROOT / "skills/bug-hunt/SKILL.md").read_text()
-    assert "For every plan" in (ROOT / "skills/generate-regression/SKILL.md").read_text()
-    assert "Skip the Affected Views table" in (ROOT / "skills/generate-smoke/SKILL.md").read_text()
+    assert "For cross-view claims" in skill_text("bug-hunt")
+    assert "For every plan" in skill_text("generate-regression")
+    assert "Skip the Affected Views table" in skill_text("generate-smoke")
 
 
 def test_ticketless_expectations() -> None:
-    rules = (ROOT / "skills/bug-hunt/SKILL.md").read_text()
+    rules = skill_text("bug-hunt")
     before, after = rules.split("3. Use staging only.")
     assert "grouped question" not in rules and "Propose only sourced rules" not in rules
     for phrase in (
@@ -862,7 +888,7 @@ def test_ticketless_expectations() -> None:
     for option in ("--severity", "--endpoint", "--http-status"):
         assert option in after
     for planner in PLANNERS:
-        text = (ROOT / "skills" / planner / "SKILL.md").read_text()
+        text = skill_text(planner)
         assert "missing criteria" not in text and "before browser use" not in text
         saved = text.index(".dokimos/plans/")
         assert "Ask nothing about rules before the plan is saved" in text[:saved]
@@ -871,7 +897,7 @@ def test_ticketless_expectations() -> None:
 
 @pytest.mark.parametrize("skill", PLANNERS)
 def test_plan_before_question(skill: str) -> None:
-    text = (ROOT / "skills" / skill / "SKILL.md").read_text()
+    text = skill_text(skill)
     for old in ("Ask once for a sourced rule", "grouped question up front", "Unsourced cases stay BLOCKED"):
         assert old not in text
     rules = _step(text, 1)
@@ -1070,9 +1096,8 @@ async def test_ticket_to_reuse(tmp_path: Path) -> None:
         assert "/extra" not in brief and "StatusValidator" in brief
         payload = '{"summary":"No criteria"}'
         assert "No formal criteria" in packet(conn, cfg, "DEMO-102", fetch_ticket=fetch)
-        assert (
-            "Unsourced cases with no reasonable suggestion stay BLOCKED"
-            in (ROOT / "skills/generate-regression/SKILL.md").read_text()
+        assert "Unsourced cases with no reasonable suggestion stay BLOCKED" in skill_text(
+            "generate-regression"
         )
     async with launch(tmp_path) as client:
         await client.tool("browser_reset", reload_auth=False)
@@ -1116,7 +1141,7 @@ async def test_ticket_to_reuse(tmp_path: Path) -> None:
         # This synthetic criterion requires GraphQL evidence. No requests were observed.
         evidence = batch["evidence"]
         assert evidence["graphql_checked"] == 0 and evidence["graphql_incomplete"] == 0
-        rules = (ROOT / "skills/run/SKILL.md").read_text()
+        rules = skill_text("run")
         assert "Required missing or incomplete\nGraphQL evidence means BLOCKED" in rules
         assert "selection" in await client.tool("browser_reset", reload_auth=False)
         client.calls.clear()
@@ -1180,20 +1205,42 @@ def test_user_goals_and_rules_apply_before_suggestions_or_case_selection() -> No
     assert "Neither grants permission for a Live Effect" in plan
     assert "A command alone leaves Intent UNCONFIRMED" in plan
     for name in (*PLANNERS, "bug-hunt", "run"):
-        first = _step((skills / name / "SKILL.md").read_text(), 1)
+        first = _step(skill_text(name), 1)
         decision = "Select PLANNED" if name == "run" else "suggest"
         assert first.index("Goals and rules") < first.index(decision)
-    shortcut = (skills / "test/SKILL.md").read_text()
+    shortcut = skill_text("test")
     assert "carry each goal and rule with its source" in _step(shortcut, 4)
+
+
+def test_commands_apply_risk_selection_before_saving_or_running(tmp_path: Path) -> None:
+    guide = (ROOT / "skills/run/plan-format.md").read_text()
+    verification = (ROOT / "skills/test/verification.md").read_text()
+    for name in (*PLANNERS, "bug-hunt"):
+        selection = _step(skill_text(name), 2)
+        assert "Risk selection" in selection and "Existing Tests" in selection
+        assert "skills/run/plan-format.md" in selection and "skills/test/verification.md" in selection
+    assert "up to 24" in _step(skill_text("generate-regression"), 2)
+    assert "up to 15" in _step(skill_text("bug-hunt"), 2)
+    assert "every Intent UNCONFIRMED" not in skill_text("bug-hunt")
+    assert "UNCONFIRMED Intent for every case" not in skill_text("test")
+    assert "exact selected IDs" in _step(skill_text("run"), 1)
+    for part in ("mixed goals", "report preview --record", "no progress", "distinct risks resolved"):
+        assert part in guide
+    workspace(tmp_path)
+    example = guide.split("```json\n", 1)[1].split("\n```", 1)[0]
+    preview = command(tmp_path, "report", "preview", "--record", example)
+    assert "C1 | CHECK BEHAVIOR | unknown | selected" in preview
+    for part in ("decisive assertion", "full, partial, unrelated or unknown", "without refilling"):
+        assert part in verification
 
 
 def test_case_intent_and_comparison_evidence() -> None:
     plan = (ROOT / "skills/run/plan-format.md").read_text()
-    run = (ROOT / "skills/run/SKILL.md").read_text()
+    run = skill_text("run")
     for goal in ("REPRODUCE", "VERIFY FIX", "CHECK BEHAVIOR", "UNCONFIRMED"):
         assert goal in plan and goal in run
     for skill in ("generate-smoke", "generate-regression", "test", "run"):
-        assert "ambiguous goals" in (ROOT / f"skills/{skill}/SKILL.md").read_text()
+        assert "ambiguous goals" in skill_text(skill)
     assert "mixed tickets" in plan
     assert "legacy" in run and "on resume" in run
     assert "deployed application revision containing the fix" in run
@@ -1205,8 +1252,8 @@ def test_case_intent_and_comparison_evidence() -> None:
 
 def test_ticket_planning_checks_for_missing_views_before_selecting_cases() -> None:
     skills = ROOT / "skills"
-    shortcut = (skills / "test/SKILL.md").read_text()
-    planner = (skills / "generate-regression/SKILL.md").read_text()
+    shortcut = skill_text("test")
+    planner = skill_text("generate-regression")
     guide = (skills / "test/verification.md").read_text().split("## Missing ticket screens", 1)[1]
     assert "follow it for this ticket" in shortcut
     assert planner.index("compare each named screen and critical behavior") < planner.index(
@@ -1241,5 +1288,5 @@ def test_investigation_continues_only_a_named_gap_within_the_shared_limits() -> 
     ):
         assert phrase in guide
     for skill in ("impact", "explain"):
-        rule = (skills / skill / "SKILL.md").read_text()
+        rule = skill_text(skill)
         assert "--after" in rule and "Generation" in rule and "verification.md" in rule
