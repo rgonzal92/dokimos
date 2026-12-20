@@ -19,3 +19,12 @@ Browser passes no approvals to later clients (ADR-0002).
 This limits honest mistakes and injected instructions. It does not stop code
 running under the same account. Every new approval needs a file in personal
 storage read through `core/files.py`, never a project setting.
+
+## Personal approval for individual effects
+
+Use the same owner-only storage for `effects.allow`. Each digest covers
+one effect within a particular workspace, run, case, build, deployment,
+browser mode and declared change. A new target or changed scope needs a
+new decision. In Shared Browser the digest also binds the Snapshot,
+frame and row. The journal records the basis for each grant. A journal
+entry alone never grants permission.

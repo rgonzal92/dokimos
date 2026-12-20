@@ -41,3 +41,18 @@ settings edit. Its edit diff lets the user confirm the exact
 The agent runs as the user, so nothing can fully stop it from editing the
 settings. The settings accept only these three kinds, which limits what a wrong
 or injected edit could allow.
+
+## Record preparation and recovery
+
+Prefer a suitable existing record. When none is available, require an
+explicit designation or an agreed selection rule. Verify the original
+state and every effect before a single, named UI action. A routine save
+can also send a message. Check each effect independently and repeat the
+approval check at dispatch. Shared Browser approvals expire with the
+Snapshot so a later client cannot use them.
+
+A preparation attempt cannot establish a case verdict. Confirm the new
+state on the same record and check the conditions again for dependent
+work. If the outcome is uncertain, preserve a safe reference and show
+the outstanding cleanup. Never infer a retry or permission to undo.
+Restoration requires its own approval and a verified original change.

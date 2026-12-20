@@ -20,7 +20,7 @@ def _digest(batch: Batch, live: Live, effect: str, cfg: WorkspaceConfig) -> str:
         batch.build,
         batch.revision,
         cfg.app.base_url,
-        cfg.browser.shared,
+        (batch.snapshot_id, batch.frame, batch.row) if cfg.browser.shared else None,
         live,
         effect,
     )

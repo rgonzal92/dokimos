@@ -99,7 +99,7 @@ class Preparation(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_
         if not ID.fullmatch(self.record) or private(self.record):
             raise ValueError
         for name in (self.button, self.after):
-            if not re.fullmatch(r"[\w ./-]{1,80}", name) or private(name) or not name.strip():
+            if not re.fullmatch(r"[\w ./-]{1,80}", name) or private(name) or name != " ".join(name.split()):
                 raise ValueError
 
 
@@ -142,7 +142,7 @@ class Live(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_default
             if (
                 not re.fullmatch(r"[#.]?[a-zA-Z_][\w-]{0,79}", pair[0])
                 or not re.fullmatch(r"[\w .:/-]{1,80}", pair[1])
-                or not pair[1].strip()
+                or pair[1] != " ".join(pair[1].split())
                 or any(map(private, pair))
             ):
                 raise ValueError
