@@ -173,6 +173,75 @@ def test_single_use(capsys: pytest.CaptureFixture[str]) -> None:
     assert record(dict(kind="began", batch=token, ops=["click"], at=0)) == 1
 
 
+@pytest.mark.parametrize("intent", ["VERIFY FIX", "UNCONFIRMED"])
+def test_verify_fix_requires_deployment_before_action(
+    intent: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    case = dict(id="C0", intent=intent, criteria=["AC1"], pages=["/items"], prerequisites=[])
+    assert record(start() | dict(cases=[case], selected=["C0"])) == 0
+    decision = dict(
+        kind="decision",
+        case="C0",
+        attempt=1,
+        rule="Current",
+        verified=True,
+        authorized=True,
+        note="Ticket Done, fix deployed",
+        source="User",
+        expected="Open visible",
+        deployment_fix="TEST-1",
+        confirmed_intent="VERIFY FIX" if intent == "UNCONFIRMED" else None,
+    )
+    batch = dict(kind="batch", case="C0", attempt=1, revision="abc", record="item1")
+    assert record(decision | dict(rule="Prerequisite", verified=False)) == 0
+    assert record(batch | dict(revision="pending")) == 0
+    assert record(decision | dict(attempt=2)) == 0
+    assert record(batch | dict(attempt=2)) == 1
+    assert "VERIFY FIX" in capsys.readouterr().err
+
+
+def test_verify_fix_checks_the_current_target() -> None:
+    from dokimos.store import db
+
+    Path(".dokimos/config.toml").write_text('[app]\nbase_url="https://app.example.test"\n')
+    case = dict(id="C0", intent="VERIFY FIX", criteria=["AC1"], pages=["/items"], prerequisites=[])
+    assert record(start() | dict(cases=[case], selected=["C0"], started_ms=0)) == 0
+    deployment = dict(
+        source="user",
+        observed_ms=db.now_ms(),
+        component="web",
+        environment="https://app.example.test",
+        correction="TEST-1",
+        revision="abc",
+    )
+    decision = dict(
+        kind="decision",
+        case="C0",
+        rule="Current",
+        verified=True,
+        authorized=True,
+        note="User verified deployment",
+        source="User",
+        expected="Open visible",
+        deployment_fix="TEST-1",
+    )
+    batch = dict(kind="batch", case="C0", revision="abc", record="item1")
+    assert record(decision | dict(attempt=1, deployment=deployment)) == 0
+    assert record(batch | dict(attempt=1)) == 0
+    assert record(batch | dict(attempt=1, revision="next")) == 1
+    mismatches: list[dict[str, object]] = [
+        dict(environment="https://other.example.test"),
+        dict(observed_ms=1),
+        dict(observed_ms=2**62),
+        dict(component=""),
+        dict(correction="TEST-2"),
+        dict(revision="pending"),
+    ]
+    for attempt, fields in enumerate(mismatches, 2):
+        assert record(decision | dict(attempt=attempt, deployment=deployment | fields)) == 0
+        assert record(batch | dict(attempt=attempt, revision=fields.get("revision", "abc"))) == 1
+
+
 def test_scope_gaps(capsys: pytest.CaptureFixture[str]) -> None:
     assert (
         record(
