@@ -101,7 +101,8 @@ async def verify(
                 raise ValueError
             if live.prepare and not result:
                 await _needed(component, live, batch, step)
-        if step.op == "click" and not await ready_to_click(view, step):
+        shared = bool(live.prepare and live.prepare.shared)
+        if step.op == "click" and not await ready_to_click(view, step, shared=shared):
             raise ValueError
     except (Error, ValueError):
         raise Unavailable("Live Prerequisite missing, ambiguous or stale. Recheck this case.") from None
