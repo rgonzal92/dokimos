@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from time import monotonic_ns
 from typing import get_args, get_type_hints
+from urllib.parse import parse_qsl, urlsplit
 
 import msgspec
 from playwright.async_api import Page
@@ -13,16 +14,31 @@ from playwright.async_api import Page
 from dokimos.browser._checkpoint import Checkpoint
 from dokimos.browser._refs import REF_TOKEN, qualify
 from dokimos.core.build import running_build
+from dokimos.core.config import WorkspaceConfig
 from dokimos.core.models import Act, MacroStep, Outcome, StepResult, opt_str
 from dokimos.core.report import BATCH_PREFIX, READ_ONLY, batch_id, journal
 from dokimos.core.run_events import Batch, Began, Decision, Event, Fault, Live, Observation
-from dokimos.core.sanitize import mask
+from dokimos.core.sanitize import mask, private
 from dokimos.store import db
 
 _ROLES = get_args(get_type_hints(Page.get_by_role)["role"])
 _SAFE_CSS = re.compile(
     r"""(?:[.\w#* ,+~-]|>(?!>)|\[(?:data-[\w-]+|id|name|class|type|role|aria-label)(?:=[\w."'-]+)?\])+"""
 )
+
+
+def query_keys(url: str, cfg: WorkspaceConfig) -> tuple[str, ...] | msgspec.UnsetType:
+    if not cfg.app.allowed(url):
+        return msgspec.UNSET
+    query = urlsplit(url).query
+    if len(query) > 8192:
+        return msgspec.UNSET
+    keys = {
+        key
+        for key, _ in parse_qsl(query, keep_blank_values=True)
+        if re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,49}", key) and not private(key) and mask(key) == key
+    }
+    return tuple(sorted(keys)) or msgspec.UNSET
 
 
 def parse_selector(target: str, checking: bool) -> tuple[str, str]:
@@ -160,6 +176,16 @@ def _batch_error(began: Began, decision: Decision, result: StepResult, recovery:
 
 
 def _request(cmd: Act, batch: Batch, d: Decision) -> tuple[Act, Live | None]:
+    if v := batch.visit:
+        live = msgspec.structs.replace(v.live, flags=(*v.live.flags, (v.selector, str(v.number))))
+        expected = [
+            MacroStep("goto", live.route.replace(":id", str(v.number))),
+            MacroStep("wait", "css:" + live.ready[0]),
+            MacroStep("check", "css:" + v.selector, f"text={v.number}"),
+        ]
+        if cmd != Act(expected, cmd.run_id, screenshot=True) or validate_act(cmd):
+            raise ValueError
+        return cmd, live
     plan = d.intermittent
     if not plan:
         return cmd, d.live

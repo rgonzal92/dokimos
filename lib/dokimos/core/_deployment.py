@@ -1,9 +1,11 @@
+import time
 from dataclasses import dataclass, field
 
 from dokimos.core import SettingsError
 from dokimos.core.build import running_build
 from dokimos.core.config import load_config
 from dokimos.core.run_events import (
+    UNKNOWN_REVISIONS,
     Assessment,
     Batch,
     Began,
@@ -37,6 +39,49 @@ def bind(event: Batch | Began, case: Case, rollout: Rollout | None) -> None:
             event.components = dict(zip(case.dependencies, rollout.revisions(case), strict=False))
     elif event.binding.environment != target:
         raise SettingsError("Target environment changed. Recheck Deployment Evidence.")
+
+
+def check(events: list[Event], event: Batch | Began, active: Decision, case: Case, start: Start) -> None:
+    batch = event.binding if isinstance(event, Began) else event
+    if batch.visit:
+        arrival(events, event, active, case)
+    if active.rule == "Prerequisite":
+        return
+    rollout = next((e for e in reversed(events) if isinstance(e, Rollout)), None)
+    if rollout or active.deployment or active.conditions and active.checkpoint:
+        bind(event, case, rollout)
+    if not permits(start, case, active, batch, time.time_ns() // 1_000_000, rollout):
+        raise SettingsError(
+            "Check current Deployment Evidence and conditions. VERIFY FIX needs a linked correction."
+        )
+
+
+def arrival(events: list[Event], event: Batch | Began, d: Decision, case: Case) -> None:
+    batch = event.binding if isinstance(event, Began) else event
+    visit = batch.visit
+    if (
+        not visit
+        or d.rule != "Prerequisite"
+        or d.live
+        or d.general
+        or d.deployment
+        or d.source != "User this run"
+        or d.confirmed_intent
+        or d.deployment_fix
+        or d.expected != "Open " + visit.live.route.replace(":id", str(visit.number))
+        or case.intent != "CHECK BEHAVIOR"
+        or case.transition
+        or case.dependencies
+        or case.pages != [visit.live.route]
+        or batch.revision.lower() in UNKNOWN_REVISIONS
+        or d.revision
+        and d.revision != batch.revision
+        or not visit.live.release
+        or visit.live.release[1] != batch.revision
+        or any(isinstance(e, Rollout) for e in events)
+    ):
+        raise ValueError
+    bind(event, case, None)
 
 
 def permits(

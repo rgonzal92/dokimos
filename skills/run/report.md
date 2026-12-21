@@ -12,6 +12,7 @@ Use JSON escape `\u0027` for apostrophes. Never include secrets, personal data,
 field values or raw traffic. Keep each entry under 64 KiB and the run under 4 MiB. Stop immediately on
 write failure. Never edit the record directly.
 
+For designated numeric record visits or independent same-row cases with visible release evidence, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/verified.md` before using shortcuts.
 For protected cases, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/protected.md` before start and use its live markers throughout.
 For a Trusted Jira Criterion or General QA Requirement, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/authority.md` before start, decision or assessment. Never repeat the save.
 For VERIFY FIX, multiple components, possible resume or a deployment change, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/deployment.md` before start or continuing. Pause on any change. Require current linked proof.

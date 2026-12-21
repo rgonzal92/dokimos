@@ -161,6 +161,7 @@ class Live(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_default
     settings: tuple[Marker, ...] = ()
     comparison: tuple[Marker, Marker, Marker] | None = None
     prepare: Preparation | None = None
+    release: Marker | None = None
 
     def component(self) -> tuple[Marker, ...]:
         return (self.ready, *self.flags, *self.settings, *(self.comparison or ()))
@@ -212,6 +213,8 @@ class Live(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_default
         if self.comparison and self.comparison[0][1] == self.comparison[1][1]:
             raise ValueError
         pairs = [self.account, self.agency, self.role, *self.component(), *self.row()]
+        if self.release:
+            pairs.append(self.release)
         if len(pairs) > 20 or len({p[0] for p in pairs}) != len(pairs):
             raise ValueError
         for pair in pairs:
@@ -390,12 +393,22 @@ class Assessment(_AttemptEvent, tag="assessment"):
             raise ValueError
 
 
+class Visit(msgspec.Struct, forbid_unknown_fields=True, omit_defaults=True):
+    live: Live
+    number: int
+    selector: str
+    example: int
+    frame: str = ""
+    generation: int = 0
+
+
 class Batch(_AttemptEvent, tag="batch"):
     revision: str
     record: str
     batch: str = ""
     build: str = ""
     graphql_required: bool = False
+    visit: Visit | None = None
     environment: str = ""
     snapshot_id: str = ""
     row: str = ""

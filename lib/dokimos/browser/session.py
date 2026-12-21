@@ -3,25 +3,24 @@
 from __future__ import annotations
 
 import asyncio
-import re
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, suppress
-from urllib.parse import parse_qsl, urljoin, urlsplit
+from urllib.parse import urlsplit
 
 import msgspec
 from playwright.async_api import Error, Page
 from playwright.async_api import TimeoutError as BrowserTimeout
 
-from dokimos.browser import _prerequisites, auth, locators
-from dokimos.browser._act import record_batch, save_png, validate_act
+from dokimos.browser import _navigation, _prerequisites, auth, locators
+from dokimos.browser._act import query_keys, record_batch, save_png, validate_act
 from dokimos.browser._checkpoint import Checkpoint
 from dokimos.browser.monitors import Monitor
 from dokimos.browser.snapshot import Snapshot as View
 from dokimos.core.config import FieldRule, WorkspaceConfig, load_config
 from dokimos.core.models import Act, MacroStep, Outcome, Snapshot, StepResult, opt_str
 from dokimos.core.run_events import Batch, Live
-from dokimos.core.sanitize import fence, mask, private
+from dokimos.core.sanitize import fence, mask
 from dokimos.store import db
 from dokimos.store import navigation as nav
 
@@ -231,7 +230,28 @@ class LivePage:
             return result, "preflight" if safe else None
         if cmd.steps[0].op == "field_state":
             return await self._observe(cmd.steps[0]), None
-        return await self._execute(cmd, batch, live, requested=requested)
+        result, recovery = await self._execute(cmd, batch, live, requested=requested)
+        if live and live.release and batch and (result.ok or result.check_failed is True):
+            return await self._confirmed(cmd, batch, live, result)
+        return result, recovery
+
+    async def _confirmed(
+        self, cmd: Act, batch: Batch, live: Live, result: StepResult
+    ) -> tuple[StepResult, str | None]:
+        try:
+            await self._check_page()
+            await _prerequisites.verify_session(self._view, live, self.cfg, self._load_cfg)
+            if batch.visit:
+                await _prerequisites.arrival(self._view, self.conn, batch, live, "check")
+            else:
+                await _prerequisites.verify(
+                    self._view, live, batch, cmd.steps[-1], self._current_location()[1]
+                )
+            return result, None
+        except (ValueError, Error):
+            return msgspec.structs.replace(
+                result, ok=False, check_failed=msgspec.UNSET, error="Identity lost at capture. Stop."
+            ), "safety"
 
     async def _control(
         self, step: MacroStep, route: str | None, page_id: int, *, proof: bool
@@ -296,52 +316,16 @@ class LivePage:
                 return await asyncio.to_thread(save_png, run_id, "fail" if error else "step", png)
         return None
 
-    async def _history_action(self, op: str) -> None:
-        destination = self.page.url
-        if op == "back":
-            cdp = await self.page.context.new_cdp_session(self.page)
-            try:
-                history = await cdp.send("Page.getNavigationHistory", timeout=4000)
-            finally:
-                await cdp.detach()
-            index = history["currentIndex"]
-            destination = history["entries"][index - 1]["url"] if index else ""
-        if not self.cfg.app.allowed(destination):
-            raise ValueError("Navigation blocked. Destination must be inside the configured application.")
-        await self._check_page()
-        if op == "back":
-            await self.page.go_back(wait_until="domcontentloaded")
-        else:
-            await self.page.reload(wait_until="domcontentloaded")
-
-    def _query_keys(self) -> tuple[str, ...] | msgspec.UnsetType:
-        if not self.cfg.app.allowed(self.page.url):
-            return msgspec.UNSET
-        query = urlsplit(self.page.url).query
-        if len(query) > 8192:
-            return msgspec.UNSET
-        keys = {
-            key
-            for key, _ in parse_qsl(query, keep_blank_values=True)
-            if re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,49}", key) and not private(key) and mask(key) == key
-        }
-        return tuple(sorted(keys)) or msgspec.UNSET
-
     async def _run_step(
-        self, step: MacroStep, route: str | None, page_id: int, values: list[str], *, proof: bool
+        self, step: MacroStep, route: str | None, page_id: int, values: list[str], proof: bool, visit: bool
     ) -> tuple[str | None, str | None]:
         val, scope = opt_str(step.value), opt_str(step.scope)
         if step.op == "scroll":
             await self._view.scroll(scope)
         elif step.op == "goto":
-            dest = urljoin(
-                self.cfg.app.base_url if self.page.url == "about:blank" else self.page.url, step.target or ""
-            )
-            if not step.target or not self.cfg.app.allowed(dest):
-                raise ValueError("Navigation blocked. Use a configured application URL.")
-            await self.page.goto(dest, wait_until="domcontentloaded")
+            await _navigation.goto(self.page, self.cfg, step.target, visit)
         elif step.op in ("back", "reload"):
-            await self._history_action(step.op)
+            await _navigation.history(self.page, self.cfg, step.op, self._check_page)
         elif step.op == "eval":
             script = val or step.target
             if not script:
@@ -382,12 +366,15 @@ class LivePage:
                 await self._view.validate([step])
                 if live:
                     await _prerequisites.verify_session(self._view, live, self.cfg, self._load_cfg)
-            if live and batch:
+            if batch and batch.visit and live:
+                await _prerequisites.arrival(self._view, self.conn, batch, live, step.op)
+            elif live and batch:
                 await _prerequisites.verify(self._view, live, batch, step, route)
 
         async def run_steps() -> None:
             nonlocal completed, failure, error
             _, route, page_id = self._current_location()
+            visit = bool(batch and batch.visit)
             try:
                 for position, step in enumerate(cmd.steps, 1):
                     if completed or live:
@@ -395,9 +382,8 @@ class LivePage:
                     await self._check_page()
                     self._monitor.phase = f"step {position}, action may have run"
                     proof = requested and position == len(cmd.steps)
-                    outcome, intent = await self._run_step(
-                        step, route, 0 if live else page_id, values, proof=proof
-                    )
+                    page_id = 0 if live and not visit else page_id
+                    outcome, intent = await self._run_step(step, route, page_id, values, proof, visit)
                     if outcome and intent:
                         cache.append((position, outcome, mask(intent)))
                     if not cmd.burst:
@@ -487,7 +473,7 @@ class LivePage:
             cache=tuple(cache),
             snapshot=snap_text,
             check_failed=failure is locators.CheckFailed or msgspec.UNSET,
-            query_keys=self._query_keys() if url and not self.expired else msgspec.UNSET,
+            query_keys=query_keys(self.page.url, self.cfg) if url and not self.expired else msgspec.UNSET,
         )
         if failure is _prerequisites.WaitTimeout:
             recovery = "wait_timeout"

@@ -85,6 +85,13 @@ def _rule(database: Path, start: Start, events: list[Event], event: Review) -> N
 def review(database: Path, events: list[Event], event: Input) -> None:
     if not events or not isinstance(events[0], Start):
         return
+    if isinstance(event, Batch) and event.visit:
+        from dokimos.store.navigation import verify_route
+
+        if event.visit.generation:
+            raise ValueError
+        with db.snapshot(database) as conn:
+            event.visit.generation = verify_route(conn, event.visit, load_config().app.base_url)
     if isinstance(event, Review) and event.source == "rule":
         _rule(database, events[0], events, event)
     if isinstance(event, (Decision, Batch, Assessment)):
