@@ -259,3 +259,53 @@ def test_distinct_specs_get_room_before_repeating_titles(tmp_path: Path) -> None
         result = packet(conn, cfg, "/orders")
     assert "a.spec.ts — order a" in result and "z.spec.ts — order e" in result
     assert "order b" not in result and " …" in result
+
+
+def test_saved_context_cites_current_test_declaration_across_roots(tmp_path: Path) -> None:
+    from dokimos.surface.context_packet import saved_context
+
+    cfg = workspace(tmp_path)
+    spec = tmp_path / "specs/main.spec.ts"
+    source = "test('show orders', async ({page}) => page.goto('/orders'))\n"
+    spec.write_text("\n" + source)
+    (tmp_path / "web/main.spec.ts").write_text(source)
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        result = saved_context(conn, cfg, "/orders")
+        assert "specs:main.spec.ts:2" in result and "web:main.spec.ts:1" in result
+        spec.write_text("\n\n" + source)
+        sync_repos(conn, cfg.repos)
+        result = saved_context(conn, cfg, "/orders")
+        assert "specs:main.spec.ts:3" in result and "specs:main.spec.ts:2" not in result
+        assert str(tmp_path) not in result
+
+
+def test_legacy_locations_need_refresh_and_keep_count(tmp_path: Path) -> None:
+    from dokimos.surface.context_packet import saved_context
+
+    cfg = workspace(tmp_path)
+    (tmp_path / "specs/main.spec.ts").write_text("test('list',async()=>page.goto('/orders'))")
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        page = conn.execute("SELECT page_id FROM pages WHERE route_pattern='/orders'").fetchone()[0]
+        with conn:
+            db.put(conn, f"spec_tests:{page}", '[1,[["main.spec.ts","list"]]]')
+            db.put(conn, "test_extraction", '{"revision":10}')
+        old = saved_context(conn, cfg, "/orders")
+        assert "Existing Tests (1) main.spec.ts — list" in old and "specs:main.spec.ts:1" not in old
+        sync_repos(conn, cfg.repos)
+        assert "specs:main.spec.ts:1" in saved_context(conn, cfg, "/orders")
+
+
+def test_focused_lookup_can_omit_long_titles_without_losing_locations(tmp_path: Path) -> None:
+    from dokimos.surface.context_packet import saved_context
+
+    cfg = workspace(tmp_path)
+    for name in ["alpha", "beta", "gamma"]:
+        (tmp_path / f"specs/{name}.spec.ts").write_text(f"test('{'界' * 125}',async()=>page.goto('/orders'))")
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        result = saved_context(conn, cfg, "/orders")
+    assert result.count("[title omitted]") >= 3 and "界" not in result
+    for name in ["alpha", "beta", "gamma"]:
+        assert f"specs:{name}.spec.ts:1 @" in result

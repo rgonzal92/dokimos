@@ -123,9 +123,10 @@ def _constants(root: SgNode) -> Constants:
 
 
 class _Test:
-    def __init__(self, title: str, constants: Constants, imports: Methods):
+    def __init__(self, title: str, constants: Constants, imports: Methods, line: int):
         path = re.search(r"(?:^|[\s=(\"'])(?:~|[A-Za-z]:|\.\.?)?/[^/\s]+/", title)
         self.title = "[withheld]" if path or private(title) else mask(" ".join(title.split()))
+        self.line = line
         self.constants = constants
         self.imports = imports
         self.routes: dict[str, str] = {}
@@ -151,7 +152,7 @@ class _Test:
             return
         if path.startswith("/") and mask(path) == path and not private(path):
             self.routes[page] = path
-            self.seeds.append((path, self.title))
+            self.seeds.append((path, (self.title, self.line)))
 
     def origin(self, receiver: str) -> tuple[str, str]:
         decl = self.constants.get((self.block, receiver))
@@ -314,7 +315,7 @@ def extract(root: SgNode, imports: Methods) -> tuple[store.Seeds, int]:
         args = _args(call)
         block = _body(call)
         if block and args:
-            test = _Test(_quoted(args[0]), constants, imports)
+            test = _Test(_quoted(args[0]), constants, imports, call.range().start.line + 1)
             for scope, setup in hooks:
                 if not scope or scope in call.ancestors():
                     test.run(setup)

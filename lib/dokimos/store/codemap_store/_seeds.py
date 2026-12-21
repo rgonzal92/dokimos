@@ -12,7 +12,7 @@ from dokimos.store import codemap_store as store
 from dokimos.store import db
 from dokimos.store import navigation as nav
 
-type Seeds = list[tuple[str, Locator | str]]
+type Seeds = list[tuple[str, Locator | str | tuple[str, int]]]
 
 
 def _retire(conn: sqlite3.Connection) -> None:
@@ -37,19 +37,23 @@ type Candidates = dict[tuple[int, str], set[Locator]]
 
 def _specs(conn: sqlite3.Connection, stamp: int, candidates: Candidates) -> None:
     pages: dict[str, tuple[str, int]] = {}
-    tests: dict[int, set[tuple[str, str]]] = defaultdict(set)
+    tests: dict[int, set[nav.Spec]] = defaultdict(set)
     conn.execute("DELETE FROM meta WHERE key GLOB 'spec_tests:*'")
-    sql = "SELECT rel_path,module_json FROM indexed_files WHERE module_json LIKE '[%' ORDER BY 1"
-    for file, raw in conn.execute(sql):
+    sql = """SELECT rel_path,module_json,repo_id,blake3_hash
+             FROM indexed_files WHERE module_json LIKE '[%' ORDER BY 1"""
+    for file, raw, repo, digest in conn.execute(sql):
         for path, locator in msgspec.json.decode(raw, type=Seeds):
             if path not in pages:
                 if (route := nav.mapped_route(conn, path)) is None:
                     continue
                 pages[path] = route, nav.ensure_page(conn, route)
             route, page_id = pages[path]
-            if isinstance(locator, str):
-                if locator:
-                    tests[page_id].add((shown(file), locator))
+            if isinstance(locator, (str, tuple)):
+                title, line = (locator, 0) if isinstance(locator, str) else locator
+                if title:
+                    tests[page_id].add(
+                        nav.Spec(shown(file), evidence_text(title), shown(repo), line, digest[:16])
+                    )
                 conn.execute(
                     "INSERT OR IGNORE INTO route_samples VALUES(?,?,'playwright',?)",
                     (route, path, stamp),
@@ -59,11 +63,10 @@ def _specs(conn: sqlite3.Connection, stamp: int, candidates: Candidates) -> None
     for page_id, links in tests.items():
         pairs = []
         room = 4096
-        for file, title in sorted(links):
-            title = evidence_text(title)
-            size = len(msgspec.json.encode((file, title))) + 1
-            if size <= room and len(title.encode()) <= nav.TEST_PREVIEW:
-                pairs.append((file, title))
+        for link in sorted(links):
+            size = len(msgspec.json.encode(link)) + 1
+            if size <= room and len(link.title.encode()) <= nav.TEST_PREVIEW:
+                pairs.append(link)
                 room -= size
         store._write_meta_json(conn, f"spec_tests:{page_id}", (len(links), pairs))
 
