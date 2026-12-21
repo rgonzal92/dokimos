@@ -181,8 +181,10 @@ unambiguous historical answer can be corrected this way.
 
 An incidental visit is a prerequisite. Its typed record, current declared
 route and example, top-level identity, visible deployment and destination
-must agree before relying on arrival. Keep current Playwright examples
-when the browser revisits them. Source refresh retires those examples.
+must agree before relying on arrival. A browser visit can replace the source
+label on a route sample. In that case require a matching example from the
+current indexed tests. Losing the source disables the shortcut while
+preserving the ordinary browser history.
 A visit never supplies a business verdict.
 
 For two or three independent current user rules on one verified row,

@@ -45,6 +45,10 @@ def mapped(conn: sqlite3.Connection, chain: str = "") -> None:
         conn.execute("INSERT OR IGNORE INTO repos(repo_id,root,role) VALUES('web','.','frontend')")
         conn.execute("INSERT OR IGNORE INTO indexed_files VALUES('web','a.ts','hash','ts',1,NULL)")
         conn.execute("INSERT OR IGNORE INTO code_nodes VALUES (1,'web','a.ts','component','Items','',1,NULL)")
+        conn.execute(
+            """INSERT OR REPLACE INTO indexed_files VALUES(
+            'web','items.spec.ts','hash','ts',1,'[["/items/1042",["Detail page",1]]]')"""
+        )
         page = navigation.ensure_page(conn, ROUTE)
         conn.execute("INSERT OR IGNORE INTO page_nodes VALUES(?,1)", (page,))
         conn.execute("UPDATE pages SET frame_chain=? WHERE page_id=?", (chain, page))
@@ -222,4 +226,5 @@ async def test_no_caller_supplied_destination_or_unverified_sample(
     assert record(BATCH | dict(visit=VISIT), run) == 1
     conn.execute("DELETE FROM page_nodes WHERE page_id=?", (literal,))
     conn.execute("UPDATE route_samples SET source='browser'")
+    conn.execute("UPDATE indexed_files SET module_json=NULL WHERE rel_path='items.spec.ts'")
     assert record(BATCH | dict(visit=VISIT), run) == 1
