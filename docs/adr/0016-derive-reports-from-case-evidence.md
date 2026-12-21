@@ -161,3 +161,18 @@ has the same result and state, retain the first and final original
 images. Keep the preceding clean image when a run stops early, plus
 the distinct states and any failure images that are safe to capture.
 Visual checks keep every capture.
+
+## Amendment on corrections
+
+An opening question or gap is identified by its list and position in the run.
+A verified observation can answer only an explicitly designated observation
+for that case. The required role and Agency need an applicable rule or an
+explicit current answer. The agent must check user attribution against the
+conversation. The journal cannot authenticate a quoted answer. Resolving
+an item never grants permission or changes case evidence.
+
+Append a correction against the current resolution entry under the journal
+lock. Keep both records. Reopening a required condition pauses dependent
+work pending an answer and fresh decision. A later answer must reference
+the correction. Older text-only resolutions remain readable. Only an
+unambiguous historical answer can be corrected this way.

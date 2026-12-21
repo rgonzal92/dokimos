@@ -7,7 +7,7 @@ from pathlib import Path
 from dokimos.core import SettingsError
 from dokimos.core.config import load_config
 from dokimos.core.report import same_attempt
-from dokimos.core.run_events import Assessment, Batch, Case, Decision, Event, Input, Start
+from dokimos.core.run_events import Assessment, Batch, Case, Decision, Event, Input, Review, Start
 from dokimos.store import db
 
 
@@ -67,19 +67,41 @@ def _jira_gap(start: Start, case: Case, decision: Decision) -> str:
     return "Jira criterion or its sources changed. Review the original case."
 
 
-def review(database: Path, events: list[Event], event: Input) -> None:
-    if not events or not isinstance(events[0], Start) or not isinstance(event, (Decision, Batch, Assessment)):
+def _rule(database: Path, start: Start, events: list[Event], event: Review) -> None:
+    key = start.requirements.get(event.item)
+    case = next((c for c in start.cases if c.id == key), None)
+    rule = next((e for e in reversed(events) if isinstance(e, Decision) and e.case == key), None)
+    if not rule or not case or rule.rule != "Current" or not rule.verified:
+        raise ValueError
+    if event.evidence != rule.expected or event.reference != rule.source:
+        raise ValueError
+    if rule.general and current(database, case, rule):
         return
+    if rule.source.startswith("jira https://") and not _jira_gap(start, case, rule):
+        return
+    raise SettingsError("Current approved source required for this item.")
+
+
+def review(database: Path, events: list[Event], event: Input) -> None:
+    if not events or not isinstance(events[0], Start):
+        return
+    if isinstance(event, Review) and event.source == "rule":
+        _rule(database, events[0], events, event)
+    if isinstance(event, (Decision, Batch, Assessment)):
+        _check(database, events[0], events, event)
+
+
+def _check(database: Path, start: Start, events: list[Event], event: Decision | Batch | Assessment) -> None:
     if isinstance(event, (Batch, Assessment)):
         prior = (e for e in reversed(events) if isinstance(e, Decision) and same_attempt(e, event))
         active = next(prior, None)
     else:
         active = event
-    case = next((c for c in events[0].cases if c.id == event.case), None)
-    if not active or not case or event.case not in events[0].selected:
+    case = next((c for c in start.cases if c.id == event.case), None)
+    if not active or not case or event.case not in start.selected:
         return
     if re.search(r"(?i)\bjira\b", active.source):
-        gap = _jira_gap(events[0], case, active)
+        gap = _jira_gap(start, case, active)
     elif active.general and (
         active.rule != "Current"
         or not current(database, case, active)
