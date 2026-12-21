@@ -25,17 +25,13 @@
  "lib/dokimos/browser/shared/protocol.py::Client.call": {
   "complexity": 15
  },
- "lib/dokimos/codemap/csharp.py::extract": {
-  "complexity": 23,
-  "lines": 118
- },
  "lib/dokimos/codemap/graphql.py::extract": {
   "complexity": 12,
   "lines": 52
  },
  "lib/dokimos/codemap/sync.py::sync_repos": {
-  "complexity": 38,
-  "lines": 194,
+  "complexity": 35,
+  "lines": 181,
   "params": 7
  },
  "lib/dokimos/codemap/trace/__init__.py::_execute": {
@@ -46,11 +42,11 @@
   "params": 7
  },
  "lib/dokimos/codemap/trace/_explain.py": {
-  "lines": 902
+  "lines": 896
  },
  "lib/dokimos/codemap/trace/_explain.py::_Explanation._collect": {
-  "complexity": 34,
-  "lines": 137
+  "complexity": 31,
+  "lines": 130
  },
  "lib/dokimos/codemap/trace/_explain.py::_Explanation.expand": {
   "complexity": 21,
@@ -92,7 +88,7 @@
  },
  "lib/dokimos/codemap/ts/_behavior.py::called": {
   "complexity": 14,
-  "lines": 54,
+  "lines": 53,
   "params": 7
  },
  "lib/dokimos/codemap/ts/_behavior.py::conditions": {
@@ -106,15 +102,15 @@
   "lines": 43
  },
  "lib/dokimos/codemap/ts/_extract.py": {
-  "lines": 588
+  "lines": 555
  },
  "lib/dokimos/codemap/ts/_extract.py::extract_root": {
   "complexity": 25,
   "lines": 92
  },
  "lib/dokimos/codemap/ts/_extract.py::extract_root.walk": {
-  "complexity": 86,
-  "lines": 349,
+  "complexity": 83,
+  "lines": 323,
   "params": 13
  },
  "lib/dokimos/codemap/ts/_modules.py": {
@@ -146,7 +142,7 @@
   "complexity": 11
  },
  "lib/dokimos/store/codemap_store/__init__.py": {
-  "lines": 1495
+  "lines": 1478
  },
  "lib/dokimos/store/codemap_store/__init__.py::_candidates": {
   "complexity": 11
@@ -179,7 +175,7 @@
  },
  "lib/dokimos/store/codemap_store/__init__.py::commit_sync": {
   "complexity": 15,
-  "lines": 115,
+  "lines": 114,
   "params": 7
  },
  "lib/dokimos/store/codemap_store/__init__.py::load_sync_cursor": {
@@ -223,11 +219,11 @@
   "lines": 54
  },
  "lib/dokimos/surface/cli.py::_parser": {
-  "lines": 75
+  "lines": 72
  },
  "lib/dokimos/surface/cli.py::main": {
   "complexity": 20,
-  "lines": 68
+  "lines": 67
  },
  "lib/dokimos/surface/context_packet.py::_render": {
   "params": 9

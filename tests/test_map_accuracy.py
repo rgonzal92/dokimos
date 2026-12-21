@@ -401,8 +401,10 @@ def test_route_label_and_deadline_continuation(tmp_path: Path, command: Callable
 def test_dynamic_json_and_png_use_the_asset_inventory(tmp_path: Path, command: Callable[..., str]) -> None:
     workspace(tmp_path)
     web = tmp_path / "web"
+    (web / "Emblem.svg").write_text("unindexed art")
     (web / "routes.tsx").write_text("""import logo from './logo.png'
-async function load(){return [logo, await import('./Schema'), await import('./Schema.json'),
+import emblem from './Emblem.svg?raw'
+async function load(){return [emblem,logo, await import('./Schema'), await import('./Schema.json'),
                              await import('./Missing'), await import(source)]}""")
     schema = web / "Schema.json"
     logo = web / "logo.png"
@@ -411,8 +413,10 @@ async function load(){return [logo, await import('./Schema'), await import('./Sc
     args = ("map", "unresolved", "--source", "1", "--files", "--details", "--reason")
     for flags in [(), (), ("--full",)]:
         text = command(tmp_path, "map", "sync", *flags)
-        assert "unresolved=3 (asset import)" in text and "unresolved=1 (nonliteral import)" in text
+        assert "Note: Source 1 assets not indexed=4" in text and "asset import" not in text
+        assert "unresolved=2 alias=0 warnings=2" in text and "unresolved=1 (nonliteral import)" in text
         assets = command(tmp_path, *args, "asset import")
+        assert "Emblem.svg" in assets and "unindexed art" not in assets
         assert "Schema#" in assets and "Schema.json#*" in assets and "logo.png#logo" in assets
         missing = command(tmp_path, *args, "no local target")
         assert "Missing#" in missing and "Schema" not in missing and "logo.png" not in missing

@@ -39,10 +39,16 @@ class App(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
             if not parts.hostname or parts.path or parts.port == 0:
                 raise ValueError("Expected a hostname with an optional port")
 
+        base = url.netloc if url.port else url.netloc + (":443" if url.scheme == "https" else ":80")
+        if any(_matches("//" + host, self.auth_hosts) for host in (base, *self.allowed_hosts)) or any(
+            _matches("//" + host, self.allowed_hosts) for host in self.auth_hosts
+        ):
+            raise ValueError("Keep auth_hosts separate from base_url and allowed_hosts.")
+
     def signing_in(self, url: str) -> bool:
         return _matches(url, self.auth_hosts)
 
-    def allowed(self, url: str) -> bool:
+    def allowed(self, url: str, *, base_only: bool = False) -> bool:
         if "\\" in url or any(ord(ch) <= 32 for ch in url):
             return False
         try:
@@ -55,7 +61,7 @@ class App(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
                 and target.hostname == base.hostname
                 and (target.port if target.port is not None else default) == (base.port or default)
             )
-            return not self.signing_in(url) and (same or _matches(url, self.allowed_hosts))
+            return not self.signing_in(url) and (same or not base_only and _matches(url, self.allowed_hosts))
         except ValueError:
             return False
 
@@ -144,6 +150,17 @@ class KnowledgeInput(msgspec.Struct, frozen=True, forbid_unknown_fields=True, om
     source_repo: str = ""
 
 
+class MapSettings(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    permission_helpers: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if len(self.permission_helpers) > 16 or any(
+            not re.fullmatch(r"[a-zA-Z_$][a-zA-Z0-9_$*]{0,63}", p) or p.count("*") > 1
+            for p in self.permission_helpers
+        ):
+            raise ValueError("Expected up to 16 helper names with at most one wildcard each.")
+
+
 class WorkspaceConfig(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     app: App
     browser: Browser = Browser()
@@ -153,6 +170,7 @@ class WorkspaceConfig(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     counted_controls: tuple[CountedControl, ...] = ()
     field_state: FieldRule | None = None
     standing_approval: StandingApproval | None = None
+    map: MapSettings = MapSettings()
 
     def __post_init__(self) -> None:
         if len({k.id for k in self.knowledge}) != len(self.knowledge) or len(self.knowledge) > 200:

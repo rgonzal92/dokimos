@@ -31,9 +31,11 @@ from dokimos.store.codemap_store._evidence import format_claim as format_claim
 from dokimos.store.codemap_store._seeds import Seeds as Seeds
 from dokimos.store.codemap_store._seeds import seed_navigation as _seed_navigation
 from dokimos.store.codemap_store._sources import RepoState as RepoState
+from dokimos.store.codemap_store._sources import csharp_index as csharp_index
 from dokimos.store.codemap_store._sources import source_gaps as source_gaps
 
-type SpecStats = tuple[int, dict[str, str]]
+type CSharpIndex = dict[str, list[tuple[str, str, bool]]]
+type SpecStats = tuple[int, dict[str, str], dict[str, int]]
 type TsCache = dict[str, tuple[str, int, dict[str, bool]]]
 type FileStat = tuple[int, int, int, int]
 type RepoStatCache = tuple[int, dict[str, FileStat]]
@@ -53,7 +55,7 @@ _SEARCH_ONLY_KINDS: frozenset[str] = frozenset({"unresolved", "ui_text"})
 # Bind as `kind NOT IN (SELECT value FROM json_each(?))`.
 _SEARCH_ONLY_JSON = msgspec.json.encode(sorted(_SEARCH_ONLY_KINDS)).decode()
 _DELTA_SKIP_KINDS = frozenset(
-    "operation fragment resolver registration api handler validator input enum".split()
+    "operation fragment resolver registration api handler consumer worker validator input enum".split()
 )
 _SOURCE_EXTS = (".ts", ".tsx", ".js", ".jsx", ".cs", ".graphql", ".gql")
 _CODE_NODE_TRIGGERS = (
@@ -133,6 +135,7 @@ class SyncBatch(msgspec.Struct):
     ts_cache: TsCache = {}
     file_stats: dict[str, RepoStatCache] = {}
     test_files: dict[str, dict[str, SpecStats]] = {}
+    csharp: dict[str, CSharpIndex] = {}
     reused: int = 0
     delta_alias_clean: bool = True
     limitations: dict[tuple[str, str], tuple[str, bool]] = {}
@@ -180,7 +183,8 @@ class SyncResult(msgspec.Struct, frozen=True):
     warnings: int = 0
     withheld_tests: int = 0
     publication: _evidence.Publication | None = None
-    unsupported: dict[str, int] = {}
+    unsupported: dict[tuple[str, str], int] = {}
+    test_gaps: dict[str, dict[str, int]] = {}
 
 
 class HistoryStatus(msgspec.Struct, frozen=True):
@@ -550,25 +554,13 @@ def sync_summary(conn: sqlite3.Connection, cfg: WorkspaceConfig) -> SyncSummary:
         return SyncSummary(tuple(gaps), counts, warns, history_status(conn), routes, generation, incomplete)
 
 
-def _save_resolvers(
-    nodes: dict[int, Symbol], files: dict[int, tuple[str, str]], links: dict[int, _Links]
-) -> None:
-    registrations = {(files[i][0], s.name) for i, s in nodes.items() if s.kind == "registration"}
-    owners: dict[tuple[str, str], set[str]] = defaultdict(set)
-    for i, s in nodes.items():
-        if s.kind == "resolver":
-            owners[files[i][0], s.owner].add(files[i][1])
+def _save_resolvers(nodes: dict[int, Symbol], links: dict[int, _Links]) -> None:
     for i, facts in links.items():
         for group in facts.resolvers.values():
             for dest in group:
                 target = nodes[dest]
-                key = files[dest][0], target.owner
-                if target.ambiguous or (target.category and target.category != nodes[i].category):
-                    group[dest] = "conflict"
-                elif target.category or (key in registrations and len(owners[key]) == 1):
-                    group[dest] = "marked"
-                else:
-                    group[dest] = "fallback"
+                compatible = target.category in ("registered", nodes[i].category)
+                group[dest] = "marked" if compatible and not target.ambiguous else "conflict"
 
 
 def _prepare_symbols(symbols: list[Symbol]) -> dict[tuple[str, str], Symbol]:
@@ -750,11 +742,11 @@ def _load_symbols(
         # Never group a forwarder with evidence on its own definition (test_forwarding_preserves_evidence).
         if item.forwards and f"{repo}:{path}#{item.name}" in anchors:
             item.forwards = False
-        for slot, effect in enumerate(item.effects):
-            for key in effect.guards:
-                hits = guards[key]
-                if len(hits) <= 5:
-                    hits.append((idx, slot) if len(hits) < 5 else (-1, -1))  # Overflow marker.
+        for slot, key in _sources.symbol_guards(item):
+            hits = guards[key]
+            if len(hits) <= 5:
+                hits.append((idx, slot) if len(hits) < 5 else (-1, -1))
+        for effect in item.effects:
             if setting := effect.setting_key:
                 settings[setting].append((idx, effect.action))
         if item.issues:
@@ -976,7 +968,7 @@ def _link_references(
                             keys.add(source.lower())
                         if notice not in links[idx].issues:
                             links[idx].issues.append(notice)
-                    elif source.startswith("."):
+                    elif source.startswith(".") or error == "ambiguous project":
                         _unresolved_link(conn, file, target, item.line, reason)
                     continue
             elif kind in _LOCAL_KINDS:
@@ -1029,14 +1021,6 @@ def _link_identity(item: Symbol) -> tuple[object, ...]:
         item.route_matcher,
         item.frame_factory,
     )
-
-
-def _symbol_settings(item: Symbol) -> list[tuple[str, str]]:
-    return [(key, e.action) for e in item.effects if (key := e.setting_key)]
-
-
-def _symbol_guards(item: Symbol) -> list[tuple[int, str]]:
-    return [(slot, key) for slot, e in enumerate(item.effects) for key in e.guards]
 
 
 def _delta_candidates(
@@ -1239,8 +1223,8 @@ def _try_delta_commit(
                 new_sym.kind in _DELTA_SKIP_KINDS
                 or _link_identity(old_sym) != _link_identity(new_sym)
                 or any(s.fragments or s.spreads or s.forwards for s in (old_sym, new_sym))
-                or _symbol_settings(old_sym) != _symbol_settings(new_sym)
-                or _symbol_guards(old_sym) != _symbol_guards(new_sym)
+                or _sources.symbol_settings(old_sym) != _sources.symbol_settings(new_sym)
+                or _sources.symbol_guards(old_sym) != _sources.symbol_guards(new_sym)
             ):
                 return False
             refs_changed = (
@@ -1325,7 +1309,7 @@ def _link(
     edges, failures = _link_references(conn, state, aliases)
     edges.update(_link_fragments(state))
     edges.update(_readers.link(state))
-    _save_resolvers(state.nodes, state.files, state.links)
+    _save_resolvers(state.nodes, state.links)
     conn.execute("DELETE FROM meta WHERE key GLOB 'source:links:*'")
     conn.executemany(
         "INSERT INTO meta VALUES(?,?)",
@@ -1452,10 +1436,9 @@ def commit_sync(
             meta = dict(revision=cursor.extraction_revision, files=batch.test_files, seeded_controls=seeded)
             _write_meta_json(conn, "test_extraction", meta)
             nav.refresh_pages(conn, legacy)
-    u, a, f, p, loc = conn.execute(
-        """SELECT (SELECT count(*) FROM code_nodes WHERE kind='unresolved'),
-                  coalesce((SELECT json_array_length(value) FROM meta WHERE key='source:aliases'),0),
-                  (SELECT count(*) FROM indexed_files),
+    u, a = _sources.warning_counts(conn)
+    f, p, loc = conn.execute(
+        """SELECT (SELECT count(*) FROM indexed_files),
                   (SELECT count(DISTINCT page_id) FROM page_nodes),
                   (SELECT count(*) FROM locator_cache)"""
     ).fetchone()
@@ -1465,7 +1448,7 @@ def commit_sync(
         plan.refresh and refresh_history,
         batch.reused,
         sum(map(len, batch.test_files.values())),
-        sum(count for files in batch.test_files.values() for count, _ in files.values()),
+        sum(row[0] for files in batch.test_files.values() for row in files.values()),
         seeded,
         f,
         p,

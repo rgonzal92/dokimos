@@ -419,6 +419,7 @@ class Batch(_AttemptEvent, tag="batch"):
     frame: str = ""
     grants: dict[str, str] = {}
     components: dict[str, str] = {}
+    revision_source: Literal["observed", "history", "user", "declared", "unknown"] | None = None
 
     def bound(self, live: Live) -> bool:
         return bool(
@@ -480,6 +481,7 @@ class Fault(_AttemptEvent, tag="fault"):
     category: Literal["automation", "environment", "unknown", "safety", "independent"]
     cause: str
     basis: str
+    independent_evidence: str = ""
 
 
 class Review(msgspec.Struct, tag="review", tag_field="kind", forbid_unknown_fields=True, omit_defaults=True):

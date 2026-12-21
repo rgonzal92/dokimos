@@ -5,17 +5,18 @@ import sqlite3
 import stat
 import time
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import msgspec
 from blake3 import blake3
 
-from dokimos.codemap import _git, pwtest, ts
+from dokimos.codemap import NON_CODE, _git, csharp, pwtest, ts
 from dokimos.codemap._git import GitListingError as GitListingError
 from dokimos.codemap._git import GitRunner as GitRunner
 from dokimos.codemap._git import git as git
+from dokimos.codemap._modules import LazyModules
 from dokimos.core.config import KnowledgeInput, Repo
 from dokimos.core.files import regular_file
 from dokimos.core.models import Symbol
@@ -25,60 +26,13 @@ from dokimos.store import db
 from dokimos.store.codemap_store import MapChanged as MapChanged
 from dokimos.store.codemap_store import SyncResult as SyncResult
 
-EXTRACTION_REVISION = 12
+EXTRACTION_REVISION = 14
 _HISTORY = ("log", "--since=30 days ago", "--format=", "--name-only", "-z", "--relative", "--", ".")
 SKIP = {".git", ".dokimos", "node_modules", "dist", "build", "bin", "obj", ".venv"}
 SUFFIXES = {".ts", ".tsx", ".js", ".jsx", ".cs", ".graphql", ".gql"}
 _TS_SUFFIXES = frozenset({".ts", ".tsx", ".js", ".jsx"})
 ASSETS = {".json", ".svg", ".png"}
 _RACY_WINDOW_NS = 2_000_000_000
-_MOD_DECODER = msgspec.json.Decoder(ts.Module)
-
-
-class _LazyModules(Mapping[str, ts.Module]):
-    """Load per-file TS Module JSON lazily from indexed_files.module_json."""
-
-    def __init__(
-        self,
-        conn: sqlite3.Connection,
-        repo_id: str,
-        paths: set[str],
-        legacy: dict[str, ts.Module] | None = None,
-    ) -> None:
-        self._conn = conn
-        self._repo = repo_id
-        self._paths = set(legacy) if legacy is not None else set(paths)
-        self._cache: dict[str, ts.Module] = dict(legacy) if legacy is not None else {}
-        self._preloaded = legacy is not None
-
-    def preload(self) -> None:
-        if self._preloaded:
-            return
-        self._preloaded = True
-        for path, raw in store.load_repo_modules_raw(self._conn, self._repo).items():
-            if path not in self._cache:
-                self._cache[path] = _MOD_DECODER.decode(raw)
-
-    def __getitem__(self, key: str) -> ts.Module:
-        if key in self._cache:
-            return self._cache[key]
-        if key not in self._paths:
-            raise KeyError(key)
-        raw = store.load_repo_module_raw(self._conn, self._repo, key)
-        if raw is None:
-            raise KeyError(key)
-        mod = _MOD_DECODER.decode(raw)
-        self._cache[key] = mod
-        return mod
-
-    def __iter__(self) -> Iterator[str]:
-        return iter(self._paths)
-
-    def __len__(self) -> int:
-        return len(self._paths)
-
-    def __contains__(self, key: object) -> bool:
-        return key in self._paths
 
 
 def _parallel_map[K, V](items: list[K], fn: Callable[[K], V]) -> list[V]:
@@ -88,9 +42,25 @@ def _parallel_map[K, V](items: list[K], fn: Callable[[K], V]) -> list[V]:
         return list(pool.map(fn, items))
 
 
+def _extension(name: str) -> str:
+    ext = os.path.splitext(name)[1][1:].lower()
+    if name.lower() == ".gitignore":
+        return "gitignore"
+    if ext in NON_CODE or ext in {"mts", "cts", "mjs", "cjs", "java", "py", "go", "rs", "vue", "sh", "sql"}:
+        return ext
+    return "other" if ext else "extensionless"
+
+
+def _generated(name: str) -> bool:
+    path = name.lower()
+    return path.endswith(".cs") and (
+        "migrations" in path.split("/")[:-1] or path.endswith((".g.cs", ".designer.cs", ".generated.cs"))
+    )
+
+
 def _supported(name: str) -> bool:
     ext = os.path.splitext(name)[1]
-    return ext in SUFFIXES or ext in ASSETS
+    return (ext in SUFFIXES or ext in ASSETS) and not _generated(name)
 
 
 def _walk_scandir(root_str: str, include: Callable[[str], bool]) -> Iterator[tuple[str, str, os.stat_result]]:
@@ -113,7 +83,7 @@ def _walk_scandir(root_str: str, include: Callable[[str], bool]) -> Iterator[tup
             if entry.is_dir(follow_symlinks=False):
                 dirs.append((entry.path, prefix + name + "/"))
                 continue
-            if not include(name):
+            if not include(prefix + name):
                 continue
             info = entry.stat(follow_symlinks=False)
             mode = info.st_mode
@@ -188,7 +158,7 @@ def untracked_sources(root: Path, role: str, raw: str) -> Iterator[str]:
 def parse_file(path: str, role: str, source: str) -> tuple[list[Symbol], store.Seeds, int]:
     from ast_grep_py import SgRoot
 
-    from dokimos.codemap import csharp, graphql
+    from dokimos.codemap import graphql
 
     if path.endswith(".cs"):
         return csharp.extract(source), [], 0
@@ -213,6 +183,50 @@ def _digest(
     return blake3(data).hexdigest(), data
 
 
+def _inclusion(source: str, unsupported: Counter[tuple[str, str]]) -> Callable[[str], bool]:
+    def include(name: str) -> bool:
+        if _supported(name):
+            return True
+        unsupported[source, "generated" if _generated(name) else _extension(name)] += 1
+        return False
+
+    return include
+
+
+def _config(file: str, info: os.stat_result) -> bytes:
+    if stat.S_ISLNK(info.st_mode):
+        return b""
+    with regular_file(Path(file)) as fd, os.fdopen(fd, "rb", closefd=False) as stream:
+        return stream.read(262145)
+
+
+def _history(
+    plan: store.SyncPlan, resolved: list[tuple[Repo, Path]], git_fn: GitRunner
+) -> tuple[Counter[tuple[str, str]], dict[str, str], bool]:
+    cursor, batch = plan.cursor, plan.batch
+    churn: Counter[tuple[str, str]] = Counter()
+    history = dict.fromkeys(batch.updated_repos.keys() - batch.file_stats.keys(), "unavailable")
+    refresh_history = (
+        batch.full
+        or cursor.upgrade
+        or not cursor.test_revision_ok
+        or batch.updated_repos != cursor.previous_repos
+        or cursor.history_state == "unrecorded"
+        or not cursor.has_churn
+    )
+    if plan.refresh and refresh_history:
+        logs = _parallel_map(resolved, lambda item: git_fn(item[1], *_HISTORY))
+        for (repo, _), log in zip(resolved, logs, strict=True):
+            key = repo.id
+            if log is None:
+                history[key] = "unavailable"
+                continue
+            paths = [p for p in log.split("\0") if p]
+            history[key] = "available" if paths else "empty"
+            churn.update((key, p) for p in paths if p in batch.file_stats[key][1])
+    return churn, history, refresh_history
+
+
 def sync_repos(
     conn: sqlite3.Connection,
     repos: tuple[Repo, ...],
@@ -234,17 +248,17 @@ def sync_repos(
             legacy_interfaces = msgspec.json.decode(raw, type=dict[str, dict[str, ts.Module]]) if raw else {}
         return legacy_interfaces
 
-    def repo_modules(repo_id: str) -> _LazyModules:
+    def repo_modules(repo_id: str) -> LazyModules:
         paths = cursor.ts_module_paths.get(repo_id, set())
         if not paths and cursor.legacy_interfaces:
-            return _LazyModules(conn, repo_id, set(), get_legacy_interfaces().get(repo_id, {}))
-        return _LazyModules(conn, repo_id, paths)
+            return LazyModules(conn, repo_id, set(), get_legacy_interfaces().get(repo_id, {}))
+        return LazyModules(conn, repo_id, paths)
 
     old = dict(cursor.old_files)
     versions: dict[str, store.FileStat] = {}
     probes: dict[Path, bool] = {}
     withheld_tests = 0
-    unsupported: Counter[str] = Counter()
+    unsupported: Counter[tuple[str, str]] = Counter()
     batch = store.SyncBatch(repos, knowledge, full)
     legacy_backfill: list[str] = []
     roots = _git.roots(repos)
@@ -275,7 +289,7 @@ def sync_repos(
         prior = cursor.previous_repos.get(repo.id)
         same_repo = prior is not None and (prior.root, prior.role) == (state.root, state.role)
         cached_meta = cursor.ts_cache.get(repo.id) if not full and not cursor.upgrade and same_repo else None
-        repo_cached: _LazyModules | None = None
+        repo_cached: LazyModules | None = None
         if cached_meta is None:
             repo_cached = repo_modules(repo.id)
         scan_start_ns = time.time_ns()
@@ -296,13 +310,8 @@ def sync_repos(
         ts_digests: dict[str, str] = {}
         specs: dict[str, store.SpecStats | None] = {}
 
-        def include(name: str, source: str = repo.id) -> bool:
-            if _supported(name):
-                return True
-            unsupported[source] += 1
-            return False
-
-        for path, file, info in _scan(root, tracked, include):
+        cs_files: dict[str, tuple[str, bytes | None]] = {}
+        for path, file, info in _scan(root, tracked, _inclusion(repo.id, unsupported)):
             cur_stat = (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
             versions[file] = cur_stat
             ext = os.path.splitext(path)[1]
@@ -312,10 +321,7 @@ def sync_repos(
                 repo_configs.append((path, "asset"))
                 continue
             if ext == ".json":
-                data = b""
-                if not stat.S_ISLNK(info.st_mode):
-                    with regular_file(Path(file)) as fd, os.fdopen(fd, "rb", closefd=False) as stream:
-                        data = stream.read(262145)
+                data = _config(file, info)
                 cfg_digest = blake3(data).hexdigest()
                 batch.configs.append((repo.id, path, cfg_digest))
                 repo_configs.append((path, cfg_digest))
@@ -340,6 +346,9 @@ def sync_repos(
                 specs[path] = prev_test_files[path] if same else None
                 ts_digests[path] = digest
                 continue
+            if ext == ".cs":
+                cs_files[path] = (digest, None if same else file_data)
+                continue
             if ext in _TS_SUFFIXES:
                 ts_digests[path] = digest
                 if same and (cached_meta is not None or (repo_cached is not None and path in repo_cached)):
@@ -359,6 +368,9 @@ def sync_repos(
                     file_data = stream.read()
             symbols, _, _ = parse_file(path, repo.role, file_data.decode("utf-8-sig", errors="replace"))
             batch.changes.append(store.FileExtract(repo.id, path, digest, ext[1:], symbols))
+        csharp.sync(
+            batch, repo.id, root, cs_files, store.csharp_index(conn, repo.id) if cs_files else {}, old
+        )
         for spec in pwtest.sync(batch, repo.id, specs, ts_digests, settings, root):
             del old[repo.id, spec]
         batch.file_stats[repo.id] = (scan_start_ns, repo_stats)
@@ -441,30 +453,11 @@ def sync_repos(
     batch.probes = sorted(str(file) for file, present in probes.items() if present)
     batch.deleted_files = tuple(old)
     plan = store.prepare_sync(conn, cursor, batch, env=env)
-    churn: Counter[tuple[str, str]] = Counter()
-    history = dict.fromkeys(batch.updated_repos.keys() - batch.file_stats.keys(), "unavailable")
-    refresh_history = (
-        batch.full
-        or cursor.upgrade
-        or not cursor.test_revision_ok
-        or batch.updated_repos != cursor.previous_repos
-        or cursor.history_state == "unrecorded"
-        or not cursor.has_churn
-    )
+    churn, history, refresh_history = _history(plan, resolved, git_fn)
     if plan.refresh:
         for repo_id in legacy_backfill:
             for path, mod in get_legacy_interfaces().get(repo_id, {}).items():
                 batch.module_updates[repo_id, path] = msgspec.json.encode(mod).decode()
-        if refresh_history:
-            logs = _parallel_map(resolved, lambda item: git_fn(item[1], *_HISTORY))
-            for (repo, _), log in zip(resolved, logs, strict=True):
-                key = repo.id
-                if log is None:
-                    history[key] = "unavailable"
-                    continue
-                paths = [p for p in log.split("\0") if p]
-                history[key] = "available" if paths else "empty"
-                churn.update((key, p) for p in paths if p in batch.file_stats[key][1])
 
         # Check inputs after the slow parse/history pass and serialize competing publications.
         def _scan_versions(state: store.RepoState) -> dict[str, store.FileStat]:
@@ -485,4 +478,6 @@ def sync_repos(
     result = store.commit_sync(
         conn, plan, churn=churn, history=history, refresh_history=refresh_history, now=now, env=env
     )
-    return msgspec.structs.replace(result, withheld_tests=withheld_tests, unsupported=dict(unsupported))
+    return msgspec.structs.replace(
+        result, withheld_tests=withheld_tests, unsupported=dict(unsupported), test_gaps=pwtest.gaps(batch)
+    )

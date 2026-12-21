@@ -23,7 +23,8 @@ fit the remaining budget. If you cannot bound a read, leave a Gap.
    exact in-file match. Clip each line to 200 characters. Count failures. Charge
    wider excerpts to the 3 ordinary reads.
 4. If output cannot be bounded, stop that search. Record counts, caps, missing
-   roots, ambiguity, dynamic uses and unresolved branches. Request a focused
+   roots, ambiguity, dynamic uses and unresolved branches. For 12 known consumers and 5 checked,
+   report a Gap of 7 unchecked. Use "additional count unknown" for an incomplete inventory. Request a focused
    expansion only if needed. Never count a text hit alone as a consumer.
 5. Link each consumer to a route or state, prerequisites, prior expectation,
    checkpoint and required evidence. Merge only equivalent cases. Record

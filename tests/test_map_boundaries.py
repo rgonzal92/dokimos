@@ -189,3 +189,55 @@ def test_frame_message_needs_both_ends_after_refresh(
             assert "initial state" in page.reason and "postMessage" not in page.reason, page.reason
             trace = explain(conn, cfg, "/current")
             assert "unresolved frame message" in trace and "postMessage" not in trace, trace
+
+
+def test_cap_names(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    web = tmp_path / "web"
+    frame_app(web)
+
+    def frame(n: int, path: str) -> None:
+        paths = ", ".join(f'"/view{i}"' for i in range(n - 1))
+        (web / "views.config.json").write_text(CONFIG.replace('"/current"', paths + ', "' + path + '"'))
+
+    frame(129, "/current")
+    labels = "".join(f"<b>Drift {i}</b>" for i in range(70))
+    page = web / "Snow.tsx"
+    page.write_text(f"function Snow(){{return <><i>{'Flake ' * 22}</i>{labels}</>}}")
+    condition = " && ".join(f"flags.enabled{i}" for i in range(25))
+    guard = web / "Hill.tsx"
+    guard.write_text(f"function Hill({{flags}}){{if({condition}) return <Snow/>;return null}}")
+    for flags in (("--full",), ()):
+        report = command(tmp_path, "map", "sync", *flags)
+        for detail in (
+            "UI text truncated at 60",
+            "UI text shortened at 80",
+            "condition exceeds 240",
+            "frame routes exceed 128",
+            "expression truncated at 160",
+        ):
+            assert "Gap: Source 1 " + detail in report, report
+    frame(128, "/" + "x" * 121)
+    page.write_text("function Snow(){return null}")
+    guard.unlink()
+    report = command(tmp_path, "map", "sync")
+    assert "frame path exceeds 120" in report
+    assert (
+        "UI text" not in report and "frame routes exceed" not in report and "condition exceeds" not in report
+    )
+    frame(128, "/" + "x" * 120)
+    assert "frame path exceeds" not in command(tmp_path, "map", "sync")
+
+
+def test_missing_guard(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    file = tmp_path / "web/Guard.tsx"
+    file.write_text("function Glass({row}){if(row.glows){} if(row.password){} }")
+    assert "no effect found" in command(tmp_path, "map", "sync")
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        report = explain(conn, cfg, "row.glows", kind="setting")
+        assert "no effect found" in report and "Guard.tsx" in report
+        assert not db.meta(conn, "knowledge:guard:row.password")
+        file.write_text("function Glass({row}){if(row.glows)return <Glow/>}")
+        sync_repos(conn, cfg.repos)
+        assert "no effect found" not in explain(conn, cfg, "row.glows", kind="setting")

@@ -112,6 +112,12 @@ def test_malformed_input(tool: str, tool_input: object, tmp_path: Path) -> None:
         ("acli jira workitem comment add PROJ-1", "deny"),
         ('acli jira workitem edit PROJ-1 --summary "add --help flag"', "deny"),
         ('acli jira workitem comment add PROJ-1 --body "use --version"', "deny"),
+        ("echo frost >> ~/.local/share/dokimos/example.allow", "ask"),
+        ("cp frost ~/.local/share/dokimos/knowledge.allow", "ask"),
+        ("cat ~/.local/share/dokimos/knowledge.allow", ""),
+        ("echo snow >> ~/.local/share/dokimos/effects.allow; rm -rf /etc", "deny"),
+        ('rm -rf "${HOME}/.claude"', "deny"),
+        ("rm -rf /usr/./", "deny"),
         ("git push --force; sudo rm -fr -- $HOME", "deny"),
         *[(f"rm -rf {target}", "deny") for target in ("/", "/*", "~", "~/", "$HOME", "/home", "..")],
         ('rm --recursive --force "$HOME/"', "deny"),
@@ -217,3 +223,31 @@ def test_guard(command: str, expected: str, tmp_path: Path) -> None:
     else:
         assert not result.stdout
     record("guard", seconds=elapsed)
+
+
+@pytest.mark.parametrize("name", ["counted", "jira", "knowledge", "effects", "example"])
+def test_approval_file(name: str, tmp_path: Path) -> None:
+    path = tmp_path / ".local/share/dokimos" / (name + ".allow")
+    frame = msgspec.json.encode(dict(tool_name="Edit", tool_input=dict(file_path=str(path))))
+    data = subprocess.run(  # noqa: S603 - isolated hook, synthetic input
+        [sys.executable, "-IS", HOOKS / "guard.py"], input=frame, capture_output=True, check=True
+    )
+    response = msgspec.json.decode(data.stdout)["hookSpecificOutput"]
+    assert response["permissionDecision"] == "ask"
+    reason = response["permissionDecisionReason"]
+    assert "approval" in reason.lower() and str(tmp_path) not in reason
+    if name != "example":
+        assert name in reason
+
+
+def test_missing_tomllib_blocks(tmp_path: Path) -> None:
+    cmd = "import sys,runpy;sys.modules['tomllib']=None;runpy.run_path(sys.argv[1])"
+    result = subprocess.run(  # noqa: S603 - isolated hook, synthetic input
+        [sys.executable, "-IS", "-c", cmd, HOOKS / "guard.py"],
+        cwd=tmp_path,
+        input=b"{}",
+        capture_output=True,
+        check=True,
+    )
+    response = msgspec.json.decode(result.stdout)["hookSpecificOutput"]
+    assert response["permissionDecision"] == "deny" and "3.11" in response["permissionDecisionReason"]

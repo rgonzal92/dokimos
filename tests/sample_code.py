@@ -39,7 +39,7 @@ subscription Watch { changed }
 input StatusInput { code: State! note: String }
 enum State { OPEN CLOSED }
 """,
-    "api/Status.cs": """[Authorize]
+    "api/Status.cs": """[Authorize][ExtendObjectType(OperationTypeNames.Query)]
 class Queries {
   public Task GetStatusAsync(StatusInput filter) {
     if (filter == null) throw new Exception();

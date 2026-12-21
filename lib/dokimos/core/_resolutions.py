@@ -3,8 +3,8 @@
 from collections import Counter
 
 from dokimos.core import SettingsError
-from dokimos.core.grading import current_revision, outcome
-from dokimos.core.run_events import Assessment, Batch, Decision, Event, Review, Start
+from dokimos.core.grading import INCOMPLETE, corrected_reviews, current_revision, image_bytes, outcome
+from dokimos.core.run_events import Assessment, Batch, Decision, Event, Observation, Review, Start
 
 
 def items(start: Start) -> dict[str, str]:
@@ -70,11 +70,104 @@ def check_observation(start: Start, events: list[Event], event: Review) -> None:
         raise SettingsError("Copy review.evidence from the bound assessment's exact actual result.")
 
 
+def activity_batch(events: list[Event], review: Review) -> Batch:
+    if len(review.resolved) != 1 or review.counts or review.reset_id or review.after or review.acknowledged:
+        raise SettingsError("Use review.resolved for one activity with independent evidence.")
+    kind, _, batch = review.resolved[0].partition(" in ")
+    for obs in events:
+        if isinstance(obs, Observation) and obs.began.binding.batch == batch and kind in obs.activity():
+            if (
+                obs.error
+                or kind in INCOMPLETE
+                or obs.began.binding.graphql_required
+                or kind.startswith("incomplete_")
+            ):
+                break
+            return obs.began.binding
+    raise SettingsError("Leave incomplete or required activity open. Check review.resolved.")
+
+
+def explain_activity(events: list[Event], review: Review) -> None:
+    target = activity_batch(events, review)
+    if review.source == "rule":
+        return
+    reads = [e for e in events if isinstance(e, Observation) and e.began.binding.batch == review.reference]
+    if not reads or review.reference == target.batch:
+        raise SettingsError("Cite a separate recorded check in review.reference.")
+    read = reads[0]
+    b = read.began.binding
+    if (b.case, b.attempt, b.record, b.revision, b.build, b.environment, b.components) != (
+        target.case,
+        target.attempt,
+        target.record,
+        target.revision,
+        target.build,
+        target.environment,
+        target.components,
+    ):
+        raise SettingsError("Use review.reference from the same attempt, record and deployment.")
+    claim = next((e for e in events if isinstance(e, Assessment) and e.batch == b.batch), None)
+    if not (
+        claim
+        and claim.decisive
+        and claim.conclusion == "match"
+        and claim.independent_evidence == review.evidence
+        and review.resolved[0] in review.evidence
+        and read.began.ops == ["check"]
+        and read.completed == 1
+        and not read.error
+        and read.has_counts()
+        and not read.activity()
+        and read.screenshot
+        and image_bytes(read.screenshot)
+    ):
+        raise SettingsError("Cite matching assessment.independent_evidence and a decisive read-only check.")
+
+
+def activity_review(run: str, events: list[Event], event: Review) -> None:
+    if event.source == "correction":
+        old = next(
+            (
+                i
+                for i, e in enumerate(events, 1)
+                if isinstance(e, Review)
+                and not e.item
+                and e.resolved
+                and e.source in ("observation", "rule")
+                and event.reference == f"{run}:{i}"
+            ),
+            0,
+        )
+        if (
+            not old
+            or old in corrected_reviews(events)
+            or event.resolved
+            or event.acknowledged
+            or event.after
+            or event.counts
+            or event.reset_id
+            or not event.evidence.strip()
+        ):
+            raise SettingsError(
+                "Cite a current activity review as RUN:ENTRY in review.reference and give evidence."
+            )
+        event.after = old
+    elif event.source in ("observation", "rule"):
+        explain_activity(events, event)
+    elif event.after or event.reference:
+        raise SettingsError("Omit review.reference and review.after for an acknowledgement.")
+    elif event.resolved:
+        if event.counts or event.reset_id:
+            raise SettingsError("Keep review.resolved separate from reset counts.")
+        event.acknowledged, event.resolved = event.resolved, []
+
+
 def validate(run: str, start: Start, events: list[Event], event: Review) -> None:
     opening = items(start)
-    if not (event.item or event.reference or event.source or event.after):
+    if not event.item:
         if set(event.resolved).intersection(opening.values()):
             raise SettingsError("Resolve one opening item with its source and reference.")
+        activity_review(run, events, event)
         return
     if event.item not in opening:
         raise SettingsError("Copy review.item from a blocking gap or question ID in this report.")

@@ -10,6 +10,7 @@ from dokimos.core.files import safe_file
 from dokimos.core.run_events import (
     UNKNOWN_REVISIONS,
     Assessment,
+    Batch,
     Began,
     Case,
     Confirmation,
@@ -22,7 +23,15 @@ from dokimos.core.run_events import (
 )
 
 READ_ONLY = {"goto", "wait", "check", "scroll", "field_state"}
+BACKGROUND = {"unassigned_graphql", "unassigned_http", "unassigned_console", "unassigned_page"}
 INCOMPLETE = {"graphql_incomplete", "frame_load_incomplete"}
+
+
+def revision_label(batch: Batch) -> str:
+    source = {"user": "user-confirmed", "declared": "declared, unverified"}.get(
+        batch.revision_source or "", batch.revision_source or "source unrecorded"
+    )
+    return f"{batch.revision} ({source})"
 
 
 def for_case(events: list[Event], case: str) -> list[Event]:
@@ -65,7 +74,7 @@ def needs_review(kind: str) -> bool:
 
 
 def complete(o: Observation, a: Assessment) -> bool:
-    if o.began.binding.revision.lower() in UNKNOWN_REVISIONS:
+    if o.began.binding.revision.lower() in UNKNOWN_REVISIONS or o.began.binding.revision_source == "unknown":
         return False
     kinds = o.activity()
     if not o.has_counts() or o.duration_ms < 0 or INCOMPLETE & kinds:
@@ -157,17 +166,23 @@ def disposition(
     return verdict, ""
 
 
-def unexplained(proof: list[Observation], events: list[Event]) -> bool:
-    pending = {
-        f"{k} in {o.began.binding.batch}"
-        for o in proof
-        for k in o.activity()
-        if k not in ("unassigned_graphql", "unassigned_http", "unassigned_console", "unassigned_page")
+def corrected_reviews(events: list[Event]) -> set[int]:
+    return {e.after for e in events if isinstance(e, Review) and not e.item and e.source == "correction"}
+
+
+def resolved_activity(events: list[Event]) -> set[str]:
+    corrected = corrected_reviews(events)
+    return {
+        item
+        for i, e in enumerate(events, 1)
+        if isinstance(e, Review) and not e.item and e.source in ("rule", "observation") and i not in corrected
+        for item in e.resolved
     }
-    for event in events:
-        if isinstance(event, Review) and not event.item:
-            pending.difference_update(event.resolved)
-    return bool(pending)
+
+
+def unexplained(proof: list[Observation], events: list[Event]) -> bool:
+    pending = {f"{k} in {o.began.binding.batch}" for o in proof for k in o.activity() if k not in BACKGROUND}
+    return bool(pending - resolved_activity(events))
 
 
 def outcome(
@@ -203,7 +218,10 @@ def outcome(
         if start.started_ms and (failures or rollouts):
             parts = (f"{name}={rev}" for name, rev in zip(case.dependencies, versions, strict=False))
             label = ",".join(parts) if release else versions[0]
-            history.append(f"{case.id} Attempt {attempt.decision.attempt} · {label} · {verdict}")
+            history.append(
+                f"{case.id} Attempt {attempt.decision.attempt} · {label} · {verdict}"
+                f" · {revision_label(attempt.proof[-1].began.binding)}"
+            )
     verdict, reason = disposition(case, attempts, rollouts, verdict, versions)
     failure = next((old.assessment for key, old in failures if key == current), None)
     if status := _intermittent.progress(case, attempts[-1], "FAIL" if failure else verdict):

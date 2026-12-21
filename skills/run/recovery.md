@@ -4,7 +4,11 @@ Render `report RUN` without `--record`. Confirm the failed batch ID and
 its recorded error. A zero step count or timeout message alone proves
 nothing. Apply all stop rules first, including Execution faults in the report guide.
 
-- `auth_navigation` interrupted one read-only navigation. Stop for sign-in,
+- `read_interrupted` means a read-only batch stopped before completing its first step.
+  Keep that attempt blocked. Require a new read-only attempt, a fresh batch and fresh proof.
+  A completed-step count of zero on a write cannot establish that nothing happened.
+  Only proof of rejection before dispatch can release that lock here. No free-text override.
+- `auth_navigation` or `auth_read` interrupted a read. Stop for sign-in,
   verify the renewed session and record before a fresh read. Never repeat a
   navigation automatically. A safety fault still ends the run.
 - `preflight` confirms rejection before any step, including a single stale

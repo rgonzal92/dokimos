@@ -309,3 +309,178 @@ def test_focused_lookup_can_omit_long_titles_without_losing_locations(tmp_path: 
     assert result.count("[title omitted]") >= 3 and "界" not in result
     for name in ["alpha", "beta", "gamma"]:
         assert f"specs:{name}.spec.ts:1 @" in result
+
+
+@pytest.mark.parametrize("origin", ["BASE", "env.app.base"])
+def test_template_navigation(tmp_path: Path, origin: str) -> None:
+    cfg = workspace(tmp_path)
+    (tmp_path / "specs/main.spec.ts").write_text(
+        """
+    test('frost',async({page})=>{
+       await page.goto(`${ORIGIN}/orders`)
+       await page.getByRole("button",{name:"Seal"}).click()
+       await page.goto(`${getBase()}/invoices`)
+       await page.goto(`${ORIGIN}/${dynamic}`)
+       await page.goto(`${ORIGIN}//other/invoices`)
+       await page.getByTestId("stale").click()
+    })""".replace("ORIGIN", origin)
+    )
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        rows = conn.execute("SELECT route_pattern,aria_name FROM locator_cache JOIN pages USING(page_id)")
+        assert [tuple(r) for r in rows] == [("/orders", "Seal")]
+        assert "frost" in packet(conn, cfg, "/orders")
+        assert re.findall(r"^(/\w+) .*\n  Existing Tests .*frost", packet(conn, cfg, "/invoices"), re.M) == [
+            "/orders"
+        ]
+
+
+@pytest.mark.parametrize("page", ["page", "root.page", "this.page", "helpers.frost.page"])
+def test_ice_receivers(tmp_path: Path, page: str) -> None:
+    cfg = workspace(tmp_path)
+    (tmp_path / "specs/main.spec.ts").write_text(
+        """
+    test.describe('glaze',()=>{
+        test.beforeAll(async({page,root})=>{await BOX.goto(`${FROST.origin}/orders`)})
+        test('flurry',async({page,root})=>{
+            await BOX
+              .frameLocator('#ice')
+              .getByTestId('shard').click()
+        })
+    })
+    test('outside',async({page,root})=>{await BOX.getByTestId('cold').click()})
+    """.replace("BOX", page)
+    )
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        stats = sync_repos(conn, cfg.repos)
+        rows = conn.execute(
+            "SELECT route_pattern,intent,c.frame_chain FROM locator_cache c JOIN pages USING(page_id)"
+        )
+        assert [tuple(r) for r in rows] == [("/orders", "shard", "#ice")]
+        assert stats.skipped_unbound == 1
+        assert "flurry" in packet(conn, cfg, "/orders")
+
+
+@pytest.mark.parametrize(
+    "modifier", ["test.fixme()", "test.fixme(true,'mist')", "test.skip()", "test.skip(wet)"]
+)
+def test_ice_skipped(tmp_path: Path, modifier: str) -> None:
+    from dokimos.codemap.pwtest import assertions
+
+    cfg = workspace(tmp_path)
+    spec = tmp_path / "specs/main.spec.ts"
+    spec.write_text(
+        """
+    test('frost',async({page})=>{
+      await page.goto('/orders')
+      MODIFIER
+      await expect(page.getByTestId('flake')).toBeVisible()
+    })
+    test('glow',async({page})=>{
+      test.skip(false)
+      await page.goto('/orders')
+      await expect(page.getByTestId('icicle')).toBeVisible()
+    })
+    """.replace("MODIFIER", modifier)
+    )
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        rows = conn.execute("SELECT intent FROM locator_cache")
+        assert [r[0] for r in rows] == ["icicle"]
+        text = packet(conn, cfg, "/orders")
+        assert "glow" in text and "frost" not in text
+    (match,) = assertions(spec.read_text())
+    assert "icicle" in match[2]
+
+
+def test_ice_step(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    (tmp_path / "specs/main.spec.ts").write_text("""
+    test('drift',async({page})=>{
+      await page.goto('/orders')
+      await test.step('light',async()=>{await page.getByTestId('shine').click()})
+      await page.waitForTimeout(1)
+      await page.getByTestId('snow').click()
+      await root.items.navigate()
+      await page.getByTestId('stale').click()
+    })
+    """)
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        stats = sync_repos(conn, cfg.repos)
+        assert {r[0] for r in conn.execute("SELECT intent FROM locator_cache")} == {"shine", "snow"}
+        assert stats.skipped_unbound == 1
+
+
+def test_ice_locator_diagnostics(tmp_path: Path) -> None:
+    from dokimos.surface.map_report import sync_report
+
+    cfg = workspace(tmp_path)
+    spec = tmp_path / "specs/main.spec.ts"
+    layer = spec.with_name("Floe.ts")
+    layer.write_text("""
+    class Base { constructor(readonly frame: Frame){} }
+    class Floe extends Base {
+        get slide(){return this.frame
+            .getByTestId("drift")}
+        async navigate(){await this.frame.getByRole("button",{name:"Lift"}).click()}
+    }
+    class Shelves { floe = new Floe(this.frame); }
+    """)
+    spec.write_text("""
+    test("fog",async({page})=>{test.skip(frost); test.fixme(ice); await page.goto('/orders')})
+    for(const stamp of flakes) {
+        test(`glide ${stamp}`,async({page})=>{
+            await page.goto('/orders')
+            await shelves.floe.navigate()
+            await shelves.floe.frame
+               .getByTestId("plate").click()
+        })
+    }
+    """)
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        for full in [True, False]:
+            stats = sync_repos(conn, cfg.repos, full=full)
+            out = sync_report(conn, cfg, stats)
+            assert "conditionally skipped tests=1" in out
+            assert "unbound locators in Floe=2" in out
+            assert stats.skipped_unbound == 1 and stats.seeded_controls == 0
+            assert "[dynamic title]" in packet(conn, cfg, "/orders")
+        layer.write_text("class Floe {}")
+        spec.write_text("")
+        out = sync_report(conn, cfg, sync_repos(conn, cfg.repos))
+        assert "conditionally skipped" not in out and "Floe" not in out
+
+
+def test_ice_steps_do_not_borrow_a_shadowed_page(tmp_path: Path) -> None:
+    from dokimos.codemap.pwtest import assertions
+
+    cfg = workspace(tmp_path)
+    spec = tmp_path / "specs/main.spec.ts"
+    spec.write_text("""
+    test.describe.skip("storm",()=>{
+       test("fog",async({page})=>{await expect(page.getByTestId("cloud")).toBeVisible()})
+    })
+    test("melt",async({page})=>{
+      await page.goto('/orders')
+      await test.step('dark',async()=>{ const page=other; await page.getByTestId('shade').click() })
+      await otherCallback(async()=>{ await page.getByTestId('black').click() })
+    })""")
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        assert sync_repos(conn, cfg.repos).seeded_controls == 0
+        assert not assertions(spec.read_text())
+
+
+def test_floe_navigation_invalidates_dotted_pages(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    (tmp_path / "specs/main.spec.ts").write_text("""
+    test("drifts",async({root})=>{
+        await root.page.goto('/orders')
+        test.skip(false)
+        await root.page.getByTestId("bright").click()
+        await root.floe.navigate()
+        await root.page.getByTestId("stale").click()
+    })""")
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        stats = sync_repos(conn, cfg.repos)
+        assert stats.skipped_unbound == 1
+        assert [r[0] for r in conn.execute("SELECT intent FROM locator_cache")] == ["bright"]

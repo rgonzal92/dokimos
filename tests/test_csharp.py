@@ -1,0 +1,158 @@
+"""Fictional backend shapes, including registrations split over several units."""
+
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+
+from dokimos.codemap import csharp
+from dokimos.codemap.sync import sync_repos
+from dokimos.store import db
+from dokimos.surface.map_report import sync_report
+from sample_code import workspace
+
+
+@pytest.mark.parametrize("shape", ["record", "record struct"])
+def test_floe_record(shape: str) -> None:
+    data = csharp.extract(f"""
+    public {shape} Floe(int Id,[Required,RegularExpression("abc"),MaxLength(8)]string Tag);
+    public class Tide(int size) {{ [MaxLength(5)] public string Label {{get;set;}} }}
+    """)
+    fields = {s.name: s for s in data if s.kind == "input"}
+    assert fields["Floe"].parameters == ("Id", "Tag")
+    assert set(fields["Floe"].rules) == {
+        ("Tag", "required", ""),
+        ("Tag", "regex", "abc"),
+        ("Tag", "max", "8"),
+    }
+    assert fields["Tide"].rules == [("Label", "max", "5")]
+
+
+def test_frost_messages_and_workers() -> None:
+    data = csharp.extract("""
+    class SnowConsumer : IMessageHandler<Flurry> {public void Handle(Flurry e){} private void Cleanup(){} }
+    class ThawHandler : Weather.MessageHandler<Frost.Melt, Reply, Fault> {
+        public Reply Handle(Melt e)=>null; }
+    class WeatherStation : BackgroundService { protected void Execute(){} }
+    class Gauge : IJob { public void Run(){} }
+    class Sensor { public bool GetWeather()=>true; }
+    class Probe { public string GetTime()=>""; }
+    """)
+    assert {(s.kind, s.name, tuple(s.aliases)) for s in data} == {
+        ("consumer", "SnowConsumer", ("Flurry",)),
+        ("consumer", "ThawHandler", ("Melt",)),
+        ("worker", "WeatherStation", ()),
+        ("worker", "Gauge", ()),
+    }
+
+
+def test_frost_public_root_only() -> None:
+    data = csharp.extract("""
+    [ExtendObjectType(OperationTypeNames.Query)] class North {
+        private void CanSee(){} protected void Blank(){} internal bool IsIce()=>false;
+        [NonAction] public void Other(){} [GraphQLIgnore] public void Ignore(){}
+        public async Task<Ice> GetIce(int id) {
+            await auth.AuthorizeItem(id);
+            await CheckPermission(id);
+            await ReadPermission(id);
+            return null;
+        }
+        class Unrelated { public void GetHidden(){} }
+    }
+    [ExtendObjectType(OperationTypeNames.Subscription)] class Alerts {
+        [Subscribe] public string Drifting()=>null;
+    }
+    """)
+    assert {(s.name, s.category) for s in data if s.kind == "resolver"} == {
+        ("GetIce", "query"),
+        ("Drifting", "subscription"),
+    }
+    guards = {s.name for s in data if s.kind == "guard"}
+    assert guards == {
+        "tentative authorization call AuthorizeItem",
+        "tentative authorization call CheckPermission",
+    }
+    assert {("guard", g) for g in guards} <= set(next(s for s in data if s.name == "GetIce").refs)
+
+
+@pytest.mark.parametrize(
+    "refusal", ["Problem()", "Results.Problem()", "NotFound()", "StatusCode(402)", "Results.NotFound()"]
+)
+def test_floe_refusal(refusal: str) -> None:
+    data = csharp.extract(f"""
+    [Route("floe")]class IceController {{
+        [HttpGet] public ActionResult GetIce() {{ if (empty) return {refusal}; return Ok(); }}
+    }}""")
+    assert any(s.kind == "guard" and s.name == "blocks if empty" for s in data)
+
+
+def test_floe_validator() -> None:
+    data = csharp.extract("""
+    class SnowValidator : AbstractValidator<Snow> {
+        public SnowValidator(){
+            RuleFor(x=>x).Must(Valid);
+            When(x=>x.Freezes,()=>{ RuleFor(x=>x.Tag).NotEmpty(); });
+        }
+    }""")
+    assert data[0].rules == [
+        ("(object)", "must", "Valid"),
+        ("Tag", "required", ""),
+        ("Tag", "when", "x=>x.Freezes"),
+    ]
+
+
+def test_floe_partial_roots(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    backend = tmp_path / "api"
+    marker = backend / "Mark.cs"
+    marker.write_text("namespace Ice; [ExtendObjectType(OperationTypeNames.Query)] partial class Floe {}")
+    (backend / "Read.cs").write_text("namespace Ice { partial class Floe { public int GetDrift()=>1; } }")
+    (backend / "Else.cs").write_text("namespace Sun; partial class Floe { public int GetHeat()=>1; }")
+    conflict = backend / "Conflict.cs"
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+
+        def roots() -> set[str]:
+            return {
+                r[0]
+                for r in conn.execute(
+                    "SELECT name FROM code_nodes WHERE kind='resolver' AND name!='GetStatus'"
+                )
+            }
+
+        sync_repos(conn, cfg.repos)
+        assert roots() == {"GetDrift"}
+        assert sync_repos(conn, cfg.repos).parsed == 0
+        conflict.write_text(
+            "namespace Ice; [ExtendObjectType(OperationTypeNames.Mutation)] partial class Floe{}"
+        )
+        out = sync_report(conn, cfg, sync_repos(conn, cfg.repos))
+        assert "conflicting partial roots" in out and not roots()
+        assert "conflicting partial roots" in sync_report(conn, cfg, sync_repos(conn, cfg.repos))
+        conflict.unlink()
+        assert "conflicting partial roots" not in sync_report(conn, cfg, sync_repos(conn, cfg.repos))
+        assert roots() == {"GetDrift"}
+        marker.unlink()
+        sync_repos(conn, cfg.repos)
+        assert not roots()
+        marker.write_text("server.AddType<Floe>();")
+        sync_repos(conn, cfg.repos)
+        assert not roots()
+        marker.write_text("server.AddType<Sun.Floe>();")
+        sync_repos(conn, cfg.repos)
+        assert roots() == {"GetHeat"}
+
+
+def test_floe_excluded_sources(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    for path in ["Breeze.g.cs", "Plate.Designer.cs", "Tide.generated.cs", "Migrations/Snow.cs"]:
+        file = tmp_path / "api" / path
+        file.parent.mkdir(exist_ok=True)
+        file.write_text("public record Frost(int Id);")
+    (tmp_path / "api" / "Lake.cs").write_text("\ufeffpublic record Lake(int Key);")
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        for full in (True, False):
+            out = sync_report(conn, cfg, sync_repos(conn, cfg.repos, full=full))
+            assert "generated or migration C# files skipped=4" in out
+            assert [
+                (r[0]) for r in conn.execute("SELECT name FROM code_nodes WHERE name IN ('Lake','Frost')")
+            ] == ["Lake"]

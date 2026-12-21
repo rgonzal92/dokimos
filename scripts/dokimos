@@ -69,6 +69,10 @@ for tool in uv git python3; do
     [ "$mode" != run ] || [ "$tool" = uv ] || continue
     command -v "$tool" >/dev/null || fail "Make $tool available to Claude Code and retry /dokimos:setup."
 done
+if [ "$mode" != run ]; then
+    python3 -IS -c 'import tomllib' 2>/dev/null ||
+        fail "Make Python 3.11 or newer with tomllib available as python3 for the Guard."
+fi
 verifier=$(uv python find --offline --no-python-downloads --system '>=3.12') ||
     fail "Make Python 3.12 or newer available to Claude Code and retry /dokimos:setup."
 case "$verifier" in /*) ;; *) fail "Check the system Python installation." ;; esac

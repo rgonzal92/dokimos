@@ -6,6 +6,7 @@ from pathlib import Path
 import msgspec
 
 from dokimos.core.config import WorkspaceConfig
+from dokimos.core.models import Symbol
 from dokimos.core.sanitize import shown
 from dokimos.store import codemap_store as store
 
@@ -25,6 +26,15 @@ class RepoState(msgspec.Struct, frozen=True):
         return key, self.root, self.role, self.head_sha, None if self.offline else saved
 
 
+def warning_counts(conn: sqlite3.Connection) -> tuple[int, int]:
+    (unresolved,) = conn.execute(
+        """SELECT count(*) FROM code_nodes WHERE kind='unresolved'
+           AND CASE WHEN json_valid(attrs) THEN json_extract(attrs,'$.reason') END IS NOT 'asset import'"""
+    ).fetchone()
+    aliases = store._read_meta_json(conn, "source:aliases", [], schema=list[tuple[str, str, str]])
+    return unresolved, sum(reason != "asset import" for _, _, reason in aliases)
+
+
 def limitations(conn: sqlite3.Connection) -> dict[tuple[str, str], int]:
     from collections import Counter
 
@@ -32,9 +42,19 @@ def limitations(conn: sqlite3.Connection) -> dict[tuple[str, str], int]:
     return Counter((r, k) for r, _, k in rows)
 
 
+def csharp_index(conn: sqlite3.Connection, repo: str) -> "store.CSharpIndex":
+    result: store.CSharpIndex = store._read_meta_json(
+        conn, "source:csharp:" + repo, {}, schema=store.CSharpIndex
+    )
+    return result
+
+
 def save_inputs(conn: sqlite3.Connection, batch: "store.SyncBatch", stale: list[tuple[str]]) -> None:
     store._write_meta_json(conn, "source:ts-cache", batch.ts_cache)
     conn.executemany("DELETE FROM meta WHERE key=?", (("source:stat:" + r,) for (r,) in stale))
+    conn.executemany("DELETE FROM meta WHERE key=?", (("source:csharp:" + r,) for (r,) in stale))
+    for repo, declarations in batch.csharp.items():
+        store._write_meta_json(conn, "source:csharp:" + repo, declarations)
     for repo_id, stat_cache in batch.file_stats.items():
         store._write_meta_json(conn, "source:stat:" + repo_id, stat_cache)
     previous = store._read_meta_json(conn, "source:limitations", [], schema=list[tuple[str, str, str]])
@@ -51,10 +71,11 @@ def save_inputs(conn: sqlite3.Connection, batch: "store.SyncBatch", stale: list[
     files.update((r, p, labels[k]) for (r, p), (k, _) in batch.limitations.items() if k in labels)
     files.update((r, p, "parse errors") for (r, p), (_, broken) in batch.limitations.items() if broken)
     for file in batch.changes:
-        if any(
-            set(s.issues) - labels.keys() or any(effect.has_unknown for effect in s.effects)
-            for s in file.symbols
-        ):
+        if any(effect.has_unknown for s in file.symbols for effect in s.effects):
+            files.add((file.repo, file.path, "dynamic expressions not summarized"))
+        issues = {k for s in file.symbols for k in s.issues if k not in labels}
+        files.update((file.repo, file.path, k[7:]) for k in issues if k.startswith("limit: "))
+        if any(not k.startswith("limit: ") for k in issues):
             files.add((file.repo, file.path, "unsupported analysis"))
     store._write_meta_json(conn, "source:limitations", sorted(files))
 
@@ -79,3 +100,13 @@ def source_notice(conn: sqlite3.Connection, cfg: WorkspaceConfig) -> str:
     first = next(iter(gaps.values()))
     extra = f" (+{len(gaps) - 1} more)" if len(gaps) > 1 else ""
     return f"Gap: {first}{extra}"
+
+
+def symbol_settings(item: Symbol) -> list[tuple[str, str]]:
+    return [(key, e.action) for e in item.effects if (key := e.setting_key)]
+
+
+def symbol_guards(item: Symbol) -> list[tuple[int, str]]:
+    if item.kind == "guard_site":
+        return [(-1, item.name)]
+    return [(slot, key) for slot, e in enumerate(item.effects) for key in e.guards]

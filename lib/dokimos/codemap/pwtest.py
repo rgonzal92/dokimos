@@ -2,6 +2,7 @@
 
 import os
 import re
+from collections import Counter
 from collections.abc import Iterator
 from functools import cache
 from pathlib import Path
@@ -46,6 +47,12 @@ def _quoted(text: str) -> str:
     return text[1:-1] if quoted and "${" not in text else ""
 
 
+def _destination(text: str) -> str:
+    ident = r"[A-Za-z_$][\w$]*"
+    match = re.fullmatch(rf"`\$\{{{ident}(?:\.{ident})*\}}(/(?!/)[^$`\\\s]*)`", text)
+    return match[1] if match else _quoted(text)
+
+
 def _methods(root: SgNode, module: ts.Module) -> Methods:
     local: Methods = {}
     for method in root.find_all(kind="method_definition"):
@@ -66,7 +73,7 @@ def _methods(root: SgNode, module: ts.Module) -> Methods:
             if (fn := c.field("function")) and fn.text() in ("page.goto", "this.page.goto")
         ]
         if len(calls) == 1 and _scope(calls[0]) == method.field("body") and (args := _args(calls[0])):
-            local.setdefault(key.text(), {})[name.text()] = _quoted(args[0])
+            local.setdefault(key.text(), {})[name.text()] = _destination(args[0])
     return {alias: local[name] for alias, (src, name) in module.exports.items() if not src and name in local}
 
 
@@ -106,8 +113,15 @@ def analyze(
             deps[module] = digests.get(dest, "")
             if dest:
                 imports[alias] = methods(dest).get(name, {})
-        seeds, skipped = extract(root, imports)
-        yield path, (skipped, deps), seeds, projects.owner(path).error, bool(root.find(kind="ERROR"))
+        gaps: Counter[str] = Counter()
+        seeds, skipped = extract(root, imports, gaps)
+        yield (
+            path,
+            (skipped, deps, dict(gaps)),
+            seeds,
+            projects.owner(path).error,
+            bool(root.find(kind="ERROR")),
+        )
 
 
 def _constants(root: SgNode) -> Constants:
@@ -134,14 +148,14 @@ class _Test:
         self.seeds: store.Seeds = []
         self.skipped = 0
 
-    def literal(self, text: str, node: SgNode) -> str:
+    def literal(self, text: str, node: SgNode, *, destination: bool = False) -> str:
         key = self.block, text
         if text in self.shadow or (key in self.constants and (None, text) in self.constants):
             return ""
         decl = self.constants.get(key, self.constants.get((None, text)))
         if decl and decl.range().end.index < node.range().start.index and (value := decl.field("value")):
             text = value.text()
-        return _quoted(text)
+        return _destination(text) if destination else _quoted(text)
 
     def navigate(self, page: str, url: str = "") -> None:
         self.bound = {k: v for k, v in self.bound.items() if v[0] != page}
@@ -161,21 +175,30 @@ class _Test:
                 return ctor.text(), (_args(value) or ["page"])[0]
         return receiver.removesuffix("(page)"), "page"
 
+    def named_navigation(self, page: str, args: list[str], call: SgNode) -> None:
+        if args and (args[0] == "page" or args[0] in self.routes):
+            page = args.pop(0)
+        url = self.literal(args[0], call, destination=True) if args else ""
+        if not url:
+            self.routes.clear()
+            self.bound.clear()
+        else:
+            self.navigate(page, url)
+
     def helper(self, receiver: str, method: str, args: list[str], call: SgNode) -> None:
         origin, page = self.origin(receiver)
         if fixed := self.imports.get(origin, {}).get(method):
             self.navigate(page, fixed)
         elif method == "goto":
-            first = self.literal(args[0], call) if args else ""
-            if receiver != "page" and receiver not in self.direct and receiver not in self.routes:
+            first = self.literal(args[0], call, destination=True) if args else ""
+            known = re.fullmatch(r"(?:[\w$]+\.)*page", receiver) or receiver in self.direct
+            if not known and receiver not in self.routes:
                 self.routes.clear()
                 self.bound.clear()
             else:
                 self.navigate(receiver, first)
         elif method in ("start", "visit", "open", "navigate"):
-            if args and (args[0] == "page" or args[0] in self.routes):
-                page = args.pop(0)
-            self.navigate(page, self.literal(args[0], call) if args else "")
+            self.named_navigation(page, args, call)
         elif receiver in self.routes:
             self.navigate(receiver)
         elif receiver and re.fullmatch(r"[\w$]+", origin):
@@ -227,7 +250,7 @@ class _Test:
     def selector(self, call: SgNode, receiver: str, method: str, args: list[str]) -> None:
         page, *frames = receiver.split(".frameLocator(")
         key = self.block, page
-        if not re.fullmatch(r"[\w$]+", page) or key in self.constants and not self.constants[key]:
+        if not re.fullmatch(r"[\w$.]+", page) or key in self.constants and not self.constants[key]:
             return
         first = self.literal(args[0], call) if args else ""
         control = self.control(call, method, first, frames)
@@ -259,16 +282,25 @@ class _Test:
             for call in calls
             if (fn := call.field("function")) and fn.text().rpartition(".")[2] in _SELECTORS
         }
+        scopes = {block, callback}
         for call in calls:
-            if _scope(call) not in (block, callback):
+            if _scope(call) not in scopes:
                 self.routes.clear()
                 self.bound.clear()
                 continue
             if not (fn := call.field("function")):
                 continue
-            receiver, _, method = fn.text().rpartition(".")
+            if fn.text() == "test.step" and (step := _simple_step(call)):
+                scopes.add(step)
+                continue
+            receiver, _, method = re.sub(r"\s*\n\s*(?=\.)", "", fn.text()).rpartition(".")
             args = _args(call)
-            if method == "frameLocator":
+            if (
+                fn.text() in ("test.skip", "test.fixme")
+                or method == "frameLocator"
+                or receiver in self.routes
+                and method in ("waitForTimeout", "waitForSelector", "waitForLoadState")
+            ):
                 continue
             target = args[0] if method == "expect" and args else receiver
             if target in self.bound:
@@ -289,54 +321,114 @@ def _body(call: SgNode) -> SgNode | None:
     return None
 
 
-def extract(root: SgNode, imports: Methods) -> tuple[store.Seeds, int]:
-    seeds: store.Seeds = []
-    skipped = 0
-    constants = _constants(root)
-    calls = root.find_all(kind="call_expression")
+def _simple_step(call: SgNode) -> SgNode | None:
+    block = _body(call)
+    callback = block.parent() if block else None
+    params = callback.field("parameters") if callback else None
+    if not block or not params or params.text() != "()" or block.find(kind="variable_declarator"):
+        return None
+    return block
+
+
+def _skip(block: SgNode) -> str:
+    status = ""
+    for step in block.find_all(kind="call_expression"):
+        fn = step.field("function")
+        if fn and fn.text() in ("test.skip", "test.fixme"):
+            arg = (_args(step) or ["true"])[0]
+            if arg == "true":
+                return "always"
+            if arg != "false":
+                status = "conditional"
+    return status
+
+
+def _disabled(call: SgNode) -> bool:
+    return any(
+        a.kind() == "call_expression"
+        and (outer := a.field("function"))
+        and outer.text() in ("test.describe.skip", "describe.skip", "test.describe.fixme")
+        for a in call.ancestors()
+    )
+
+
+def _cases(calls: list[SgNode], issues: Counter[str]) -> Iterator[tuple[SgNode, SgNode, list[SgNode]]]:
     hooks = [
         (_scope(c), block)
         for c in calls
         if (fn := c.field("function"))
-        and fn.text() in ("test.beforeEach", "beforeEach")
+        and fn.text() in ("test.beforeEach", "beforeEach", "test.beforeAll", "beforeAll")
         and (block := _body(c))
     ]
     for call in calls:
         fn = call.field("function")
-        if not fn or not re.fullmatch(r"(?:test|it)(?:\.only)?", fn.text()):
+        if not fn or fn.text() not in {"test", "it", "test.only", "it.only"} or _disabled(call):
             continue
-        if any(
-            a.kind() == "call_expression"
-            and (outer := a.field("function"))
-            and outer.text() in ("test.describe.skip", "describe.skip", "test.describe.fixme")
-            for a in call.ancestors()
-        ):
-            continue
-        args = _args(call)
         block = _body(call)
-        if block and args:
-            test = _Test(_quoted(args[0]), constants, imports, call.range().start.line + 1)
-            for scope, setup in hooks:
-                if not scope or scope in call.ancestors():
-                    test.run(setup)
+        if block:
+            setups = [setup for scope, setup in hooks if not scope or scope in call.ancestors()]
+            disabled = {_skip(b) for b in [*setups, block]} - {""}
+            if not disabled:
+                yield call, block, setups
+            elif "always" not in disabled:
+                issues["conditionally skipped tests"] += 1
+
+
+def _class_locators(calls: list[SgNode], issues: Counter[str]) -> None:
+    for call in calls:
+        fn = call.field("function")
+        if not fn or fn.text().rpartition(".")[2] not in _SELECTORS:
+            continue
+        cls = next((a for a in call.ancestors() if a.kind() == "class_declaration"), None)
+        if cls and (key := cls.field("name")):
+            name = key.text()
+            if (
+                private(name)
+                or mask(name) != name
+                or not re.fullmatch(r"[a-zA-Z_$][a-zA-Z0-9_$]{0,63}", name)
+            ):
+                name = "[withheld]"
+            issues["unbound locators in " + name] += 1
+
+
+def extract(root: SgNode, imports: Methods, issues: Counter[str] | None = None) -> tuple[store.Seeds, int]:
+    seeds: store.Seeds = []
+    skipped = 0
+    constants = _constants(root)
+    calls = root.find_all(kind="call_expression")
+    if issues is None:
+        issues = Counter()
+    _class_locators(calls, issues)
+    for call, block, setups in _cases(calls, issues):
+        args = _args(call)
+        if args:
+            test = _Test(
+                _quoted(args[0]) or "[dynamic title]", constants, imports, call.range().start.line + 1
+            )
+            for setup in setups:
+                test.run(setup)
             test.run(block)
             seeds.extend(test.seeds)
             skipped += test.skipped
     return seeds, skipped
 
 
+def gaps(batch: store.SyncBatch) -> dict[str, dict[str, int]]:
+    found = {}
+    for repo, files in batch.test_files.items():
+        counts: Counter[str] = Counter()
+        for _, _, issues in files.values():
+            counts.update(issues)
+        if counts:
+            found[repo] = dict(counts)
+    return found
+
+
 def assertions(source: str) -> set[tuple[int, int, str]]:
     """Only direct, single-line matcher calls within a test can be cited."""
     result = set()
     root = SgRoot(source, "tsx").root()
-    for test in root.find_all(kind="call_expression"):
-        name = test.field("function")
-        if (
-            not name
-            or name.text() not in {"test", "it", "test.only", "it.only"}
-            or not (block := _body(test))
-        ):
-            continue
+    for test, block, _ in _cases(root.find_all(kind="call_expression"), Counter()):
         for call in block.find_all(kind="call_expression"):
             fn = call.field("function")
             if (

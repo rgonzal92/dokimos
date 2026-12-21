@@ -15,6 +15,7 @@ from playwright.async_api import Locator as Element
 
 from dokimos.browser._act import check_value, named_role, parse_selector, safe_identity
 from dokimos.browser._checkpoint import FIELDS, Checkpoint, disposed
+from dokimos.browser._discovery import panel
 from dokimos.browser._refs import absence
 from dokimos.browser.snapshot import Snapshot
 from dokimos.core.config import WorkspaceConfig, load_config
@@ -137,7 +138,7 @@ async def _explicit(root: Page | FrameLocator | Element, target: str, step: Macr
 
 
 async def ready_to_click(view: Snapshot, step: MacroStep, *, shared: bool) -> bool:
-    root = view.root(opt_str(step.scope), allow_iframe_owner=False)
+    root = await panel(view.root(opt_str(step.scope), allow_iframe_owner=False))
     target = await _explicit(root, step.target or "", step)
     if await target.count() != 1 or not await target.is_visible() or not await target.is_enabled():
         return False
@@ -162,7 +163,7 @@ async def _resolve(
             raise ValueError("Stale reference (element unavailable). Take a new snapshot.")
         chain = "" if checking or view.main_ref(target) else await _owner_chain(element)
         return element, None, False, (role, name), chain
-    root = view.root(scope, allow_iframe_owner=False)
+    root = await panel(view.root(scope, allow_iframe_owner=False))
     if checking and isinstance(root, Element) and await root.count() != 1:
         raise ValueError("UI check scope unavailable. Take a new snapshot.")
     if target.startswith(_EXPLICIT):
@@ -174,7 +175,7 @@ async def _resolve(
         return element, None, False, info, chain
     cached = None if ":" in target or scope or not page_id else nav.get_locator(conn, page_id, target)
     if not cached:
-        raise ValueError("Unknown intent. Take a snapshot or use an explicit selector.")
+        raise ValueError("Unknown intent. Take a snapshot or use " + ", ".join(_EXPLICIT) + ".")
 
     chain = await _default_chain(view.page, conn, page_id, step, cached)
     element, exact = await _cached(_frame(view.page, chain), cached, step, conn)

@@ -43,7 +43,6 @@ _MESSAGE_SINK = re.compile(
     r"(?:\w+\.)*(?:toast|notify|message|notification|snackbar|enqueueSnackbar)(?:\.\w+)?"
     r"|alert|confirm|set\w*(?:Error|Message|Notice|Status|Toast)"
 )
-_TEXT_LIMIT, _TEXT_LENGTH = 60, 80
 _FN_KINDS = frozenset({"function_declaration", "function_expression", "arrow_function"})
 _OWNER_KINDS = frozenset({"function_declaration", "class_declaration", "variable_declarator"})
 _DECL_KINDS = (
@@ -154,7 +153,9 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
         if not parts:
             return ""
         joined = " && ".join(parts)
-        return joined if len(joined) <= 240 else "?"
+        return (
+            joined if len(joined) <= 240 else behavior.limited(module_symbol.issues, "condition exceeds 240")
+        )
 
     def emit(item: Symbol, fact: Effect | None, members: frozenset[str]) -> None:
         if fact:
@@ -162,15 +163,8 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
                 fact.guards = tuple(sorted(members))
             item.effects.append(fact)
 
-    texts, controls = list[Symbol](), _controls.Controls()
+    labels, controls = _controls.Labels(module_symbol.issues), _controls.Controls()
     inputs = _inputs.RouteInputs(imports)
-
-    def add_text(text: str, found: SgNode) -> None:
-        text = _controls.public_text(text)
-        if len(text) > _TEXT_LENGTH:
-            text = text[:_TEXT_LENGTH].rpartition(" ")[0] or text[:_TEXT_LENGTH]
-        if len(texts) < _TEXT_LIMIT and re.search(r"[^\W\d_]", text):
-            texts.append(Symbol("ui_text", text, found.range().start.line + 1))
 
     def add_condition(item: Symbol, found: SgNode, text: str = "", category: str = "") -> None:
         text = text or "(" + " ".join(found.text().split()) + ")"
@@ -179,9 +173,9 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
 
     def route_symbol(line: int, info: tuple[str, list[tuple[str, str]], str]) -> Symbol:
         path, branches, note = info
-        route = Symbol("route", path, line)
-        if note:
-            route.issues.append(note)
+        if not path:
+            return Symbol("route_gap", "unknown parent", line, issues=[note])
+        route = Symbol("route", path, line, issues=[note] if note else [])
         for handle, when in branches:
             ref = imports.get(handle, handle)
             reference_to(route, handle, ref)
@@ -285,7 +279,7 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
                 if has_owner and not skip_route and PERMISSION_CALL.fullmatch(called):
                     add_condition(owner, node)
                 if _MESSAGE_SINK.fullmatch(called) and (args := behavior.arguments(node)):
-                    add_text(" ".join(x.text() for x in args[0].find_all(kind="string_fragment")), node)
+                    labels.add(" ".join(x.text() for x in args[0].find_all(kind="string_fragment")), node)
                 if called.rpartition(".")[2] == "register":
                     _fields.register_rules(owner, behavior.arguments(node))
                 if not has_owner and (called == "fetch" or called.startswith("axios.")):
@@ -365,12 +359,12 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
                     in_pair_route = True
 
         elif kind == "jsx_text":
-            add_text(node.text(), node)
+            labels.add(node.text(), node)
 
         elif kind == "jsx_attribute":
             ch = node.children()
             if ch[0].text() in _TEXT_ATTRS and ch[-1].kind() == "string":
-                add_text(ch[-1].text()[1:-1], node)
+                labels.add(ch[-1].text()[1:-1], node)
             if has_owner:
                 attr = ch[0].text()
                 if attr in _CONTROL_STATES and (element := node.parent()):
@@ -421,7 +415,7 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
             if has_owner and len(ch := node.children()) > 1:
                 if _ROLE_CHECK.search(ch[1].text()) and behavior.unwrap(ch[1]).kind() == "binary_expression":
                     add_condition(owner, behavior.unwrap(ch[1]))
-                res_expr = behavior.expression(ch[1])
+                res_expr = behavior.expression(ch[1], issues=owner.issues)
                 if res_expr != "?":
                     line = node.range().start.line + 1
                     emit(owner, Effect(line, "returns", res_expr, when=format_when(cond_parts)), cond_members)
@@ -455,7 +449,7 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
                             line,
                             "binds",
                             behavior.identifier(lhs.text()),
-                            behavior.expression(rhs),
+                            behavior.expression(rhs, issues=owner.issues),
                             format_when(cond_parts),
                         ),
                         cond_members,
@@ -493,20 +487,16 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
                     behavior.block_exit_step(child, block_parts, acc_members)
             return
 
-        if kind in {"if_statement", "ternary_expression"}:
-            conseq = node.field("consequence")
-            alt = node.field("alternative")
-            cond_node = node.field("condition")
+        if kind in {"if_statement", "ternary_expression", "binary_expression"}:
+            parts, keys = behavior.guard_parts(node, owner.issues) if child_has_owner else ({}, set())
+            first = len(owner.effects)
             for child in node.children():
                 if not child.is_named():
                     continue
-                if child_has_owner and (child == conseq or child == alt):
-                    m = set(child_cond_members)
-                    cstr = behavior.expression(cond_node, members=m)
-                    cparts = (*child_cond_parts, cstr if child == conseq else f"!({cstr})")
-                    cmem = frozenset(m)
-                else:
-                    cparts, cmem = child_cond_parts, child_cond_members
+                cparts, cmem = child_cond_parts, child_cond_members
+                if child in parts:
+                    cparts = (*cparts, parts[child])
+                    cmem = cmem.union(keys)
                 walk(
                     child,
                     child_owner,
@@ -522,37 +512,14 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
                     child_call_binding,
                     child_event_attr,
                 )
-            return
-
-        if kind == "binary_expression":
-            right = node.field("right")
-            op = node.field("operator")
-            op_text = op.text() if op else ""
-            is_short = op_text in {"&&", "||", "??"}
-            for child in node.children():
-                if not child.is_named():
-                    continue
-                if child_has_owner and is_short and child == right:
-                    m = set(child_cond_members)
-                    left = behavior.expression(node.field("left"), members=m)
-                    frag = {"&&": left, "||": f"!({left})", "??": f"nullish({left})"}[op_text]
-                    cparts, cmem = (*child_cond_parts, frag), frozenset(m)
-                else:
-                    cparts, cmem = child_cond_parts, child_cond_members
-                walk(
-                    child,
-                    child_owner,
-                    child_has_owner,
-                    next_in_route,
-                    in_pair_route,
-                    next_in_jsx_expr,
-                    in_computed,
-                    cparts,
-                    cmem,
-                    scope_blocks,
-                    kind,
-                    child_call_binding,
-                    child_event_attr,
+            for key in sorted(keys.difference(k for e in owner.effects[first:] for k in e.guards)):
+                result.append(
+                    Symbol(
+                        "guard_site",
+                        key,
+                        node.range().start.line + 1,
+                        issues=["limit: guard with no effect found"],
+                    )
                 )
             return
 
@@ -578,11 +545,11 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
                 )
 
     walk(root, module_symbol, False, False, False, False, False, (), frozenset(), (), "", "", "")
-    if module_symbol.refs or module_symbol.rules or module_symbol.effects:
+    if module_symbol.issues or module_symbol.refs or module_symbol.rules or module_symbol.effects:
         result.append(module_symbol)
     if bindings.project_error:
         for symbol in result:
             if symbol.kind != "unresolved":
                 symbol.issues.append(bindings.project_error)
     controls.finish()
-    return result + texts
+    return result + labels.texts

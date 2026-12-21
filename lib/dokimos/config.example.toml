@@ -1,10 +1,14 @@
 # Keep this file in the local workspace. Never enter passwords or tokens here.
 [app]
 base_url = "https://app.example.test"
-allowed_hosts = []
-auth_hosts = []
+allowed_hosts = []  # Extra application or module hosts only, never identity providers.
+auth_hosts = []  # Separate sign-in hosts. Keep these out of allowed_hosts and base_url.
 ignore_noise = []
 graphql_paths = []  # Additional exact paths, e.g. ["/query"]
+
+# Optional static hints. These never verify access or grant permission.
+# [map]
+# permission_helpers = ["has*Permission"]
 
 [browser]
 channel = "chrome"  # chrome or msedge

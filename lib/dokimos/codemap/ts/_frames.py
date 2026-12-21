@@ -25,18 +25,24 @@ def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return obj
 
 
-def _routes(data: bytes) -> tuple[str, ...]:
+def _routes(data: bytes, issues: list[str] | None = None) -> tuple[str, ...]:
     try:
         configs = msgspec.convert(json.loads(data, object_pairs_hook=_unique), type=dict[str, _Frame])
     except (ValueError, RecursionError):
         return ()
     origins = {c.origin for c in configs.values()}
     paths = [path for c in configs.values() for path in c.paths]
+    if len(paths) > 128 or any(len(p) > 121 for p in paths):
+        if issues is not None:
+            if len(paths) > 128:
+                issues.append("limit: frame routes exceed 128")
+            if any(len(p) > 121 for p in paths):
+                issues.append("limit: frame path exceeds 120 after slash")
+        return ()
     if (
         len(origins) != len(configs)
         or any(not re.fullmatch(r"https?://[\w.-]+(?::\d{1,5})?", origin) for origin in origins)
         or len(paths) != len(set(paths))
-        or len(paths) > 128
         or any(not re.fullmatch(r"/[\w:/.-]{0,120}", path) for path in paths)
     ):
         return ()
@@ -233,13 +239,20 @@ def _receiver(root: SgNode, b: Bindings, components: dict[str, Symbol]) -> None:
     writes = _writes(block.parent() or block)
     sender = "" if writes[tag] or writes[match["JSON"].text()] else b.imports.get(tag, "")
     child.frame = FrameMessage(
-        config, branch.range().start.line + 1, sender=sender, paths=_routes(data), issue="frame configuration"
+        config,
+        branch.range().start.line + 1,
+        sender=sender,
+        paths=_routes(data, child.issues),
+        issue="frame configuration",
     )
     for fn in root.find_all(kind="function_declaration"):
         if (name := fn.field("name")) and name.text() == child.name and (body := fn.field("body")):
             arg = fn.find(kind="object_pattern")
             if arg and branch["C"].text() in names(arg):
                 _receive(body, child.frame, b, branch["C"].text())
+    for issue in child.issues:
+        if issue.startswith("limit: frame "):
+            child.frame.issue = issue.removeprefix("limit: ")
 
 
 def annotate(symbols: list[Symbol], root: SgNode, b: Bindings, path: str) -> list[Symbol]:

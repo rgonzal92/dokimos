@@ -12,11 +12,13 @@ from dokimos.codemap.trace import _format as fmt
 from dokimos.codemap.trace._format import Budget, Fact, Gap
 from dokimos.core.endpoints import declared_page_route
 from dokimos.core.models import WEB_STORAGE, Effect
-from dokimos.core.sanitize import describe_effect, describe_rule
+from dokimos.core.sanitize import describe_effect
 from dokimos.core.sanitize import shown as safe
 from dokimos.store import codemap_store as store
 
-_CANDIDATES = frozenset("operation fragment handler resolver validator input api store".split())
+_CANDIDATES = frozenset(
+    "operation fragment handler consumer worker resolver validator input api store".split()
+)
 FILLER = frozenset("a an the for to in on of when and with click open view select".split())
 ACTIONS = {"save", "submit", "export", "delete", "cancel"}
 type _Contexts = dict[int, set[tuple[str, tuple[str, ...]]]]
@@ -34,7 +36,8 @@ class _Collected(msgspec.Struct):
 class Run:
     """Mutable per-query execution state, kept strictly out of SourceGraph."""
 
-    def __init__(self, budget: Budget, *, continuing: bool) -> None:
+    def __init__(self, budget: Budget, *, continuing: bool, helpers: tuple[str, ...]) -> None:
+        self.helpers = helpers
         self.budget = budget
         self.clock = budget.clock
         self.started = self.clock() if budget.started is None else budget.started
@@ -209,15 +212,7 @@ class _Explanation:
                     proof_lines.append(f"  {safe(kind)} → {fmt.title(other.item)} ({safe(other.site)})")
             at_file = safe(node.repo + ":" + node.path)
             guards = g.guard_lines(node.id) if any(kind == "guard" for kind, _ in item.refs) else {}
-            for kind, ref in item.refs:
-                if kind == "guard":
-                    rule = describe_rule("", "guard", ref)
-                    # Page gates and control states, such as a disabled button, lead a full trace.
-                    lead = item.kind == "route" or not ref.startswith("(")
-                    line = f"{name} {rule} ({at_file}:{guards.get(ref, item.line)})"
-                    facts.append(Fact(line, tier=0 if lead else 2))
-                elif kind in {"storage_key", "query_param", "flag"}:
-                    facts.append(Fact(f"{kind} {safe(ref)} ({site})", tier=2))
+            facts.extend(fmt.guard_facts(item, guards, at_file, site, name, run.helpers))
             if item.ambiguous:
                 run.add_gap("Rules withheld for merged definitions at " + site, tier=1, flag="withheld")
                 continue
@@ -800,8 +795,6 @@ def lookup(
 def _possible_guards(report: _Explanation, key: str) -> None:
     run, g = report.run, report.g
     hits = g.guard_sites(key)
-    if not hits:
-        return
     if len(hits) > 5:
         run.add_gap("partial: additional possible guards omitted. Check a component.", tier=0)
     elif len(hits) > 1:
@@ -814,6 +807,9 @@ def _possible_guards(report: _Explanation, key: str) -> None:
                 f"partial: {g.unavailable[idx]} for guard at {safe(node.site)}. Check source.", tier=0
             )
             continue
+        if slot == -1 and node.item.kind == "guard_site" and node.item.name == key:
+            run.add_gap("Possible guard, no effect found at " + safe(node.site))
+            continue
         if node.item.ambiguous or not 0 <= slot < len(node.item.effects):
             run.add_gap("Ambiguous guard owner at " + safe(node.site), flag="ambiguous")
             continue
@@ -821,10 +817,8 @@ def _possible_guards(report: _Explanation, key: str) -> None:
         if key not in effect.guards:
             raise ValueError("Invalid guard index")
         detail, _ = describe_effect(effect)
-        report.head.append(
-            f"Possible guard {safe(node.item.name)} {detail} "
-            f"({safe(node.repo + ':' + node.path)}:{effect.line})"
-        )
+        site = safe(node.repo + ":" + node.path)
+        report.head.append(f"Possible guard {safe(node.item.name)} {detail} ({site}:{effect.line})")
     run.kept = report.head.copy()
 
 

@@ -8,7 +8,7 @@ the expected text. The user runs `pdf-check` in a separate terminal. It reads
 the file through the verified-file helpers and passes its bytes to `pdfinfo` and
 `pdftotext` in a `bwrap` worker with every namespace unshared, a seccomp filter
 that stops new processes, and limits on input (5 MiB), output (256 KiB), pages
-(20), memory and CPU. Encrypted files are refused.
+(20 by default, up to 100 for one user-initiated check), memory and CPU. Encrypted files are refused.
 
 ## Considered options
 
@@ -18,5 +18,10 @@ that stops new processes, and limits on input (5 MiB), output (256 KiB), pages
   conversation.
 
 ## Consequences
+
+The user can increase the document page limit in the private terminal
+for one check. The worker extracts at most one page. Both parser calls
+share the same deadline and output budget. Oversized inputs report a
+blocked status before parsing. A page limit never changes the byte limit.
 
 The check needs native Linux with `bwrap` and poppler tools.

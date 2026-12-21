@@ -164,8 +164,11 @@ def _validate_target(step: MacroStep, target: str, value: str | None) -> None:
 
 
 def _batch_error(began: Began, decision: Decision, result: StepResult, recovery: str | None) -> str | None:
+    stopped_read = not result.steps_completed and set(began.ops) <= READ_ONLY
     if result.auth_expired:
-        return "auth_navigation" if began.ops == ["goto"] and not result.steps_completed else "auth"
+        if stopped_read:
+            return "auth_navigation" if began.ops == ["goto"] else "auth_read"
+        return "auth"
     if recovery == "stale_preflight":
         return "preflight"
     if result.check_failed is True:
@@ -175,7 +178,9 @@ def _batch_error(began: Began, decision: Decision, result: StepResult, recovery:
     general = decision.general
     if general and not (result.current_url + "/").startswith(general.application.rstrip("/") + "/"):
         return "application mismatch"
-    return None if result.ok else "execution"
+    if result.ok:
+        return None
+    return "read_interrupted" if stopped_read else "execution"
 
 
 def _request(cmd: Act, batch: Batch, d: Decision) -> tuple[Act, Live | None]:
@@ -249,6 +254,9 @@ def _observation(
     return obs
 
 
+_UNSAFE = ("safety", "auth", "auth_navigation", "auth_read")
+
+
 async def _run(
     cmd: Act,
     act: Action,
@@ -282,12 +290,12 @@ async def _run(
         done = stopped or not d.intermittent or d.offset + 1 >= d.intermittent.threshold or ended >= deadline
         if previous and stopped:
             obs.last_clean = (previous, save_png(run, "step", png))
-        if done and checkpoint.pending and obs.error not in ("safety", "auth", "auth_navigation"):
+        if done and checkpoint.pending and obs.error not in _UNSAFE:
             obs.screenshot = save_png(run, "step", checkpoint.pending)
             result = msgspec.structs.replace(result, screenshot_path=obs.screenshot)
         obs.diagnostics, obs.dropped = checkpoint.diagnostics
         append(obs)
-        if live and obs.error in ("safety", "auth", "auth_navigation"):
+        if live and obs.error in _UNSAFE:
             append(Fault(batch.case, batch.attempt, "safety", obs.error, "Session or identity unverified"))
         if done:
             return Outcome(result=result)

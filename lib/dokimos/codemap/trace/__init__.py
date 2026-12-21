@@ -25,7 +25,7 @@ def _execute(
     compress: bool,
     action: Callable[[Run, SourceGraph], tuple[list[str], bool]],
 ) -> str:
-    run = Run(budget, continuing=bool(cursor))
+    run = Run(budget, continuing=bool(cursor), helpers=cfg.map.permission_helpers)
     g: SourceGraph | None = None
     stop = ""
     scope = ""
@@ -60,7 +60,7 @@ def _execute(
             run.add_gap(text, tier=tier, flag=flag)
         g = view.graph
         if scope_parts is not None:
-            scope = g.generation[:12] + db.fingerprint(g.generation, *scope_parts)
+            scope = g.generation[:12] + db.fingerprint(g.generation, *scope_parts, cfg.map.permission_helpers)
         run.check()
         lines, short = action(run, g)
         run.check()

@@ -9,6 +9,7 @@ import pytest
 
 from dokimos.codemap.sync import sync_repos
 from dokimos.codemap.trace import explain
+from dokimos.codemap.ts import Projects
 from dokimos.core.config import load_config
 from dokimos.store import codemap_store as store
 from dokimos.store import db
@@ -42,8 +43,9 @@ def app(root: Path) -> Path:
         web,
         "apps/site/tsconfig.json",
         """{"extends":"../../tsconfig.base.json","files":[],"include":[],
-        "references":[{"path":"./tsconfig.app.json"}]}""",
+        "references":[{"path":"./tsconfig.app.json"},{"path":"./tsconfig.spec.json"},]}""",
     )
+    write(web, "apps/site/tsconfig.spec.json", '{"extends":"./tsconfig.json","include":["src"]}')
     write(web, "apps/site/tsconfig.app.json", '{"extends":"./tsconfig.json","include":["src/**/*"]}')
     write(
         web,
@@ -492,7 +494,7 @@ def test_source_summary(tmp_path: Path) -> None:
             write(tmp_path, path + "/" + name, "class Only{}" if i < 3 else "import(foo)")
     out = command(tmp_path, "map", "sync")
     assert "Source 4 files=0 nodes=0" in out and "Source 5 files=0 nodes=0" in out
-    assert "Source 4 unsupported=1" in out and "Source 5 unsupported=1" in out
+    assert "Note: Source 4 not indexed md=1" in out and "Gap: Source 5 not indexed java=1" in out
     assert "Source 6 unsupported" not in out
     assert "Source 6 files=1 nodes=0" in out and "7 additional source summaries omitted" in out
     assert "unresolved=22" in out.splitlines()[1]
@@ -509,10 +511,13 @@ def test_setup_reports_unsupported_expressions_until_fixed(tmp_path: Path) -> No
     source.write_text("export function choose(){ switch(x){ default:return y } }")
     for parsed in (9, 0):
         summary = command(tmp_path, "map", "sync")
-        assert f"parsed={parsed}" in summary and "unsupported analysis in 1 file" in summary
+        assert (
+            f"parsed={parsed}" in summary
+            and "Note: Source 1 dynamic expressions not summarized in 1 file" in summary
+        )
         assert "private-marker" not in summary
     source.write_text("export function choose(){ return y }")
-    assert "unsupported analysis" not in command(tmp_path, "map", "sync")
+    assert "dynamic expressions" not in command(tmp_path, "map", "sync")
 
 
 def test_multidocument_scale_and_cycle(tmp_path: Path) -> None:
@@ -951,7 +956,7 @@ def test_spindle_overlap(tmp_path: Path) -> None:
     write(tmp_path, "web/loom/coil.spec.ts", 'test("Twist",async()=>{})')
     write(tmp_path, "web/loom/wick.ts", "export const wick=()=>true")
     for pattern, count in (("*.spec.ts", 1), ("*.ts", 2), ("*.ts", 2), ("blank.ts", 0)):
-        other.write_text('{"include":["' + pattern + '"]}')
+        other.write_text('{"compilerOptions":{"paths":{"@loom":["./wick"]}},"include":["' + pattern + '"]}')
         text = command(tmp_path, "map", "sync")
         assert "unsupported syntax" not in text
         assert (
@@ -961,3 +966,287 @@ def test_spindle_overlap(tmp_path: Path) -> None:
         )
     write(tmp_path, "web/loom/wick.ts", "export function ( {")
     assert "parse errors in 1 file" in command(tmp_path, "map", "sync")
+
+
+def test_sibling_owners(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    web = tmp_path / "web"
+    c = {
+        "tsconfig.json": b'{"extends": "./tsconfig.base.json"}',
+        "tsconfig.base.json": (
+            b'{"compilerOptions": {"baseUrl": ".", "paths": {"@app/ui": '
+            b'["libs/ui/src/index.ts"], "@app/features/*": '
+            b'["./apps/site/src/app/features/*"], "components/*": '
+            b'["./apps/site/src/app/components/*"]}},"exclude":["node_modules","tmp"]}'
+        ),
+        "apps/site/tsconfig.json": (
+            b'{"extends":"../../tsconfig.base.json","files":[],"include":[],'
+            b'"references":[{"path":"./tsconfig.app.json"},'
+            b'{"path":"./tsconfig.spec.json"},],}'
+        ),
+        "apps/site/tsconfig.app.json": (
+            b'{"extends":"./tsconfig.json","include":["src/**/*.js","src/**/*.jsx",'
+            b'"src/**/*.ts","src/**/*.tsx"],"exclude":["src/**/*.spec.ts",'
+            b'"src/**/*.spec.tsx","src/**/*.test.ts","src/**/*.test.tsx"]}'
+        ),
+        "apps/site/tsconfig.spec.json": (
+            b'{"extends":"./tsconfig.json","include":["src","jest.config.ts","src/test-setup.ts"]}'
+        ),
+    }
+    f = {
+        "apps/site/src/app/pages/Home.tsx": (
+            "import {Card} from 'components/Card'; import {Button} from '@app/ui'; "
+            "import React from 'react'; export function Home(){ return "
+            "<Card><Button/></Card> }"
+        ),
+        "apps/site/src/app/components/Card.tsx": "export function Card(){ return <div/> }",
+        "apps/site/src/app/pages/Home.spec.tsx": "it('renders', () => {})",
+        "libs/ui/src/index.ts": "export const Button = () => null",
+    }
+    for name, data in c.items():
+        write(web, name, data.decode())
+    for name, src in f.items():
+        write(web, name, src)
+    home, card, spec, lib = f
+    projects = Projects(c, f, set())
+    assert [projects.owner(k).error for k in f] == [""] * 4
+    options = projects.owner(home)
+    assert projects.resolve(home, "components/Card", options) == (card, "", True)
+    assert projects.resolve(home, "@app/ui", options) == (lib, "", True)
+    assert projects.resolve(home, "react", options) == ("", "", False)
+    for flags in (("--full",), ()):
+        out = command(tmp_path, "map", "sync", *flags)
+        assert "overlapping project" not in out and "ambiguous project" not in command(
+            tmp_path, "map", "unresolved", "--source", "1"
+        )
+    other = "apps/site/tsconfig.spec.json"
+    c[other] = (
+        b'{"extends":"./tsconfig.json","include":["src"],"compilerOptions":{"paths":{"components/*":["other/*"]}}}'
+    )
+    write(web, other, c[other].decode())
+    projects = Projects(c, f, set())
+    assert projects.owner(home).error == "ambiguous project"
+    assert not projects.owner(spec).error and not projects.owner(lib).error
+    out = command(tmp_path, "map", "sync")
+    assert "overlapping project configurations in 2 files" in out and "ambiguous project" in out
+    assert "ambiguous project" in command(tmp_path, "map", "unresolved", "--source", "1")
+
+
+def test_sibling_paths_replace_parent() -> None:
+    projects = Projects(
+        {
+            "tsconfig.json": (
+                b'{"extends":"./base.json","compilerOptions":{"paths":{"b/*":["lib/*"],'
+                b'"missing":["generated/gone"]}}}'
+            ),
+            "base.json": b'{"compilerOptions":{"paths":{"a/*":["lib/*"]}}}',
+        },
+        ["leaf.ts", "lib/x.ts"],
+        set(),
+    )
+    opts = projects.owner("leaf.ts")
+    assert projects.resolve("leaf.ts", "b/x", opts)[0] == "lib/x.ts"
+    assert not projects.resolve("leaf.ts", "a/x", opts)[0]
+    assert projects.resolve("leaf.ts", "missing", opts)[1]
+
+
+def test_mixed_limits(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    web = tmp_path / "web"
+    for file in ("index.md", "site.yaml", "README.md"):
+        write(web, file, "Frost")
+    a = write(web, "Pane.tsx", "export function Pane({open}){ return open && <Outline/> }")
+    b = write(web, "Form.tsx", "export function Form({uid}){ return <input data-testid={uid}/> }")
+    for _ in range(2):
+        report = command(tmp_path, "map", "sync")
+        assert "Note: Source 1 not indexed md=2 yaml=1" in report
+        assert "Note: Source 1 dynamic expressions not summarized in 1 file" in report
+        assert "Gap: Source 1 unsupported analysis in 1 file" in report
+    b.unlink()
+    a.write_text("export function Pane(){return null}")
+    report = command(tmp_path, "map", "sync")
+    assert "Gap: Source 1" not in report and "dynamic expressions" not in report
+
+
+def test_nested_page_paths(tmp_path: Path) -> None:
+    from dokimos.codemap.ts import extract_source
+
+    web = app(tmp_path)
+    source = """
+    export function routes() {
+      return [
+        {path:'/frost', element:<Snow/>, children:[
+          {children:[{path:'glow', element:<Glow/>, children:[{path:':id', element:<Item/>}]}]},
+          {path:'detail/:part?',element:<Shard/>}, {path:'',element:<Navigate to="glow"/>},
+          {path:'/clear',element:<Clear/>}, {path:'skip',element:null}
+        ]},
+        {path:'/thaw',children:[{path:'detail/:part?',element:<Breeze/>}]},
+        {path:computed,children:[{path:'missing',element:<Lost/>}]}
+      ]
+    }
+    function Snow(){return <div/>}
+    function Glow(){return <div/>}
+    function Item(){return <section/>}
+    function Breeze(){return <section/>}
+    function Shard(){return <section/>}
+    function Clear(){return <section/>}
+    """
+    expected = {
+        "/frost",
+        "/frost/glow",
+        "/frost/glow/:id",
+        "/frost/detail/:part?",
+        "/thaw/detail/:part?",
+        "/clear",
+    }
+    symbols = extract_source(source)
+    routes = [s.name for s in symbols if s.kind == "route"]
+    assert len(routes) == len(expected) and set(routes) == expected
+    write(web, "apps/site/src/routes.tsx", source)
+    text = command(tmp_path, "map", "sync", "--full")
+    assert "unresolved route parent in 1 file" in text
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        cfg = load_config(tmp_path / ".dokimos/config.toml")
+        pages = {route for (route,) in conn.execute("SELECT route_pattern FROM pages")}
+        assert expected <= pages and "/detail/:part?" not in pages
+        assert "Item" in explain(conn, cfg, "/frost/glow/:id")
+
+
+def test_nested_jsx_routes() -> None:
+    from dokimos.codemap.ts import extract_source
+
+    tree = """<Routes><Route path="/ice" element={<Panel/>}>
+    <Route path="mist" element={<Frost/>}/><Route path="/wind" element={<Breeze/>}/>
+    </Route></Routes>"""
+    assert {s.name for s in extract_source(tree) if s.kind == "route"} == {"/ice", "/ice/mist", "/wind"}
+
+
+def test_scale_tree(tmp_path: Path) -> None:
+    from statistics import median
+    from time import perf_counter
+
+    web = app(tmp_path)
+    cfg = load_config(tmp_path / ".dokimos/config.toml")
+    for index in range(2000):
+        lines = 7300 if index == 0 else 605 if index < 120 else 0
+        link = "import {Leaf} from '@lib'\n" if index % 3 == 0 else ""
+        body = "  0,\n" * lines
+        write(web, f"apps/site/src/tiles/f{index}.ts", f"{link}export const Tile{index} = [\n{body}]")
+    for index in range(60):
+        exports = "".join(f"export * from './f{n}'\n" for n in range(index, 250, 60))
+        write(web, f"apps/site/src/tiles/barrel{index}.ts", exports)
+    write(
+        web,
+        "apps/site/src/tiles/Glow.tsx",
+        """
+    export function Glow(){return <h1>Frozen Vines</h1>}
+    const entry = [{path:'/frozen',element:<Glow/>}]
+    """,
+    )
+    cold, warm = [], []
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        for _ in range(3):
+            start = perf_counter()
+            initial = sync_repos(conn, cfg.repos, full=True)
+            after = perf_counter()
+            repeat = sync_repos(conn, cfg.repos)
+            done = perf_counter()
+            cold.append(after - start)
+            warm.append(done - after)
+            assert initial.parsed >= 2061 and repeat.parsed == 0
+        print(f"Median full {median(cold):.3f}s, unchanged {median(warm):.3f}s")
+        assert median(warm) < median(cold) / 2
+        text = explain(conn, cfg, "/frozen")
+        assert "Glow" in text and "partial:" not in text
+        write(web, "apps/site/src/tiles/f711.ts", "export const Tile711 = [2]")
+        assert sync_repos(conn, cfg.repos).parsed == 1
+    text = command(tmp_path, "find", "Frozen Vines")
+    assert "Glow" in text and "partial:" not in text
+
+
+def test_ice_alias_seeds(tmp_path: Path) -> None:
+    web = app(tmp_path)
+    write(
+        web,
+        "apps/site/src/routes.tsx",
+        """
+    import {Pond} from 'pages/Pond'
+    export function views(){return [{path:'/pond',element:<Pond/>}]}
+    """,
+    )
+    write(
+        web,
+        "apps/site/src/pages/Pond.tsx",
+        """
+    export function Pond(){return <button data-testid="drop">Ripple</button>}
+    """,
+    )
+    cfg = load_config(tmp_path / ".dokimos/config.toml")
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        result = sync_repos(conn, cfg.repos, full=True)
+        text = explain(conn, cfg, "/pond")
+        controls = conn.execute("""SELECT intent FROM locator_cache JOIN pages USING(page_id)
+            WHERE route_pattern='/pond'""")
+        assert [r[0] for r in controls] == ["drop"]
+        assert "Pond" in text and "ambiguous project" not in text and result.seeded_controls >= 1
+
+
+@pytest.mark.parametrize(
+    ("paths", "other", "overlap"),
+    [
+        ('"ui/*":["one/*"],"lib/*":["two/*"]', '"lib/*":["two/*"],"ui/*":["one/*"]', False),
+        ('"ui/*":["one/*","two/*"]', '"ui/*":["two/*","one/*"]', True),
+        ('"ui/*":["one/*"],"ui/*ice":["two/*"]', '"ui/*ice":["two/*"],"ui/*":["one/*"]', True),
+    ],
+)
+def test_ice_path_order(paths: str, other: str, overlap: bool) -> None:
+    def config(mapping: str) -> bytes:
+        return ('{"include":["src"],"compilerOptions":{"baseUrl":".","paths":{' + mapping + "}}}").encode()
+
+    root = b'{"files":[],"include":[],"references":[{"path":"./a.json"},{"path":"./b.json"}]}'
+    p = Projects(
+        {
+            "tsconfig.json": root,
+            "a.json": config(paths),
+            "b.json": config(other),
+        },
+        ["src/flake.ts", "one/ice.ts"],
+        set(),
+    )
+    choice = p.owner("src/flake.ts")
+    assert choice.error == ("ambiguous project" if overlap else "")
+    assert p.resolve("src/flake.ts", "ui/ice", choice)[0] == ("" if overlap else "one/ice.ts")
+
+
+def test_floe_permission_patterns(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    conf = tmp_path / ".dokimos/config.toml"
+    original = conf.read_text()
+    web = tmp_path / "web"
+    write(
+        web,
+        "routes.tsx",
+        "const routes=[{path:'/drift',element:<Drift/>}]; function Drift({level}){"
+        "if(!hasViewPermission(level) || !hasReadPermission(level)) return null; return <div/>}",
+    )
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        assert "permission unverified" not in explain(conn, cfg, "/drift")
+        for pattern, count in [("has*Permission", 2), ("hasViewPermission", 1), ("other*", 0)]:
+            conf.write_text(original + f'\n[map]\npermission_helpers=["{pattern}"]\n')
+            out = explain(conn, load_config(conf), "/drift")
+            assert ("permission unverified" in out) == bool(count), out
+            if count:
+                assert f"permission unverified, calls={count}" in out
+        assert sync_repos(conn, cfg.repos).parsed == 0
+
+
+@pytest.mark.parametrize("bad", ["*", "read.*", "has**Role", "has[A-Z]", "x" * 65])
+def test_floe_pattern_bounds(tmp_path: Path, bad: str) -> None:
+    from dokimos.core import SettingsError
+
+    workspace(tmp_path)
+    conf = tmp_path / ".dokimos/config.toml"
+    conf.write_text(conf.read_text() + f'\n[map]\npermission_helpers=["{bad}"]\n')
+    with pytest.raises(SettingsError, match="map"):
+        load_config(conf)

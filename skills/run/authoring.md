@@ -7,7 +7,7 @@ edit or delete rows before a run. Use compact tables. Define each shared fact,
 assertion citation, expectation and unresolved subject once. Reference IDs in
 rows, e.g. R1 (current user) → C1, T1 (assertion line and digest) → G1
 (unchecked boundary). Keep all fields and repeat exact scope in the report.
-Put recovered diagnostics with proof in notes. Preserve every packet warning.
+Put recovered diagnostics with proof in notes. Preserve every packet warning. Keep preview truncation in notes. Trace needed rules and flag missing evidence.
 
 1. **Header.** The input as quoted data, the kind (smoke or regression), and the
    plan creation time.

@@ -91,7 +91,7 @@ def classify_saved_issue(message: str, failed_aliases: dict[str, set[str]]) -> I
     return message, 2, None
 
 
-_ALIASED_KINDS = frozenset("api resolver handler validator operation fragment".split())
+_ALIASED_KINDS = frozenset("api resolver handler consumer validator operation fragment".split())
 _CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[A-Za-z])(?=\d)")
 _WORDS = re.compile(r"[^\W_]+")
 

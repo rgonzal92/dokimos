@@ -6,7 +6,7 @@ from pathlib import Path
 
 from dokimos.core import SettingsError
 from dokimos.core.config import load_config
-from dokimos.core.report import same_attempt
+from dokimos.core.report import activity_batch, same_attempt
 from dokimos.core.run_events import Assessment, Batch, Case, Decision, Event, Input, Review, Start
 from dokimos.store import db
 
@@ -68,13 +68,18 @@ def _jira_gap(start: Start, case: Case, decision: Decision) -> str:
 
 
 def _rule(database: Path, start: Start, events: list[Event], event: Review) -> None:
-    key = start.requirements.get(event.item)
+    target = None if event.item else activity_batch(events, event)
+    key = target.case if target else start.requirements.get(event.item)
     case = next((c for c in start.cases if c.id == key), None)
     rule = next((e for e in reversed(events) if isinstance(e, Decision) and e.case == key), None)
     if not rule or not case or rule.rule != "Current" or not rule.verified:
         raise SettingsError(
             "Use review.source rule only for a bound requirement with a verified current rule."
         )
+    if target and (
+        rule.attempt != target.attempt or event.resolved[0].partition(" in ")[0] not in rule.expected.lower()
+    ):
+        raise SettingsError("Use a current rule explicitly covering this activity and attempt.")
     if event.evidence != rule.expected:
         raise SettingsError("Copy review.evidence from the approved decision.expected.")
     if event.reference != rule.source:

@@ -209,7 +209,7 @@ def _pages(info: bytes) -> int:
     pages = re.findall(rb"^Pages:(.*)$", info, re.MULTILINE)
     if len(encryption) != 1 or encryption[0].strip() != b"no" or len(pages) != 1:
         raise ValueError
-    if not re.fullmatch(rb"\s*(?:[1-9]|1[0-9]|20)", pages[0]):
+    if not re.fullmatch(rb"\s*[1-9][0-9]{0,8}", pages[0]):
         raise ValueError
     return int(pages[0])
 
@@ -226,15 +226,21 @@ def _matches(output: bytes, prefix: str, expected: str) -> bool:
 
 
 def check_pdf(
-    path: Path, rule: tuple[int, str, str] | None = None, *, worker: Worker = _sandbox_worker
+    path: Path,
+    rule: tuple[int, str, str] | None = None,
+    page_limit: int = 20,
+    *,
+    worker: Worker = _sandbox_worker,
 ) -> str:
     deadline = monotonic() + 5
-    if not path.is_absolute():
+    if not path.is_absolute() or not 1 <= page_limit <= 100:
         raise ValueError
     with regular_file(path) as fd, os.fdopen(fd, "rb", closefd=False) as stream:
         meta = os.fstat(fd)
-        if meta.st_nlink != 1 or not 0 < meta.st_size <= INPUT_LIMIT:
+        if meta.st_nlink != 1 or meta.st_size <= 0:
             raise ValueError
+        if meta.st_size > INPUT_LIMIT:
+            return "BLOCKED over-limit (5 MiB)"
         data = stream.read(INPUT_LIMIT + 1)
         if len(data) != meta.st_size or os.fstat(fd).st_mtime_ns != meta.st_mtime_ns:
             raise ValueError
@@ -242,6 +248,8 @@ def check_pdf(
             raise ValueError
     info = worker(data, None, OUTPUT_LIMIT, deadline)
     pages = _pages(info)
+    if pages > page_limit:
+        return f"pages={pages} BLOCKED over-limit"
     if rule is None:
         return f"pages={pages}"
     page, prefix, expected = rule
@@ -263,7 +271,7 @@ def _ask(prompt: str) -> str:
     return line[:-1]
 
 
-def _inputs() -> tuple[Path, tuple[int, str, str] | None]:
+def _inputs() -> tuple[Path, tuple[int, str, str] | None, int]:
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         raise ValueError
     fd = sys.stdin.fileno()
@@ -275,19 +283,20 @@ def _inputs() -> tuple[Path, tuple[int, str, str] | None]:
         if termios.tcgetattr(fd)[3] & termios.ECHO:
             raise ValueError
         path = Path(_ask("Absolute PDF path (input hidden)"))
+        limit = int(_ask("Maximum document pages (1–100, Enter for 20)") or "20")
         number = _ask("Page to check, or press Enter for count only")
         if not number:
-            return path, None
+            return path, None, limit
         if (
             _ask("Verified single column and a complete one-line label with no continuation? Type yes")
             != "yes"
         ):
-            return path, None
+            return path, None, limit
         prefix = _ask("Label including punctuation, without the separating space")
         expected = _ask("Exact expected text after one space")
         if not all(s and s.strip() == s and "  " not in s for s in (prefix, expected)):
             raise ValueError
-        return path, (int(number), prefix, expected)
+        return path, (int(number), prefix, expected), limit
     finally:
         termios.tcsetattr(fd, termios.TCSAFLUSH, before)
 
