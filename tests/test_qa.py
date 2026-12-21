@@ -796,14 +796,18 @@ def test_run_commands_prevent_avoidable_shell_and_scope_failures() -> None:
         assert "no shell date" in text and "one guide per Read" in text
 
 
-def test_protected_guide_keeps_visit_markers_off_the_decision() -> None:
+def test_protected_guide_keeps_visit_markers_off_the_decision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import re
 
     import msgspec
 
-    from dokimos.core._checks import Checks
     from dokimos.core.models import MacroStep
     from dokimos.core.run_events import Batch, Decision
+    from test_prerequisites import DECISION, LIVE
+    from test_report import record
+    from test_verified import scope
 
     guide = Path("skills/run/protected.md").read_text()
     decision, batch, steps, group = re.findall(r"```json\n(.+?)\n```", guide, re.DOTALL)
@@ -818,4 +822,17 @@ def test_protected_guide_keeps_visit_markers_off_the_decision() -> None:
         MacroStep("wait", "css:" + visit.live.ready[0]),
         MacroStep("check", "css:" + visit.selector, f"text={visit.number}"),
     ]
-    assert len(msgspec.json.decode(group, type=Checks).bind().checks) == 2
+    monkeypatch.chdir(tmp_path)
+    Path(".dokimos").mkdir(mode=0o700)
+    Path(".dokimos/config.toml").write_text('[app]\nbase_url="https://example.test"\n')
+    start = scope()
+    cases = start["cases"]
+    assert isinstance(cases, list)
+    rules = ["AC1", "Paid", "Save available"]
+    start["criteria"] = rules
+    for case, rule in zip(cases, rules, strict=True):
+        case["criteria"] = [rule]
+    assert record(start) == 0
+    live = dict(LIVE, frame_origin="", release=["#build", "abc"])
+    assert record(DECISION | dict(case="C1", source="User this run", expected="Paid", live=live)) == 0
+    assert record(msgspec.json.decode(group)) == 0
