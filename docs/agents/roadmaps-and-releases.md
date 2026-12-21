@@ -18,7 +18,7 @@ No cleanup is required. Leave the cap alone when the code count falls.
 - In Codex, the user can trust the project's `UserPromptSubmit` and
   `PreToolUse` budget hooks through `/hooks`.
   State the current and proposed caps. Ask for a standalone message such as
-  `Approve line cap 19,000` with the proposed number. Apply the approved
+  `Approve line cap 20,000` with the proposed number. Apply the approved
   change in that turn. Approval covers one change in this worktree.
 
 Update `LINE_LIMIT` in `tests/check_release.py`, its boundary tests in
@@ -36,7 +36,7 @@ Update `LINE_LIMIT` in `tests/check_release.py`, its boundary tests in
    Keep dependency versions unchanged unless the task requires a dependency
    change.
 3. Run the checks in `AGENTS.md`. The release check reports production Python
-   lines and the change from the base commit. The 19,000-line limit covers
+   lines and the change from the base commit. The 20,000-line limit covers
    Python files under `lib/` and `hooks/`. It excludes blank lines, comment-only
    lines and Python module, class and function docstrings. Lines shared with
    code still count, as do strings used for SQL, scripts and help text.

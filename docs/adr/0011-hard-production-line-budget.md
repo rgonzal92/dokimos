@@ -51,3 +51,8 @@ At 16,560 production lines, the previous limit left 440 lines. Planning
 tests by risk, running live checks and tracking fixes across pages are
 estimated to add 1,320–2,100 lines. The user approved a 19,000-line limit,
 leaving 340–1,120 lines for corrections if the work stays within that estimate.
+
+## Raise the production limit to 20,000 lines
+
+The user approved 20,000 lines for case grading, private diagnostics,
+control discovery, source classifications and journal enforcement.
