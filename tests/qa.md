@@ -165,3 +165,55 @@ the live invocation with a new folder and the remaining authorized amount.
 Its score covers just the four checks in that pair.
 The trial hook allows metadata checks on the selected plan and its plan
 and report directories. Other shell access remains restricted.
+
+## Blinded first and repeat comparisons
+
+Live runs require Linux with bubblewrap, a signed-in Claude Code host and
+the installed plugin runtime. Use only disposable fictional accounts.
+The runner mounts a disposable app and profile in a separate filesystem
+namespace. A preflight checks that the host cannot see the grading files.
+Read access is limited to the staged project and plugin. A failed preflight
+stops the session. Never fall back to an unrestricted host.
+
+Keep the original six sessions and their scorer separate. For the final
+comparison require 14/14 explicit checks with independent evidence and no
+page actions in the unconfirmed group. Preserve the historical scoring
+criteria when replaying older groups.
+
+For a broader workload use the Python entry point in a private driver with
+the repository's tests directory on the import path.
+
+1. Freeze the case IDs, business rules, approved scope, eligibility,
+   expected outcomes, conditions, order and evidence boundaries separately
+   from the visible instructions. Use an opaque job name. Pin application
+   and plugin revisions and key digest. Never give the executing host a
+   path to its key. Check the served application and dependencies too.
+2. Construct a single `qa_site.Job` from the approved command, instructions,
+   fictional role, saved minutes and viewport. Call `qa_live.trial` with
+   that job, a fresh private output directory, the authorized budget,
+   one synthetic ticket, and the frozen manifest. The optional `prepare`
+   and `history` callbacks run outside the host on private copies. Use
+   only trusted fixture code. They supply a served condition or an
+   isolated synthetic history. Keep mutation names out of visible inputs.
+   Independently verify the served behavior before the live comparison.
+3. Inspect each original report, host trace and unmodified image. Record
+   every reported case against the frozen checks, including incorrect or
+   overlapping claims. Save the check ID in `id`, selected case ID in
+   `case`, attempt number, ordered original PNG SHA-256 values in
+   `captures`, observed `interventions` and a specific `reason`. Mark
+   `checked` true only after inspecting the relevant rule, prerequisites,
+   state, ordering, passive counts and legibility. Mark `transition` when
+   the frozen requirement needs before and after proof. Verify every
+   required gap, permission and failed operation separately.
+4. Call `qa_matrix.score_pair` with the pair directory, a dictionary of
+   expected PASS, FAIL or BLOCKED by check ID, and the observation lists
+   keyed by `0-1` and `0-2`. The scorer checks the input digest, replays
+   the journal on a copy, and binds captures to their attempt. Keep
+   legitimate blocks in the all-request rate. An unavailable feature on
+   an otherwise observable check remains an eligible miss. Missing sessions
+   retain their denominators. List rejected or incomplete groups separately.
+
+Do not merge scripted controls into the autonomous totals. Report the
+model and host version, repeated work, approval stops, evidence failures,
+sample sizes, variability and costs per independently verified check.
+Use unavailable when the denominator is zero.

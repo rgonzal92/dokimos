@@ -13,10 +13,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, Literal
 
-from playwright.sync_api import sync_playwright
-
 from dokimos.core.files import read_regular
 from dokimos.surface import build_info
+from qa_isolation import isolated
+from qa_site import Job, account, freeze_job, reader, seed, serve, verify_job
 
 DATA = Path.home() / ".claude/plugins/data/dokimos-inline"
 TOKENS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")
@@ -108,7 +108,7 @@ def fixture_revision(site: Path) -> str:
     return digest.hexdigest()
 
 
-def viewer_login(app: Path, home: Path) -> None:
+def practice_login(app: Path, home: Path, role: str) -> None:
     """Use Dokimos auth login with a test driver for the fictional local account."""
     from collections.abc import AsyncIterator
     from contextlib import asynccontextmanager, chdir
@@ -131,7 +131,7 @@ def viewer_login(app: Path, home: Path) -> None:
 
                 async def close_login() -> None:
                     page = context.pages[0]
-                    await page.get_by_role("button", name="Account, Jordan Lee, Viewer").wait_for()
+                    await page.get_by_role("button", name=account(role)).wait_for()
                     await page.close()
 
                 async with asyncio.TaskGroup() as group:
@@ -187,6 +187,9 @@ def trial(
     *,
     ticket: str,
     manifest: dict[str, Any],
+    job: Job | None = None,
+    prepare: Callable[[Path], None] | None = None,
+    history: Callable[[Path], None] | None = None,
 ) -> None:
     if budget != "unlimited" and (not math.isfinite(budget) or budget <= 0):
         raise ValueError("explicit positive USD budget required")
@@ -211,27 +214,36 @@ def trial(
         files = ["apps", "libs", "tools", "index.html", "tsconfig*.json", "vite.config.ts", "package.json"]
         copy_files(way, site, files)
         (site / "node_modules").symlink_to(way / "node_modules")
-        index = site / "index.html"
-        index.write_text(
-            index.read_text().replace(
-                "<head>",
-                """<head>
-        <script>if(window===top && !sessionStorage.started){
-          sessionStorage.started='1'
-          if(location.search!=='?control') sessionStorage.setItem('wayline.demoRole','Viewer')
-        }</script>""",
-            )
-        )
+        role = job.role if job else "Viewer"
+        seed(site / "index.html", role, job.minutes if job else 5)
+        if prepare:
+            prepare(site)
         revision = fixture_revision(site)
-        inputs = freeze_trial(
-            out,
-            manifest,
-            revision=revision,
-            budget=budget,
-            selected_only=selected_only,
-            with_rules=with_rules,
-            claude=subprocess.check_output(["/usr/bin/claude", "--version"], text=True, timeout=30).strip(),
-        )
+        tasks = (job.command,) if job else WORKLOAD
+        if job:
+            plan = ""
+            if job.command.startswith("run "):
+                plan = PLAN.format(
+                    created=datetime.now(UTC).isoformat(), build=build_info(), revision=revision
+                )
+            freeze_job(out, job, revision=revision, build=build_info(), plan=plan, ticket=ticket)
+            frozen = verify_job(out)
+            inputs: dict[str, Any] = dict(
+                workload=tasks, instructions={job.command: frozen["instructions"]}, plan=plan
+            )
+            (out / "manifest.json").write_text(json.dumps(manifest))
+        else:
+            inputs = freeze_trial(
+                out,
+                manifest,
+                revision=revision,
+                budget=budget,
+                selected_only=selected_only,
+                with_rules=with_rules,
+                claude=subprocess.check_output(
+                    ["/usr/bin/claude", "--version"], text=True, timeout=30
+                ).strip(),
+            )
         if build_info(plugin) != build_info():
             raise ValueError("plugin build mismatch")
         ready = subprocess.check_output(  # noqa: S603 - verified build
@@ -239,80 +251,61 @@ def trial(
         )
         if ready.strip() != "READY":
             raise ValueError("Run /dokimos:setup before paid trials")
-        adapter = base / "acli"
-        response = json.dumps(
-            dict(fields=dict(summary=ticket.splitlines()[0], description=ticket, comment=[]))
-        )
-        adapter.write_text(
-            "#!/usr/bin/python3\nimport sys\n"
-            "if sys.argv[1:6]!=['jira','workitem','view','FLEET-104','--json']: sys.exit(1)\n"
-            f"print({response!r})\n"
-        )
-        adapter.chmod(0o700)
-        env = {**os.environ, "PATH": f"{base}:/usr/bin", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
-        with subprocess.Popen([site / "node_modules/.bin/vite"], cwd=site, env=env) as server:  # noqa: S603 - local Vite
-            try:
-                with sync_playwright() as pw:
-                    browser = pw.chromium.launch(executable_path="/usr/bin/chromium")
-                    for suffix, label in [("?control", "Sign in to Haven Freight"), ("", "Devices")]:
-                        page = browser.new_page()
-                        page.goto("http://127.0.0.1:5173/devices" + suffix)
-                        page.get_by_role("heading", name=label, exact=True).first.wait_for() if suffix else (
-                            page.get_by_role("button", name="Account, Jordan Lee, Viewer").wait_for()
+        key = tasks[0].removeprefix("test ") if tasks[0].startswith("test ") else ""
+        reader(base, key, ticket if key else "")
+        with serve(site, out, role) as (server, env):
+            for i, task in enumerate(tasks):
+                if task not in inputs["workload"]:
+                    continue
+                app = base / f"app{i}"
+                copy_files(way, app, files)
+                if history:
+                    history(app)
+                private = app / ".dokimos"
+                private.mkdir(mode=0o700)
+                (private / "plans").mkdir(mode=0o700)
+                (private / "runs").mkdir(mode=0o700)
+                (private / "config.toml").write_text(
+                    '[app]\nbase_url="http://127.0.0.1:5173"\n'
+                    'allowed_hosts=["localhost:3100","localhost:3200","localhost:3300"]\n'
+                    "[browser]\n"
+                    + ("viewport = {width=390,height=844}\n" if job and job.phone else "")
+                    + 'executable_path="/usr/bin/chromium"\n'
+                    '[[repos]]\nid="web"\nroot="."\nrole="frontend"\n'
+                )
+                for attempt in (1, 2):
+                    folder = out / f"{i}-{attempt}"
+                    folder.mkdir(mode=0o700)
+                    if task.startswith("run "):
+                        (private / "plans/selected.md").write_text(inputs["plan"])
+                    home = base / f"viewer-{i}-{attempt}"
+                    home.mkdir(mode=0o700)
+                    practice_login(app, home, role)
+                    if server.poll() is not None:
+                        raise ValueError("isolated server stopped")
+                    shutil.copyfile(private / "config.toml", folder / "config.toml")
+                    try:
+                        result = session(
+                            app,
+                            plugin,
+                            env,
+                            task,
+                            budget,
+                            folder,
+                            home,
+                            site=site,
+                            revision=revision,
+                            instructions=inputs["instructions"].get(task, ""),
                         )
-                        page.screenshot(path=out / ("signed-out.png" if suffix else "viewer.png"))
-                        page.close()
-                    browser.close()
-                if server.poll() is not None:
-                    raise ValueError("isolated server unavailable")
-                for i, task in enumerate(WORKLOAD):
-                    if task not in inputs["workload"]:
-                        continue
-                    app = base / f"app{i}"
-                    copy_files(way, app, files)
-                    private = app / ".dokimos"
-                    private.mkdir(mode=0o700)
-                    (private / "plans").mkdir(mode=0o700)
-                    (private / "runs").mkdir(mode=0o700)
-                    (private / "config.toml").write_text(
-                        '[app]\nbase_url="http://127.0.0.1:5173"\n'
-                        'allowed_hosts=["localhost:3100","localhost:3200","localhost:3300"]\n'
-                        '[browser]\nexecutable_path="/usr/bin/chromium"\n'
-                        '[[repos]]\nid="web"\nroot="."\nrole="frontend"\n'
-                    )
-                    for attempt in (1, 2):
-                        folder = out / f"{i}-{attempt}"
-                        folder.mkdir(mode=0o700)
-                        if i == 2:
-                            (private / "plans/selected.md").write_text(inputs["plan"])
-                        home = base / f"viewer-{i}-{attempt}"
-                        home.mkdir(mode=0o700)
-                        viewer_login(app, home)
-                        if server.poll() is not None:
-                            raise ValueError("isolated server stopped")
-                        shutil.copyfile(private / "config.toml", folder / "config.toml")
-                        try:
-                            result = session(
-                                app,
-                                plugin,
-                                env,
-                                task,
-                                budget,
-                                folder,
-                                home,
-                                site=site,
-                                revision=revision,
-                                instructions=inputs["instructions"].get(task, ""),
-                            )
-                        finally:
-                            for sub in ("runs", "plans"):
-                                shutil.move(private / sub, folder / sub)
-                                (private / sub).mkdir(mode=0o700)
-                        if server.poll() is not None:
-                            raise ValueError("isolated server stopped")
-                        budget = remaining(budget, result)
-            finally:
-                server.terminate()
+                    finally:
+                        for sub in ("runs", "plans"):
+                            shutil.move(private / sub, folder / sub)
+                            (private / sub).mkdir(mode=0o700)
+                    if server.poll() is not None:
+                        raise ValueError("isolated server stopped")
+                    budget = remaining(budget, result)
+                    if job:
+                        verify_job(out)
 
 
 def calls(events: list[dict[str, Any]]) -> dict[str, int | None]:
@@ -381,7 +374,7 @@ def session(
     site: Path,
     revision: str,
     instructions: str = "",
-    run: Callable[..., subprocess.CompletedProcess[bytes]] = subprocess.run,
+    run: Callable[..., subprocess.CompletedProcess[bytes]] = isolated,
     clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, Any]:
     if fixture_revision(site) != revision:
