@@ -791,6 +791,9 @@ def test_plan_handoff() -> None:
     assert refresh.index(f'`{LAUNCHER} context "<ticket>"`') < refresh.index("Only if the command fails")
     assert f'run `{LAUNCHER} context --no-sync "<ticket>"` once' in refresh and "Gap" in refresh
     assert "skills/generate-regression/SKILL.md" in planning and "Reuse the Context Packet" in planning
+    assert "before Trace or application source" in refresh
+    assert 'mode="context"' in refresh and "first of three excerpts" in refresh
+    assert "assertion line" in refresh and "remaining discovery budget" in planning
     regression = skill_text("generate-regression")
     assert "For /dokimos:test, reuse its Context Packet and skip the lookup" in _step(regression, 1)
     assert regression.count(f"{LAUNCHER} context ") == 1
