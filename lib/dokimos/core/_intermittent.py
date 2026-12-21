@@ -1,5 +1,6 @@
 import msgspec
 
+from dokimos.core import SettingsError
 from dokimos.core._deployment import Attempt
 from dokimos.core.run_events import (
     ID,
@@ -16,7 +17,7 @@ from dokimos.core.run_events import (
 def validate(start: Start, events: list[Event], d: Decision) -> None:
     if d.rule in ("Preparation", "Prerequisite", "Gap", "Stale Case"):
         if d.intermittent or d.offset:
-            raise ValueError
+            raise SettingsError("Use decision.intermittent only for a current test rule.")
         return
     previous = next(
         (e for e in reversed(events) if isinstance(e, Decision) and e.case == d.case and e.intermittent),
@@ -24,7 +25,7 @@ def validate(start: Start, events: list[Event], d: Decision) -> None:
     )
     if not (plan := d.intermittent):
         if previous or d.offset:
-            raise ValueError
+            raise SettingsError("Keep the original decision.intermittent plan across attempts.")
         return
     case = next(c for c in start.cases if c.id == d.case)
     intent = d.confirmed_intent if case.intent == "UNCONFIRMED" else case.intent
@@ -41,7 +42,7 @@ def validate(start: Start, events: list[Event], d: Decision) -> None:
         or d.revision.lower() in UNKNOWN_REVISIONS
         or not 0 <= d.offset < plan.threshold
     ):
-        raise ValueError
+        raise SettingsError("Verify intermittent intent, live route, conditions, checkpoint and revision.")
     plan.bind(d.live, d.revision, d.offset)
     _continue(d, previous, events[-1])
     if not d.offset and any(
@@ -51,7 +52,7 @@ def validate(start: Start, events: list[Event], d: Decision) -> None:
         and o.generation >= plan.number(0)
         for o in events
     ):
-        raise ValueError
+        raise SettingsError("Use a fresh independently observed decision.intermittent.generation.")
 
 
 def _continue(d: Decision, previous: Decision | None, last: Event) -> None:
@@ -66,11 +67,13 @@ def _continue(d: Decision, previous: Decision | None, last: Event) -> None:
         or not last.live_checked
         or d != msgspec.structs.replace(previous, attempt=d.attempt, offset=d.offset)
     ):
-        raise ValueError
+        raise SettingsError("Invalid decision.offset. Stop and inspect the last independent observation.")
     if previous and (old := previous.intermittent) and (plan := d.intermittent):
         generation = old.generation[0], plan.generation[1]
         if plan != msgspec.structs.replace(old, generation=generation):
-            raise ValueError
+            raise SettingsError(
+                "Keep decision.intermittent unchanged except for the new observed generation."
+            )
 
 
 def sufficient(d: Decision, proof: list[Observation], a: Assessment) -> bool:

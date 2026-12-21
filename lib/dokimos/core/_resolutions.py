@@ -48,20 +48,26 @@ def check_scope(start: Start) -> None:
                 raise SettingsError("Use a distinct, non-required gap ID for each advisory.")
     opening = items(start)
     if start.observations.keys() & start.requirements.keys():
-        raise ValueError
-    for key, case in (start.observations | start.requirements).items():
-        if key not in opening or case not in start.selected:
-            raise ValueError
+        raise SettingsError("Use each item in only one of start.observations or start.requirements.")
+    for name, links in (("observations", start.observations), ("requirements", start.requirements)):
+        for key, case in links.items():
+            if key not in opening or case not in start.selected:
+                raise SettingsError(
+                    f"Link start.{name} from a blocking gap or question ID to a selected case."
+                )
 
 
-def observed(start: Start, events: list[Event], event: Review) -> bool:
+def check_observation(start: Start, events: list[Event], event: Review) -> None:
     case = next((c for c in start.cases if c.id == start.observations.get(event.item)), None)
     if not case or outcome(start, case, events, {}, current_revision(start, events), []) != "PASS":
-        return False
+        raise SettingsError("review.item needs a bound, passing observation. Leave unproven facts open.")
     claim = next((e for e in reversed(events) if isinstance(e, Assessment) and e.case == case.id), None)
-    return bool(
-        claim and claim.batch == event.reference and claim.actual == event.evidence and claim.decisive
-    )
+    if not claim or not claim.decisive:
+        raise SettingsError("Keep review.item open without a decisive assessment.")
+    if claim.batch != event.reference:
+        raise SettingsError("Copy review.reference from the bound passing assessment's batch ID.")
+    if claim.actual != event.evidence:
+        raise SettingsError("Copy review.evidence from the bound assessment's exact actual result.")
 
 
 def validate(run: str, start: Start, events: list[Event], event: Review) -> None:
@@ -70,28 +76,46 @@ def validate(run: str, start: Start, events: list[Event], event: Review) -> None
         if set(event.resolved).intersection(opening.values()):
             raise SettingsError("Resolve one opening item with its source and reference.")
         return
-    if event.item not in opening or event.counts or event.reset_id:
-        raise ValueError
-    if not event.evidence.strip() or not event.reference.strip():
-        raise ValueError
+    if event.item not in opening:
+        raise SettingsError("Copy review.item from a blocking gap or question ID in this report.")
+    if event.counts or event.reset_id:
+        raise SettingsError("Record review.counts and reset_id separately from review.item.")
+    for field in ("evidence", "reference"):
+        if not getattr(event, field).strip():
+            raise SettingsError(f"Supply review.{field} from the matching source for this item.")
     position = states(opening, events)[event.item]
     text = opening[event.item]
     if event.source == "correction":
         correct(run, events, event, position, list(opening.values()).count(text))
         return
-    if position > 0 or event.after != -position or event.resolved != [text]:
-        raise ValueError
-    if event.source == "observation" and observed(start, events, event):
+    validate_source(start, events, event, position, text)
+
+
+def validate_source(start: Start, events: list[Event], event: Review, position: int, text: str) -> None:
+    if position > 0:
+        raise SettingsError("Already resolved review.item. Use a correction for a mistaken resolution.")
+    if event.after != -position:
+        raise SettingsError("Use the reopening entry number for review.after, or omit it for a new item.")
+    if event.resolved != [text]:
+        raise SettingsError("Copy just the original text of review.item into review.resolved.")
+    if event.source == "observation" and event.item in start.observations:
+        check_observation(start, events, event)
         return
     if event.source == "rule" and event.item in start.requirements:
         return
     if event.source != "user":
-        raise SettingsError("An observed session cannot establish a required condition.")
+        raise SettingsError(
+            "Use an approved review.source for this item. Sign-in cannot prove a requirement."
+        )
 
 
 def correct(run: str, events: list[Event], event: Review, position: int, occurrences: int) -> None:
-    if position <= 0 or event.reference != f"{run}:{position}" or event.resolved or event.after:
-        raise ValueError
+    if position <= 0:
+        raise SettingsError("Only correct a currently resolved review.item.")
+    if event.reference != f"{run}:{position}":
+        raise SettingsError("Copy review.reference as RUN:ENTRY from the resolution being corrected.")
+    if event.resolved or event.after:
+        raise SettingsError("Omit review.resolved and review.after when recording a correction.")
     original = events[position - 1]
     if isinstance(original, Review) and not original.item and occurrences != 1:
         raise SettingsError("Ambiguous historical answer. Keep the original and follow up explicitly.")

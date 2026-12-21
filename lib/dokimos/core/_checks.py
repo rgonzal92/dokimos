@@ -4,6 +4,7 @@ from hashlib import sha256
 
 import msgspec
 
+from dokimos.core import SettingsError
 from dokimos.core.models import BoundCheck, MacroStep
 from dokimos.core.run_events import (
     UNKNOWN_REVISIONS,
@@ -38,13 +39,13 @@ class Checks(msgspec.Struct, tag="checks", tag_field="kind", forbid_unknown_fiel
 
     def bind(self) -> Batch:
         if self.batch.checks or self.batch.visit or not 2 <= len(self.items) <= 3:
-            raise ValueError
+            raise SettingsError("Use 2–3 checks.items and omit checks.batch.visit and checks.batch.checks.")
         if self.batch.case != self.items[0].case:
-            raise ValueError
+            raise SettingsError("Match checks.batch.case to the first item.")
         bindings = []
         for item in self.items:
             if not item.authorized or not item.independent or not item.target or not item.value:
-                raise ValueError
+                raise SettingsError("Only group authorized independent checks.items with target and value.")
             step = MacroStep("check", item.target, item.value, self.batch.row)
             bindings.append(BoundCheck(item.case, item.attempt, item.expected, fingerprint(step)))
         self.batch.checks = tuple(bindings)
@@ -84,7 +85,7 @@ def verify(start: Start, events: list[Event], d: Decision, batch: Batch) -> None
         or len({b.digest for b in batch.checks}) != len(batch.checks)
         or any(isinstance(e, (Fault, Review, Rollout)) for e in events)
     ):
-        raise ValueError
+        raise SettingsError("Use distinct checks.items matching the decision in a clean run.")
     cases = {c.id: c for c in start.cases if c.id in start.selected}
     for b in batch.checks:
         c = cases.get(b.case)
@@ -105,15 +106,17 @@ def verify(start: Start, events: list[Event], d: Decision, batch: Batch) -> None
                 for e in events
             )
         ):
-            raise ValueError
+            raise SettingsError("Match checks.items to selected cases with common prerequisites.")
     if any(isinstance(e, Observation) and (e.error or e.activity() or e.errors_observed) for e in events):
-        raise ValueError
+        raise SettingsError("Stop grouped checks after unexpected activity. Inspect the report.")
 
 
 def validate(start: Start, events: list[Event], d: Decision, batch: Batch) -> None:
     if not eligible(d, batch):
-        raise ValueError
+        raise SettingsError(
+            "This checks.batch is ineligible. Verify the decision, release and row or check cases separately."
+        )
     if batch.case == batch.checks[0].case:
         verify(start, events, d, batch)
     if not any((b.case, b.attempt, b.expected) == (d.case, d.attempt, d.expected) for b in batch.checks):
-        raise ValueError
+        raise SettingsError("Match checks.items case, attempt and expected to the active decision.")

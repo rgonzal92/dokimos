@@ -21,7 +21,9 @@ from dokimos.core.run_events import (
 def stamp(events: list[Event], rollout: Rollout, at: int) -> None:
     start = events[0]
     if not isinstance(start, Start) or not start.started_ms:
-        raise ValueError
+        raise SettingsError(
+            "Deployment requires a started run with start.started_ms. Preserve the original history."
+        )
     rollout.since = next(
         (e.at for e in reversed(events) if isinstance(e, (Began, Rollout))), start.started_ms
     )
@@ -80,7 +82,9 @@ def arrival(events: list[Event], event: Batch | Began, d: Decision, case: Case) 
         or visit.live.release[1] != batch.revision
         or any(isinstance(e, Rollout) for e in events)
     ):
-        raise ValueError
+        raise SettingsError(
+            "Check batch.visit against the approved prerequisite, route and release. Stop if they differ."
+        )
     bind(event, case, None)
 
 

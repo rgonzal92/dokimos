@@ -4,6 +4,7 @@ from typing import Literal
 
 import msgspec
 
+from dokimos.core import SettingsError
 from dokimos.core.build import running_build
 from dokimos.core.config import load_config
 from dokimos.core.run_events import ID, UNKNOWN_REVISIONS, Deployment, Intent
@@ -107,9 +108,11 @@ class Plan(msgspec.Struct, forbid_unknown_fields=True, tag="plan", tag_field="ki
             self.cases, key=lambda c: (c.priority, not c.required, c.coverage(verified) == "full")
         ):
             if not ID.fullmatch(c.id) or shown(c.id) != c.id:
-                raise ValueError
+                raise SettingsError("Use a non-sensitive ID in plan.cases[].id.")
             if not all(item.strip() for item in (*c.key(), c.source)):
-                raise ValueError
+                raise SettingsError(
+                    "Supply page, risk, conditions, checkpoint and source for each plan.cases entry."
+                )
             deployed = c.deployment and c.deployment.matches(target, c.deployment_fix, running_build(), at)
             intent = c.goal or ("VERIFY FIX" if deployed else _INTENT[c.basis])
             blocked = intent == "VERIFY FIX" and not deployed
