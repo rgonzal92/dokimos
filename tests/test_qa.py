@@ -787,6 +787,10 @@ def test_run_commands_prevent_avoidable_shell_and_scope_failures() -> None:
     assert "one record per shell call" in report
     assert "recovered lookup" in report and "every distinct open decision" in report
     assert "never replay" in report.lower()
+    plan = " ".join(Path("skills/run/authoring.md").read_text().split())
+    assert "displayed threshold" in plan and "saved setting" in plan
+    assert "named default first" in plan
+    assert "displayed threshold" in report and "independent proof" in report
     for command in ("test", "run", "bug-hunt"):
         text = Path(f"skills/{command}/SKILL.md").read_text()
         assert "no shell date" in text and "one guide per Read" in text

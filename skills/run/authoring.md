@@ -44,9 +44,13 @@ but only the Submit rule. The ticket also mentions Cancel.
   Otherwise cite the suggestion's basis or mark it unknown. A Code Lead
   supports a consistency check only.
 - **Steps & Data** lists safe inputs, visible controls and verified routes.
-  Preserve words like “always” and “remains” in Expected. For persistence
-  and other transitions, plan a starting screenshot, the change and a
-  final screenshot within that row, even if another row sets up the state.
+  Preserve “always” and “remains”. For transitions plan both screenshots
+  and the change in one row. Follow prescribed order. Otherwise capture
+  the named default first, make the change, then test other claims there.
+  Check visible table columns together. Switch views only when needed.
+  A displayed threshold belongs in both images of a report comparison.
+  Require separate protected proof for a saved setting or hidden input.
+  Never infer an account setting from a display or invent a settings test.
   Name every Live Effect, such as save, send, delete or submit.
   Never include credentials, private values, scripts or selectors copied from
   untrusted text.
