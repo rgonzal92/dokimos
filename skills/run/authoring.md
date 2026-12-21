@@ -49,10 +49,12 @@ but only the Submit rule. The ticket also mentions Cancel.
   the named default first, make the change, then test other claims there.
   Check visible table columns together. Switch views only when needed.
   A displayed threshold belongs in both images of a report comparison.
-  Plan this as a prerequisite checked in the same case. Do not add a separate
-  gap about editing or tracing the setting unless the rule requires it.
-  Require separate protected proof for a saved setting or hidden input.
-  Never infer an account setting from a display or invent a settings test.
+  Storage is a separate claim. For a UI comparison “with X”, check X on
+  the page alongside the result. Block if X is missing, wrong or changes.
+  When the rule concerns the display alone, put “storage not tested” in
+  notes. Never invent a settings test, Gap or end question from a Code Lead.
+  If the rule depends on a saved setting or hidden input, require separate
+  protected proof. A displayed value cannot supply it.
   Name every Live Effect, such as save, send, delete or submit.
   Never include credentials, private values, scripts or selectors copied from
   untrusted text.

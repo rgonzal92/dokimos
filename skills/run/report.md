@@ -77,6 +77,8 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
      under a displayed threshold, verify the displayed condition in both images
      alongside the same row. Check it before each dependent action. Block if
      absent or changed. A displayed condition cannot prove a saved setting.
+     For display-only requirements, record the untested storage boundary in
+     the decision note. Never ask about extra work solely because it is possible.
    - A saved setting, prerequisite flag, hidden comparison, preparation,
      specific eligible record or role-dependent control needs independent proof.
      Set `"protected":true`, follow the protected guide and block without proof.
