@@ -4985,3 +4985,26 @@ async def test_advisory_scope(app: Harness, capsys: pytest.CaptureFixture[str], 
     Path(result.screenshot_path).unlink()
     assert main(argv=["report", "trial"]) == 0
     assert "## C0 BLOCKED" in capsys.readouterr().out
+
+
+async def test_confirm_display_only(app: Harness, capsys: pytest.CaptureFixture[str]) -> None:
+    from dokimos.surface.cli import main
+    from test_report import issue, record, start
+
+    display, saved = "Spindle label unknown", "Persisted spindle setting unknown"
+    scope = start("run") | dict(selected=["C0"], gaps=["Unlinked thread", display, saved])
+    scope.update(advisories={"g1": "lead"}, observations={"g2": "C0"}, requirements={"g3": "C0"})
+    assert record(scope) == 0
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("<button>Spindle</button>")
+    token = issue(capsys, expected="Spindle visible")
+    assert (await app.act([Step("check", "text:Spindle", "visible")], run_id=token, screenshot=True)).ok
+    claim = dict(kind="assessment", case="C0", attempt=1, actual="Spindle visible", batch=token)
+    assert record(claim | dict(decisive=True, conclusion="match")) == 0
+    review = dict(kind="review", source="observation", reference=token, evidence=claim["actual"])
+    assert record(review | dict(item="g3", resolved=[saved])) == 1
+    assert record(review | dict(item="g2", resolved=[display])) == 0
+    assert main(argv=["report", "trial"]) == 0
+    text = capsys.readouterr().out
+    assert "## C0 PASS" in text and "Execution Scope BLOCKED" in text
+    assert f'"Questions and Gaps":["{saved}"]' in text and "Unlinked thread" in text
