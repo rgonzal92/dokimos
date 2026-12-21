@@ -15,8 +15,11 @@ This shortcut chains a Context Packet refresh, `/dokimos:generate-regression` an
 2. Refresh the Source Map and get the Context Packet once with `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" context "<ticket>"`.
    Only if the command fails, run `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" context --no-sync "<ticket>"` once. Stop if that fails. Never sync twice.
    Record any refresh failure or packet warning as a Gap in the Test Plan.
+   **Inspect the relevant test now, before Trace or application source.** If Existing Tests shows a plausible lead, read Existing Tests and Findings in `${CLAUDE_PLUGIN_ROOT}/skills/test/verification.md` once. Respect its shared limits, identity and safety checks.
+   Use saved `map_query` with `mode="context"` and `target="<affected route>"` for test locations. Match the behavior under test. For a screen check prefer a UI assertion over export contents.
+   Spend the first of three excerpts on that test. Verify the source root and cited path, then Read with `offset` at the declaration and `limit` at most 40. Never run it. Carry the assertion line, digest and uncovered conditions forward. If unreachable, keep the specific reason as a Gap.
 3. Read `${CLAUDE_PLUGIN_ROOT}/skills/generate-regression/SKILL.md` and follow it for this ticket.
-   Reuse the Context Packet from step 2 and save the private Test Plan. Carry each claim, affected Page, cited Exclusion and unresolved Gap into the run. Keep the full Ticket Scope after Risk selection.
+   Reuse the Context Packet from step 2, test evidence and remaining discovery budget. Skip guides already read. Then save the private Test Plan. Carry each claim, affected Page, cited Exclusion and unresolved Gap into the run. Keep the full Ticket Scope after Risk selection.
    Ask nothing during planning. Skip its question after saving. The run's end question lists every UNCONFIRMED suggestion with its basis, missing or conflicting rules and ambiguous goals by ID.
    Unsourced cases with no reasonable suggestion stay BLOCKED. If no safe case remains, skip page access and keep the end question.
 4. Read `${CLAUDE_PLUGIN_ROOT}/skills/run/SKILL.md` and follow it with the saved plan path and no case IDs.
