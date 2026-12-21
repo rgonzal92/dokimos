@@ -675,6 +675,11 @@ def test_context_wrapper_and_resolver(tmp_path: Path) -> None:
     web = app(tmp_path)
     documents(web)
     write(
+        tmp_path,
+        "api/Decoy.cs",
+        "[ExtendObjectType(OperationTypeNames.Mutation)] class Wrong {public string GetOrders()=>null;}",
+    )
+    write(
         web,
         "lib/Leaf.tsx",
         "import {useOrdersQuery} from '__generated__/graphql';export function Leaf(){useOrdersQuery()}",
@@ -910,7 +915,7 @@ def test_busy_page_keeps_field_constraint_and_counts_cut_rules(tmp_path: Path) -
     # The schema gives two field Constraints; the Page's own conditions outrank the child's.
     assert [line.split(" (")[0] for line in shown[:2]] == ["  amount max 500", "  amount required"], body
     assert all(line.startswith("  checks stateNumber") for line in shown[2:]), body
-    left_out = int(notice.removesuffix(" more rules: run trace"))
+    left_out = int(notice.removeprefix("Notice: ").removesuffix(" more rules: run trace"))
     assert len(shown) + left_out == 33, body
 
 
@@ -975,7 +980,9 @@ def test_rules_and_prerequisites_count_cut_rules(tmp_path: Path) -> None:
     *shown, notice = body.splitlines()
     assert len(body) <= dict(SECTIONS)["Rules and Prerequisites"]
     assert all(" event button.onClick save" in line for line in shown), body
-    assert len(shown) + int(notice.removesuffix(" more rules: run trace")) == 40, body
+    assert len(shown) + int(notice.removeprefix("Notice: ").removesuffix(" more rules: run trace")) == 40, (
+        body
+    )
 
 
 def _section(packet: str, heading: str) -> str:
@@ -1911,3 +1918,11 @@ def test_ticket_keeps_record_route_canonical_and_unresolved_route_visible(tmp_pa
     assert pages.count("/orders/:id ") == 1 and "/orders/:id ticket name" in pages
     assert "/orders ticket name" not in pages
     assert "Gap: 1 ticket route unresolved" in output
+
+
+def test_truncation_notice() -> None:
+    from dokimos.surface.context_packet import _fit_rules
+
+    lines = _fit_rules([f"Frost guard {i}" for i in range(120)], 680)
+    assert lines[-1] == f"Notice: {121 - len(lines)} more rules: run trace"
+    assert not any(line.startswith("Gap:") for line in lines)

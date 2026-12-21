@@ -9,7 +9,7 @@ from typing import Any, NamedTuple
 from playwright.async_api import ElementHandle, Error, Frame, JSHandle, Locator, Page
 
 from dokimos.browser import _refs as refs
-from dokimos.browser._discovery import Discovery
+from dokimos.browser._discovery import Discovery, panel
 from dokimos.browser.field_state import FieldPin
 from dokimos.core.config import FieldRule
 from dokimos.core.models import Act, FieldState, MacroStep, opt_str
@@ -357,7 +357,7 @@ class Snapshot:
         if not 1 <= cmd.max_lines <= 200:
             raise ValueError("Use 1 to 200 snapshot lines.")
         _validate_find(find)
-        broaden = bool(cursor is None and find and self.discovery.dirty)
+        broaden = bool(cursor is None and not scope and find and self.discovery.dirty)
         if broaden:
             scope = find = None
         if cursor is None:
@@ -427,8 +427,8 @@ class Snapshot:
         if generation > 9_999_999_999_999:
             self.clear("exhausted")
             raise ValueError("Snapshot generations exhausted. Reconnect.")
-        root = self.root(scope)
         await self.validate([], scope)
+        root = await panel(self.root(scope)) if scope in self._refs else self.root(scope)
         for frame in self.page.frames:
             if frame not in self._documents:
                 self._documents[frame] = await frame.evaluate_handle("document")

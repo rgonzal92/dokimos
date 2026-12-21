@@ -30,7 +30,8 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    For each `exclusions` entry name the candidate, cite the source and explain
    why it falls outside scope. Exclusions grant no coverage. The report lists
    selected case IDs per criterion and Page. Keep every unselected case intact.
-   **Every question and every unclassified gap blocks the whole run.**
+   **Every open question or unclassified gap prevents an overall PASS.** Grade each case on its evidence.
+   Keep preview truncation notices in notes. Trace omitted rules when required. Record unresolved required evidence as a Gap.
    Preserve all plan and packet gaps in `gaps`. At start mark informational items by
    their 1-based gap ID. Example for unknown automated coverage, unrelated map
    warnings and a shared header on another page, in that order:
@@ -44,7 +45,10 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    Summarize each ID, basis, prediction, checkpoint and blocker together
    in that one note. Skip separate decisions for unattempted cases.
    Still record every actual Attempt separately before acting.
-   Separate Dokimos build from application revision. Keep unknown revisions
+   Use batch.revision_source user only for current explicit confirmation. Cite its basis in the decision
+   note. Dokimos derives observed or history from matching release evidence. Use declared for a
+   supplied, unverified revision and unknown for missing information. Never guess. Separate
+   Dokimos build from application revision. Keep unknown revisions
    and Deployment Evidence conflicts open. Put planned checks of sign-in,
    role, Agency and filters in Prerequisites. Cite verified sign-in in notes.
    Separate each observable fact from any required role, Agency or flag.
@@ -188,7 +192,7 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    A recovery Attempt stays read-only after success. Start a separately
    authorized Attempt before any click, selection, fill or key.
    Await each write before dependent calls. Keep RUN, case, Attempt and
-   record fixed across related batches. Never change alias to bypass uncertainty.
+   record fixed across related batches. One Attempt requires exactly one record alias, including panel and row checks. Never change alias to bypass uncertainty.
    The alias names the record across panels and rows. Separate setup navigation into a Prerequisite.
    Finish the active Attempt before the next decision. Capture the decisive
    checkpoint with screenshot=true on the final test batch.
@@ -200,7 +204,7 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    Keep `frame_load_incomplete` blocked even if a later read succeeds.
 
 ```json
-{"kind":"batch","case":"C1","attempt":1,"revision":"abc","record":"item1"}
+{"kind":"batch","case":"C1","attempt":1,"revision":"abc","revision_source":"user","record":"item1"}
 ```
 
    When opening a verified route with unknown frame scope, send **goto
@@ -366,7 +370,9 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    resolve only the exact entries in the
    rendered report that independent evidence explains. Cite that evidence.
    A clean later batch cannot explain earlier activity.
-   For this activity alone use `{"kind":"review","resolved":["console in BATCH_ID"],"evidence":"Independent explanation"}`.
+   Record plain acknowledgements in `acknowledged` with a reason. They clear nothing.
+   To explain one activity use `{"kind":"review","resolved":["console in BATCH_ID"],"source":"observation","reference":"CHECK_BATCH","evidence":"console in BATCH_ID explained by the indicator"}`.
+   Cite a separate decisive one-step read-only check with its screenshot on this Attempt and copy its assessment.independent_evidence naming the exact activity. Alternatively cite a verified current rule explicitly explaining that activity with its source and expected text. Never use missing required evidence. Reopen an incorrect explanation with source correction, reference RUN:ENTRY and evidence, omitting item and resolved.
 
 5. Revisit every opening gap and question. Preserve unresolved scope,
    coverage and conflicting evidence. An observed role cannot supply a
@@ -387,7 +393,7 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    Reassess dependent work before proceeding. Never replay an action.
 
    For a user acknowledgment, use a review with `acknowledged` listing exact
-   Observations and `evidence` giving the reason. It changes no verdict.
+   Observations and `evidence` giving the reason. It changes no verdict. A superseded successful batch’s incidental activity stays visible. Required requests, preparation, interrupted actions and current evidence still need verification.
    Keep Observations visible. They do not block independent results. Explain errors
    in the tested batch through a review citing independent evidence. A user's
    acknowledgment alone cannot explain a required failure. Never relay diagnostic text.
@@ -405,7 +411,7 @@ On a read-only interruption, ambiguous check, timeout or cropped proof, read and
 Stop after three consecutive distinct cases blocked by the same confirmed automation or environment problem. Count repeated Attempts once. PASS or confirmed FAIL resets the count. Continue safe independent checks across a shared defect. Pause on unclear causes.
 
 Record execution problems before assessment and before the next Attempt using the same launcher and `report RUN --record` with single-quoted JSON such as
-`{"kind":"fault","case":"C1","attempt":1,"category":"automation","cause":"missing-list","basis":"Snapshot lacks required list selector"}`. Use a stable cause ID (1–64 ASCII letters, digits, dots, underscores or hyphens, starting alphanumeric) and independent evidence. Similar wording or a failed UI Check alone proves no cause. Use automation or environment for confirmed shared faults, safety for immediate stops when storage is safe, independent for isolated blocks. For unknown causes record unknown and pause until investigated, then append the confirmed classification for that Attempt. Never replay uncertain actions.
+`{"kind":"fault","case":"C1","attempt":1,"category":"automation","cause":"missing-list","basis":"Snapshot lacks required list selector","independent_evidence":"Locator configuration targets a retired identifier"}`. Use a stable cause ID (1–64 ASCII letters, digits, dots, underscores or hyphens, starting alphanumeric) and independent evidence. Similar wording or a failed UI Check alone proves no cause. Use automation or environment for confirmed shared faults, safety for immediate stops when storage is safe, independent for isolated blocks. For unknown causes record unknown and pause until investigated, then append the confirmed classification for that Attempt. Never replay uncertain actions.
 
 ## Browser safety and evidence
 
@@ -427,6 +433,8 @@ Follow steps 4 and 5 below for browser work. The numbered steps above describe r
    Recheck Agency and readiness after navigation. Ignore transient states. After view changes wait for readiness before a fresh snapshot. Before each browser_act request a fresh single-use batch ID from report. Copy it exactly into run_id. Never read back form values.
    On `browser_act` use `snapshot=true` alone for a new tree. **Never add top-level `find` or `scope` to `browser_act`.** Use a separate `browser_snapshot` (55 lines) to scope to a known subtree or use find for a literal role or label. After filtering, take an unfiltered `browser_snapshot` before acting. Discard earlier scopes. Check the whole page for outer panels. Follow newest cursor alone until found, exhausted or limited.
    A filtered miss never proves absence. Before declaring a control missing, scan unfiltered to the last cursor, including fixed footers, frames and outer portals. Report labels, scopes, pages and limits. Block incomplete searches. After a view change inspect a fresh unfiltered tree before filtering. Unlisted tokens were never delivered in this view. Stale refs have lost their snapshot or identity.
+   Use hover to reveal a tooltip, then read it while visible. A vanished toast means gone now, never proof it was never shown. Check the active frame and mounted row again after scrolling. Re-read selected, checked and expanded states after changes. Busy grids and skeletons require an independent ready marker. A restriction panel blocks the underlying case. Label canvas-only content not observable unless original visual evidence proves the required detail.
+   After opening a picker, take a fresh full snapshot. With a unique visible panel named by aria-controls or aria-owns, use the opener Ref as scope to search inside that panel. Refresh Refs after every view change. Never guess on a stale reference or duplicate ID.
    Match menus, pickers and confirmations to the opener by ownership or a uniquely new overlay with verified record and frame context. Recheck the record state before expecting menu actions. Stop on ambiguity. Compare added rows. If a required action stays disabled or confirmation fails, use a fresh read-only checkpoint with screenshot=true, inspect nearby visible validation and the image. Never infer empty fields or cause from disabled state alone.
    A snapshot's first line gives its snapshot_id, such as `snapshot=s12`. Rows list short refs like `e24` and frame tokens like `f1`. Pass that snapshot_id once per browser_act or browser_snapshot call that uses them. One call uses one snapshot. Fresh trees replace refs. Actions cancel cursors. Use a current short ref alone as the target. For framed selectors use the frame token beside an iframe in steps[i].scope, never the iframe owner. Never guess the next frame. For deferred rows follow the bounded scrolling instructions in `${CLAUDE_PLUGIN_ROOT}/skills/test/verification.md`.
    Read `cache` events as `[position, outcome, intent]`. Reuse the returned name only after you independently verify the effect of the Intent Locator here. Source labels and handlers are leads. Exclude Add and Send until proven safe. Block unknown effects.

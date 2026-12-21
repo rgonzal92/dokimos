@@ -335,3 +335,31 @@ def test_private_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     allow.write_text(("a" * 64 + "\n") * 1100)
     with pytest.raises(ValueError, match="0600"):
         locators.require_approval(("button",), "sample")
+
+
+@pytest.mark.parametrize("extra", ["gate.invalid", "GATE.invalid:8443"])
+def test_overlapping_hosts(extra: str) -> None:
+    with pytest.raises(ValueError, match="auth_hosts"):
+        App("https://nettle.invalid", (extra,), ("gate.invalid",))
+    with pytest.raises(ValueError, match="auth_hosts"):
+        App("https://nettle.invalid", auth_hosts=("nettle.invalid:443",))
+
+
+@pytest.mark.asyncio
+async def test_origin_and_http_status() -> None:
+    config = App("https://fern.invalid", allowed_hosts=("gate.invalid",))
+    page: Any = MagicMock(url="https://gate.invalid/oauth2/authorize")
+    response = MagicMock(ok=True, request=MagicMock(redirected_from=None))
+    page.goto = AsyncMock(return_value=response)
+    assert await auth.verify_page(page, config) != "VALID"
+    page.url = config.base_url
+    response.ok, response.status = False, 404
+    with pytest.raises(ValueError, match="HTTP 404"):
+        await auth.verify_page(page, config)
+
+
+def test_connection_question() -> None:
+    question = auth.connection_question(
+        lambda path: "Linux Microsoft WSL2" if path == "/proc/version" else "root=/dev/ice"
+    )
+    assert "Shared Browser" not in question and "default" in question

@@ -59,7 +59,6 @@ def test_no_ambiguous_match(sample: Path, text: bytes) -> None:
         b"Pages: 2\nEncrypted: yes (no password)",
         b"Pages: 1\nPages: 2\nEncrypted: no",
         b"Pages: 1\nEncrypted: no\nEncrypted: yes",
-        b"Pages: 21\nEncrypted: no",
         b"Pages: 0\nEncrypted: no",
         b"Pages: 2",
     ],
@@ -86,7 +85,10 @@ def test_untrusted_input(sample: Path) -> None:
     for path in (link, parent / sample.name, folder, fifo, hardlink, Path("relative.pdf")):
         with pytest.raises((ValueError, OSError)):
             pdf.check_pdf(path, None, worker=never)
-    for data in (b"%PDF-1.7", b"%PDF-" + b"x" * pdf.INPUT_LIMIT + b"%%EOF", b"wrong"):
+    sample = folder / "large.pdf"
+    sample.write_bytes(b"%PDF-" + b"x" * pdf.INPUT_LIMIT + b"%%EOF")
+    assert pdf.check_pdf(sample, worker=never) == "BLOCKED over-limit (5 MiB)"
+    for data in (b"%PDF-1.7", b"wrong"):
         path = folder / "bad"
         path.write_bytes(data)
         with pytest.raises(ValueError):  # noqa: PT011 - pdf_check rejects with a bare ValueError by design
@@ -157,7 +159,7 @@ def test_hidden_prompts(sample: Path) -> None:
 
     with terminal() as (master, slave), ThreadPoolExecutor(1) as pool:
         before = termios.tcgetattr(slave)
-        future = pool.submit(_reply, master, str(sample), "2", "yes", "Code:", "PRIVATE")
+        future = pool.submit(_reply, master, str(sample), "", "2", "yes", "Code:", "PRIVATE")
         assert pdf.pdf_check(worker=worker) == 0
         sys.stdout.flush()
         output = future.result() + _drain(master)
@@ -368,3 +370,19 @@ def test_text_timeout_preserves_only_count(sample: Path) -> None:
         raise TimeoutError("private text")
 
     assert pdf.check_pdf(sample, (1, "Label:", "test"), worker=parser) == "pages=1 BLOCKED"
+
+
+@pytest.mark.parametrize("pages", [20, 21, 25, 100, 101])
+def test_page_limits(sample: Path, pages: int) -> None:
+    calls = []
+
+    def worker(_: bytes, page: int | None, limit: int, deadline: float) -> bytes:
+        calls.append(page)
+        return f"Pages: {pages}\nEncrypted: no".encode() if page is None else b"Flake: North"
+
+    expected = f"pages={pages}"
+    assert pdf.check_pdf(sample, worker=worker) == expected + (" BLOCKED over-limit" if pages > 20 else "")
+    assert calls == [None]
+    result = pdf.check_pdf(sample, (3, "Flake:", "North"), 100, worker=worker)
+    assert result == expected + (" MATCH" if pages <= 100 else " BLOCKED over-limit")
+    assert calls == ([None, None, 3] if pages <= 100 else [None, None])

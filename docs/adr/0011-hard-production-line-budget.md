@@ -56,3 +56,9 @@ leaving 340–1,120 lines for corrections if the work stays within that estimate
 
 The user approved 20,000 lines for case grading, private diagnostics,
 control discovery, source classifications and journal enforcement.
+
+## Raise the production limit to 22,000 lines
+
+At 19,999 production lines, the user approved a 22,000-line limit to finish
+test discovery, C# source analysis and permission helper mapping. The
+individual module, function and tool definition limits remain unchanged.

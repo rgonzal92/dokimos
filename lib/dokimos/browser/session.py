@@ -444,9 +444,7 @@ class LivePage:
                         if sampling
                         else ("Preparation result uncertain. Never replay.", None)
                     )
-            self._view.discovery.dirty |= bool(
-                batch and any(s.op not in ("wait", "check", "field_state") for s in cmd.steps)
-            )
+            self._view.discovery.dirty |= any(s.op not in ("wait", "check", "field_state") for s in cmd.steps)
             if (cmd.snapshot or scrolling) and not error and not self._monitor.stopped:
                 with suppress(Error, ValueError):
                     request = Snapshot(cmd.scope, find=cmd.find, snapshot_id=cmd.snapshot_id)

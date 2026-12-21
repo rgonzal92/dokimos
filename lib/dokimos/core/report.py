@@ -14,12 +14,13 @@ from dokimos.core._checks import fingerprint as fingerprint
 from dokimos.core._plan import Plan as Plan
 from dokimos.core._preparation import authorize as authorize
 from dokimos.core._preparation import check_history, settings_current
-from dokimos.core._render import LIMIT, RECOVERABLE, classify, gaps
+from dokimos.core._render import LIMIT, RECOVERABLE, gaps
 from dokimos.core._render import MAX_RUN as MAX_RUN
 from dokimos.core._render import render as render
 from dokimos.core._render import same_attempt as same_attempt
 from dokimos.core._render import uncertain as uncertain
 from dokimos.core._report_input import check_id, decode_record, unique
+from dokimos.core._resolutions import activity_batch as activity_batch
 from dokimos.core.build import running_build
 from dokimos.core.files import safe_file
 from dokimos.core.grading import READ_ONLY as READ_ONLY
@@ -189,11 +190,13 @@ def validate_review(events: list[Event], event: Review | Rollout) -> None:
         if not set(event.checked) <= set(events[0].selected):
             raise SettingsError("Use only selected case IDs in deployment.checked.")
     elif event.acknowledged:
-        _, observations = classify(events[0], events)
+        observations = gaps(events[0], events)
         if event.resolved or event.item or event.counts or event.reset_id or not event.evidence.strip():
             raise SettingsError("Acknowledge observations separately with a reason in evidence.")
-        if not unique(event.acknowledged, "review.acknowledged") <= set(observations):
-            raise SettingsError("Only non-blocking observations can be acknowledged.")
+        if not unique(event.acknowledged, "review.acknowledged") <= set(observations) - set(
+            _resolutions.items(events[0]).values()
+        ):
+            raise SettingsError("Copy only open activity into review.acknowledged. It stays visible.")
     elif event.resolved:
         known = set(_resolutions.items(events[0]).values()).union(gaps(events[0], events))
         if not event.evidence.strip():
@@ -317,6 +320,14 @@ def encode(run: str, event: Event) -> bytes:
     return data + b"\n"
 
 
+def require_proof(fault: Fault) -> None:
+    proof = fault.independent_evidence.strip()
+    if fault.category in ("automation", "environment") and (
+        not proof or not proof.isprintable() or proof.casefold() == fault.basis.strip().casefold()
+    ):
+        raise SettingsError("Provide separate fault.independent_evidence or use category unknown.")
+
+
 def _open_journal(run: str, create: bool, write: bool) -> int:
     flags = os.O_RDWR | os.O_APPEND if write else os.O_RDONLY
     if create:
@@ -365,6 +376,8 @@ def journal(
 
         def append(event: Event) -> None:
             validate(events, event)
+            if isinstance(event, Fault):
+                require_proof(event)
             if isinstance(event, (Batch, Began)):
                 check_deployment(events, event)
             if isinstance(event, Began):

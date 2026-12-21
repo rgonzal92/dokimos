@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shutil
 import sqlite3
 import sys
@@ -61,6 +62,8 @@ def _exclude_workspace() -> None:
 
 
 def _init() -> None:
+    from dokimos.browser.auth import connection_question
+
     _exclude_workspace()
     WORK.mkdir(mode=0o700, exist_ok=True)
     template = Path(__file__).parents[1] / "config.example.toml"
@@ -69,6 +72,7 @@ def _init() -> None:
             stream.write(template.read_bytes())
     with closing(db.connect(DATABASE)):
         print("Workspace ready. Review .dokimos/config.toml before the doctor check.")
+        print(connection_question())
 
 
 def _local_report(args: argparse.Namespace) -> int:
@@ -208,11 +212,8 @@ def _parser(prog: str, *, auth_only: bool) -> tuple[argparse.ArgumentParser, arg
 
     commands.add_parser("init", help="Prepare local settings and storage")
     commands.add_parser("audit", help="Inspect local map and control totals without changing project data")
-    commands.add_parser(
-        "pdf-check",
-        help="Check one exported PDF privately in your terminal",
-        description="Use a local terminal. Enter the file and optional label at hidden prompts.",
-    )
+    commands.add_parser("pdf-check", help="Check one exported PDF privately in your terminal")
+    commands.add_parser("debrief-check", help="Check a draft from standard input for private details")
     commands.add_parser("doctor", help="Check the local installation").add_argument(
         "--jira", action="store_true", help="Also check Jira authentication"
     )
@@ -374,20 +375,43 @@ def _planning(args: argparse.Namespace, cfg: WorkspaceConfig) -> int:
     return 0
 
 
+def _private(command: str) -> int:
+    if command == "pdf-check":
+        from dokimos.surface.pdf_check import pdf_check
+
+        return pdf_check()
+    from dokimos.core.sanitize import mask
+
+    draft = sys.stdin.read(65537)
+    if not draft.strip() or len(draft) > 65536:
+        print("Review a nonempty draft of at most 65536 characters.")
+        return 1
+    pattern = re.compile(
+        r"(?i)://|@[\w.-]+|(?:/home/|/users/|~/|\\users\\)|\b[\w-]{20,}\b"
+        r"|\b\d{8,}\b|\b(?:\d{1,3}\.){3}\d{1,3}\b|\b[\w-]{1,63}\.[a-z]{2,63}\b"
+    )
+    flagged = False
+    for i, line in enumerate(draft.splitlines(), 1):
+        if pattern.search(line) or mask(line) != line:
+            print(f"Review line {i} for addresses, identifiers or secrets.")
+            flagged = True
+    if not flagged:
+        print("No pattern matched. Complete a manual review before sharing.")
+    return int(flagged)
+
+
 def main(prog: str = "dokimos", argv: Sequence[str] | None = None) -> int:
     start = time.monotonic()
     os.environ.setdefault("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1")
     args_list = list(sys.argv[1:] if argv is None else argv)
     parser, warnings = _parser(prog, auth_only=args_list[:1] == ["auth"])
-    if args_list[:1] == ["pdf-check"] and args_list[1:] not in ([], ["-h"], ["--help"]):
-        print("BLOCKED. Use pdf-check alone. Enter private details only at the prompts.")
+    if args_list[:1] in (["pdf-check"], ["debrief-check"]) and args_list[1:] not in ([], ["-h"], ["--help"]):
+        print(f"BLOCKED. Use {args_list[0]} alone. Enter private details only at the prompts.")
         return 1
     args = parser.parse_args(args_list)
     reading_warnings = args.command == "map" and args.action == "unresolved"
-    if args.command == "pdf-check":
-        from dokimos.surface.pdf_check import pdf_check
-
-        return pdf_check()
+    if args.command in ("pdf-check", "debrief-check"):
+        return _private(args.command)
     if args.command == "finding" and args.action == "add":
         if args.http_status is not None and not 100 <= args.http_status <= 599:
             parser.error("--http-status must be between 100 and 599")

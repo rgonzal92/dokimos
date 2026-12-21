@@ -132,6 +132,11 @@ def test_write_errors_preserve_run(capsys: pytest.CaptureFixture[str]) -> None:
         (decision | {"attempt": 2, "note": ""}, "decision.note"),
         (decision | {"attempt": 2, "note": "token=private-frost"}, "decision.note"),
         (review, "review.reference"),
+        (review | {"item": "g9", "reference": "statement"}, "review.item"),
+        (
+            dict(kind="fault", **key, category="independent", cause="mist", basis="token: private-frost"),
+            "fault.basis",
+        ),
         (review | {"reference": "private-frost", "after": 4}, "review.after"),
         (dict(kind="deployment", reason="start", components=[], checked={"Z": {}}), "checked"),
     ):
@@ -407,7 +412,16 @@ async def recovered_transition(
     assert main(argv=["report", run]) == 0
     assert '"error":"preflight"' in capsys.readouterr().out
     fault = dict(kind="fault", case="C0", attempt=1, category="automation", cause="missing-id")
-    assert record(fault | dict(basis="Missing snapshot ID"), run) == 0
+    assert (
+        record(
+            fault
+            | dict(
+                basis="Missing snapshot ID", independent_evidence="Preflight rejected the unqualified ref"
+            ),
+            run,
+        )
+        == 0
+    )
     tree = (await execute(Snapshot())).text
     corrected = (await execute(Act(read(tree), begin(2), snapshot_id=snapshot_id_of(tree)))).result
     assert corrected and corrected.ok
@@ -615,3 +629,15 @@ def test_advisory_cannot_displace_required_scope(capsys: pytest.CaptureFixture[s
     assert main(argv=["report", "trial"]) == 0
     text = capsys.readouterr().out
     assert "g2, q1" in text and "Ticket verdict BLOCKED" in text
+
+
+@pytest.mark.parametrize("source", ["observed", "history"])
+def test_floe_source_needs_a_matching_observation(source: str, capsys: pytest.CaptureFixture[str]) -> None:
+    assert record(start("run")) == 0
+    from test_stopping import decision
+
+    assert record(decision("C0")) == 0
+    batch = dict(kind="batch", case="C0", attempt=1, revision="ice5", record="shard")
+    assert record(batch | {"revision_source": source}) == 1
+    assert "batch.revision_source" in capsys.readouterr().err
+    assert record(batch | {"revision_source": "declared"}) == 0

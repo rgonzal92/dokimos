@@ -1003,7 +1003,11 @@ async def test_inline_ui_check_and_filtered_scope(tmp_path: Path) -> None:
         first = msgspec.json.decode(
             await client.tool("browser_act", steps=ready, snapshot=True, find="Submit")
         )
-        tree = first["snapshot"]
+        assert "Unfiltered after view change" in first["snapshot"] and "Open" in first["snapshot"]
+        repeat = msgspec.json.decode(
+            await client.tool("browser_act", steps=ready, snapshot=True, find="Submit")
+        )
+        tree = repeat["snapshot"]
         assert "Submit" in tree and "Open" not in tree
         scope = re.search(r"(f\d+) iframe", tree)
         assert scope

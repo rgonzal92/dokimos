@@ -1796,7 +1796,7 @@ async def test_live_session(app: Harness, monkeypatch: pytest.MonkeyPatch) -> No
                 App(app.cfg.app.base_url + suffix, auth_hosts=("localhost",)), app.cfg.browser
             )
             assert await auth.check_session(cfg, path) == "EXPIRED"
-        with pytest.raises(ValueError, match="verify"):
+        with pytest.raises(ValueError, match="HTTP 500.*verify"):
             await auth.check_session(
                 WorkspaceConfig(App(app.cfg.app.base_url + "/500"), app.cfg.browser), path
             )
@@ -1962,6 +1962,7 @@ async def test_review_clears_only_explained_activity(
         return capsys.readouterr().out
 
     gaps = []
+    note = ""
     for case in ("C0", "C1"):
         token = issue(capsys, case, run=run)
         kind = "unassigned_graphql" if case == "C0" else "console"
@@ -1970,7 +1971,21 @@ async def test_review_clears_only_explained_activity(
         if case == "C1":
             steps.insert(0, Step("eval", value="console.error('SYNTHETIC')"))
         assert (await app.act(steps, run_id=token, screenshot=True)).ok
+        if case == "C1":
+            alert = token
+            note = f"console in {alert} originated in the test fixture indicator"
+            await app.page.set_content("<p>Fixture diagnostic emitted</p><button>Open</button>")
+            assert record(dict(kind="batch", case=case, attempt=1, revision="abc", record="item1"), run) == 0
+            token = capsys.readouterr().out.strip()
+            assert (
+                await app.act(
+                    [Step("check", "text:Fixture diagnostic emitted", "visible")],
+                    run_id=token,
+                    screenshot=True,
+                )
+            ).ok
         claim = dict(
+            independent_evidence=note,
             kind="assessment",
             case=case,
             attempt=1,
@@ -2001,6 +2016,12 @@ async def test_review_clears_only_explained_activity(
     text = render()
     assert "Execution Scope BLOCKED" in text
     assert all(gap in text for gap in gaps)
+    assert "## C1 BLOCKED" in text and "acknowledged" in text
+    proof = dict(kind="review", source="observation", reference=token, resolved=gaps[1:], evidence=note)
+    assert record(proof | dict(reference=alert), run) == 1
+    assert record(proof | dict(evidence="User says fine"), run) == 1
+    assert record(proof, run) == 0
+    text = render()
     assert record(dict(kind="review", counts={"unassigned_graphql": 1}), run) == 1
     assert render() == text
     assert record(dict(kind="review", resolved=gaps), run) == 1
@@ -2014,6 +2035,17 @@ async def test_review_clears_only_explained_activity(
     text = render()
     assert "Execution Scope PASS" in text and "PASS 2" in text
     assert text.count('"unassigned_graphql":1') == text.count('"console":1') == 1
+    journal = Path(".dokimos/runs/activity/report.jsonl").read_text().splitlines()
+    entry = next(
+        i
+        for i, line in enumerate(journal, 1)
+        if '"source":"observation"' in line and '"resolved":["console' in line
+    )
+    correction = dict(
+        kind="review", source="correction", reference=f"{run}:{entry}", evidence="Incorrect link"
+    )
+    assert record(correction, run) == 0 and "## C1 BLOCKED" in render()
+    assert record(correction, run) == 1
 
 
 @pytest.mark.parametrize("timeout", [False, True])
@@ -2072,7 +2104,8 @@ async def test_later_attempt_cannot_hide_prerequisite_activity(
     assert sorted(gaps, key=text.index) == sorted(gaps)
     assert record(dict(kind="review", resolved=gaps, evidence="Fixture injected startup activity"), run) == 0
     assert main(argv=["report", run]) == 0
-    assert "Execution Scope PASS" in capsys.readouterr().out
+    text = capsys.readouterr().out
+    assert "Execution Scope BLOCKED" in text and "acknowledged" in text and all(g in text for g in gaps)
 
 
 async def test_requests_outlive_batch(app: Harness, capsys: pytest.CaptureFixture[str]) -> None:
@@ -2435,6 +2468,8 @@ async def test_timeout_diagnostics(app: Harness, monkeypatch: pytest.MonkeyPatch
         monkeypatch.setattr(app.page, method, AsyncMock(side_effect=TimeoutError("private")))
         timed = await app.act([step])
         assert timed.error == f"{step.op} timed out. Check readiness."
+    broad = await app.snapshot(find="Details")
+    assert "Unfiltered" in broad and "button Submit" in broad
     tree = await app.snapshot(find="Details")
     assert len(frame_scopes(tree)) == 2
     assert "button Details" in tree and "button Submit" not in tree
@@ -2446,6 +2481,7 @@ async def test_generation_limit_and_filter_clipping() -> None:
     from dokimos.browser.snapshot import Snapshot as View
 
     page = MagicMock()
+    page.evaluate = AsyncMock(return_value=[])
     page.aria_snapshot_json = AsyncMock(
         return_value=[
             {"ref": "e1", "role": "button", "name": "a" * 160 + "clipped"},
@@ -4190,8 +4226,8 @@ async def test_fresh_scoped_wait_after_wrong_frame_timeout(
         ("skipped-write", [Step("wait", "text:Missing"), Step("click", "text:Open")]),
         ("check-before-write", [Step("check", "text:Missing", "visible"), Step("click", "text:Open")]),
         ("completed-write", [Step("click", "text:Open"), Step("wait", "text:Missing")]),
-        ("unknown-wait", [Step("wait", "unknown-intent")]),
-        ("auth", [Step("goto", "/session"), Step("wait", "text:Missing")]),
+        ("unknown-wait-after-click", [Step("click", "text:Open"), Step("wait", "unknown-intent")]),
+        ("auth-before-write", [Step("goto", "/session"), Step("click", "text:Missing")]),
     ],
 )
 async def test_unsafe_batch_stays_locked(
@@ -4798,13 +4834,14 @@ async def test_frame_starts_during_capture(app: Harness) -> None:
         monitor.close()
 
 
-async def test_quartz_retry(app: Harness, capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.parametrize("kind,action", [("console", "console.error"), ("dialog", "alert")])
+async def test_quartz_retry(app: Harness, capsys: pytest.CaptureFixture[str], kind: str, action: str) -> None:
     from dokimos.surface.cli import main
     from test_report import issue, record, start
 
     assert record(start("run") | dict(selected=["C0"]), "quartz") == 0
     assert (await app.act([HOME])).ok
-    await app.page.set_content("<button onclick=\"console.error('Selection failed')\">Flint</button>")
+    await app.page.set_content(f"<button onclick=\"{action}('Selection failed')\">Flint</button>")
     for n in (1, 2):
         token = issue(capsys, attempt=n, run="quartz")
         steps = [Step("click", "text:Flint")] if n == 1 else [Step("check", "text:Flint", "visible")]
@@ -4827,13 +4864,16 @@ async def test_quartz_retry(app: Harness, capsys: pytest.CaptureFixture[str]) ->
         assert main(argv=["report", "quartz"]) == 0
         text = capsys.readouterr().out
         assert ("## C0 BLOCKED" if n == 1 else "Execution Scope PASS") in text
-        assert "console in " in text
+        assert f"{kind} in " in text
         if n == 1:
-            note = dict(kind="review", acknowledged=[f"console in {token}"], evidence="Known background")
-            assert record(note, "quartz") == 1
+            note = dict(kind="review", acknowledged=[f"{kind} in {token}"], evidence="Known background")
+            assert record(note, "quartz") == 0
+            assert main(argv=["report", "quartz"]) == 0
+            assert "## C0 BLOCKED" in capsys.readouterr().out
         else:
             assert record(note, "quartz") == 0
-    assert "Selection failed" in Path(".dokimos/runs/quartz/report.jsonl").read_text()
+    if kind == "console":
+        assert "Selection failed" in Path(".dokimos/runs/quartz/report.jsonl").read_text()
 
 
 async def test_quartz_guard(app: Harness, capsys: pytest.CaptureFixture[str]) -> None:
@@ -5012,3 +5052,247 @@ async def test_confirm_display_only(app: Harness, capsys: pytest.CaptureFixture[
     text = capsys.readouterr().out
     assert "## C0 PASS" in text and "Execution Scope BLOCKED" in text
     assert f'"Questions and Gaps":["{saved}"]' in text and "Unlinked thread" in text
+
+
+@pytest.mark.parametrize(
+    ("revision", "source", "status"),
+    [("9.9.9", "user", "PASS"), ("pending", "declared", "BLOCKED"), ("frost", "unknown", "BLOCKED")],
+)
+async def test_frost_revision(
+    app: Harness, capsys: pytest.CaptureFixture[str], revision: str, source: str, status: str
+) -> None:
+    from dokimos.surface.cli import main
+    from dokimos.surface.context_packet import _fit_rules
+    from test_report import record, start
+    from test_stopping import decision
+
+    notice = _fit_rules([f"Frost guard {i}" for i in range(120)], 680)[-1]
+    assert record(start("run") | dict(gaps=[notice] if notice.startswith("Gap:") else [])) == 0
+    assert (await app.act([HOME])).ok
+    for case in ("C0", "C1"):
+        assert record(decision(case) | dict(note="User confirmed the current release")) == 0
+        capsys.readouterr()
+        assert (
+            record(
+                dict(
+                    kind="batch",
+                    case=case,
+                    attempt=1,
+                    revision=revision,
+                    revision_source=source,
+                    record="frost",
+                )
+            )
+            == 0
+        )
+        token = capsys.readouterr().out.strip()
+        assert (await app.act([Step("check", "text:Open", "visible")], run_id=token, screenshot=True)).ok
+        assert (
+            record(
+                dict(
+                    kind="assessment",
+                    case=case,
+                    attempt=1,
+                    batch=token,
+                    actual="Open visible",
+                    conclusion="match",
+                    decisive=True,
+                )
+            )
+            == 0
+        )
+    assert main(argv=["report", "trial"]) == 0
+    text = capsys.readouterr().out
+    assert f"Execution Scope {status}" in text
+    assert text.count("Application revision unknown") == int(status == "BLOCKED")
+    label = "user-confirmed" if status == "PASS" else "unknown"
+    assert all(
+        label in line
+        for line in text.splitlines()
+        if line.startswith(("## C0 ", "## C1 ", "Execution Scope"))
+    )
+
+
+@pytest.mark.parametrize("target", ["css:[", "unknown-intent"])
+async def test_ice_interrupted_read(app: Harness, capsys: pytest.CaptureFixture[str], target: str) -> None:
+    from dokimos.surface.cli import main
+    from test_report import issue, record, start
+
+    assert record(start("run")) == 0
+    assert (await app.act([HOME])).ok
+    token = issue(capsys)
+    attempt = await app.act([Step("wait", target)], run_id=token)
+    assert not attempt.ok and attempt.steps_completed == 0
+    if target == "unknown-intent":
+        assert all(prefix in str(attempt.error) for prefix in ["css:", "testid:", "role:", "text:"])
+    assert main(argv=["report", "trial"]) == 0
+    text = capsys.readouterr().out
+    assert "Uncertain action" not in text and "## C0 BLOCKED" in text
+    fresh = issue(capsys, attempt=2)
+    assert (await app.act([Step("check", "text:Open", "visible")], run_id=fresh, screenshot=True)).ok
+
+
+async def test_ice_panel(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""
+    <section><input aria-label="Frost"><span hidden id="hint" style="color:red">Select a thread</span>
+    <footer style="position:fixed;bottom:0"><button onclick="hint.hidden=false">Bind</button></footer>
+    </section>""")
+    await app.snapshot()
+    assert (await app.act([Step("click", "text:Bind")])).ok
+    tree = await app.snapshot(find="missing")
+    assert "Unfiltered" in tree and "Fixed region Bind" in tree
+    assert "Check validation: Select a thread" in tree
+
+
+async def test_frost_read_redirect(app: Harness, capsys: pytest.CaptureFixture[str]) -> None:
+    from dokimos.surface.cli import main
+    from test_report import issue, record, start
+
+    assert record(start("run")) == 0
+    token = issue(capsys)
+    assert (await app.act([HOME])).ok
+    stop = await app.act([Step("goto", "/redirect"), Step("wait", "text:Missing")], run_id=token)
+    assert stop.auth_expired and not stop.steps_completed
+    assert main(argv=["report", "trial"]) == 0
+    report = capsys.readouterr().out
+    assert "auth_read" in report and "Uncertain action" not in report and "## C0 BLOCKED" in report
+
+
+@pytest.mark.parametrize("attribute", ["aria-controls", "aria-owns"])
+async def test_ice_portal(app: Harness, attribute: str) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content(f"""
+    <dialog open><input role="combobox" aria-label="Crystal" {attribute}="ice"
+      aria-expanded="true"></dialog>
+    <div role="listbox"><button role="option" onclick="document.title='wrong'">Snow</button></div>
+    <div id="ice" role="listbox"><button role="option" onclick="document.title='chosen'">Snow</button></div>
+    """)
+    opener = ref(await app.snapshot(), "combobox Crystal")
+    tree = await app.snapshot(scope=opener, find="Snow")
+    assert tree.count("option Snow") == 1
+    assert (await app.act([Step("click", ref(tree, "option Snow"))])).ok
+    assert await app.page.title() == "chosen"
+    opener = ref(await app.snapshot(), "combobox Crystal")
+    assert (await app.act([Step("click", "role:option:Snow", scope=opener)])).ok
+    await app.page.evaluate("document.body.append(document.getElementById('ice').cloneNode(true))")
+    opener = ref(await app.snapshot(), "combobox Crystal")
+    with pytest.raises(ValueError, match="panel"):
+        await app.snapshot(scope=opener, find="Snow")
+
+
+async def test_glacier_hover_and_toasts(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""
+    <button aria-describedby="tip" onmouseenter="tip.hidden=false" onmouseleave="tip.hidden=true">Pin</button>
+    <div role="tooltip" id="tip" hidden>Holds the flake</div>
+    <div aria-live="polite"><div id="note" role="status">First ice</div>
+    <div id="note" role="status">Second ice</div></div>
+    <button onclick="setTimeout(()=>document.querySelector('[role=status]').remove(),5)">Expire</button>""")
+    assert "Holds the flake" not in await app.snapshot()
+    assert (await app.act([Step("hover", "text:Pin")])).ok
+    shown = await app.snapshot()
+    assert "Holds the flake" in shown and "First ice" in shown and "Second ice" in shown
+    assert (await app.act([Step("click", "text:Expire")])).ok
+    await app.page.get_by_text("First ice").wait_for(state="detached")
+    after = await app.snapshot()
+    assert "First ice" not in after and "Second ice" in after and "Holds the flake" not in after
+    assert "never proves absence" in await app.snapshot(find="First ice")
+
+
+async def test_glacier_recycled_row(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""
+    <div role="grid" style="overflow:auto;height:60px" onscroll="crystal.textContent='Flurry'">
+    <div role="row"><div role="columnheader">Condition</div></div>
+    <div role="row"><div role="gridcell" id="crystal">Clear</div>
+    <input type="checkbox" aria-label="Activate"></div><div style="height:300px"></div></div>""")
+    tree = await app.snapshot()
+    target = ref(tree, "checkbox Activate")
+    await app.page.get_by_role("grid").evaluate("node=>node.scrollTop=10")
+    await app.page.get_by_text("Flurry").wait_for()
+    result = await app.act([Step("click", target)])
+    assert "Stale reference" in str(result.error) and result.steps_completed == 0
+    assert not await app.page.get_by_role("checkbox").is_checked()
+
+
+async def test_glacier_calendar(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""
+    <dialog open><input aria-label="Day">
+    <button aria-controls="days" onclick="days.hidden=false">Calendar</button>
+    <input type="number" aria-label="Duration" min="1" value="1">
+    <button onclick="document.querySelector('[type=number]').stepUp()">Later</button></dialog>
+    <div hidden id="days" role="grid"><div role="row"><button role="gridcell"
+       onclick="document.querySelector('input').value='14'">14</button></div></div>""")
+    assert (await app.act([Step("click", "text:Calendar")])).ok
+    opener = ref(await app.snapshot(), "button Calendar")
+    day = ref(await app.snapshot(scope=opener), "gridcell 14")
+    assert (await app.act([Step("click", day), Step("click", "text:Later")])).ok
+    assert await app.page.get_by_label("Day").input_value() == "14"
+    assert await app.page.get_by_label("Duration").input_value() == "2"
+
+
+async def test_glacier_state(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""
+    <div role="tablist"><button role="tab" aria-selected="true">Forecast</button></div>
+    <button role="switch" aria-checked="false" onclick="this.ariaChecked='true'">Rain</button>
+    <div role="tree"><div role="treeitem" aria-expanded="true">Drifts</div></div>
+    <input type="range" aria-label="Depth">
+    <span>Hail<button id=":w1:" onclick="this.parentElement.remove();count.innerText='Filters 1'">
+    Remove hail</button></span><button id="count">Filters 2</button>""")
+    before = await app.snapshot()
+    assert "tab Forecast [selected=True]" in before and "switch Rain" in before
+    assert "treeitem Drifts [expanded=True]" in before and "slider Depth" in before
+    old = ref(before, "button Filters 2")
+    assert (await app.act([Step("click", "text:Rain"), Step("click", "text:Remove hail")])).ok
+    assert "Stale reference" in str((await app.act([Step("click", old)])).error)
+    after = await app.snapshot()
+    assert "switch Rain [checked=True]" in after and "Filters 1" in after and "Remove hail" not in after
+
+
+async def test_glacier_typed_confirmation(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""
+    <dialog open aria-label="Shelf"><button data-testid="go">Proceed</button></dialog>
+    <dialog open aria-label="Verify"><input aria-label="Phrase" oninput="finish.disabled=this.value!='thaw'">
+    <button data-testid="go" disabled id="finish">Proceed</button></dialog>""")
+    dialog = ref(await app.snapshot(), "dialog Verify")
+    assert (await app.act([Step("check", "testid:go", "disabled", scope=dialog)])).ok
+    assert (await app.act([Step("fill", "role:textbox:Phrase", "thaw", scope=dialog)])).ok
+    dialog = ref(await app.snapshot(), "dialog Verify")
+    assert (await app.act([Step("check", "testid:go", "enabled", scope=dialog)])).ok
+
+
+async def test_glacier_modules(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""
+    <nav><button data-testid="swap" onclick="notice.showModal()">Switch</button></nav>
+    <iframe id="winter" srcdoc="<h1>Flurries</h1>"></iframe>
+    <iframe hidden id="spring" srcdoc="<h1>Blossoms</h1>"></iframe>
+    <dialog id="notice"><p>Discard edits</p>
+    <button onclick="winter.hidden=true; spring.hidden=false; notice.close()">Continue</button></dialog>""")
+    tree = await app.snapshot()
+    assert "Flurries" in tree and "Blossoms" not in tree
+    assert (await app.act([Step("click", "testid:swap")])).ok
+    tree = await app.snapshot()
+    assert "Discard edits" in tree and "Blossoms" not in tree
+    assert (await app.act([Step("click", "text:Continue")])).ok
+    tree = await app.snapshot()
+    assert "Blossoms" in tree and "Flurries" not in tree
+
+
+@pytest.mark.parametrize("state", ["Loading flakes", "Access withheld"])
+async def test_glacier_not_ready(app: Harness, state: str) -> None:
+    assert (await app.act([HOME])).ok
+    busy = state.startswith("Loading")
+    role = "progressbar" if busy else "alert"
+    await app.page.set_content(f"""
+    <main aria-busy="{str(busy).lower()}"><div role="{role}" aria-label="{state}">{state}</div>
+    <canvas role="img" aria-label="Drift map"></canvas></main>""")
+    tree = await app.snapshot()
+    assert state in tree and "Drift map" in tree
+    assert "Canvas content not observable" in tree
+    result = await app.act([Step("check", "text:Flake records ready", "visible")])
+    assert not result.ok and result.check_failed

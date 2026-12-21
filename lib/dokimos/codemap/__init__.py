@@ -5,6 +5,10 @@ from datetime import UTC, datetime, timedelta
 from dokimos import __version__
 from dokimos.core.build import running_build
 
+NON_CODE = frozenset(
+    "yaml yml md html csv xml txt gitignore csproj props wxs css scss ico jpg jpeg webp gif".split()
+)
+
 
 def map_metadata(saved_ms: int | None) -> str:
     saved = "unknown"

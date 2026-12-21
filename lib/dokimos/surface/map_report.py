@@ -8,6 +8,7 @@ from itertools import groupby
 
 import msgspec
 
+from dokimos.codemap import NON_CODE
 from dokimos.core import SettingsError
 from dokimos.core.config import WorkspaceConfig
 from dokimos.core.models import MapQuery
@@ -152,11 +153,26 @@ def sync_report(conn: sqlite3.Connection, cfg: WorkspaceConfig, stats: store.Syn
         if len(summary.gaps) > 5:
             lines.append(f"{len(summary.gaps) - 5} additional declaration gaps.")
     lines.extend(_coverage(cfg, stats, summary, gaps))
-    lines.extend(_breakdown(summary.warnings))
+    lines.extend(_breakdown(tuple(w for w in summary.warnings if w.reason != "asset import")))
     lines.append("Top routes by 30-day File Changes")
     lines.append(_history_line(summary.history, refreshed))
     lines.extend(f"{route} {count}" for route, count in summary.top_churn_routes)
     return fence("\n".join(lines), max_lines=max(1, len(lines)), max_chars=30000)
+
+
+def _excluded(stats: store.SyncResult, key: str, index: int) -> list[str]:
+    groups: dict[str, list[tuple[int, str]]] = {}
+    for (repo, ext), count in stats.unsupported.items():
+        if repo == key and ext != "generated":
+            groups.setdefault("Note" if ext in NON_CODE else "Gap", []).append((-count, ext))
+    lines = []
+    if skipped := stats.unsupported.get((key, "generated")):
+        lines.append(f"Note: Source {index} generated or migration C# files skipped={skipped}.")
+    for label, entries in sorted(groups.items()):
+        detail = " ".join(f"{ext}={-n}" for n, ext in sorted(entries)[:5])
+        tail = f" (+{len(entries) - 5} other types)" if len(entries) > 5 else ""
+        lines.append(f"{label}: Source {index} not indexed {detail}{tail}.")
+    return lines
 
 
 def _coverage(
@@ -169,11 +185,21 @@ def _coverage(
         else:
             key = cfg.repos[index - 1].id
             lines.append(f"Source {index} files={files} nodes={nodes} ({shown(key)})")
-            if key in stats.unsupported:
-                lines.append(f"Gap: Source {index} unsupported={stats.unsupported[key]} other file types.")
+            lines.extend(_excluded(stats, key, index))
+            details = sorted(stats.test_gaps.get(key, {}).items())
+            lines.extend(f"Gap: Source {index} {what}={n}." for what, n in details[:12])
+            if len(details) > 12:
+                lines.append(f"Gap: Source {index} {len(details) - 12} other classes with unbound locators.")
+            if assets := sum(
+                w.count for w in summary.warnings if w.source == index and w.reason == "asset import"
+            ):
+                lines.append(f"Note: Source {index} assets not indexed={assets}.")
             for (repo, reason), count in sorted(summary.incomplete.items()):
                 if repo == key:
-                    lines.append(f"Gap: Source {index} {reason} in {count} file{'s' if count > 1 else ''}.")
+                    prefix = "Note" if reason == "dynamic expressions not summarized" else "Gap"
+                    lines.append(
+                        f"{prefix}: Source {index} {reason} in {count} file{'s' if count > 1 else ''}."
+                    )
     if len(cfg.repos) > 20:
         lines.append(f"{len(cfg.repos) - 20} additional source summaries omitted.")
         missing = [gap for index, gap in gaps.items() if index > 20]

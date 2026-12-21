@@ -27,6 +27,7 @@ def fault(case: str, category: str = "automation", attempt: int = 1) -> dict[str
         category=category,
         cause="list",
         basis="Locator missing from snapshot",
+        independent_evidence="Automation log names an unsupported locator",
     )
 
 
@@ -91,4 +92,14 @@ def test_frost_fault_errors(category: str, capsys: pytest.CaptureFixture[str]) -
         record(dict(kind="review", resolved=["Uncertain action on coil. Never replay."], evidence="Fog")) == 1
     )
     assert "resolved" in capsys.readouterr().err
+    assert record(fault("C0", category)) == 0
+
+
+@pytest.mark.parametrize("category", ["automation", "environment"])
+def test_fault_source(category: str, capsys: pytest.CaptureFixture[str]) -> None:
+    assert record(start()) == record(decision("C0")) == 0
+    bad = fault("C0", category)
+    del bad["independent_evidence"]
+    assert record(bad) == 1 and "fault.independent_evidence" in capsys.readouterr().err
+    assert record(bad | {"independent_evidence": bad["basis"]}) == 1
     assert record(fault("C0", category)) == 0

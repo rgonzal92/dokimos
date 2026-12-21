@@ -34,14 +34,19 @@ def skill_text(name: str) -> str:
     if name in ("run", "bug-hunt"):
         reference = (
             "   Before browser access, read and follow **Browser safety and evidence** in "
-            "`${CLAUDE_PLUGIN_ROOT}/skills/run/report.md` for the rest of step 3 and all of steps 4 and 5. "
+            "`${CLAUDE_PLUGIN_ROOT}/skills/run/report.md` to finish step 3. "
+            "That section defines steps 4 and 5. "
             "Return here for step 6. Use the launcher paths from this command."
         )
         assert text.count(reference) == 1
         assert text.index("\n3. Use staging only.") < text.index(reference) < text.index("\n6. ")
         guide = guide_text(skills / "run/report.md")
         safety = guide.split("## Browser safety and evidence\n", 1)[1].split("\n## ", 1)[0]
+        assert re.findall(r"^(\d+)\. ", safety, re.MULTILINE) == ["4", "5"]
         text = text.replace(reference, safety.rstrip())
+        steps = set(re.findall(r"^(\d+)\. ", text, re.MULTILINE))
+        assert steps == set("123456")
+        assert set(re.findall(r"\bstep (\d+)\b", text, re.I)) <= steps
     return text
 
 
@@ -550,7 +555,7 @@ def test_research_before_browser_use(skill: str) -> None:
     for rule in (
         'Set `"transition":true` on each case that compares before and after',
         "persistence across navigation",
-        "Every question and every unclassified gap blocks the whole run",
+        "Every open question or unclassified gap prevents an overall PASS",
         '"advisories":{"g1":"automation","g2":"mapping","g3":"lead"}',
         "Never classify a missing rule, permission, prerequisite or required check as advisory",
         "Verify the exact fact before resolving",
@@ -982,6 +987,9 @@ def test_debrief_contract() -> None:
     ):
         assert rule in rules
     assert "questions for the work agent" not in template.lower() and "manual relay" not in template.lower()
+    for word in ["build hash", "skill", "tool", "complete", "exact report", "code location", "hypothesis"]:
+        assert word in template.lower()
+    assert "debrief-check" in rules and "never quote page text" in rules
     headings = re.findall(r"^\s*(\w+) — ", template, re.MULTILINE)
     assert headings == ["Environment", "Session", "Coverage", "Expected", "Actual", "Reproduce", "Workaround"]
     for item in (
@@ -1372,3 +1380,9 @@ def test_guidance_is_reachable_before_dependent_work(
     missing.write_text(link[0])
     with pytest.raises(FileNotFoundError):
         guide_text(missing)
+
+
+def test_shared_discovery_accounting() -> None:
+    text = (ROOT / "skills/test/verification.md").read_text()
+    assert "12 known consumers and 5 checked" in text and "7 unchecked" in text
+    assert "5 lookups and 50 unique locations" in text

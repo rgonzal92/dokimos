@@ -800,3 +800,25 @@ def test_warning_validation(workspace: Path) -> None:
             conn.execute("UPDATE code_nodes SET attrs=? WHERE kind='unresolved'", (attrs,))
             rejected()
             assert "no unresolved" in run("map", "unresolved", "--source", "2")
+
+
+@pytest.mark.parametrize(
+    ("draft", "status"),
+    [
+        ("Unknown intent. Take a snapshot or use an explicit selector.\nDokimos 0.8.3", 0),
+        ("moss.invalid", 1),
+        ("https://reed.invalid/wisp", 1),
+        ("/home/fir/draft", 1),
+        ("fern@mist.invalid", 1),
+        ("8cdf14507819166a05f2", 1),
+        ("1" * 65537, 1),
+    ],
+)
+def test_debrief_scan(tmp_path: Path, draft: str, status: int) -> None:
+    command = Path(sys.executable).with_name("dokimos")
+    result = subprocess.run(  # noqa: S603 - local CLI with fixed command
+        [command, "debrief-check"], input=draft, capture_output=True, text=True, cwd=tmp_path, timeout=4
+    )
+    assert result.returncode == status and not result.stderr
+    assert draft not in result.stdout and not list(tmp_path.iterdir())
+    assert ("Review" if status else "manual review") in result.stdout

@@ -16,7 +16,7 @@ file, its path and the expected text out of chat.
 "${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" pdf-check
 ```
 
-3. Enter the absolute path at the hidden prompt. Press Enter at the page prompt
+3. Enter the absolute path at the hidden prompt. Accept the 20-page default or set a document limit of 1–100 pages for this check only. Press Enter at the page prompt
    for a page count alone.
 4. For an exact text check, enter the page number. Confirm the label occupies a
    complete line in a single column and cannot wrap onto another page. Otherwise
@@ -30,5 +30,5 @@ file, its path and the expected text out of chat.
 
 The command requires installed Poppler utilities, Bubblewrap, libseccomp and
 standard Linux tools. It refuses links, encrypted documents, files above 5 MiB
-and reports above 20 pages. It stops if isolation fails or the time or output
+and reports above your selected page limit. Over-limit results identify the boundary. It stops if isolation fails or the time or output
 limits are reached. It installs nothing and keeps no copy.

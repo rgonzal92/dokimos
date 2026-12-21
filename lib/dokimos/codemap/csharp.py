@@ -1,14 +1,20 @@
 """Trace controller actions and resolver calls to requests, handlers and validators."""
 
+import os
 import re
-from collections import Counter
+from collections import Counter, defaultdict
+from collections.abc import Iterator
+from pathlib import Path
 
 from ast_grep_py import SgNode, SgRoot
 
+from dokimos.core.files import regular_file
 from dokimos.core.models import Effect, Symbol
+from dokimos.store import codemap_store as store
 
 _REFUSAL = re.compile(
-    r"\breturn\s+(?:Forbid|Unauthorized|Challenge|BadRequest|ValidationProblem|Conflict|UnprocessableEntity)\s*\("
+    r"\breturn\s+(?:(?:Typed)?Results\.)?(?:Forbid|Unauthorized|Challenge|BadRequest|ValidationProblem|"
+    r"Conflict|UnprocessableEntity|Problem|NotFound|StatusCode)\s*\("
 )
 
 
@@ -30,16 +36,18 @@ def _chain(statement: SgNode) -> list[tuple[str, str]]:
     return found[::-1]
 
 
-def _annotations(cls: SgNode) -> list[tuple[str, str, str]]:
+def _annotations(fields: list[SgNode]) -> list[tuple[str, str, str]]:
     """DataAnnotations Constraints on properties, such as `[Range(1, 10)]`."""
     found = []
-    for prop in cls.find_all(kind="property_declaration"):
+    for prop in fields:
         field = (prop.field("name") or prop).text()
         for attr in prop.find_all(kind="attribute"):
             args = [a.text() for a in attr.find_all(kind="attribute_argument")]
             given = [a for a in args if "=" not in a]
             named = dict(re.findall(r"(\w+)\s*=\s*(\S+)", " ".join(args)))
             match (attr.field("name") or attr).text(), given:
+                case "RegularExpression", [pattern]:
+                    found.append((field, "regex", pattern.strip('"')))
                 case "Required", _:
                     found.append((field, "required", ""))
                 case "Range", [low, high]:
@@ -58,123 +66,298 @@ def template(attrs: str) -> str:
     return match[1] if match else ""
 
 
-def extract(source: str) -> list[Symbol]:
-    symbols = []
-    root = SgRoot(source, "csharp").root()
+_MARKER = re.compile(
+    r'ExtendObjectType\s*(?:<\s*|\(\s*(?:OperationTypeNames\.|"|typeof\(\s*))(Query|Mutation|Subscription)\s*(?:>|"?\s*\)+)'
+)
+_RULES = {
+    "NotNull": "required",
+    "NotEmpty": "required",
+    "MinimumLength": "min",
+    "MaximumLength": "max",
+    "Matches": "regex",
+    "GreaterThanOrEqualTo": "min",
+    "LessThanOrEqualTo": "max",
+    "Must": "must",
+    "When": "when",
+}
+_ACCESS = re.compile(r"(?:Check|Authorize|Require)\w*(?:Access|Permission|Policy|Role)\w*|Authorize[A-Z]\w*")
+
+
+def _modifiers(node: SgNode) -> set[str]:
+    return {a.text() for a in node.children() if a.kind() == "modifier"}
+
+
+def _type_name(node: SgNode) -> str:
+    name = (node.field("name") or node).text()
+    for group in node.children():
+        if group.kind() == "type_parameter_list":
+            return name + "#" + str(sum(c.kind() == "type_parameter" for c in group.children()))
+    return name
+
+
+def _types(root: SgNode) -> Iterator[tuple[SgNode, str]]:
+    scope = root.find(kind="file_scoped_namespace_declaration")
+    prefix = [_type_name(scope)] if scope else []
+    for cls in root.find_all(any=[{"kind": "class_declaration"}, {"kind": "record_declaration"}]):
+        parents = [
+            _type_name(p)
+            for p in cls.ancestors()
+            if p.kind()
+            in ("namespace_declaration", "class_declaration", "record_declaration", "struct_declaration")
+        ]
+        yield cls, ".".join([*prefix, *reversed(parents), _type_name(cls)])
+
+
+def _registrations(root: SgNode) -> Iterator[tuple[str, int]]:
     for call in root.find_all(kind="invocation_expression"):
         if fn := call.field("function"):
-            if match := re.search(r"\bAddType\s*<\s*(?:\w+\.)*(\w+)\s*>$", fn.text()):
-                symbols.append(Symbol("registration", match[1], call.range().start.line + 1))
-    rules = {
-        "NotNull": "required",
-        "NotEmpty": "required",
-        "MinimumLength": "min",
-        "MaximumLength": "max",
-        "Matches": "regex",
-        "GreaterThanOrEqualTo": "min",
-        "LessThanOrEqualTo": "max",
-        "Must": "must",
-        "When": "when",
-    }
-    for cls in root.find_all(kind="class_declaration"):
-        name = (cls.field("name") or cls).text()
-        attributes = _attributes(cls)
-        parent = re.search(
-            r"(AbstractValidator|IRequestHandler|INotificationHandler)<\s*([\w.]+)",
-            cls.text().partition("{")[0],
-        )
-        if parent or name.endswith(("Validator", "Handler")):
-            kind = (
-                "validator"
-                if name.endswith("Validator") or parent and parent[1] == "AbstractValidator"
-                else "handler"
-            )
-            request = parent[2].split(".")[-1] if parent else name.removesuffix(kind.title())
-            item = Symbol(kind, name, cls.range().start.line + 1, aliases=[request])
-            if kind == "handler":
-                item.refs.append(("validator", request))
-            for call in cls.find_all(kind="expression_statement"):
-                if field := re.search(r"RuleFor(?:Each)?\s*\(.*?=>\s*\w+\.([\w.]+)\)", call.text(), re.S):
-                    for rule, value in _chain(call):
-                        item.rules.append((field[1], rules.get(rule, rule), value))
-            symbols.append(item)
-        else:
-            item = None
-        if annotated := _annotations(cls):
-            if item is None:
-                item = Symbol("input", name, cls.range().start.line + 1)
-                symbols.append(item)
-            item.rules.extend(annotated)
-        for method in cls.find_all(kind="method_declaration"):
-            action = (method.field("name") or method).text().removesuffix("Async")
-            method_attrs = _attributes(method)
-            attrs = attributes + " " + method_attrs
-            endpoint = re.search(r'\bHttp(Get|Post|Put|Patch|Delete)\b(?:\s*\(\s*"([^"]*)")?', method_attrs)
-            if endpoint:
-                prefix = (
-                    template(attributes).replace("[controller]", name.removesuffix("Controller")).strip("/")
-                )
-                suffix = endpoint[2] or template(method_attrs)
-                if suffix.startswith(("/", "~/")):
-                    path = suffix.removeprefix("~").strip("/")
-                else:
-                    path = "/".join(filter(None, (prefix, suffix.strip("/"))))
-                path = path.replace("[controller]", name.removesuffix("Controller")).replace(
-                    "[action]", action
-                )
-                verb = endpoint[1].upper()
-                node = Symbol(
-                    "api",
-                    "/" + path,
-                    method.range().start.line + 1,
-                    aliases=[action],
-                    owner="/" + prefix if prefix else "",
-                    category=verb,
-                )
-                node.effects.append(Effect(node.line, "handles", action, verb))
-            elif item:
-                node = item
+            if match := re.search(r"\bAddType\s*<\s*((?:\w+\.)*\w+)\s*>$", fn.text()):
+                yield match[1], call.range().start.line + 1
+
+
+def _declarations(root: SgNode) -> list[tuple[str, str, bool]]:
+    facts = [(name, "registration", False) for name, _ in _registrations(root)]
+    for cls, key in _types(root):
+        partial = "partial" in _modifiers(cls)
+        for marker in _MARKER.findall(_attributes(cls)) or [""]:
+            facts.append((key, marker.lower(), partial))
+    return facts
+
+
+def _roots(files: store.CSharpIndex) -> dict[str, str]:
+    markers: dict[str, set[str]] = defaultdict(set)
+    owners: dict[str, set[str]] = defaultdict(set)
+    partials: dict[str, list[bool]] = defaultdict(list)
+    registered = set()
+    for facts in files.values():
+        for name, category, partial in facts:
+            if category == "registration":
+                registered.add(name)
             else:
-                alias = re.search(r'GraphQLName\("(\w+)"', attrs)
-                marker = re.search(
-                    r'ExtendObjectType\s*(?:<\s*|\(\s*(?:OperationTypeNames\.|"|typeof\(\s*))(Query|Mutation|Subscription)\s*(?:>|"?\s*\)+)',
-                    attributes,
-                )
-                node = Symbol(
-                    "resolver",
-                    action,
-                    method.range().start.line + 1,
-                    owner=name,
-                    category=marker[1].lower() if marker else "",
-                    aliases=[alias[1] if alias else action.removeprefix("Get")],
-                )
+                markers[name].add(category)
+                partials[name].append(partial)
+                owners[name.split(".")[-1]].add(name)
+    roots = {}
+    for key, options in markers.items():
+        options.discard("")
+        short = key.split(".")[-1]
+        bound = key in registered if "." in key else False
+        if len(owners[short]) == 1 and short in registered:
+            bound = True
+        if not options and not bound:
+            continue
+        if len(options) > 1 or (len(partials[key]) > 1 and not all(partials[key])):
+            roots[key] = "conflict"
+        else:
+            roots[key] = next(iter(options), "registered")
+    return roots
+
+
+def _validation(item: Symbol, cls: SgNode) -> None:
+    for call in cls.find_all(kind="expression_statement"):
+        if not call.text().startswith("RuleFor"):
+            continue
+        match = re.match(r"RuleFor(?:Each)?\s*\(\s*(\w+)\s*=>\s*\1(?:\.([\w.]+))?\s*\)", call.text())
+        if not match:
+            continue
+        field = match[2] or "(object)"
+        for rule, value in _chain(call):
+            item.rules.append((field, _RULES.get(rule, rule), value))
+        for parent in call.ancestors():
+            if parent == cls:
+                break
+            fn = parent.field("function")
+            if fn and fn.text() == "When" and (args := parent.field("arguments")):
+                condition = next((a.text() for a in args.children() if a.kind() == "argument"), "")
+                if condition:
+                    item.rules.append((field, "when", " ".join(condition.split())))
+
+
+def _service(cls: SgNode, name: str, line: int) -> Symbol | None:
+    bases = next((c.text() for c in cls.children() if c.kind() == "base_list"), "")
+    parent = re.search(r"\b(AbstractValidator|\w*(?:Handler|Consumer)\w*)\s*<\s*([\w.]+)", bases)
+    if parent:
+        role, request = parent[1], parent[2].split(".")[-1]
+        if role not in ("AbstractValidator", "IRequestHandler", "INotificationHandler"):
+            return Symbol("consumer", name, line, aliases=[request])
+        if role != "AbstractValidator":
+            return Symbol("handler", name, line, aliases=[request], refs=[("validator", request)])
+    elif re.search(r"\b(?:BackgroundService|IHostedService|I(?:Scheduled)?Job)\b", bases):
+        return Symbol("worker", name, line)
+    elif name.endswith("Validator"):
+        request = name.removesuffix("Validator")
+    else:
+        return None
+    item = Symbol("validator", name, line, aliases=[request])
+    _validation(item, cls)
+    return item
+
+
+def _endpoint(attrs: str, name: str, method: SgNode, action: str, endpoint: re.Match[str]) -> Symbol:
+    controller = name.removesuffix("Controller")
+    prefix = template(attrs).replace("[controller]", controller).strip("/")
+    suffix = endpoint[2] or template(_attributes(method))
+    if suffix.startswith(("/", "~/")):
+        path = suffix.removeprefix("~").strip("/")
+    else:
+        path = "/".join(filter(None, (prefix, suffix.strip("/"))))
+    path = path.replace("[controller]", controller).replace("[action]", action)
+    verb = endpoint[1].upper()
+    node = Symbol(
+        "api",
+        "/" + path,
+        method.range().start.line + 1,
+        aliases=[action],
+        owner="/" + prefix if prefix else "",
+        category=verb,
+    )
+    node.effects.append(Effect(node.line, "handles", action, verb))
+    return node
+
+
+def _action(cls: SgNode, method: SgNode, name: str, category: str) -> Symbol | None:
+    attrs = _attributes(method)
+    if "public" not in _modifiers(method) or re.search(
+        r"\b(?:NonAction|GraphQLIgnore|GraphQLNonAction)(?:Attribute)?\b", attrs
+    ):
+        return None
+    action = (method.field("name") or method).text().removesuffix("Async")
+    if endpoint := re.search(r'\bHttp(Get|Post|Put|Patch|Delete)\b(?:\s*\(\s*"([^"]*)")?', attrs):
+        return _endpoint(_attributes(cls), name, method, action, endpoint)
+    if category and category != "conflict":
+        alias = re.search(r'GraphQLName\("(\w+)"', attrs)
+        if re.search(r"\bSubscribe\b", attrs):
+            if category not in ("registered", "subscription"):
+                return None
+            category = "subscription"
+        return Symbol(
+            "resolver",
+            action,
+            method.range().start.line + 1,
+            owner=name,
+            category=category,
+            aliases=[alias[1] if alias else action.removeprefix("Get")],
+        )
+    return None
+
+
+def _guards(method: SgNode) -> Iterator[Symbol]:
+    for guard in method.find_all(kind="if_statement"):
+        if (condition := guard.field("condition")) and (
+            guard.find(kind="throw_statement") or _REFUSAL.search(guard.text())
+        ):
+            text = "blocks if " + " ".join(condition.text().split())
+            yield Symbol("guard", text, guard.range().start.line + 1)
+    for awaited in method.find_all(kind="await_expression"):
+        call = awaited.find(kind="invocation_expression")
+        if call and (fn := call.field("function")):
+            name = fn.text().split(".")[-1]
+            if _ACCESS.fullmatch(name):
+                yield Symbol("guard", "tentative authorization call " + name, awaited.range().start.line + 1)
+
+
+def _references(method: SgNode, node: Symbol, attrs: str) -> Iterator[Symbol]:
+    if "Authorize" in attrs:
+        node.rules.append(
+            ("access", "authorize", next(iter(re.findall(r"Authorize\((.*?)\)", attrs)), "required"))
+        )
+    for guard in _guards(method):
+        node.refs.append(("guard", guard.name))
+        yield guard
+    args = (
+        ",".join(
+            p.text()
+            for p in (method.field("parameters") or method).children()
+            if p.kind() == "parameter" and not re.search(r"\[\s*(?:Service|FromServices)\b", p.text())
+        )
+        + ","
+    )
+    for ref in re.findall(r"\b(\w+)\s+\w+[,)= ]", args) + re.findall(r"\bnew\s+(\w+)", method.text()):
+        node.refs.extend([("handler", ref), ("consumer", ref), ("validator", ref), ("input", ref)])
+
+
+def _members(cls: SgNode, kind: str) -> list[SgNode]:
+    body = cls.field("body")
+    return [c for c in body.children() if c.kind() == kind] if body else []
+
+
+def _type_symbols(cls: SgNode, category: str) -> Iterator[Symbol]:
+    name = (cls.field("name") or cls).text()
+    line = cls.range().start.line + 1
+    if category == "conflict":
+        yield Symbol("conflict", name, line, issues=["limit: conflicting partial roots"])
+    item = _service(cls, name, line)
+    if item:
+        yield item
+    fields = _members(cls, "property_declaration")
+    positional = [
+        p
+        for c in cls.children()
+        if c.kind() == "parameter_list"
+        for p in c.children()
+        if p.kind() == "parameter"
+    ]
+    annotations = _annotations(fields + positional)
+    if annotations or cls.kind() == "record_declaration":
+        data = item or Symbol("input", name, line)
+        data.rules.extend(annotations)
+        data.parameters = tuple(n.text() for p in positional if (n := p.field("name")))
+        if not item:
+            yield data
+    for method in _members(cls, "method_declaration"):
+        node = _action(cls, method, name, category) or item
+        if node:
             if node is not item:
-                symbols.append(node)
-            if "Authorize" in attrs:
-                node.rules.append(
-                    ("access", "authorize", next(iter(re.findall(r"Authorize\((.*?)\)", attrs)), "required"))
-                )
-            for guard in method.find_all(kind="if_statement"):
-                if (condition := guard.field("condition")) and (
-                    guard.find(kind="throw_statement") or _REFUSAL.search(guard.text())
-                ):
-                    # Each guard is its own node, so it cites its own line.
-                    text = "blocks if " + " ".join(condition.text().split())
-                    node.refs.append(("guard", text))
-                    symbols.append(Symbol("guard", text, guard.range().start.line + 1))
-            args = (
-                ",".join(
-                    p.text()
-                    for p in (method.field("parameters") or method).children()
-                    if p.kind() == "parameter" and not re.search(r"\[\s*(?:Service|FromServices)\b", p.text())
-                )
-                + ","
-            )
-            for ref in re.findall(r"\b(\w+)\s+\w+[,)= ]", args) + re.findall(r"\bnew\s+(\w+)", method.text()):
-                node.refs.extend([("handler", ref), ("validator", ref), ("input", ref)])
+                yield node
+            yield from _references(method, node, _attributes(cls) + " " + _attributes(method))
+
+
+def _symbols(root: SgNode, roots: dict[str, str]) -> list[Symbol]:
+    symbols = [Symbol("registration", key.split(".")[-1], line) for key, line in _registrations(root)]
+    for cls, key in _types(root):
+        symbols.extend(_type_symbols(cls, roots.get(key, "")))
     paths = Counter(s.name for s in symbols if s.kind == "api")
     for node in symbols:
         if node.kind == "api" and paths[node.name] > 1:
             node.aliases.append(node.name)
             node.name += " " + node.category
     return symbols
+
+
+def extract(source: str) -> list[Symbol]:
+    root = SgRoot(source, "csharp").root()
+    return _symbols(root, _roots({"": _declarations(root)}))
+
+
+def _parse(path: Path, data: bytes | None = None) -> SgNode:
+    if data is None:
+        with regular_file(path) as fd, os.fdopen(fd, "rb", closefd=False) as stream:
+            data = stream.read()
+    return SgRoot(data.decode("utf-8-sig", errors="replace"), "csharp").root()
+
+
+def sync(
+    batch: store.SyncBatch,
+    repo: str,
+    base: Path,
+    files: dict[str, tuple[str, bytes | None]],
+    prior: store.CSharpIndex,
+    old: dict[tuple[str, str], str],
+) -> None:
+    current = batch.csharp[repo] = {}
+    changed = {}
+    for path, (_, data) in files.items():
+        if path in prior and data is None:
+            current[path] = prior[path]
+        else:
+            changed[path] = _parse(base / path, data)
+            current[path] = _declarations(changed[path])
+    roots = _roots(current)
+    before = _roots(prior)
+    for path, (digest, _) in files.items():
+        if path not in changed and all(before.get(k) == roots.get(k) for k, _, _ in current[path]):
+            del old[repo, path]
+            batch.reused += 1
+            continue
+        root = changed.get(path) or _parse(base / path)
+        batch.changes.append(store.FileExtract(repo, path, digest, "cs", _symbols(root, roots)))

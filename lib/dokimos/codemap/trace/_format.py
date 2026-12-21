@@ -4,6 +4,7 @@ import re
 import time
 from collections import defaultdict
 from collections.abc import Callable, Iterable
+from fnmatch import fnmatchcase
 from typing import Literal
 
 import msgspec
@@ -62,6 +63,39 @@ def title(item: Symbol) -> str:
 
 def format_rules(item: Symbol) -> list[str]:
     return [describe_rule(field, kind, value) for field, kind, value in item.rules]
+
+
+def _permission_calls(guard: str, helpers: tuple[str, ...]) -> int:
+    if not helpers or not guard.startswith("(") or len(guard) > 240:
+        return 0
+    from ast_grep_py import SgRoot
+
+    tree = SgRoot("if " + guard + " {}", "tsx").root()
+    return sum(
+        1
+        for call in tree.find_all(kind="call_expression")
+        if (fn := call.field("function"))
+        and fn.kind() == "identifier"
+        and any(fnmatchcase(fn.text(), p) for p in helpers)
+    )
+
+
+def guard_facts(
+    item: Symbol, guards: dict[str, int], at_file: str, site: str, name: str, helpers: tuple[str, ...]
+) -> list[Fact]:
+    facts = []
+    for kind, ref in item.refs:
+        if kind == "guard":
+            rule = describe_rule("", "guard", ref)
+            count = _permission_calls(ref, helpers)
+            if count:
+                rule += f" [permission unverified, calls={count}]"
+            lead = bool(count) or item.kind == "route" or not ref.startswith("(")
+            line = f"{name} {rule} ({at_file}:{guards.get(ref, item.line)})"
+            facts.append(Fact(line, tier=0 if lead else 2))
+        elif kind in {"storage_key", "query_param", "flag"}:
+            facts.append(Fact(f"{kind} {safe(ref)} ({site})", tier=2))
+    return facts
 
 
 def choice(path: str, reader: bool) -> str:

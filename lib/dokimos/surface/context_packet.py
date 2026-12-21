@@ -39,7 +39,7 @@ def _fit_rules[T](
     shown = render or (lambda kept: [str(x) for x in kept])
     lines = [x for x in lines if x]
     for keep in range(min(len(lines), MAX_LINES - 1), -1, -1):
-        notice = [f"{len(lines) - keep} more rules: run trace"] if keep < len(lines) else []
+        notice = [f"Notice: {len(lines) - keep} more rules: run trace"] if keep < len(lines) else []
         out = [*shown(lines[:keep]), *notice]
         # fence also stops at MAX_LINES lines.
         if len(out) < MAX_LINES and len("\n".join(map(evidence_text, out)).encode()) <= size:

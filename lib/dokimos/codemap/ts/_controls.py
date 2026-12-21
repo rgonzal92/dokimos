@@ -196,3 +196,23 @@ class Controls:
             ):
                 if "dynamic control or unsafe identity" not in owner.issues:
                     owner.issues.append("dynamic control or unsafe identity")
+
+
+class Labels:
+    def __init__(self, issues: list[str]):
+        self.texts: list[Symbol] = []
+        self.issues = issues
+
+    def add(self, text: str, found: SgNode) -> None:
+        text = public_text(text)
+        if not re.search(r"[^\W\d_]", text):
+            return
+        if len(self.texts) >= 60:
+            if "limit: UI text truncated at 60" not in self.issues:
+                self.issues.append("limit: UI text truncated at 60")
+            return
+        if len(text) > 80:
+            text = text[:80].rpartition(" ")[0] or text[:80]
+            if "limit: UI text shortened at 80" not in self.issues:
+                self.issues.append("limit: UI text shortened at 80")
+        self.texts.append(Symbol("ui_text", text, found.range().start.line + 1))

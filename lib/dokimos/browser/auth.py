@@ -165,7 +165,21 @@ def _check_kernel(read_proc: Callable[[str], str] | None) -> None:
 
 
 def require_native(cfg: WorkspaceConfig, *, read_proc: Callable[[str], str] | None = None) -> None:
-    if sys.platform != "linux" or not cfg.browser.shared:
+    if not cfg.browser.shared or cfg.browser.headless:
+        raise ValueError(DISPLAY if cfg.browser.shared else UNAVAILABLE)
+    _native(read_proc)
+
+
+def connection_question(read_proc: Callable[[str], str] | None = None) -> str:
+    try:
+        _native(read_proc)
+    except ValueError:
+        return "Use the default browser connection."
+    return "Use the default connection or opt into Shared Browser?"
+
+
+def _native(read_proc: Callable[[str], str] | None) -> None:
+    if sys.platform != "linux":
         raise ValueError(UNAVAILABLE)
     if any(key in os.environ for key in ("WSL_INTEROP", "WSL_DISTRO_NAME", "WSLENV")):
         raise ValueError(WSL)
@@ -176,7 +190,7 @@ def require_native(cfg: WorkspaceConfig, *, read_proc: Callable[[str], str] | No
         os.close(os.pidfd_open(os.getpid()))
     except (OSError, AttributeError, UnicodeError) as exc:
         raise ValueError(UNAVAILABLE) from exc
-    if cfg.browser.headless or not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
+    if not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
         raise ValueError(DISPLAY)
 
 
@@ -281,7 +295,7 @@ def sign_in_url(url: str, app: App) -> bool:
 
 
 def _eligible(url: str, app: App) -> bool:
-    return app.allowed(url) and not sign_in_url(url, app)
+    return app.allowed(url, base_only=True) and not sign_in_url(url, app)
 
 
 async def verify_page(page: Page, app: App) -> str:
@@ -294,7 +308,8 @@ async def verify_page(page: Page, app: App) -> str:
         if not _eligible(page.url, app) or monitor.expired:
             return "EXPIRED"
         if not response or not response.ok:
-            raise ValueError("Unable to verify login")
+            status = f"HTTP {response.status}" if response else "no response"
+            raise ValueError(f"Application returned {status}. Cannot verify sign-in.")
         previous = response.request.redirected_from
         while previous:
             if not _eligible(previous.url, app):

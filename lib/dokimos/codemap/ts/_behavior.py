@@ -64,20 +64,27 @@ def key(node: SgNode) -> str:
     return "?"
 
 
-def expression(node: SgNode | None, depth: int = 0, members: set[str] | None = None) -> str:
+def limited(issues: list[str] | None, reason: str) -> str:
+    label = "limit: " + reason
+    if issues is not None and label not in issues:
+        issues.append(label)
+    return "?"
+
+
+def _member(text: str) -> bool:
+    return len(text) <= 64 and bool(_MEMBER.fullmatch(text)) and not LONG_NUM.search(text)
+
+
+def expression(
+    node: SgNode | None, depth: int = 0, members: set[str] | None = None, issues: list[str] | None = None
+) -> str:
     """Only reconstruct known operators, identifiers and small safe scalar literals."""
     if not node or depth >= 12:
         return "?"
     kind = node.kind()
     if kind in {"identifier", "member_expression", "true", "false", "null", "undefined"}:
         text = identifier(node.text())
-        if (
-            members is not None
-            and kind == "member_expression"
-            and len(text) <= 64
-            and _MEMBER.fullmatch(text)
-            and not LONG_NUM.search(text)
-        ):
+        if members is not None and kind == "member_expression" and _member(text):
             members.add(text)
         return text
     if kind == "number" and _SMALL_NUM.fullmatch(node.text()):
@@ -85,12 +92,12 @@ def expression(node: SgNode | None, depth: int = 0, members: set[str] | None = N
     if kind == "call_expression" and (fn := node.field("function")) and fn.text() in READ:
         return f"{fn.text()}({key(node)})"
     if kind == "parenthesized_expression" and len(node.children()) == 3:
-        return expression(node.children()[1], depth + 1, members)
+        return expression(node.children()[1], depth + 1, members, issues)
     if kind == "binary_expression" and (op := node.field("operator")) and op.text() in OPS:
         sides = [node.field("left"), node.field("right")]
         values = [side.text()[1:-1] if side and side.kind() == "string" else None for side in sides]
         texts = [
-            "" if value is not None else expression(side, depth + 1, members)
+            "" if value is not None else expression(side, depth + 1, members, issues)
             for side, value in zip(sides, values, strict=True)
         ]
         # A compared value shows only beside a role- or state-like field that shows, so
@@ -99,14 +106,34 @@ def expression(node: SgNode | None, depth: int = 0, members: set[str] | None = N
             field = "".join(texts)
             texts = [text or literal(value or "", field) for text, value in zip(texts, values, strict=True)]
         left, right = (text or "?" for text in texts)
-        return f"({left} {op.text()} {right})" if len(left) + len(right) < 160 else "?"
+        return (
+            f"({left} {op.text()} {right})"
+            if len(left) + len(right) < 160
+            else limited(issues, "expression truncated at 160")
+        )
     if kind == "unary_expression" and (arg := node.field("argument")):
         operator = node.children()[0].text()
         if operator == "!":
-            return "!" + expression(arg, depth + 1, members)
+            return "!" + expression(arg, depth + 1, members, issues)
         if operator == "-" and arg.kind() == "number" and _SMALL_NUM.fullmatch(arg.text()):
             return "-" + arg.text()
     return "?"
+
+
+def guard_parts(node: SgNode, issues: list[str]) -> tuple[dict[SgNode | None, str], set[str]]:
+    binary = node.kind() == "binary_expression"
+    operator = node.field("operator")
+    op = operator.text() if operator else ""
+    if binary and op not in {"&&", "||", "??"}:
+        return {}, set()
+    cond = node.field("left" if binary else "condition")
+    members: set[str] = set()
+    text = expression(cond, members=members, issues=issues)
+    if cond and len(cond.text()) > 240:
+        limited(issues, "condition exceeds 240")
+    if binary:
+        return {node.field("right"): {"&&": text, "||": f"!({text})", "??": f"nullish({text})"}[op]}, members
+    return {node.field("consequence"): text, node.field("alternative"): f"!({text})"}, members
 
 
 def direct_exit(node: SgNode) -> bool:
@@ -272,14 +299,13 @@ def called(
         args = arguments(node)
         ref = "member#" + identifier(member) if dot else imports.get(name, name)
         item.refs.append(("call", ref))
-        values = ", ".join(expression(a) for a in args[:6])
+        values = ", ".join(expression(a, issues=item.issues) for a in args[:6])
         guard = when() if callable(when) else when
         # Retain the actual arguments and guard on each individual call site.
         return Effect(line, "calls", identifier(ref.rpartition("#")[-1]), values, guard)
     if _SETTER.fullmatch(name) and name not in {"setTimeout", "setInterval", "setImmediate"}:
-        args = arguments(node)
-        guard = when() if callable(when) else when
-        return Effect(line, "sets", identifier(name), expression(args[0] if args else None), guard)
+        value = expression(next(iter(arguments(node)), None), issues=item.issues)
+        return Effect(line, "sets", identifier(name), value, when() if callable(when) else when)
     return None
 
 
@@ -379,6 +405,29 @@ def forwarding_route(fn: SgNode) -> tuple[str, str] | None:
     return conditions(targets[0], render, set()), redirect
 
 
+def _route_path(node: SgNode, path: str, wrappers: dict[str, tuple[str, str]]) -> str:
+    for parent in node.ancestors():
+        if path.startswith("/") or parent.kind() in _STOP_KINDS:
+            break
+        if parent.kind() == "pair":
+            key = parent.field("key")
+            if not key or key.text().strip("'\"") != "children":
+                break
+            owner = parent.parent()
+        elif parent.kind() == "jsx_element":
+            owner = parent.children()[0]
+            tag = owner.field("name")
+            if owner == node or not tag or tag.text() != "Route" and tag.text() not in wrappers:
+                continue
+        else:
+            continue
+        if owner and (prefix := properties(owner).get("path")):
+            if prefix.kind() != "string":
+                return ""
+            path = prefix.text()[1:-1].rstrip("/") + "/" + path
+    return "/" + path.strip("/")
+
+
 def route_info(
     node: SgNode, wrappers: dict[str, tuple[str, str]]
 ) -> tuple[str, list[tuple[str, str]], str] | None:
@@ -389,7 +438,7 @@ def route_info(
     props = properties(node)
     path = props.get("path")
     component = props.get("component") or props.get("Component") or props.get("element")
-    if not path or path.kind() != "string" or not component or len(path.text()) <= 2:
+    if not path or path.kind() != "string" or not component:
         return None
     scope = next(
         (
@@ -408,4 +457,7 @@ def route_info(
         if wrapper[1]:
             note += ", possible redirect " + wrapper[1]
     branches = list(destinations(component, when))
-    return ("/" + path.text()[1:-1].lstrip("/"), branches, note) if branches else None
+    if not branches or all(name in ("Navigate", "Redirect") for name, _ in branches):
+        return None
+    route = _route_path(node, path.text()[1:-1], wrappers)
+    return (route, branches, note) if route else ("", [], "limit: unresolved route parent")

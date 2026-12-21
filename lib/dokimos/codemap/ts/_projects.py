@@ -108,6 +108,21 @@ class Options(msgspec.Struct):
     includes: dict[str, list[str]] = {}
     error: str = ""
 
+    def agrees(self, other: "Options") -> bool:
+        if (self.base, self.directory, self.paths) != (other.base, other.directory, other.paths):
+            return False
+        if list(self.paths) == list(other.paths):
+            return True
+
+        def ties(opts: Options) -> dict[str, list[str]]:
+            groups: dict[str, list[str]] = {}
+            for key in opts.paths:
+                if "*" in key:
+                    groups.setdefault(key.partition("*")[0], []).append(key)
+            return groups
+
+        return ties(self) == ties(other)
+
 
 _DEFAULT_OPTIONS = Options()
 
@@ -264,9 +279,9 @@ class Projects:
                         included = files is None and (not prefix or path.startswith(prefix))
                     if included and not any(_match_glob(p, rx, path) for p, rx in exc_globs):
                         owners.append(opts)
-                if len(owners) == 1:
-                    return owners[0]
-                if len(owners) > 1:
+                if owners:
+                    if all(owners[0].agrees(o) for o in owners[1:]):
+                        return owners[0]
                     return Options(error="ambiguous project")
             if not folder:
                 return _DEFAULT_OPTIONS

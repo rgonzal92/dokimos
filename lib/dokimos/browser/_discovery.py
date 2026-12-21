@@ -4,7 +4,7 @@ import re
 from collections import Counter
 from contextlib import suppress
 
-from playwright.async_api import Error, Page
+from playwright.async_api import Error, Locator, Page
 
 from dokimos.core.sanitize import evidence_text, fence
 
@@ -12,10 +12,13 @@ _FIELDS = re.compile(r"^\s*(?:f\d+)?e\d+ (searchbox|textbox|combobox) (.*?)(?: \
 _REGIONS = r"""() => {
  const rows=[];
  const visible=e=>e.checkVisibility({visibilityProperty:true}) && e.getClientRects().length;
+ if(Array.from(document.querySelectorAll('canvas')).some(visible))
+   rows.push('Canvas content not observable from accessible text. Check the original screenshot.');
  const name=e=>e.getAttribute('aria-label') ||
    (e.matches('button,[role=button]') ? e.innerText : '') || e.localName;
- const query='footer,button,[role=button],[aria-controls],[aria-owns],'+
-  '[role=alert],[aria-live],[aria-invalid=true]';
+ const validation='[role=alert],[aria-live],[aria-invalid=true],[class*=error i],'+
+  ':is(input,textarea,select) + :is(span,small,p,div):not(:has(button,[role]))';
+ const query='button,[role=button],[aria-controls],[aria-owns],'+validation;
  for(const e of document.querySelectorAll(query)){
    if(!visible(e)||e.closest('[data-private],[data-sensitive]')||
       e.querySelector('[data-private],[data-sensitive],input,textarea,select,[contenteditable]')) continue;
@@ -24,14 +27,36 @@ _REGIONS = r"""() => {
      if(panel && visible(panel))
        rows.push(name(e)+' opens '+(panel.getAttribute('role')||panel.localName)+' '+name(panel));
    }
-   if(e.matches('footer,button,[role=button]') && ['fixed','sticky'].includes(getComputedStyle(e).position))
-     rows.push('Fixed region '+name(e));
-   if(e.matches('[role=alert],[aria-live],[aria-invalid=true]')&&!e.matches('input,textarea,select,[contenteditable]'))
+   if(e.matches('button,[role=button]')){
+     for(let p=e;p;p=p.parentElement)
+       if(['fixed','sticky'].includes(getComputedStyle(p).position)){
+         rows.push('Fixed region '+name(e)); break;
+       }
+   }
+   if(e.matches(validation)
+      && !e.matches('button,input,textarea,select,[contenteditable]') && e.innerText?.trim())
      rows.push('Check validation: '+e.innerText.slice(0,140));
    if(rows.length>=10)break;
  }
  return rows.slice(0,10).map(x=>x.slice(0,160));
 }"""
+
+
+async def panel(root: Locator | Page) -> Locator | Page:
+    if isinstance(root, Page):
+        return root
+    links = await root.evaluate(
+        """e=>['aria-controls','aria-owns'].filter(a=>e.hasAttribute(a)).map(a=>e.getAttribute(a))""",
+        timeout=1000,
+    )
+    if not links:
+        return root
+    if len(set(links)) != 1 or not re.fullmatch(r"[\w:.-]{1,128}", links[0]):
+        raise ValueError("Ambiguous opener panel. Take a new snapshot.")
+    target = root.locator("xpath=ancestor-or-self::html").locator(f'[id="{links[0]}"]')
+    if await target.count() != 1 or not await target.is_visible():
+        raise ValueError("Expected one visible opener panel. Take a new snapshot.")
+    return target
 
 
 class Discovery:
@@ -53,8 +78,8 @@ class Discovery:
             notes.append(
                 "Required action disabled? Capture a screenshot and nearby validation before diagnosing."
             )
-        if self.dirty:
-            with suppress(Error):
+        if self.dirty or self.previous is None:
+            with suppress(Error, TimeoutError):
                 notes.extend(await page.evaluate(_REGIONS))
         self.previous = current
         self.dirty = False

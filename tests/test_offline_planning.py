@@ -154,6 +154,9 @@ def test_connected_shelf(tmp_path: Path) -> None:
         page = explain(c, cfg, "/signals")
         assert "partial:" in page and "8000" in page and "/signals" in page
         assert Budget().max_nodes == 8000
+        expanded = explain(c, cfg, "/signals", budget=Budget(max_nodes=12000, timeout=3))
+        assert "8000" not in expanded and "/signals" in expanded and "deadline" not in expanded
+        assert all("lines omitted" in line for line in expanded.splitlines() if line.startswith("partial:"))
         # Exercise exact node-limit boundary through the public Budget seam.
         for cap, expect_stop in ((5, True), (25, False)):
             res = explain(c, cfg, "/signals", focus=PANEL, budget=Budget(max_nodes=cap))

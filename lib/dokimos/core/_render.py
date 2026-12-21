@@ -3,12 +3,15 @@ import msgspec
 from dokimos.core import _resolutions
 from dokimos.core._preparation import cleanup
 from dokimos.core.grading import (
+    BACKGROUND,
     INCOMPLETE,
     current_revision,
     for_case,
     image_bytes,
     needs_review,
     outcome,
+    resolved_activity,
+    revision_label,
 )
 from dokimos.core.run_events import (
     Assessment,
@@ -27,7 +30,15 @@ from dokimos.core.sanitize import fence
 
 LIMIT = 65536
 MAX_RUN = 4 * 1024 * 1024
-RECOVERABLE = {"auth_navigation", "preflight", "wait_timeout", "cropped", "partial_check_failed"}
+RECOVERABLE = {
+    "auth_navigation",
+    "read_interrupted",
+    "auth_read",
+    "preflight",
+    "wait_timeout",
+    "cropped",
+    "partial_check_failed",
+}
 
 
 def uncertain(events: list[Event]) -> list[Began]:
@@ -56,8 +67,6 @@ def gaps(start: Start, events: list[Event]) -> list[str]:
     explained = {(e.case, e.attempt) for e in events if isinstance(e, Assessment) and e.explanation.strip()}
     for entry, e in enumerate(events, 1):
         if isinstance(e, Review):
-            for item in () if e.item else e.resolved:
-                pending.pop(item, None)
             if any(e.counts.values()) and not e.evidence.strip():
                 pending[f"Unexplained reset activity at entry {entry}"] = None
         elif isinstance(e, Observation):
@@ -70,6 +79,8 @@ def gaps(start: Start, events: list[Event]) -> list[str]:
                     or (b.case, b.attempt) not in explained
                 ):
                     pending[f"{kind} in {b.batch}"] = None
+    for item in resolved_activity(events):
+        pending.pop(item, None)
     opening = _resolutions.items(start)
     state = _resolutions.states(opening, events)
     return [text for key, text in opening.items() if state[key] <= 0] + list(pending)
@@ -91,25 +102,11 @@ def classify(start: Start, events: list[Event]) -> tuple[list[str], list[str]]:
         if isinstance(obs, Observation):
             b = obs.began.binding
             for kind in obs.activity():
-                if kind in (
-                    "unassigned_graphql",
-                    "unassigned_http",
-                    "unassigned_console",
-                    "unassigned_page",
-                ) or (
+                if kind in BACKGROUND or (
                     (b.case, b.attempt) not in setup
                     and b.attempt < latest.get(b.case, 0)
                     and not b.graphql_required
-                    and kind
-                    in (
-                        "console",
-                        "page",
-                        "http",
-                        "http_failed",
-                        "graphql_errors",
-                        "incomplete_requests",
-                        "graphql_incomplete",
-                    )
+                    and not obs.error
                 ):
                     incidental.add(f"{kind} in {b.batch}")
     incidental.difference_update(start.questions + start.gaps)
@@ -179,6 +176,15 @@ def uncovered_items(scope: dict[str, dict[str, list[str]]], results: dict[str, s
     ]
 
 
+def revisions(events: list[Event]) -> tuple[str, str]:
+    latest = {e.binding.case: e.binding for e in events if isinstance(e, Began)}
+    missing = [key for key, b in latest.items() if b.revision_source == "unknown"]
+    labels = dict.fromkeys(revision_label(b) for b in latest.values())
+    return ", ".join(labels) or "unrecorded", (
+        "Application revision unknown for " + ", ".join(missing) if missing else ""
+    )
+
+
 def render(events: list[Event], interrupted: bool = False) -> str:
     start = events[0]
     if not isinstance(start, Start):
@@ -195,10 +201,12 @@ def render(events: list[Event], interrupted: bool = False) -> str:
     uncovered = uncovered_items(scope, results)
     pending, notes = classify(start, events)
     actions = _resolutions.next_steps(start, events, uncovered, results)
+    builds, missing = revisions(events)
     lines = [
         f"# /dokimos:{start.command}",
         fence(start.ticket) if start.ticket else "",
-        summary(start, results, uncovered, pending),
+        summary(start, results, uncovered, pending) + " · Application " + builds,
+        missing,
         *(f"Entry {i}\n{display(e)}" for i, e in enumerate(events, 1) if isinstance(e, (Review, Rollout))),
         " · ".join(f"{s} {list(results.values()).count(s)}" for s in ("PASS", "FAIL", "BLOCKED")),
         *history,
@@ -238,7 +246,12 @@ def case_evidence(case: Case, status: str, events: list[Event]) -> list[str]:
     images = [image_bytes(o.screenshot) for o in checked if o.screenshot]
     images.extend(image_bytes(o.last_clean[1]) for o in checked if o.last_clean)
     cost = f"{sum(o.duration_ms for o in checked)} ms · {len(images)} captures · {sum(images)} bytes"
-    lines = [f"## {case.id} {status} {case.intent}", f"Case Evidence · {cost}", display(case)]
+    build = revision_label(checked[-1].began.binding) if checked else "unrecorded"
+    lines = [
+        f"## {case.id} {status} {case.intent} · Application {build}",
+        f"Case Evidence · {cost}",
+        display(case),
+    ]
     if status == "BLOCKED":
         lines.append(block_reason(related))
     lines.extend(display(e) for e in related if not isinstance(e, Batch))

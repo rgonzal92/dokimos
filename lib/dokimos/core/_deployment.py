@@ -43,13 +43,39 @@ def bind(event: Batch | Began, case: Case, rollout: Rollout | None) -> None:
         raise SettingsError("Target environment changed. Recheck Deployment Evidence.")
 
 
+def provenance(batch: Batch, active: Decision, case: Case, roll: Rollout | None) -> None:
+    if batch.revision.lower() in UNKNOWN_REVISIONS or batch.revision_source == "unknown":
+        batch.revision_source = "unknown"
+        return
+    proof = active.deployment
+    if roll and case.dependencies:
+        proof = next((c for c in roll.components if c.component == case.dependencies[0]), None)
+    live = batch.visit.live if batch.visit else active.live
+    if (
+        proof
+        and proof.revision == batch.revision
+        and proof.current(load_config().app.base_url, batch.build, time.time_ns() // 1_000_000)
+    ):
+        batch.revision_source = "observed" if proof.source == "visible" else proof.source
+    elif live and live.release and live.release[1] == batch.revision:
+        batch.revision_source = "observed"
+    elif batch.revision_source in ("observed", "history"):
+        raise SettingsError(
+            "Supply matching Deployment Evidence for batch.revision_source or use declared or unknown."
+        )
+    elif batch.revision_source is None:
+        batch.revision_source = "declared"
+
+
 def check(events: list[Event], event: Batch | Began, active: Decision, case: Case, start: Start) -> None:
     batch = event.binding if isinstance(event, Began) else event
+    rollout = next((e for e in reversed(events) if isinstance(e, Rollout)), None)
+    if isinstance(event, Batch):
+        provenance(batch, active, case, rollout)
     if batch.visit:
         arrival(events, event, active, case)
     if active.rule == "Prerequisite":
         return
-    rollout = next((e for e in reversed(events) if isinstance(e, Rollout)), None)
     if batch.checks or rollout or active.deployment or active.conditions and active.checkpoint:
         bind(event, case, rollout)
     if not permits(start, case, active, batch, time.time_ns() // 1_000_000, rollout):
