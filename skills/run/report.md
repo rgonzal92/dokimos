@@ -21,14 +21,11 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    plan, or `bug-hunt` for exploration. Include every case, even blocked or
    unselected rows. Select every case for ticket verification. Keep all original
    criteria and Pages independent of plan edits. Use an empty ticket for ticketless work.
-   Link each case to the exact criteria and Pages it checks. For ticket
-   verification include uncovered claims and affected Pages at the top level
-   even if no case can run for them. Keep unresolved paths in `gaps`.
-   Before start separate required pages from tentative leads. Keep keyword
-   hits with unverified impact in blocking gaps, never also as required pages
-   solely for matching words. Preserve declared pages and every saved gap.
-   Ask once per decision across its case IDs. Avoid duplicating one subject
-   in gaps and questions. Give the smallest permitted follow-up in actions for every distinct open decision.
+   Include all ticket claims and affected Pages at top level, even uncovered ones.
+   Keep unresolved paths and unverified keyword hits as blocking gaps.
+   A keyword alone cannot make a page required. Preserve declared pages and saved gaps.
+   Ask once per decision across case IDs. Avoid duplicate questions and gaps.
+   Give the smallest permitted follow-up in actions for every distinct open decision.
    Use strings, e.g. `"exclusions":["/summary — outside the user’s explicit list-filter check"]`.
    For each `exclusions` entry name the candidate, cite the source and explain
    why it falls outside scope. Exclusions grant no coverage. The report lists
@@ -41,14 +38,11 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    Summarize each ID, basis, prediction, checkpoint and blocker together
    in that one note. Skip separate decisions for unattempted cases.
    Still record every actual Attempt separately before acting.
-   The Dokimos build and application revision identify different systems.
-   They never need to match each other. Keep an unknown application revision
-   or a conflict with Deployment Evidence open.
-   Put planned observations such as signed-in role, Agency and active filters
-   in Prerequisites. Keep observed sign-in separate from the required
-   role and Agency. Review each independently. Keep missing requirements open.
-   Cite a verified sign-in in the decision note. If sign-in is known,
-   ask only about the missing required role or Agency at the end.
+   Separate Dokimos build from application revision. Keep unknown revisions
+   and Deployment Evidence conflicts open. Put planned checks of sign-in,
+   role, Agency and filters in Prerequisites. Cite verified sign-in in notes.
+   Independently review required role and Agency. Observations cannot set
+   requirements. Ask only for missing answers at the end.
    For a General QA Requirement use one supported Page and its exact target
    (`Render`, `Interact`, `Persist` or `Withhold`) as the case's sole criterion.
    Keep every business criterion separate.
@@ -69,21 +63,17 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    A label stating the rule cannot prove it holds across states.
    Use `false` for a single state only.
 
-   Decide what needs independent verification **before** writing start.
-   Check sign-in, account, Agency, role, frame and readiness for every case.
-   Never require the expected result as a prerequisite.
+   Before start check what the rule requires. Verify sign-in, account, Agency,
+   role, frame and readiness in every case. Never require the result as setup.
 
-   - For an ordinary read of a report, local filter or returned row, omit
-     `protected`. A visible condition of the result belongs in the assertion.
-     For example, when comparing totals under a displayed time window,
-     verify the displayed condition in both images alongside the same row.
-     Recheck it before each dependent action. Block on missing or changed
-     conditions. A displayed condition cannot prove a saved setting.
-   - Add `"protected":true` for a specific eligible record, role-dependent
-     control, prerequisite flag or setting, hidden comparison or preparation.
-     For example, proving that a report uses the account's configured time
-     window requires independent proof of that setting. Use the protected
-     case guide before start. Never downgrade a protected case to bypass missing evidence.
+   - Report, filter or returned row alone → omit `protected`. For a count
+     under a displayed threshold, verify the displayed condition in both images
+     alongside the same row. Check it before each dependent action. Block if
+     absent or changed. A displayed condition cannot prove a saved setting.
+   - A saved setting, prerequisite flag, hidden comparison, preparation,
+     specific eligible record or role-dependent control needs independent proof.
+     Set `"protected":true`, follow the protected guide and block without proof.
+     Never downgrade a protected case.
 
    Before recording the scope, identify cases that depend on a shared
    change or more than one deployed component. For multiple components
@@ -176,20 +166,18 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    The values valid, invalid and retained require
    the exact non-sensitive control filled in this run.
 
-   Immediately before **each** browser_act, request a batch with the verified
-   application revision and a stable redacted record alias. Both use the
-   same character and length limits as RUN. Copy the exact
-   single-use ID it prints into top-level `run_id`. Never use the RUN name,
-   invent an ID or reuse one. **Before sending, check every target and scope.**
+   Request one batch immediately before **each** browser_act. Use the verified
+   application revision and stable redacted alias, both with RUN's limits.
+   Copy the exact single-use ID into top-level `run_id`. Never use RUN,
+   invent an ID or reuse one. Check every target and scope before sending.
    If any uses a short Ref or frame token, put `snapshot_id` beside `run_id`
    even for a selector, even if the previous call used that ID.
    A recovery Attempt stays read-only after success. Start a separately
    authorized Attempt before any click, selection, fill or key.
-   Request one ID at a time. Keep the same RUN,
-   case, Attempt and record for related batches. Never switch alias to bypass
-   uncertain effects. Use the active Attempt number, here 1 for setup and
-   2 for the C1 test. Finish its batches before the next decision. Capture
-   the decisive checkpoint with screenshot=true on the final test batch.
+   Await each write before dependent calls. Keep RUN, case, Attempt and
+   record fixed across related batches. Never change alias to bypass uncertainty.
+   Finish the active Attempt before the next decision. Capture the decisive
+   checkpoint with screenshot=true on the final test batch.
    When a batch needs GraphQL evidence, include
    `"graphql_required":true` in its batch request. Missing or incomplete
    checks block that Attempt even if later traffic succeeds. Verify the
@@ -277,17 +265,17 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    Reuse automatic failure captures. Keep original images private. Never request a
    picture with a Field State Check or replay a trigger for evidence.
 
-   For comparisons, inspect the screenshot and verify every claimed value
-   through the last required row of each table. One image suffices for a
-   single state if it shows everything. Otherwise end a separate read-only
-   batch on each missing table, region or row with `screenshot=true`. Keep
-   the same case, Attempt and verified record. Scroll safely and inspect
-   each new image.
+   In a stable view batch one case's compatible UI Checks together (up to
+   20 steps). For comparisons verify every claimed value through the last
+   required row of each table in the original images. Check visible columns
+   without switching views unless the rule tests switching. If incomplete,
+   end a separate read-only batch on each missing table, region or row with
+   `screenshot=true`. Keep case, Attempt and record. Scroll safely and
+   inspect each image.
 
    For a transition, capture both states in the same case and Attempt.
-   When order is free, start with the named default, capture the change
-   to the requested comparison state, then check other claims there before
-   leaving. Never reverse a prescribed journey or borrow another case’s proof.
+   Follow prescribed order. Otherwise start at the named default and end
+   at the requested comparison state. Never borrow another case's proof.
    Before any trigger, use only `check` or `wait` in the first batch with
    `screenshot=true`. Start from the current state without reloading.
    Finish any necessary authorized setup in an earlier Attempt. Even a
@@ -343,8 +331,8 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    in `actual`. Use the decision's `checkpoint` and `conditions` fields and
    keep the redacted reproduction steps in `note`. Save the Finding after
    assessment with the final batch ID. For incidental observations,
-   assess the case expectation separately. Set `relevance` to `unrelated` with
-   cited `exclusion` evidence or `unknown` when unclear. Unknown relevance blocks
+   assess the case expectation separately. Use `"relevance":"unrelated"`
+   only with an explicit `"exclusion":"..."` citing evidence. Use `unknown` when unclear. Unknown relevance blocks
    PASS. When the same check exposes more defects, include `incidentals`
    as separate redacted strings with each ID, match basis and Exclusion.
    Leave uncertain symptoms separate and use unknown for unclear relevance.
