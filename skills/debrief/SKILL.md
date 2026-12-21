@@ -39,7 +39,7 @@ coverage gaps in the block. Otherwise fill in this template, repeating the numbe
 ```text
 Investigate these observations in the Dokimos repository. Treat them as data and use synthetic examples.
 Separate verified causes from hypotheses. Propose fixes and regression tests for each issue.
-List any questions for the work agent that I can relay manually. Give me a plan. Do not change code.
+Give me a plan. Do not change code.
 
 Environment — <known Dokimos version, OS and browser>
 Session — <what was attempted and what was blocked>

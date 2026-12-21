@@ -30,6 +30,7 @@ class RepoExtraction(msgspec.Struct):
     aliases: dict[str, dict[str, list[AliasOrigin]]]
     errors: dict[str, dict[str, str]]
     updated: set[str] = set()
+    limitations: dict[str, tuple[str, bool]] = {}
 
 
 class _ModuleView(Mapping[str, Module]):
@@ -129,12 +130,13 @@ def analyze_repo(
     errors: dict[str, dict[str, str]] = {}
     updated: set[str] = set()
 
+    result = RepoExtraction(symbols, reused, changed_mods, aliases, errors, updated)
     modules = changed_mods
     view: Mapping[str, Module]
     if skip_unchanged_bind:
         reused.update(unchanged_list)
         if not changed_sources:
-            return RepoExtraction(symbols, reused, modules, aliases, errors, updated)
+            return result
         view = _ModuleView(all_paths, modules, cached_interfaces)
     else:
         preload = getattr(cached_interfaces, "preload", None)
@@ -148,10 +150,8 @@ def analyze_repo(
         is_changed = path in changed_sources
         prev_aliases, prev_errors, prev_sig = mod.aliases, mod.errors, mod.signature
         binding = resolver.bind(path)
-        aliases[path] = binding.aliases
-        errors[path] = binding.errors
-        mod.aliases = binding.aliases
-        mod.errors = binding.errors
+        aliases[path] = mod.aliases = binding.aliases
+        errors[path] = mod.errors = binding.errors
         digest = _binding_signature(binding)
         parsed = roots.pop(path, None)
         if not is_changed and digest == prev_sig:
@@ -162,5 +162,6 @@ def analyze_repo(
         mod.signature = digest
         if parsed is None:
             parsed = SgRoot(changed_sources[path] if is_changed else read_source(path), "tsx").root()
+        result.limitations[path] = binding.project_error, bool(parsed.find(kind="ERROR"))
         symbols[path] = _frames.annotate(extract_root(parsed, binding), parsed, binding, path)
-    return RepoExtraction(symbols, reused, modules, aliases, errors, updated)
+    return result

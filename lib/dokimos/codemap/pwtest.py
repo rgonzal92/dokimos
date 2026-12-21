@@ -72,7 +72,7 @@ def _methods(root: SgNode, module: ts.Module) -> Methods:
 
 def analyze(
     specs: dict[str, store.SpecStats | None], digests: dict[str, str], settings: dict[str, bytes], base: Path
-) -> Iterator[tuple[str, store.SpecStats, store.Seeds | None]]:
+) -> Iterator[tuple[str, store.SpecStats, store.Seeds | None, str, bool]]:
     if not specs:
         return
     digests = digests.copy()
@@ -94,7 +94,7 @@ def analyze(
             return projects.resolve(path, module, projects.owner(path))[0]
 
         if prior and all(digests.get(resolve(m), "") == h for m, h in prior[1].items()):
-            yield path, prior, None
+            yield path, prior, None, projects.owner(path).error, False
             continue
         root, info = parse(path)
         imports: Methods = {}
@@ -107,7 +107,7 @@ def analyze(
             if dest:
                 imports[alias] = methods(dest).get(name, {})
         seeds, skipped = extract(root, imports)
-        yield path, (skipped, deps), seeds
+        yield path, (skipped, deps), seeds, projects.owner(path).error, bool(root.find(kind="ERROR"))
 
 
 def _constants(root: SgNode) -> Constants:
@@ -349,3 +349,24 @@ def assertions(source: str) -> set[tuple[int, int, str]]:
             if span.start.line == span.end.line:
                 result.add((test.range().start.line + 1, span.start.line + 1, call.text()))
     return result
+
+
+def sync(
+    batch: store.SyncBatch,
+    repo: str,
+    specs: dict[str, store.SpecStats | None],
+    ts_digests: dict[str, str],
+    settings: dict[str, bytes],
+    root: Path,
+) -> set[str]:
+    reused = set()
+    for path, stats, seeds, problem, broken in analyze(specs, ts_digests, settings, root):
+        batch.limitations[repo, path] = problem, broken
+        batch.test_files.setdefault(repo, {})[path] = stats
+        digest = ts_digests.pop(path)
+        if seeds is None:
+            reused.add(path)
+            batch.reused += 1
+        else:
+            batch.changes.append(store.FileExtract(repo, path, digest, Path(path).suffix[1:], [], seeds))
+    return reused

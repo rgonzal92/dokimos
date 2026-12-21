@@ -17,7 +17,7 @@ from dokimos.core.build import running_build
 from dokimos.core.config import WorkspaceConfig
 from dokimos.core.grading import image_bytes
 from dokimos.core.models import Act, CheckResult, MacroStep, Outcome, StepResult, opt_str
-from dokimos.core.report import BATCH_PREFIX, READ_ONLY, batch_id, fingerprint, journal
+from dokimos.core.report import BATCH_PREFIX, READ_ONLY, batch_id, fingerprint, journal, run_lock
 from dokimos.core.run_events import Batch, Began, Decision, Event, Fault, Live, Observation
 from dokimos.core.sanitize import mask, private
 from dokimos.store import db
@@ -165,7 +165,9 @@ def _validate_target(step: MacroStep, target: str, value: str | None) -> None:
 
 def _batch_error(began: Began, decision: Decision, result: StepResult, recovery: str | None) -> str | None:
     if result.auth_expired:
-        return "auth"
+        return "auth_navigation" if began.ops == ["goto"] and not result.steps_completed else "auth"
+    if recovery == "stale_preflight":
+        return "preflight"
     if result.check_failed is True:
         return "check_failed"
     if recovery and (set(began.ops) <= READ_ONLY or recovery in ("safety", "prerequisite")):
@@ -280,11 +282,12 @@ async def _run(
         done = stopped or not d.intermittent or d.offset + 1 >= d.intermittent.threshold or ended >= deadline
         if previous and stopped:
             obs.last_clean = (previous, save_png(run, "step", png))
-        if done and checkpoint.pending and obs.error not in ("safety", "auth"):
+        if done and checkpoint.pending and obs.error not in ("safety", "auth", "auth_navigation"):
             obs.screenshot = save_png(run, "step", checkpoint.pending)
             result = msgspec.structs.replace(result, screenshot_path=obs.screenshot)
+        obs.diagnostics, obs.dropped = checkpoint.diagnostics
         append(obs)
-        if live and obs.error in ("safety", "auth"):
+        if live and obs.error in ("safety", "auth", "auth_navigation"):
             append(Fault(batch.case, batch.attempt, "safety", obs.error, "Session or identity unverified"))
         if done:
             return Outcome(result=result)
@@ -303,11 +306,21 @@ async def record_batch(
     checkpoint: Checkpoint | None = None,
 ) -> Outcome:
     if not cmd.run_id.startswith(BATCH_PREFIX):
-        result, _ = await act(cmd, None, None)
+        if any(s.op not in READ_ONLY for s in cmd.steps):
+            with run_lock() as folder:
+                if folder.exists() and any(p.name.startswith(".active-") for p in folder.iterdir()):
+                    raise ValueError(
+                        "Active run. Request a fresh batch and copy its ID into run_id before acting."
+                    )
+                result, _ = await act(cmd, None, None)
+        else:
+            result, _ = await act(cmd, None, None)
         return Outcome(result=result)
     run = cmd.run_id.split(".", 2)[-1]
     try:
         with journal(run) as (events, append):
+            if not (Path(".dokimos/runs") / (".active-" + run)).is_file():
+                raise ValueError
             batch = events[-1]
             execute = _group if isinstance(batch, Batch) and batch.checks else _run
             return await execute(cmd, act, clock, checkpoint or Checkpoint(), events, append)

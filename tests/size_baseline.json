@@ -34,8 +34,8 @@
   "lines": 52
  },
  "lib/dokimos/codemap/sync.py::sync_repos": {
-  "complexity": 39,
-  "lines": 201,
+  "complexity": 38,
+  "lines": 194,
   "params": 7
  },
  "lib/dokimos/codemap/trace/__init__.py::_execute": {

@@ -113,3 +113,14 @@ def next_steps(start: Start, events: list[Event], uncovered: list[str]) -> list[
     if uncovered and start.command == "test":
         steps.append("Check uncovered criteria and pages against the linked cases. Never replay actions.")
     return start.actions + steps
+
+
+def validate_reset(self: Review, events: list["Event"]) -> None:
+    import re
+
+    if not self.counts or any(not k.startswith("unassigned_") or n <= 0 for k, n in self.counts.items()):
+        raise SettingsError("Copy only the unassigned counts from browser_reset.")
+    if not re.fullmatch("[0-9a-f]{16}", self.reset_id):
+        raise SettingsError("Use the reset_id from browser_reset. Never copy saved batch counts.")
+    if any(isinstance(e, Review) and e.reset_id == self.reset_id for e in events):
+        raise SettingsError("Reset already recorded. Review the report without repeating the reset.")

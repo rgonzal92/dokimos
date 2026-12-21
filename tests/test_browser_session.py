@@ -163,7 +163,10 @@ def empty_database(browser: Harness) -> Iterator[sqlite3.Connection]:
 
 
 @pytest_asyncio.fixture(loop_scope="module")
-async def app(browser: Harness, empty_database: sqlite3.Connection) -> Harness:
+async def app(browser: Harness, empty_database: sqlite3.Connection, tmp_path: Path) -> Harness:
+    runs = Path(".dokimos/runs")
+    if runs.exists():
+        runs.rename(tmp_path / "previous-runs")
     await browser.reset(reload_auth=False)
     empty_database.backup(browser.conn)
     return browser
@@ -855,9 +858,7 @@ async def test_oversized_comparison_needs_two_read_only_checkpoints(
 
     mixed = scenario == "mixed"
     run = "crop-" + scenario
-    assert record(start(), run) == 0
     expected = "First and last rows visible"
-    token = issue(capsys, run=run, expected=expected)
     assert (await app.act([HOME])).ok
     await app.page.set_content("""
         <button onclick="runs++;comparison.hidden=false">Compare</button>
@@ -870,6 +871,8 @@ async def test_oversized_comparison_needs_two_read_only_checkpoints(
     trigger = Step("click", "text:Compare")
     if not mixed:
         assert (await app.act([trigger])).ok
+    assert record(start(), run) == 0
+    token = issue(capsys, run=run, expected=expected)
     steps = [Step("check", "css:main", "visible")]
     whole = await app.act([trigger, *steps] if mixed else steps, run_id=token, screenshot=True)
     assert not whole.ok and whole.screenshot_path and "cropped" in str(whole.error)
@@ -885,6 +888,10 @@ async def test_oversized_comparison_needs_two_read_only_checkpoints(
         if views:
             if scenario == "other-record":
                 batch["record"] = "item2"
+                assert record(batch | dict(attempt=2), run) == 1
+                assert "Record alias" in capsys.readouterr().err
+                old = Path(".dokimos/runs", run, "report.jsonl")
+                old.write_text(old.read_text().replace(',"scoped":true', ""))
             if scenario == "other-revision":
                 batch["revision"] = "def"
             if scenario == "other-build":
@@ -1974,7 +1981,7 @@ async def test_review_clears_only_explained_activity(
         )
         assert record(claim, run) == 0
     text = render()
-    assert "Execution Scope BLOCKED" in text and "PASS 2" in text
+    assert "Execution Scope BLOCKED" in text and "## C0 PASS" in text and "## C1 BLOCKED" in text
     assert ready in text
     answer = dict(
         kind="review",
@@ -1986,7 +1993,11 @@ async def test_review_clears_only_explained_activity(
     )
     assert record(answer | dict(reference="b.other.run"), run) == 1
     assert record(answer | dict(evidence="A different fact"), run) == 1
-    assert record(answer, run) == 0
+    assert record(answer, run) == 1
+    assert (
+        record(dict(kind="review", resolved=gaps[1:], evidence="Fixture injected one console error"), run)
+        == 0
+    )
     text = render()
     assert "Execution Scope BLOCKED" in text
     assert all(gap in text for gap in gaps)
@@ -1998,10 +2009,7 @@ async def test_review_clears_only_explained_activity(
         record(dict(kind="review", resolved=gaps[:1], evidence="Fixture issued one startup query"), run) == 0
     )
     assert "Execution Scope BLOCKED" in render()
-    assert (
-        record(dict(kind="review", resolved=gaps[1:], evidence="Fixture injected one console error"), run)
-        == 0
-    )
+    assert record(answer, run) == 0
     text = render()
     assert "Execution Scope PASS" in text and "PASS 2" in text
     assert text.count('"unassigned_graphql":1') == text.count('"console":1') == 1
@@ -2101,7 +2109,7 @@ async def test_requests_outlive_batch(app: Harness, capsys: pytest.CaptureFixtur
         async with app.page.expect_request("**/slow/reset-between"):
             await app.page.evaluate("void (window.between = fetch('/slow/reset-between').catch(() => {}))")
         async with asyncio.timeout(1.5):
-            quiet = await app.act([Step("eval", value="true")])
+            quiet = await app.act([Step("check", "role:button:Open", "visible")])
         assert quiet.ok and not release.is_set()
         finish = "Promise.all([fetch('/slow/release'), pending, between]).then(() => true)"
         second = issue(capsys, "C1", run=run)
@@ -2123,7 +2131,7 @@ async def test_requests_outlive_batch(app: Harness, capsys: pytest.CaptureFixtur
     assert details.count("unassigned HTTP") == 5
     assert main(argv=["report", run]) == 0
     report = capsys.readouterr().out
-    assert "## C0 BLOCKED" in report and "## C1 PASS" in report and "Execution Scope BLOCKED" in report
+    assert "## C0 BLOCKED" in report and "## C1 BLOCKED" in report and "Execution Scope BLOCKED" in report
     assert report.count('"unassigned_http":5') == report.count('"console":1') == 1
     assert '"incomplete_requests":3' in report and '"graphql_incomplete":2' in report
     assert f"incomplete_requests in {first}" in report
@@ -3972,7 +3980,7 @@ async def test_repeated_check_keeps_both_endpoints(
     if scenario == "failed":
         assert "check_failed" in report and "PASS 0 · FAIL 0 · BLOCKED 1" in report
     elif scenario == "unexpected":
-        assert "unassigned_console" in report and "Execution Scope BLOCKED" in report
+        assert "unassigned_console" in report and "Execution Scope PASS" in report
     else:
         assert "PASS 1 · FAIL 0 · BLOCKED 0" in report
     if scenario == "disabled":
@@ -4011,6 +4019,11 @@ async def test_transition_needs_its_own_start(
         token = issue(capsys, "C1", run=before, attempt=attempt)
     else:
         alias = "item2" if before == "other-record" else "item1"
+        if before == "other-record":
+            assert record(dict(kind="batch", **key, revision="abc", record=alias), before) == 1
+            assert "Record alias" in capsys.readouterr().err
+            legacy = Path(".dokimos/runs", before, "report.jsonl")
+            legacy.write_text(legacy.read_text().replace(',"scoped":true', ""))
         assert record(dict(kind="batch", **key, revision="abc", record=alias), before) == 0
         token = capsys.readouterr().out.strip()
     final = await app.act(last, run_id=token, screenshot=before != "missing-end")
@@ -4263,7 +4276,8 @@ async def test_interrupted_batch(app: Harness, capsys: pytest.CaptureFixture[str
         await task
     assert record(batch, "interrupt") == 1
     assert "Record locked" in capsys.readouterr().err
-    assert record(batch | {"record": "other"}, "interrupt") == 0
+    assert record(batch | {"record": "other"}, "interrupt") == 1
+    assert "Record alias" in capsys.readouterr().err
     assert main(argv=["report", "interrupt"]) == 0
     assert "Uncertain action" in capsys.readouterr().out
 
@@ -4781,3 +4795,161 @@ async def test_frame_starts_during_capture(app: Harness) -> None:
     finally:
         release.set()
         monitor.close()
+
+
+async def test_quartz_retry(app: Harness, capsys: pytest.CaptureFixture[str]) -> None:
+    from dokimos.surface.cli import main
+    from test_report import issue, record, start
+
+    assert record(start("run") | dict(selected=["C0"]), "quartz") == 0
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("<button onclick=\"console.error('Selection failed')\">Flint</button>")
+    for n in (1, 2):
+        token = issue(capsys, attempt=n, run="quartz")
+        steps = [Step("click", "text:Flint")] if n == 1 else [Step("check", "text:Flint", "visible")]
+        assert (await app.act(steps, run_id=token, screenshot=True)).ok
+        assert (
+            record(
+                dict(
+                    kind="assessment",
+                    case="C0",
+                    attempt=n,
+                    batch=token,
+                    actual="Flint present",
+                    decisive=True,
+                    conclusion="match",
+                ),
+                "quartz",
+            )
+            == 0
+        )
+        assert main(argv=["report", "quartz"]) == 0
+        text = capsys.readouterr().out
+        assert ("## C0 BLOCKED" if n == 1 else "Execution Scope PASS") in text
+        assert "console in " in text
+        if n == 1:
+            note = dict(kind="review", acknowledged=[f"console in {token}"], evidence="Known background")
+            assert record(note, "quartz") == 1
+        else:
+            assert record(note, "quartz") == 0
+    assert "Selection failed" in Path(".dokimos/runs/quartz/report.jsonl").read_text()
+
+
+async def test_quartz_guard(app: Harness, capsys: pytest.CaptureFixture[str]) -> None:
+    from dokimos.surface.cli import main
+    from test_report import issue, record, start
+
+    assert record(start("run")) == 0
+    assert (await app.act([HOME])).ok
+    await app.page.set_content('<button onclick="this.remove()">Frost</button>')
+    old = ref(await app.snapshot(), "button Frost")
+    await app.snapshot()
+    token = issue(capsys)
+    assert not (await app.act([Step("click", old)], run_id=token)).ok
+    assert main(argv=["report", "trial"]) == 0
+    text = capsys.readouterr().out
+    assert "preflight" in text and "Uncertain action" not in text
+    result = await app.browser.execute(Act([Step("click", "text:Frost")]))
+    assert result.error and "batch" in result.error
+    assert await app.page.get_by_text("Frost").count() == 1
+    assert main(argv=["report", "trial", "--finish"]) == 0
+    assert (await app.act([Step("click", "text:Frost")])).ok
+
+
+async def test_spool_scan(app: Harness, capsys: pytest.CaptureFixture[str]) -> None:
+    from test_report import issue, record, start
+
+    assert record(start("run"), "spool") == 0
+    assert (await app.act([HOME])).ok
+    await app.page.set_content(
+        "<aside><h2>Spool</h2>"
+        + "<button>Shard</button>" * 85
+        + """
+        <footer style="position:fixed;bottom:0">
+        <button onclick="sheet.show()">Forge</button></footer></aside>
+        <dialog id="sheet" aria-label="Cradle">
+        <button aria-controls="ribbon" onclick="ribbon.hidden=false">Unfurl</button>
+        <section id="threads"><input type="search" aria-label="Thread"></section>
+        <button onclick="threads.append(threads.firstChild.cloneNode())">Weave</button>
+        <button disabled>Fuse</button>
+        <button onclick="hint.hidden=false">Bind</button>
+        <span role="alert" id="hint" hidden>Check the spindle</span></dialog>
+        <div id="ribbon" role="listbox" hidden><span role="option">Floe</span></div>
+        <button aria-controls="deck" onclick="deck.hidden=false">Twist</button>
+        <div role="menu" id="deck" hidden><button>Hold</button>
+        <button hidden id="melt" onclick="ice.showModal()">Dissolve</button></div>
+        <dialog id="ice" aria-label="Thaw"></dialog>"""
+    )
+
+    miss = await app.snapshot(find="button Forge")
+    assert "never proves absence" in miss
+    tree = await app.snapshot()
+    while "next=" in tree:
+        tree = await app.snapshot(cursor=tree.split("next=")[1].split()[0])
+    assert "button Forge" in tree and "Scan complete" in tree
+    for n, name in enumerate(["Forge", "Unfurl", "Weave", "Bind", "Twist", "Dissolve"], 1):
+        if name == "Dissolve":
+            assert "button Dissolve" not in tree
+            await app.page.evaluate("melt.hidden=false")
+        token = issue(capsys, run="spool", attempt=n)
+        assert (await app.act([Step("click", "text:" + name)], run_id=token)).ok
+        tree = await app.snapshot(find="Cradle")
+        assert "Unfiltered" in tree
+        page = tree
+        while "next=" in page:
+            page = await app.snapshot(cursor=page.split("next=")[1].split()[0])
+            tree += page
+        if n == 2:
+            assert "option Floe" in tree and "listbox" in tree
+        if n == 3:
+            assert "Additional searchbox Thread" in tree and "screenshot" in tree
+        if n == 4:
+            assert "Check the spindle" in tree
+        if n == 6:
+            assert "dialog Thaw" in tree
+
+
+async def test_flint_private_diagnostics(app: Harness, capsys: pytest.CaptureFixture[str]) -> None:
+    from test_report import issue, record, start
+
+    assert (await app.act([HOME])).ok
+    await app.page.route(
+        "**/graphql*",
+        lambda route: route.fulfill(
+            json={
+                "errors": [{"message": "Selection failed for thread@frost.invalid"}],
+                "data": {"mist": "frost-hidden"},
+            }
+        ),
+    )
+    assert record(start(), "flint") == 0
+    token = issue(capsys, run="flint")
+    script = """async()=>{
+        await fetch('/graphql?mist=frost-hidden',{method:'POST',headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({operationName:'Twist',query:'mutation Twist { weave }',
+            variables:{mist:'frost-hidden'}})}).then(r=>r.json());
+        for(let i=0;i<27;i++)console.error('Selection failed token=frost-hidden')
+    }"""
+    result = await app.act([Step("eval", value=script)], run_id=token)
+    assert result.evidence and result.evidence["console"] == 27
+    saved = Path(".dokimos/runs/flint/report.jsonl").read_text()
+    assert "frost-hidden" not in saved and "frost.invalid" not in saved
+    obs = msgspec.json.decode(saved.splitlines()[-1])[1]
+    assert len(obs["diagnostics"]) == 24 and obs["dropped"] == 4
+    event = next(d for d in obs["diagnostics"] if d["kind"] == "graphql")
+    assert event["operation"] == "Twist" and event["operation_kind"] == "mutation"
+    assert event["status"] == 200 and event["duration_ms"] >= 0 and "Selection failed" in event["message"]
+    assert "Twist" not in str(result)
+
+
+async def test_frost_redirect(app: Harness, capsys: pytest.CaptureFixture[str]) -> None:
+    from dokimos.surface.cli import main
+    from test_report import issue, record, start
+
+    assert record(start("run"), "frost") == 0
+    token = issue(capsys, run="frost")
+    stop = await app.act([Step("goto", "/redirect")], run_id=token)
+    assert stop.auth_expired and not stop.steps_completed
+    assert main(argv=["report", "frost"]) == 0
+    text = capsys.readouterr().out
+    assert "auth_navigation" in text and "## C0 BLOCKED" in text and "Uncertain action" not in text

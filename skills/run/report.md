@@ -177,6 +177,7 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    authorized Attempt before any click, selection, fill or key.
    Await each write before dependent calls. Keep RUN, case, Attempt and
    record fixed across related batches. Never change alias to bypass uncertainty.
+   The alias names the record across panels and rows. Separate setup navigation into a Prerequisite.
    Finish the active Attempt before the next decision. Capture the decisive
    checkpoint with screenshot=true on the final test batch.
    When a batch needs GraphQL evidence, include
@@ -370,10 +371,17 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    On a new answer include `after` with the correction entry number.
    Reassess dependent work before proceeding. Never replay an action.
 
+   For a user acknowledgment, use a review with `acknowledged` listing exact
+   Observations and `evidence` giving the reason. It changes no verdict.
+   Keep Observations visible. They do not block independent results. Explain errors
+   in the tested batch through a review citing independent evidence. A user's
+   acknowledgment alone cannot explain a required failure. Never relay diagnostic text.
    Omit `--record` and its argument to render Markdown for recovery or the final
    response. Report its totals and verdicts unchanged. Only test grades a ticket.
    State observed limits for hunts. Do not rerun actions or update Findings
    when rendering. Read legacy Markdown directly without regrading.
+   After final rendering and all browser work, use the same launcher with
+   `report RUN --finish`. Never finish to bypass a refusal or during recovery.
 
 On a read-only interruption, ambiguous check, timeout or cropped proof, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/recovery.md` before attempting recovery. Preserve the original failure. Never retry an uncertain effect.
 
@@ -381,8 +389,8 @@ On a read-only interruption, ambiguous check, timeout or cropped proof, read and
 
 Stop after three consecutive distinct cases blocked by the same confirmed automation or environment problem. Count repeated Attempts once. PASS or confirmed FAIL resets the count. Continue safe independent checks across a shared defect. Pause on unclear causes.
 
-Record execution problems before the next Attempt using the same launcher and `report RUN --record` with single-quoted JSON such as
-`{"kind":"fault","case":"C1","attempt":1,"category":"automation","cause":"missing-list","basis":"Snapshot lacks required list selector"}`. Use a stable cause ID and independent evidence. Similar wording or a failed UI Check alone proves no cause. Use automation or environment for confirmed shared faults, safety for immediate stops when storage is safe, independent for isolated blocks. For unknown causes record unknown and pause until investigated, then append the confirmed classification for that Attempt. Never replay uncertain actions.
+Record execution problems before assessment and before the next Attempt using the same launcher and `report RUN --record` with single-quoted JSON such as
+`{"kind":"fault","case":"C1","attempt":1,"category":"automation","cause":"missing-list","basis":"Snapshot lacks required list selector"}`. Use a stable cause ID (1–64 ASCII letters, digits, dots, underscores or hyphens, starting alphanumeric) and independent evidence. Similar wording or a failed UI Check alone proves no cause. Use automation or environment for confirmed shared faults, safety for immediate stops when storage is safe, independent for isolated blocks. For unknown causes record unknown and pause until investigated, then append the confirmed classification for that Attempt. Never replay uncertain actions.
 
 ## Browser safety and evidence
 
@@ -403,6 +411,8 @@ Follow steps 4 and 5 below for browser work. The numbered steps above describe r
    Use 1–20 ordered `browser_act` steps. Use visible navigation or unscoped `{"op":"goto","target":"/sample"}` with a verified path. Never guess routes. Verify Prerequisites in a separate first Attempt. Before each batch, follow step 3 in `${CLAUDE_PLUGIN_ROOT}/skills/run/report.md` for allowed steps, UI Check values, Refs, frame scope, `save_as` and checkpoints.
    Recheck Agency and readiness after navigation. Ignore transient states. After view changes wait for readiness before a fresh snapshot. Before each browser_act request a fresh single-use batch ID from report. Copy it exactly into run_id. Never read back form values.
    On `browser_act` use `snapshot=true` alone for a new tree. **Never add top-level `find` or `scope` to `browser_act`.** Use a separate `browser_snapshot` (55 lines) to scope to a known subtree or use find for a literal role or label. After filtering, take an unfiltered `browser_snapshot` before acting. Discard earlier scopes. Check the whole page for outer panels. Follow newest cursor alone until found, exhausted or limited.
+   A filtered miss never proves absence. Before declaring a control missing, scan unfiltered to the last cursor, including fixed footers, frames and outer portals. Report labels, scopes, pages and limits. Block incomplete searches. After a view change inspect a fresh unfiltered tree before filtering. Unlisted tokens were never delivered in this view. Stale refs have lost their snapshot or identity.
+   Match menus, pickers and confirmations to the opener by ownership or a uniquely new overlay with verified record and frame context. Recheck the record state before expecting menu actions. Stop on ambiguity. Compare added rows. If a required action stays disabled or confirmation fails, use a fresh read-only checkpoint with screenshot=true, inspect nearby visible validation and the image. Never infer empty fields or cause from disabled state alone.
    A snapshot's first line gives its snapshot_id, such as `snapshot=s12`. Rows list short refs like `e24` and frame tokens like `f1`. Pass that snapshot_id once per browser_act or browser_snapshot call that uses them. One call uses one snapshot. Fresh trees replace refs. Actions cancel cursors. Use a current short ref alone as the target. For framed selectors use the frame token beside an iframe in steps[i].scope, never the iframe owner. Never guess the next frame. For deferred rows follow the bounded scrolling instructions in `${CLAUDE_PLUGIN_ROOT}/skills/test/verification.md`.
    Read `cache` events as `[position, outcome, intent]`. Reuse the returned name only after you independently verify the effect of the Intent Locator here. Source labels and handlers are leads. Exclude Add and Send until proven safe. Block unknown effects.
    In a stable view, wait immediately before dependent reads or clicks in the same batch and verified scope. Use a unique visible marker, never a delay. `burst=true` grants no permission. Use it only for allowed search, filter or tab checks with verified effects and no Live Effect. Hover uses a scoped target. Back and reload take no target. Treat query_keys as names only.

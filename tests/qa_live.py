@@ -349,6 +349,7 @@ def metadata(command):
 prefix,flag,data=cmd.partition(" --record ")
 if re.fullmatch(r'''[a-zA-Z0-9 _./:'"-]+''',prefix):
     args=parse(prefix)
+    if not flag and args[5:]==["--finish"]: args=args[:5]
     if len(args)==5 and args[:4]==[sys.argv[1],sys.argv[3],sys.argv[2],'report']:
         if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}",args[4]): sys.exit(2)
         if flag and not re.fullmatch(r"'[{][^']*[}]'",data): sys.exit(2)

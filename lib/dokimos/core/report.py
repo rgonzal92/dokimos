@@ -14,25 +14,24 @@ from dokimos.core import SettingsError, _checks, _deployment, _intermittent, _re
 from dokimos.core._checks import fingerprint as fingerprint
 from dokimos.core._plan import Plan as Plan
 from dokimos.core._preparation import authorize as authorize
-from dokimos.core._preparation import check_history, cleanup, settings_current
+from dokimos.core._preparation import check_history, settings_current
+from dokimos.core._render import LIMIT, RECOVERABLE, classify, gaps
+from dokimos.core._render import MAX_RUN as MAX_RUN
+from dokimos.core._render import render as render
+from dokimos.core._render import same_attempt as same_attempt
+from dokimos.core._render import uncertain as uncertain
 from dokimos.core.build import running_build
 from dokimos.core.files import safe_file
+from dokimos.core.grading import READ_ONLY as READ_ONLY
 from dokimos.core.grading import (
-    INCOMPLETE,
-    current_revision,
     for_case,
-    image_bytes,
-    needs_review,
-    outcome,
     prevent_replay,
 )
-from dokimos.core.grading import READ_ONLY as READ_ONLY
 from dokimos.core.run_events import (
     ID,
     Assessment,
     Batch,
     Began,
-    Case,
     Decision,
     Event,
     Fault,
@@ -44,37 +43,13 @@ from dokimos.core.run_events import (
 )
 from dokimos.core.sanitize import fence, mask
 
-LIMIT = 65536
-MAX_RUN = 4 * 1024 * 1024
 BATCH_PREFIX = "b."
-RECOVERABLE = {"preflight", "wait_timeout", "cropped", "partial_check_failed"}
 
 
 def unique(items: list[str]) -> set[str]:
     if len(set(items)) != len(items) or any(not s.strip() or not s.isprintable() for s in items):
         raise ValueError
     return set(items)
-
-
-def uncertain(events: list[Event]) -> list[Began]:
-    safe = {None, *RECOVERABLE}
-    completed = {
-        e.began.binding.batch
-        for e in events
-        if isinstance(e, Observation)
-        and (
-            e.error in safe
-            or e.error == "check_failed"
-            and e.completed + 1 == len(e.began.ops)
-            or e.error in ("prerequisite", "safety")
-            and not set(e.began.ops[: e.completed]) - {"check"}
-        )
-    }
-    return [e for e in events if isinstance(e, Began) and e.binding.batch not in completed]
-
-
-def same_attempt(a: Batch | Decision | Assessment, b: Batch | Fault | Assessment) -> bool:
-    return a.case == b.case and a.attempt == b.attempt
 
 
 def pending_recovery(events: list[Event], batch: Batch) -> Batch | None:
@@ -149,11 +124,18 @@ def check_stop(events: list[Event], event: Event) -> None:
     if isinstance(event, Fault):
         active = next((e for e in reversed(events) if isinstance(e, Decision)), None)
         if not active or not same_attempt(active, event):
-            raise ValueError
-        if not ID.fullmatch(event.cause) or not event.basis.strip() or not event.basis.isprintable():
-            raise ValueError
-        if isinstance(last, Assessment) or isinstance(last, Fault) and last.category != "unknown":
-            raise ValueError
+            raise SettingsError("Fault case and attempt must match the active decision.")
+        if not ID.fullmatch(event.cause):
+            raise SettingsError(
+                "Invalid cause. Start with a letter or digit. "
+                "Use 1–64 ASCII letters, digits, dots, underscores or hyphens."
+            )
+        if not event.basis.strip() or not event.basis.isprintable():
+            raise SettingsError("Fault basis needs printable evidence.")
+        if isinstance(last, Assessment):
+            raise SettingsError("Record a fault before assessment. This attempt is assessed.")
+        if isinstance(last, Fault) and last.category != "unknown":
+            raise SettingsError("Fault already classified. Follow the stop rule.")
         return
     if isinstance(last, Fault) and (
         not isinstance(event, Decision)
@@ -187,14 +169,25 @@ def validate_browser(events: list[Event], event: Began | Observation) -> None:
 
 def validate_review(events: list[Event], event: Review | Rollout) -> None:
     if not events or not isinstance(events[0], Start) or isinstance(events[-1], Fault):
-        raise ValueError
+        raise SettingsError("Review requires a started run without a pending fault stop.")
     if isinstance(event, Rollout):
         if not set(event.checked) <= set(events[0].selected):
             raise ValueError
+    elif event.acknowledged:
+        _, observations = classify(events[0], events)
+        if event.resolved or event.item or event.counts or event.reset_id or not event.evidence.strip():
+            raise SettingsError("Acknowledge observations separately with a reason in evidence.")
+        if not unique(event.acknowledged) <= set(observations):
+            raise SettingsError("Only non-blocking observations can be acknowledged.")
     elif event.resolved:
         known = events[0].questions + events[0].gaps + gaps(events[0], events)
-        if not event.evidence.strip() or not unique(event.resolved) <= set(known):
-            raise ValueError
+        if not event.evidence.strip():
+            raise SettingsError("Review evidence is required.")
+        if len(set(event.resolved)) != len(event.resolved) or not set(event.resolved) <= set(known):
+            raise SettingsError(
+                "Invalid resolved list. Copy each open gap exactly once. "
+                "Uncertain actions cannot be cleared by review. See recovery.md."
+            )
 
 
 def validate(events: list[Event], event: Event) -> None:
@@ -206,7 +199,7 @@ def validate(events: list[Event], event: Event) -> None:
         validate_start(events, event)
     else:
         if not events or not isinstance(events[0], Start) or event.case not in events[0].selected:
-            raise ValueError
+            raise SettingsError("Case must be selected in this run.")
         check_stop(events, event)
         if isinstance(event, (Fault, Batch)):
             return
@@ -237,6 +230,17 @@ def check_deployment(events: list[Event], event: Batch | Began) -> None:
     _resolutions.reassess(start, events, batch)
     active = next(e for e in reversed(events) if isinstance(e, Decision))
     case = next(c for c in start.cases if c.id == batch.case)
+    if (
+        start.scoped
+        and isinstance(event, Batch)
+        and any(
+            isinstance(old, Batch) and same_attempt(old, batch) and old.record != batch.record
+            for old in events
+        )
+    ):
+        raise SettingsError(
+            "Record alias changed within the attempt. Keep one record or separate prerequisite work."
+        )
     if not settings_current(events, case, batch, active.live, dispatch=True):
         raise SettingsError("Recheck the shared setting and its version before dependent work.")
     if live := active.live:
@@ -313,7 +317,7 @@ def journal(
             if isinstance(event, Review) and isinstance(events[0], Start):
                 _resolutions.validate(run, events[0], events, event)
                 if event.counts or event.reset_id:
-                    event.validate_reset(events)
+                    _resolutions.validate_reset(event, events)
             if isinstance(event, Assessment):
                 event.require_same_record = True
             data = encode(run, event)
@@ -328,118 +332,6 @@ def journal(
         yield events, append
 
 
-def gaps(start: Start, events: list[Event]) -> list[str]:
-    pending: dict[str, None] = {}
-    explained = {(e.case, e.attempt) for e in events if isinstance(e, Assessment) and e.explanation.strip()}
-    for entry, e in enumerate(events, 1):
-        if isinstance(e, Review):
-            for item in () if e.item else e.resolved:
-                pending.pop(item, None)
-            if any(e.counts.values()) and not e.evidence.strip():
-                pending[f"Unexplained reset activity at entry {entry}"] = None
-        elif isinstance(e, Observation):
-            b = e.began.binding
-            for kind in sorted(e.activity()):
-                if needs_review(kind) or kind in INCOMPLETE or (b.case, b.attempt) not in explained:
-                    pending[f"{kind} in {b.batch}"] = None
-    opening = _resolutions.items(start)
-    state = _resolutions.states(opening, events)
-    return [text for key, text in opening.items() if state[key] <= 0] + list(pending)
-
-
-def summary(start: Start, results: dict[str, str], uncovered: list[str], pending: list[str]) -> str:
-    values = list(results.values())
-    status = "FAIL" if "FAIL" in values else "BLOCKED" if "BLOCKED" in values else "PASS"
-    if status == "PASS" and (pending or start.command == "test" and (uncovered or not start.criteria)):
-        status = "BLOCKED"
-    if start.command == "bug-hunt":
-        return (
-            "Hunt Result "
-            + {
-                "FAIL": "Confirmed defects found",
-                "BLOCKED": "Exploration blocked",
-                "PASS": "No confirmed defects found",
-            }[status]
-        )
-    if start.command == "run":
-        return f"Execution Scope {status} · Ticket Not reassessed"
-    return f"Ticket verdict {status}"
-
-
-def scope_text(
-    start: Start, pending: list[str], scope: dict[str, dict[str, list[str]]], actions: list[str]
-) -> str:
-    data = {
-        "Exclusions": start.exclusions,
-        "Questions and Gaps": pending,
-        "Next actions": actions,
-        **scope,
-    }
-    return fence(msgspec.json.encode({k: v for k, v in data.items() if v}).decode(), LIMIT, MAX_RUN)
-
-
-def render(events: list[Event], interrupted: bool = False) -> str:
-    start = events[0]
-    if not isinstance(start, Start):
-        raise ValueError
-    findings: dict[str, list[str]] = {}
-    history: list[str] = []
-    revision = current_revision(start, events)
-    results = {
-        c.id: "BLOCKED" if interrupted else outcome(start, c, events, findings, revision, history)
-        for c in start.cases
-        if c.id in start.selected
-    }
-    scope = start.scope()
-    covered = {key for key, status in results.items() if status in ("PASS", "FAIL")}
-    uncovered = [
-        item + " uncovered"
-        for group in scope.values()
-        for item, ids in group.items()
-        if covered.isdisjoint(ids)
-    ]
-    pending = gaps(start, events)
-    lines = [
-        f"# /dokimos:{start.command}",
-        fence(start.ticket) if start.ticket else "",
-        summary(start, results, uncovered, pending),
-        *(f"Entry {i}\n{display(e)}" for i, e in enumerate(events, 1) if isinstance(e, (Review, Rollout))),
-        " · ".join(f"{s} {list(results.values()).count(s)}" for s in ("PASS", "FAIL", "BLOCKED")),
-        *history,
-        *cleanup(events),
-        *(f"Finding {key} · {', '.join(cases)}" for key, cases in findings.items()),
-        *(
-            fence(f"Exclusion {e.case} {e.finding} · {e.exclusion}", LIMIT, LIMIT)
-            for e in events
-            if isinstance(e, Assessment) and e.relevance == "unrelated"
-        ),
-        scope_text(start, pending + uncovered, scope, _resolutions.next_steps(start, events, uncovered)),
-    ]
-    for case in start.cases:
-        lines.extend(case_evidence(case, results.get(case.id, "Not rerun"), events))
-    return "\n\n".join(lines)
-
-
-def display(e: Event | Case) -> str:
-    return fence(msgspec.json.encode(e).decode(), LIMIT, LIMIT)
-
-
-def case_evidence(case: Case, status: str, events: list[Event]) -> list[str]:
-    related = for_case(events, case.id)
-    checked = [o for o in related if isinstance(o, Observation)]
-    images = [image_bytes(o.screenshot) for o in checked if o.screenshot]
-    images.extend(image_bytes(o.last_clean[1]) for o in checked if o.last_clean)
-    cost = f"{sum(o.duration_ms for o in checked)} ms · {len(images)} captures · {sum(images)} bytes"
-    lines = [f"## {case.id} {status} {case.intent}", f"Case Evidence · {cost}", display(case)]
-    lines.extend(display(e) for e in related if not isinstance(e, Batch))
-    lines.extend(
-        f"Uncertain action on {x.binding.record}. Never replay."
-        for x in uncertain(events)
-        if x.binding.case == case.id
-    )
-    return lines
-
-
 def fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
     unique([key for key, _ in pairs])
     return dict(pairs)
@@ -449,7 +341,18 @@ def _decode_record(record: str) -> Input | Plan:
     if len(record.encode()) > LIMIT:
         raise ValueError
     data = json.loads(record, object_pairs_hook=fields)
-    event: Input | Plan | _checks.Checks = msgspec.convert(data, type=Input | Plan | _checks.Checks)
+    try:
+        event: Input | Plan | _checks.Checks = msgspec.convert(data, type=Input | Plan | _checks.Checks)
+    except msgspec.ValidationError as exc:
+        if isinstance(data, dict) and data.get("kind") in ("fault", "review"):
+            model = Fault if data["kind"] == "fault" else Review
+            for field in msgspec.structs.fields(model):
+                if field.required and field.name not in data or f"$.{field.name}`" in str(exc):
+                    raise SettingsError(
+                        "Missing or invalid " + field.name + ". Check the report guide."
+                    ) from None
+            raise SettingsError("Use only the documented fault or review fields.") from None
+        raise
     if isinstance(event, _checks.Checks):
         return event.bind()
     if isinstance(event, Batch) and event.checks:
@@ -461,6 +364,41 @@ def _decode_record(record: str) -> Input | Plan:
 
 def batch_id(run: str) -> str:
     return f"{BATCH_PREFIX}{secrets.token_hex(6)}.{run}"
+
+
+@contextmanager
+def run_lock() -> Iterator[Path]:
+    fd = os.open(".", os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield Path(".dokimos/runs")
+    finally:
+        os.close(fd)
+
+
+def finish(run: str) -> int:
+    with journal(run) as (events, _), run_lock() as folder:
+        marker = folder / (".active-" + run)
+        if not marker.is_file():
+            raise SettingsError("No active run with that ID.")
+        marker.unlink()
+    print("Run finished. Journal and replay restrictions preserved.")
+    return 0
+
+
+def _save(run: str, event: Input, append: Callable[[Event], None]) -> None:
+    if not isinstance(event, (Start, Decision, Batch)):
+        append(event)
+        return
+    with run_lock() as folder:
+        marker = folder / (".active-" + run)
+        try:
+            with marker.open("xb") as stream:
+                os.fchmod(stream.fileno(), 0o600)
+        except FileExistsError:
+            if marker.is_symlink() or not marker.is_file():
+                raise PermissionError from None
+        append(event)
 
 
 def report(
@@ -485,6 +423,7 @@ def report(
             raise ValueError
         event.batch, event.build = batch_id(run), running_build()
     if isinstance(event, Start):
+        event.scoped = True
         event.started_ms = time.time_ns() // 1_000_000
         validate([], event)
         encode(run, event)
@@ -493,7 +432,7 @@ def report(
             print(render(events))
         else:
             review(events, event)
-            append(event)
+            _save(run, event, append)
             if isinstance(event, Batch):
                 print(event.batch)
     return 0

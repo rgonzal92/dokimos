@@ -73,10 +73,12 @@ def _init() -> None:
 
 def _local_report(args: argparse.Namespace) -> int:
     if args.command == "report":
-        from dokimos.core.report import report
+        from dokimos.core.report import finish, report
         from dokimos.surface._assertions import verify
         from dokimos.surface._qa import review
 
+        if args.finish:
+            return finish(args.run)
         return report(args.run, args.record, partial(review, DATABASE), partial(verify, DATABASE))
     try:
         files, pages, controls, hits, repairs, regressed = db.inventory(DATABASE)
@@ -279,7 +281,11 @@ def _parser(prog: str, *, auth_only: bool) -> tuple[argparse.ArgumentParser, arg
 def _planning_commands(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     report = commands.add_parser("report", help="Render a private run or append redacted JSON")
     report.add_argument("run")
-    report.add_argument("--record")
+    action = report.add_mutually_exclusive_group()
+    action.add_argument("--record")
+    action.add_argument(
+        "--finish", action="store_true", help="End active browser work and preserve the journal"
+    )
     ticket = commands.add_parser("ticket", help="Read a full ticket one page at a time")
     ticket.add_argument("key")
     ticket.add_argument("--page", type=int)

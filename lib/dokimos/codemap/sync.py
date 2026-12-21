@@ -25,7 +25,7 @@ from dokimos.store import db
 from dokimos.store.codemap_store import MapChanged as MapChanged
 from dokimos.store.codemap_store import SyncResult as SyncResult
 
-EXTRACTION_REVISION = 11
+EXTRACTION_REVISION = 12
 _HISTORY = ("log", "--since=30 days ago", "--format=", "--name-only", "-z", "--relative", "--", ".")
 SKIP = {".git", ".dokimos", "node_modules", "dist", "build", "bin", "obj", ".venv"}
 SUFFIXES = {".ts", ".tsx", ".js", ".jsx", ".cs", ".graphql", ".gql"}
@@ -359,16 +359,8 @@ def sync_repos(
                     file_data = stream.read()
             symbols, _, _ = parse_file(path, repo.role, file_data.decode("utf-8-sig", errors="replace"))
             batch.changes.append(store.FileExtract(repo.id, path, digest, ext[1:], symbols))
-        for path, stats, seeds in pwtest.analyze(specs, ts_digests, settings, root):
-            batch.test_files.setdefault(repo.id, {})[path] = stats
-            digest = ts_digests.pop(path)
-            if seeds is None:
-                del old[repo.id, path]
-                batch.reused += 1
-            else:
-                batch.changes.append(
-                    store.FileExtract(repo.id, path, digest, Path(path).suffix[1:], [], seeds)
-                )
+        for spec in pwtest.sync(batch, repo.id, specs, ts_digests, settings, root):
+            del old[repo.id, spec]
         batch.file_stats[repo.id] = (scan_start_ns, repo_stats)
 
         repo_probes: dict[str, bool] = {}
@@ -431,6 +423,7 @@ def sync_repos(
             if path in extracted.updated or (cursor.legacy_interfaces and path in extracted.interfaces):
                 batch.module_updates[repo.id, path] = msgspec.json.encode(extracted.interfaces[path]).decode()
         for path, symbols in extracted.symbols.items():
+            batch.limitations[repo.id, path] = extracted.limitations[path]
             mod = extracted.interfaces[path]
             prior_mod = repo_cached.get(path)
             if mod.aliases or mod.errors or (prior_mod and (prior_mod.aliases or prior_mod.errors)):
