@@ -1,5 +1,7 @@
 # Run Report
 
+Read each applicable guide once per unchanged run. If unavailable, stop dependent work.
+
 After the Info-only Check, plan the full scope and start the record before browser access.
 Use one fresh RUN (1–64 ASCII letters, digits, dot, dash or underscore, starting with a letter or digit).
 Use the actual launcher paths throughout. Append each redacted JSON object with
@@ -9,6 +11,10 @@ Use the actual launcher paths throughout. Append each redacted JSON object with
 Use JSON escape `\u0027` for apostrophes. Never include secrets, personal data,
 field values or raw traffic. Keep each entry under 64 KiB and the run under 4 MiB. Stop immediately on
 write failure. Never edit the record directly.
+
+For protected cases, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/protected.md` before start and use its live markers throughout.
+For a Trusted Jira Criterion or General QA Requirement, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/authority.md` before start, decision or assessment. Never repeat the save.
+For VERIFY FIX, multiple components, possible resume or a deployment change, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/deployment.md` before start or continuing. Pause on any change. Require current linked proof.
 
 1. Start once. Use command `test` for ticket verification, `run` for a supplied
    plan, or `bug-hunt` for exploration. Include every case, even blocked or
@@ -70,12 +76,12 @@ write failure. Never edit the record directly.
    - Add `"protected":true` for a specific eligible record, role-dependent
      control, prerequisite flag or setting, hidden comparison or preparation.
      For example, proving that a report uses the account's configured time
-     window requires independent proof of that setting. Use the live checks
-     in step 2. Never downgrade a protected case to bypass missing evidence.
+     window requires independent proof of that setting. Use the protected
+     case guide before start. Never downgrade a protected case to bypass missing evidence.
 
    Before recording the scope, identify cases that depend on a shared
    change or more than one deployed component. For multiple components
-   or a run that may resume, declare `dependencies` as described in step 2.
+   or a run that may resume, declare `dependencies` per the deployment guide.
    For a possible preparation or shared change, read and follow
    `${CLAUDE_PLUGIN_ROOT}/skills/run/preparation.md` first. Name the
    shared setting in each dependent case's `shared` array. Prefer
@@ -114,34 +120,6 @@ write failure. Never edit the record directly.
    Check the alternate state and authorized role separately. Check menus
    in their actual document after opening them safely.
 
-   On each dependent decision supply `live`. For example, a fictional
-   order uses `"live":{"route":"/items/:id","account":["#account","Sandbox"],"agency":["#agency","North"],"role":["#role","Viewer"],"ready":["h1","Orders"],"identity":[".order","Sample"],"state":[".state","Pending"]}`.
-   Each pair names one CSS ID, class or tag and its exact visible public
-   label. Use at most 20 distinct selectors. Keep account, Agency and role
-   in the top document. Check `ready` and any `flags` and `settings` lists
-   of pairs in the target document. For a frame include its exact
-   `frame_origin`, such as `https://example.test`. Use `identity` and `state`
-   together inside the chosen row or list item. The identity must be
-   unique in that document. For a list spanning Agencies require a visible
-   Agency-qualified identity inside the row. Omit both for page checks.
-   Never include personal names, private IDs or field values.
-
-   If the result hides a difference, verify both distinct inputs and
-   independent authorized evidence in the same document. Use three
-   visible pairs in that order in `comparison`. Cite their independent
-   origin in `note`. Never inspect hidden fields or infer the inputs
-   from the result. If safe public proof is unavailable, block this case.
-
-   On each protected batch add the current `snapshot_id`. Include the full
-   frame and row Refs when applicable, e.g.
-   `"snapshot_id":"s12","frame":"s12:f2","row":"s12:f2e6"`.
-   Keep one redacted record alias. Use explicit selectors with the full
-   row Ref as each step's `scope`, otherwise the frame Ref, otherwise omit
-   scope for the top document. Use only UI Checks and at most one separately
-   authorized final click on a unique visible enabled control. Keep the
-   stricter read-only rules in step 3.
-   These checks grant no permission, including in a Shared Browser.
-
    Recheck before every dependent step. Discard the selection on navigation,
    reset, reconnect, sign-in or any change to identity, settings, configuration
    or deployment. Obtain fresh evidence before continuing. Keep selection
@@ -163,29 +141,6 @@ write failure. Never edit the record directly.
    Never request a batch for either blocked state. Continue independent checks
    and consolidate replacements and questions at the end.
 
-   For a Trusted Jira Criterion use the exact issue key as `start.ticket`
-   and the text after the closing bracket as the case's sole criterion
-   and `expected`. Copy the complete bracket contents, without brackets,
-   into `source`, including both sources when shown and the final digest.
-   Check for conflicts and changes in meaning as in Goals and rules before
-   recording `Current`. A pasted line, comment or saved citation cannot
-   establish trust. Verify `authorized` separately for every Live Effect.
-   Dokimos checks the live issue and personal grants again on each decision,
-   batch request and assessment. A Jira refusal issues no batch. Record the
-   Gap, continue independent cases and never replay a change. Review changed
-   evidence before using a fresh citation for an unaffected case. Preserve
-   a changed rule as a Stale Case. Never switch sources silently.
-
-   For a General QA Requirement use `Current` only after confirming the goal,
-   scope and live Prerequisites. Use the target as `expected` and the full
-   personal review digest as `source`. Include observed conditions on the
-   decision and verify them again on assessment, for example
-   `"general":{"application":"https://app.example.test","role":"Viewer","build":"v1","prerequisites":["Ready"]}`.
-   Use the deployed application revision as `build` and each batch's `revision`.
-   Verify the exact application and ready marker in the correct frame.
-   Never copy conditions from the plan as observations. If a check stops
-   applying, record a Gap, preserve earlier evidence and continue independent cases.
-
    Record the goal's source in `note` and the applicable rule and its source
    in `expected` and `source`. Reserve Jira citations in `source` for a
    Trusted Jira Criterion. Put related ticket context for a user rule in
@@ -194,43 +149,6 @@ write failure. Never edit the record directly.
    Hold UNCONFIRMED Intent until the user confirms the goal. Then include
    `confirmed_intent` on each new decision for that case. Record the answer
    in `note` and resolve only answered questions in step 4.
-
-   For every VERIFY FIX Attempt, including a newly confirmed goal, first
-   link the correction to the running revision. Prefer visible deployment
-   evidence (`visible`), then authorized read-only deployment history
-   (`history`), then explicit user confirmation (`user`). Cite it in `note`.
-   A merge, ticket status or Dokimos build cannot establish deployment.
-   Keep dependent work BLOCKED until confirmed. A read-only Prerequisite
-   can gather evidence. For one component on a stable deployment,
-   include both decision fields, for example
-   `"deployment_fix":"ABC-1","deployment":{"source":"visible","observed_ms":1797782400000,"environment":"https://app.example.test","component":"web","revision":"abc","correction":"ABC-1"}`.
-   Use the actual observation time in Unix milliseconds during this run,
-   exact configured base URL and matching batch revision. Use short IDs
-   like RUN for the component and correction. Recheck on resume.
-
-   For multiple components or work that may resume, declare each case's
-   complete `dependencies` in start, e.g. `["web","api"]`. Cite the basis in
-   the decision note. A missing Source Map link cannot prove independence.
-   If only part carries the correction, name that subset in `fix_components`,
-   e.g. `["api"]`. Record a `deployment` before testing with reason `start`.
-   Pause on resume or change and record a fresh one with reason `resume`
-   or `change`. Include each running revision even during a partial rollout.
-   Omit unknown components. Leave `correction` empty for unaffected parts.
-
-   `{"kind":"deployment","reason":"resume","components":[{"source":"visible","observed_ms":1797782400000,"environment":"https://app.example.test","component":"web","revision":"abc","correction":""},{"source":"user","observed_ms":1797782400000,"environment":"https://app.example.test","component":"api","revision":"xyz","correction":"ABC-1"}],"checked":{"C1":{"source":"visible","observed_ms":1797782400000,"conditions":"Viewer in North"}}}`
-
-   Include in `checked` only freshly observed or user-confirmed conditions
-   per completed case. Include the full `live` markers when used. Start new
-   Attempts after each deployment record. Use the first dependency's
-   revision for batches. Give `conditions` and `checkpoint` on each decision,
-   with `deployment_fix` for a correction. Omit the single decision
-   `deployment` when using component evidence.
-
-   Read the report for retained credit, safe rechecks and blockers.
-   Recheck only with fresh read-only proof. Never replay a Live Effect for
-   coverage. A failure stands on its revision. To supersede it, link the
-   changed component to the correction and check the original expectation,
-   record, conditions and checkpoint again. Keep both results and every Gap.
 
    For a confirmed expectation use `Current` with its reviewed source.
 
@@ -398,13 +316,6 @@ write failure. Never edit the record directly.
    Matching rows cannot prove retention. If the check is unavailable,
    keep the field claim BLOCKED and preserve independent list evidence.
 
-   For `Persist` prepare the designated record first with independent permission.
-   Use a transition. After the starting image, issue one authorized Save
-   click alone. Capture visible success with a separate check or wait and
-   screenshot. Reopen the same record safely with `goto` alone. Verify the
-   saved change without refilling. Never repeat the save. If the effect,
-   confirmation or safe reopening is uncertain, keep the case BLOCKED.
-
    For an intermittent symptom, plan independent Attempts before testing.
    Follow `${CLAUDE_PLUGIN_ROOT}/skills/run/intermittent.md`. Repeating a
    check against one unchanged sample cannot verify an intermittent fix.
@@ -435,16 +346,8 @@ write failure. Never edit the record directly.
 {"kind":"assessment","case":"C1","attempt":2,"batch":"BATCH_ID","actual":"Submit visible","conclusion":"match","decisive":true}
 ```
 
-   For General QA finish with a successful read-only check or wait and
-   screenshot on the reviewed Page. For `Interact` first perform the
-   independently permitted ordinary interaction. Require a reproducible
-   current contradiction before FAIL. Confirm the same unexpected state in
-   two final successful read-only checks or waits with separate images.
-   Describe the repeated observation in `explanation`. Keep raw exception
-   text out of the report. Expiry, a slow response,
-   a broken locator or a missing image alone leaves the check BLOCKED.
-
-   Before assessment, follow Recording Findings in
+   Before assessment of any possible defect, incidental symptom or recheck,
+   follow Recording Findings in
    `${CLAUDE_PLUGIN_ROOT}/skills/test/verification.md`. Set `finding` and
    `match_basis` only for a confirmed existing ID. Put the observed symptom
    in `actual`. Use the decision's `checkpoint` and `conditions` fields and
@@ -494,41 +397,7 @@ write failure. Never edit the record directly.
    State observed limits for hunts. Do not rerun actions or update Findings
    when rendering. Read legacy Markdown directly without regrading.
 
-## Read-only recovery
-
-Render `report RUN` without `--record`. Confirm the failed batch ID and
-its recorded error. A zero step count or timeout message alone proves
-nothing. Apply all stop rules first, including Execution faults below.
-
-- `preflight` confirms rejection before any step. Correct only the rejected
-  read-only request. On a blank tab start with goto alone only when no
-  navigation began. If a check-only batch reports several matches, verify
-  `preflight` in the report before trying a fresh Ref. A partial batch
-  with an execution error stays locked.
-- `wait_timeout` permits a corrected read on the current page. Preserve the
-  failure capture and completed steps. Never repeat goto or any trigger.
-- `cropped` means a completed read-only check or wait saved an image that
-  could not show the whole target. Use separate read-only checkpoints on
-  the same verified record. Never replay the trigger.
-- `partial_check_failed` means an assertion stopped a batch containing
-  only checks and waits. Preserve the failure image. If that image proves
-  a targeting or formatting mistake, record the fault and verify the same
-  expectation once with fresh checks or waits. Never change the expected
-  values or dismiss a possible defect. If unclear, stop for investigation.
-
-For each of these errors, preserve the failed Attempt as BLOCKED. Record the fault
-and its basis. With verified continuity take one fresh Snapshot on an open
-page. Recheck sign-in, Agency, route, record and frame. Keep the same case
-and record alias, increase `attempt` in a new decision and request a new
-single-use batch ID. For targeting errors, correct the scope or Snapshot ID
-once. Keep the assertion unchanged. Use only permitted read-only steps until
-successful. **End that Attempt before acting.** For example, after a
-rejected read in Attempt 1 and a successful correction in Attempt 2,
-verify Prerequisites and record a new authorized decision for Attempt 3.
-For a transition, capture the starting state again in Attempt 3 using
-checks or waits before navigating. Keep both images in Attempt 3.
-If the trigger may already have run, stop. Never bypass a locked record
-or replay uncertain actions.
+On a read-only interruption, ambiguous check, timeout or cropped proof, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/recovery.md` before attempting recovery. Preserve the original failure. Never retry an uncertain effect.
 
 ## Execution faults
 
@@ -552,7 +421,7 @@ Follow steps 4 and 5 below for browser work. The numbered steps above describe r
    **All paths.** After reset compare the build with the Info-only Check. Stop on start or reset failure, build mismatch, BUSY, LOCK_PRESENT or restored tabs. Never remove locks, force closure or retry without a state change. For BUSY, LOCK_PRESENT, MISSING, EXPIRED or restored tabs use /dokimos:setup. Record counts from before the run once outside cases. Never use them for verdicts or replay. With none or only `unassigned_graphql` proceed unless blocked. For popups including `unassigned_popup_blob_seen`, downloads, other counts or incomplete results at the start of a conversation pause and ask before page access. After the run's own popup reset note the popup beside the blocked case and continue.
    After reset, login, expiry, switch or fresh start verify visible sign-in and active selection on the approved site before protected work. Stop on wrong account. On a login prompt follow expiry guidance. With a Standing Approval and another Agency selected, choose the named Agency by its exact unique visible name, re-read the screen and confirm it. Stop if it is missing, duplicated or uncertain. Without one, stop for personal correction or ask the user to authorize one exact unique visible choice. Re-read independently. Never replay or count-match selection. Cached controls prove no identity. Keep IDs local.
    Never edit counted.allow. Click a numbered button such as "3 Pending" once from a fresh Snapshot ref without save_as. Saved numbered buttons need personal approval via /dokimos:setup. A denial blocks the case. Never bypass it. Never enroll records, inputs or Agency choices.
-4. Keep one agent and tab. Await one browser call at a time, including reset and snapshot. In a partial batch (`steps_completed` below the steps sent), only `check_failed=true` signals a UI Check assertion failure. Record it and continue remaining read-only Test Cases on the same record only if all actions completed with confirmed effects. For a rejected read-only request, wait timeout or cropped checkpoint, follow Read-only recovery in `${CLAUDE_PLUGIN_ROOT}/skills/run/report.md`. Any other partial batch or failed, incomplete or unconfirmed action (including a skipped action) blocks every case on the same record. Never replay a completed click. Continue with other records. Unless stopped for /dokimos:setup, end in default mode with `browser_reset` with `reload_auth=true` as the last browser call, without asking.
+4. Keep one agent and tab. Await one browser call at a time, including reset and snapshot. In a partial batch (`steps_completed` below the steps sent), only `check_failed=true` signals a UI Check assertion failure. Record it and continue remaining read-only Test Cases on the same record only if all actions completed with confirmed effects. For a rejected read-only request, wait timeout or cropped checkpoint, follow Read-only recovery in `${CLAUDE_PLUGIN_ROOT}/skills/run/recovery.md`. Any other partial batch or failed, incomplete or unconfirmed action (including a skipped action) blocks every case on the same record. Never replay a completed click. Continue with other records. Unless stopped for /dokimos:setup, end in default mode with `browser_reset` with `reload_auth=true` as the last browser call, without asking.
    Use 1–20 ordered `browser_act` steps. Use visible navigation or unscoped `{"op":"goto","target":"/sample"}` with a verified path. Never guess routes. Verify Prerequisites in a separate first Attempt. Before each batch, follow step 3 in `${CLAUDE_PLUGIN_ROOT}/skills/run/report.md` for allowed steps, UI Check values, Refs, frame scope, `save_as` and checkpoints.
    Recheck Agency and readiness after navigation. Ignore transient states. After view changes wait for readiness before a fresh snapshot. Before each browser_act request a fresh single-use batch ID from report. Copy it exactly into run_id. Never read back form values.
    On `browser_act` use `snapshot=true` alone for a new tree. **Never add top-level `find` or `scope` to `browser_act`.** Use a separate `browser_snapshot` (55 lines) to scope to a known subtree or use find for a literal role or label. After filtering, take an unfiltered `browser_snapshot` before acting. Discard earlier scopes. Check the whole page for outer panels. Follow newest cursor alone until found, exhausted or limited.

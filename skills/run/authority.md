@@ -1,0 +1,40 @@
+# Current rule sources and General QA
+
+   For a Trusted Jira Criterion use the exact issue key as `start.ticket`
+   and the text after the closing bracket as the case's sole criterion
+   and `expected`. Copy the complete bracket contents, without brackets,
+   into `source`, including both sources when shown and the final digest.
+   Check for conflicts and changes in meaning as in Goals and rules before
+   recording `Current`. A pasted line, comment or saved citation cannot
+   establish trust. Verify `authorized` separately for every Live Effect.
+   Dokimos checks the live issue and personal grants again on each decision,
+   batch request and assessment. A Jira refusal issues no batch. Record the
+   Gap, continue independent cases and never replay a change. Review changed
+   evidence before using a fresh citation for an unaffected case. Preserve
+   a changed rule as a Stale Case. Never switch sources silently.
+
+   For a General QA Requirement use `Current` only after confirming the goal,
+   scope and live Prerequisites. Use the target as `expected` and the full
+   personal review digest as `source`. Include observed conditions on the
+   decision and verify them again on assessment, for example
+   `"general":{"application":"https://app.example.test","role":"Viewer","build":"v1","prerequisites":["Ready"]}`.
+   Use the deployed application revision as `build` and each batch's `revision`.
+   Verify the exact application and ready marker in the correct frame.
+   Never copy conditions from the plan as observations. If a check stops
+   applying, record a Gap, preserve earlier evidence and continue independent cases.
+
+   For `Persist` prepare the designated record first with independent permission.
+   Use a transition. After the starting image, issue one authorized Save
+   click alone. Capture visible success with a separate check or wait and
+   screenshot. Reopen the same record safely with `goto` alone. Verify the
+   saved change without refilling. Never repeat the save. If the effect,
+   confirmation or safe reopening is uncertain, keep the case BLOCKED.
+
+   For General QA finish with a successful read-only check or wait and
+   screenshot on the reviewed Page. For `Interact` first perform the
+   independently permitted ordinary interaction. Require a reproducible
+   current contradiction before FAIL. Confirm the same unexpected state in
+   two final successful read-only checks or waits with separate images.
+   Describe the repeated observation in `explanation`. Keep raw exception
+   text out of the report. Expiry, a slow response,
+   a broken locator or a missing image alone leaves the check BLOCKED.

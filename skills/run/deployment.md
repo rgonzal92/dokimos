@@ -1,0 +1,38 @@
+# Deployment Evidence and changes
+
+   For every VERIFY FIX Attempt, including a newly confirmed goal, first
+   link the correction to the running revision. Prefer visible deployment
+   evidence (`visible`), then authorized read-only deployment history
+   (`history`), then explicit user confirmation (`user`). Cite it in `note`.
+   A merge, ticket status or Dokimos build cannot establish deployment.
+   Keep dependent work BLOCKED until confirmed. A read-only Prerequisite
+   can gather evidence. For one component on a stable deployment,
+   include both decision fields, for example
+   `"deployment_fix":"ABC-1","deployment":{"source":"visible","observed_ms":1797782400000,"environment":"https://app.example.test","component":"web","revision":"abc","correction":"ABC-1"}`.
+   Use the actual observation time in Unix milliseconds during this run,
+   exact configured base URL and matching batch revision. Use short IDs
+   like RUN for the component and correction. Recheck on resume.
+
+   For multiple components or work that may resume, declare each case's
+   complete `dependencies` in start, e.g. `["web","api"]`. Cite the basis in
+   the decision note. A missing Source Map link cannot prove independence.
+   If only part carries the correction, name that subset in `fix_components`,
+   e.g. `["api"]`. Record a `deployment` before testing with reason `start`.
+   Pause on resume or change and record a fresh one with reason `resume`
+   or `change`. Include each running revision even during a partial rollout.
+   Omit unknown components. Leave `correction` empty for unaffected parts.
+
+   `{"kind":"deployment","reason":"resume","components":[{"source":"visible","observed_ms":1797782400000,"environment":"https://app.example.test","component":"web","revision":"abc","correction":""},{"source":"user","observed_ms":1797782400000,"environment":"https://app.example.test","component":"api","revision":"xyz","correction":"ABC-1"}],"checked":{"C1":{"source":"visible","observed_ms":1797782400000,"conditions":"Viewer in North"}}}`
+
+   Include in `checked` only freshly observed or user-confirmed conditions
+   per completed case. Include the full `live` markers when used. Start new
+   Attempts after each deployment record. Use the first dependency's
+   revision for batches. Give `conditions` and `checkpoint` on each decision,
+   with `deployment_fix` for a correction. Omit the single decision
+   `deployment` when using component evidence.
+
+   Read the report for retained credit, safe rechecks and blockers.
+   Recheck only with fresh read-only proof. Never replay a Live Effect for
+   coverage. A failure stands on its revision. To supersede it, link the
+   changed component to the correction and check the original expectation,
+   record, conditions and checkpoint again. Keep both results and every Gap.

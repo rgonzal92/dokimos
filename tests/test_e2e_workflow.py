@@ -12,6 +12,7 @@ from dokimos import __version__
 from dokimos.surface.mcp_server import TOOLS
 from mcp_client import launch
 from sample_code import command, workspace
+from skill_guides import guide_text
 from synthetic_app import snapshot_id_of
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,7 +28,7 @@ def skill_text(name: str) -> str:
     if name in PLANNERS:
         reference = "Read and follow Generator research in `${CLAUDE_PLUGIN_ROOT}/skills/run/plan-format.md`."
         assert reference in _step(text, 1)
-        guide = (skills / "run/plan-format.md").read_text()
+        guide = guide_text(skills / "run/plan-format.md")
         research = guide.split("## Generator research\n", 1)[1].split("\n## ", 1)[0]
         text = text.replace(reference, research.strip())
     if name in ("run", "bug-hunt"):
@@ -38,7 +39,7 @@ def skill_text(name: str) -> str:
         )
         assert text.count(reference) == 1
         assert text.index("\n3. Use staging only.") < text.index(reference) < text.index("\n6. ")
-        guide = (skills / "run/report.md").read_text()
+        guide = guide_text(skills / "run/report.md")
         safety = guide.split("## Browser safety and evidence\n", 1)[1].split("\n## ", 1)[0]
         text = text.replace(reference, safety.rstrip())
     return text
@@ -545,7 +546,7 @@ def test_research_before_browser_use(skill: str) -> None:
     assert "Use save_as on the next safe" not in text
     assert "ordinary read-only search" not in text and "`burst=true` grants no permission" in text
     assert "Before each batch, follow step 3 in `${CLAUDE_PLUGIN_ROOT}/skills/run/report.md`" in text
-    shared = " ".join((ROOT / "skills/run/report.md").read_text().split())
+    shared = " ".join(guide_text(ROOT / "skills/run/report.md").split())
     for rule in (
         'Set `"transition":true` on each case that compares before and after',
         "persistence across navigation",
@@ -690,7 +691,7 @@ def test_ask_once_at_end() -> None:
             "build or version mismatch or report-saving problems. Apply Execution faults in "
             "`${CLAUDE_PLUGIN_ROOT}/skills/run/report.md`"
         )
-        shared = (ROOT / "skills/run/report.md").read_text()
+        shared = guide_text(ROOT / "skills/run/report.md")
         assert (
             "Stop after three consecutive distinct "
             "cases blocked by the same confirmed automation or environment problem."
@@ -727,7 +728,7 @@ def test_ask_once_at_end() -> None:
 
 
 def test_browser_case_selection() -> None:
-    plan = (ROOT / "skills/run/plan-format.md").read_text()
+    plan = guide_text(ROOT / "skills/run/plan-format.md")
     cases, outside = plan.split("**Outside browser.**")
     assert "Existing Tests" in outside and "automation" in outside
     assert (
@@ -751,7 +752,7 @@ def test_browser_case_selection() -> None:
 
 
 def test_plan_handoff() -> None:
-    plan = (ROOT / "skills/run/plan-format.md").read_text()
+    plan = guide_text(ROOT / "skills/run/plan-format.md")
     header = plan.split("2. **Prerequisites.**")[0]
     assert "doctor" not in plan.lower()
     for field in ("Context Packet footer", "`saved=`", "`version=`", "`build=`"):
@@ -805,7 +806,7 @@ def test_plan_handoff() -> None:
 
 
 def test_verification_reference() -> None:
-    guide = (ROOT / "skills/test/verification.md").read_text()
+    guide = guide_text(ROOT / "skills/test/verification.md")
     field = guide.split("## Optional number field check")[1]
     before, fallback = field.split("Only on build mismatch or tool error")
     assert "consent" in before and "doctor" in before and "info_only=true alone" in before
@@ -1203,7 +1204,7 @@ def test_skills_capitalize_glossary_terms() -> None:
 
 def test_user_goals_and_rules_apply_before_suggestions_or_case_selection() -> None:
     skills = ROOT / "skills"
-    plan = " ".join((skills / "run/plan-format.md").read_text().split())
+    plan = " ".join(guide_text(skills / "run/plan-format.md").split())
     assert "explicit goals and rules from the current conversation" in plan
     assert "only to the cases it covers in this run" in plan
     assert "Never infer either from Jira, saved attribution or implementation" in plan
@@ -1218,8 +1219,8 @@ def test_user_goals_and_rules_apply_before_suggestions_or_case_selection() -> No
 
 
 def test_commands_apply_risk_selection_before_saving_or_running(tmp_path: Path) -> None:
-    guide = (ROOT / "skills/run/plan-format.md").read_text()
-    verification = (ROOT / "skills/test/verification.md").read_text()
+    guide = guide_text(ROOT / "skills/run/plan-format.md")
+    verification = guide_text(ROOT / "skills/test/verification.md")
     for name in (*PLANNERS, "bug-hunt"):
         selection = _step(skill_text(name), 2)
         assert "Risk selection" in selection and "Existing Tests" in selection
@@ -1240,7 +1241,7 @@ def test_commands_apply_risk_selection_before_saving_or_running(tmp_path: Path) 
 
 
 def test_case_intent_and_comparison_evidence() -> None:
-    plan = (ROOT / "skills/run/plan-format.md").read_text()
+    plan = guide_text(ROOT / "skills/run/plan-format.md")
     run = skill_text("run")
     for goal in ("REPRODUCE", "VERIFY FIX", "CHECK BEHAVIOR", "UNCONFIRMED"):
         assert goal in plan and goal in run
@@ -1259,7 +1260,7 @@ def test_ticket_planning_checks_for_missing_views_before_selecting_cases() -> No
     skills = ROOT / "skills"
     shortcut = skill_text("test")
     planner = skill_text("generate-regression")
-    guide = (skills / "test/verification.md").read_text().split("## Missing ticket screens", 1)[1]
+    guide = guide_text(skills / "test/verification.md").split("## Missing ticket screens", 1)[1]
     assert "follow it for this ticket" in shortcut
     assert planner.index("compare each named screen and critical behavior") < planner.index(
         "Rank all Test Cases"
@@ -1278,7 +1279,7 @@ def test_ticket_planning_checks_for_missing_views_before_selecting_cases() -> No
 
 def test_investigation_continues_only_a_named_gap_within_the_shared_limits() -> None:
     skills = ROOT / "skills"
-    guide = " ".join((skills / "test/verification.md").read_text().split())
+    guide = " ".join(guide_text(skills / "test/verification.md").split())
     for phrase in (
         "one shared budget",
         "5 lookups",
@@ -1295,3 +1296,51 @@ def test_investigation_continues_only_a_named_gap_within_the_shared_limits() -> 
     for skill in ("impact", "explain"):
         rule = skill_text(skill)
         assert "--after" in rule and "Generation" in rule and "verification.md" in rule
+
+
+@pytest.mark.parametrize(
+    ("file", "condition", "target", "before"),
+    [
+        ("run/plan-format", "For a generator", "run/authoring", "## Risk Priority"),
+        (
+            "run/plan-format",
+            "For mixed goals, uncertain duplicates or expansion",
+            "run/preview",
+            "Never preview a standalone",
+        ),
+        ("run/report", "For protected cases", "run/protected", "2. Record each Attempt"),
+        (
+            "run/report",
+            "For a Trusted Jira Criterion or General QA Requirement",
+            "run/authority",
+            "2. Record each Attempt",
+        ),
+        ("run/report", "For VERIFY FIX", "run/deployment", "2. Record each Attempt"),
+        ("run/report", "On a read-only interruption", "run/recovery", "## Execution faults"),
+        ("test/verification", "For a suspected defect", "test/recording", "## Saved evidence"),
+        ("test/verification", "For relevant media", "test/attachments", "A fresh attributable toast"),
+        (
+            "test/verification",
+            "For an optional numeric check",
+            "test/number",
+            "Use the shared report command",
+        ),
+    ],
+)
+def test_guidance_is_reachable_before_dependent_work(
+    file: str, condition: str, target: str, before: str, tmp_path: Path
+) -> None:
+    from skill_guides import READ
+
+    root = ROOT / "skills"
+    path = root / (file + ".md")
+    guide = path.read_text()
+    (link,) = [m for m in READ.finditer(guide) if m[1] == target + ".md"]
+    assert guide.index(condition) < link.start() < guide.index(before, guide.index(condition))
+    assert (root / link[1]).read_text().strip()
+    assert "unavailable" in guide and "stop" in guide
+    missing = tmp_path / (file + ".md")
+    missing.parent.mkdir()
+    missing.write_text(link[0])
+    with pytest.raises(FileNotFoundError):
+        guide_text(missing)
