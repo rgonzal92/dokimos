@@ -164,23 +164,23 @@ def test_working_budget(tmp_path: Path, base: str) -> None:
     put(tmp_path, "lib/ignored.py", "pass\n")
     put(tmp_path, "hooks/new.py", '"""Notes."""\npass\npass\n')
     (tmp_path / SERVER).unlink()
-    assert "3 / 19,000 (18,997 remaining)" in check(tmp_path / "lib", "--working-tree")
+    assert "3 / 20,000 (19,997 remaining)" in check(tmp_path / "lib", "--working-tree")
     check(tmp_path, "--working-tree", base, error="omit commit")
-    put(tmp_path, "hooks/new.py", "pass\n" * 18_999)
-    assert "19,000 / 19,000 (0 remaining)" in check(tmp_path, "--working-tree")
-    put(tmp_path, "hooks/new.py", "pass\n" * 19_000)
+    put(tmp_path, "hooks/new.py", "pass\n" * 19_999)
+    assert "20,000 / 20,000 (0 remaining)" in check(tmp_path, "--working-tree")
+    put(tmp_path, "hooks/new.py", "pass\n" * 20_000)
     check(tmp_path, "--working-tree", error="line limit")
 
 
 def test_production_growth(tmp_path: Path, base: str) -> None:
     version(tmp_path, "0.1.10")
-    put(tmp_path, "hooks/extra.py", '   # comment\n\n"""Hook notes."""\n' + "pass\n" * 18_998)
+    put(tmp_path, "hooks/extra.py", '   # comment\n\n"""Hook notes."""\n' + "pass\n" * 19_998)
     put(tmp_path, "tests/example.py", "pass\n")
     at_limit = commit(tmp_path)
     put(tmp_path, SERVER, "pass\npass\n")
     over_limit = commit(tmp_path)
     result = check(tmp_path / "tests", base, at_limit)
-    assert "Production lines 19,000 / 19,000 (+18,998)" in result
+    assert "Production lines 20,000 / 20,000 (+19,998)" in result
     check(tmp_path, base, over_limit, error="line limit")
 
 
