@@ -1,5 +1,7 @@
 """Resolve one opening item at a time. Only new appends need current authority."""
 
+from collections import Counter
+
 from dokimos.core import SettingsError
 from dokimos.core.grading import current_revision, outcome
 from dokimos.core.run_events import Assessment, Batch, Decision, Event, Review, Start
@@ -10,6 +12,7 @@ def items(start: Start) -> dict[str, str]:
         f"{prefix}{i}": text
         for prefix, entries in (("g", start.gaps), ("q", start.questions))
         for i, text in enumerate(entries, 1)
+        if f"{prefix}{i}" not in start.advisories
     }
 
 
@@ -29,6 +32,20 @@ def states(opening: dict[str, str], events: list[Event]) -> dict[str, int]:
 
 
 def check_scope(start: Start) -> None:
+    if start.advisories:
+        required = set(start.criteria + start.pages + start.questions)
+        required.update(p for c in start.cases for p in c.prerequisites)
+
+        def normalize(text: str) -> str:
+            return " ".join(text.casefold().split())
+
+        counts = Counter(map(normalize, start.gaps))
+        counts.update(map(normalize, required))
+        indexed = {f"g{i}": text for i, text in enumerate(start.gaps, 1)}
+        for key in start.advisories:
+            text = indexed.get(key, "")
+            if not text.strip() or not text.isprintable() or counts[normalize(text)] != 1:
+                raise SettingsError("Use a distinct, non-required gap ID for each advisory.")
     opening = items(start)
     if start.observations.keys() & start.requirements.keys():
         raise ValueError
@@ -93,10 +110,11 @@ def reassess(start: Start, events: list[Event], batch: Batch) -> None:
                 raise SettingsError("Reassess the corrected requirement in a new decision.")
 
 
-def next_steps(start: Start, events: list[Event], uncovered: list[str]) -> list[str]:
+def next_steps(start: Start, events: list[Event], uncovered: list[str], results: dict[str, str]) -> list[str]:
     opening = items(start)
     state = states(opening, events)
     pending = []
+    batches = {e.case: e.batch for e in events if isinstance(e, Assessment)}
     for key, position in state.items():
         if position > 0:
             continue
@@ -104,6 +122,8 @@ def next_steps(start: Start, events: list[Event], uncovered: list[str]) -> list[
         label = f"{key} ({case})" if case else key
         if position < 0:
             label += f" after {-position}"
+        elif case and key in start.observations and results.get(case) == "PASS":
+            label += f" verify observation against {batches[case]}"
         pending.append(label)
     steps = []
     if pending:

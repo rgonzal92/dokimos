@@ -48,9 +48,16 @@ fresh Case Evidence verifies the fix and every other required check passes.
 Show both the original failure and the verified correction.
 
 A ticket PASS requires at least one eligible check, passing evidence for
-every required check and no unresolved Gaps. If neither PASS nor FAIL is
+every required check and no unresolved required Gaps. If neither PASS nor FAIL is
 established, the ticket is BLOCKED. An Exclusion needs evidence and adds
 no coverage. A Hunt Result describes only the exploration performed.
+
+Starting with 0.1.78, a run can label an opening Gap as an advisory about
+mapping, automation or a tentative lead outside the requested behavior.
+The journal keeps its text and position. An advisory grants no credit,
+cannot resolve a question or observation and cannot remove a declared
+page or criterion. Older and unclassified gaps still block. Classify at
+the start so later results cannot change the scope to earn a pass.
 
 One Finding can explain multiple failed Test Cases. A focused recheck can
 pass while that Finding remains active because other affected behaviors

@@ -550,7 +550,10 @@ def test_research_before_browser_use(skill: str) -> None:
     for rule in (
         'Set `"transition":true` on each case that compares before and after',
         "persistence across navigation",
-        "Every entry in `gaps` or `questions` blocks the whole run",
+        "Every question and every unclassified gap blocks the whole run",
+        '"advisories":{"g1":"automation","g2":"mapping","g3":"lead"}',
+        "Never classify a missing rule, permission, prerequisite or required check as advisory",
+        "Verify the exact fact before resolving",
         "verify the displayed condition in both images",
         "A displayed condition cannot prove a saved setting",
         "Never downgrade a protected case",
@@ -780,6 +783,7 @@ def test_plan_handoff() -> None:
     test = skill_text("test")
     assert "unless a rule asks for one" not in test and "one question at the end" in test
     planning = _step(test, 3)
+    assert "one transition case" in planning and "independent requirements" in planning
     assert "Ask nothing during planning" in planning and "Skip its question after saving" in planning
     assert "The run's end question lists every UNCONFIRMED suggestion" in planning
     assert (
@@ -823,6 +827,8 @@ def test_verification_reference() -> None:
         "incomplete Git comparisons, missing history and Workspace warnings",
         "keyword-only matches tentative",
         "shared-only lead",
+        "Keep tentative leads out of required Pages",
+        "automation advisory",
         "a case ID, a cited Exclusion or an explicit Gap",
         "Missing history, low rank and clipping",
         "confirmed rule or prerequisite",

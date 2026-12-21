@@ -2009,6 +2009,7 @@ async def test_review_clears_only_explained_activity(
         record(dict(kind="review", resolved=gaps[:1], evidence="Fixture issued one startup query"), run) == 0
     )
     assert "Execution Scope BLOCKED" in render()
+    assert f"g1 (C1) verify observation against {token}" in render()
     assert record(answer, run) == 0
     text = render()
     assert "Execution Scope PASS" in text and "PASS 2" in text
@@ -4953,3 +4954,34 @@ async def test_frost_redirect(app: Harness, capsys: pytest.CaptureFixture[str]) 
     assert main(argv=["report", "frost"]) == 0
     text = capsys.readouterr().out
     assert "auth_navigation" in text and "## C0 BLOCKED" in text and "Uncertain action" not in text
+
+
+@pytest.mark.parametrize("command", ["run", "test", "bug-hunt"])
+async def test_advisory_scope(app: Harness, capsys: pytest.CaptureFixture[str], command: str) -> None:
+    from dokimos.surface.cli import main
+    from test_report import issue, record, start
+
+    case = dict(id="C0", intent="CHECK BEHAVIOR", criteria=["Spindle"], pages=["/loom"], prerequisites=[])
+    scope = start(command) | dict(criteria=["Spindle"], pages=["/loom"], cases=[case], selected=["C0"])
+    notes = ["Spare links omitted", "Thread tests unknown", "Shared banner on /skein"]
+    scope.update(gaps=notes, advisories={"g1": "mapping", "g2": "automation", "g3": "lead"})
+    assert record(scope) == 0
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("<button>Spindle</button>")
+    token = issue(capsys, expected="Spindle visible")
+    result = await app.act([Step("check", "role:button:Spindle", "visible")], run_id=token, screenshot=True)
+    assert result.ok and result.screenshot_path
+    claim = dict(kind="assessment", case="C0", attempt=1, actual="Spindle visible", batch=token)
+    assert record(claim | dict(decisive=True, conclusion="match")) == 0
+    assert main(argv=["report", "trial"]) == 0
+    text = capsys.readouterr().out
+    assert "## C0 PASS" in text and "Advisories" in text and all(note in text for note in notes)
+    assert "Open items" not in text and "Questions and Gaps" not in text and "uncovered" not in text
+    assert {
+        "run": "Execution Scope PASS",
+        "test": "Ticket verdict PASS",
+        "bug-hunt": "Hunt Result No confirmed defects found",
+    }[command] in text
+    Path(result.screenshot_path).unlink()
+    assert main(argv=["report", "trial"]) == 0
+    assert "## C0 BLOCKED" in capsys.readouterr().out

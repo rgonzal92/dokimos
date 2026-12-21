@@ -180,10 +180,10 @@ def validate_review(events: list[Event], event: Review | Rollout) -> None:
         if not unique(event.acknowledged) <= set(observations):
             raise SettingsError("Only non-blocking observations can be acknowledged.")
     elif event.resolved:
-        known = events[0].questions + events[0].gaps + gaps(events[0], events)
+        known = set(_resolutions.items(events[0]).values()).union(gaps(events[0], events))
         if not event.evidence.strip():
             raise SettingsError("Review evidence is required.")
-        if len(set(event.resolved)) != len(event.resolved) or not set(event.resolved) <= set(known):
+        if len(set(event.resolved)) != len(event.resolved) or not set(event.resolved) <= known:
             raise SettingsError(
                 "Invalid resolved list. Copy each open gap exactly once. "
                 "Uncertain actions cannot be cleared by review. See recovery.md."

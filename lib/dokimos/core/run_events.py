@@ -50,6 +50,7 @@ class Start(msgspec.Struct, tag="start", tag_field="kind", forbid_unknown_fields
     requirements: dict[str, str] = {}
 
     scoped: bool = False
+    advisories: dict[str, Literal["mapping", "automation", "lead"]] = {}
 
     def scope(self) -> dict[str, dict[str, list[str]]]:
         """Link claims and Pages to the selected checks, including unassigned ticket work."""

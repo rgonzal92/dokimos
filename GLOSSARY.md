@@ -75,6 +75,10 @@ never a verdict. _Avoid_: technical lead, unverified lead, link
 offline root or a case with no sourced rule. A Gap never counts as a pass. An
 unresolved warning is one kind of Gap.
 
+**Advisory**: A Gap about mapping, a tentative lead or automation coverage
+that cannot affect the requested check. It remains visible without giving
+credit or blocking independent proof. An unclassified Gap still blocks.
+
 **Exclusion**: A candidate check or dependency shown by cited evidence to
 fall outside the requested scope. Uncertain relevance remains a **Gap**.
 
