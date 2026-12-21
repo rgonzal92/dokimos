@@ -975,9 +975,17 @@ def test_debrief_contract() -> None:
         "no dokimos issues identified",
     ):
         assert rule in rules
+    assert "questions for the work agent" not in template.lower() and "manual relay" not in template.lower()
     headings = re.findall(r"^\s*(\w+) — ", template, re.MULTILINE)
     assert headings == ["Environment", "Session", "Coverage", "Expected", "Actual", "Reproduce", "Workaround"]
-    for item in ("impact", "frequency", "investigate", "regression tests", "questions", "do not change code"):
+    for item in (
+        "impact",
+        "frequency",
+        "investigate",
+        "regression tests",
+        "give me a plan",
+        "do not change code",
+    ):
         assert item in template.lower()
 
 
@@ -1052,7 +1060,6 @@ def test_audit_contract() -> None:
     for part in (
         "do not change code",
         "regression tests",
-        "manual relay",
         "coverage",
         "run evidence",
         "frequency",
@@ -1062,6 +1069,8 @@ def test_audit_contract() -> None:
         "workaround",
     ):
         assert part in template.lower()
+
+    assert "questions for the work agent" not in template.lower() and "manual relay" not in template.lower()
 
 
 def _ref(snapshot: str, label: str) -> str:

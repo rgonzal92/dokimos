@@ -5,7 +5,6 @@ import time
 from collections import Counter, deque
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from typing import Any
 from urllib.parse import urlsplit
@@ -13,6 +12,7 @@ from weakref import WeakSet
 
 from playwright import async_api as pw
 
+from dokimos.browser import _diagnostics as diag
 from dokimos.browser.auth import sign_in_url
 from dokimos.core.config import App
 from dokimos.core.sanitize import fence
@@ -24,29 +24,9 @@ def _endpoint(request: pw.Request) -> str:
     return "endpoint " + fingerprint(request.method, url.scheme, url.hostname, url.port, url.path)[:12]
 
 
-def _graphql_errors(body: object) -> int | None:
-    items = body if isinstance(body, list) else [body]
-    errors = 0
-    for item in items:
-        if not isinstance(item, dict) or (item.get("data") is None and not item.get("errors")):
-            return None
-        if item.get("data") is not None and not isinstance(item["data"], dict):
-            return None
-        if not isinstance(item.get("errors", []), list):
-            return None
-        errors += len(item.get("errors", []))
-    return errors if items else None
-
-
 def activity_summary(counts: Mapping[str, int]) -> str:
     """Name each count of background activity in a stable order, as both browser hosts report it."""
     return " ".join(f"{kind}={n}" for kind, n in sorted(counts.items()))
-
-
-@dataclass
-class _Request:
-    graph: bool
-    responded: bool = False
 
 
 class Monitor:
@@ -68,12 +48,14 @@ class Monitor:
         self._errors: deque[str] = deque(maxlen=30)
         self._pending: set[pw.Request] = set()
         self._owned: WeakSet[pw.Request] = WeakSet()
-        self._reading: set[pw.Request] = set()
+
         self._background: set[pw.Request] = set()
         self._loading_frames: set[pw.Frame] = set()
         self._documents: set[pw.Request] = set()
-        self._opening = False
-        self._active: dict[pw.Request, _Request] = {}
+        self._opening = self._loading_phase = False
+        self._active: dict[pw.Request, diag.RequestState] = {}
+        self.details = diag.Diagnostics()
+        self._reading: dict[pw.Request, diag.RequestState] = {}
         self._counts = self._empty()
         self._reasons: Counter[str] = Counter()
         self._unassigned: Counter[str] = Counter()
@@ -84,7 +66,7 @@ class Monitor:
         self._listeners: list[tuple[Any, Any]] = [
             ("console", self._console),
             ("dialog", self._dialog),
-            ("pageerror", lambda _: self._report("page", "pageerror")),
+            ("pageerror", self._page_error),
             ("request", self._start),
             ("requestfinished", self._end),
             ("requestfailed", self._end),
@@ -244,10 +226,48 @@ class Monitor:
         if text is not None:
             self._errors.append(fence(text, 3, 300))
 
+    def _phase(self) -> str:
+        if not self._executing:
+            return "background"
+        return "page load" if self._loading_phase else self.phase.split(",")[0]
+
+    def _collect(self, url: str) -> bool:
+        if not self._verify_401 or self.expired or not isinstance(url, str):
+            return False
+        return self.app.allowed(url) and not sign_in_url(url, self.app)
+
+    def _page_error(self, error: pw.Error) -> None:
+        self._report("page", "pageerror")
+        if self._collect(self._page.url):
+            self.details.add(
+                "page" if self._executing else "unassigned_page",
+                int(self._clock() * 1000),
+                self._phase(),
+                name=diag.label(error.name or "Error"),
+                message=diag.message(error.message),
+            )
+
+    def _network(self, request: pw.Request, state: diag.RequestState, reason: str, detail: str = "") -> None:
+        if not self._collect(request.url):
+            return
+        kind = "graphql" if state.graph else "http"
+        if request not in self._owned:
+            kind = "unassigned_" + kind
+        self.details.network(request, int(self._clock() * 1000), state, kind, reason, detail)
+
     def _console(self, message: pw.ConsoleMessage) -> None:
         # Chrome also logs HTTP failures, including ignored ones, without a URL.
         if message.type == "error" and not message.text.startswith("Failed to load resource:"):
             self._report("console", "console.error")
+            if self._collect(self._page.url):
+                self.details.add(
+                    "console" if self._executing else "unassigned_console",
+                    int(message.timestamp),
+                    self._phase(),
+                    type=message.type,
+                    message=diag.message(message.text),
+                    file=diag.filename(message.location.get("url", "")),
+                )
 
     def _child_document(self, request: pw.Request) -> bool:
         if request.resource_type != "document" or not self.app.allowed(request.url):
@@ -271,11 +291,12 @@ class Monitor:
         previous = request.redirected_from
         assigned = self._executing and (previous is None or previous in self._owned)
         if assigned:
+            self._loading_phase |= request.resource_type == "document"
             self._owned.add(request)
             if self._child_document(request):
                 self._documents.add(request)
                 self._changed.set()
-        self._active[request] = _Request(graph)
+        self._active[request] = diag.RequestState(graph, int(self._clock() * 1000), self._phase())
         if fetch:
             self._pending.add(request)
             if not assigned:
@@ -308,6 +329,8 @@ class Monitor:
             self._changed.set()
         if not state:
             return
+        if request.failure:
+            self._network(request, state, "transport failure", "")
         if state.graph:
             if request in self._owned and not state.responded:
                 self._reasons["failed"] += 1
@@ -340,34 +363,49 @@ class Monitor:
         if not (state := self._active.get(request)):
             return
         state.responded = True
+        state.status = response.status
         mime = response.headers.get("content-type", "").lower()
         if "text/event-stream" in mime:
             self._end(request)
         if response.status >= 500 or (first_party and response.status >= 400):
             self._http(request, response.status)
-        if request in self._owned and state.graph:
-            await self._read_graphql(response, mime)
+            if not state.graph:
+                self._network(request, state, "HTTP failure")
+        if state.graph:
+            if request not in self._owned and request not in self._background:
+                return
+            await self._read_graphql(response, mime, state)
 
-    async def _read_graphql(self, response: pw.Response, mime: str) -> None:
+    async def _read_graphql(self, response: pw.Response, mime: str, state: diag.RequestState) -> None:
         request = response.request
+        owned = request in self._owned
         if not mime.partition(";")[0].strip().endswith(("/json", "+json")):
-            self._reasons["unsupported_content"] += 1
+            self._network(request, state, "unsupported_content")
+            if owned:
+                self._reasons["unsupported_content"] += 1
             return
         counts = self._counts
-        self._reading.add(request)
+        self._reading[request] = state
+
         self._changed.set()
         try:
             body = await response.json()
         except (pw.Error, ValueError):
             if counts is self._counts:
-                self._reasons["unreadable_json"] += 1
+                self._network(request, state, "unreadable_json")
+                if owned:
+                    self._reasons["unreadable_json"] += 1
             return
         finally:
-            self._reading.discard(request)
+            self._reading.pop(request, None)
+
             self._changed.set()
         if counts is not self._counts:
             return
-        errors = _graphql_errors(body)
+        errors = diag.graphql_errors(body)
+        self._graph_detail(request, state, body, errors, owned)
+        if not owned:
+            return
         if errors is None:
             self._reasons["unexpected_shape"] += 1
             return
@@ -379,6 +417,14 @@ class Monitor:
                 f"GraphQL HTTP {response.status} {_endpoint(request)} ({errors} errors)",
                 errors,
             )
+
+    def _graph_detail(
+        self, request: pw.Request, state: diag.RequestState, body: object, errors: int | None, owned: bool
+    ) -> None:
+        if errors is None:
+            self._network(request, state, "unexpected_shape")
+        elif errors or not owned or state.status >= 400:
+            self._network(request, state, "errors" if errors else "response", " | ".join(diag.errors(body)))
 
     async def settle(self) -> None:
         start = self._now()
@@ -403,13 +449,13 @@ class Monitor:
             if (
                 self._documents
                 or self._popup_pending
-                or not self._owned.isdisjoint(self._pending | self._reading)
+                or not self._owned.isdisjoint(self._pending | self._reading.keys())
             ):
                 timeout = remaining
             else:
                 quiet_left = 0.05 - (now - max(start, self._last))
                 if quiet_left <= 0:
-                    self._opening = False
+                    self._opening = self._loading_phase = False
                     return
                 timeout = min(remaining, quiet_left)
             with suppress(TimeoutError):
@@ -421,7 +467,7 @@ class Monitor:
         self._executing = False
         self._loading_frames.clear()
         self._documents.clear()
-        self._opening = False
+        self._opening = self._loading_phase = False
         pending = 0
         for request in self._pending.intersection(self._owned):
             state = self._active[request]
@@ -431,7 +477,15 @@ class Monitor:
                 self._reasons["pending"] += 1
         if pending:
             self._counts["incomplete_requests"] = pending
-        self._reasons["reading"] = len(self._reading.intersection(self._owned))
+        self._reasons["reading"] = len(self._reading.keys() & self._owned)
+        for request in self._pending | self._reading.keys():
+            unfinished = self._active.get(request) or self._reading.get(request)
+            if unfinished:
+                self._network(
+                    request,
+                    unfinished,
+                    "reading at cutoff" if request in self._reading else "pending at cutoff",
+                )
         self._owned.clear()
         self._reasons["unknown"] = self._counts["graphql_incomplete"] - self._reasons.total()
         self._counts.update({f"incomplete_{key}": n for key, n in self._reasons.items() if n > 0})

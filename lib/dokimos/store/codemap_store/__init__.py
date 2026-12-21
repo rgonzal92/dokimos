@@ -135,6 +135,7 @@ class SyncBatch(msgspec.Struct):
     test_files: dict[str, dict[str, SpecStats]] = {}
     reused: int = 0
     delta_alias_clean: bool = True
+    limitations: dict[tuple[str, str], tuple[str, bool]] = {}
 
 
 class SyncCursor(msgspec.Struct, frozen=True):
@@ -205,7 +206,7 @@ class SyncSummary(msgspec.Struct, frozen=True):
     history: HistoryStatus
     top_churn_routes: tuple[tuple[str, int], ...]
     generation: str
-    incomplete: dict[str, int]
+    incomplete: dict[tuple[str, str], int]
 
 
 def _wrapper(name: str) -> str:
@@ -544,9 +545,8 @@ def sync_summary(conn: sqlite3.Connection, cfg: WorkspaceConfig) -> SyncSummary:
                  ORDER BY churn_30d DESC,route_pattern LIMIT 10"""
         routes = tuple((route, int(count)) for route, count in conn.execute(sql))
         warns = warnings(conn, (r.id for r in cfg.repos))
-        syntax = _read_meta_json(conn, "source:syntax", [], schema=list[tuple[str, str]])
         generation = db.meta(conn, _evidence.GENERATION)
-        incomplete = Counter(r for r, _ in syntax)
+        incomplete = _sources.limitations(conn)
         return SyncSummary(tuple(gaps), counts, warns, history_status(conn), routes, generation, incomplete)
 
 

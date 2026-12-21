@@ -25,17 +25,38 @@ class RepoState(msgspec.Struct, frozen=True):
         return key, self.root, self.role, self.head_sha, None if self.offline else saved
 
 
+def limitations(conn: sqlite3.Connection) -> dict[tuple[str, str], int]:
+    from collections import Counter
+
+    rows = store._read_meta_json(conn, "source:limitations", [], schema=list[tuple[str, str, str]])
+    return Counter((r, k) for r, _, k in rows)
+
+
 def save_inputs(conn: sqlite3.Connection, batch: "store.SyncBatch", stale: list[tuple[str]]) -> None:
     store._write_meta_json(conn, "source:ts-cache", batch.ts_cache)
     conn.executemany("DELETE FROM meta WHERE key=?", (("source:stat:" + r,) for (r,) in stale))
     for repo_id, stat_cache in batch.file_stats.items():
         store._write_meta_json(conn, "source:stat:" + repo_id, stat_cache)
-    files = store._read_meta_json(conn, "source:syntax", set(), schema=set[tuple[str, str]])
-    files.difference_update(batch.deleted_files)
+    previous = store._read_meta_json(conn, "source:limitations", [], schema=list[tuple[str, str, str]])
+    deleted = set(batch.deleted_files)
+    labels = {
+        "ambiguous project": "overlapping project configurations",
+        "unsupported project config": "unsupported project configuration",
+    }
+    files = {
+        (r, p, k)
+        for r, p, k in previous
+        if (r, p) not in deleted and not ((r, p) in batch.limitations and k in labels.values())
+    }
+    files.update((r, p, labels[k]) for (r, p), (k, _) in batch.limitations.items() if k in labels)
+    files.update((r, p, "parse errors") for (r, p), (_, broken) in batch.limitations.items() if broken)
     for file in batch.changes:
-        if any(s.issues or any(effect.has_unknown for effect in s.effects) for s in file.symbols):
-            files.add((file.repo, file.path))
-    store._write_meta_json(conn, "source:syntax", sorted(files))
+        if any(
+            set(s.issues) - labels.keys() or any(effect.has_unknown for effect in s.effects)
+            for s in file.symbols
+        ):
+            files.add((file.repo, file.path, "unsupported analysis"))
+    store._write_meta_json(conn, "source:limitations", sorted(files))
 
 
 def source_gaps(conn: sqlite3.Connection, cfg: WorkspaceConfig) -> dict[int, str]:

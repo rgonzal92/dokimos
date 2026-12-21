@@ -9,6 +9,7 @@ from typing import Any, NamedTuple
 from playwright.async_api import ElementHandle, Error, Frame, JSHandle, Locator, Page
 
 from dokimos.browser import _refs as refs
+from dokimos.browser._discovery import Discovery
 from dokimos.browser.field_state import FieldPin
 from dokimos.core.config import FieldRule
 from dokimos.core.models import Act, FieldState, MacroStep, opt_str
@@ -53,8 +54,13 @@ _FILL_PROBE = r"""(el, [value, pattern]) => {
 }"""
 
 
+class RejectedReference(ValueError):
+    pass
+
+
 class Snapshot:
     def __init__(self, page: Page, generations: Iterator[int]):
+        self.discovery = Discovery()
         self.page, self._generations = page, generations
         self._scrolls = 0
         self._fill_run: str | None = None
@@ -191,6 +197,8 @@ class Snapshot:
         self._cancelled, self._cursor = self._cursor, None
 
     def clear(self, reason: str = "frame navigated") -> None:
+        if reason != "tree replaced":
+            self.discovery = Discovery()
         self.release_pin()
         self._identity.clear()
         if self._generation:
@@ -230,8 +238,8 @@ class Snapshot:
             return ValueError(f"Invalid cursor ({reason}). Use newest cursor alone or take a new snapshot.")
         status = f"Current snapshot={self._generation or 'none'}."
         if current:
-            return ValueError(f"Unlisted token. {status} Use a listed ref or the scope beside iframe.")
-        return ValueError(f"Stale reference ({reason}). {status} Take a new snapshot.")
+            return RejectedReference(f"Unlisted token. {status} Use a listed ref or the scope beside iframe.")
+        return RejectedReference(f"Stale reference ({reason}). {status} Take a new snapshot.")
 
     async def qualify(self, cmd: Act) -> Act:
         cmd = refs.qualify(cmd)
@@ -267,7 +275,7 @@ class Snapshot:
             if ref not in self._frames and ref not in self._refs:
                 raise self._invalid(ref)
             if (raw in live or ref in required) and (raw not in live or live[raw] != self._identity.get(raw)):
-                raise ValueError(
+                raise RejectedReference(
                     f"Stale reference (changed). Current snapshot={self._generation}. Take a new snapshot."
                 )
 
@@ -349,14 +357,25 @@ class Snapshot:
         if not 1 <= cmd.max_lines <= 200:
             raise ValueError("Use 1 to 200 snapshot lines.")
         _validate_find(find)
+        broaden = bool(cursor is None and find and self.discovery.dirty)
+        if broaden:
+            scope = find = None
         if cursor is None:
             await self._render(intents, scope, (find or "").strip().casefold(), rule)
+            await self.discovery.describe(self.page, self._rows, not scope and not find)
         elif scope is not None or find is not None:
             raise ValueError("Invalid cursor combination. Use cursor alone.")
         elif cursor != self._cursor:
             raise self._invalid(cursor, cursor=True)
         result, rows = self._slice(cursor, cmd.max_lines)
         await self._deliver(rows)
+        if broaden:
+            result += "\nUnfiltered after view change. Recheck the target."
+        result += "" if cursor else self.discovery.hint
+        if cursor and not self._cursor and self.discovery.full:
+            result += (
+                "\nScan complete for mounted accessible rows. Check footers, portals and deferred content."
+            )
         if (scope or find) and len(self.page.frames) > 1:
             result += "\nFiltered. Before acting, take an unfiltered browser_snapshot. Drop old scopes."
         return result
@@ -431,7 +450,9 @@ class Snapshot:
         for node in tree:
             self._walk(node, 0, query)
         if query and not self._rows:
-            self._rows.append("No match in this accessible view. Check scope or try an unfiltered snapshot.")
+            self._rows.append(
+                "No match in this accessible view. This never proves absence. Scan unfiltered to the end."
+            )
         elif intents and not query:
             line = "Cached (effects unknown): " + ", ".join(intents[:25])
             self._rows.insert(1, evidence_text(" ".join(line.splitlines()))[:500])

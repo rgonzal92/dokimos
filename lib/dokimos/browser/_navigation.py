@@ -1,3 +1,4 @@
+import sqlite3
 from collections.abc import Awaitable, Callable
 from urllib.parse import urljoin
 
@@ -33,3 +34,24 @@ async def history(page: Page, cfg: WorkspaceConfig, op: str, check: Callable[[],
         await page.go_back(wait_until="domcontentloaded")
     else:
         await page.reload(wait_until="domcontentloaded")
+
+
+def locate(conn: sqlite3.Connection, url: str) -> tuple[str | None, int]:
+    from dokimos.store import db
+    from dokimos.store import navigation as nav
+
+    route = nav.mapped_route(conn, url)
+    if route is None:
+        return None, 0
+    row = conn.execute("SELECT page_id FROM pages WHERE route_pattern=?", (route,)).fetchone()
+    try:
+        with db.write(conn, busy_ms=100):
+            page_id = int(row[0]) if row else nav.ensure_page(conn, route)
+            nav.learn_route_sample(conn, route, url, "browser")
+    except sqlite3.Error as exc:
+        if not db.busy(exc):
+            raise
+        if not row:
+            return route, 0
+        page_id = int(row[0])
+    return route, page_id

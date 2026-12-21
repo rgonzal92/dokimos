@@ -4,8 +4,11 @@ Render `report RUN` without `--record`. Confirm the failed batch ID and
 its recorded error. A zero step count or timeout message alone proves
 nothing. Apply all stop rules first, including Execution faults in the report guide.
 
-- `preflight` confirms rejection before any step. Correct only the rejected
-  read-only request. On a blank tab start with goto alone only when no
+- `auth_navigation` interrupted one read-only navigation. Stop for sign-in,
+  verify the renewed session and record before a fresh read. Never repeat a
+  navigation automatically. A safety fault still ends the run.
+- `preflight` confirms rejection before any step, including a single stale
+  target rejected before dispatch outside a protected flow. Start recovery with a fresh read only. On a blank tab start with goto alone only when no
   navigation began. If a check-only batch reports several matches, verify
   `preflight` in the report before trying a fresh Ref. A partial batch
   with an execution error stays locked.

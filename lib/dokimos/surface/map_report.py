@@ -171,10 +171,9 @@ def _coverage(
             lines.append(f"Source {index} files={files} nodes={nodes} ({shown(key)})")
             if key in stats.unsupported:
                 lines.append(f"Gap: Source {index} unsupported={stats.unsupported[key]} other file types.")
-            if count := summary.incomplete.get(key):
-                lines.append(
-                    f"Gap: Source {index} unsupported syntax in {count} file{'s' if count > 1 else ''}."
-                )
+            for (repo, reason), count in sorted(summary.incomplete.items()):
+                if repo == key:
+                    lines.append(f"Gap: Source {index} {reason} in {count} file{'s' if count > 1 else ''}.")
     if len(cfg.repos) > 20:
         lines.append(f"{len(cfg.repos) - 20} additional source summaries omitted.")
         missing = [gap for index, gap in gaps.items() if index > 20]

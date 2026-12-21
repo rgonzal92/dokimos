@@ -15,13 +15,14 @@ from playwright.async_api import TimeoutError as BrowserTimeout
 from dokimos.browser import _navigation, _prerequisites, auth, locators
 from dokimos.browser._act import query_keys, record_batch, save_png, validate_act
 from dokimos.browser._checkpoint import Checkpoint
+from dokimos.browser._diagnostics import Diagnostics
 from dokimos.browser.monitors import Monitor
+from dokimos.browser.snapshot import RejectedReference
 from dokimos.browser.snapshot import Snapshot as View
 from dokimos.core.config import FieldRule, WorkspaceConfig, load_config
 from dokimos.core.models import Act, MacroStep, Outcome, Snapshot, StepResult, opt_str
 from dokimos.core.run_events import Batch, Live
 from dokimos.core.sanitize import fence, mask
-from dokimos.store import db
 from dokimos.store import navigation as nav
 
 UNVERIFIED_401 = "Sign-in verification inconclusive. Check sign-in and reset before continuing. Never replay."
@@ -71,6 +72,7 @@ class LivePage:
         return self._monitor.paused()
 
     def drain_background(self, *, clear_snapshot: str | None = None) -> dict[str, int]:
+        self._monitor.details = Diagnostics()
         if clear_snapshot is not None:
             self._view.clear_fills()
             self._checkpoint = Checkpoint()
@@ -151,20 +153,7 @@ class LivePage:
         version = self.conn.execute("PRAGMA data_version").fetchone()[0]
         if self._location[0] == url and self._data_version == version:
             return self._location
-        route = nav.mapped_route(self.conn, url)
-        if route is None:
-            return url, None, 0
-        row = self.conn.execute("SELECT page_id FROM pages WHERE route_pattern=?", (route,)).fetchone()
-        try:
-            with db.write(self.conn, busy_ms=100):
-                page_id = int(row[0]) if row else nav.ensure_page(self.conn, route)
-                nav.learn_route_sample(self.conn, route, url, "browser")
-        except sqlite3.Error as exc:
-            if not db.busy(exc):
-                raise
-            if not row:
-                return url, route, 0
-            page_id = int(row[0])
+        route, page_id = _navigation.locate(self.conn, url)
         self._data_version = version
         self._location = url, route, page_id
         return self._location
@@ -196,14 +185,25 @@ class LivePage:
                 if reason := (await self._resolve_401()) or self.health_error():
                     return Outcome(error=reason)
                 return Outcome(text=text)
-            return await record_batch(cmd, self._act, checkpoint=self._checkpoint)
+            return await record_batch(cmd, self._recorded, checkpoint=self._checkpoint)
         finally:
             self._monitor.phase = "idle, no action started"
+
+    async def _recorded(
+        self, cmd: Act, batch: Batch | None, live: Live | None
+    ) -> tuple[StepResult, str | None]:
+        try:
+            return await self._act(cmd, batch, live)
+        finally:
+            details = self._monitor.details
+            self._checkpoint.diagnostics = (tuple(details.rows), details.dropped)
+            self._monitor.details = Diagnostics()
 
     async def _act(self, cmd: Act, batch: Batch | None, live: Live | None) -> tuple[StepResult, str | None]:
         single = len(cmd.steps) == 1 and cmd.steps[0].op == "check"
         requested = self._checkpoint.requested(cmd, batch if single else None)
         reason = self.health_error(check_url=False)
+        stale = False
         rejected = not reason
         if batch and batch.checks and self._monitor.activity:
             reason = reason or "Pending activity. Inspect the previous case before proceeding."
@@ -221,6 +221,7 @@ class LivePage:
             except _prerequisites.UnsafeSession as exc:
                 return StepResult(False, 0, "", error=str(exc)), "safety"
             except (Error, ValueError) as exc:
+                stale = not live and isinstance(exc, RejectedReference) and len(cmd.steps) == 1
                 rejected = isinstance(exc, ValueError)
                 reason = self.health_error() or (
                     str(exc) if rejected else "Cannot verify references. Take a fresh snapshot."
@@ -229,7 +230,7 @@ class LivePage:
             counts = self._monitor.take_documents() or None
             result = StepResult(False, 0, "", auth_expired=self.expired, error=reason, evidence=counts)
             safe = rejected and not self.health_error() and not self._monitor.pending_401
-            return result, "preflight" if safe else None
+            return result, ("stale_preflight" if stale else "preflight") if safe else None
         if cmd.steps[0].op == "field_state":
             return await self._observe(cmd.steps[0]), None
         result, recovery = await self._execute(cmd, batch, live, requested=requested)
@@ -443,6 +444,9 @@ class LivePage:
                         if sampling
                         else ("Preparation result uncertain. Never replay.", None)
                     )
+            self._view.discovery.dirty |= bool(
+                batch and any(s.op not in ("wait", "check", "field_state") for s in cmd.steps)
+            )
             if (cmd.snapshot or scrolling) and not error and not self._monitor.stopped:
                 with suppress(Error, ValueError):
                     request = Snapshot(cmd.scope, find=cmd.find, snapshot_id=cmd.snapshot_id)

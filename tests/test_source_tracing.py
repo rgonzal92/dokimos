@@ -509,10 +509,10 @@ def test_setup_reports_unsupported_expressions_until_fixed(tmp_path: Path) -> No
     source.write_text("export function choose(){ switch(x){ default:return y } }")
     for parsed in (9, 0):
         summary = command(tmp_path, "map", "sync")
-        assert f"parsed={parsed}" in summary and "unsupported syntax in 1 file" in summary
+        assert f"parsed={parsed}" in summary and "unsupported analysis in 1 file" in summary
         assert "private-marker" not in summary
     source.write_text("export function choose(){ return y }")
-    assert "unsupported syntax" not in command(tmp_path, "map", "sync")
+    assert "unsupported analysis" not in command(tmp_path, "map", "sync")
 
 
 def test_multidocument_scale_and_cycle(tmp_path: Path) -> None:
@@ -938,3 +938,26 @@ class OrdersController {
             out = explain(conn, cfg, "/api/orders")
         assert "GET" in out and "POST" in out
         assert getter.call_count == 1
+
+
+def test_spindle_overlap(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    write(
+        tmp_path,
+        "web/loom/tsconfig.json",
+        '{"include":["*.ts"],"references":[{"path":"./tsconfig.thread.json"}]}',
+    )
+    other = write(tmp_path, "web/loom/tsconfig.thread.json", '{"include":["*.spec.ts"]}')
+    write(tmp_path, "web/loom/coil.spec.ts", 'test("Twist",async()=>{})')
+    write(tmp_path, "web/loom/wick.ts", "export const wick=()=>true")
+    for pattern, count in (("*.spec.ts", 1), ("*.ts", 2), ("*.ts", 2), ("blank.ts", 0)):
+        other.write_text('{"include":["' + pattern + '"]}')
+        text = command(tmp_path, "map", "sync")
+        assert "unsupported syntax" not in text
+        assert (
+            f"overlapping project configurations in {count} file" in text
+            if count
+            else "overlapping project" not in text
+        )
+    write(tmp_path, "web/loom/wick.ts", "export function ( {")
+    assert "parse errors in 1 file" in command(tmp_path, "map", "sync")

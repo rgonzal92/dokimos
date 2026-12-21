@@ -1,0 +1,242 @@
+import msgspec
+
+from dokimos.core import _resolutions
+from dokimos.core._preparation import cleanup
+from dokimos.core.grading import (
+    INCOMPLETE,
+    current_revision,
+    for_case,
+    image_bytes,
+    needs_review,
+    outcome,
+)
+from dokimos.core.run_events import (
+    Assessment,
+    Batch,
+    Began,
+    Case,
+    Decision,
+    Event,
+    Fault,
+    Observation,
+    Review,
+    Rollout,
+    Start,
+)
+from dokimos.core.sanitize import fence
+
+LIMIT = 65536
+MAX_RUN = 4 * 1024 * 1024
+RECOVERABLE = {"auth_navigation", "preflight", "wait_timeout", "cropped", "partial_check_failed"}
+
+
+def uncertain(events: list[Event]) -> list[Began]:
+    safe = {None, *RECOVERABLE}
+    completed = {
+        e.began.binding.batch
+        for e in events
+        if isinstance(e, Observation)
+        and (
+            e.error in safe
+            or e.error == "check_failed"
+            and e.completed + 1 == len(e.began.ops)
+            or e.error in ("prerequisite", "safety")
+            and not set(e.began.ops[: e.completed]) - {"check"}
+        )
+    }
+    return [e for e in events if isinstance(e, Began) and e.binding.batch not in completed]
+
+
+def same_attempt(a: Batch | Decision | Assessment, b: Batch | Fault | Assessment) -> bool:
+    return a.case == b.case and a.attempt == b.attempt
+
+
+def gaps(start: Start, events: list[Event]) -> list[str]:
+    pending: dict[str, None] = {}
+    explained = {(e.case, e.attempt) for e in events if isinstance(e, Assessment) and e.explanation.strip()}
+    for entry, e in enumerate(events, 1):
+        if isinstance(e, Review):
+            for item in () if e.item else e.resolved:
+                pending.pop(item, None)
+            if any(e.counts.values()) and not e.evidence.strip():
+                pending[f"Unexplained reset activity at entry {entry}"] = None
+        elif isinstance(e, Observation):
+            b = e.began.binding
+            for kind in sorted(e.activity()):
+                if (
+                    start.scoped
+                    or needs_review(kind)
+                    or kind in INCOMPLETE
+                    or (b.case, b.attempt) not in explained
+                ):
+                    pending[f"{kind} in {b.batch}"] = None
+    opening = _resolutions.items(start)
+    state = _resolutions.states(opening, events)
+    return [text for key, text in opening.items() if state[key] <= 0] + list(pending)
+
+
+def classify(start: Start, events: list[Event]) -> tuple[list[str], list[str]]:
+    pending = gaps(start, events)
+    if not start.scoped:
+        return pending, []
+    latest = {}
+    setup = set()
+    for e in events:
+        if isinstance(e, Decision) and e.rule not in ("Preparation", "Prerequisite"):
+            latest[e.case] = e.attempt
+        elif isinstance(e, Decision):
+            setup.add((e.case, e.attempt))
+    incidental = set()
+    for obs in events:
+        if isinstance(obs, Observation):
+            b = obs.began.binding
+            for kind in obs.activity():
+                if kind in (
+                    "unassigned_graphql",
+                    "unassigned_http",
+                    "unassigned_console",
+                    "unassigned_page",
+                ) or (
+                    (b.case, b.attempt) not in setup
+                    and b.attempt < latest.get(b.case, 0)
+                    and not b.graphql_required
+                    and kind
+                    in (
+                        "console",
+                        "page",
+                        "http",
+                        "http_failed",
+                        "graphql_errors",
+                        "incomplete_requests",
+                        "graphql_incomplete",
+                    )
+                ):
+                    incidental.add(f"{kind} in {b.batch}")
+    incidental.difference_update(start.questions + start.gaps)
+    return [x for x in pending if x not in incidental], [x for x in pending if x in incidental]
+
+
+def block_reason(related: list[Event]) -> str:
+    decision = next((e for e in reversed(related) if isinstance(e, Decision)), None)
+    if not decision:
+        return "Missing decision or unattempted case."
+    proof = [o for o in related if isinstance(o, Observation) and same_attempt(decision, o.began.binding)]
+    if len({o.began.binding.record for o in proof}) > 1:
+        return "Conflicting record aliases in batches " + ", ".join(o.began.binding.batch for o in proof)
+    for o in proof:
+        if o.error:
+            return f"Batch {o.began.binding.batch} stopped ({o.error}). See recovery.md."
+        if o.screenshot and not image_bytes(o.screenshot):
+            return "Screenshot unavailable for " + o.began.binding.batch
+    if not proof or not proof[-1].screenshot:
+        return "Missing observation or decisive screenshot."
+    if any(o.activity() for o in proof):
+        return "Verify activity and required requests for this attempt."
+    return "Incomplete or inconclusive assessment. Verify conditions, record, revision and deployment."
+
+
+def summary(start: Start, results: dict[str, str], uncovered: list[str], pending: list[str]) -> str:
+    values = list(results.values())
+    status = "FAIL" if "FAIL" in values else "BLOCKED" if "BLOCKED" in values else "PASS"
+    if status == "PASS" and (pending or start.command == "test" and (uncovered or not start.criteria)):
+        status = "BLOCKED"
+    if start.command == "bug-hunt":
+        return (
+            "Hunt Result "
+            + {
+                "FAIL": "Confirmed defects found",
+                "BLOCKED": "Exploration blocked",
+                "PASS": "No confirmed defects found",
+            }[status]
+        )
+    if start.command == "run":
+        return f"Execution Scope {status} · Ticket Not reassessed"
+    return f"Ticket verdict {status}"
+
+
+def scope_text(
+    start: Start, pending: list[str], scope: dict[str, dict[str, list[str]]], actions: list[str]
+) -> str:
+    data = {
+        "Exclusions": start.exclusions,
+        "Questions and Gaps": pending,
+        "Next actions": actions,
+        **scope,
+    }
+    return fence(msgspec.json.encode({k: v for k, v in data.items() if v}).decode(), LIMIT, MAX_RUN)
+
+
+def render(events: list[Event], interrupted: bool = False) -> str:
+    start = events[0]
+    if not isinstance(start, Start):
+        raise ValueError
+    findings: dict[str, list[str]] = {}
+    history: list[str] = []
+    revision = current_revision(start, events)
+    results = {
+        c.id: "BLOCKED" if interrupted else outcome(start, c, events, findings, revision, history)
+        for c in start.cases
+        if c.id in start.selected
+    }
+    scope = start.scope()
+    covered = {key for key, status in results.items() if status in ("PASS", "FAIL")}
+    uncovered = [
+        item + " uncovered"
+        for group in scope.values()
+        for item, ids in group.items()
+        if covered.isdisjoint(ids)
+    ]
+    pending, notes = classify(start, events)
+    lines = [
+        f"# /dokimos:{start.command}",
+        fence(start.ticket) if start.ticket else "",
+        summary(start, results, uncovered, pending),
+        *(f"Entry {i}\n{display(e)}" for i, e in enumerate(events, 1) if isinstance(e, (Review, Rollout))),
+        " · ".join(f"{s} {list(results.values()).count(s)}" for s in ("PASS", "FAIL", "BLOCKED")),
+        *history,
+        *(["Observations", fence("\n".join(notes), LIMIT, MAX_RUN)] if notes else []),
+        *cleanup(events),
+        *(f"Finding {key} · {', '.join(cases)}" for key, cases in findings.items()),
+        *(
+            fence(f"Exclusion {e.case} {e.finding} · {e.exclusion}", LIMIT, LIMIT)
+            for e in events
+            if isinstance(e, Assessment) and e.relevance == "unrelated"
+        ),
+        scope_text(start, pending + uncovered, scope, _resolutions.next_steps(start, events, uncovered)),
+    ]
+    for case in start.cases:
+        lines.extend(case_evidence(case, results.get(case.id, "Not rerun"), events))
+    return "\n\n".join(lines)
+
+
+def display(e: Event | Case) -> str:
+    if isinstance(e, Observation) and e.diagnostics:
+        row = e.diagnostics[0]
+        summary = (
+            f"{len(e.diagnostics)} diagnostics in report.jsonl · batch {e.began.binding.batch} "
+            f"· {row['kind']} {row.get('reason', row.get('type', ''))}"
+        )
+        return fence(
+            msgspec.json.encode(msgspec.structs.replace(e, diagnostics=())).decode() + "\n" + summary,
+            LIMIT,
+            LIMIT,
+        )
+    return fence(msgspec.json.encode(e).decode(), LIMIT, LIMIT)
+
+
+def case_evidence(case: Case, status: str, events: list[Event]) -> list[str]:
+    related = for_case(events, case.id)
+    checked = [o for o in related if isinstance(o, Observation)]
+    images = [image_bytes(o.screenshot) for o in checked if o.screenshot]
+    images.extend(image_bytes(o.last_clean[1]) for o in checked if o.last_clean)
+    cost = f"{sum(o.duration_ms for o in checked)} ms · {len(images)} captures · {sum(images)} bytes"
+    lines = [f"## {case.id} {status} {case.intent}", f"Case Evidence · {cost}", display(case)]
+    if status == "BLOCKED":
+        lines.append(block_reason(related))
+    lines.extend(display(e) for e in related if not isinstance(e, Batch))
+    lines.extend(
+        f"Uncertain action on {x.binding.record}. Never replay. Batch {x.binding.batch}. Verify effects."
+        for x in uncertain(events)
+        if x.binding.case == case.id
+    )
+    return lines

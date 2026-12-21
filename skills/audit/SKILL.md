@@ -49,7 +49,7 @@ Use invented examples and safe counts. Omit company details, names, labels, rout
 
 ```text
 Investigate these Dokimos workflow issues using synthetic examples. Plan only. Do not change code.
-Separate facts from hypotheses. Propose fixes, regression tests and questions for manual relay.
+Separate facts from hypotheses. Propose fixes and regression tests.
 Environment and coverage — <generic version, platform, scope and gaps>
 Run evidence — <observations, measurements and unknowns, separate storage totals>
 1. <issue, impact, status and frequency>

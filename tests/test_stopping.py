@@ -73,3 +73,22 @@ def test_different_causes_and_unrelated_blocks_break_the_streak() -> None:
         assert record(decision(case)) == 0
         assert record(fault(case, category)) == 0
     assert record(decision("C7")) == 0
+
+
+@pytest.mark.parametrize("category", ["safety", "independent"])
+def test_frost_fault_errors(category: str, capsys: pytest.CaptureFixture[str]) -> None:
+    assert record(start()) == 0
+    assert record(decision("C0")) == 0
+    for change, field in (
+        (dict(cause="bad frost"), "cause"),
+        (dict(category="glacier"), "category"),
+        (dict(basis=""), "basis"),
+    ):
+        assert record(fault("C0", category) | change) == 1
+        error = capsys.readouterr().err
+        assert field in error and "bad frost" not in error and "glacier" not in error
+    assert (
+        record(dict(kind="review", resolved=["Uncertain action on coil. Never replay."], evidence="Fog")) == 1
+    )
+    assert "resolved" in capsys.readouterr().err
+    assert record(fault("C0", category)) == 0

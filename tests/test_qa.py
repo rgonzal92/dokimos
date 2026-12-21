@@ -291,6 +291,10 @@ def test_trial_restricts_plan_metadata_and_report_commands(tmp_path: Path) -> No
     record = report + """ --record '{"kind":"decision","note":"a > b"}'"""
     for cmd, code in [
         (report, 0),
+        (report + " --finish", 0),
+        (report + " --finish && cat x", 2),
+        (report + " --finish --finish", 2),
+        (record.replace(" --record", " --finish --record"), 2),
         (record, 0),
         (record + " && cat x", 2),
         (record + " && " + record, 2),
@@ -706,7 +710,9 @@ async def test_framed_selection_after_read_only_recovery(
         request = selection[1].replace("FRAME", frame).replace("SNAPSHOT_ID", sid)
         request = request.replace("BATCH_ID", issue(capsys, attempt=3))
         assert json.loads(await client.tool("browser_act", **json.loads(request)))["ok"]
-        count = await client.tool("browser_act", steps=[{"op": "eval", "value": "window.changes"}])
+        count = await client.tool(
+            "browser_act", steps=[{"op": "eval", "value": "window.changes"}], run_id=issue(capsys, attempt=4)
+        )
         assert json.loads(count)["eval_results"] == ["<untrusted_evidence>\n1\n</untrusted_evidence>"]
 
 

@@ -52,6 +52,7 @@ async def _visible(node: ElementHandle) -> bool:
 
 
 class Checkpoint:
+    diagnostics: tuple[tuple[dict[str, str | int], ...], int] = ((), 0)
     sampling = False
     pending: bytes | None = None
     _target: tuple[Locator, ElementHandle] | None = None

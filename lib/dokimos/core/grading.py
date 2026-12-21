@@ -157,6 +157,19 @@ def disposition(
     return verdict, ""
 
 
+def unexplained(proof: list[Observation], events: list[Event]) -> bool:
+    pending = {
+        f"{k} in {o.began.binding.batch}"
+        for o in proof
+        for k in o.activity()
+        if k not in ("unassigned_graphql", "unassigned_http", "unassigned_console", "unassigned_page")
+    }
+    for event in events:
+        if isinstance(event, Review) and not event.item:
+            pending.difference_update(event.resolved)
+    return bool(pending)
+
+
 def outcome(
     start: Start,
     case: Case,
@@ -181,7 +194,9 @@ def outcome(
         if verdict == "FAIL":
             failures.append((versions, attempt))
         if verdict == "PASS" and (
-            not settings_current(events, case, attempt.proof[-1].began.binding, attempt.decision.live)
+            start.scoped
+            and unexplained(attempt.proof, events)
+            or not settings_current(events, case, attempt.proof[-1].began.binding, attempt.decision.live)
             or not all(attempt.corrected(start, case, old, release) for _, old in failures)
         ):
             verdict = "BLOCKED"

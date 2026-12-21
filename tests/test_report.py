@@ -308,7 +308,6 @@ async def recovered_transition(
         prerequisites=["Viewer"],
         transition=True,
     )
-    assert record(start("run") | dict(cases=[case], selected=["C0"]), run) == 0
     fixture = """() => { window.visits=0; document.body.innerHTML = `
         <section id="list"><input type="search" aria-label="Filter"><p>Order 24</p>
         <button onclick="visits++;list.hidden=true;away.hidden=false;
@@ -319,6 +318,7 @@ async def recovered_transition(
     setup = [MacroStep("goto", "/items/1"), MacroStep("eval", value=fixture), MacroStep("fill", search, "24")]
     ready = (await execute(Act(setup, run_id=run, snapshot=True))).result
     assert ready and ready.ok and isinstance(ready.snapshot, str)
+    assert record(start("run") | dict(cases=[case], selected=["C0"]), run) == 0
     expected = "Filter and Order 24 remain on return"
 
     def begin(attempt: int) -> str:
