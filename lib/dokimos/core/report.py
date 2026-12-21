@@ -10,7 +10,8 @@ from pathlib import Path
 
 import msgspec
 
-from dokimos.core import SettingsError, _deployment, _intermittent, _resolutions
+from dokimos.core import SettingsError, _checks, _deployment, _intermittent, _resolutions
+from dokimos.core._checks import fingerprint as fingerprint
 from dokimos.core._plan import Plan as Plan
 from dokimos.core._preparation import authorize as authorize
 from dokimos.core._preparation import check_history, cleanup, settings_current
@@ -246,6 +247,8 @@ def check_deployment(events: list[Event], event: Batch | Began) -> None:
             batch.grants = authorize(batch, live)
     elif batch.row or batch.frame or batch.snapshot_id or case.protected and active.rule != "Prerequisite":
         raise SettingsError("This case needs live Prerequisites.")
+    if batch.checks:
+        _checks.validate(start, events, active, batch)
     _deployment.check(events, event, active, case, start)
 
 
@@ -445,7 +448,12 @@ def fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
 def _decode_record(record: str) -> Input | Plan:
     if len(record.encode()) > LIMIT:
         raise ValueError
-    event: Input | Plan = msgspec.convert(json.loads(record, object_pairs_hook=fields), type=Input | Plan)
+    data = json.loads(record, object_pairs_hook=fields)
+    event: Input | Plan | _checks.Checks = msgspec.convert(data, type=Input | Plan | _checks.Checks)
+    if isinstance(event, _checks.Checks):
+        return event.bind()
+    if isinstance(event, Batch) and event.checks:
+        raise ValueError
     if isinstance(event, Decision) and event.offset:
         raise ValueError
     return event

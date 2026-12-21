@@ -176,3 +176,19 @@ lock. Keep both records. Reopening a required condition pauses dependent
 work pending an answer and fresh decision. A later answer must reference
 the correction. Older text-only resolutions remain readable. Only an
 unambiguous historical answer can be corrected this way.
+
+## Verified visits and independent checks
+
+An incidental visit is a prerequisite. Its typed record, current declared
+route and example, top-level identity, visible deployment and destination
+must agree before relying on arrival. Keep current Playwright examples
+when the browser revisits them. Source refresh retires those examples.
+A visit never supplies a business verdict.
+
+For two or three independent current user rules on one verified row,
+the launcher records case bindings and check digests. Only the current
+browser request supplies steps. Each case acquires a fresh batch and
+commits its observation before the next decision. A digest confers no
+authority. A stopped request cannot resume. This preserves independent
+evidence, ordinary assessments, original images and the four-tool interface
+without a new store or a saved action sequence.

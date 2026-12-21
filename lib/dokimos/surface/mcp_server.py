@@ -142,7 +142,7 @@ class Server:
             body["query_keys"] = result.query_keys
         raw = msgspec.json.encode(body)
         body["usage"] = (len(raw), (monotonic_ns() - start) // 1_000_000)
-        return content(msgspec.json.encode(body).decode(), not result.ok)
+        return content(msgspec.json.encode(body).decode(), not result.ok or bool(result.unattempted))
 
     def _info(self) -> str:
         info = self.browser.info()

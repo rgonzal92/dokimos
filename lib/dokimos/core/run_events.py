@@ -4,6 +4,7 @@ from typing import Literal
 import msgspec
 
 from dokimos.core import SettingsError
+from dokimos.core.models import BoundCheck
 from dokimos.core.sanitize import private
 
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
@@ -409,6 +410,7 @@ class Batch(_AttemptEvent, tag="batch"):
     build: str = ""
     graphql_required: bool = False
     visit: Visit | None = None
+    checks: tuple[BoundCheck, ...] = ()
     environment: str = ""
     snapshot_id: str = ""
     row: str = ""

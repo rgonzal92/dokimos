@@ -285,7 +285,9 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    each new image.
 
    For a transition, capture both states in the same case and Attempt.
-   When order is free, finish it before leaving the page. Never reorder a prescribed journey.
+   When order is free, start with the named default, capture the change
+   to the requested comparison state, then check other claims there before
+   leaving. Never reverse a prescribed journey or borrow another case’s proof.
    Before any trigger, use only `check` or `wait` in the first batch with
    `screenshot=true`. Start from the current state without reloading.
    Finish any necessary authorized setup in an earlier Attempt. Even a

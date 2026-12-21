@@ -1,5 +1,6 @@
 """Read-only workflows through report records and the actual browser."""
 
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -39,8 +40,7 @@ def scope() -> dict[str, object]:
     )
 
 
-def mapped(browser: Harness, chain: str = "") -> None:
-    conn = browser.conn
+def mapped(conn: sqlite3.Connection, chain: str = "") -> None:
     with db.write(conn):
         conn.execute("INSERT OR IGNORE INTO repos(repo_id,root,role) VALUES('web','.','frontend')")
         conn.execute("INSERT OR IGNORE INTO indexed_files VALUES('web','a.ts','hash','ts',1,NULL)")
@@ -88,7 +88,7 @@ async def test_six_visits(browser: Harness, capsys: pytest.CaptureFixture[str]) 
     await browser.reset(False)
     await browser.act([Step("goto", "/items/1")])
     await browser.page.set_content(TOP)
-    mapped(browser)
+    mapped(browser.conn)
 
     async def serve(route: Route) -> None:
         number = route.request.url.rsplit("/", 1)[1]
@@ -137,7 +137,7 @@ async def test_visit_divergence(browser: Harness, capsys: pytest.CaptureFixture[
     await browser.page.set_content(before)
     frame = "#content" if "frame" in problem else ""
     live = dict(DETAIL, frame_origin=browser.cfg.app.base_url.rstrip("/") if frame else "")
-    mapped(browser, frame)
+    mapped(browser.conn, frame)
     token = issue(run, capsys, 1, 1073, frame=frame, live=live)
     if problem == "stale":
         browser.conn.execute("UPDATE route_samples SET updated_ms=2 WHERE source='playwright'")
@@ -187,7 +187,7 @@ async def test_no_caller_supplied_destination_or_unverified_sample(
     await browser.reset(False)
     await browser.act([Step("goto", "/items/1")])
     await browser.page.set_content(TOP)
-    mapped(browser)
+    mapped(browser.conn)
     run = "route"
     assert record(scope(), run) == 0
     token = issue(run, capsys, 1, 1073)

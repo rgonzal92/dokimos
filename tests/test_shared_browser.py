@@ -1325,3 +1325,50 @@ async def test_shared_recovered_transition(capsys: pytest.CaptureFixture[str]) -
             assert await session.page.evaluate("window.visits") == 1
         finally:
             client.close()
+
+
+@pytest.mark.asyncio
+async def test_shared_visit_and_independent_proof(capsys: pytest.CaptureFixture[str]) -> None:
+    from contextlib import closing
+
+    from dokimos.store import db
+    from test_intermittent import events
+    from test_invoices import INVOICE, RULES, dispatch, invoice
+    from test_report import record
+    from test_verified import DETAIL, TOP, issue, mapped, scope, steps
+
+    async with attached_owner() as session:
+        client = Client(session.host.cfg, build_info(), host=_NO_START)
+        try:
+            first = await client.call(act(MacroStep("goto", "/items/1")))
+            assert first.result and first.result.ok
+            await session.page.set_content(TOP)
+            with closing(db.connect(owner.DATABASE)) as conn:
+                mapped(conn, "#content")
+            origin = session.host.cfg.app.base_url.rstrip("/")
+
+            async def detail(route: Route) -> None:
+                await route.fulfill(content_type="text/html", body='<b id="record">1073</b>' + INVOICE)
+
+            await session.page.route("**/detail", detail)
+
+            async def serve_invoice(route: Route) -> None:
+                await route.fulfill(
+                    content_type="text/html", body=TOP + '<iframe id="content" src="/detail"></iframe>'
+                )
+
+            await session.page.route("**/items/1073", serve_invoice)
+            assert record(scope(), "arrival") == 0
+            key = issue("arrival", capsys, 1, 1073, frame="#content", live=dict(DETAIL, frame_origin=origin))
+            arrival = await client.call(Request.tool(Act(steps(1073), key, True)))
+            assert arrival.result and arrival.result.ok, arrival
+            tree = (await client.call(Request.tool(Snapshot()))).text
+            data = invoice(tree, "shared", RULES, origin=origin)
+            token, checks = dispatch(data, "shared", capsys)
+            request = Request.tool(Act(checks, token, True, snapshot_id=snapshot_id_of(tree)))
+            proof = await client.call(request)
+            assert proof.result and proof.result.ok and proof.result.unattempted == (), proof
+            assert (await client.call(request)).error
+            assert len(events("shared", "observation")) == 3
+        finally:
+            client.close()
