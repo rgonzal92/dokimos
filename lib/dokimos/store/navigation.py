@@ -57,19 +57,19 @@ def verify_route(conn: sqlite3.Connection, visit: Visit, base: str) -> int:
         and not re.fullmatch(r"#[A-Za-z_][\w-]{0,79}", visit.frame)
     ):
         raise ValueError("Unverified route, frame or record.")
-    rows = conn.execute(
-        """SELECT frame_chain, updated_ms FROM pages JOIN page_nodes USING(page_id)
-           JOIN route_samples USING(route_pattern)
-           WHERE route_pattern=? AND sample_path=? AND source='playwright'""",
-        (route, sample),
-    ).fetchall()
     stamp = saved_ms(conn)
-    if (
-        not stamp
-        or len(rows) != 1
-        or tuple(rows[0]) != (visit.frame, stamp)
-        or visit.generation not in (0, stamp)
-    ):
+    rows = conn.execute(
+        """SELECT frame_chain FROM pages JOIN page_nodes USING(page_id)
+           JOIN route_samples USING(route_pattern)
+           WHERE route_pattern=? AND sample_path=? AND (
+              (source='playwright' AND updated_ms=?) OR (source='browser' AND EXISTS (
+                 SELECT 1 FROM indexed_files, json_each(module_json) AS seed
+                 WHERE module_json LIKE '[%' AND json_extract(seed.value,'$[0]')=sample_path
+                   AND json_type(seed.value,'$[1]') IN ('text','array')
+              )))""",
+        (route, sample, stamp),
+    ).fetchall()
+    if not stamp or len(rows) != 1 or rows[0][0] != visit.frame or visit.generation not in (0, stamp):
         raise ValueError("Require one declared page and a current matching example.")
     return stamp
 
@@ -84,8 +84,7 @@ def learn_route_sample(conn: sqlite3.Connection, route: str, sample: str, source
     conn.execute(
         """INSERT INTO route_samples(route_pattern, sample_path, source, updated_ms) VALUES (?, ?, ?, ?)
            ON CONFLICT(route_pattern, sample_path) DO UPDATE SET
-             source = excluded.source, updated_ms = excluded.updated_ms
-           WHERE route_samples.source != 'playwright' OR excluded.source != 'browser'""",
+             source = excluded.source, updated_ms = excluded.updated_ms""",
         (route, urlsplit(sample).path or "/", source, now_ms()),
     )
     if source == "browser":
