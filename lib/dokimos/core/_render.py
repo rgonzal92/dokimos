@@ -159,11 +159,24 @@ def scope_text(
 ) -> str:
     data = {
         "Exclusions": start.exclusions,
+        "Advisories": {
+            f"{key} {kind}": start.gaps[int(key[1:]) - 1] for key, kind in start.advisories.items()
+        },
         "Questions and Gaps": pending,
         "Next actions": actions,
         **scope,
     }
     return fence(msgspec.json.encode({k: v for k, v in data.items() if v}).decode(), LIMIT, MAX_RUN)
+
+
+def uncovered_items(scope: dict[str, dict[str, list[str]]], results: dict[str, str]) -> list[str]:
+    covered = {key for key, status in results.items() if status in ("PASS", "FAIL")}
+    return [
+        item + " uncovered"
+        for group in scope.values()
+        for item, ids in group.items()
+        if covered.isdisjoint(ids)
+    ]
 
 
 def render(events: list[Event], interrupted: bool = False) -> str:
@@ -179,14 +192,9 @@ def render(events: list[Event], interrupted: bool = False) -> str:
         if c.id in start.selected
     }
     scope = start.scope()
-    covered = {key for key, status in results.items() if status in ("PASS", "FAIL")}
-    uncovered = [
-        item + " uncovered"
-        for group in scope.values()
-        for item, ids in group.items()
-        if covered.isdisjoint(ids)
-    ]
+    uncovered = uncovered_items(scope, results)
     pending, notes = classify(start, events)
+    actions = _resolutions.next_steps(start, events, uncovered, results)
     lines = [
         f"# /dokimos:{start.command}",
         fence(start.ticket) if start.ticket else "",
@@ -202,7 +210,7 @@ def render(events: list[Event], interrupted: bool = False) -> str:
             for e in events
             if isinstance(e, Assessment) and e.relevance == "unrelated"
         ),
-        scope_text(start, pending + uncovered, scope, _resolutions.next_steps(start, events, uncovered)),
+        scope_text(start, pending + uncovered, scope, actions),
     ]
     for case in start.cases:
         lines.extend(case_evidence(case, results.get(case.id, "Not rerun"), events))

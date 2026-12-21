@@ -97,9 +97,15 @@ elapsed time, nodes and unique or repeated source reads when known.
 Stop if `--diff` fails and report the reason. Otherwise record
 every Context Packet Gap in the Test Plan or Run Report, including
 incomplete Git comparisons, missing history and Workspace warnings. Keep
-keyword-only matches tentative. If a Gap leaves a Test Case without a
-confirmed rule or prerequisite, withhold its verdict.
-Continue independent cases. With unresolved Gaps, never give overall PASS.
+keyword-only matches tentative. Keep tentative leads out of required Pages.
+Classify gaps at start per the report guide. Use mapping advisories for
+unrelated lookup limits, omitted consumers and missing history when the
+requested scope and evidence stand independently. Use lead advisories for
+unconfirmed keyword or shared-only candidates beyond that scope. Always
+block unresolved required paths, changed behavior with uncertain impact,
+conflicts and missing required evidence. If a case lacks a confirmed rule or prerequisite,
+withhold its verdict. Continue independent cases. With required gaps open,
+never give overall PASS.
 
 Before selecting checks, list each distinct claim, its source, named Pages,
 conflicts and unexplained wording. Preserve quoted names. For a route, symbol
@@ -142,7 +148,9 @@ full, partial, unrelated or unknown. Full requires the same application,
 Page, risk, conditions and checkpoint. An initial filtered row leaves
 retention on return untested. Check the filters and row again without refilling.
 A PDF assertion cannot prove the visible table. Missing or stale evidence
-leaves a Gap. Distinguish a missing assertion in an inspected test from an
+leaves a Gap. Mark this an automation advisory when automated coverage
+itself is outside the requested checks and live proof is independent.
+Distinguish a missing assertion in an inspected test from an
 unverified or unreachable one. Never combine separate journeys into proof.
 Keep every requested check. Automation supplies no live verdict.
 

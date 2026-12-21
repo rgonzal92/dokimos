@@ -515,3 +515,26 @@ def test_remaining_scope_has_a_next_step(command: str, gap: str, capsys: pytest.
     assert gap in text and text.count("Which role?") == 1 and "/other outside" in text
     assert "q1 (C0)" in text and "g1" in text and "Next actions" in text
     assert "Ticket Not reassessed" in text if command == "run" else "blocked" in text.lower()
+
+
+def test_advisory_cannot_displace_required_scope(capsys: pytest.CaptureFixture[str]) -> None:
+    gaps = ["Unindexed spindle", "Which loom?"]
+    scope = start() | dict(gaps=gaps, questions=["Which loom?"], advisories={"g1": "mapping"})
+    for invalid in (
+        dict(advisories={"q1": "lead"}),
+        dict(advisories={"g2": "automation"}),
+        dict(advisories={"g3": "lead"}),
+        dict(advisories={"g1": "approval"}),
+        dict(requirements={"g1": "C0"}),
+        dict(observations={"g1": "C0"}),
+        dict(gaps=["AC1"]),
+        dict(gaps=["/items"]),
+        dict(gaps=["Viewer"]),
+        dict(gaps=["  viewer "]),
+    ):
+        assert record(scope | invalid) == 1
+    assert record(scope) == 0
+    assert record(dict(kind="review", resolved=gaps[:1], evidence="Fog")) == 1
+    assert main(argv=["report", "trial"]) == 0
+    text = capsys.readouterr().out
+    assert "g2, q1" in text and "Ticket verdict BLOCKED" in text

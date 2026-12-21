@@ -49,6 +49,8 @@ but only the Submit rule. The ticket also mentions Cancel.
   the named default first, make the change, then test other claims there.
   Check visible table columns together. Switch views only when needed.
   A displayed threshold belongs in both images of a report comparison.
+  Plan this as a prerequisite checked in the same case. Do not add a separate
+  gap about editing or tracing the setting unless the rule requires it.
   Require separate protected proof for a saved setting or hidden input.
   Never infer an account setting from a display or invent a settings test.
   Name every Live Effect, such as save, send, delete or submit.
@@ -102,7 +104,9 @@ Check collisions with a single `ls -la .dokimos/plans/` after verification.
 Never Read a proposed filename or assume a refused check proves absence.
 
 1. Merge duplicates only within the same intent when the checks are equivalent.
-   Keep all sources and label assumptions.
+   Keep all sources and label assumptions. For each numbered rule verify that
+   a transition already proving the final value has no duplicate single-state
+   row for that value. Preserve separately requested checks and variants.
 2. Keep the highest-risk cases within the command’s browser cap after
    separating Outside-Browser Checks. Cite any expansion.
    List overflow under Gaps with its priority.

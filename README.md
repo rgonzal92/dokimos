@@ -160,6 +160,10 @@ runs save, create and edit in your named agency without asking. Deletes,
 messages and commands to equipment always wait for you. Claude Code asks you
 before anything edits `.dokimos/config.toml`.
 
+Reports keep unrelated mapping warnings, tentative leads and unknown automated
+test coverage visible as advisories. Missing evidence for a requested check
+still blocks a pass. A shared control alone does not add a page to your ticket.
+
 Dokimos looks for an eligible existing record first. If preparation is
 needed, designate a test record and check each proposed effect. Personal
 grants are specific to the change and run. Shared staging display switches

@@ -21,16 +21,23 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    unselected rows. Select every case for ticket verification. Keep all original
    criteria and Pages independent of plan edits. Use an empty ticket for ticketless work.
    Include all ticket claims and affected Pages at top level, even uncovered ones.
-   Keep unresolved paths and unverified keyword hits as blocking gaps.
-   A keyword alone cannot make a page required. Preserve declared pages and saved gaps.
+   Preserve declared pages and saved gaps. Include a new Page only for a requested
+   check or a verified consumer of the behavior. Shared controls or keyword hits alone
+   are leads. Keep disputed required paths blocking.
    Ask once per decision across case IDs. Avoid duplicate questions and gaps.
    Give the smallest permitted follow-up in actions for every distinct open decision.
    Use strings, e.g. `"exclusions":["/summary — outside the user’s explicit list-filter check"]`.
    For each `exclusions` entry name the candidate, cite the source and explain
    why it falls outside scope. Exclusions grant no coverage. The report lists
    selected case IDs per criterion and Page. Keep every unselected case intact.
-   **Every entry in `gaps` or `questions` blocks the whole run.** Keep only
-   unresolved evidence and scope there, including all Context Packet Gaps.
+   **Every question and every unclassified gap blocks the whole run.**
+   Preserve all plan and packet gaps in `gaps`. At start mark informational items by
+   their 1-based gap ID. Example for unknown automated coverage, unrelated map
+   warnings and a shared header on another page, in that order:
+   `"advisories":{"g1":"automation","g2":"mapping","g3":"lead"}`.
+   Use only the applicable keys. Keep these visible in the final report.
+   Never classify a missing rule, permission, prerequisite or required check as advisory.
+   Mixed or uncertain relevance stays blocking. Advisory labels grant no coverage.
    Put verified facts, dates, setup and recovered lookup proof in the first decision note.
    Missing formal criteria alone add no gap if current rules cover everything and no required source or conflict remains. Retain failed replacements and every original warning.
    When all cases are held before any Attempt, keep every case in start.
@@ -47,11 +54,11 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    (`Render`, `Interact`, `Persist` or `Withhold`) as the case's sole criterion.
    Keep every business criterion separate.
    Opening gaps g1, g2 and questions q1, q2 use their original 1-based positions.
-   Optionally bind one observable fact per item to a selected case in
+   Bind each open, directly observable fact to its verifying case at start in
    `"observations":{"g1":"C1"}` or one required rule in `"requirements":{"q1":"C2"}`.
    Never bind a requirement or mixed item as an observation. Untyped entries
    need explicit user answers. Keep normal session observations in notes.
-   Use only the keys shown below for `start` and its cases. Omit `note` and
+   Use only documented keys for `start` and its cases. Omit `note` and
    `plan`. Every entry in a case's `criteria` or `pages` list must match a
    string in the corresponding top-level list exactly. Use unique entries
    and exact case IDs in `selected`. Put the plan path, build, approval and other context in the
@@ -364,7 +371,10 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    Verify the quote in this conversation. The journal cannot authenticate it.
    For `rule` use the bound case's current approved source and exact expected
    result as reference and evidence. For `observation` use the bound passing
-   assessment's batch ID and exact actual result. Never grant approval this way.
+   assessment's batch ID and exact actual result. Verify the exact fact before resolving.
+   For example, after the bound case proves the displayed setting in its own images:
+   `{"kind":"review","item":"g1","source":"observation","reference":"BATCH_ID","resolved":["Displayed interval unknown"],"evidence":"Interval shows five minutes"}`.
+   Copy the actual text and batch ID from that assessment. Never grant approval this way.
    Correct a mistake by appending
    `{"kind":"review","item":"q1","source":"correction","reference":"RUN:7","evidence":"Only sign-in was observed"}`
    with the run and resolution entry number from the report. Keep the original.
