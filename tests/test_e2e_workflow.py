@@ -1277,6 +1277,16 @@ def test_ticket_planning_checks_for_missing_views_before_selecting_cases() -> No
         assert requirement in guide
 
 
+def test_source_reads_set_a_limit_before_discovery() -> None:
+    for skill in (*PLANNERS, "bug-hunt"):
+        first = _step(skill_text(skill), 1)
+        assert "3 targeted reads" in first and "`offset` and `limit`" in first
+        assert "`limit` must be 1–40" in first
+    guide = (ROOT / "skills/test/verification.md").read_text()
+    assert guide.index('"offset":12,"limit":40') < guide.index("1. Record each changed rule")
+    assert "Never omit the limit" in guide
+
+
 def test_investigation_continues_only_a_named_gap_within_the_shared_limits() -> None:
     skills = ROOT / "skills"
     guide = " ".join(guide_text(skills / "test/verification.md").split())

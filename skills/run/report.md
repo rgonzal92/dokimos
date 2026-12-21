@@ -35,6 +35,10 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    **Every entry in `gaps` or `questions` blocks the whole run.** Keep only
    unresolved evidence and scope there, including all Context Packet Gaps.
    Put verified facts, dates and setup details in the first decision note.
+   When all cases are held before any Attempt, keep every case in start.
+   Summarize each ID, basis, prediction, checkpoint and blocker together
+   in that one note. Skip separate decisions for unattempted cases.
+   Still record every actual Attempt separately before acting.
    The Dokimos build and application revision identify different systems.
    They never need to match each other. Keep an unknown application revision
    or a conflict with Deployment Evidence open.
