@@ -6,6 +6,7 @@ from urllib.parse import urljoin, urlsplit
 
 import msgspec
 
+from dokimos.core import SettingsError
 from dokimos.core.endpoints import declared_page_route, normalize_route
 from dokimos.core.models import Locator
 from dokimos.core.run_events import Visit
@@ -56,7 +57,7 @@ def verify_route(conn: sqlite3.Connection, visit: Visit, base: str) -> int:
         or visit.frame
         and not re.fullmatch(r"#[A-Za-z_][\w-]{0,79}", visit.frame)
     ):
-        raise ValueError("Unverified route, frame or record.")
+        raise SettingsError("Verify batch.visit route, frame and record against the mapped page.")
     stamp = saved_ms(conn)
     rows = conn.execute(
         """SELECT frame_chain FROM pages JOIN page_nodes USING(page_id)
@@ -70,7 +71,7 @@ def verify_route(conn: sqlite3.Connection, visit: Visit, base: str) -> int:
         (route, sample, stamp),
     ).fetchall()
     if not stamp or len(rows) != 1 or rows[0][0] != visit.frame or visit.generation not in (0, stamp):
-        raise ValueError("Require one declared page and a current matching example.")
+        raise SettingsError("Use a current batch.visit.example on one declared page with a matching frame.")
     return stamp
 
 

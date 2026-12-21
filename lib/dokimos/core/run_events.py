@@ -3,6 +3,7 @@ from typing import Literal
 
 import msgspec
 
+from dokimos.core import SettingsError
 from dokimos.core.models import BoundCheck
 from dokimos.core.sanitize import private
 
@@ -24,14 +25,13 @@ class Case(msgspec.Struct, forbid_unknown_fields=True, omit_defaults=True):
     fix_components: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        if (
-            any(not ID.fullmatch(alias) or private(alias) for alias in self.shared)
-            or not set(self.fix_components) <= set(self.dependencies)
-            or len(set(self.fix_components)) != len(self.fix_components)
-            or any(not ID.fullmatch(name) for name in self.dependencies)
-            or len(set(self.dependencies)) != len(self.dependencies)
-        ):
-            raise ValueError
+        if any(not ID.fullmatch(alias) or private(alias) for alias in self.shared):
+            raise SettingsError("Use non-sensitive IDs for cases[].shared.")
+        deps, fixes = set(self.dependencies), set(self.fix_components)
+        if len(deps) != len(self.dependencies) or not all(map(ID.fullmatch, deps)):
+            raise SettingsError("Use distinct valid IDs for cases[].dependencies.")
+        if not fixes <= deps or len(fixes) != len(self.fix_components):
+            raise SettingsError("Use distinct fix_components from the case dependencies.")
 
 
 class Start(msgspec.Struct, tag="start", tag_field="kind", forbid_unknown_fields=True, omit_defaults=True):
@@ -123,9 +123,9 @@ class SharedSetting(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
         if self.protection != "staging-display-cas" or not re.fullmatch(
             r"v(?:0|[1-9][0-9]{0,4})", self.version[1]
         ):
-            raise ValueError
+            raise SettingsError("Use shared.protection staging-display-cas and shared.version like v1.")
         if not ID.fullmatch(self.operation) or self.operation == self.receipt[1] or private(self.operation):
-            raise ValueError
+            raise SettingsError("Use a non-sensitive shared.operation ID distinct from the receipt.")
 
     def result(self) -> tuple[Marker, Marker]:
         return (self.version[0], f"v{int(self.version[1][1:]) + 1}"), (self.receipt[0], self.operation)
@@ -143,12 +143,12 @@ class Preparation(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_
 
     def __post_init__(self) -> None:
         if not self.effects or len(self.effects) != len(set(self.effects)):
-            raise ValueError
+            raise SettingsError("List the approved prepare.effects once each. At least one is required.")
         if not ID.fullmatch(self.record) or private(self.record):
-            raise ValueError
+            raise SettingsError("Use a non-sensitive record ID in prepare.record.")
         for name in (self.button, self.after):
             if not re.fullmatch(r"[\w ./-]{1,80}", name) or private(name) or name != " ".join(name.split()):
-                raise ValueError
+                raise SettingsError("Use short, safe prepare.button and prepare.after labels.")
 
 
 class Live(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_defaults=True):
@@ -182,14 +182,14 @@ class Live(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_default
 
     def _check_change(self, change: Preparation) -> None:
         if not self.identity or not self.state or self.state[1] == change.after:
-            raise ValueError
+            raise SettingsError("Check live.identity and live.state. Stop if already prepared.")
         labels = (*self.ready, *self.identity, *self.state, change.record, change.button, change.after)
         if any(_RESTRICTED.search(x) for x in (*labels, self.route, self.frame_origin, self.agency[1])):
-            raise ValueError
+            raise SettingsError("Restricted live.prepare target. Stop without acting.")
         shared = change.shared
         if not shared:
             if re.search(r"shared|global|feature.?flag|" + SHARED_CONTROL, " ".join(labels), re.I):
-                raise ValueError
+                raise SettingsError("Stop. Shared controls require approved live.prepare.shared.")
             return
         if (
             not re.search(r"\bstaging\b", self.ready[1], re.I)
@@ -200,26 +200,24 @@ class Live(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_default
             or change.cleanup != ("none" if change.restore else "restore")
             or set(change.effects) - {"save", "edit"}
         ):
-            raise ValueError
+            raise SettingsError("Stop. Verify live.prepare.shared staging, version, change and cleanup.")
 
     def __post_init__(self) -> None:
         if self.prepare:
             self._check_change(self.prepare)
-        if (
-            bool(self.identity) != bool(self.state)
-            or private(self.route)
-            or not re.fullmatch(r"/[\w./:-]*", self.route)
-        ):
-            raise ValueError
+        if bool(self.identity) != bool(self.state):
+            raise SettingsError("Supply live.identity and live.state together.")
+        if private(self.route) or not re.fullmatch(r"/[\w./:-]*", self.route):
+            raise SettingsError("Use a non-sensitive path beginning with / for live.route.")
         if self.frame_origin and not re.fullmatch(r"https?://[\w.-]+(?::\d+)?", self.frame_origin):
-            raise ValueError
+            raise SettingsError("Use only the HTTP or HTTPS origin and optional port in live.frame_origin.")
         if self.comparison and self.comparison[0][1] == self.comparison[1][1]:
-            raise ValueError
+            raise SettingsError("Use two distinct observed values in live.comparison.")
         pairs = [self.account, self.agency, self.role, *self.component(), *self.row()]
         if self.release:
             pairs.append(self.release)
         if len(pairs) > 20 or len({p[0] for p in pairs}) != len(pairs):
-            raise ValueError
+            raise SettingsError("Use at most 20 live markers with distinct names.")
         for pair in pairs:
             if (
                 not re.fullmatch(r"[#.]?[a-zA-Z_][\w-]{0,79}", pair[0])
@@ -227,7 +225,7 @@ class Live(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_default
                 or pair[1] != " ".join(pair[1].split())
                 or any(map(private, pair))
             ):
-                raise ValueError
+                raise SettingsError("Use safe, distinct live marker names and short non-sensitive values.")
 
 
 class Recheck(msgspec.Struct, forbid_unknown_fields=True, omit_defaults=True):
@@ -281,9 +279,9 @@ class Intermittent(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit
     def __post_init__(self) -> None:
         details = (self.frequency, self.trigger, self.impact, self.independence, self.rationale)
         if not all(s.strip() and s.isprintable() for s in details) or not 2 <= self.threshold <= 100:
-            raise ValueError
+            raise SettingsError("Complete intermittent details and use a threshold of 2 to 100.")
         if not re.fullmatch(r"[1-9][0-9]{0,5}", self.generation[1]) or not self.target or not self.value:
-            raise ValueError
+            raise SettingsError("Use a 1–6 digit positive intermittent generation, target and value.")
 
     def number(self, offset: int) -> int:
         return int(self.generation[1]) + offset
@@ -314,7 +312,7 @@ class Decision(_AttemptEvent, tag="decision"):
     def check_preparation(self) -> None:
         change = self.live and self.live.prepare
         if (self.rule == "Preparation") != bool(change) or change and self.expected != change.after:
-            raise ValueError
+            raise SettingsError("Match decision.rule and expected to live.prepare and its after state.")
 
     def requires_deployment(self, start: Start, case: Case) -> bool:
         return start.started_ms > 0 and "VERIFY FIX" in (case.intent, self.confirmed_intent)
@@ -387,13 +385,15 @@ class Assessment(_AttemptEvent, tag="assessment"):
 
     def __post_init__(self) -> None:
         if any(not item.strip() or not item.isprintable() for item in self.incidentals):
-            raise ValueError
-        if self.finding and (not re.fullmatch("[0-9a-f]{16}", self.finding) or not self.match_basis.strip()):
-            raise ValueError
+            raise SettingsError("Use nonblank printable entries in assessment.incidentals.")
+        if self.finding and not re.fullmatch("[0-9a-f]{16}", self.finding):
+            raise SettingsError("Use 16 lowercase hex digits for assessment.finding.")
+        if self.finding and not self.match_basis.strip():
+            raise SettingsError("Explain the finding match in assessment.match_basis.")
         if self.cause and not self.independent_evidence.strip():
-            raise ValueError
+            raise SettingsError("Provide assessment.independent_evidence for the stated cause.")
         if self.relevance == "unrelated" and not self.exclusion.strip():
-            raise ValueError
+            raise SettingsError("Explain unrelated activity in assessment.exclusion.")
 
 
 class Visit(msgspec.Struct, forbid_unknown_fields=True, omit_defaults=True):

@@ -1,5 +1,4 @@
 import fcntl
-import json
 import os
 import secrets
 import stat
@@ -20,6 +19,7 @@ from dokimos.core._render import MAX_RUN as MAX_RUN
 from dokimos.core._render import render as render
 from dokimos.core._render import same_attempt as same_attempt
 from dokimos.core._render import uncertain as uncertain
+from dokimos.core._report_input import check_id, decode_record, unique
 from dokimos.core.build import running_build
 from dokimos.core.files import safe_file
 from dokimos.core.grading import READ_ONLY as READ_ONLY
@@ -28,7 +28,6 @@ from dokimos.core.grading import (
     prevent_replay,
 )
 from dokimos.core.run_events import (
-    ID,
     Assessment,
     Batch,
     Began,
@@ -46,12 +45,6 @@ from dokimos.core.sanitize import fence, mask
 BATCH_PREFIX = "b."
 
 
-def unique(items: list[str]) -> set[str]:
-    if len(set(items)) != len(items) or any(not s.strip() or not s.isprintable() for s in items):
-        raise ValueError
-    return set(items)
-
-
 def pending_recovery(events: list[Event], batch: Batch) -> Batch | None:
     for e in reversed(events):
         if isinstance(e, Observation) and (prior := e.began.binding).record == batch.record:
@@ -62,45 +55,69 @@ def pending_recovery(events: list[Event], batch: Batch) -> Batch | None:
     return None
 
 
-def validate_batch(events: list[Event], event: Batch) -> None:
+def check_decision(events: list[Event], event: Batch) -> None:
     active = next((e for e in reversed(events) if isinstance(e, (Decision, Rollout))), None)
-    if not isinstance(active, Decision) or not same_attempt(active, event):
-        raise ValueError
+    if not isinstance(active, Decision) or active.case != event.case:
+        raise SettingsError("batch.case must match the active decision after any deployment.")
+    if active.attempt != event.attempt:
+        raise SettingsError("Copy batch.attempt from the active decision for this case.")
     if active.intermittent and events[-1] != active:
-        raise ValueError
-    if active.rule in ("Gap", "Stale Case") or not active.verified and active.rule != "Prerequisite":
-        raise ValueError
-    if not (active.authorized and active.source.strip() and active.expected.strip()):
-        raise ValueError
+        raise SettingsError("Intermittent batch.attempt must immediately follow its decision. Do not replay.")
+    if active.rule in ("Gap", "Stale Case"):
+        raise SettingsError("decision.rule blocks this batch. Resolve the gap or stale case first.")
+    if not active.verified and active.rule != "Prerequisite":
+        raise SettingsError("decision.verified needs prerequisite proof before this batch.")
+    if not active.authorized:
+        raise SettingsError("Missing decision.authorized. Stop until you have authority for this action.")
+    for field in ("source", "expected"):
+        if not getattr(active, field).strip():
+            raise SettingsError(f"Missing decision.{field}. Record the approved rule before acting.")
     if active.rule == "Suggestion" and not (
         active.revision == event.revision and active.conditions.strip() and active.checkpoint.strip()
     ):
         raise SettingsError("Suggestion needs a matching revision, conditions and checkpoint.")
+
+
+def validate_batch(events: list[Event], event: Batch) -> None:
+    check_decision(events, event)
     if any(e.binding.record == event.record for e in uncertain(events)):
         raise SettingsError("Record locked by an uncertain action. Never replay.")
     if (prior := pending_recovery(events, event)) and same_attempt(prior, event):
         raise SettingsError("Start a new read-only Attempt with a fresh batch ID.")
     if any(isinstance(e, Assessment) and same_attempt(e, event) for e in events):
-        raise ValueError
-    if not ID.fullmatch(event.record) or not ID.fullmatch(event.revision):
-        raise ValueError
+        raise SettingsError("batch.attempt is already assessed. Check the report. Never replay the action.")
+    check_id(event.record, "batch.record")
+    check_id(event.revision, "batch.revision")
 
 
 def validate_start(events: list[Event], event: Start) -> None:
-    ids = unique([c.id for c in event.cases])
-    selected = unique(event.selected)
-    if events or not selected or not selected <= ids or any(not ID.fullmatch(i) for i in ids):
-        raise ValueError
-    if event.ticket and not event.ticket.isprintable():
-        raise ValueError
-    if event.command == "test" and (not event.ticket.strip() or selected != ids):
-        raise ValueError
+    if events:
+        raise SettingsError("A run can have only one start. Read the existing report.")
+    ids = unique([c.id for c in event.cases], "start.cases[].id")
+    for case_id in ids:
+        check_id(case_id, "start.cases[].id")
+    selected = unique(event.selected, "start.selected")
+    if not selected or not selected <= ids:
+        raise SettingsError("start.selected must contain one or more declared case IDs.")
+    if (
+        event.ticket
+        and not event.ticket.isprintable()
+        or event.command == "test"
+        and not event.ticket.strip()
+    ):
+        raise SettingsError("Use a printable start.ticket. Ticket verification requires a ticket.")
+    if event.command == "test" and selected != ids:
+        raise SettingsError("Include every case ID in start.selected for ticket verification.")
     _resolutions.check_scope(event)
-    criteria, pages = unique(event.criteria), unique(event.pages)
-    for c in event.cases:
-        unique(c.prerequisites)
-        if not unique(c.criteria) <= criteria or not unique(c.pages) <= pages:
-            raise ValueError
+    criteria = unique(event.criteria, "start.criteria")
+    pages = unique(event.pages, "start.pages")
+    for i, c in enumerate(event.cases):
+        label = f"start.cases[{i}]"
+        unique(c.prerequisites, label + ".prerequisites")
+        if not unique(c.criteria, label + ".criteria") <= criteria:
+            raise SettingsError(f"Copy {label}.criteria exactly from start.criteria.")
+        if not unique(c.pages, label + ".pages") <= pages:
+            raise SettingsError(f"Copy {label}.pages exactly from start.pages.")
 
 
 def repeated(events: list[Event], last: Fault) -> bool:
@@ -125,11 +142,7 @@ def check_stop(events: list[Event], event: Event) -> None:
         active = next((e for e in reversed(events) if isinstance(e, Decision)), None)
         if not active or not same_attempt(active, event):
             raise SettingsError("Fault case and attempt must match the active decision.")
-        if not ID.fullmatch(event.cause):
-            raise SettingsError(
-                "Invalid cause. Start with a letter or digit. "
-                "Use 1–64 ASCII letters, digits, dots, underscores or hyphens."
-            )
+        check_id(event.cause, "fault.cause")
         if not event.basis.strip() or not event.basis.isprintable():
             raise SettingsError("Fault basis needs printable evidence.")
         if isinstance(last, Assessment):
@@ -143,7 +156,9 @@ def check_stop(events: list[Event], event: Event) -> None:
         or last.category != "independent"
         and repeated(events, last)
     ):
-        raise ValueError
+        raise SettingsError(
+            "The last fault.category requires a stop. Follow the recovery guide. Do not replay."
+        )
     if isinstance(event, Batch):
         validate_batch(events, event)
 
@@ -172,12 +187,12 @@ def validate_review(events: list[Event], event: Review | Rollout) -> None:
         raise SettingsError("Review requires a started run without a pending fault stop.")
     if isinstance(event, Rollout):
         if not set(event.checked) <= set(events[0].selected):
-            raise ValueError
+            raise SettingsError("Use only selected case IDs in deployment.checked.")
     elif event.acknowledged:
         _, observations = classify(events[0], events)
         if event.resolved or event.item or event.counts or event.reset_id or not event.evidence.strip():
             raise SettingsError("Acknowledge observations separately with a reason in evidence.")
-        if not unique(event.acknowledged) <= set(observations):
+        if not unique(event.acknowledged, "review.acknowledged") <= set(observations):
             raise SettingsError("Only non-blocking observations can be acknowledged.")
     elif event.resolved:
         known = set(_resolutions.items(events[0]).values()).union(gaps(events[0], events))
@@ -190,6 +205,27 @@ def validate_review(events: list[Event], event: Review | Rollout) -> None:
             )
 
 
+def validate_assessment(events: list[Event], event: Assessment) -> None:
+    prior = for_case(events, event.case)
+    if prior and isinstance(prior[-1], Assessment):
+        raise SettingsError("This case is already assessed. Read the report and do not replay the action.")
+    if not prior or not isinstance(prior[-1], Observation):
+        raise SettingsError(
+            "assessment.batch needs a recorded browser observation for this case. "
+            "Check the report and leave missing evidence blocked. Never replay an uncertain action."
+        )
+    binding = prior[-1].began.binding
+    if binding.grants:
+        raise SettingsError("assessment.batch cannot grade preparation. Use separate verification evidence.")
+    if not same_attempt(binding, event):
+        raise SettingsError("assessment.attempt must match the latest observation for this case.")
+    if binding.batch != event.batch:
+        raise SettingsError(
+            "Invalid assessment.batch. Copy the full batch ID from this attempt's last observation. "
+            "Correct only the assessment. Do not repeat the browser action."
+        )
+
+
 def validate(events: list[Event], event: Event) -> None:
     if isinstance(event, (Began, Observation)):
         validate_browser(events, event)
@@ -199,27 +235,23 @@ def validate(events: list[Event], event: Event) -> None:
         validate_start(events, event)
     else:
         if not events or not isinstance(events[0], Start) or event.case not in events[0].selected:
-            raise SettingsError("Case must be selected in this run.")
+            raise SettingsError(f"Use a selected case ID for {event.__struct_config__.tag}.case.")
         check_stop(events, event)
         if isinstance(event, (Fault, Batch)):
             return
         if isinstance(event, Assessment):
-            prior = for_case(events, event.case)
-            binding = prior[-1].began.binding if prior and isinstance(prior[-1], Observation) else None
-            if (
-                not binding
-                or binding.grants
-                or binding.batch != event.batch
-                or not same_attempt(binding, event)
-            ):
-                raise ValueError
+            validate_assessment(events, event)
             return
         event.check_preparation()
         _intermittent.validate(events[0], events, event)
         attempts = (e.attempt for e in events if isinstance(e, Decision) and e.case == event.case)
         previous = max(attempts, default=0)
-        if not event.note.strip() or not event.note.isprintable() or event.attempt <= previous:
-            raise ValueError
+        if not event.note.strip() or not event.note.isprintable():
+            raise SettingsError("Provide a nonblank, printable decision.note.")
+        if event.attempt <= previous:
+            raise SettingsError(
+                "Use a positive decision.attempt greater than the previous one for this case."
+            )
 
 
 def check_deployment(events: list[Event], event: Batch | Began) -> None:
@@ -257,8 +289,7 @@ def check_deployment(events: list[Event], event: Batch | Began) -> None:
 
 
 def path(run: str, create: bool) -> Path:
-    if not ID.fullmatch(run):
-        raise ValueError
+    check_id(run, "run")
     work = Path(".dokimos")
     runs = work / "runs"
     for folder in (work, runs, runs / run):
@@ -273,19 +304,40 @@ def path(run: str, create: bool) -> Path:
 def encode(run: str, event: Event) -> bytes:
     data = msgspec.json.encode((run, event))
     text = data.decode()
-    if len(data) > LIMIT or mask(text) != text:
-        raise ValueError
+    if len(data) > LIMIT:
+        raise SettingsError(f"Shorten the report record to fit {LIMIT} bytes including the run ID.")
+    if mask(text) != text:
+        label = str(event.__struct_config__.tag)
+        for field in msgspec.structs.fields(event):
+            value = msgspec.json.encode(getattr(event, field.name)).decode()
+            if mask(value) != value:
+                label += "." + field.name
+                break
+        raise SettingsError(f"Remove sensitive text or control characters from {label}.")
     return data + b"\n"
+
+
+def _open_journal(run: str, create: bool, write: bool) -> int:
+    flags = os.O_RDWR | os.O_APPEND if write else os.O_RDONLY
+    if create:
+        flags |= os.O_CREAT | os.O_EXCL
+    try:
+        return os.open(path(run, create), flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    except FileExistsError:
+        raise SettingsError(
+            "This run ID is in use. Read its report. Use a fresh ID only for new work."
+        ) from None
+    except FileNotFoundError:
+        raise SettingsError(
+            "No journal found. Check the run ID and workspace before recording work."
+        ) from None
 
 
 @contextmanager
 def journal(
     run: str, *, create: bool = False, write: bool = True, display_interruption: bool = True
 ) -> Iterator[tuple[list[Event], Callable[[Event], None]]]:
-    flags = os.O_RDWR | os.O_APPEND if write else os.O_RDONLY
-    if create:
-        flags |= os.O_CREAT | os.O_EXCL
-    fd = os.open(path(run, create), flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    fd = _open_journal(run, create, write)
     with os.fdopen(fd, "rb") as stream:
         fcntl.flock(fd, fcntl.LOCK_NB | (fcntl.LOCK_EX if write else fcntl.LOCK_SH))
         info = os.fstat(fd)
@@ -297,14 +349,19 @@ def journal(
                 if display_interruption:
                     print("# Interrupted record · BLOCKED · Never replay. Valid prefix only.")
                     print(render(events, interrupted=True))
-                raise ValueError
-            _, saved = msgspec.json.decode(raw, type=tuple[str, Event])
-            if raw != encode(run, saved):
-                raise ValueError
-            validate(events, saved)
+                raise SettingsError("Interrupted report entry. Keep the original journal and never replay.")
+            try:
+                _, saved = msgspec.json.decode(raw, type=tuple[str, Event])
+                if raw != encode(run, saved):
+                    raise ValueError
+                validate(events, saved)
+            except ValueError:
+                raise SettingsError(
+                    f"Invalid saved entry #{len(events) + 1}. Keep the journal. Stop and never replay."
+                ) from None
             events.append(saved)
         if not events and not create:
-            raise ValueError
+            raise SettingsError("Empty report journal. Verify the run ID. Never replay uncertain actions.")
 
         def append(event: Event) -> None:
             validate(events, event)
@@ -323,43 +380,13 @@ def journal(
             data = encode(run, event)
             reserve = LIMIT + 1 if isinstance(event, Began) else 0
             if os.fstat(fd).st_size + len(data) + reserve > MAX_RUN:
-                raise ValueError
+                raise SettingsError("Run journal full. Stop and preserve existing evidence. Never replay.")
             if os.write(fd, data) != len(data):
                 raise OSError
             os.fsync(fd)
             events.append(event)
 
         yield events, append
-
-
-def fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    unique([key for key, _ in pairs])
-    return dict(pairs)
-
-
-def _decode_record(record: str) -> Input | Plan:
-    if len(record.encode()) > LIMIT:
-        raise ValueError
-    data = json.loads(record, object_pairs_hook=fields)
-    try:
-        event: Input | Plan | _checks.Checks = msgspec.convert(data, type=Input | Plan | _checks.Checks)
-    except msgspec.ValidationError as exc:
-        if isinstance(data, dict) and data.get("kind") in ("fault", "review"):
-            model = Fault if data["kind"] == "fault" else Review
-            for field in msgspec.structs.fields(model):
-                if field.required and field.name not in data or f"$.{field.name}`" in str(exc):
-                    raise SettingsError(
-                        "Missing or invalid " + field.name + ". Check the report guide."
-                    ) from None
-            raise SettingsError("Use only the documented fault or review fields.") from None
-        raise
-    if isinstance(event, _checks.Checks):
-        return event.bind()
-    if isinstance(event, Batch) and event.checks:
-        raise ValueError
-    if isinstance(event, Decision) and event.offset:
-        raise ValueError
-    return event
 
 
 def batch_id(run: str) -> str:
@@ -407,20 +434,20 @@ def report(
     review: Callable[[list[Event], Input], None],
     verify: Callable[[Plan], dict[str, bool]],
 ) -> int:
-    event = _decode_record(record) if record is not None else None
+    event = decode_record(record) if record is not None else None
     if isinstance(event, Plan):
-        if not ID.fullmatch(run):
-            raise ValueError
-        unique([c.id for c in event.cases])
+        check_id(run, "run")
+        unique([c.id for c in event.cases], "plan.cases[].id")
         print(fence(event.select(time.time_ns() // 1_000_000, verify(event)), LIMIT, LIMIT))
         return 0
     if isinstance(event, Assessment) and event.confirmation:
         if event.confirmation.build:
-            raise ValueError
+            raise SettingsError("Omit assessment.confirmation.build. Dokimos records the running build.")
         event.confirmation.build = running_build()
     if isinstance(event, Batch):
-        if event.batch or event.build or event.environment or event.components or event.grants:
-            raise ValueError
+        for field in ("batch", "build", "environment", "components", "grants"):
+            if getattr(event, field):
+                raise SettingsError(f"Omit batch.{field}. Dokimos supplies this field.")
         event.batch, event.build = batch_id(run), running_build()
     if isinstance(event, Start):
         event.scoped = True

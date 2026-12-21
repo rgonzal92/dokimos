@@ -72,9 +72,13 @@ def _rule(database: Path, start: Start, events: list[Event], event: Review) -> N
     case = next((c for c in start.cases if c.id == key), None)
     rule = next((e for e in reversed(events) if isinstance(e, Decision) and e.case == key), None)
     if not rule or not case or rule.rule != "Current" or not rule.verified:
-        raise ValueError
-    if event.evidence != rule.expected or event.reference != rule.source:
-        raise ValueError
+        raise SettingsError(
+            "Use review.source rule only for a bound requirement with a verified current rule."
+        )
+    if event.evidence != rule.expected:
+        raise SettingsError("Copy review.evidence from the approved decision.expected.")
+    if event.reference != rule.source:
+        raise SettingsError("Copy review.reference from the approved decision.source.")
     if rule.general and current(database, case, rule):
         return
     if rule.source.startswith("jira https://") and not _jira_gap(start, case, rule):
@@ -89,7 +93,7 @@ def review(database: Path, events: list[Event], event: Input) -> None:
         from dokimos.store.navigation import verify_route
 
         if event.visit.generation:
-            raise ValueError
+            raise SettingsError("Omit batch.visit.generation. Dokimos verifies the current map.")
         with db.snapshot(database) as conn:
             event.visit.generation = verify_route(conn, event.visit, load_config().app.base_url)
     if isinstance(event, Review) and event.source == "rule":

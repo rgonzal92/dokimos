@@ -5003,6 +5003,10 @@ async def test_confirm_display_only(app: Harness, capsys: pytest.CaptureFixture[
     assert record(claim | dict(decisive=True, conclusion="match")) == 0
     review = dict(kind="review", source="observation", reference=token, evidence=claim["actual"])
     assert record(review | dict(item="g3", resolved=[saved])) == 1
+    for field in ("reference", "evidence"):
+        assert record(review | dict(item="g2", resolved=[display]) | {field: "private-frost"}) == 1
+        error = capsys.readouterr().err
+        assert "review." + field in error and "private-frost" not in error
     assert record(review | dict(item="g2", resolved=[display])) == 0
     assert main(argv=["report", "trial"]) == 0
     text = capsys.readouterr().out

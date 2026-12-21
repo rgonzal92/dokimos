@@ -41,7 +41,9 @@ def _digest(batch: Batch, live: Live, effect: str, cfg: WorkspaceConfig) -> str:
 def authorize(batch: Batch, live: Live) -> dict[str, str]:
     change = live.prepare
     if not change or batch.record != change.record or batch.revision.lower() in UNKNOWN_REVISIONS:
-        raise ValueError
+        raise SettingsError(
+            "Match batch.record to the approved preparation and provide a known batch.revision."
+        )
     cfg = load_config()
     if re.search(r"prod(?:uction)?(?:[^a-z]|$)", cfg.app.base_url, re.I):
         raise SettingsError("Only staging changes are allowed.")

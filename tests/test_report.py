@@ -96,10 +96,79 @@ def test_malformed_and_private_record(capsys: pytest.CaptureFixture[str]) -> Non
     assert main(argv=["report", "trial"]) == 1
     assert "Interrupted" in capsys.readouterr().out
     assert record(dict(kind="decision", case="C0", attempt=1, note="Confirmed")) == 1
+    assert "Invalid saved entry #2" in capsys.readouterr().err
 
 
-def test_reject_conflicting_fields() -> None:
+def test_reject_conflicting_fields(capsys: pytest.CaptureFixture[str]) -> None:
     assert main(argv=["report", "trial", "--record", '{"ticket":"OTHER",' + json.dumps(start())[1:]]) == 1
+    assert "Duplicate JSON field #4" in capsys.readouterr().err
+    assert main(argv=["report", "trial", "--record", '{"private-frost":']) == 1
+    error = capsys.readouterr().err
+    assert "line 1, column" in error and "private-frost" not in error
+
+
+def test_write_errors_preserve_run(capsys: pytest.CaptureFixture[str]) -> None:
+    assert record(start() | dict(selected=["C0"])) == 1
+    assert "start.selected" in capsys.readouterr().err
+    assert record(start() | dict(gaps=["Review scope"])) == 0
+    issue(capsys)
+    journal = Path(".dokimos/runs/trial/report.jsonl")
+    before = journal.read_bytes()
+    key = dict(case="C0", attempt=1)
+    batch = dict(kind="batch", **key, revision="abc", record="row")
+    assessment = dict(kind="assessment", **key, actual="OK", batch="other", conclusion="match", decisive=True)
+    decision = dict(kind="decision", **key, note="Read")
+    review = dict(kind="review", item="g1", source="user", evidence="Confirmed", resolved=["Review scope"])
+    for event, field in (
+        (start(), "run"),
+        (batch | {"record": "private frost"}, "batch.record"),
+        (batch | {"revision": "private frost"}, "batch.revision"),
+        (batch | {"build": "private-frost"}, "batch.build"),
+        (batch | {"attempt": 2}, "batch.attempt"),
+        (assessment, "assessment.batch"),
+        (assessment | {"cause": "private-frost"}, "independent_evidence"),
+        (assessment | {"relevance": "unrelated"}, "exclusion"),
+        (decision, "decision.attempt"),
+        (decision | {"attempt": 2, "note": ""}, "decision.note"),
+        (decision | {"attempt": 2, "note": "token=private-frost"}, "decision.note"),
+        (review, "review.reference"),
+        (review | {"reference": "private-frost", "after": 4}, "review.after"),
+        (dict(kind="deployment", reason="start", components=[], checked={"Z": {}}), "checked"),
+    ):
+        assert record(event) == 1
+        message = capsys.readouterr().err
+        assert field in message and "private-frost" not in message and "permissions" not in message
+        assert journal.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("event", "field", "hint"),
+    [
+        ({"kind": "private-frost"}, "kind", "start"),
+        ({"kind": "assessment", "case": "C0", "attempt": 1}, "assessment.batch", "required"),
+        ({"kind": "decision", "attempt": "private-frost"}, "decision.attempt", "integer"),
+        ({"kind": "fault", "category": "private-frost"}, "fault.category", "automation"),
+        ({"kind": "start", "cases": [{"id": "C0"}]}, "start.cases[0].intent", "required"),
+        ({"kind": "start", "cases": [{"pages": [12]}]}, "start.cases[0].pages[0]", "string"),
+        ({"kind": "review", "counts": {"private-frost": "x"}}, "review.counts", "integer"),
+        ({"kind": "review", "private-frost": 9}, "review", "unknown field #2"),
+        ({"kind": "fault", "category": "private-frost - at `$.cause`"}, "fault.category", "safety"),
+        ({"kind": "decision", "live": {"private-frost": 1}}, "decision.live", "unknown field #1"),
+        ({"kind": "decision", "live": {"agency": 1}}, "decision.live.agency", "array"),
+        ({"kind": "batch", "visit": {"number": False}}, "batch.visit.number", "integer"),
+        ({"kind": "deployment", "checked": {"private-frost": {}}}, "checked[...].source", "required"),
+        ({"kind": "checks", "items": [{}]}, "checks.items[0].case", "required"),
+        ({"kind": "plan", "cases": [{"priority": "private-frost"}]}, "plan.cases[0].priority", "P0"),
+    ],
+)
+def test_record_schema_error(
+    event: dict[str, object], field: str, hint: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert record(event) == 1
+    error = capsys.readouterr().err
+    assert field in error and hint in error
+    assert "private-frost" not in error and "permissions" not in error
+    assert not Path(".dokimos/runs").exists()
 
 
 def test_reset_counts_once_per_reset(capsys: pytest.CaptureFixture[str]) -> None:
@@ -352,7 +421,14 @@ async def recovered_transition(
     after = (await execute(Act(checks, last, screenshot=True))).result
     assert after and after.ok and after.screenshot_path and after.screenshot_path != before.screenshot_path
     claim = dict(kind="assessment", case="C0", attempt=3, batch=last, actual=expected)
+    assert record(claim | dict(attempt=2, conclusion="match", decisive=True), run) == 1
+    assert "assessment.attempt" in capsys.readouterr().err
+    assert record(claim | dict(batch=last[1:], conclusion="match", decisive=True), run) == 1
+    error = capsys.readouterr().err
+    assert "assessment.batch" in error and "copy" in error.lower() and last[1:] not in error
     assert record(claim | dict(conclusion="match", decisive=True), run) == 0
+    assert record(claim | dict(conclusion="match", decisive=True), run) == 1
+    assert "already assessed" in capsys.readouterr().err
     assert main(argv=["report", run]) == 0
     report = capsys.readouterr().out
     assert "## C0 PASS" in report and "Missing snapshot ID" in report and "preflight" in report
@@ -416,6 +492,7 @@ def test_correct_one_resolution_without_replacing_history(capsys: pytest.Capture
     original = journal.read_bytes()
     for bad in (dict(reference="other:2"), dict(item="g1"), dict(reference="trial:1"), dict(evidence=" ")):
         assert record(fix | bad) == 1
+        assert "review." + next(iter(bad)) in capsys.readouterr().err
     assert record(fix) == 0
     assert journal.read_bytes().startswith(original)
     assert record(fix) == record(answer) == 1
