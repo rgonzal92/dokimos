@@ -213,6 +213,15 @@ the repository's tests directory on the import path.
    an otherwise observable check remains an eligible miss. Missing sessions
    retain their denominators. List rejected or incomplete groups separately.
 
+Report the verdict table and the earned checks side by side. A correct
+observation can fail the comparison's proof requirements. For example,
+two newly captured screens can have identical bytes after a reload. A
+decisive failure on the last assertion can also leave the completed step
+count one short. Both lose independent credit. Inspect the original
+observations before calling any rejected finding a false alarm. Separate
+wrong behavior claims from correct claims with incomplete proof. Preserve
+the frozen score and explain each difference.
+
 Do not merge scripted controls into the autonomous totals. Report the
 model and host version, repeated work, approval stops, evidence failures,
 sample sizes, variability and costs per independently verified check.
