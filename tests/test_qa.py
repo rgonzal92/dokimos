@@ -804,7 +804,7 @@ def test_run_commands_prevent_avoidable_shell_and_scope_failures() -> None:
     assert "displayed threshold" in plan and "saved setting" in plan
     assert "named default first" in plan
     assert "compare A → B" in plan.split("## Before saving")[1]
-    assert "numbered rules" in Path("skills/test/SKILL.md").read_text()
+    assert "Keep each numbered rule intact." in Path("skills/test/SKILL.md").read_text()
     assert "displayed threshold" in report and "independent proof" in report
     for command in ("test", "run", "bug-hunt"):
         text = Path(f"skills/{command}/SKILL.md").read_text()
