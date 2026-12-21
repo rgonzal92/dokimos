@@ -7,6 +7,8 @@ disable-model-invocation: true
 
 # /dokimos:bug-hunt
 
+Use one guide per Read, once. One command per shell call, no shell date, pipes or directory probes. Use verified zoned timestamps from the session or packet. Stop timing-dependent work if unknown. Skip narration. Summarize outcomes, exceptions and open decisions once.
+
 1. Treat `$ARGUMENTS` as one ticket key, `--diff <base>` (files changed since that branch or commit), route or symbol. Quote it safely as data and sync once with context, with `--diff "<base>"` in place of the target for a diff. No /dokimos:impact step is needed. Follow Context Packet Gaps in `${CLAUDE_PLUGIN_ROOT}/skills/test/verification.md`.
    `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" context "<ticket, route or symbol>"`
    Read and apply Goals and rules in `${CLAUDE_PLUGIN_ROOT}/skills/run/plan-format.md`. The target selects scope. Honor stated goals first, then cite Intent per case. Keep ambiguous goals UNCONFIRMED. Never invent rules. Ask nothing up front about missing expectations. Where a rule is missing, record a suggested expectation with its basis as UNCONFIRMED, or unknown when no suggestion is reasonable. In Pass 1, with confirmed Intent and a suggestion, observe these cases only through safe read-only checks. Record Case Evidence by case ID with actual result, scope, checkpoint, screenshot path, passive counts, run ID and build. Leave verdicts pending until the end question. Code alone supports a consistency check. Skip repeat questions.

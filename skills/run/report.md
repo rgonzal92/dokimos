@@ -4,7 +4,7 @@ Read each applicable guide once per unchanged run. If unavailable, stop dependen
 
 After the Info-only Check, plan the full scope and start the record before browser access.
 Use one fresh RUN (1–64 ASCII letters, digits, dot, dash or underscore, starting with a letter or digit).
-Use the actual launcher paths throughout. Append each redacted JSON object with
+Use actual paths, one record per shell call. Never chain writes. Only correct a confirmed pre-dispatch refusal. If a write may have run, inspect the journal and stop on doubt. Append redacted JSON with
 
 `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" report RUN --record '<JSON>'`
 
@@ -27,14 +27,15 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    hits with unverified impact in blocking gaps, never also as required pages
    solely for matching words. Preserve declared pages and every saved gap.
    Ask once per decision across its case IDs. Avoid duplicating one subject
-   in gaps and questions. Record the smallest permitted follow-up in actions.
+   in gaps and questions. Give the smallest permitted follow-up in actions for every distinct open decision.
    Use strings, e.g. `"exclusions":["/summary — outside the user’s explicit list-filter check"]`.
    For each `exclusions` entry name the candidate, cite the source and explain
    why it falls outside scope. Exclusions grant no coverage. The report lists
    selected case IDs per criterion and Page. Keep every unselected case intact.
    **Every entry in `gaps` or `questions` blocks the whole run.** Keep only
    unresolved evidence and scope there, including all Context Packet Gaps.
-   Put verified facts, dates and setup details in the first decision note.
+   Put verified facts, dates, setup and recovered lookup proof in the first decision note.
+   Missing formal criteria alone add no gap if current rules cover everything and no required source or conflict remains. Retain failed replacements and every original warning.
    When all cases are held before any Attempt, keep every case in start.
    Summarize each ID, basis, prediction, checkpoint and blocker together
    in that one note. Skip separate decisions for unattempted cases.
@@ -114,25 +115,6 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
 ```json
 {"kind":"decision","case":"C1","attempt":1,"rule":"Prerequisite","note":"Open Items read-only to verify access","expected":"Viewer in Sample Agency","source":"Run prerequisites","authorized":true,"verified":false}
 ```
-
-   **Live Prerequisites for protected cases.** Search within the authorized
-   staging Agency first. Use read-only filters only where step 3 allows
-   them. Prefer an existing suitable record. Verify the selected row, state,
-   frame and unique ready marker in a fresh unfiltered Snapshot. A source
-   condition or saved locator only suggests where to look. Inspect
-   conditional controls with UI Checks. Never trigger them for discovery.
-   Check the alternate state and authorized role separately. Check menus
-   in their actual document after opening them safely.
-
-   Recheck before every dependent step. Discard the selection on navigation,
-   reset, reconnect, sign-in or any change to identity, settings, configuration
-   or deployment. Obtain fresh evidence before continuing. Keep selection
-   rules only after repeated success within the same scope. Revalidate on
-   every use and retire stale rules. Never save live record values for reuse.
-   Stop for uncertain sign-in, account, Agency or configuration. With a
-   confirmed safe session, a missing role, flag, marker or suitable record
-   blocks only dependent work. Continue independent checks under Execution
-   faults. Never replay an uncertain action.
 
    For all three commands, check each shared rule against the current personally
    approved Requirement, Trusted Jira Criterion or direct user rule once for its dependent cases. Recheck
@@ -302,6 +284,7 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    each new image.
 
    For a transition, capture both states in the same case and Attempt.
+   When order is free, finish it before leaving the page. Never reorder a prescribed journey.
    Before any trigger, use only `check` or `wait` in the first batch with
    `screenshot=true`. Start from the current state without reloading.
    Finish any necessary authorized setup in an earlier Attempt. Even a

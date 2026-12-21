@@ -293,6 +293,9 @@ def test_trial_restricts_plan_metadata_and_report_commands(tmp_path: Path) -> No
         (report, 0),
         (record, 0),
         (record + " && cat x", 2),
+        (record + " && " + record, 2),
+        ("date -u && " + check, 2),
+        ("cat one.md two.md", 2),
         (record.replace("a > b", "'$(id)'"), 2),
         (record.replace("qa-1", "../foreign"), 2),
         (record.replace("/data", "/other"), 2),
@@ -777,3 +780,13 @@ async def test_report_example_checks_the_cell_and_filter_independently(
         assert result["ok"] is not clear_search
         if clear_search:
             assert result["error"] == "UI check failed (retained)."
+
+
+def test_run_commands_prevent_avoidable_shell_and_scope_failures() -> None:
+    report = Path("skills/run/report.md").read_text()
+    assert "one record per shell call" in report
+    assert "recovered lookup" in report and "every distinct open decision" in report
+    assert "never replay" in report.lower()
+    for command in ("test", "run", "bug-hunt"):
+        text = Path(f"skills/{command}/SKILL.md").read_text()
+        assert "no shell date" in text and "one guide per Read" in text
