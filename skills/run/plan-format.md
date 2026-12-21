@@ -203,7 +203,13 @@ under 64 KiB. Escape apostrophes as `\u0027`. Omit private values.
 - Set `"required":true` for a requested check or criterion and `outside` to
   `unit`, `API` or `manual` only for an Outside-Browser Check. Add `assertion`
   for a reviewed test with its actual `page`, `risk`, `conditions`, `checkpoint`,
-  `file`, positive `line` and current `revision` or digest in `revision`.
+  `file` as repo:path, `declaration` as the test start line and the saved
+  16-digit hex digest without @ in `revision`. Use a verified repo:route
+  for page. Set `line` to the assertion line and `check` to the exact safe
+  single-line expect matcher call without await or semicolon. For an inspected
+  navigation-only test use line 0 and omit check. Omit sensitive or unverified
+  claims. Review semantics yourself. A matching line proves only source identity.
+  Never lower priority on a partial, unrelated, missing or unverified assertion.
 - For expansion set top-level `progress` to initial IDs and cited decisions
   resolved, e.g. `{"C1":"consumer verified at web:List.ts:12"}`. Give each
   additional risk or Page its specific `expand` reason. Set `stop` when

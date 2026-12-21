@@ -11,7 +11,7 @@ from pathlib import Path
 import msgspec
 
 from dokimos.core import SettingsError, _deployment, _intermittent, _resolutions
-from dokimos.core._plan import Plan
+from dokimos.core._plan import Plan as Plan
 from dokimos.core._preparation import authorize as authorize
 from dokimos.core._preparation import check_history, cleanup, settings_current
 from dokimos.core.build import running_build
@@ -463,13 +463,18 @@ def batch_id(run: str) -> str:
     return f"{BATCH_PREFIX}{secrets.token_hex(6)}.{run}"
 
 
-def report(run: str, record: str | None, review: Callable[[list[Event], Input], None]) -> int:
+def report(
+    run: str,
+    record: str | None,
+    review: Callable[[list[Event], Input], None],
+    verify: Callable[[Plan], dict[str, bool]],
+) -> int:
     event = _decode_record(record) if record is not None else None
     if isinstance(event, Plan):
         if not ID.fullmatch(run):
             raise ValueError
         unique([c.id for c in event.cases])
-        print(fence(event.select(time.time_ns() // 1_000_000), LIMIT, LIMIT))
+        print(fence(event.select(time.time_ns() // 1_000_000, verify(event)), LIMIT, LIMIT))
         return 0
     if isinstance(event, Assessment) and event.confirmation:
         if event.confirmation.build:

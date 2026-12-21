@@ -1,7 +1,11 @@
+from contextlib import closing
 from pathlib import Path
 
 import pytest
+from blake3 import blake3
 
+from dokimos.codemap.sync import sync_repos
+from dokimos.core.config import load_config
 from dokimos.store import db
 from test_report import record
 from test_report import workspace as workspace
@@ -10,6 +14,41 @@ pytestmark = pytest.mark.usefixtures("workspace")
 
 RETURN = dict(page="app:/devices", risk="filter reset", conditions="Viewer, offline", checkpoint="on return")
 BASE = dict(RETURN, priority="P1", source="current R1", basis="rule")
+
+
+def cited(*, initial: bool = False) -> dict[str, object]:
+    Path(".dokimos/config.toml").write_text(
+        '[app]\nbase_url="https://app.example.test"\n[[repos]]\nid="app"\nroot="src"\nrole="tests"\n'
+    )
+    root = Path("src")
+    root.mkdir()
+    file = root / "returns.spec.ts"
+    check = 'expect(filter).toHaveValue("offline")'
+    source = (
+        "import { go } from './helper'\n"
+        "test('filter', async ({page}) => {\n"
+        " await page.goto('/devices')\n"
+        " const filter = page.getByRole('searchbox')\n"
+        " await filter.fill('offline')\n"
+        + (" await page.waitForTimeout(1)\n" if initial else " await go(page)\n")
+        + f" await {check}\n"
+        " await expect(page.getByRole('row')).toHaveCount(1)\n"
+        "})\n"
+    )
+    file.write_text(source)
+    (root / "helper.ts").write_text(
+        "export async function go(page) {await page.goto('/other');await page.goBack()}"
+    )
+    with closing(db.connect(Path(".dokimos/state.db"))) as conn:
+        sync_repos(conn, load_config().repos)
+    return dict(
+        RETURN,
+        file="app:returns.spec.ts",
+        line=7,
+        check=check,
+        declaration=2,
+        revision=blake3(file.read_bytes()).hexdigest()[:16],
+    )
 
 
 def test_done_ticket_keeps_distinct_goals_and_incomplete_return_trip(
@@ -25,7 +64,7 @@ def test_done_ticket_keeps_distinct_goals_and_incomplete_return_trip(
         revision="abc",
     )
     fix = dict(BASE, deployment=proof, deployment_fix="T-1", basis="symptom", risk="missing row")
-    initial = dict(RETURN, checkpoint="initial", file="return.spec.ts", line=9, revision="abc")
+    initial = dict(cited(initial=True), checkpoint="initial")
     cases = [
         dict(BASE, id="C1", assertion=initial),
         dict(BASE, id="C2", basis="symptom", source="reported reset"),
@@ -54,7 +93,7 @@ def test_done_ticket_keeps_distinct_goals_and_incomplete_return_trip(
 
 
 def test_distinct_risks_and_assertions_survive_deduplication(capsys: pytest.CaptureFixture[str]) -> None:
-    proof = dict(RETURN, file="returns.spec.ts", line=78, revision="abcd")
+    proof = cited()
     cases = [
         dict(BASE, id="Repeated", priority="P2"),
         dict(BASE, id="Requested", assertion=proof, goal="CHECK BEHAVIOR"),
@@ -119,12 +158,18 @@ def test_expand_only_for_distinct_risks_with_progress(
 def test_smoke_prefers_remaining_risks_without_dropping_requested_checks(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    proof = dict(RETURN, file="returns.spec.ts", line=78, revision="abcd")
+    proof = cited()
     cases = [
         dict(BASE, id="Covered", assertion=proof),
         *[dict(BASE, id=f"C{i}", risk=f"guard {i}") for i in range(6)],
         dict(BASE, id="Low", risk="cosmetic", priority="P3"),
-        dict(BASE, id="Asked", risk="row", assertion=dict(proof, risk="row"), required=True),
+        dict(
+            BASE,
+            id="Asked",
+            risk="row",
+            assertion=dict(proof, risk="row", line=8, check="expect(page.getByRole('row')).toHaveCount(1)"),
+            required=True,
+        ),
     ]
     assert record(dict(kind="plan", mode="smoke", cases=cases)) == 0
     preview = capsys.readouterr().out
@@ -166,3 +211,74 @@ def test_preview_never_amends_saved_selection_or_displays_evidence(
     assert not capsys.readouterr().out
     assert main(argv=["report", "trial"]) == 0
     assert capsys.readouterr().out == saved
+
+
+def test_missing_file_cannot_deprioritize_risk(capsys: pytest.CaptureFixture[str]) -> None:
+    proof = dict(RETURN, file="returns.spec.ts", line=78, revision="abcd")
+    cases = [dict(BASE, id="First", assertion=proof), dict(BASE, id="Second", risk="controls")]
+    assert record(dict(kind="plan", mode="smoke", cases=cases)) == 0
+    assert "First | CHECK BEHAVIOR | unknown | selected" in capsys.readouterr().out.splitlines()[1]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "moved",
+        "helper",
+        "wrong-line",
+        "wrong-test",
+        "wrong-check",
+        "foreign",
+        "symlink",
+        "no-map",
+        "stale",
+        "offline",
+    ],
+)
+def test_only_a_current_matching_assertion_can_change_priority(
+    change: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    proof = cited()
+    spec = Path("src/returns.spec.ts")
+    if change == "moved":
+        spec.write_text("\n" + spec.read_text())
+    elif change == "helper":
+        Path("src/helper.ts").write_text("export function go() {}")
+    elif change == "symlink":
+        spec.rename("moved")
+        spec.symlink_to(Path("moved").absolute())
+    elif change == "no-map":
+        Path(".dokimos/state.db").rename("old.db")
+    elif change == "offline":
+        Path("src").rename("offline")
+    else:
+        changes: dict[str, dict[str, object]] = {
+            "wrong-line": {"line": 8},
+            "wrong-test": {"declaration": 1},
+            "wrong-check": {"check": "expect(1).toEqual(1)"},
+            "foreign": {"file": "app:../returns.spec.ts"},
+            "stale": {"revision": "0" * 16},
+        }
+        proof.update(changes[change])
+    case = dict(BASE, id="Risk", assertion=proof)
+    assert record(dict(kind="plan", mode="regression", cases=[case])) == 0
+    assert "Risk | CHECK BEHAVIOR | unknown | selected" in capsys.readouterr().out
+    if change == "no-map":
+        assert not Path(".dokimos/state.db").exists()
+
+
+def test_navigation_only_is_different_from_an_unverified_file(capsys: pytest.CaptureFixture[str]) -> None:
+    proof = cited()
+    file = Path("src/returns.spec.ts")
+    file.write_text("test('visit',async({page})=>{await page.goto('/devices')})")
+    with closing(db.connect(Path(".dokimos/state.db"))) as conn:
+        sync_repos(conn, load_config().repos)
+    proof.update(check="", line=0, declaration=1, revision=blake3(file.read_bytes()).hexdigest()[:16])
+    cases = [
+        dict(BASE, id="Visit", assertion=proof),
+        dict(BASE, id="Unread", assertion=dict(proof, revision="abc")),
+    ]
+    assert record(dict(kind="plan", mode="smoke", cases=cases)) == 0
+    preview = capsys.readouterr().out
+    assert "Visit | CHECK BEHAVIOR | unknown | selected | No direct assertion in cited test" in preview
+    assert "Unread | CHECK BEHAVIOR | unknown | duplicate Visit | Unverified citation" in preview
