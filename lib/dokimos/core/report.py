@@ -246,15 +246,7 @@ def check_deployment(events: list[Event], event: Batch | Began) -> None:
             batch.grants = authorize(batch, live)
     elif batch.row or batch.frame or batch.snapshot_id or case.protected and active.rule != "Prerequisite":
         raise SettingsError("This case needs live Prerequisites.")
-    if active.rule == "Prerequisite":
-        return
-    rollout = next((e for e in reversed(events) if isinstance(e, Rollout)), None)
-    if rollout or active.deployment or active.conditions and active.checkpoint:
-        _deployment.bind(event, case, rollout)
-    if not _deployment.permits(start, case, active, batch, time.time_ns() // 1_000_000, rollout):
-        raise SettingsError(
-            "Check current Deployment Evidence and conditions. VERIFY FIX needs a linked correction."
-        )
+    _deployment.check(events, event, active, case, start)
 
 
 def path(run: str, create: bool) -> Path:

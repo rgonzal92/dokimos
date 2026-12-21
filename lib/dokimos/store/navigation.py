@@ -1,5 +1,6 @@
 """Local navigation memory. The caller groups related writes with db.write()."""
 
+import re
 import sqlite3
 from urllib.parse import urljoin, urlsplit
 
@@ -7,6 +8,7 @@ import msgspec
 
 from dokimos.core.endpoints import declared_page_route, normalize_route
 from dokimos.core.models import Locator
+from dokimos.core.run_events import Visit
 from dokimos.core.sanitize import evidence_text, mask, private, shown
 from dokimos.store.db import meta, now_ms, put, write
 
@@ -36,6 +38,42 @@ def mapped_route(conn: sqlite3.Connection, url: str) -> str | None:
     return match or normalize_route(url)
 
 
+def verify_route(conn: sqlite3.Connection, visit: Visit, base: str) -> int:
+    from dokimos.store.codemap_store import saved_ms
+
+    route = visit.live.route
+    path = route.replace(":id", str(visit.number))
+    sample = route.replace(":id", str(visit.example))
+    if (
+        not re.fullmatch(r"(?:/[A-Za-z0-9_-]+)*/:id(?:/[A-Za-z0-9_-]+)*", route)
+        or not all(0 < n <= 999999999 for n in (visit.number, visit.example))
+        or not path.startswith(urlsplit(base).path.rstrip("/") + "/")
+        or mapped_route(conn, path) != route
+        or mapped_route(conn, sample) != route
+        or visit.live.identity
+        or visit.live.prepare
+        or bool(visit.frame) != bool(visit.live.frame_origin)
+        or visit.frame
+        and not re.fullmatch(r"#[A-Za-z_][\w-]{0,79}", visit.frame)
+    ):
+        raise ValueError("Unverified route, frame or record.")
+    rows = conn.execute(
+        """SELECT frame_chain, updated_ms FROM pages JOIN page_nodes USING(page_id)
+           JOIN route_samples USING(route_pattern)
+           WHERE route_pattern=? AND sample_path=? AND source='playwright'""",
+        (route, sample),
+    ).fetchall()
+    stamp = saved_ms(conn)
+    if (
+        not stamp
+        or len(rows) != 1
+        or tuple(rows[0]) != (visit.frame, stamp)
+        or visit.generation not in (0, stamp)
+    ):
+        raise ValueError("Require one declared page and a current matching example.")
+    return stamp
+
+
 def ensure_page(conn: sqlite3.Connection, route_pattern: str) -> int:
     conn.execute("INSERT INTO pages(route_pattern) VALUES (?) ON CONFLICT DO NOTHING", (route_pattern,))
     row = conn.execute("SELECT page_id FROM pages WHERE route_pattern = ?", (route_pattern,)).fetchone()
@@ -46,7 +84,8 @@ def learn_route_sample(conn: sqlite3.Connection, route: str, sample: str, source
     conn.execute(
         """INSERT INTO route_samples(route_pattern, sample_path, source, updated_ms) VALUES (?, ?, ?, ?)
            ON CONFLICT(route_pattern, sample_path) DO UPDATE SET
-             source = excluded.source, updated_ms = excluded.updated_ms""",
+             source = excluded.source, updated_ms = excluded.updated_ms
+           WHERE route_samples.source != 'playwright' OR excluded.source != 'browser'""",
         (route, urlsplit(sample).path or "/", source, now_ms()),
     )
     if source == "browser":

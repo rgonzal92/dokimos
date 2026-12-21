@@ -1,7 +1,9 @@
 """Verify visible public labels without returning any page values."""
 
 import re
+import sqlite3
 from collections.abc import Callable
+from urllib.parse import urljoin
 
 import msgspec
 from playwright.async_api import Error, Locator
@@ -15,6 +17,7 @@ from dokimos.core.config import WorkspaceConfig
 from dokimos.core.models import MacroStep, opt_str
 from dokimos.core.report import authorize
 from dokimos.core.run_events import Batch, Live, Marker
+from dokimos.store.navigation import verify_route
 
 
 class UnsafeSession(ValueError):
@@ -58,11 +61,37 @@ async def verify_session(
     try:
         app = cfg.app.base_url.rstrip("/") + "/"
         if load() == cfg and (view.page.url + "/").startswith(app):
-            if await _match(view.page.locator("body"), live.account, live.agency):
+            extra = (live.role, live.release) if live.release else ()
+            if await _match(view.page.locator("body"), live.account, live.agency, *extra):
                 return
     except (Error, OSError, ValueError):
         pass
     raise UnsafeSession("Stop. Account, staging Agency or configuration unverified.")
+
+
+async def arrival(view: Snapshot, conn: sqlite3.Connection, batch: Batch, live: Live, op: str) -> None:
+    visit = batch.visit
+    if not visit or not visit.generation:
+        raise ValueError
+    try:
+        verify_route(conn, visit, batch.environment)
+        if op == "goto":
+            return
+        page = view.page
+        if page.url != urljoin(batch.environment, live.route.replace(":id", str(visit.number))):
+            raise ValueError
+        if op == "wait":
+            return
+        root = page.locator("body")
+        if visit.frame:
+            root = page.frame_locator(visit.frame).locator("body")
+            if await root.evaluate("() => location.origin", timeout=500) != live.frame_origin:
+                raise ValueError
+        if await _match(root, *live.component()):
+            return
+    except (Error, ValueError, sqlite3.Error):
+        pass
+    raise UnsafeSession("Record, route, frame or deployment unverified. Stop. Never replay.")
 
 
 async def _needed(component: Locator, live: Live, batch: Batch, step: MacroStep) -> None:
