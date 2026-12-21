@@ -91,3 +91,25 @@ def reassess(start: Start, events: list[Event], batch: Batch) -> None:
         if position and isinstance(answer := events[position - 1], Review) and answer.after:
             if not any(isinstance(e, Decision) and e.case == batch.case for e in events[position:]):
                 raise SettingsError("Reassess the corrected requirement in a new decision.")
+
+
+def next_steps(start: Start, events: list[Event], uncovered: list[str]) -> list[str]:
+    opening = items(start)
+    state = states(opening, events)
+    pending = []
+    for key, position in state.items():
+        if position > 0:
+            continue
+        case = start.observations.get(key) or start.requirements.get(key)
+        label = f"{key} ({case})" if case else key
+        if position < 0:
+            label += f" after {-position}"
+        pending.append(label)
+    steps = []
+    if pending:
+        steps.append("Open items in order " + ", ".join(pending))
+        if not start.actions:
+            steps.append("Check cited evidence within scope. Ask once for missing user decisions.")
+    if uncovered and start.command == "test":
+        steps.append("Check uncovered criteria and pages against the linked cases. Never replay actions.")
+    return start.actions + steps

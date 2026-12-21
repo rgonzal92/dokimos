@@ -17,6 +17,12 @@ write failure. Never edit the record directly.
    Link each case to the exact criteria and Pages it checks. For ticket
    verification include uncovered claims and affected Pages at the top level
    even if no case can run for them. Keep unresolved paths in `gaps`.
+   Before start separate required pages from tentative leads. Keep keyword
+   hits with unverified impact in blocking gaps, never also as required pages
+   solely for matching words. Preserve declared pages and every saved gap.
+   Ask once per decision across its case IDs. Avoid duplicating one subject
+   in gaps and questions. Record the smallest permitted follow-up in actions.
+   Use strings, e.g. `"exclusions":["/summary — outside the user’s explicit list-filter check"]`.
    For each `exclusions` entry name the candidate, cite the source and explain
    why it falls outside scope. Exclusions grant no coverage. The report lists
    selected case IDs per criterion and Page. Keep every unselected case intact.

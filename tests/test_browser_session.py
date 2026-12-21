@@ -4590,18 +4590,33 @@ async def test_later_confirmation(app: Harness, capsys: pytest.CaptureFixture[st
 
 
 @pytest.mark.parametrize("extra_page", [True, False])
-async def test_resolution(app: Harness, capsys: pytest.CaptureFixture[str], extra_page: bool) -> None:
+@pytest.mark.parametrize(
+    "command,passed,blocked",
+    [
+        ("test", "Ticket verdict PASS", "Ticket verdict BLOCKED"),
+        ("run", "Execution Scope PASS", "Execution Scope BLOCKED"),
+        ("bug-hunt", "No confirmed defects found", "Exploration blocked"),
+    ],
+)
+async def test_resolution(
+    app: Harness,
+    capsys: pytest.CaptureFixture[str],
+    extra_page: bool,
+    command: str,
+    passed: str,
+    blocked: str,
+) -> None:
     from dokimos.surface.cli import main
     from test_report import record as append
     from test_report import start
 
-    run = "resolved" + str(extra_page)
+    run = "resolved" + command + str(extra_page)
 
     def record(event: object) -> int:
         return append(event, run)
 
     case = dict(id="C0", intent="UNCONFIRMED", criteria=["AC1"], pages=["/items"], prerequisites=[])
-    scope = start() | dict(cases=[case], selected=["C0"], questions=["Goal?"], gaps=["Which?"])
+    scope = start(command) | dict(cases=[case], selected=["C0"], questions=["Goal?"], gaps=["Which?"])
     if extra_page:
         scope.update(pages=["/items", "AC1"])
     assert record(scope) == 0
@@ -4642,7 +4657,7 @@ async def test_resolution(app: Harness, capsys: pytest.CaptureFixture[str], extr
     )
     assert main(argv=["report", run]) == 0
     text = capsys.readouterr().out
-    assert "Ticket verdict BLOCKED" in text and "## C0 PASS" in text and "Alert unrelated" in text
+    assert blocked in text and "## C0 PASS" in text and "Alert unrelated" in text
     answer = dict(
         kind="review", source="user", reference="Check Open under AC1", evidence="User confirmed AC1"
     )
@@ -4650,7 +4665,7 @@ async def test_resolution(app: Harness, capsys: pytest.CaptureFixture[str], extr
     assert record(answer | dict(item="g1", resolved=["Which?"])) == 0
     assert main(argv=["report", run]) == 0
     text = capsys.readouterr().out
-    assert ("Ticket verdict PASS" in text) != extra_page
+    assert (passed in text) != (extra_page and command == "test")
     entry = re.findall(r"Entry (\d+)", text)[-1]
     assert (
         record(
@@ -4665,12 +4680,12 @@ async def test_resolution(app: Harness, capsys: pytest.CaptureFixture[str], extr
         == 0
     )
     assert main(argv=["report", run]) == 0
-    assert "Ticket verdict BLOCKED" in capsys.readouterr().out
+    assert blocked in capsys.readouterr().out
     assert record(answer | dict(item="g1", resolved=["Which?"], after=int(entry) + 1)) == 0
     assert record(dict(kind="review", reset_id="1234567890abcdef", counts={"unassigned_http": 1})) == 0
     assert main(argv=["report", run]) == 0
     text = capsys.readouterr().out
-    assert "Ticket verdict BLOCKED" in text and "## C0 PASS" in text
+    assert blocked in text and "## C0 PASS" in text
 
 
 async def test_read_only_prerequisite(app: Harness, capsys: pytest.CaptureFixture[str]) -> None:
