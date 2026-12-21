@@ -21,6 +21,7 @@ Use one guide per Read, once. One command per shell call, no shell date, pipes o
    Use saved `map_query` with `mode="context"` and `target="<affected route>"` for test locations. Match the behavior under test. For a screen check prefer a UI assertion over export contents.
    Spend the first of three excerpts on that test. Verify the source root and cited path, then Read with `offset` at the declaration and `limit` at most 40. Never run it. Carry the assertion line, digest and uncovered conditions forward. If unreachable, keep the specific reason as a Gap.
 3. Read `${CLAUDE_PLUGIN_ROOT}/skills/generate-regression/SKILL.md` and follow it for this ticket.
+   Treat numbered rules as claims unless the user specifies a journey. Plan default-to-selected comparisons before separate checks of the selected state. Reuse verified setup only. Each case needs its own proof.
    Reuse the Context Packet from step 2, test evidence and remaining discovery budget. Skip guides already read. Then save the private Test Plan. Carry each claim, affected Page, cited Exclusion and unresolved Gap into the run. Keep the full Ticket Scope after Risk selection.
    Ask nothing during planning. Skip its question after saving. The run's end question lists every UNCONFIRMED suggestion with its basis, missing or conflicting rules and ambiguous goals by ID.
    Unsourced cases with no reasonable suggestion stay BLOCKED. If no safe case remains, skip page access and keep the end question.
