@@ -27,3 +27,22 @@
    authorized final click on a unique visible enabled control. Keep the
    stricter read-only rules in step 3.
    These checks grant no permission, including in a Shared Browser.
+
+   **Live Prerequisites for protected cases.** Search within the authorized
+   staging Agency first. Use read-only filters only where step 3 allows
+   them. Prefer an existing suitable record. Verify the selected row, state,
+   frame and unique ready marker in a fresh unfiltered Snapshot. A source
+   condition or saved locator only suggests where to look. Inspect
+   conditional controls with UI Checks. Never trigger them for discovery.
+   Check the alternate state and authorized role separately. Check menus
+   in their actual document after opening them safely.
+
+   Recheck before every dependent step. Discard the selection on navigation,
+   reset, reconnect, sign-in or any change to identity, settings, configuration
+   or deployment. Obtain fresh evidence before continuing. Keep selection
+   rules only after repeated success within the same scope. Revalidate on
+   every use and retire stale rules. Never save live record values for reuse.
+   Stop for uncertain sign-in, account, Agency or configuration. With a
+   confirmed safe session, a missing role, flag, marker or suitable record
+   blocks only dependent work. Continue independent checks under Execution
+   faults. Never replay an uncertain action.

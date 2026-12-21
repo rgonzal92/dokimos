@@ -159,6 +159,8 @@ For a suspected defect, incidental symptom or recheck of an existing Finding, re
 ## Saved evidence
 
 Use the existing Context Packet's map. If MCP is connected, use `map_query`.
+For a known route use mode=context with target alone. Correct invalid arguments
+once within budget. A confirmed missing map ends all map probes. Keep the gap.
 If MCP is offline, use the launcher forms in `${CLAUDE_PLUGIN_ROOT}/skills/explain/SKILL.md`.
 Count every lookup, failure and proof page toward the five above. Check cited
 source only for gaps,

@@ -1043,3 +1043,33 @@ async def test_dialogs_dismissed_without_leaking_messages(tmp_path: Path) -> Non
             f"<untrusted_evidence>\ndialog {kind}\n</untrusted_evidence>"
             for kind in ("alert", "confirm", "prompt")
         ]
+
+
+async def test_bound_requests_fit_existing_local_and_shared_contract(tmp_path: Path) -> None:
+    from dokimos.browser.shared.protocol import Request
+
+    browser = Mock(spec=Browser)
+    browser.execute = AsyncMock(return_value=Outcome(result=StepResult(True, 3, "/items/1073")))
+    server = mcp_server.Server(tmp_path / "unused.db", browser=browser)
+    visit = [
+        MacroStep("goto", "/items/1073"),
+        MacroStep("wait", "css:#ready"),
+        MacroStep("check", "css:#id", "text=1073"),
+    ]
+    checks = [
+        MacroStep("check", target, value, "f1")
+        for target, value in (
+            ("css:#total", "text=40"),
+            ("css:#status", "text=Paid"),
+            ("css:#save", "disabled"),
+        )
+    ]
+    for steps, snapshot in ((visit, None), (checks, "s1")):
+        act = Act(steps, "b.123456789abc.invoice", screenshot=True, snapshot_id=snapshot)
+        params = dict(name="browser_act", arguments=act)
+        wire = msgspec.json.encode(dict(jsonrpc="2.0", id=1, method="tools/call", params=params))
+        reply = await server.reply(wire)
+        assert reply and not reply["result"]["isError"]
+        sent = browser.execute.await_args.args[0]
+        assert sent == act
+        assert msgspec.json.decode(msgspec.json.encode(Request.tool(sent)), type=Request).act == act

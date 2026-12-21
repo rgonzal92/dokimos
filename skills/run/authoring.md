@@ -3,7 +3,11 @@
 `/dokimos:generate-smoke` and `/dokimos:generate-regression` write a Test Plan
 in this order.
 `/dokimos:run` reads it. Keep it private under `.dokimos/plans/`. The user can
-edit or delete rows before a run.
+edit or delete rows before a run. Use compact tables. Define each shared fact,
+assertion citation, expectation and unresolved subject once. Reference IDs in
+rows, e.g. R1 (current user) → C1, T1 (assertion line and digest) → G1
+(unchecked boundary). Keep all fields and repeat exact scope in the report.
+Put recovered diagnostics with proof in notes. Preserve every packet warning.
 
 1. **Header.** The input as quoted data, the kind (smoke or regression), and the
    plan creation time.
@@ -90,6 +94,8 @@ and needs a screenshot and passive error counts for each PASS or FAIL.
 Check each parent alone with `stat -c '%F' '.dokimos'` then
 `stat -c '%F' '.dokimos/plans'`. Require directories. Create a missing plans folder
 only under a verified parent. Never combine these commands or follow links.
+Check collisions with a single `ls -la .dokimos/plans/` after verification.
+Never Read a proposed filename or assume a refused check proves absence.
 
 1. Merge duplicates only within the same intent when the checks are equivalent.
    Keep all sources and label assumptions.
