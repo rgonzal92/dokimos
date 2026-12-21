@@ -711,9 +711,14 @@ async def test_framed_selection_after_read_only_recovery(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("other_table", ["", "<table><tr><td>Other totals</td></tr></table>"])
 @pytest.mark.parametrize("clear_search", [False, True])
 async def test_report_example_checks_the_cell_and_filter_independently(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], clear_search: bool
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    clear_search: bool,
+    other_table: str,
 ) -> None:
     import json
     import re
@@ -731,11 +736,13 @@ async def test_report_example_checks_the_cell_and_filter_independently(
     async with launch(tmp_path) as client:
         await client.tool("browser_reset", reload_auth=False)
         fixture = """() => { document.body.innerHTML = `
+            OTHER_TABLE
             <input type="search" aria-label="Search">
             <button onclick="this.nextElementSibling.hidden=false; CLEAR">Show list</button>
-            <table hidden><tr><th><button>Details</button></th><td>Open</td></tr></table>
+            <table id="results" hidden><tr><th><button>Details</button></th><td>Open</td></tr></table>
             <aside>Open</aside>
             <style>tr{position:relative} th button::after{content:"";position:absolute;inset:0}</style>` }"""
+        fixture = fixture.replace("OTHER_TABLE", other_table)
         fixture = fixture.replace("CLEAR", "this.previousElementSibling.value=''" if clear_search else "")
         await client.tool(
             "browser_act", steps=[{"op": "goto", "target": "/items"}, {"op": "eval", "value": fixture}]

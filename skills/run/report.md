@@ -161,8 +161,9 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    readonly, editable, `count=<N>` or exact visible `text=<expected>` outside
    fields. Never use `text=` on a dropdown or other form field. Use simple
    CSS only. Avoid attribute selectors. For labels use a listed Ref or named role.
-   Check table values on individual cells. Never concatenate cells for a
-   whole-row `text=` check. Use `visible` on the row Ref for the image.
+   Check table values on individual cells. A displayed count is cell text.
+   Never concatenate cells for a whole-row `text=` check. Use `visible` on
+   the row Ref for the image. Never count rows to check a cell value.
    The values valid, invalid and retained require
    the exact non-sensitive control filled in this run.
 
@@ -230,13 +231,12 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    the whole row** using its fresh Ref. With multiple tables in one frame,
    use the fresh row Ref from the intended table for the final visible check.
    A frame scope cannot select a table. Never add a speculative row selector
-   after the required checks. Even a filtered view can show the same record
-   in two tables. Use the listed row Ref under the right table heading.
-   Verify row counts within the intended table using the complete Snapshot.
-   Only for a single table with exactly one expected result, finish with
-   `{"op":"check","target":"css:table tbody tr","value":"count=1"}`
-   in its verified frame. Confirm each value is legible
-   in the image. Keep obscured or unreadable claims BLOCKED.
+   after the required checks. Verify required row totals in the complete
+   Snapshot under the intended table heading. Only when the rule requires
+   exactly one result and the table has a verified unique ID, use e.g.
+   `{"op":"check","target":"css:#results tbody tr","value":"count=1"}`
+   with that ID in its verified frame. Confirm each value is legible in
+   the image. Keep obscured or unreadable claims BLOCKED.
    Resolve activity only with evidence explaining that event, such as an
    independent source matched to the observed state.
 
