@@ -42,6 +42,8 @@ GROUPS: dict[str, Args] = {
         "tests/test_parallel_runner.py",
         "tests/test_finding_status.py",
         "tests/test_preparation.py",
+        "tests/test_verified.py",
+        "tests/test_invoices.py",
     ),
     "E": (
         "tests/test_knowledge.py",
