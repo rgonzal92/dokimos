@@ -16,7 +16,10 @@ Put recovered diagnostics with proof in notes. Preserve every packet warning.
    `unknown`), Dokimos version (`version=`) and build hash (`build=`).
 2. **Prerequisites.** Staging Agency, role, sign-in, flags, safe data, route,
    effects and a unique ready marker.
-   Mark every unobserved value unknown.
+   Mark every unobserved value unknown here. For ordinary sign-in, role,
+   Agency and readiness checks, record planned verification here only.
+   Never infer a required flag from silence. Keep actual access restrictions,
+   role-dependent rules and unresolved prerequisite conflicts blocking.
 3. **Requirements.** Each cited rule with its source. Keep Code Leads,
    assumptions, conflicts and Gaps in separate lists. Record authority and scope
    once per shared rule. Link dependent rows to it. Saved user attribution is

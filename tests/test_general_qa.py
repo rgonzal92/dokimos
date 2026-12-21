@@ -366,6 +366,8 @@ def test_setup_and_shared_workflows_preserve_review_boundaries() -> None:
     assert "Business rules need their own authority" in guide
     report = " ".join(guide_text(skills / "run/report.md").split())
     assert "ask only about the missing required role or Agency" in report
+    assert "Separate each observable fact from any required role, Agency or flag" in report
+    assert "Never infer a required flag from silence" in guide
     assert "Never repeat the save" in report
 
 

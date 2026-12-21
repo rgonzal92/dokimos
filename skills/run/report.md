@@ -47,8 +47,11 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    Separate Dokimos build from application revision. Keep unknown revisions
    and Deployment Evidence conflicts open. Put planned checks of sign-in,
    role, Agency and filters in Prerequisites. Cite verified sign-in in notes.
-   Independently review required role and Agency. Observations cannot set
-   requirements. With sign-in verified, ask only about the missing required
+   Separate each observable fact from any required role, Agency or flag.
+   Do not turn routine pre-run unknowns into an opening gap. Verify them
+   before acting and block missing proof. Independently review requirements.
+   Observations cannot set requirements. A rule silent about access does not
+   by itself request a permission check. With sign-in verified, ask only about the missing required
    role or Agency at the end.
    For a General QA Requirement use one supported Page and its exact target
    (`Render`, `Interact`, `Persist` or `Withhold`) as the case's sole criterion.
