@@ -1945,7 +1945,7 @@ async def test_review_clears_only_explained_activity(
 
     run = "activity"
     ready = "Open control visibility unknown"
-    assert record(start("run") | dict(gaps=[ready]), run) == 0
+    assert record(start("run") | dict(gaps=[ready], observations={"g1": "C1"}), run) == 0
     assert (await app.act([HOME])).ok
     await app.page.route("**/graphql/boot", lambda route: route.fulfill(json={"data": {"ready": True}}))
     await app.page.evaluate("fetch('/graphql/boot').then(r => r.status)")
@@ -1976,8 +1976,17 @@ async def test_review_clears_only_explained_activity(
     text = render()
     assert "Execution Scope BLOCKED" in text and "PASS 2" in text
     assert ready in text
-    evidence = f"Open visible in {token}"
-    assert record(dict(kind="review", resolved=[ready], evidence=evidence), run) == 0
+    answer = dict(
+        kind="review",
+        resolved=[ready],
+        evidence="Open visible",
+        item="g1",
+        source="observation",
+        reference=token,
+    )
+    assert record(answer | dict(reference="b.other.run"), run) == 1
+    assert record(answer | dict(evidence="A different fact"), run) == 1
+    assert record(answer, run) == 0
     text = render()
     assert "Execution Scope BLOCKED" in text
     assert all(gap in text for gap in gaps)
@@ -4634,9 +4643,30 @@ async def test_resolution(app: Harness, capsys: pytest.CaptureFixture[str], extr
     assert main(argv=["report", run]) == 0
     text = capsys.readouterr().out
     assert "Ticket verdict BLOCKED" in text and "## C0 PASS" in text and "Alert unrelated" in text
-    assert record(dict(kind="review", resolved=["Goal?", "Which?"], evidence="User confirmed AC1")) == 0
+    answer = dict(
+        kind="review", source="user", reference="Check Open under AC1", evidence="User confirmed AC1"
+    )
+    assert record(answer | dict(item="q1", resolved=["Goal?"])) == 0
+    assert record(answer | dict(item="g1", resolved=["Which?"])) == 0
     assert main(argv=["report", run]) == 0
-    assert ("Ticket verdict PASS" in capsys.readouterr().out) != extra_page
+    text = capsys.readouterr().out
+    assert ("Ticket verdict PASS" in text) != extra_page
+    entry = re.findall(r"Entry (\d+)", text)[-1]
+    assert (
+        record(
+            dict(
+                kind="review",
+                source="correction",
+                reference=f"{run}:{entry}",
+                item="g1",
+                evidence="Wrong answer",
+            )
+        )
+        == 0
+    )
+    assert main(argv=["report", run]) == 0
+    assert "Ticket verdict BLOCKED" in capsys.readouterr().out
+    assert record(answer | dict(item="g1", resolved=["Which?"], after=int(entry) + 1)) == 0
     assert record(dict(kind="review", reset_id="1234567890abcdef", counts={"unassigned_http": 1})) == 0
     assert main(argv=["report", run]) == 0
     text = capsys.readouterr().out

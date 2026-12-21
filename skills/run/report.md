@@ -34,6 +34,11 @@ write failure. Never edit the record directly.
    For a General QA Requirement use one supported Page and its exact target
    (`Render`, `Interact`, `Persist` or `Withhold`) as the case's sole criterion.
    Keep every business criterion separate.
+   Opening gaps g1, g2 and questions q1, q2 use their original 1-based positions.
+   Optionally bind one observable fact per item to a selected case in
+   `"observations":{"g1":"C1"}` or one required rule in `"requirements":{"q1":"C2"}`.
+   Never bind a requirement or mixed item as an observation. Untyped entries
+   need explicit user answers. Keep normal session observations in notes.
    Use only the keys shown below for `start` and its cases. Omit `note` and
    `plan`. Every entry in a case's `criteria` or `pages` list must match a
    string in the corresponding top-level list exactly. Use unique entries
@@ -460,15 +465,23 @@ write failure. Never edit the record directly.
    For Gaps such as `console in BATCH_ID` or `unassigned_graphql in BATCH_ID`,
    resolve only the exact entries in the
    rendered report that independent evidence explains. Cite that evidence.
-   A clean later batch cannot explain earlier activity. For resolved Gaps
-   and questions use their exact original text and cite the answer, e.g.
-   `{"kind":"review","resolved":["Which role?"],"evidence":"User confirmed Viewer"}`.
+   A clean later batch cannot explain earlier activity.
+   For this activity alone use `{"kind":"review","resolved":["console in BATCH_ID"],"evidence":"Independent explanation"}`.
 
-5. Revisit every initial Gap and question before the final report. For a
-   previously unknown fact now directly observed, record a review with its
-   exact text and the batch ID that proves it. A displayed setting cannot
-   establish its source. An observed role cannot supply a required role or
-   permission. Preserve unresolved scope, coverage and conflicting evidence.
+5. Revisit every opening gap and question. Preserve unresolved scope,
+   coverage and conflicting evidence. An observed role cannot supply a
+   required role or permission. A displayed setting cannot establish its source.
+   Resolve one exact opening item at a time. Example for a current user answer
+   `{"kind":"review","item":"q1","source":"user","reference":"Use Dispatcher","resolved":["Which role?"],"evidence":"User confirmed the required role"}`.
+   Verify the quote in this conversation. The journal cannot authenticate it.
+   For `rule` use the bound case's current approved source and exact expected
+   result as reference and evidence. For `observation` use the bound passing
+   assessment's batch ID and exact actual result. Never grant approval this way.
+   Correct a mistake by appending
+   `{"kind":"review","item":"q1","source":"correction","reference":"RUN:7","evidence":"Only sign-in was observed"}`
+   with the run and resolution entry number from the report. Keep the original.
+   On a new answer include `after` with the correction entry number.
+   Reassess dependent work before proceeding. Never replay an action.
 
    Omit `--record` and its argument to render Markdown for recovery or the final
    response. Report its totals and verdicts unchanged. Only test grades a ticket.

@@ -1,0 +1,93 @@
+"""Resolve one opening item at a time. Only new appends need current authority."""
+
+from dokimos.core import SettingsError
+from dokimos.core.grading import current_revision, outcome
+from dokimos.core.run_events import Assessment, Batch, Decision, Event, Review, Start
+
+
+def items(start: Start) -> dict[str, str]:
+    return {
+        f"{prefix}{i}": text
+        for prefix, entries in (("g", start.gaps), ("q", start.questions))
+        for i, text in enumerate(entries, 1)
+    }
+
+
+def states(opening: dict[str, str], events: list[Event]) -> dict[str, int]:
+    """Positive journal positions close an item. Negative positions reopen it."""
+    state = dict.fromkeys(opening, 0)
+    for number, event in enumerate(events, 1):
+        if not isinstance(event, Review):
+            continue
+        if event.item:
+            state[event.item] = -number if event.source == "correction" else number
+        elif event.resolved:
+            for key, text in opening.items():
+                if text in event.resolved:
+                    state[key] = number
+    return state
+
+
+def check_scope(start: Start) -> None:
+    opening = items(start)
+    if start.observations.keys() & start.requirements.keys():
+        raise ValueError
+    for key, case in (start.observations | start.requirements).items():
+        if key not in opening or case not in start.selected:
+            raise ValueError
+
+
+def observed(start: Start, events: list[Event], event: Review) -> bool:
+    case = next((c for c in start.cases if c.id == start.observations.get(event.item)), None)
+    if not case or outcome(start, case, events, {}, current_revision(start, events), []) != "PASS":
+        return False
+    claim = next((e for e in reversed(events) if isinstance(e, Assessment) and e.case == case.id), None)
+    return bool(
+        claim and claim.batch == event.reference and claim.actual == event.evidence and claim.decisive
+    )
+
+
+def validate(run: str, start: Start, events: list[Event], event: Review) -> None:
+    opening = items(start)
+    if not (event.item or event.reference or event.source or event.after):
+        if set(event.resolved).intersection(opening.values()):
+            raise SettingsError("Resolve one opening item with its source and reference.")
+        return
+    if event.item not in opening or event.counts or event.reset_id:
+        raise ValueError
+    if not event.evidence.strip() or not event.reference.strip():
+        raise ValueError
+    position = states(opening, events)[event.item]
+    text = opening[event.item]
+    if event.source == "correction":
+        correct(run, events, event, position, list(opening.values()).count(text))
+        return
+    if position > 0 or event.after != -position or event.resolved != [text]:
+        raise ValueError
+    if event.source == "observation" and observed(start, events, event):
+        return
+    if event.source == "rule" and event.item in start.requirements:
+        return
+    if event.source != "user":
+        raise SettingsError("An observed session cannot establish a required condition.")
+
+
+def correct(run: str, events: list[Event], event: Review, position: int, occurrences: int) -> None:
+    if position <= 0 or event.reference != f"{run}:{position}" or event.resolved or event.after:
+        raise ValueError
+    original = events[position - 1]
+    if isinstance(original, Review) and not original.item and occurrences != 1:
+        raise SettingsError("Ambiguous historical answer. Keep the original and follow up explicitly.")
+
+
+def reassess(start: Start, events: list[Event], batch: Batch) -> None:
+    if not any(isinstance(e, Review) and e.source == "correction" for e in events):
+        return
+    for key, position in states(items(start), events).items():
+        if key in start.observations or start.requirements.get(key, batch.case) != batch.case:
+            continue
+        if position < 0:
+            raise SettingsError("A required condition was reopened. Resolve it before dependent work.")
+        if position and isinstance(answer := events[position - 1], Review) and answer.after:
+            if not any(isinstance(e, Decision) and e.case == batch.case for e in events[position:]):
+                raise SettingsError("Reassess the corrected requirement in a new decision.")

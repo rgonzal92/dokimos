@@ -10,7 +10,7 @@ from pathlib import Path
 
 import msgspec
 
-from dokimos.core import SettingsError, _deployment, _intermittent
+from dokimos.core import SettingsError, _deployment, _intermittent, _resolutions
 from dokimos.core._plan import Plan
 from dokimos.core._preparation import authorize as authorize
 from dokimos.core._preparation import check_history, cleanup, settings_current
@@ -119,6 +119,7 @@ def validate_start(events: list[Event], event: Start) -> None:
         raise ValueError
     if event.command == "test" and (not event.ticket.strip() or selected != ids):
         raise ValueError
+    _resolutions.check_scope(event)
     criteria, pages = unique(event.criteria), unique(event.pages)
     for c in event.cases:
         unique(c.prerequisites)
@@ -232,6 +233,7 @@ def check_deployment(events: list[Event], event: Batch | Began) -> None:
     if not isinstance(start, Start):
         raise ValueError
     batch = event.binding if isinstance(event, Began) else event
+    _resolutions.reassess(start, events, batch)
     active = next(e for e in reversed(events) if isinstance(e, Decision))
     case = next(c for c in start.cases if c.id == batch.case)
     if not settings_current(events, case, batch, active.live, dispatch=True):
@@ -313,8 +315,10 @@ def journal(
                 prevent_replay(events, event)
             if isinstance(event, Rollout):
                 _deployment.stamp(events, event, time.time_ns() // 1_000_000)
-            if isinstance(event, Review) and (event.counts or event.reset_id):
-                event.validate_reset(events)
+            if isinstance(event, Review) and isinstance(events[0], Start):
+                _resolutions.validate(run, events[0], events, event)
+                if event.counts or event.reset_id:
+                    event.validate_reset(events)
             if isinstance(event, Assessment):
                 event.require_same_record = True
             data = encode(run, event)
@@ -330,11 +334,11 @@ def journal(
 
 
 def gaps(start: Start, events: list[Event]) -> list[str]:
-    pending = dict.fromkeys(start.gaps + start.questions)
+    pending: dict[str, None] = {}
     explained = {(e.case, e.attempt) for e in events if isinstance(e, Assessment) and e.explanation.strip()}
     for entry, e in enumerate(events, 1):
         if isinstance(e, Review):
-            for item in e.resolved:
+            for item in () if e.item else e.resolved:
                 pending.pop(item, None)
             if any(e.counts.values()) and not e.evidence.strip():
                 pending[f"Unexplained reset activity at entry {entry}"] = None
@@ -343,7 +347,9 @@ def gaps(start: Start, events: list[Event]) -> list[str]:
             for kind in sorted(e.activity()):
                 if needs_review(kind) or kind in INCOMPLETE or (b.case, b.attempt) not in explained:
                     pending[f"{kind} in {b.batch}"] = None
-    return list(pending)
+    opening = _resolutions.items(start)
+    state = _resolutions.states(opening, events)
+    return [text for key, text in opening.items() if state[key] <= 0] + list(pending)
 
 
 def summary(start: Start, results: dict[str, str], uncovered: list[str], pending: list[str]) -> str:
@@ -400,7 +406,7 @@ def render(events: list[Event], interrupted: bool = False) -> str:
         f"# /dokimos:{start.command}",
         fence(start.ticket) if start.ticket else "",
         summary(start, results, uncovered, pending),
-        *(display(e) for e in events if isinstance(e, (Review, Rollout))),
+        *(f"Entry {i}\n{display(e)}" for i, e in enumerate(events, 1) if isinstance(e, (Review, Rollout))),
         " · ".join(f"{s} {list(results.values()).count(s)}" for s in ("PASS", "FAIL", "BLOCKED")),
         *history,
         *cleanup(events),

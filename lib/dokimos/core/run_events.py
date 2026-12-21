@@ -46,6 +46,8 @@ class Start(msgspec.Struct, tag="start", tag_field="kind", forbid_unknown_fields
     exclusions: list[str] = []
     actions: list[str] = []
     started_ms: int = 0
+    observations: dict[str, str] = {}
+    requirements: dict[str, str] = {}
 
     def scope(self) -> dict[str, dict[str, list[str]]]:
         """Link claims and Pages to the selected checks, including unassigned ticket work."""
@@ -465,6 +467,10 @@ class Review(msgspec.Struct, tag="review", tag_field="kind", forbid_unknown_fiel
     evidence: str = ""
     counts: dict[str, int] = {}
     reset_id: str = ""
+    item: str = ""
+    source: Literal["", "user", "rule", "observation", "correction"] = ""
+    reference: str = ""
+    after: int = 0
 
     def validate_reset(self, events: list["Event"]) -> None:
         if not self.counts or any(not k.startswith("unassigned_") or n <= 0 for k, n in self.counts.items()):

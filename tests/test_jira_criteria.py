@@ -132,7 +132,7 @@ def citation(expected: str) -> str:
     return source[1]
 
 
-def plan(expected: str) -> dict[str, object]:
+def plan(expected: str, **scope: object) -> dict[str, object]:
     case = dict(id="C1", intent="CHECK BEHAVIOR", criteria=[expected], pages=["/invoices"], prerequisites=[])
     assert (
         record(
@@ -144,6 +144,7 @@ def plan(expected: str) -> dict[str, object]:
                 pages=["/invoices"],
                 cases=[case, case | dict(id="C2", criteria=["Show ID"])],
                 selected=["C1", "C2"],
+                **scope,
             )
         )
         == 0
@@ -368,3 +369,24 @@ def test_code_in_later_notes_cannot_supply_or_remove_a_section_rule(
     text = command(connection.parent, "ticket", ISSUE)
     assert citation("Keep the route").startswith(f"jira {SITE} {ISSUE} section ")
     assert "Show ETA" in text.split("Description\n")[1]
+
+
+def test_answer_needs_the_same_current_rule(connection: Path) -> None:
+    grant(FIELD, SECTION)
+    original = response("use five minutes", "Acceptance Criteria:\nShow ID")
+    connection.write_text(json.dumps(original))
+    decision = plan("use five minutes", questions=["Threshold?"], requirements={"q1": "C1"})
+    assert record(decision) == 0
+    claim = dict(
+        kind="review",
+        item="q1",
+        source="rule",
+        reference=decision["source"],
+        resolved=["Threshold?"],
+        evidence="use five minutes",
+    )
+    assert record(claim | dict(evidence="Other rule")) == 1
+    grant(SECTION)
+    assert record(claim) == 1
+    grant(FIELD, SECTION)
+    assert record(claim) == 0

@@ -379,3 +379,117 @@ def test_scope_links_each_claim_and_page_without_excusing_uncovered_work(
     assert '"AC1":["C1"]' in text and '"/orders":["C1"]' in text
     assert ("AC2 uncovered" in text and "/returns uncovered" in text) == (command == "test")
     assert ("C2 Not rerun" in text) == (command == "run")
+
+
+def test_login_cannot_confirm_a_requirement(capsys: pytest.CaptureFixture[str]) -> None:
+    item = "Which role and Agency are required?"
+    assert record(start() | dict(questions=[item], gaps=[item])) == 0
+    claim = dict(kind="review", resolved=[item], evidence="Viewer signed in")
+    assert record(claim) == 1
+    assert record(claim | dict(item="q1", source="observation", reference="b.123.trial")) == 1
+    assert record(claim | dict(item="q1", source="rule", reference="copied note")) == 1
+    assert record(claim | dict(item="q1", source="user", reference="")) == 1
+    answer = claim | dict(
+        item="q1", source="user", reference="Use Dispatcher in East", evidence="Current answer"
+    )
+    assert record(answer) == 0
+    assert record(answer) == 1
+    capsys.readouterr()
+    assert main(argv=["report", "trial"]) == 0
+    assert '"Questions and Gaps":["Which role and Agency are required?"' in capsys.readouterr().out
+
+
+def test_correct_one_resolution_without_replacing_history(capsys: pytest.CaptureFixture[str]) -> None:
+    item = "Required role"
+    answer = dict(
+        kind="review",
+        item="q1",
+        resolved=[item],
+        evidence="Current instruction",
+        source="user",
+        reference="Use Dispatcher",
+    )
+    fix = dict(kind="review", item="q1", source="correction", reference="trial:2", evidence="Wrong scope")
+    assert record(start() | dict(questions=[item])) == 0
+    assert record(answer) == 0
+    journal = Path(".dokimos/runs/trial/report.jsonl")
+    original = journal.read_bytes()
+    for bad in (dict(reference="other:2"), dict(item="g1"), dict(reference="trial:1"), dict(evidence=" ")):
+        assert record(fix | bad) == 1
+    assert record(fix) == 0
+    assert journal.read_bytes().startswith(original)
+    assert record(fix) == record(answer) == 1
+    capsys.readouterr()
+    for _ in range(2):
+        assert main(argv=["report", "trial"]) == 0
+        text = capsys.readouterr().out
+        assert (
+            '"Questions and Gaps":["Required role"' in text
+            and "Wrong scope" in text
+            and "Use Dispatcher" in text
+        )
+    assert record(answer | dict(after=3, reference="Use Viewer")) == 0
+    assert record(fix) == 1
+    assert record(fix | dict(reference="trial:4")) == 0
+
+
+@pytest.mark.parametrize("ambiguous", [False, True])
+def test_legacy_correction_under_lock(ambiguous: bool) -> None:
+    import fcntl
+
+    question = "Which role?"
+    assert record(start() | dict(questions=[question], gaps=[question] if ambiguous else [])) == 0
+    journal = Path(".dokimos/runs/trial/report.jsonl")
+    with journal.open("ab") as stream:
+        stream.write(b'["trial",{"kind":"review","resolved":["Which role?"],"evidence":"Observed Viewer"}]\n')
+    original = journal.read_bytes()
+    fix = dict(
+        kind="review", item="q1", source="correction", reference="trial:2", evidence="Observation only"
+    )
+    with journal.open() as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        assert record(fix) == 1
+    assert record(fix) == int(ambiguous)
+    assert journal.read_bytes().startswith(original)
+    assert record(fix) == 1
+    with journal.open("ab") as stream:
+        stream.write(b'["trial",')
+    assert record(fix) == 1
+    assert main(argv=["report", "trial"]) == 1
+
+
+def test_reopened_role_pauses_only_dependent_work(capsys: pytest.CaptureFixture[str]) -> None:
+    assert record(start() | dict(questions=["Role?"], requirements={"q1": "C0"})) == 0
+    answer = dict(
+        kind="review",
+        item="q1",
+        source="user",
+        resolved=["Role?"],
+        reference="Use Viewer",
+        evidence="Current instruction",
+    )
+    assert record(answer) == 0
+    assert (
+        record(
+            dict(kind="review", item="q1", source="correction", reference="trial:2", evidence="Wrong role")
+        )
+        == 0
+    )
+    decision = dict(
+        kind="decision",
+        case="C0",
+        attempt=1,
+        note="Check",
+        source="user",
+        rule="Current",
+        expected="Open",
+        verified=True,
+        authorized=True,
+    )
+    batch = dict(kind="batch", case="C0", attempt=1, record="item", revision="r1")
+    assert record(decision) == 0
+    assert record(batch) == 1
+    assert record(answer | dict(after=3, reference="Use Dispatcher")) == 0
+    assert record(batch) == 1
+    assert issue(capsys, "C1")
+    assert issue(capsys, "C0", attempt=2)
