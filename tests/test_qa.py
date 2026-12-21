@@ -794,3 +794,28 @@ def test_run_commands_prevent_avoidable_shell_and_scope_failures() -> None:
     for command in ("test", "run", "bug-hunt"):
         text = Path(f"skills/{command}/SKILL.md").read_text()
         assert "no shell date" in text and "one guide per Read" in text
+
+
+def test_protected_guide_keeps_visit_markers_off_the_decision() -> None:
+    import re
+
+    import msgspec
+
+    from dokimos.core._checks import Checks
+    from dokimos.core.models import MacroStep
+    from dokimos.core.run_events import Batch, Decision
+
+    guide = Path("skills/run/protected.md").read_text()
+    decision, batch, steps, group = re.findall(r"```json\n(.+?)\n```", guide, re.DOTALL)
+    opening = msgspec.json.decode(decision, type=Decision)
+    visit = msgspec.json.decode(batch, type=Batch).visit
+    assert opening.rule == "Prerequisite" and opening.live is None
+    assert visit and visit.live.release
+    path = visit.live.route.replace(":id", str(visit.number))
+    assert opening.expected == "Open " + path
+    assert msgspec.json.decode(steps, type=list[MacroStep]) == [
+        MacroStep("goto", path),
+        MacroStep("wait", "css:" + visit.live.ready[0]),
+        MacroStep("check", "css:" + visit.selector, f"text={visit.number}"),
+    ]
+    assert len(msgspec.json.decode(group, type=Checks).bind().checks) == 2
