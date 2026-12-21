@@ -244,3 +244,18 @@ def test_ticket_prefers_whole_cross_screen_title_with_legacy_counts(tmp_path: Pa
     assert sum(len(line.encode()) + 1 for line in previews) <= 450
     assert "Existing Tests (4) …" in result and "clipped legacy preview" not in result
     assert expected in result and "界" not in result and "privatefixture" not in result
+
+
+def test_distinct_specs_get_room_before_repeating_titles(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    for file, letters in (("a", "abcd"), ("z", "e")):
+        (tmp_path / f"specs/{file}.spec.ts").write_text(
+            "".join(
+                f"test('order {letter} {'x' * 125}', async ({{page}}) => page.goto('/orders'))\n"
+                for letter in letters
+            )
+        )
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        result = packet(conn, cfg, "/orders")
+    assert "a.spec.ts — order a" in result and "z.spec.ts — order e" in result
+    assert "order b" not in result and " …" in result
