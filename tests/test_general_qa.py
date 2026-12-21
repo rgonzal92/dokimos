@@ -9,6 +9,7 @@ from blake3 import blake3
 from dokimos.core.config import load_config
 from mcp_client import launch
 from sample_code import command, workspace
+from skill_guides import guide_text
 from test_report import record
 
 
@@ -360,10 +361,10 @@ def test_setup_and_shared_workflows_preserve_review_boundaries() -> None:
     assert "each off" in setup and "Never edit knowledge.allow" in setup
     for rule in ("Render", "Interact", "Persist", "Withhold"):
         assert f"`{rule}`" in setup
-    guide = " ".join((skills / "run/plan-format.md").read_text().split())
+    guide = " ".join(guide_text(skills / "run/plan-format.md").split())
     assert "Select General QA Requirements once per investigation" in guide
     assert "Business rules need their own authority" in guide
-    report = " ".join((skills / "run/report.md").read_text().split())
+    report = " ".join(guide_text(skills / "run/report.md").split())
     assert "ask only about the missing required role or Agency" in report
     assert "Never repeat the save" in report
 

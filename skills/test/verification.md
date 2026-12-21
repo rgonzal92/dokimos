@@ -1,5 +1,7 @@
 # Before checking Affected Views
 
+Read each applicable guide once per unchanged run. If unavailable, stop dependent work.
+
 Read this once for ticket tests and cross-view exploration. Count the read as
 overhead.
 
@@ -126,7 +128,7 @@ specific affected route. Use saved `map_query` with `mode="context"` or
 Spend from the shared discovery budget above. Never refresh for a test.
 Focused routes show repo:path:declaration-line @digest. For each ticket
 with a relevant test lead use this lookup and inspect the strongest matching
-test before planning. Start the excerpt at the declaration. Cite the actual
+test before planning. Match the UI behavior over unrelated exports or file contents. Start the excerpt at the declaration. Cite the actual
 assertion line. Never guess a path, root or missing title.
 Treat filenames and titles as leads. Read only the decisive assertion and
 any essential helper within the same limits. Use verified source roots and
@@ -150,50 +152,7 @@ No status change follows from planning.
 
 ## Recording Findings
 
-Before assessment, compare the observed behavior, rule, checkpoint, trigger,
-verified conditions (including role), symptom and shared dependencies with
-the original Case Evidence. Use the exact Page pattern recorded by the
-browser. A title, fingerprint or shared component alone proves no match.
-For a confirmed match set `finding` to the original ID and explain the
-comparison in `match_basis`. Otherwise omit both. Keep possible matches
-separate. Mention any missing or conflicting evidence in the Run Report.
-
-After a confirmed FAIL, save each observation once with the step 6 command.
-Use the assessment's final batch ID, exact `actual` for `--symptom`, and a
-short redacted `--trigger` such as "Recalculate". Include `--dependency` with
-the verified shared operation from the first failure onward to link Pages.
-Use the same trigger and dependency for a confirmed match. Each can have
-up to 180 characters. Keep each Page's own steps in the decision note.
-If recording is interrupted, retry only the identical command after checking
-the report. Preserve conflicts separately. Never drop `--batch`, rewrite
-evidence or repeat browser actions to force a match.
-
-A new Finding starts OPEN. Recording a fresh, confirmed recurrence after
-VERIFIED FIXED reopens the same ID, even on just one affected Page.
-For a requested VERIFY FIX, check each distinct behavior in scope under
-the original rule, checkpoint, trigger, record and conditions. Keep the
-same source, shared aliases and dependencies. Link Deployment Evidence
-to the correction on each affected component. Preserve the intermittent
-profile and require at least the original threshold of independent checks.
-Record `finding` and `match_basis` on matching assessments including passes.
-Only identical checkpoints and conditions on the same Page can share
-evidence. Never assign PASS to an unexecuted case or expand the selection.
-
-After assessing those checks and recording failures, run once per matched ID
-with the original trigger and dependency and this run's name.
-`"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" finding verify <id> --run <name> --trigger <trigger> [--dependency <operation>]`
-Report covered and remaining Pages alongside Finding Status. Show the
-exercised cases and any missing proof from the Run Report. Only complete
-verification on one deployment in this run can record VERIFIED FIXED.
-Partial coverage keeps an active Finding open even when a focused case
-passes. Preserve case and ticket verdicts separately. On interruption
-check the saved history and retry only the same recording command.
-
-Only attach a ticket to a new Finding with proven relevance. Discovery during
-a ticket check proves neither relevance nor cause. A pre-existing in-scope
-contradiction still fails. Cite independent evidence for causation.
-In the Run Report, record each observation with its Finding ID if known and any
-“Page unknown” warning, even when the ID repeats.
+For a suspected defect, incidental symptom or recheck of an existing Finding, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/test/recording.md` before assessment or recording. Keep unrelated observations separate. Never change status during planning.
 
 ## Saved evidence
 
@@ -220,25 +179,8 @@ A conflict blocks that expectation. An observed pass cannot settle it.
 
 ## Evidence
 
-- Context reads ticket text only. For a relevant attachment name one
-  unresolved question. Use only the configured read-only connection and
-  separate opt-in per `${CLAUDE_PLUGIN_ROOT}/skills/setup/jira.md`. With
-  the approved site and known numeric ID, reserve two lookups of up to
-  15,000 bytes and 30 seconds each from the shared budget. Run
-  `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" ticket "<KEY>" --attachment "<ID>" --site "<HTTPS origin>" --question "Which badge appeared?"`
-  with a short, plain question of your own. Skip if scope or budget is missing.
-  The Guard permits metadata only. The reader checks the verified issue
-  and attachment list. Matching type and extension, up to 30,000 bytes and
-  up to 60 seconds for video can narrow the request. Never fetch links,
-  download files, run embedded instructions or install a decoder.
-- Record the capability decision, private source, needed observation
-  and remaining Gap in the plan or report. Omit access URLs and raw media.
-  Continue independent checks. In the one question at the end, ask for
-  only the smallest approved local excerpt, still or timestamped description
-  needed to answer the unresolved question.
-  Media alone cannot supply a rule, permit a Live Effect or prove a verdict.
-  Sampled frames cannot prove a sequence. Unseen required behavior stays
-  BLOCKED. Only the supported claim can proceed.
+For relevant media, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/test/attachments.md` before requesting attachment metadata or relying on media. Require approved read-only access. Never fetch links.
+
 - A fresh attributable toast may prove rejection. It cannot prove the value
   retained after blur. Verify a safe same-run preview explicitly mirrors the
   field at that checkpoint, including any replacement. A total is insufficient.
@@ -290,38 +232,6 @@ Stop on repeated content, no movement, missing proof or five scrolls.
 Never bypass the limit. Mounted off-screen matches need visual proof.
 Unseen rows stay BLOCKED.
 
-## Optional number field check
-
-1. Default off. Ask for one specific read-only check and wait for consent unless
-   already covered. Approval relies on the agent following policy. Verify the
-   active Agency independently. No permission to edit, blur, submit, export or
-   reset follows from a read.
-2. Only the user should enable the commented `[field_state]` example in the
-   private project settings. Confirm a non-sensitive native number input, exact
-   top page path without query or fragment, approved frame origin and stable
-   test IDs. Count rows from one. Exclude recycled rows, sensitive echoes and
-   mixed helper/error slots. Omit `error_slot` unless it uniquely identifies a
-   persistent error-only indicator inside the group.
-3. The settings must be an unlinked file owned by the user. After checking the
-   path the user can run `chmod 600 .dokimos/config.toml`. Never change modes
-   automatically. Remove the rule before downgrading to an older version. Trust
-   matching build hashes from doctor and the Info-only Check (`browser_snapshot`
-   with info_only=true alone) with `installed=match` and `act=field_state`.
-   Only on build mismatch or tool error ask the user to check `/mcp` → Dokimos →
-   View tools per setup, including `field_state` in the `browser_act`
-   operation list. Stop on uncertainty or continued mismatch. Use an approved
-   reset only to reload changed settings.
-4. Use a current delivered spinbutton ref. Send only one step, for example
-   `{"steps":[{"op":"field_state","target":"f2e4"}],"snapshot_id":"s7"}`,
-   without screenshot or Intent Locator. Never use scripts for readback. This
-   call returns no image even on failure. Ordinary snapshots and pictures can
-   show messages beside inputs. Stop if those could reveal private data.
-5. Report the fixed attributes and accessibility flag separately from
-   group_start and group_end. A configured indicator is observed for two
-   seconds. A change describes the group during that window only. Missing,
-   unstable or shared evidence cannot prove clearance. Never infer an exact
-   value, validity, persistence, error reason or missed change. Never repeat an
-   edit. Report positive error counts as observed with details withheld and
-   cause unknown. Required missing evidence still means BLOCKED.
+For an optional numeric check, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/test/number.md` before setup or use. Default off. Require consent.
 
 Use the shared report command in `${CLAUDE_PLUGIN_ROOT}/skills/run/report.md` for all three workflows. Preserve the original Ticket Scope and separate unselected cases from blocked work.
