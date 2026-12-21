@@ -74,9 +74,10 @@ def _init() -> None:
 def _local_report(args: argparse.Namespace) -> int:
     if args.command == "report":
         from dokimos.core.report import report
+        from dokimos.surface._assertions import verify
         from dokimos.surface._qa import review
 
-        return report(args.run, args.record, partial(review, DATABASE))
+        return report(args.run, args.record, partial(review, DATABASE), partial(verify, DATABASE))
     try:
         files, pages, controls, hits, repairs, regressed = db.inventory(DATABASE)
     except FileNotFoundError:

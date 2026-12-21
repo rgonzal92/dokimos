@@ -323,3 +323,29 @@ def extract(root: SgNode, imports: Methods) -> tuple[store.Seeds, int]:
             seeds.extend(test.seeds)
             skipped += test.skipped
     return seeds, skipped
+
+
+def assertions(source: str) -> set[tuple[int, int, str]]:
+    """Only direct, single-line matcher calls within a test can be cited."""
+    result = set()
+    root = SgRoot(source, "tsx").root()
+    for test in root.find_all(kind="call_expression"):
+        name = test.field("function")
+        if (
+            not name
+            or name.text() not in {"test", "it", "test.only", "it.only"}
+            or not (block := _body(test))
+        ):
+            continue
+        for call in block.find_all(kind="call_expression"):
+            fn = call.field("function")
+            if (
+                not fn
+                or _scope(call) != block
+                or not re.fullmatch(r"expect\(.+\)\.(?:not\.)?to[A-Z]\w*", fn.text())
+            ):
+                continue
+            span = call.range()
+            if span.start.line == span.end.line:
+                result.add((test.range().start.line + 1, span.start.line + 1, call.text()))
+    return result

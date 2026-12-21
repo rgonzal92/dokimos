@@ -30,6 +30,8 @@ class _Assertion(_Check):
     file: str
     line: int
     revision: str
+    declaration: int = 0
+    check: str = ""
 
 
 class _Candidate(_Check):
@@ -45,10 +47,11 @@ class _Candidate(_Check):
     expand: str = ""
     required: bool = False
 
-    def coverage(self) -> str:
+    def coverage(self, verified: dict[str, bool]) -> str:
         proof = self.assertion
         if (
             not proof
+            or not verified.get(self.id)
             or not proof.file.strip()
             or proof.line < 1
             or proof.revision.strip().lower() in {"", *UNKNOWN_REVISIONS}
@@ -57,6 +60,13 @@ class _Candidate(_Check):
         if proof.page != self.page or proof.risk != self.risk:
             return "unrelated"
         return "full" if proof.key() == self.key() else "partial"
+
+    def reason(self, verified: dict[str, bool]) -> str:
+        if not self.assertion or verified.get(self.id):
+            return ""
+        if self.id in verified:
+            return " | No direct assertion in cited test"
+        return " | Unverified citation"
 
 
 class Plan(msgspec.Struct, forbid_unknown_fields=True, tag="plan", tag_field="kind"):
@@ -87,13 +97,15 @@ class Plan(msgspec.Struct, forbid_unknown_fields=True, tag="plan", tag_field="ki
             slots[key] = "expanded"
         return slots[key]
 
-    def select(self, at: int) -> str:
+    def select(self, at: int, verified: dict[str, bool]) -> str:
         target = load_config().app.base_url if any(c.deployment for c in self.cases) else ""
         lines = []
         slots: dict[str, str] = {}
         progress = False
         seen: dict[tuple[str, ...], str] = {}
-        for c in sorted(self.cases, key=lambda c: (c.priority, not c.required, c.coverage() == "full")):
+        for c in sorted(
+            self.cases, key=lambda c: (c.priority, not c.required, c.coverage(verified) == "full")
+        ):
             if not ID.fullmatch(c.id) or shown(c.id) != c.id:
                 raise ValueError
             if not all(item.strip() for item in (*c.key(), c.source)):
@@ -111,8 +123,8 @@ class Plan(msgspec.Struct, forbid_unknown_fields=True, tag="plan", tag_field="ki
                 disposition = self.slot(c, slots, progress)
                 if disposition == "selected" and self.progress.get(c.id, "").strip():
                     progress = True
-            line = f"{c.id} | {intent} | {c.coverage()} | {disposition}"
-            lines.append(line + (" | BLOCKED deployment" if blocked else ""))
+            line = f"{c.id} | {intent} | {c.coverage(verified)} | {disposition}"
+            lines.append(line + (" | BLOCKED deployment" if blocked else "") + c.reason(verified))
         if self.mode == "smoke" and len(slots) < 3:
             lines.append("Gap fewer than 3 distinct smoke checks")
         return "\n".join(lines)
