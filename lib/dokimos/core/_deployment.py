@@ -48,7 +48,7 @@ def check(events: list[Event], event: Batch | Began, active: Decision, case: Cas
     if active.rule == "Prerequisite":
         return
     rollout = next((e for e in reversed(events) if isinstance(e, Rollout)), None)
-    if rollout or active.deployment or active.conditions and active.checkpoint:
+    if batch.checks or rollout or active.deployment or active.conditions and active.checkpoint:
         bind(event, case, rollout)
     if not permits(start, case, active, batch, time.time_ns() // 1_000_000, rollout):
         raise SettingsError(

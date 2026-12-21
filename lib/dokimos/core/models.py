@@ -159,6 +159,25 @@ class FieldState(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     group_end: Literal["visible", "inactive", "unknown"]
 
 
+class BoundCheck(msgspec.Struct, frozen=True):
+    case: str
+    attempt: int
+    expected: str
+    digest: str
+
+
+class CheckResult(msgspec.Struct, frozen=True):
+    case: str
+    attempt: int
+    batch: str
+    completed: int
+    screenshot: str | None
+    counts: dict[str, int] | None
+    error: str | None
+    duration_ms: int
+    errors_observed: tuple[str, ...]
+
+
 class StepResult(msgspec.Struct, frozen=True):
     ok: bool
     steps_completed: int
@@ -177,6 +196,8 @@ class StepResult(msgspec.Struct, frozen=True):
     snapshot: str | msgspec.UnsetType = msgspec.UNSET
     check_failed: bool | msgspec.UnsetType = msgspec.UNSET
     query_keys: tuple[str, ...] | msgspec.UnsetType = msgspec.UNSET
+    checks: tuple[CheckResult, ...] | msgspec.UnsetType = msgspec.UNSET
+    unattempted: tuple[str, ...] | msgspec.UnsetType = msgspec.UNSET
 
 
 class Act(msgspec.Struct, forbid_unknown_fields=True):

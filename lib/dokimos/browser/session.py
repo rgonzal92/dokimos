@@ -205,6 +205,8 @@ class LivePage:
         requested = self._checkpoint.requested(cmd, batch if single else None)
         reason = self.health_error(check_url=False)
         rejected = not reason
+        if batch and batch.checks and self._monitor.activity:
+            reason = reason or "Pending activity. Inspect the previous case before proceeding."
         reason = reason or validate_act(cmd)
         if not reason:
             try:
@@ -231,7 +233,7 @@ class LivePage:
         if cmd.steps[0].op == "field_state":
             return await self._observe(cmd.steps[0]), None
         result, recovery = await self._execute(cmd, batch, live, requested=requested)
-        if live and live.release and batch and (result.ok or result.check_failed is True):
+        if live and batch and (batch.checks or batch.visit) and (result.ok or result.check_failed is True):
             return await self._confirmed(cmd, batch, live, result)
         return result, recovery
 
@@ -241,9 +243,17 @@ class LivePage:
         try:
             await self._check_page()
             await _prerequisites.verify_session(self._view, live, self.cfg, self._load_cfg)
+            if self._monitor.activity:
+                return msgspec.structs.replace(
+                    result,
+                    ok=False,
+                    check_failed=msgspec.UNSET,
+                    error="Late activity. Inspect before continuing.",
+                ), "safety"
             if batch.visit:
                 await _prerequisites.arrival(self._view, self.conn, batch, live, "check")
             else:
+                await self._view.validate(cmd.steps)
                 await _prerequisites.verify(
                     self._view, live, batch, cmd.steps[-1], self._current_location()[1]
                 )
