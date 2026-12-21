@@ -42,7 +42,8 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    and Deployment Evidence conflicts open. Put planned checks of sign-in,
    role, Agency and filters in Prerequisites. Cite verified sign-in in notes.
    Independently review required role and Agency. Observations cannot set
-   requirements. Ask only for missing answers at the end.
+   requirements. With sign-in verified, ask only about the missing required
+   role or Agency at the end.
    For a General QA Requirement use one supported Page and its exact target
    (`Render`, `Interact`, `Persist` or `Withhold`) as the case's sole criterion.
    Keep every business criterion separate.
