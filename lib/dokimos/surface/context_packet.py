@@ -17,7 +17,7 @@ from dokimos.jira.client import Ticket, read_ticket, ticket_key
 from dokimos.store import codemap_store as store
 from dokimos.store import db
 from dokimos.store.findings import finding_route, open_findings_for_page
-from dokimos.store.navigation import TEST_PREVIEW, existing_tests, page_hints
+from dokimos.store.navigation import TEST_PREVIEW, Spec, existing_tests, page_hints
 from dokimos.surface import CAPABILITIES, browser_settings
 
 SECTIONS = (
@@ -287,38 +287,41 @@ def saved_context(conn: sqlite3.Connection, config: WorkspaceConfig, target: str
 
 
 def _rank_tests(
-    indexed: list[tuple[int, list[tuple[str, str]]]], summary: str, details: str, impact: store.Impact
-) -> list[tuple[int, str, str]]:
+    indexed: list[tuple[int, list[Spec]]], summary: str, details: str, impact: store.Impact
+) -> list[tuple[int, Spec]]:
     ignored = _STOPWORDS | {"show", "change", "check", "find"}
     terms = store.words(re.sub(r"\b[A-Z][A-Z0-9_]*-\d+\b", "", summary)) - ignored
     context = store.words(details) - ignored - terms
     candidates = [
-        (i, file, title, store.words(title))
+        (i, spec, store.words(spec.title))
         for i, (_, pairs) in enumerate(indexed)
-        for file, title in pairs
-        if title != "[withheld]"
+        for spec in pairs
+        if spec.title != "[withheld]"
     ]
     frequency = Counter(term for *_, words in candidates for term in words)
     routes = [store.words(page.route_pattern) for page in impact.pages]
     ranked = []
-    for i, file, title, words in candidates:
+    for i, spec, words in candidates:
         words = {w for w in words if len(w) > 2}
         score = sum(1 / frequency[w] for w in sorted(words & terms))
         score += sum(0.25 / frequency[w] for w in sorted(words & context))
-        score += len(terms & store.words(file.rsplit("/", 1)[-1]))
+        score += len(terms & store.words(spec.file.rsplit("/", 1)[-1]))
         score += len(terms & routes[i])
-        ranked.append((-score, i, file, title))
-    first: dict[str, tuple[int, str, str]] = {}
+        ranked.append((-score, i, spec.file, spec.line, spec))
+    first: dict[tuple[str, str], tuple[int, Spec]] = {}
     rest = []
-    for _, i, file, title in sorted(ranked):
+    for _, i, _, _, spec in sorted(ranked):
+        file = spec.repo, spec.file
         if file in first:
-            rest.append((i, file, title))
+            rest.append((i, spec))
         else:
-            first[file] = i, file, title
+            first[file] = i, spec
     return [*first.values(), *rest]
 
 
-def _test_previews(conn: sqlite3.Connection, impact: store.Impact, ticket: Ticket | None) -> list[str]:
+def _test_previews(
+    conn: sqlite3.Connection, impact: store.Impact, ticket: Ticket | None, focused: bool
+) -> list[str]:
     indexed = [existing_tests(conn, page.page_id) for page in impact.pages]
     counts = [
         f"\n  Existing Tests ({count})" if count else " · Existing Tests (0 indexed)" for count, _ in indexed
@@ -329,14 +332,26 @@ def _test_previews(conn: sqlite3.Connection, impact: store.Impact, ticket: Ticke
         len((label + (marker if count else "")).encode())
         for label, count in zip(counts, omitted, strict=True)
     )
-    for i, file, title in _rank_tests(
+    ranked = _rank_tests(
         indexed,
         ticket.summary if ticket else "",
         " ".join((ticket.criteria, ticket.description)) if ticket else "",
         impact,
-    ):
+    )
+    reserve = (
+        [
+            len(evidence_text(f"; {spec.label(True)} [title omitted]").encode())
+            for i, spec in ranked[:3]
+            if i == 0
+        ]
+        if focused
+        else []
+    )
+    for n, (i, spec) in enumerate(ranked):
         separator = " " if omitted[i] == indexed[i][0] else "; "
-        entry = evidence_text(f"{separator}{file.rsplit('/', 1)[-1]} — {title}")
+        entry = evidence_text(f"{separator}{spec.label(focused)} — {spec.title}")
+        if focused and spec.line and len(entry.encode()) + sum(reserve[n + 1 :]) > room:
+            entry = evidence_text(f"{separator}{spec.label(True)} [title omitted]")
         size = len(entry.encode())
         if size <= room:
             counts[i] += entry
@@ -351,6 +366,7 @@ def _page_details(
     impact: store.Impact,
     target: str,
     ticket: Ticket | None,
+    focused: bool,
 ) -> tuple[list[str], list[str], list[str]]:
     selected = finding_route(conn, mask(target)) if target.startswith("/") and "#" in target else None
     lines = impact.page_lines()
@@ -359,7 +375,9 @@ def _page_details(
     bugs: list[str] = []
     more = False
     regressed = 0
-    for i, (page, preview) in enumerate(zip(impact.pages, _test_previews(conn, impact, ticket), strict=True)):
+    for i, (page, preview) in enumerate(
+        zip(impact.pages, _test_previews(conn, impact, ticket, focused), strict=True)
+    ):
         route = page.route_pattern
         lines[i] += preview
         hints, locators, lost = page_hints(conn, page.page_id, route, page.frame_chain, config.app.base_url)
@@ -400,8 +418,9 @@ def _render(
     if conn is not None and (config.repos or map_state.kind != "synced"):
         map_state, result = _read_map(conn, config, map_state, targets, query, names)
     impact = result.impact if result else store.Impact()
+    focused = map_state.kind == "saved" and target.startswith("/")
     pages, controls, bugs = (
-        _page_details(conn, config, impact, target, ticket if query else None)
+        _page_details(conn, config, impact, target, ticket if query else None, focused)
         if conn and result
         else ([], [], [])
     )

@@ -262,9 +262,22 @@ def refresh_pages(conn: sqlite3.Connection, previous: str) -> None:
 TEST_PREVIEW = 450
 
 
-def existing_tests(conn: sqlite3.Connection, page_id: int) -> tuple[int, list[tuple[str, str]]]:
+class Spec(msgspec.Struct, array_like=True, frozen=True, order=True):
+    file: str
+    title: str
+    repo: str = ""
+    line: int = 0
+    revision: str = ""
+
+    def label(self, focused: bool) -> str:
+        if focused and self.repo and self.line:
+            return f"{self.repo}:{self.file}:{self.line} @{self.revision}"
+        return self.file.rsplit("/", 1)[-1]
+
+
+def existing_tests(conn: sqlite3.Connection, page_id: int) -> tuple[int, list[Spec]]:
     raw = meta(conn, f"spec_tests:{page_id}")
-    count, pairs = msgspec.json.decode(raw, type=tuple[int, str | list[tuple[str, str]]]) if raw else (0, [])
+    count, pairs = msgspec.json.decode(raw, type=tuple[int, str | list[Spec]]) if raw else (0, [])
     return count, [] if isinstance(pairs, str) else pairs
 
 
