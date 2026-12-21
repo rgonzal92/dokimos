@@ -493,3 +493,25 @@ def test_reopened_role_pauses_only_dependent_work(capsys: pytest.CaptureFixture[
     assert record(batch) == 1
     assert issue(capsys, "C1")
     assert issue(capsys, "C0", attempt=2)
+
+
+@pytest.mark.parametrize(
+    ("command", "gap"),
+    [
+        ("test", "History unavailable"),
+        ("test", "Shared consumer unverified"),
+        ("bug-hunt", "Map warnings remain"),
+        ("bug-hunt", "Required Agency disputed"),
+        ("run", "Existing test coverage unknown"),
+        ("run", "Return assertion missing"),
+    ],
+)
+def test_remaining_scope_has_a_next_step(command: str, gap: str, capsys: pytest.CaptureFixture[str]) -> None:
+    scope = start(command) | dict(gaps=[gap], questions=["Which role?"], requirements={"q1": "C0"})
+    assert record(scope | dict(exclusions=[{"page": "/other"}])) == 1
+    assert record(scope | dict(exclusions=["/other outside the requested filter per user"])) == 0
+    assert main(argv=["report", "trial"]) == 0
+    text = capsys.readouterr().out
+    assert gap in text and text.count("Which role?") == 1 and "/other outside" in text
+    assert "q1 (C0)" in text and "g1" in text and "Next actions" in text
+    assert "Ticket Not reassessed" in text if command == "run" else "blocked" in text.lower()

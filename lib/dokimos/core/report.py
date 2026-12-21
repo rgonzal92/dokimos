@@ -371,11 +371,13 @@ def summary(start: Start, results: dict[str, str], uncovered: list[str], pending
     return f"Ticket verdict {status}"
 
 
-def scope_text(start: Start, pending: list[str], scope: dict[str, dict[str, list[str]]]) -> str:
+def scope_text(
+    start: Start, pending: list[str], scope: dict[str, dict[str, list[str]]], actions: list[str]
+) -> str:
     data = {
         "Exclusions": start.exclusions,
         "Questions and Gaps": pending,
-        "Next actions": start.actions,
+        "Next actions": actions,
         **scope,
     }
     return fence(msgspec.json.encode({k: v for k, v in data.items() if v}).decode(), LIMIT, MAX_RUN)
@@ -416,7 +418,7 @@ def render(events: list[Event], interrupted: bool = False) -> str:
             for e in events
             if isinstance(e, Assessment) and e.relevance == "unrelated"
         ),
-        scope_text(start, pending + uncovered, scope),
+        scope_text(start, pending + uncovered, scope, _resolutions.next_steps(start, events, uncovered)),
     ]
     for case in start.cases:
         lines.extend(case_evidence(case, results.get(case.id, "Not rerun"), events))
