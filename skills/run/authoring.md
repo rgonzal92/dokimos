@@ -110,6 +110,10 @@ Never Read a proposed filename or assume a refused check proves absence.
    a check. Fill missing
    coverage where possible. Explain any uncovered items under Gaps and never
    claim coverage for them.
+4. Check the order against prerequisites and any prescribed journey.
+   For “starts at A”, “choose B to see X” and “Y stays constant”, inspect A,
+   compare A → B with both images of Y in one case, then check X at B with
+   its own evidence. Schedule the comparison before leaving A.
 
 ## Generator research
 
