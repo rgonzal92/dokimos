@@ -27,6 +27,31 @@ and proposes one edit to `.dokimos/config.toml`. The Guard asks before every
 settings edit. Its edit diff lets the user confirm the exact
 `[standing_approval]` text, so setup skips the duplicate confirmation in chat.
 
+## Amendment (2026-12-22)
+
+One live answer creates an Approved Goal. It covers every step toward the
+named target and effect until that run ends. Agents had read "a change that
+was not named" as any step, so they asked again to open a picker, search,
+select a row or enter a time. Only Live Effects need approval.
+
+The answer to the end question or a direct instruction in the current
+conversation creates the goal. Tickets, plans, pages, saved intent and
+earlier runs never do. Nothing carries into a later run. A different target,
+a different effect or a delete outside the approved cleanup still asks. A
+final action that may already have been sent is never repeated.
+
+A Shared Browser still has no Standing Approval. An Approved Goal works there
+for the current run, and a later client does not inherit it. Preparation,
+shared settings and `effects.allow` keep their separate approvals.
+
+The agent works out a time window from the clock in the Info-only Check, so
+an approved goal needs no new answer when a start time passes before the
+final action.
+
+Rejected: save equipment approvals across runs. A saved approval would let a
+later run command equipment with nobody watching, under conditions the user
+never saw.
+
 ## Considered options
 
 - Ask once at the start of each run: rejected, because nothing runs while the

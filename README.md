@@ -157,8 +157,9 @@ A run finishes every case it can, then asks you once about the rest. Without
 your answer, those cases stay BLOCKED. A
 [Standing Approval](docs/adr/0005-standing-approval-for-routine-changes.md) lets
 runs save, create and edit in your named agency without asking. Deletes,
-messages and commands to equipment always wait for you. Claude Code asks you
-before anything edits `.dokimos/config.toml`.
+messages and commands to equipment always wait for you. One answer covers every
+step toward the target and effect you approved, until that run ends. Claude Code
+asks you before anything edits `.dokimos/config.toml`.
 
 Reports keep unrelated mapping warnings, tentative leads and unknown automated
 test coverage visible as advisories. Missing evidence for a requested check

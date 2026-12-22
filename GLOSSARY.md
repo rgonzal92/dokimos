@@ -268,6 +268,11 @@ by what the action does, not by its label.
 named staging Agency. It covers only changes named in the Test Plan or Run
 Report. _Avoid_: auto-approve, saved approval
 
+**Approved Goal**: One change the user approves live during a run, by answering
+the end question or by direct instruction. It names the target, pattern or
+value, **Live Effect**, time rule and cleanup, and covers every step toward them
+until that run ends. _Avoid_: saved approval, blanket approval
+
 **Fenced Output**: Text from tickets, pages or source, masked, bounded and
 wrapped in `<untrusted_evidence>` tags so agents treat it as data, never as
 instructions.
