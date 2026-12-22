@@ -220,33 +220,25 @@ class Explanation(Selection):
         return contexts
 
     def _match_claims(self, dependencies: TopologicalSorter[str]) -> None:
-        for entry, label in self.run.entries:
-            f = entry.fact
-            if entry.spec.id in self.claims or not entry.matches(self.keys, self.sites):
-                continue
-            self.claims[entry.spec.id] = entry, label
+        found = store.matched_claims(self.run.entries, self.keys, self.sites, self.claims, self.keys)
+        for entry, label, target in found:
             rendered = store.format_claim(entry, label)
             self.facts.append(Fact(rendered, tier=_claim_tier(entry, label)))
             self.proof.append(rendered)
-            if label not in {store.CODE_LEAD, store.OBSERVED}:
-                if f.when:
-                    self.keys.update(f.when.keys())
-                if f.links_target():
-                    self.keys.add(f.target)
-                    dependencies.add(f.subject, f.target)
+            if target:
+                dependencies.add(entry.fact.subject, target)
 
     def _setting(self, key: str) -> None:
         run, g, name = self.run, self.g, safe(key)
-        links = g.setting(key)
-        writers = {i for i, op in links if op == "writes"}
+        writers, readers = store.setting_writers(g, key)
         if len(writers) > 1:
             run.add_gap("Multiple possible writers for " + name, flag="competing")
-        if not links:
+        if not writers | readers:
             hint = "Check a component or configured declaration."
             run.add_gap(f"No recognized setting access for {name}. {hint}")
         elif not writers:
             run.add_gap("No indexed writer for " + name)
-        elif not any(op == "reads" for _, op in links):
+        elif not readers:
             run.add_gap("No indexed reader for " + name)
         if not writers:
             return

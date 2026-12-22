@@ -8,6 +8,7 @@ import pytest
 from dokimos.core.models import Finding
 from dokimos.store import db, findings, navigation
 from dokimos.surface import cli
+from dokimos.surface.context_packet import PacketRequest
 from dokimos.surface.context_packet import packet as context_packet
 from sample_code import command, workspace
 
@@ -189,10 +190,10 @@ def test_shared_component_keeps_omission_notice_when_the_next_page_has_room(tmp_
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
         order = findings.add_finding(conn, Finding("/orders", "Save", "x"))
         ids = [findings.add_finding(conn, Finding("/invoices", f"Bug {i}", "x")) for i in range(5)]
-        preview = context_packet(conn, config, "StatusBadge")
+        preview = context_packet(conn, config, PacketRequest("StatusBadge"))
         assert all(key in preview for key in [order, *ids]) and "finding list --route" not in preview
         latest = findings.add_finding(conn, Finding("/invoices", "New", "x"))
-        preview = context_packet(conn, config, "StatusBadge")
+        preview = context_packet(conn, config, PacketRequest("StatusBadge"))
         assert latest in preview and ids[0] not in preview and "finding list --route" in preview
 
 

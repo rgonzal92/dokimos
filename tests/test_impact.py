@@ -1,13 +1,13 @@
 """TEST-011. Traverse in both directions and exercise both command entry points."""
 
 import os
+import re
 import shutil
 import sqlite3
 from collections.abc import Callable
 from contextlib import closing
 from functools import partial
 from pathlib import Path
-from unittest.mock import patch
 
 import msgspec
 import pytest
@@ -15,6 +15,8 @@ import pytest
 from dokimos.codemap.sync import sync_repos
 from dokimos.store import codemap_store, db
 from dokimos.store.codemap_store import compute_impact
+from dokimos.surface.context_packet import saved_context
+from dokimos.surface.map_report import chain_lines
 from sample_code import command, explain, history, noisy_workspace, workspace
 
 
@@ -51,12 +53,12 @@ def test_shared_rule_resolved_helpers_and_intermediate_limit(tmp_path: Path) -> 
             result = compute_impact(conn, cfg, target)
             assert len(result.pages) == 10 and len(result.more) == 2
             assert {p.route_pattern for p in result.pages} | set(result.more) == paths
-            assert "Gap:" not in str(result.chain)
+            assert "Gap:" not in str(chain_lines(result))
             assert "storage_key labelKey" in str(result.rules)
         blocked = compute_impact(conn, cfg, "getLabel")
-        assert not blocked.pages and "Gap: formatLabel has more than 10 callers" in str(blocked.chain)
+        assert not blocked.pages and "Gap: formatLabel has more than 10 callers" in str(chain_lines(blocked))
         caller = compute_impact(conn, cfg, "/list0")
-        assert "Gap: formatLabel" in str(caller.chain) and not caller.rules
+        assert "Gap: formatLabel" in str(chain_lines(caller)) and not caller.rules
         assert len(compute_impact(conn, cfg, "web:views.tsx").pages) == 10
         found = {p.route_pattern for p in compute_impact(conn, cfg, "web:views.tsx", 50).pages}
         assert found == paths | {"/catalog"}
@@ -79,6 +81,20 @@ def database_steps(conn: sqlite3.Connection, work: Callable[[], object]) -> int:
     finally:
         conn.set_progress_handler(None, 0)
     return steps
+
+
+def linked_ids(conn: sqlite3.Connection, work: Callable[[], object], table: str) -> set[int]:
+    """The definitions whose saved links `work` asks SQLite for."""
+    sql: list[str] = []
+    conn.set_trace_callback(sql.append)
+    try:
+        work()
+    finally:
+        conn.set_trace_callback(None)
+    lists = [
+        ids for query in sql if table in query for ids in re.findall(r"json_each\('\[([\d,]*)\]'\)", query)
+    ]
+    return {int(node) for ids in lists for node in ids.split(",") if node}
 
 
 def test_impact_work_ignores_unrelated_files(tmp_path: Path) -> None:
@@ -115,7 +131,7 @@ def test_shared_impact(tmp_path: Path) -> None:
         ):
             impact = compute_impact(conn, config, target)
             assert [p.route_pattern for p in impact.pages] == ["/orders", "/invoices"]
-            chain = "\n".join(impact.chain)
+            chain = "\n".join(chain_lines(impact))
             assert "StatusBadge (web:Badge.tsx:2)" in chain
             assert "StatusValidator (api:Status.cs:9)" in chain
             assert "StatusHandler" in chain and "operation Status" in chain
@@ -127,7 +143,7 @@ def test_shared_impact(tmp_path: Path) -> None:
                 "query_param tab",
                 "storage_key last",
             ):
-                assert expected in "\n".join(impact.rules)
+                assert expected in "\n".join(r.text for r in impact.rules)
         assert [p.route_pattern for p in compute_impact(conn, config, "/other").pages] == ["/other"]
         assert not compute_impact(conn, config, "absent").pages
         with pytest.raises(ValueError, match="positive page limit"):
@@ -151,7 +167,8 @@ def test_constraint_conditions_read_the_same_in_trace_and_impact(tmp_path: Path)
         sync_repos(conn, cfg.repos)
         trace = explain(conn, cfg, "/orders")
         impact = compute_impact(conn, cfg, "/orders")
-        rules, chain = "\n".join(impact.rules), "\n".join(impact.chain)
+        rules, chain = "\n".join(r.text for r in impact.rules), "\n".join(chain_lines(impact))
+        packet = saved_context(conn, cfg, "/orders")
     for expected in (
         'checks user.role !== "admin" (web:Badge.tsx:10)',
         "condition withheld (web:Badge.tsx:11)",
@@ -164,12 +181,26 @@ def test_constraint_conditions_read_the_same_in_trace_and_impact(tmp_path: Path)
         assert expected in trace, trace
         assert expected in rules, rules
     assert 'checks user.role !== "admin", condition withheld' in chain, chain
-    prerequisites = "\n".join(impact.prerequisites)
-    assert '/orders gated by checks user.role !== "admin" (web:Badge.tsx:10)' in prerequisites
-    for output in (trace, rules, chain, prerequisites):
+    assert '/orders gated by checks user.role !== "admin" (web:Badge.tsx:10)' in packet
+    for output in (trace, rules, chain, packet):
         for secret in ("abc123", "authToken", "a1b2c3", "Grant all"):
             assert secret not in output, output
         assert "guard present" not in output.lower() and "check owner" not in output
+
+
+def test_impact_records_what_each_rule_controls(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    routes = tmp_path / "web/routes.tsx"
+    routes.write_text(routes.read_text().replace("<Invoices/>", 'role === "Admin" ? <Invoices/> : <p/>'))
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        rules = {(r.page, r.kind, r.subject): r for r in compute_impact(conn, cfg, "/invoices").rules}
+        packet = saved_context(conn, cfg, "/invoices")
+    rendered = rules["/invoices", "renders", "Invoices"]
+    assert (rendered.path, rendered.gate) == ("web:routes.tsx", True)
+    assert not rules["/orders", "field", "Code"].gate
+    # An access check is listed with the Page's prerequisites, so the packet prints it once.
+    assert packet.count(rendered.text) == 1 and f"/invoices gated by {rendered.text}" in packet
 
 
 def test_role_and_permission_values_show_in_rules(tmp_path: Path) -> None:
@@ -188,7 +219,7 @@ def test_role_and_permission_values_show_in_rules(tmp_path: Path) -> None:
     )
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
         sync_repos(conn, cfg.repos)
-        rules = "\n".join(compute_impact(conn, cfg, "/orders").rules)
+        rules = "\n".join(r.text for r in compute_impact(conn, cfg, "/orders").rules)
     for expected in (
         'authorization required: Roles = "Admin" (api:Status.cs:3)',
         'checks usePermission("alarms.manage") (web:Badge.tsx:10)',
@@ -204,18 +235,18 @@ def test_impact_skips_unrelated_links(tmp_path: Path) -> None:
     with closing(db.connect(tmp_path / "index.db")) as conn:
         sync_repos(conn, cfg.repos)
         unused = conn.execute("SELECT node_id FROM code_nodes WHERE name='Unused'").fetchone()[0]
-        with patch.object(codemap_store._base, "load_links", wraps=codemap_store._base.load_links) as load:
-            assert compute_impact(conn, cfg, "absent") == codemap_store.Impact()
-            assert all(not call.args[1] for call in load.call_args_list)
-            assert compute_impact(conn, cfg, "/orders").pages
-            assert all(unused not in call.args[1] for call in load.call_args_list)
+        assert compute_impact(conn, cfg, "absent") == codemap_store.Impact()
+        assert not linked_ids(conn, partial(compute_impact, conn, cfg, "absent"), "'source:links:'||value")
+        assert compute_impact(conn, cfg, "/orders").pages
+        read = linked_ids(conn, partial(compute_impact, conn, cfg, "/orders"), "'source:links:'||value")
+        assert read and unused not in read
         (tmp_path / "web/tsconfig.json").write_text('{"compilerOptions":{"paths":{"ui/*":["./missing/*"]}}}')
         (tmp_path / "web/Unused.tsx").write_text(
             "import {Absent} from 'ui/Absent'\nfunction Unused(){return <Absent/>}"
         )
         sync_repos(conn, cfg.repos)
         warning = compute_impact(conn, cfg, "Absent")
-        assert not warning.pages and warning.chain[0].startswith("configured alias unresolved")
+        assert not warning.pages and chain_lines(warning)[0].startswith("configured alias unresolved")
 
 
 def test_deep_paths_found_and_deeper_report_partial(tmp_path: Path) -> None:
@@ -248,11 +279,11 @@ def test_deep_paths_found_and_deeper_report_partial(tmp_path: Path) -> None:
         for target in ("Leaf", "useDeepStore"):
             hit = compute_impact(conn, cfg, target)
             assert [p.route_pattern for p in hit.pages] == ["/deep"], target
-            assert "partial:" not in "\n".join(hit.chain), target
+            assert "partial:" not in "\n".join(chain_lines(hit)), target
         # 17-link chain reports the 16-link partial notice.
         deep = compute_impact(conn, cfg, "TooDeep")
         assert not deep.pages
-        assert "partial: paths deeper than 16 links not checked" in "\n".join(deep.chain)
+        assert "partial: paths deeper than 16 links not checked" in "\n".join(chain_lines(deep))
         stopped = command(tmp_path, "impact", "TooDeep")
         assert "Gap:" in stopped and "remaining unknown" in stopped and "--after" not in stopped
         assert "No matches" not in stopped
@@ -263,8 +294,8 @@ def test_deep_paths_found_and_deeper_report_partial(tmp_path: Path) -> None:
         (web / "Many.tsx").write_text("import {Leaf} from './Leaf'\n" + many)
         sync_repos(conn, cfg.repos)
         capped = compute_impact(conn, cfg, "useDeepStore")
-        assert "partial: reverse search stopped at 8000 nodes" in "\n".join(capped.chain)
-        assert "remaining unknown" in "\n".join(capped.chain)
+        assert "partial: reverse search stopped at 8000 nodes" in "\n".join(chain_lines(capped))
+        assert "remaining unknown" in "\n".join(chain_lines(capped))
 
 
 def test_unchanged_sync_does_no_extra_work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -317,7 +348,7 @@ def test_relevant_paths(tmp_path: Path) -> None:
             assert {row.route_pattern for row in result.pages} == {"/orders", "/invoices"}, target
             assert "Code max 8" in str(result.rules)
             assert "own required" not in str(result.rules)
-            assert "OtherValidator" not in str(result.chain)
+            assert "OtherValidator" not in str(chain_lines(result))
         assert compute_impact(conn, cfg, "/orders", 1).pages[0].route_pattern == "/orders"
         assert compute_impact(conn, cfg, "StatusBadge", 1).pages[0].route_pattern == "/invoices"
         assert len(compute_impact(conn, cfg, "Layout").pages) == 7
@@ -376,7 +407,9 @@ def test_shared_wrapper_legs(tmp_path: Path, left: bool, right: bool) -> None:
         impact = compute_impact(conn, cfg, "Target")
         reason = impact.pages[0].reason
         assert reason.count("wrapped component") == 1 and "shared" in reason
-        assert any(s.startswith("[tentative: wrapped") and "component Target" in s for s in impact.chain)
+        assert any(
+            s.startswith("[tentative: wrapped") and "component Target" in s for s in chain_lines(impact)
+        )
 
 
 def test_history_across_builds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -437,11 +470,17 @@ def test_impact_skips_unrelated_page_walks(tmp_path: Path) -> None:
         )
     with closing(db.connect(tmp_path / "state.db")) as conn:
         sync_repos(conn, cfg.repos)
-        with patch.object(codemap_store._base, "paths_from", wraps=codemap_store._base.paths_from) as walk:
-            result = compute_impact(conn, cfg, "OnlyOne")
+        result = compute_impact(conn, cfg, "OnlyOne")
         assert [p.route_pattern for p in result.pages] == ["/p/0"]
-        # Reverse-graph pruning walks only the 1 matching page instead of all 12+ pages.
-        assert walk.call_count <= 8
+        roots = {
+            route: node
+            for route, node in conn.execute(
+                "SELECT route_pattern,node_id FROM pages JOIN page_nodes USING(page_id)"
+                " WHERE route_pattern GLOB '/p/*'"
+            )
+        }
+        walked = linked_ids(conn, partial(compute_impact, conn, cfg, "OnlyOne"), "code_edges")
+        assert walked & set(roots.values()) == {roots["/p/0"]}
 
 
 def test_impact_non_ascii_and_wide_hub_fallback(tmp_path: Path) -> None:
@@ -466,7 +505,7 @@ def test_impact_non_ascii_and_wide_hub_fallback(tmp_path: Path) -> None:
         assert [p.route_pattern for p in unicode_hit.pages] == ["/cafe"]
         wide = compute_impact(conn, cfg, "Wide")
         assert [p.route_pattern for p in wide.pages] == ["/wide"]
-        assert wide.chain[0].startswith("component Wide (web:Wide.tsx:1002)")
+        assert chain_lines(wide)[0].startswith("component Wide (web:Wide.tsx:1002)")
 
 
 def test_wide_fallback_matches_the_bounded_walk(tmp_path: Path) -> None:
@@ -491,7 +530,7 @@ def test_wide_fallback_matches_the_bounded_walk(tmp_path: Path) -> None:
     bounded, wide = results
     assert [(p.route_pattern, p.reason) for p in bounded.pages] == [("/home", "Home → Panel → Leaf")]
     assert wide.visited > 1000 > bounded.visited
-    assert msgspec.structs.replace(wide, visited=bounded.visited) == bounded
+    assert msgspec.structs.replace(wide, visited=bounded.visited, cursors=bounded.cursors) == bounded
 
 
 @pytest.mark.parametrize("target", ["/orders", "/api/status"])
@@ -584,7 +623,7 @@ const guess=<Route path="/guess" element={<Guess/>}/>
         assert [(p.route_pattern, p.reason) for p in impact.pages] == [
             ("/edit", "Edit → persistLabel → validate")
         ]
-        assert "/edit reads draftLabel, tenant.policy" in impact.prerequisites
+        assert "/edit reads draftLabel, tenant.policy" in saved_context(conn, cfg, "validate")
         assert not compute_impact(conn, cfg, "/guess").rules
     for cmd in ("context", "impact"):
         output = command(tmp_path, cmd, "/edit")
@@ -618,7 +657,7 @@ def test_ten_distinct_resolved_callers_do_not_block_a_helper(tmp_path: Path) -> 
         extra.write_text("import {validate} from './validate'\nexport function extra(){validate()}")
         sync_repos(conn, cfg.repos)
         blocked = compute_impact(conn, cfg, "draft")
-        assert not blocked.pages and "Gap: validate has more than 10 callers" in str(blocked.chain)
+        assert not blocked.pages and "Gap: validate has more than 10 callers" in str(chain_lines(blocked))
 
 
 def test_exact_spelling_separates_helpers_from_components(tmp_path: Path) -> None:
@@ -683,7 +722,7 @@ export function Orders() {
         stats = sync_repos(conn, cfg.repos)
         assert stats.warnings == 1  # sample_code's nonliteral import
         orders = compute_impact(conn, cfg, "/orders")
-        chain = "\n".join(orders.chain)
+        chain = "\n".join(chain_lines(orders, brief=True))
         for expected in ("One [query]", "Orders [query]", "Update [mutation]", "WatchOrders [subscription]"):
             assert "operation " + expected in chain, chain
         assert "operation One [query] (web:Orders.tsx:3)" in chain
@@ -714,7 +753,7 @@ export function Invoices() {{
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
         sync_repos(conn, cfg.repos)
         result = compute_impact(conn, cfg, "/orders")
-        rules = "\n".join(result.prerequisites)
+        rules = saved_context(conn, cfg, "/orders")
         assert "/orders reads panel-size" in rules, rules
         assert "Possible editor /invoices writes panel-size width" in rules
         trace = command(tmp_path, "trace", "--setting", "panel-size")
@@ -734,8 +773,7 @@ def test_storage_editor_must_write_the_same_storage_area(tmp_path: Path) -> None
         for area in ("sessionStorage", "localStorage"):
             editor.write_text(f'export function Invoices(){{{area}.setItem("layout", value)}}')
             sync_repos(conn, cfg.repos)
-            impact = compute_impact(conn, cfg, "/orders")
-            for text in ("\n".join(impact.prerequisites), explain(conn, cfg, "/orders")):
+            for text in (saved_context(conn, cfg, "/orders"), explain(conn, cfg, "/orders")):
                 assert ("Possible editor /invoices" in text) == (area == "localStorage"), text
 
 
@@ -795,7 +833,7 @@ function ModulePage(){
             result = compute_impact(conn, cfg, target)
             assert [p.route_pattern for p in result.pages] == expected and not result.more
             if target != "readThreshold":
-                assert "Possible input" not in str(result.chain)
+                assert "Possible input" not in str(chain_lines(result))
     for mode in ("impact", "context"):
         output = command(tmp_path, mode, "readThreshold")
         assert output.count("Possible input") == 1, output
@@ -824,9 +862,9 @@ function omitted(){return false}""")
         sync_repos(conn, cfg.repos)
         result = compute_impact(conn, cfg, "readLimit")
         assert not result.pages and not result.more
-        assert "Possible input limit from readLimit in Shell (web:State.tsx:6)" in result.chain
+        assert "Possible input limit from readLimit in Shell (web:State.tsx:6)" in chain_lines(result)
         for helper in ("unrelated", "omitted"):
-            assert "Possible input" not in str(compute_impact(conn, cfg, helper).chain)
+            assert "Possible input" not in str(chain_lines(compute_impact(conn, cfg, helper)))
 
 
 def test_parent_input_is_masked_and_bounded(tmp_path: Path) -> None:
@@ -845,12 +883,12 @@ function TokenPanel(){
 function forOne(){return 1}""")
     with closing(db.connect(tmp_path / "state.db")) as conn:
         sync_repos(conn, cfg.repos)
-        chain = compute_impact(conn, cfg, "loadLimit").chain
+        chain = chain_lines(compute_impact(conn, cfg, "loadLimit"))
         assert [line for line in chain if line.startswith("Possible input")] == [
             "Possible input first from loadLimit in [withheld] ([withheld])"
         ]
         assert "Gap: additional parent inputs omitted" in chain
-        assert "Possible input" not in str(compute_impact(conn, cfg, "forOne").chain)
+        assert "Possible input" not in str(chain_lines(compute_impact(conn, cfg, "forOne")))
 
 
 def test_only_the_page_reading_the_parent_value_through_a_wrapper(tmp_path: Path) -> None:
@@ -963,7 +1001,7 @@ function App(){{
         sync_repos(conn, cfg.repos)
         result = compute_impact(conn, cfg, "readLimit")
         assert not result.pages
-        for output in ("\n".join(result.chain), explain(conn, cfg, "/panel")):
+        for output in ("\n".join(chain_lines(result)), explain(conn, cfg, "/panel")):
             assert "Gap: unresolved input" in output and "web:App.tsx:6" in output
 
 
@@ -1006,7 +1044,7 @@ export function Wrapper({limit: amount}){
             with closing(db.connect(tmp_path / "fresh.db")) as fresh:
                 sync_repos(fresh, cfg.repos, full=True)
                 cold = compute_impact(fresh, cfg, "readLimit")
-                assert (result.pages, result.chain) == (cold.pages, cold.chain)
+                assert (result.pages, chain_lines(result)) == (cold.pages, chain_lines(cold))
             trace = explain(conn, cfg, "/reader")
             if expected:
                 assert expected in result.pages[0].reason and expected in trace
@@ -1042,7 +1080,7 @@ function App(){
         sync_repos(conn, cfg.repos)
         result = compute_impact(conn, cfg, "readLimit")
         assert not result.pages
-        for output in ("\n".join(result.chain), explain(conn, cfg, "/loop")):
+        for output in ("\n".join(chain_lines(result)), explain(conn, cfg, "/loop")):
             assert "6 components" in output and "First.limit" in output
 
 

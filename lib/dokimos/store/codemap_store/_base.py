@@ -95,8 +95,12 @@ def load_links(conn: sqlite3.Connection, keys: set[int]) -> dict[int, Links]:
     return links
 
 
+def api_name(endpoint: Symbol) -> str:
+    return f"api {shown_pattern(endpoint.name.partition(' ')[0])} {endpoint.category}"
+
+
 def api_label(endpoint: Symbol, anchor: str) -> str:
-    return f"api {shown_pattern(endpoint.name.partition(' ')[0])} {endpoint.category} ({anchor})"
+    return f"{api_name(endpoint)} ({anchor})"
 
 
 def api_callers(

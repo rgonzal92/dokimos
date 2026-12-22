@@ -1157,7 +1157,7 @@ async def test_ticket_to_reuse(tmp_path: Path) -> None:
     from contextlib import closing
 
     from dokimos.store import db
-    from dokimos.surface.context_packet import packet
+    from dokimos.surface.context_packet import PacketRequest, packet
     from sample_code import noisy_workspace
 
     cfg = noisy_workspace(tmp_path)
@@ -1180,12 +1180,12 @@ async def test_ticket_to_reuse(tmp_path: Path) -> None:
         def fetch(k: str, j: Jira, p: str | None = None) -> Ticket:
             return read_ticket(k, j, p, run=fake_run)
 
-        brief = packet(conn, cfg, "DEMO-101", fetch_ticket=fetch)
+        brief = packet(conn, cfg, PacketRequest("DEMO-101"), fetch_ticket=fetch)
         assert timeouts[-1] > 50
         assert "verify count" in brief and "/orders" in brief and "/invoices" in brief
         assert "/extra" not in brief and "StatusValidator" in brief
         payload = '{"summary":"No criteria"}'
-        assert "No formal criteria" in packet(conn, cfg, "DEMO-102", fetch_ticket=fetch)
+        assert "No formal criteria" in packet(conn, cfg, PacketRequest("DEMO-102"), fetch_ticket=fetch)
         assert "Unsourced cases with no reasonable suggestion stay BLOCKED" in skill_text(
             "generate-regression"
         )

@@ -388,10 +388,10 @@ def _handle_error(args: argparse.Namespace, exc: Exception) -> int:
 def _planning(args: argparse.Namespace, cfg: WorkspaceConfig) -> int:
     if args.command == "ticket":
         return _ticket(args, cfg)
-    from dokimos.surface.context_packet import packet
+    from dokimos.surface.context_packet import PacketRequest, packet
 
     with nullcontext(DATABASE) if args.no_sync else closing(db.connect(DATABASE)) as source:
-        print(packet(source, cfg, args.target, args.paste, base=args.diff))
+        print(packet(source, cfg, PacketRequest(args.target, args.paste, args.diff)))
     return 0
 
 

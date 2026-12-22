@@ -19,6 +19,7 @@ from dokimos.store import codemap_store as store
 from dokimos.store import db, findings, navigation
 from dokimos.surface import build_info, cli
 from dokimos.surface.context_packet import SECTIONS
+from dokimos.surface.map_report import chain_lines
 from sample_code import command, history, still, workspace
 
 
@@ -85,7 +86,7 @@ def test_named_id_route_joins_browser_knowledge(tmp_path: Path) -> None:
 
 def test_map_footer_is_separate(tmp_path: Path) -> None:
     from dokimos.codemap.sync import sync_repos
-    from dokimos.surface.context_packet import packet
+    from dokimos.surface.context_packet import PacketRequest, packet
 
     cfg = workspace(tmp_path)
     fake = "/é\nmap parsed=999 reused=999 bytes=1"
@@ -97,7 +98,7 @@ def test_map_footer_is_separate(tmp_path: Path) -> None:
         assert re.fullmatch(r"build=[0-9a-f]{64}", build)
         for parsed in (0, 10**40):
             stats = store.SyncResult(parsed=parsed, history_refreshed=True)
-            output = packet(conn, cfg, fake, sync=lambda *a, s=stats, **kw: s)
+            output = packet(conn, cfg, PacketRequest(fake), sync=lambda *a, s=stats, **kw: s)
             body, footer = output.rsplit("\n", 1)
             assert "parsed=999" in body and body.endswith("</untrusted_evidence>")
             assert footer == (
@@ -296,7 +297,7 @@ def test_offline_and_keyword_fallback(tmp_path: Path, monkeypatch: pytest.Monkey
 
 @pytest.mark.parametrize("count", [12, 13])
 def test_packet_reports_omitted_keyword_matches(tmp_path: Path, count: int) -> None:
-    from dokimos.surface.context_packet import packet
+    from dokimos.surface.context_packet import PacketRequest, packet
 
     cfg = workspace(tmp_path)
     for i in range(count):
@@ -304,37 +305,37 @@ def test_packet_reports_omitted_keyword_matches(tmp_path: Path, count: int) -> N
     ticket = tmp_path / "ticket.txt"
     ticket.write_text("Foxtrot")
     with closing(db.connect(tmp_path / "state.db")) as conn:
-        reply = packet(conn, cfg, "topic", paste=str(ticket))
+        reply = packet(conn, cfg, PacketRequest("topic", paste=str(ticket)))
     files = reply.split("## Touched Files")[1].split("## Impacted Pages")[0]
     assert "Keyword matches only. Impact is tentative." in files and files.count("web:Card") == 12
     assert ("Gap: additional keyword matches omitted" in files) == (count > 12)
 
 
 def test_busy_refresh_uses_saved_map_without_writes(tmp_path: Path) -> None:
-    from dokimos.surface.context_packet import packet
+    from dokimos.surface.context_packet import PacketRequest, packet
 
     cfg = workspace(tmp_path)
     path = tmp_path / "state.db"
     with closing(db.connect(path)) as conn, closing(db.connect(path)) as writer:
-        packet(conn, cfg, "/orders")
+        packet(conn, cfg, PacketRequest("/orders"))
         (tmp_path / "api/Status.cs").write_text("")
         conn.execute("PRAGMA busy_timeout = 0")
         before = conn.total_changes
         with db.write(writer):
-            result = packet(conn, cfg, "/orders")
+            result = packet(conn, cfg, PacketRequest("/orders"))
         assert "[WARN] Database busy." in result and "Historical results only." in result
         assert "Code max 8" in result and "\nmap fallback " in result
         assert conn.total_changes == before and not conn.in_transaction
 
 
 def test_refresh_propagates_nonbusy_database_errors(tmp_path: Path) -> None:
-    from dokimos.surface.context_packet import packet
+    from dokimos.surface.context_packet import PacketRequest, packet
 
     cfg = workspace(tmp_path)
     with closing(db.connect(tmp_path / "state.db")) as conn:
         conn.execute("PRAGMA query_only = ON")
         with pytest.raises(sqlite3.OperationalError, match="readonly"):
-            packet(conn, cfg, "/orders")
+            packet(conn, cfg, PacketRequest("/orders"))
 
 
 def test_ticket_format_and_timeout(tmp_path: Path) -> None:
@@ -393,7 +394,7 @@ def test_media_stays_local_and_untrusted(tmp_path: Path) -> None:
 @pytest.mark.parametrize("bad", ["<html>private</html>", "private", "{", "[]", "{}", '{"fields":{}}'])
 def test_live_requires_json(bad: str, tmp_path: Path) -> None:
     from dokimos.codemap.sync import sync_repos
-    from dokimos.surface.context_packet import packet
+    from dokimos.surface.context_packet import PacketRequest, packet
 
     cfg = workspace(tmp_path)
 
@@ -405,7 +406,7 @@ def test_live_requires_json(bad: str, tmp_path: Path) -> None:
         result = packet(
             conn,
             cfg,
-            "TEST-1",
+            PacketRequest("TEST-1"),
             sync=lambda *a, **kw: store.SyncResult(),
             fetch_ticket=lambda k, j, p=None: read_ticket(k, j, p, run=bad_runner),
         )
@@ -538,12 +539,12 @@ def test_oversized_details_do_not_cut_criteria_that_fit(
 
 def test_ticket_masks_before_deciding_what_fits(tmp_path: Path) -> None:
     from dokimos.jira.client import Ticket
-    from dokimos.surface.context_packet import packet
+    from dokimos.surface.context_packet import PacketRequest, packet
 
     cfg = workspace(tmp_path)
     criteria = "password=" + "hidden" * 500 + " Show the ETA"
     ticket = Ticket("Dispatch", "Details", criteria, "")
-    body = packet(tmp_path / "state.db", cfg, "PROJ-12", fetch_ticket=lambda *_: ticket)
+    body = packet(tmp_path / "state.db", cfg, PacketRequest("PROJ-12"), fetch_ticket=lambda *_: ticket)
     assert "[masked] Show the ETA" in body and "hidden" not in body
     assert "Ticket clipped" not in body
 
@@ -668,7 +669,7 @@ def test_rule_sources_and_conflicting_story_stay_separate(tmp_path: Path) -> Non
 @pytest.mark.parametrize("failure", [OSError, "changed"])
 def test_failed_refresh_with_unusable_map_reports_stale(tmp_path: Path, failure: type[OSError] | str) -> None:
     from dokimos.codemap.sync import MapChanged, sync_repos
-    from dokimos.surface.context_packet import packet
+    from dokimos.surface.context_packet import PacketRequest, packet
 
     cfg = workspace(tmp_path)
     with closing(db.connect(tmp_path / "state.db")) as conn:
@@ -680,12 +681,12 @@ def test_failed_refresh_with_unusable_map_reports_stale(tmp_path: Path, failure:
         def broken_sync(*args: object, **kwargs: object) -> store.SyncResult:
             raise (MapChanged if failure == "changed" else OSError)
 
-        reply = packet(conn, cfg, "/orders", sync=broken_sync)
+        reply = packet(conn, cfg, PacketRequest("/orders"), sync=broken_sync)
         assert "/orders" in reply and "No compatible saved map" in reply and "StatusBadge" not in reply
         assert "\nmap stale saved=unknown version=" in reply and not conn.in_transaction
         assert conn.total_changes == before and conn.row_factory == factory
         with pytest.raises(store.MapRefreshRequired):
-            packet(conn, cfg, "/orders", sync=lambda *a, **kw: store.SyncResult())
+            packet(conn, cfg, PacketRequest("/orders"), sync=lambda *a, **kw: store.SyncResult())
 
 
 def test_context_wrapper_and_resolver(tmp_path: Path) -> None:
@@ -766,9 +767,12 @@ def test_route_before_tentative_reports(tmp_path: Path) -> None:
                 result = store.compute_impact(conn, cfg, route, limit)
                 # Restricted parts keep their written form; plain named ID parts share :id.
                 assert result.pages[0].route_pattern == "/edit/:id/:kind(a|b)/:id"
-                assert result.chain[0].startswith("route ") and "Layout.js:3" in result.chain[0]
-                assert result.chain[1].startswith("component Wrapper")
-                assert "name-only" in result.chain[2] and "wrapped component" not in result.chain[2]
+                assert chain_lines(result)[0].startswith("route ") and "Layout.js:3" in chain_lines(result)[0]
+                assert chain_lines(result)[1].startswith("component Wrapper")
+                assert (
+                    "name-only" in chain_lines(result)[2]
+                    and "wrapped component" not in chain_lines(result)[2]
+                )
                 if limit > 1:
                     reason = result.pages[1].reason
                     assert "wrapped component" in reason and "name-only" in reason
@@ -784,7 +788,7 @@ def test_route_before_tentative_reports(tmp_path: Path) -> None:
 
 def test_packet_injects_run_git(tmp_path: Path) -> None:
     from dokimos.jira.client import Ticket
-    from dokimos.surface.context_packet import packet
+    from dokimos.surface.context_packet import PacketRequest, packet
 
     cfg = workspace(tmp_path)
     calls: list[tuple[str, ...]] = []
@@ -799,7 +803,7 @@ def test_packet_injects_run_git(tmp_path: Path) -> None:
         body = packet(
             conn,
             cfg,
-            "PROJ-9",
+            PacketRequest("PROJ-9"),
             fetch_ticket=lambda *_: Ticket("Order screen", "Show orders", "", ""),
             run_git=fake_git,
         )
@@ -813,7 +817,7 @@ def test_packet_overlaps_sync_ticket_and_git_and_propagates_paste_error(tmp_path
     import threading
 
     from dokimos.jira.client import Ticket
-    from dokimos.surface.context_packet import packet
+    from dokimos.surface.context_packet import PacketRequest, packet
 
     cfg = workspace(tmp_path)
     sync_on_main = False
@@ -840,15 +844,16 @@ def test_packet_overlaps_sync_ticket_and_git_and_propagates_paste_error(tmp_path
         from dokimos.codemap.sync import sync_repos
 
         sync_repos(conn, cfg.repos)
-        body = packet(conn, cfg, "PROJ-42", sync=slow_sync, fetch_ticket=slow_ticket, run_git=slow_git)
+        body = packet(
+            conn, cfg, PacketRequest("PROJ-42"), sync=slow_sync, fetch_ticket=slow_ticket, run_git=slow_git
+        )
         assert sync_on_main and "web:Orders.tsx" in body and "/orders" in body
         assert git_args_seen and all("--" not in args and "." not in args for args in git_args_seen)
         with pytest.raises(FileNotFoundError):
             packet(
                 conn,
                 cfg,
-                "PROJ-42",
-                paste=str(tmp_path / "missing.txt"),
+                PacketRequest("PROJ-42", paste=str(tmp_path / "missing.txt")),
                 sync=lambda *a, **kw: store.SyncResult(),
             )
 
@@ -898,15 +903,15 @@ def test_context_no_sync_read_only_missing_and_stale(
 def test_context_without_repositories_only_accepts_a_fresh_empty_map(tmp_path: Path) -> None:
     from dokimos.core import SettingsError
     from dokimos.core.config import App, WorkspaceConfig
-    from dokimos.surface.context_packet import packet
+    from dokimos.surface.context_packet import PacketRequest, packet
 
     cfg = WorkspaceConfig(app=App("https://app.example.test"))
     path = tmp_path / "state.db"
     with closing(db.connect(path)) as conn:
-        assert "\nmap parsed=0 reused=0 saved=unknown " in packet(conn, cfg, "/orders")
-    assert "\nmap stale saved=unknown " in packet(path, cfg, "/orders")
+        assert "\nmap parsed=0 reused=0 saved=unknown " in packet(conn, cfg, PacketRequest("/orders"))
+    assert "\nmap stale saved=unknown " in packet(path, cfg, PacketRequest("/orders"))
     with pytest.raises(SettingsError, match="Configure a source repository"):
-        packet(path, cfg, None, base="start")
+        packet(path, cfg, PacketRequest(base="start"))
 
 
 def test_busy_page_keeps_field_constraint_and_counts_cut_rules(tmp_path: Path) -> None:
@@ -971,9 +976,7 @@ def test_rules_and_prerequisites_list_actions_declarations_and_reads(
     packet = capsys.readouterr().out
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
         cfg = load_config()
-        saved = store.read_packet(conn, cfg, ["/signals"])
-        assert saved.entries == store.read_declarations(conn, cfg)
-        assert saved.targets == ["/signals"] and saved.notice == ""
+        assert store.read_evidence(conn, cfg) == (store.read_declarations(conn, cfg), "")
     body = _prerequisites(packet)
     assert (
         'Signals event button.onClick approve if !(!canRead) && (role === "Admin") (web:Signals.tsx:12)'
@@ -1007,7 +1010,7 @@ def _section(packet: str, heading: str) -> str:
 
 
 def test_diff_ignores_changes_unique_to_the_base_branch(tmp_path: Path) -> None:
-    from dokimos.surface.context_packet import packet
+    from dokimos.surface.context_packet import PacketRequest, packet
     from sample_code import fixture_git
 
     config = workspace(tmp_path)
@@ -1025,7 +1028,7 @@ def test_diff_ignores_changes_unique_to_the_base_branch(tmp_path: Path) -> None:
     fixture_git(api, "branch", "base")
     fixture_git(api, "symbolic-ref", "HEAD", "refs/heads/unborn")
     with closing(db.connect(tmp_path / "state.db")) as conn:
-        body = packet(conn, config, None, base="base")
+        body = packet(conn, config, PacketRequest(base="base"))
     assert _section(body, "Touched Files").splitlines() == [
         "Git Gaps: 2 repositories",
         "Gap: api merge base unavailable",
@@ -1040,7 +1043,7 @@ def test_diff_ignores_changes_unique_to_the_base_branch(tmp_path: Path) -> None:
 )
 def test_diff_requires_one_complete_comparison(tmp_path: Path, failed: str, reason: str) -> None:
     from dokimos.core import SettingsError
-    from dokimos.surface.context_packet import packet
+    from dokimos.surface.context_packet import PacketRequest, packet
 
     cfg = workspace(tmp_path)
 
@@ -1055,9 +1058,9 @@ def test_diff_requires_one_complete_comparison(tmp_path: Path, failed: str, reas
 
     healthy = False
     with pytest.raises(SettingsError, match=reason):
-        packet(tmp_path / "state.db", cfg, None, base="start", run_git=compare)
+        packet(tmp_path / "state.db", cfg, PacketRequest(base="start"), run_git=compare)
     healthy = True
-    body = packet(tmp_path / "state.db", cfg, None, base="start", run_git=compare)
+    body = packet(tmp_path / "state.db", cfg, PacketRequest(base="start"), run_git=compare)
     gaps = _section(body, "Touched Files")
     assert reason in gaps and "Gap" in gaps and "api" in gaps and "specs" in gaps
     assert "web" not in gaps and "api:Status.cs" in gaps
@@ -1066,7 +1069,7 @@ def test_diff_requires_one_complete_comparison(tmp_path: Path, failed: str, reas
 def test_many_git_failures_group_by_reason_and_count_missing_ids(tmp_path: Path) -> None:
     from dokimos.core import SettingsError
     from dokimos.core.config import Repo
-    from dokimos.surface.context_packet import packet
+    from dokimos.surface.context_packet import PacketRequest, packet
 
     cfg = workspace(tmp_path)
     repos = tuple(Repo(f"client{i}", str(tmp_path / f"client{i}"), "frontend") for i in range(100))
@@ -1081,12 +1084,12 @@ def test_many_git_failures_group_by_reason_and_count_missing_ids(tmp_path: Path)
         return None if args[0] == fail else ""
 
     partial = msgspec.structs.replace(cfg, repos=repos[:18])
-    files = _section(packet(database, partial, None, base="start", run_git=compare), "Touched Files")
+    files = _section(packet(database, partial, PacketRequest(base="start"), run_git=compare), "Touched Files")
     assert "17 repositories" in files and "list untracked" in files and "compare tracked" in files
     assert set(re.findall(r"client\d+", files)) == {r.id for r in repos[1:18]}
     failed = msgspec.structs.replace(cfg, repos=repos[1:])
     with pytest.raises(SettingsError, match="retry") as err:
-        packet(database, failed, None, base="start", run_git=compare)
+        packet(database, failed, PacketRequest(base="start"), run_git=compare)
     warning = str(err.value)
     assert len(warning.encode()) <= 500 and "compare tracked" in warning and "list untracked" in warning
     missing = len(failed.repos) - len(re.findall(r"client\d+", warning))
@@ -1096,7 +1099,7 @@ def test_many_git_failures_group_by_reason_and_count_missing_ids(tmp_path: Path)
 @pytest.mark.parametrize("count", [48, 65])
 def test_clipping_changed_paths_keeps_git_failure_reasons_and_omissions(tmp_path: Path, count: int) -> None:
     from dokimos.core.config import Repo
-    from dokimos.surface.context_packet import packet
+    from dokimos.surface.context_packet import PacketRequest, packet
 
     cfg = workspace(tmp_path)
     failed = tuple(Repo(f"comp{i}", str(tmp_path / f"comp{i}"), "frontend") for i in range(count))
@@ -1109,7 +1112,7 @@ def test_clipping_changed_paths_keeps_git_failure_reasons_and_omissions(tmp_path
             return "abc"
         return "Orders.tsx\0" + "z" * 100 + ".tsx\0" if args[0] == "diff" else ""
 
-    body = packet(tmp_path / "state.db", cfg, None, base="HEAD", run_git=compare)
+    body = packet(tmp_path / "state.db", cfg, PacketRequest(base="HEAD"), run_git=compare)
     files = _section(body, "Touched Files")
     assert "base unavailable" in files and "Additional lines omitted." in files
     missing = count - len(re.findall(r"comp\d+", files))
@@ -1347,7 +1350,7 @@ def test_workspace_gap_follows_approval_before_and_after_sync(tmp_path: Path) ->
 
 def test_synced_packet_reuses_the_published_declarations_and_roots(tmp_path: Path) -> None:
     from dokimos.core.config import load_config
-    from dokimos.surface.context_packet import packet
+    from dokimos.surface.context_packet import PacketRequest, packet
     from test_knowledge import declaration, signals
 
     signals(tmp_path)
@@ -1357,7 +1360,7 @@ def test_synced_packet_reuses_the_published_declarations_and_roots(tmp_path: Pat
         sql: list[str] = []
         conn.set_trace_callback(sql.append)
         for _ in range(2):
-            result = packet(conn, cfg, "/signals")
+            result = packet(conn, cfg, PacketRequest("/signals"))
             assert "SidePanel displays LatestStatus" in _prerequisites(result)
             reads = sql[sql.index("BEGIN") :]
             assert "PRAGMA user_version" not in reads
@@ -1365,7 +1368,7 @@ def test_synced_packet_reuses_the_published_declarations_and_roots(tmp_path: Pat
             sql.clear()
 
         db.put(conn, "knowledge:gaps", "unreadable")
-        incomplete = packet(tmp_path / "state.db", cfg, "/signals")
+        incomplete = packet(tmp_path / "state.db", cfg, PacketRequest("/signals"))
         assert "Gap: Workspace evidence" in incomplete and "SidePanel displays LatestStatus" in incomplete
 
     summary = command(tmp_path, "map", "sync")
@@ -1375,7 +1378,7 @@ def test_synced_packet_reuses_the_published_declarations_and_roots(tmp_path: Pat
 def test_packet_reloads_declarations_if_another_sync_wins_before_the_read(tmp_path: Path) -> None:
     from dokimos.codemap.sync import sync_repos
     from dokimos.core.config import load_config
-    from dokimos.surface.context_packet import packet
+    from dokimos.surface.context_packet import PacketRequest, packet
     from test_knowledge import declaration, signals
 
     signals(tmp_path)
@@ -1387,20 +1390,20 @@ def test_packet_reloads_declarations_if_another_sync_wins_before_the_read(tmp_pa
         contract.write_text(contract.read_text().replace("LatestStatus", "UpdatedStatus"))
         with closing(db.connect(database)) as other:
             sync_repos(other, cfg.repos, knowledge=cfg.knowledge)
-        result = packet(conn, cfg, "/signals", sync=lambda *_a, **_kw: first)
+        result = packet(conn, cfg, PacketRequest("/signals"), sync=lambda *_a, **_kw: first)
         assert "UpdatedStatus" in _prerequisites(result) and "LatestStatus" not in result
         assert "Gap: Workspace evidence" not in result
 
         (tmp_path / "web/Panel.tsx").write_text("export function SidePanel(){return null}")
         with closing(db.connect(database)) as other:
             sync_repos(other, cfg.repos, knowledge=cfg.knowledge)
-        stale = packet(conn, cfg, "/signals", sync=lambda *_a, **_kw: first)
+        stale = packet(conn, cfg, PacketRequest("/signals"), sync=lambda *_a, **_kw: first)
         assert "Gap: Workspace evidence" in _prerequisites(stale) and "LatestStatus" not in stale
 
 
 def test_saved_packet_checks_workspace_once_even_with_unreadable_declarations(tmp_path: Path) -> None:
     from dokimos.codemap.sync import sync_repos
-    from dokimos.surface.context_packet import packet
+    from dokimos.surface.context_packet import PacketRequest, packet
 
     cfg = workspace(tmp_path)
     with closing(db.connect(tmp_path / "state.db")) as conn:
@@ -1412,7 +1415,7 @@ def test_saved_packet_checks_workspace_once_even_with_unreadable_declarations(tm
         def offline(*args: object, **kwargs: object) -> store.SyncResult:
             raise OSError
 
-        result = packet(conn, cfg, "/orders", sync=offline)
+        result = packet(conn, cfg, PacketRequest("/orders"), sync=offline)
         assert "Historical results only." in result and "StatusBadge" in result
         assert "Gap: Workspace evidence" in _prerequisites(result)
         assert "Declarations unreadable. Run trace." in _prerequisites(result)
@@ -1428,12 +1431,12 @@ def test_packet_uses_newest_valid_file_or_repo_time(tmp_path: Path) -> None:
         conn.execute("UPDATE indexed_files SET last_synced_ms=-1")
         conn.execute("UPDATE repos SET last_synced_ms=NULL")
         conn.execute("UPDATE repos SET last_synced_ms=253402300800000 WHERE repo_id='specs'")
-        assert store.read_packet(conn, cfg, []).saved_ms is None
+        assert store.saved_ms(conn) is None
         assert store.history_status(conn).saved_ms is None
         conn.execute("UPDATE repos SET last_synced_ms=0 WHERE repo_id='api'")
-        assert store.read_packet(conn, cfg, []).saved_ms == 0
+        assert store.saved_ms(conn) == 0
         conn.execute("UPDATE indexed_files SET last_synced_ms=253402300799999 WHERE repo_id='web'")
-        assert store.read_packet(conn, cfg, []).saved_ms == 253402300799999
+        assert store.saved_ms(conn) == 253402300799999
         assert store.history_status(conn).saved_ms == 0
         conn.execute("UPDATE repos SET last_synced_ms=253402300799999 WHERE repo_id='web'")
         assert store.history_status(conn).saved_ms == 253402300799999
@@ -1559,7 +1562,7 @@ def test_full_live_ticket_reads_missing_comments_only_for_original_issue(respons
 
 def test_ticket_keeps_verified_paths_and_pages_when_history_is_incomplete(tmp_path: Path) -> None:
     from dokimos.codemap.sync import sync_repos
-    from dokimos.surface.context_packet import packet
+    from dokimos.surface.context_packet import PacketRequest, packet
 
     cfg = workspace(tmp_path)
     copy = tmp_path / "copy"
@@ -1572,7 +1575,7 @@ def test_ticket_keeps_verified_paths_and_pages_when_history_is_incomplete(tmp_pa
             return "Orders.tsx\0" + "".join(f"other{i}.tsx\0" for i in range(70))
         return None if root.name == "api" else ""
 
-    body = packet(tmp_path / "state.db", cfg, "PROJ-42", str(copy), run_git=history_for)
+    body = packet(tmp_path / "state.db", cfg, PacketRequest("PROJ-42", str(copy)), run_git=history_for)
     files = _section(body, "Touched Files")
     assert files.startswith("Gap: api ticket history unavailable") and files.count("Gap:") == 1
     assert "web:Orders.tsx" in files and "tentative" not in files
@@ -1583,7 +1586,7 @@ def test_ticket_keeps_verified_paths_and_pages_when_history_is_incomplete(tmp_pa
 def test_many_git_gaps_keep_the_tentative_warning(tmp_path: Path) -> None:
     from dokimos.codemap.sync import sync_repos
     from dokimos.core.config import Repo
-    from dokimos.surface.context_packet import packet
+    from dokimos.surface.context_packet import PacketRequest, packet
 
     cfg = workspace(tmp_path)
     extra = tuple(Repo(f"client{i}", str(tmp_path / f"client{i}"), "frontend") for i in range(15))
@@ -1594,7 +1597,7 @@ def test_many_git_gaps_keep_the_tentative_warning(tmp_path: Path) -> None:
     copy.write_text("StatusBadge")
     with closing(db.connect(tmp_path / "state.db")) as conn:
         sync_repos(conn, cfg.repos)
-    body = packet(tmp_path / "state.db", cfg, "PROJ-42", str(copy), run_git=lambda *_: None)
+    body = packet(tmp_path / "state.db", cfg, PacketRequest("PROJ-42", str(copy)), run_git=lambda *_: None)
     files = _section(body, "Touched Files")
     assert "Impact is tentative" in files and "18 repositories" in files
     assert "ticket history unavailable" in files and all(repo.id in files for repo in cfg.repos)
@@ -1603,14 +1606,16 @@ def test_many_git_gaps_keep_the_tentative_warning(tmp_path: Path) -> None:
 
 def test_ticket_with_only_unmapped_changes_uses_tentative_keyword_matches(tmp_path: Path) -> None:
     from dokimos.codemap.sync import sync_repos
-    from dokimos.surface.context_packet import packet
+    from dokimos.surface.context_packet import PacketRequest, packet
 
     cfg = workspace(tmp_path)
     copy = tmp_path / "copy"
     copy.write_text("StatusBadge\nAcceptance Criteria: display customer order")
     with closing(db.connect(tmp_path / "state.db")) as conn:
         sync_repos(conn, cfg.repos)
-    output = packet(tmp_path / "state.db", cfg, "PROJ-42", str(copy), run_git=lambda *_: "README.md\0")
+    output = packet(
+        tmp_path / "state.db", cfg, PacketRequest("PROJ-42", str(copy)), run_git=lambda *_: "README.md\0"
+    )
     files = _section(output, "Touched Files")
     assert "Keyword matches only. Impact is tentative." in files
     assert "Git paths without Page matches" in files
@@ -1622,7 +1627,7 @@ def test_ticket_with_only_unmapped_changes_uses_tentative_keyword_matches(tmp_pa
 def test_packet_only_fetches_details_for_pages_that_fit(tmp_path: Path) -> None:
     from dokimos.codemap.sync import sync_repos
     from dokimos.jira.client import Ticket
-    from dokimos.surface.context_packet import packet
+    from dokimos.surface.context_packet import PacketRequest, packet
 
     cfg = workspace(tmp_path)
     routes = ["/reports/" + "x" * 115 + str(i) for i in range(10)]
@@ -1646,7 +1651,7 @@ def test_packet_only_fetches_details_for_pages_that_fit(tmp_path: Path) -> None:
         body = packet(
             conn,
             cfg,
-            "PROJ-3",
+            PacketRequest("PROJ-3"),
             run_git=lambda *_: "reports.tsx\0",
             sync=lambda *_a, **_kw: store.SyncResult(),
             fetch_ticket=lambda *_: Ticket("Summary", "", "", ""),
@@ -1840,7 +1845,7 @@ def test_browser_hints_withhold_private_identity_and_samples(tmp_path: Path) -> 
 
 
 def test_diff_matches_paths_with_spaces_and_brackets_without_printing_them(tmp_path: Path) -> None:
-    from dokimos.surface.context_packet import packet
+    from dokimos.surface.context_packet import PacketRequest, packet
     from sample_code import fixture_git
 
     cfg = workspace(tmp_path)
@@ -1853,7 +1858,7 @@ def test_diff_matches_paths_with_spaces_and_brackets_without_printing_them(tmp_p
     fixture_git(web, "commit", "-m", "base")
     route.write_text(route.read_text() + "\n// changed")
     with closing(db.connect(tmp_path / "state.db")) as conn:
-        result = packet(conn, cfg, None, base="HEAD")
+        result = packet(conn, cfg, PacketRequest(base="HEAD"))
         assert "/items" in _section(result, "Impacted Pages")
         assert "[withheld]" in _section(result, "Touched Files") and "orders [id]" not in result
         assert conn.execute("SELECT churn_30d FROM pages WHERE route_pattern='/items'").fetchone()[0] == 1
@@ -1878,7 +1883,7 @@ def test_open_findings_preview_shows_how_to_reach_omissions(tmp_path: Path, coun
 @pytest.mark.parametrize("changes", ["", "Orders.tsx", "Orders.tsx\0Payroll.tsx"])
 def test_ticket_names_survive_partial_history(tmp_path: Path, changes: str) -> None:
     from dokimos.jira.client import Ticket
-    from dokimos.surface.context_packet import packet
+    from dokimos.surface.context_packet import PacketRequest, packet
 
     cfg = workspace(tmp_path)
     web = tmp_path / "web"
@@ -1894,7 +1899,11 @@ def test_ticket_names_survive_partial_history(tmp_path: Path, changes: str) -> N
 
     with closing(db.connect(tmp_path / "state.db")) as conn:
         body = packet(
-            conn, cfg, "PROJ-9", fetch_ticket=lambda *_: Ticket("Orders and Returns", "", "", ""), run_git=git
+            conn,
+            cfg,
+            PacketRequest("PROJ-9"),
+            fetch_ticket=lambda *_: Ticket("Orders and Returns", "", "", ""),
+            run_git=git,
         )
     pages = _section(body, "Impacted Pages")
     assert pages.count("/returns ") == 1 and "/orders " in pages, pages

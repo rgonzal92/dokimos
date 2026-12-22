@@ -808,7 +808,7 @@ def test_context_handles_repeated_map_race(tmp_path: Path, monkeypatch: pytest.M
             attempts += 1
             raise MapChanged("busy")
 
-        out = context_packet.packet(conn, cfg, "/orders", sync=race)
+        out = context_packet.packet(conn, cfg, context_packet.PacketRequest("/orders"), sync=race)
         assert attempts == 2 and "last saved map" in out and "StatusBadge" in out
 
 

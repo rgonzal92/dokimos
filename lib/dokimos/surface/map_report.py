@@ -17,6 +17,7 @@ from dokimos.store import codemap_store as store
 from dokimos.store import db
 from dokimos.store.navigation import stored_totals
 
+_REPORT_BYTES = 30000
 _MISMATCH = (
     "This --after value does not match the lookup. Repeat the printed command with every option. "
     "Restart the lookup without --after if the warnings changed."
@@ -255,23 +256,66 @@ def _coverage(
     return lines
 
 
+def chain_lines(impact: store.Impact, *, brief: bool = False) -> list[str]:
+    """Render the chain from matched code outward. `brief` leaves out conditions listed elsewhere."""
+    direct: list[tuple[int, str]] = []
+    named: list[tuple[str, str]] = []
+    rest: list[str] = []
+    for step in impact.steps:
+        rest.extend(step.callers if brief else (*step.callers, *step.reads))
+        line = f"{step.label}{step.operation if brief else ''} ({step.site})"
+        targets = ", ".join(
+            dict.fromkeys(
+                f"{t.label} if {t.condition}" if t.condition and not brief else t.label
+                for t in step.targets
+                if not (brief and t.gate)
+            )
+        )
+        full = f"{line} -> {targets}" if targets else line
+        leads = step.hops is not None or step.named
+        if not leads or len(targets) > 300:
+            rest.append(full)
+        if leads:
+            line = line if len(targets) > 300 else full
+            if step.hops is not None:
+                direct.append((step.hops, line))
+            else:
+                named.append((step.site, line))
+    first, matches = ([line for _, line in sorted(group)] for group in (direct, named))
+    return [*impact.gaps, *first, *impact.notes, *matches, *rest]
+
+
+def _page_preview(impact: store.Impact) -> list[str]:
+    """Reserve room for history, gaps, continuation, and fencing before counting complete Pages."""
+    room = _REPORT_BYTES - 900
+    lines: list[str] = []
+    for page in impact.pages:
+        line = f"{page.route_pattern} (30-day File Changes {page.churn_30d}) {page.reason}"
+        room -= len(evidence_text(line).encode()) + 1
+        if room < 0:
+            break
+        lines.append(line)
+    if impact.pages and not lines:
+        raise SettingsError("Gap: Impact path too long. Paths remaining unknown. Use Trace.")
+    if omitted := len(impact.pages) - len(lines) + len(impact.more):
+        after = impact.cursors[len(lines) - 1]
+        lines.append(f"Gaps: affected Pages not shown ({omitted}). Repeat with --after {after}")
+    return lines
+
+
 def impact_report(
     conn: sqlite3.Connection, cfg: WorkspaceConfig, target: str, top: int = 10, after: str | None = None
 ) -> str:
     with db.read(conn):
-        ranked = store.compute_impact(conn, cfg, target, top, declared=None, after=after)
+        ranked = store.compute_impact(conn, cfg, target, top, after=after)
         history = store.history_status(conn) if ranked.pages else None
-    lines = [p.impact_line() for p in ranked.pages]
+    lines = _page_preview(ranked)
     if history is not None:
         lines.insert(0, _history_line(history))
     if ranked.restarted:
         lines.insert(0, "Generation changed. Restarted this Impact lookup from the first Page.")
-    if ranked.more:
-        lines.append(
-            f"Gaps: affected Pages not shown ({len(ranked.more)}). Repeat with --after {ranked.after}"
-        )
-    room = ranked.REPORT_BYTES - len(fence("").encode()) - len(evidence_text("\n".join(lines)).encode()) - 128
-    details = (*ranked.chain, *ranked.rules)
+    room = _REPORT_BYTES - len(fence("").encode()) - len(evidence_text("\n".join(lines)).encode()) - 128
+    details = [*chain_lines(ranked), *(rule.text for rule in ranked.rules)]
     for index, detail in enumerate(details):
         room -= len(evidence_text(detail).encode()) + 1
         if room < 0:
@@ -280,4 +324,4 @@ def impact_report(
         lines.append(detail)
     if not ranked.pages and not details:
         lines.append("No matches in saved evidence. Paths remaining unknown. Try Find or Trace.")
-    return fence("\n".join(lines), max_lines=len(lines), max_chars=ranked.REPORT_BYTES, whole_lines=True)
+    return fence("\n".join(lines), max_lines=len(lines), max_chars=_REPORT_BYTES, whole_lines=True)

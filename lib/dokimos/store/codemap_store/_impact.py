@@ -2,42 +2,27 @@
 
 import sqlite3
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Iterable
 
-import msgspec
-
-from dokimos.core.endpoints import declared_page_route
-from dokimos.core.endpoints import matches as endpoint_matches
-from dokimos.core.models import Symbol
-from dokimos.core.sanitize import access_check, describe_effect, describe_rule, operation_kind, shown
-from dokimos.store import db, navigation
-from dokimos.store.codemap_store import _base, _pages
+from dokimos.store.codemap_store import _base
 from dokimos.store.codemap_store import _impact_edges as edges
-from dokimos.store.codemap_store._evidence import Entry
+from dokimos.store.codemap_store._impact_links import LinkFacts
+from dokimos.store.codemap_store._impact_match import Matches
+from dokimos.store.codemap_store._impact_scope import Scope, Summaries
+from dokimos.store.codemap_store._pages import ImpactedPage, Rank, Window
 
 _WIDE_LIMIT = 1000
 _DIRECT_MAX_HOPS = 16
 _DIRECT_NODE_LIMIT = 8000
-# Each takes the summary limit and _base.SEARCH_ONLY_JSON first.
-_MATCH_ALL_SQL = (
-    "SELECT node_id,kind,name,repo_id,rel_path,line,"
-    "CASE WHEN kind='resolver' THEN coalesce(length(attrs),0) NOT BETWEEN 1 AND ? END "
-    "FROM code_nodes WHERE kind NOT IN (SELECT value FROM json_each(?))"
-)
-_IN_LIST = " IN (SELECT value FROM json_each(?))"
-_MATCH_NAME_SQL = _MATCH_ALL_SQL + " AND name COLLATE NOCASE" + _IN_LIST
-_MATCH_PATH_SQL = _MATCH_ALL_SQL + " AND rel_path" + _IN_LIST
-_MATCH_REPO_PATH_SQL = _MATCH_ALL_SQL + " AND repo_id=? AND rel_path=?"
+_Graph = defaultdict[int, list[int]]
 
 
-def _label(kind: str, name: str) -> str:
-    if kind == "guard":
-        return describe_rule("", "guard", name)
-    return declared_page_route(name) if kind == "route" else name
+def _stopped(reason: str) -> str:
+    return f"Gap: partial: {reason}. Paths remaining unknown. Try a focused Find or Trace."
 
 
 def _link_sources(rows: Iterable[edges.Edge], roots: set[int]) -> set[int]:
-    graph: dict[int, list[int]] = defaultdict(list)
+    graph: _Graph = defaultdict(list)
     for src, dst, _ in rows:
         graph[src].append(dst)
     sources: set[int] = set()
@@ -50,550 +35,230 @@ def _link_sources(rows: Iterable[edges.Edge], roots: set[int]) -> set[int]:
     return sources
 
 
-class _ImpactRun:
-    def __init__(self, conn: sqlite3.Connection, targets: list[str]) -> None:
-        routes = {navigation.mapped_route(conn, x) if x.startswith("/") else x for x in targets}
-        self.conn, self.targets = conn, targets
-        self.names = {x for x in routes if x is not None}
-        self.nodes: dict[int, _pages.ImpactNode] = {}
-        self.symbols: dict[int, Symbol] = {}
-        self.cur = conn.cursor()
-        self.cur.row_factory = None
-        self.targets_lower = {s.lower() for s in self.names}
-        self.labels, self.anchors, self.reasons, self.annotated = (dict[int, str]() for _ in range(4))
-        self.roots: dict[int, int] = {}
-        # Each start node's earliest target, for ranked targets.
-        self.order: dict[int, int] = {}
-        self.first = {x.lower(): i for i, x in reversed(list(enumerate(targets)))}
-        self.declarations: Counter[int] = Counter()
-        self.primary, self.reachable = (dict[int, tuple[int, ...]]() for _ in range(2))
-        self.notes = {navigation.AMBIGUOUS_PAGE} if None in routes else set()
-        self.gates: dict[int, list[str]] = defaultdict(list)
-        self.near: dict[int, tuple[int, ...]] = {}
-        self.start, self.components, self.operations, self.hidden_helpers = (set[int]() for _ in range(4))
-        self.unavailable, self.endpoints, self.competing = (set[int]() for _ in range(3))
-        self.graph, self.renders = (defaultdict[int, list[int]](list) for _ in range(2))
+class RankedPages:
+    """The Pages a change can reach, best first, and the code paths that connect them."""
 
-    def matching_names(self) -> list[tuple[int, str, str, str, str, int, int | None]]:
-        params = (_base.MAX_SUMMARY, _base.SEARCH_ONLY_JSON)
-        if all(s.isascii() for s in self.targets_lower):
-            names = msgspec.json.encode(sorted(self.targets_lower)).decode()
-            rows = self.cur.execute(_MATCH_NAME_SQL, (*params, names)).fetchall()
+    def __init__(self, conn: sqlite3.Connection, targets: list[str], window: Window, by_order: bool) -> None:
+        self.conn, self.found = conn, Matches(conn, targets)
+        page_sql = "SELECT p.*,pn.node_id FROM pages p LEFT JOIN page_nodes pn USING(page_id)"
+        self._rows = conn.execute(page_sql).fetchall()
+        self.links = LinkFacts(conn, self.found)
+        self.summaries = Summaries(self.found.cur)
+        self.graph, self._renders, self._business = (_Graph(list) for _ in range(3))
+        self._rev_graph, self._rev_business = (_Graph(list) for _ in range(2))
+        self.reasons, self.annotated = (dict[int, str]() for _ in range(2))
+        self.reachable: dict[int, tuple[int, ...]] = {}
+        self.primary: dict[int, tuple[int, ...]] = {}
+        self.chosen: list[sqlite3.Row] = []
+        self.capped: set[int] = set()
+        self._overflow, self._direct_overflow = (set[int]() for _ in range(2))
+        named = [p for p in self._rows if p["route_pattern"] in self.found.names]
+        self.roots = {p["node_id"]: p["page_id"] for p in named if p["node_id"]}
+        self.declarations = Counter(self.roots.values())
+        more: list[str] = []
+        if self.found.start or named:
+            # A record URL reaches its declared route through the Page, not by the route's written name.
+            self.found.start.update(self.roots)
+            more = self._search(window, by_order)
         else:
-            rows = [r for r in self.cur.execute(_MATCH_ALL_SQL, params) if r[2].lower() in self.targets_lower]
-        helpers = {r[2].lower() for r in rows if r[1] == "function"}
-        exact = helpers.intersection(r[2].lower() for r in rows if r[2] in self.names)
-        return [r for r in rows if r[2] in self.names or r[2].lower() not in exact]
-
-    def _record_node(self, node: int, kind: str, name: str, missing: int | None) -> None:
-        if missing:
-            self.unavailable.add(node)
-        if node not in self.competing:
-            self.labels[node] = _label(kind, name)
-        if kind == "function":
-            self.hidden_helpers.add(node)
-        elif kind == "component":
-            self.components.add(node)
-        elif kind == "operation":
-            self.operations.add(node)
-
-    def match_targets(self) -> None:
-        definitions: dict[str, set[int]] = defaultdict(set)
-        path_names = [x for x in self.names if not x.startswith("/")]
-        repo_paths = [x.split(":", 1) for x in path_names if ":" in x]
-        plain_paths = [x for x in path_names if ":" not in x]
-        matched_rows = self.matching_names()
-        if plain_paths:
-            matched_rows.extend(
-                self.cur.execute(
-                    _MATCH_PATH_SQL,
-                    (_base.MAX_SUMMARY, _base.SEARCH_ONLY_JSON, msgspec.json.encode(plain_paths).decode()),
-                )
+            self.links.note_aliases(self.links.aliases)
+        self.more = tuple(dict.fromkeys(more))
+        self.pages = tuple(
+            ImpactedPage(
+                p["page_id"],
+                p["route_pattern"],
+                p["churn_30d"],
+                p["frame_chain"] or "",
+                self.reasons[p["page_id"]],
             )
-        for repo, rel in repo_paths:
-            matched_rows.extend(
-                self.cur.execute(_MATCH_REPO_PATH_SQL, (_base.MAX_SUMMARY, _base.SEARCH_ONLY_JSON, repo, rel))
-            )
-        if slash_targets := [x for x in self.targets if x.startswith("/")]:
-            for node, name, prefix in self.cur.execute(
-                """SELECT node_id,name,
-                   CASE WHEN length(attrs) BETWEEN 1 AND ? THEN json_extract(attrs,'$.owner') END
-                   FROM code_nodes WHERE kind='api'""",
-                (_base.MAX_SUMMARY,),
-            ):
-                if any(
-                    endpoint_matches(name, x) or prefix and endpoint_matches(prefix, x) for x in slash_targets
-                ):
-                    self.endpoints.add(node)
-                    self.start.add(node)
-                    self.labels[node] = name
-        seen: set[int] = set()
-        for node, kind, name, repo, path, line_no, missing in matched_rows:
-            if node in seen:
-                continue
-            seen.add(node)
-            self._record_node(node, kind, name, missing)
-            low = name.lower()
-            if low in self.targets_lower and kind in {"store", "value", "symbol", "component", "function"}:
-                definitions[low].add(node)
-                self.anchors[node] = shown(f"{repo}:{path}:{line_no}")
-            if low in self.targets_lower or path in self.names or f"{repo}:{path}" in self.names:
-                self.start.add(node)
-                keys = (low, path.lower(), f"{repo}:{path}".lower())
-                self.order[node] = min(self.first.get(k, len(self.targets)) for k in keys)
-        self.notes |= edges.possible_inputs(self.cur, self.hidden_helpers)
-        self.competing = {i for group in definitions.values() if len(group) > 1 for i in group}
-        for node in self.competing:
-            self.labels[node] += f" ({self.anchors[node]})"
-
-    def hydrate(self, node_ids: set[int] | None = None) -> None:
-        if node_ids is None:
-            rows = self.cur.execute(
-                "SELECT node_id,kind,name,"
-                "CASE WHEN kind='resolver' THEN coalesce(length(attrs),0) NOT BETWEEN 1 AND ? END "
-                "FROM code_nodes WHERE kind NOT IN (SELECT value FROM json_each(?))",
-                (_base.MAX_SUMMARY, _base.SEARCH_ONLY_JSON),
-            )
-        elif missing := node_ids - self.labels.keys():
-            rows = self.cur.execute(
-                """SELECT node_id,kind,name,
-                   CASE WHEN kind='resolver' THEN coalesce(length(attrs),0) NOT BETWEEN 1 AND ? END
-                   FROM code_nodes WHERE node_id IN (SELECT value FROM json_each(?))""",
-                (_base.MAX_SUMMARY, _base.ids(missing)),
-            )
-        else:
-            return
-        for row in rows:
-            self._record_node(*row)
-
-    def load_summaries(self, nodes: set[int], *, details: bool) -> None:
-        for node, kind, name, repo, path, line, attrs in self.cur.execute(
-            """SELECT node_id,kind,name,repo_id,rel_path,line,
-                      CASE WHEN (? OR kind IN ('api','route','function')) AND length(attrs) BETWEEN 1 AND ?
-                           THEN attrs END FROM code_nodes
-            WHERE node_id IN (SELECT value FROM json_each(?)) ORDER BY node_id""",
-            (details, _base.MAX_SUMMARY, _base.ids(nodes - self.nodes.keys())),
-        ):
-            self.nodes[node] = _pages.ImpactNode(kind, name, f"{repo}:{path}", line)
-            if attrs:
-                self.symbols[node] = _base.SYM_DECODER.decode(attrs)
-
-    def prerequisites(self, pages: dict[int, str], declared: Sequence[tuple[Entry, str]]) -> tuple[str, ...]:
-        near = self.near
-        actions: list[tuple[tuple[bool, bool, int, int], str]] = []
-        requests: list[str] = []
-        reads: dict[int, set[str]] = defaultdict(set)
-        # Role and permission checks: route conditions and condition nodes.
-        gates = self.gates
-        flags: set[str] = set()
-        keys: set[str] = set()
-        for node, item in self.nodes.items():
-            symbol = self.symbols.get(node)
-            for effect in symbol.effects if node in pages and symbol else ():
-                if effect.action == "renders" and access_check(effect.when):
-                    gates[node].append(f"{describe_effect(effect)[0]} ({item.anchor(effect.line)})")
-            if node not in self.reachable:
-                continue
-            if item.kind == "guard" and access_check(item.name):
-                gates[node].append(f"{describe_rule('', 'guard', item.name)} ({item.anchor()})")
-            keys.add(f"{item.source}#{item.name}")
-            if item.kind == "flag":
-                flags.add(item.name)
-                reads[node].add(item.name)
-            for effect in symbol.effects if symbol else ():
-                if setting := effect.setting_key:
-                    keys.add(setting)
-                    if effect.action == "reads":
-                        reads[node].add(effect.subject)
-                elif effect.action == "requests":
-                    if detail := _pages.unlinked_request(effect, self.graph.get(node, ()), self.symbols):
-                        requests.append(f"{detail} ({item.anchor(effect.line)})")
-                elif effect.when and (
-                    effect.action == "event" or effect.action == "renders" and item.kind != "route"
-                ):
-                    rank = (
-                        node not in near,
-                        effect.action != "event",
-                        len(near.get(node) or self.reachable[node]),
-                    )
-                    detail = f"{shown(item.name)} {describe_effect(effect)[0]}"
-                    actions.append(((*rank, effect.line), f"{detail} ({item.anchor(effect.line)})"))
-        lines: list[str] = []
-        for page, route in pages.items():
-            seen = _base.paths_from(self.graph, {page})
-            names = sorted({x for n in seen for x in reads.get(n, ())})
-            if names:
-                lines.append(
-                    f"{route} reads " + ", ".join(("flag " if x in flags else "") + shown(x) for x in names)
-                )
-            if gated := list(dict.fromkeys(x for n in seen for x in gates.get(n, ()))):
-                lines.append(f"{route} gated by " + "; ".join(gated))
-        claims = _pages.matched_claims(keys, set(pages.values()), declared)
-        lines.extend(_pages.setting_writers(self.conn, keys))
-        return (*claims, *lines, *requests, *(line for _, line in sorted(dict.fromkeys(actions))))
-
-    def choose(
-        self, chosen: list[sqlite3.Row], more: list[str], details: bool, packet: dict[str, str] | None
-    ) -> tuple[_pages.Impact, dict[int, str]]:
-        if self.roots:
-            self.load_summaries(set(self.roots), details=False)
-            for node in self.roots:
-                self.exact(node, self.symbols.get(node))
-        selected = _pages.select_pages(self.conn, chosen, self.reasons, more, details, packet)
-        pages = {p["node_id"]: p["route_pattern"] for p in chosen[: len(selected.pages)] if p["node_id"]}
-        self.near = _base.paths_from(self.graph, set(pages))
-        if packet is not None and selected.more:
-            self.reachable = {n: path for n, path in self.reachable.items() if n in self.near}
-        self.load_summaries(self.reachable.keys() | pages.keys(), details=details)
-        return selected, pages
-
-    def exact(self, node: int, symbol: Symbol | None) -> None:
-        page_id = self.roots[node]
-        if not symbol:
-            self.reasons[page_id] = "exact route (declaration unverified)"
-        elif self.declarations[page_id] > 1 or symbol.ambiguous:
-            self.reasons[page_id] = "exact route (multiple declarations)"
-        else:
-            self.reasons[page_id] = f"exact route ({self.nodes[node].anchor()})"
-            if not self.renders.get(node):
-                self.reasons[page_id] += " · rendered component unconfirmed"
-
-    def route_conditions(self, node: int, symbol: Symbol | None) -> dict[str, str]:
-        if (
-            node not in self.roots
-            or not symbol
-            or self.declarations[self.roots[node]] != 1
-            or symbol.ambiguous
-        ):
-            return {}
-        return {e.subject: " if " + e.when for e in symbol.effects if e.action == "renders" and e.when}
-
-    def format_chain(
-        self, markers: Callable[..., str], pages: dict[int, str], packet: bool
-    ) -> tuple[tuple[str, ...], tuple[_pages.Rule, ...]]:
-        chain, rules = sorted(self.notes), list[tuple[tuple[bool, int], str, str, tuple[str, str, str]]]()
-        # Conditions nearest a shown Page come first, so a full rules section keeps them.
-        near = self.near
-
-        def distance(node: int) -> tuple[bool, int]:
-            return node not in near, len(near.get(node) or self.reachable[node])
-
-        def page(node: int) -> str:
-            return pages[near[node][0]] if node in near else ""
-
-        skip = {
-            node
-            for node, item in self.nodes.items()
-            if packet
-            and node in near
-            and (item.kind == "flag" or item.kind == "guard" and access_check(item.name))
-        }
-        direct: list[tuple[int, str]] = []
-        matches: list[tuple[str, str]] = []
-        for node, item in self.nodes.items():
-            if node not in self.reachable or node in skip or node in self.hidden_helpers:
-                continue
-            symbol = self.symbols.get(node)
-            anchor = item.anchor()
-            prefix = "" if item.kind == "guard" else f"{item.kind} "
-            label = f"{prefix}{_label(item.kind, item.name)}{operation_kind(symbol)} ({anchor})"
-            if item.kind == "api" and symbol:
-                label = _base.api_label(symbol, anchor)
-                if node in self.endpoints:
-                    chain.extend(_base.api_callers(self.conn, node, symbol, self.symbols))
-            if item.kind in {"guard", "flag", "query_param", "storage_key"}:
-                category = symbol.category if symbol and symbol.category else item.kind
-                name = item.name.partition(f" {category} if ")[0] if category != item.kind else ""
-                rules.append((distance(node), page(node), label, (category, name, item.source)))
-                continue
-            if item.kind == "function" and symbol and not packet:
-                chain.extend(item.reads(symbol))
-            conditions = {} if packet else self.route_conditions(node, symbol)
-            prefix = self.annotated.get(node, markers(self.primary.get(node, self.reachable[node])))
-            destinations = ", ".join(
-                dict.fromkeys(
-                    markers((node, n)) + self.labels[n] + conditions.get(self.labels[n], "")
-                    for n in self.graph.get(node, ())
-                    if n not in self.hidden_helpers and n not in skip
-                )
-            )
-            line = prefix + label
-            if destinations:
-                if (node in self.primary or node in self.anchors) and len(destinations) > 300:
-                    chain.append(line + " -> " + destinations)
-                else:
-                    line += " -> " + destinations
-            if node in self.primary:
-                direct.append((len(self.primary[node]), line))
-            elif node in self.anchors:
-                matches.append((anchor, line))
-            else:
-                chain.append(line)
-        chain[len(self.notes) : len(self.notes)] = [line for _, line in sorted(matches)]
-        chain[:0] = [line for _, line in sorted(direct)]
-        constraints = _pages.constraints_for(self.conn, self.reachable, page, self.gates if packet else None)
-        rules.extend(((False, 0), *rule) for rule in self.render_rules(pages, packet))
-        return tuple(chain), (*constraints, *(r[1:] for r in sorted(rules, key=lambda r: r[0])))
-
-    def render_rules(self, pages: dict[int, str], packet: bool) -> Iterator[_pages.Rule]:
-        for node in sorted(pages.keys() & self.nodes.keys()):
-            for effect in symbol.effects if (symbol := self.symbols.get(node)) else ():
-                if effect.action == "renders" and effect.when and not (packet and access_check(effect.when)):
-                    item = self.nodes[node]
-                    yield (
-                        pages[node],
-                        f"{describe_effect(effect)[0]} ({item.anchor(effect.line)})",
-                        ("renders", effect.subject, item.source),
-                    )
-
-
-def compute_impact(
-    conn: sqlite3.Connection,
-    target: str | list[str],
-    window: _pages.Window,
-    declared: Sequence[tuple[Entry, str]] | None = (),
-    *,
-    ranked: bool = False,
-    packet: dict[str, str] | None = None,
-) -> _pages.Impact:
-    """`ranked` targets list the most relevant first, and Pages reached from them rank higher."""
-    targets = [target] if isinstance(target, str) else target
-    # A route names its Page, never a row filed by its old name (test_named_id_route_joins_browser_knowledge).
-    t = _ImpactRun(conn, targets)
-    t.match_targets()
-    page_sql = "SELECT p.*,pn.node_id FROM pages p LEFT JOIN page_nodes pn USING(page_id)"
-    pages = conn.execute(page_sql).fetchall()
-    matched = bool(t.start) or any(p["route_pattern"] in t.names for p in pages)
-    has_links = conn.execute("SELECT 1 FROM meta WHERE key GLOB 'source:links:*'").fetchone()
-    # Rejected resolvers and failed aliases can warn even outside the matched paths.
-    alias_links: dict[int, _base.Links] = {}
-    if has_links and db.meta(conn, "source:aliases") not in ("", "[]"):
-        sql = (
-            "SELECT key,value FROM meta WHERE key GLOB 'source:links:*' "
-            "AND json_type(value,'$.failed_aliases') IS NOT NULL"
+            for p in self.chosen
         )
-        alias_links = {
-            int(k.split(":")[-1]): msgspec.json.decode(v, type=_base.Links) for k, v in conn.execute(sql)
-        }
-    if not matched:
-        for fact in alias_links.values():
-            t.notes.update(
-                note for note, keys in fact.failed_aliases.items() if not t.targets_lower.isdisjoint(keys)
-            )
-        return _pages.Impact(chain=tuple(sorted(t.notes)))
 
-    t.roots = {p["node_id"]: p["page_id"] for p in pages if p["route_pattern"] in t.names and p["node_id"]}
-    # A record URL reaches its declared route through the Page, not by the route's written name.
-    t.start.update(t.roots)
-    walk = edges.Walk(t.cur, t.start)
-    touched, sources = walk.touched, walk.sources
-    ok = walk.fetch(t.start, _WIDE_LIMIT) is not None
-    if ok:
-        biz_adj: dict[int, list[int]] = defaultdict(list)
-        for s, d, k in walk.edges:
-            if k in edges.BUSINESS:
-                biz_adj[s].append(d)
-        fwd_biz = set(_base.paths_from(biz_adj, t.start)) - t.start
-        ok = walk.fetch(t.start, _WIDE_LIMIT, reverse=True, hops=_DIRECT_MAX_HOPS + 1) is not None
-        if ok and fwd_biz:
-            ok = walk.fetch(fwd_biz, _WIDE_LIMIT, reverse=True, business=True) is not None
+    def scope(self, count: int | None = None) -> Scope:
+        """The code behind these Pages, or only what the first `count` Pages reach."""
+        return Scope(self, count)
 
-    full_scan = not ok
-    page_roots = {p["node_id"] for p in pages if p["node_id"]} if has_links else set()
-    if full_scan:
-        t.hydrate()
-        raw_edges = walk.all_edges(t.hidden_helpers)
-        if has_links:
-            sources = _link_sources(raw_edges, t.start | page_roots)
-            sources.update(t.operations)
-    else:
-        if has_links:
-            if roots := page_roots & touched:
-                sources.update(_link_sources(walk.edges, roots))
-            if t.start:
-                op_srcs = {
-                    r[0]
-                    for r in t.cur.execute(
-                        """SELECT DISTINCT src FROM code_edges
-                           WHERE dst IN (SELECT value FROM json_each(?)) AND kind='resolver'""",
-                        (_base.ids(t.start),),
-                    )
-                }
-                sources.update(op_srcs)
-                touched.update(op_srcs)
-        t.hydrate(touched)
-        raw_edges = sorted(walk.allowed(walk.edges))
+    def _search(self, window: Window, by_order: bool) -> list[str]:
+        walk = edges.Walk(self.found.cur, self.found.start)
+        wide = not self._read_nearby(walk)
+        rows = self._read_edges(walk, wide)
+        self.found.hidden.difference_update(self.found.start)
+        self._index(rows)
+        self._measure()
+        more, related, relevant = self._choose(window, self._rank(by_order))
+        if not wide and (extra := related - self.found.start) and (added := walk.fetch(extra, cap=None)):
+            self.found.hydrate({n for src, dst, _ in added for n in (src, dst)})
+            self.links.load(walk.sources, hydrate=True)
+            self._index(sorted(walk.allowed(added)), resort=True)
+        self.reachable = _base.paths_from(self.graph, related, overflow=self._overflow)
+        self._note(walk, relevant | self.reachable.keys())
+        self.summaries.load(self.roots)
+        for node, page in self.roots.items():
+            self.reasons[page] = self._exact(node, page)
+        return more
 
-    links: dict[int, _base.Links] = dict(alias_links)
-    selected: dict[int, set[int]] = {}
-    rejected: set[int] = set()
-    warnings: dict[int, set[str]] = defaultdict(set)
-
-    def apply_links(items: dict[int, _base.Links]) -> None:
-        if not full_scan:
-            res_targets = {dst for fact in items.values() for g in fact.resolvers.values() for dst in g}
-            if res_targets:
-                t.hydrate(res_targets)
-        for key, fact in items.items():
-            t.notes.update(
-                note for note, keys in fact.failed_aliases.items() if not t.targets_lower.isdisjoint(keys)
-            )
-            if fact.resolvers:
-                selected[key], leads, removed, unverified = _base.selected(fact, t.unavailable)
-                fact.tentative.update(leads)
-                rejected.update(removed & t.start)
-                if unverified:
-                    warnings[key].add(_base.UNVERIFIED)
-            warnings[key].update(fact.issues)
-
-    def load_links() -> bool:
-        if has_links and (todo := sources - links.keys()):
-            fetched = _base.load_links(conn, todo)
-            links.update(fetched)
-            apply_links(fetched)
-        return bool(t.competing or any(f.wrapped or f.tentative for f in links.values()))
-
-    if alias_links:
-        apply_links(alias_links)
-    has_markers = load_links()
-
-    def markers(*paths: tuple[int, ...]) -> str:
-        if not has_markers:
-            return ""
-        tags = set()
-        for path in paths:
-            for i, n in enumerate(path):
-                info = links.get(n)
-                if info and i + 1 < len(path) and path[i + 1] in info.wrapped:
-                    label = _base.wrapper(info.wrapped[path[i + 1]][1])
-                    tags.add(f"[tentative: {label}]" if "permission" in label else f"[{label}]")
-                if info and i + 1 < len(path) and path[i + 1] in info.tentative:
-                    tags.add(_base.TENTATIVE)
-        prefix = "".join(label + " " for label in sorted(tags))
-        if any(not t.competing.isdisjoint(path) for path in paths):
-            prefix += "[tentative: multiple matching definitions] "
-        return prefix
-
-    business, rev_graph, rev_business = (defaultdict[int, list[int]](list) for _ in range(3))
-
-    def index_edges(rows: list[tuple[int, int, str]], *, resort: bool = False) -> None:
-        dirty: set[int] = set()
-        for src, dst, kind in rows:
-            if kind in {"call", "event"}:
-                t.hidden_helpers.discard(dst)
-            if kind == "resolver" and src in selected and dst not in selected[src]:
-                continue
-            t.graph[src].append(dst)
-            rev_graph[dst].append(src)
-            if resort:
-                dirty.add(src)
-            if kind == "render" and (src not in links or dst not in links[src].tentative):
-                t.renders[src].append(dst)
+    def _read_nearby(self, walk: edges.Walk) -> bool:
+        """Read the links around the targets, or return False when there are too many."""
+        start = self.found.start
+        if walk.fetch(start, _WIDE_LIMIT) is None:
+            return False
+        business: _Graph = defaultdict(list)
+        for src, dst, kind in walk.edges:
             if kind in edges.BUSINESS:
                 business[src].append(dst)
-                if src not in t.start:
-                    rev_business[dst].append(src)
-        for src in dirty:
-            t.graph[src].sort()
+        shared = set(_base.paths_from(business, start)) - start
+        if walk.fetch(start, _WIDE_LIMIT, reverse=True, hops=_DIRECT_MAX_HOPS + 1) is None:
+            return False
+        return not shared or walk.fetch(shared, _WIDE_LIMIT, reverse=True, business=True) is not None
 
-    t.hidden_helpers.difference_update(t.start)
-    index_edges(raw_edges)
-    overflow: set[int] = set()
-    direct_overflow: set[int] = set()
-    forward = _base.paths_from(business, t.start, overflow=overflow)
-    t.primary = _base.paths_from(t.renders, set(t.roots), overflow=overflow)
-    t.declarations = Counter(t.roots.values())
-    rev_start = _base.paths_from(
-        rev_graph,
-        t.start,
-        overflow=direct_overflow,
-        max_hops=_DIRECT_MAX_HOPS,
-        node_limit=_DIRECT_NODE_LIMIT,
-    )
-    shared_targets = set(forward) - t.start
-    rev_forward = _base.paths_from(rev_business, shared_targets, overflow=overflow) if shared_targets else {}
-    rev_start_keys = set(rev_start)
-    rev_forward_keys = set(rev_forward)
-    shared, capped = edges.shared_paths(pages, business, rev_forward_keys, forward, overflow)
-    found = []
-    for i, p in enumerate(pages):
-        root = p["node_id"]
+    def _read_edges(self, walk: edges.Walk, wide: bool) -> list[edges.Edge]:
+        """Return the usable links and load the facts about each source."""
+        found, sources = self.found, walk.sources
+        roots = {p["node_id"] for p in self._rows if p["node_id"]} if self.links.saved else set()
+        if wide:
+            found.hydrate()
+            rows = walk.all_edges(found.hidden)
+            sources = _link_sources(rows, found.start | roots) | found.operations
+        else:
+            if self.links.saved:
+                sources.update(_link_sources(walk.edges, roots & walk.touched))
+                resolvers = found.cur.execute(
+                    """SELECT DISTINCT src FROM code_edges
+                       WHERE dst IN (SELECT value FROM json_each(?)) AND kind='resolver'""",
+                    (_base.ids(found.start),),
+                )
+                operations = {src for (src,) in resolvers}
+                sources.update(operations)
+                walk.touched.update(operations)
+            found.hydrate(walk.touched)
+            rows = sorted(walk.allowed(walk.edges))
+        self.links.load(sources, hydrate=not wide)
+        return rows
+
+    def _index(self, rows: list[edges.Edge], *, resort: bool = False) -> None:
+        selected = self.links.selected
+        for src, dst, kind in rows:
+            if kind in {"call", "event"}:
+                self.found.hidden.discard(dst)
+            if kind == "resolver" and src in selected and dst not in selected[src]:
+                continue
+            self.graph[src].append(dst)
+            self._rev_graph[dst].append(src)
+            if kind == "render" and not self.links.tentative(src, dst):
+                self._renders[src].append(dst)
+            if kind in edges.BUSINESS:
+                self._business[src].append(dst)
+                if src not in self.found.start:
+                    self._rev_business[dst].append(src)
+        for src in {src for src, _, _ in rows} & self.graph.keys() if resort else ():
+            self.graph[src].sort()
+
+    def _measure(self) -> None:
+        """Find the shortest paths that lead to the targets, directly and through shared code."""
+        start, overflow = self.found.start, self._overflow
+        self._forward = _base.paths_from(self._business, start, overflow=overflow)
+        self.primary = _base.paths_from(self._renders, set(self.roots), overflow=overflow)
+        self._callers = _base.paths_from(
+            self._rev_graph,
+            start,
+            overflow=self._direct_overflow,
+            max_hops=_DIRECT_MAX_HOPS,
+            node_limit=_DIRECT_NODE_LIMIT,
+        ).keys()
+        self._sharers = _base.paths_from(
+            self._rev_business, self._forward.keys() - start, overflow=overflow
+        ).keys()
+        self._shared, self.capped = edges.shared_paths(
+            self._rows, self._business, self._sharers, self._forward, overflow
+        )
+
+    def _choices(self, page: sqlite3.Row) -> list[tuple[int, int, tuple[int, ...], int]]:
+        root = page["node_id"]
         paths = (
             _base.paths_from(
-                t.graph,
+                self.graph,
                 {root},
-                allowed=rev_start_keys,
-                overflow=direct_overflow,
+                allowed=self._callers,
+                overflow=self._direct_overflow,
                 max_hops=_DIRECT_MAX_HOPS,
             )
-            if root in rev_start
+            if root in self._callers
             else {}
         )
-        hits = t.start & paths.keys()
-        choices = [(1, len(paths[hit]) - 1, paths[hit], hit) for hit in hits]
-        if p["route_pattern"] in t.names:
+        choices = [(1, len(paths[hit]) - 1, paths[hit], hit) for hit in self.found.start & paths.keys()]
+        if page["route_pattern"] in self.found.names:
             choices.append((0, 0, (root,) if root else (), root))
-        for hit, path_to in shared.get(root, {}).items():
-            choices.append((2, len(path_to) + len(forward[hit]) - 2, path_to, hit))
-        if choices:
+        for hit, path in self._shared.get(root, {}).items():
+            choices.append((2, len(path) + len(self._forward[hit]) - 2, path, hit))
+        return choices
+
+    def _rank(self, by_order: bool) -> list[Rank]:
+        order, ranked = self.found.order, []
+        for i, page in enumerate(self._rows):
+            if not (choices := self._choices(page)):
+                continue
             tier, length, steps, via = min(choices)
             # A Page reaching more of the leading ranked targets comes first.
-            score = -sum(1 / (1 + o) for o in {t.order[h] for h in hits if h in t.order}) if ranked else 0
-            priority = length, not (root in shared and edges.reader_path(links, steps, tier))
-            found.append((tier, score, priority, -p["churn_30d"], p["route_pattern"], i, steps, via))
-    chosen: list[sqlite3.Row] = []
-    related, relevant = set(t.start), set(t.start)
-    more: list[str] = []
-    for tier, _, _, _, route, i, steps, via in window.remaining(sorted(found), pages, capped):
-        page = pages[i]
-        capped.discard(page["page_id"])
-        if len(chosen) == window.top:
-            if page["page_id"] not in t.reasons:
+            hits = {order[hit] for kind, _, _, hit in choices if kind == 1 and hit in order}
+            score = -sum(1 / (1 + place) for place in hits) if by_order else 0
+            shared = page["node_id"] in self._shared
+            priority = length, not (shared and edges.reader_path(self.links.facts, steps, tier))
+            ranked.append((tier, score, priority, -page["churn_30d"], page["route_pattern"], i, steps, via))
+        return sorted(ranked)
+
+    def _names(self, nodes: Iterable[int]) -> list[str]:
+        return [self.found.labels[n] for n in nodes if n not in self.found.hidden]
+
+    def _choose(self, window: Window, ranked: list[Rank]) -> tuple[list[str], set[int], set[int]]:
+        """Keep the top Pages. Return the other routes, the code to expand and every node on a path."""
+        related, relevant = set(self.found.start), set(self.found.start)
+        more: list[str] = []
+        for tier, _, _, _, route, i, steps, via in window.remaining(ranked, self._rows, self.capped):
+            page = self._rows[i]["page_id"]
+            self.capped.discard(page)
+            if page in self.reasons:
+                continue
+            if len(self.chosen) == window.top:
                 more.append(route)
-            continue
-        if page["page_id"] in t.reasons:
-            continue
-        chosen.append(page)
-        reason = (
-            "exact route"
-            if not tier
-            else edges.reader_path(links, steps, tier)
-            or " → ".join(t.labels[n] for n in steps[1:] if n not in t.hidden_helpers)
-            or route
-        )
-        if tier == 2:
-            tail = " ← ".join(t.labels[n] for n in reversed(forward[via][:-1]) if n not in t.hidden_helpers)
-            reason = f"shared {reason} ← {tail}"
-        other = forward[via] if tier == 2 else ()
-        prefix = markers(steps, other)
-        relevant.update(steps, other)
-        t.reasons[page["page_id"]] = prefix + reason
-        if prefix and not t.roots:
-            for entry in (*steps, *other):
-                t.annotated[entry] = prefix
-        if tier == 1:
-            related.add(next((n for n in reversed(steps) if n in t.components), via))
-    if not full_scan and (extra_related := related - t.start):
-        added = walk.fetch(extra_related, cap=None)
-        if added:
-            t.hydrate({n for s, d, _ in added for n in (s, d)})
-            has_markers = load_links()
-            index_edges(sorted(walk.allowed(added)), resort=True)
-    t.reachable = _base.paths_from(t.graph, related, overflow=overflow)
-    relevant.update(t.reachable)
-    t.notes.update(walk.gaps(t.reachable, rev_start_keys | rev_forward_keys, t.labels))
-    t.notes.update(note for n in relevant for note in warnings.get(n, set()))
-    if rejected:
-        t.notes.add(_base.UNVERIFIED)
-    if -1 in direct_overflow:
-        t.notes.add(_pages.stopped(f"reverse search stopped at {_DIRECT_NODE_LIMIT} nodes"))
-    elif direct_overflow:
-        t.notes.add(_pages.stopped(f"paths deeper than {_DIRECT_MAX_HOPS} links not checked"))
-    if overflow:
-        t.notes.add(_pages.stopped("paths deeper than 6 links not checked"))
-    include_details = declared is not None
-    visible, shown_pages = t.choose(chosen, more, include_details, packet)
-    chain, rules = t.format_chain(markers, shown_pages, packet is not None)
-    chain = (edges.SHARED_GAP, *chain) if capped else chain
-    prerequisites = t.prerequisites(shown_pages, declared or ()) if include_details else ()
-    return _pages.finish_impact(visible, chain, rules, prerequisites, len(t.labels))
+                continue
+            self.chosen.append(self._rows[i])
+            reason = (
+                "exact route"
+                if not tier
+                else edges.reader_path(self.links.facts, steps, tier)
+                or " → ".join(self._names(steps[1:]))
+                or route
+            )
+            other = self._forward[via] if tier == 2 else ()
+            if tier == 2:
+                reason = f"shared {reason} ← {' ← '.join(self._names(reversed(other[:-1])))}"
+            prefix = self.links.markers(steps, other)
+            relevant.update(steps, other)
+            self.reasons[page] = prefix + reason
+            if prefix and not self.roots:
+                self.annotated.update(dict.fromkeys((*steps, *other), prefix))
+            if tier == 1:
+                related.add(next((n for n in reversed(steps) if n in self.found.components), via))
+        return more, related, relevant
+
+    def _note(self, walk: edges.Walk, relevant: set[int]) -> None:
+        notes = self.found.notes
+        notes.update(walk.gaps(self.reachable, self._callers | self._sharers, self.found.labels))
+        notes.update(note for n in relevant for note in self.links.warnings.get(n, ()))
+        if self.links.rejected:
+            notes.add(_base.UNVERIFIED)
+        if -1 in self._direct_overflow:
+            notes.add(_stopped(f"reverse search stopped at {_DIRECT_NODE_LIMIT} nodes"))
+        elif self._direct_overflow:
+            notes.add(_stopped(f"paths deeper than {_DIRECT_MAX_HOPS} links not checked"))
+        if self._overflow:
+            notes.add(_stopped("paths deeper than 6 links not checked"))
+
+    def _exact(self, node: int, page: int) -> str:
+        symbol = self.summaries.symbols.get(node)
+        if not symbol:
+            return "exact route (declaration unverified)"
+        if self.declarations[page] > 1 or symbol.ambiguous:
+            return "exact route (multiple declarations)"
+        reason = f"exact route ({self.summaries.nodes[node].anchor()})"
+        return reason if self._renders.get(node) else reason + " · rendered component unconfirmed"

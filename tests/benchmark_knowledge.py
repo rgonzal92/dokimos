@@ -306,7 +306,7 @@ def baseline(runs: int = 5, clock: Callable[[], int] = time.perf_counter_ns) -> 
     """Run once in a dedicated benchmark process. Audit source opens including os.open."""
     from collections import defaultdict
 
-    from dokimos.surface.context_packet import packet
+    from dokimos.surface.context_packet import PacketRequest, packet
 
     samples: dict[str, list[float]] = defaultdict(list)
     with TemporaryDirectory() as temp:
@@ -346,5 +346,7 @@ def baseline(runs: int = 5, clock: Callable[[], int] = time.perf_counter_ns) -> 
                 leaf.write_text(leaf.read_text() + "\n")
                 sample("edit", refresh)
                 sample("impact", lookup)
-                samples["context_bytes"].append(len(packet(app / "state.db", cfg, "/signals").encode()))
+                samples["context_bytes"].append(
+                    len(packet(app / "state.db", cfg, PacketRequest("/signals")).encode())
+                )
     return {name: distribution(data) for name, data in samples.items()}
