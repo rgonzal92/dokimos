@@ -11,7 +11,8 @@ syncing.
 Reviewers apply these during code review. They are judgement calls only. These
 are already checked automatically, so they are not repeated here:
 
-- `scripts/check`: ruff, mypy strict, the lock and the release check.
+- `scripts/check`: ruff, mypy strict, copied blocks of 8 or more lines (pylint),
+  the lock and the release check.
 - The layer boundaries, the line budget, the public-file checks, a reason on
   every `noqa` and `type: ignore`, and the cap on patching in tests, all in
   `tests/test_core_and_budgets.py`.
@@ -21,8 +22,7 @@ are already checked automatically, so they are not repeated here:
 - Small code: functions of at most 40 code lines, 10 branches and 6 parameters,
   and modules of at most 500 lines (`tests/size_budget.py`). Larger code from
   before the check is frozen in `tests/size_baseline.json`.
-- No dead code (vulture) and no copied blocks of 8 or more lines (pylint), in
-  `tests/test_core_and_budgets.py`.
+- No dead code (vulture), in `tests/test_core_and_budgets.py`.
 - Every test checks something: no test without an assertion, with only
   `is not None` or `isinstance` checks, or with only mock-call checks
   (`tests/weak_tests.py`), and `pytest.raises` names its message (ruff `PT011`).

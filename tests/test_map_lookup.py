@@ -20,10 +20,11 @@ from dokimos.surface.map_lookup import Answer
 from sample_code import command, grow_chain, launch, lookup, still, workspace
 
 
-@pytest.fixture
-def mapped(tmp_path: Path) -> Path:
-    cfg = workspace(tmp_path)
-    database = tmp_path / ".dokimos/state.db"
+@pytest.fixture(scope="module")
+def mapped(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    root = tmp_path_factory.mktemp("mapped")
+    cfg = workspace(root)
+    database = root / ".dokimos/state.db"
     with closing(db.connect(database)) as conn:
         sync_repos(conn, cfg.repos)
     return database
@@ -145,16 +146,17 @@ def _elapsed(seconds: float) -> Callable[[], float]:
     return chain((0.0, 0.0), repeat(seconds)).__next__
 
 
-@pytest.fixture
-def crowded(tmp_path: Path) -> Path:
+@pytest.fixture(scope="module")
+def crowded(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """Map enough pages that each lookup reads for longer than SQLite waits before checking its deadline."""
-    cfg = workspace(tmp_path)
+    root = tmp_path_factory.mktemp("crowded")
+    cfg = workspace(root)
     for i in range(200):
-        (tmp_path / f"web/Extra{i}.tsx").write_text(
+        (root / f"web/Extra{i}.tsx").write_text(
             f'import {{StatusBadge}} from "./Badge"\nexport function Extra{i}(){{return <StatusBadge/>}}\n'
             f'const r=<Route path="/extra{i}" element={{<Extra{i}/>}}/>; import(a+b)'
         )
-    database = tmp_path / ".dokimos/state.db"
+    database = root / ".dokimos/state.db"
     with closing(db.connect(database)) as conn:
         sync_repos(conn, cfg.repos)
     return database
@@ -182,28 +184,31 @@ def test_each_lookup_reads_within_its_time_limit(
         (MapQuery("find", target="StatusBadge", gaps="g1", timeout=0.5), 1.0),
     ],
 )
-def test_a_chosen_timeout_moves_both_deadlines(crowded: Path, query: MapQuery, seconds: float) -> None:
+def test_a_chosen_timeout_moves_both_deadlines(
+    crowded: Path, mapped: Path, query: MapQuery, seconds: float
+) -> None:
     """A crowded map stops inside SQLite and a small one between reads, so check each deadline."""
     finished = lookup(crowded, query, clock=_elapsed(seconds))
     assert "deadline" not in finished.text and "time limit" not in finished.text
     stopped = lookup(crowded, query, clock=_elapsed(seconds + 0.001))
     assert "stopped (database time limit)" in stopped.text
-    small = crowded.parents[1] / "small"
-    cfg = workspace(small)
-    with closing(db.connect(small / ".dokimos/state.db")) as conn:
-        sync_repos(conn, cfg.repos)
     if query.gaps:
-        first = lookup(small / ".dokimos/state.db", MapQuery("find", target="StatusBadge"), clock=_elapsed(9))
+        first = lookup(mapped, MapQuery("find", target="StatusBadge"), clock=_elapsed(9))
         query = msgspec.structs.replace(query, gaps=first.text.split("--gaps ")[1].split()[0])
-    stopped = lookup(small / ".dokimos/state.db", query, clock=_elapsed(seconds + 0.001))
+    stopped = lookup(mapped, query, clock=_elapsed(seconds + 0.001))
     assert f"stopped ({seconds * 1000:.0f} ms deadline)" in stopped.text
 
 
-@pytest.fixture
-def long_chain(mapped: Path) -> Path:
+@pytest.fixture(scope="module")
+def long_chain(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """Put 9,000 components behind one Page, each linked to the next few, so links outnumber 32,000."""
-    grow_chain(mapped, links=4)
-    return mapped
+    root = tmp_path_factory.mktemp("long_chain")
+    cfg = workspace(root)
+    database = root / ".dokimos/state.db"
+    with closing(db.connect(database)) as conn:
+        sync_repos(conn, cfg.repos)
+    grow_chain(database, links=4)
+    return database
 
 
 def test_higher_limits_complete_a_large_graph(long_chain: Path) -> None:
@@ -412,7 +417,12 @@ function App(){{
     assert lookup(database, MapQuery("impact", target="List", after=cursor)).outcome != "ok"
 
 
-def test_impact_keeps_continuations_scoped_before_restarting_on_change(mapped: Path) -> None:
+def test_impact_keeps_continuations_scoped_before_restarting_on_change(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    mapped = tmp_path / ".dokimos/state.db"
+    with closing(db.connect(mapped)) as conn:
+        sync_repos(conn, cfg.repos)
+
     def ask(*, after: str | None = None, target: str = "StatusBadge", top: int = 1) -> Answer:
         return lookup(mapped, MapQuery("impact", target=target, top=top, after=after))
 
