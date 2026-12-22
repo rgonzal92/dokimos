@@ -234,7 +234,7 @@
  },
  "lib/dokimos/surface/map_report.py::unresolved_report": {
   "complexity": 17,
-  "lines": 53
+  "lines": 51
  },
  "lib/dokimos/surface/mcp_server.py::Server.reply": {
   "complexity": 15,

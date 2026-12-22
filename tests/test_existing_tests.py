@@ -493,6 +493,7 @@ ITEMS = """
         constructor(readonly page: Page) {}
         async open() { await this.page.goto('/orders') }
         async openComputed() { await this.page.goto(computeUrl()) }
+        async openBase() { await this.page.goto(this.baseUrl) }
         async openFixed() { await this.page.goto(FIXED) }
         async visit(path: string) { await this.page.goto(path) }
         async goto(id: string) { await this.page.goto(`/items/${id}`) }
@@ -533,9 +534,24 @@ def navigation_gaps(root: Path, body: str, helper: str = ITEMS) -> list[str]:
         ("await page.goto('https://app.example.test/x'); await page.goto('')", []),
         ("if (late) { const url = '/orders'; await page.goto(url) }", []),
         ("let url = '/orders'; url = next(); await page.goto(url)", ["goto=1"]),
+        ("await items.openBase()", ["ItemsPage.openBase=1"]),
+        ("await page.goto(process.env.BASE_URL)", ["goto=1"]),
+        ("if (late) { const url = '/orders'; await items.visit(url) }", []),
+        ("await test.step('s', async () => { const url = '/orders'; await items.visit(url) })", []),
+        ("if (late) { const url = next(); await items.visit(url) }", ["ItemsPage.visit=1"]),
+        ("if (late) { let url = '/orders'; await items.visit(url) }", ["ItemsPage.visit=1"]),
+        ("if (late) { const url = '/orders' } await items.visit(url)", ["ItemsPage.visit=1"]),
+        (
+            "if (late) { const url = '/orders'; for (const url of all) { await items.visit(url) } }",
+            ["ItemsPage.visit=1"],
+        ),
+        (
+            "if (late) { const url = '/orders'; const go = ({url}) => items.visit(url) }",
+            ["ItemsPage.visit=1"],
+        ),
     ],
 )
-def test_computed_navigation_is_a_gap(tmp_path: Path, steps: str, expected: list[str]) -> None:
+def test_unreadable_navigation_is_a_gap(tmp_path: Path, steps: str, expected: list[str]) -> None:
     spec = f"""
     import {{ItemsPage as Screen}} from './ItemsPage'
     const LINK = '/orders'
@@ -545,7 +561,7 @@ def test_computed_navigation_is_a_gap(tmp_path: Path, steps: str, expected: list
     }})
     """
     assert navigation_gaps(tmp_path, spec) == [
-        f"Gap: Source 1 computed navigation URL in {gap}." for gap in expected
+        f"Gap: Source 1 navigation URL not readable in {gap}." for gap in expected
     ]
 
 
@@ -613,8 +629,8 @@ def test_shared_setup_navigation_counts_once(tmp_path: Path) -> None:
     """
     helper = "export default class Private_12345678 { async show() { await this.page.goto(computeUrl()) } }"
     assert navigation_gaps(tmp_path, spec, helper) == [
-        "Gap: Source 1 computed navigation URL in [withheld].show=1.",
-        "Gap: Source 1 computed navigation URL in goto=2.",
+        "Gap: Source 1 navigation URL not readable in [withheld].show=1.",
+        "Gap: Source 1 navigation URL not readable in goto=2.",
     ]
 
 
@@ -634,9 +650,21 @@ def test_locator_classes_cannot_hide_navigation_gaps(tmp_path: Path) -> None:
     """
     gaps = navigation_gaps(tmp_path, spec, helper)
     assert "Gap: Source 1 conditionally skipped tests=1." in gaps
-    assert "Gap: Source 1 computed navigation URL in ItemsPage.open11=1." in gaps
-    assert "Gap: Source 1 computed navigation URL in 3 other places not listed=3." in gaps
+    assert "Gap: Source 1 navigation URL not readable in ItemsPage.open11=1." in gaps
+    assert "Gap: Source 1 navigation URL not readable in 3 other navigation calls not listed=3." in gaps
     assert len(gaps) == 14
+
+
+def test_omitted_locator_names_are_called_page_classes(tmp_path: Path) -> None:
+    from dokimos.surface.map_report import sync_report
+
+    cfg = workspace(tmp_path)
+    (tmp_path / "specs/main.spec.ts").write_text(
+        "".join(f"class A{n:02} {{ x() {{ return this.f.getByTestId('x') }} }}\n" for n in range(14))
+    )
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        out = sync_report(conn, cfg, sync_repos(conn, cfg.repos))
+    assert "Gap: Source 3 unbound locators in 2 other page classes not listed=2." in out
 
 
 def test_saved_tests_from_an_earlier_build_are_rebuilt(tmp_path: Path) -> None:
@@ -645,7 +673,7 @@ def test_saved_tests_from_an_earlier_build_are_rebuilt(tmp_path: Path) -> None:
     with closing(db.connect(tmp_path / "state.db")) as conn:
         sync_repos(conn, cfg.repos)
         saved = json.loads(db.meta(conn, "test_extraction"))
-        saved["revision"] = 14
+        saved["revision"] = 15
         saved["files"]["specs"]["main.spec.ts"][2] = {}
         with conn:
             db.put(conn, "test_extraction", json.dumps(saved))

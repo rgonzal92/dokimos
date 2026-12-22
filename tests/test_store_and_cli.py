@@ -716,6 +716,13 @@ def test_warning_pages(
         assert list(conn.iterdump()) == before
         for bad in ("", "bad", cursor.split(".")[0] + ".1", cursor.split(".")[0] + ".9999"):
             assert "Restart" in ask("--after", bad, status=1)
+        reason = args[-2:]
+        del args[-2:]
+        error = ask("--after", cursor, status=1)
+        assert "Repeat the printed command with every option." in error
+        assert "Restart the lookup without --after if the warnings changed." in error
+        assert cursor not in error
+        args.extend(reason)
         args[-1] = "unknown"
         assert "Restart" in ask("--after", cursor, status=1)
         args[-1] = "no local target"

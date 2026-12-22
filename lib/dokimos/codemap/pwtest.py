@@ -18,6 +18,7 @@ from dokimos.codemap._addresses import computed as _computed
 from dokimos.codemap._addresses import declared as _constants
 from dokimos.codemap._addresses import destination as _destination
 from dokimos.codemap._addresses import methods as _methods
+from dokimos.codemap._addresses import nested as _nested
 from dokimos.codemap._addresses import nodes as _nodes
 from dokimos.codemap._addresses import page_class as _page_class
 from dokimos.codemap._addresses import quoted as _quoted
@@ -156,10 +157,12 @@ class _Test:
         goto = method == "goto" and self.is_page(receiver)
         label = ""
         if method in methods:
-            args = _args(call)
-            if args and (args[0] == "page" or args[0] in self.routes):
+            args = _nodes(call)
+            if args and (args[0].text() == "page" or args[0].text() in self.routes):
                 args.pop(0)
-            url = self.literal(args[0], call, destination=True) if args else ""
+            url = self.literal(args[0].text(), call, destination=True) if args else ""
+            if args and not url:
+                url = _nested(args[0], self.block, self.bindings)
             bound = (goto or method in _NAVIGATORS) and re.match(r"/|https?://", url)
             if not methods[method] and not bound:
                 label = f"{_safe(name)}.{_safe(method)}"
@@ -393,7 +396,7 @@ def extract(root: SgNode, imports: Methods, issues: Issues | None = None) -> tup
             seeds.extend(test.seeds)
             skipped += test.skipped
     if places:
-        issues["computed navigation URL"].update(places.values())
+        issues["navigation URL not readable"].update(places.values())
     return seeds, skipped
 
 

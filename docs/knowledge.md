@@ -267,9 +267,10 @@ dokimos map unresolved --source 1 --files --reason "no local target" --after '<p
 
 The first command lists all counts by extension, kind and reason. Add `--files`
 to see relative filenames and warning counts. Use an exact reason label in
-quotes to narrow the list. Repeat the printed command with the same source
-and filter to continue. Restart without `--after` if the results changed.
-These commands read the saved map without refreshing or opening source files.
+quotes to narrow the list. To continue, repeat the printed command with every
+option, including `--details` and `--reason`. Restart without `--after` if the
+warnings changed. These commands read the saved map without refreshing or
+opening source files.
 
 Add `--details` to `--files` to list individual saved targets. For example,
 `views/List.js -> store/Main#store` identifies the referring file, the
@@ -362,16 +363,18 @@ most 10,000 source files per source in a Git repository, or 10,000 files and
 folders outside Git. The Note adds `(partial count)` if the count stops there or
 Dokimos cannot read a folder.
 
-When a Playwright test opens an address computed at run time, the map cannot
-link that test to a route. Sync then prints
-`Gap: Source 1 computed navigation URL in ItemsPage.openComputed=1.` for an
-imported page object, or `computed navigation URL in goto=1` for a direct
-`page.goto()`. The number counts places in the test files, so a shared setup hook
-counts once. A direct `goto` counts only on a page: `page`, a name ending in
-`.page`, or a name the test also uses to select controls or has already opened a
-route with. Quoted addresses, constants set to one and templates such as
-`${base}/items` are not computed. An object property such as `urls.items` is. So
-is a constant imported from another file, even when it holds a fixed address.
+When Dokimos cannot read the address a Playwright test opens from the code, the
+map cannot link that test to a route. Sync then prints
+`Gap: Source 1 navigation URL not readable in ItemsPage.open=1.` for an imported
+page object, or `navigation URL not readable in goto=1` for a direct
+`page.goto()`. The address may be built at run time, or held where Dokimos does
+not look, such as `this.baseUrl` or `process.env.BASE_URL`. The number counts
+places in the test files, so a shared setup hook counts once. A direct `goto`
+counts only on a page: `page`, a name ending in `.page`, or a name the test also
+uses to select controls or has already opened a route with. Quoted addresses,
+constants set to one and templates such as `${base}/items` are readable. An
+object property such as `urls.items` is not. Nor is a constant imported from
+another file, even when it holds a fixed address.
 
 For a page object, Dokimos follows `new ItemsPage(page)`, or a name that every
 assignment in the file sets to the same imported class. If a name could mean
@@ -382,8 +385,9 @@ functions. No Gap for a test therefore does not prove that its routes are linked
 
 Sync also prints `conditionally skipped tests=1` and
 `unbound locators in ItemsPage=2`, which counts selectors in a page class. Each
-kind lists up to 12 names per source, then a `not listed` line with the total
-for the rest. Unsafe or private names show as `[withheld]`.
+kind lists up to 12 names per source, then a `not listed` line that counts the
+other navigation calls or page classes and gives their total. Unsafe or private
+names show as `[withheld]`.
 
 Both sync modes skip `node_modules` without a count. Direct package imports
 without a local mapping do not by themselves create missing local link warnings.
