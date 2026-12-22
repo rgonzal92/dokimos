@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import sys
+from collections import Counter
 from collections.abc import Iterator
 from importlib import import_module
 from importlib.util import resolve_name
@@ -211,10 +212,15 @@ def test_size_budget_freezes_offenders_and_catches_new_ones(tmp_path: Path) -> N
 
 
 def test_no_dead_code() -> None:
-    result = subprocess.run(
-        [sys.executable, "-m", "vulture"], cwd=ROOT, capture_output=True, text=True, timeout=60
-    )
-    assert result.returncode == 0, f"Delete the unused code vulture found:\n{result.stdout}"
+    command = [sys.executable, "-m", "vulture", "lib", "hooks", "--make-whitelist"]
+    result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=60)  # noqa: S603 - fixed vulture run
+    assert result.returncode in (0, 3), result.stderr  # 3 means vulture reported names
+    reported = Counter(re.sub(r"\.py:\d+\)$", ".py)", line) for line in result.stdout.splitlines())
+    whitelist = (ROOT / "tests/vulture_whitelist.py").read_text()
+    allowed = Counter(line for line in whitelist.splitlines() if "  # unused " in line)
+    dead, stale = sorted((reported - allowed).elements()), sorted((allowed - reported).elements())
+    assert not dead, "Delete the unused code vulture found:\n" + "\n".join(dead)
+    assert not stale, "Fix or delete these outdated whitelist lines:\n" + "\n".join(stale)
 
 
 def test_duplicate_code_does_not_grow() -> None:
