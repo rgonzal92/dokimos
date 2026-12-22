@@ -2017,6 +2017,9 @@ async def test_review_clears_only_explained_activity(
     assert "Execution Scope BLOCKED" in text
     assert all(gap in text for gap in gaps)
     assert "## C1 BLOCKED" in text and "acknowledged" in text
+    vouched = dict(kind="review", source="user", resolved=gaps[1:], evidence="User says fine")
+    record(vouched, run)
+    assert "## C1 BLOCKED" in render()
     proof = dict(kind="review", source="observation", reference=token, resolved=gaps[1:], evidence=note)
     assert record(proof | dict(reference=alert), run) == 1
     assert record(proof | dict(evidence="User says fine"), run) == 1
