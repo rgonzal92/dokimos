@@ -11,7 +11,7 @@ from playwright.async_api import ElementHandle, Error, Frame, JSHandle, Locator,
 from dokimos.browser._act import validate_find
 from dokimos.browser._discovery import Discovery, panel
 from dokimos.browser._field_state import FILL_PROBE, FieldPin
-from dokimos.browser._refs import FIELDS, PASSIVE, Identities, absence, ref_hint
+from dokimos.browser._refs import FIELDS, PASSIVE, Identities, absence, disposed, ref_hint
 from dokimos.core.config import FieldRule
 from dokimos.core.models import (
     REF_TOKEN,
@@ -126,8 +126,7 @@ class Snapshot:
         self._discovery.dirty |= any(step.op not in PASSIVE for step in steps)
 
     async def fill(self, target: Locator, value: str) -> None:
-        element = await target.element_handle(timeout=4000)
-        try:
+        async with disposed(await target.element_handle(timeout=4000)) as element:
             await element.fill(value)
             if not private(value) and mask(value) == value and len(value) <= 1000:
                 with suppress(Error):
@@ -145,8 +144,6 @@ class Snapshot:
                         await probe.dispose()
             else:
                 self._clear_fills()
-        finally:
-            await element.dispose()
 
     async def enter(self, target: str, value: str, write: Callable[[], Awaitable[str | None]]) -> None:
         raw = split_ref(target)[1] if target in self._refs else ""
@@ -154,8 +151,7 @@ class Snapshot:
 
     async def check_fill(self, target: Locator, check: str) -> bool:
         with suppress(Error):
-            element = await target.element_handle(timeout=500)
-            try:
+            async with disposed(await target.element_handle(timeout=500)) as element:
                 for probe in reversed(self._fills):
                     with suppress(Error):
                         result = await element.evaluate(
@@ -163,8 +159,6 @@ class Snapshot:
                         )
                         if result is not None:
                             return bool(result)
-            finally:
-                await element.dispose()
         raise ValueError("UI check unavailable. Fill this control in the current run first.")
 
     def _schedule_dispose(self, handle: JSHandle | FieldPin) -> None:

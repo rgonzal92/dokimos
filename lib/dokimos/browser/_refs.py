@@ -1,14 +1,23 @@
 """Compare accessible identities within a document."""
 
 import re
-from collections.abc import Awaitable, Callable, Container, Iterator
-from contextlib import suppress
+from collections.abc import AsyncIterator, Awaitable, Callable, Container, Iterator
+from contextlib import asynccontextmanager, suppress
 from typing import Any
 
-from playwright.async_api import Error, Page
+from playwright.async_api import ElementHandle, Error, Page
 
 from dokimos.core.models import MacroStep, opt_str, split_ref
 from dokimos.core.report import AttemptFailure
+
+
+@asynccontextmanager
+async def disposed(handle: ElementHandle) -> AsyncIterator[ElementHandle]:
+    try:
+        yield handle
+    finally:
+        with suppress(Error):
+            await handle.dispose()
 
 
 def absence(step: MacroStep) -> bool:
