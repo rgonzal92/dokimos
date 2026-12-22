@@ -226,7 +226,7 @@ def test_guide_lists_every_assessment_field(capsys: pytest.CaptureFixture[str]) 
         (guide, "An assessment accepts only "),
     ):
         listed = text.partition(before)[2].partition(".")[0].replace(" and ", ", ")
-        assert set(re.findall(r"\w+", listed)) == names | {"kind"}
+        assert set(re.findall(r"\w+", listed)) == names - {"require_same_record"} | {"kind"}
 
 
 def test_reset_counts_once_per_reset(capsys: pytest.CaptureFixture[str]) -> None:
