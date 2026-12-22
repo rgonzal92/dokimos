@@ -194,7 +194,8 @@ def open_sync(
     extraction_revision: int = 0,
     env: WorkspaceEnv = DEFAULT_ENV,
 ) -> SyncCursor:
-    """Read the saved state that decides what a sync can reuse."""
+    """Read what a sync can reuse. The generation comes first, so the commit notices any later sync."""
+    generation = db.meta(conn, _evidence.GENERATION)
     upgrade = db.meta(conn, "knowledge:revision") != str(_evidence.REVISION)
     old_files, module_paths = _saved_files(conn)
     meta = _base.read_meta_json(conn, "test_extraction", {})
@@ -204,7 +205,7 @@ def open_sync(
         conn=conn,
         env=env,
         full=full,
-        generation=db.meta(conn, _evidence.GENERATION),
+        generation=generation,
         upgrade=upgrade,
         old_files=old_files,
         previous_repos={
