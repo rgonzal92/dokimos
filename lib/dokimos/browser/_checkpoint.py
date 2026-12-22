@@ -89,7 +89,7 @@ class Checkpoint:
         self._target = element, node
         if not await _visible(node):
             async with asyncio.timeout(1):
-                await view.scroll(node)
+                await view.reveal_element(node)
                 await view.validate([step])
 
     async def verified(self) -> bool:
