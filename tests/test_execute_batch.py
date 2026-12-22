@@ -1,0 +1,412 @@
+"""Run browser batches through an in-process attempt runner, without a browser."""
+
+import threading
+from collections.abc import Callable
+from itertools import count
+from pathlib import Path
+
+import msgspec
+import pytest
+
+from dokimos.core import SettingsError
+from dokimos.core.config import App, StandingApproval, WorkspaceConfig
+from dokimos.core.models import Act, Outcome, StepResult
+from dokimos.core.models import MacroStep as Step
+from dokimos.core.report import (
+    AttemptFailure,
+    AttemptOutcome,
+    AttemptRequest,
+    Plan,
+    ReportEnv,
+    ScreenshotCapture,
+    decode_record,
+    execute_batch,
+    finish_run,
+    load_run,
+    read_report,
+    record_event,
+)
+
+pytestmark = pytest.mark.asyncio
+SITE = "https://staging.example.test"
+RUN = "trial"
+COUNTS = dict(console=0, page=0, http=0, graphql_checked=0, graphql_errors=0, graphql_incomplete=0)
+CHECK = Step("check", "css:#tax", "visible")
+LIVE = dict(
+    route="/orders",
+    account=["#account", "Sandbox"],
+    agency=["#agency", "North"],
+    role=["#role", "Viewer"],
+    ready=["h1", "Orders"],
+)
+ROW = dict(identity=[".order", "Sample"], state=[".state", "Pending"])
+PLAN = dict(
+    frequency="Often",
+    trigger="Sync",
+    impact="Wrong tax",
+    independence="Fresh number",
+    threshold=4,
+    rationale="Enough",
+    generation=["#cycle", "1"],
+    revision="#revision",
+    target="css:#tax",
+    value="visible",
+    visual=False,
+)
+GRANT = StandingApproval("North", ("save",))
+type Reply = AttemptOutcome | Callable[[AttemptRequest], AttemptOutcome]
+
+
+class Workspace:
+    def __init__(self, root: Path) -> None:
+        (root / ".dokimos").mkdir(mode=0o700)
+        self.clock = 0
+        self.config = WorkspaceConfig(App(SITE))
+        self.off_loop: list[bool] = []
+        tokens = count(1)
+        self.env = ReportEnv(
+            workspace=root,
+            config=lambda _: self.config,
+            build=lambda: "build1",
+            now_ns=self.now,
+            monotonic_ns=lambda: self.clock,
+            effects=lambda: set(),
+            token=lambda: f"{next(tokens):012x}",
+        )
+
+    def now(self) -> int:
+        self.off_loop.append(threading.current_thread() is not threading.main_thread())
+        return 1_700_000_000_000_000_000
+
+    def record(self, **event: object) -> str:
+        saved = decode_record(msgspec.json.encode(event).decode())
+        assert not isinstance(saved, Plan)
+        return record_event(RUN, saved, env=self.env).batch
+
+    def start(self, *, cases: int = 1, **case: object) -> None:
+        common = dict(intent="CHECK BEHAVIOR", pages=["/orders"], prerequisites=["Viewer"]) | case
+        rows = [common | dict(id=f"C{i}", criteria=[f"Rule {i}"]) for i in range(cases)]
+        opening = dict(ticket="INV-1", criteria=[f"Rule {i}" for i in range(cases)], pages=["/orders"])
+        selected = [f"C{i}" for i in range(cases)]
+        self.record(kind="start", command="test", cases=rows, selected=selected, **opening)
+
+    def decide(self, **extra: object) -> None:
+        fields: dict[str, object] = dict(case="C0", attempt=1)
+        fields |= dict(note="Check", rule="Current", source="User", expected="Rule 0", checkpoint="Rule 0")
+        fields |= dict(authorized=True, verified=True, conditions="Viewer", revision="abc")
+        self.record(kind="decision", **(fields | extra))
+
+    def issue(self, **extra: object) -> str:
+        return self.record(kind="batch", case="C0", attempt=1, revision="abc", record="item1", **extra)
+
+    def sampled(self, **plan: object) -> str:
+        self.start(intent="REPRODUCE")
+        self.decide(live=LIVE, intermittent=PLAN | plan)
+        return self.issue(snapshot_id="s1")
+
+    async def act(self, cmd: Act, *replies: Reply) -> tuple[Outcome, list[AttemptRequest]]:
+        requests: list[AttemptRequest] = []
+
+        async def attempt(request: AttemptRequest) -> AttemptOutcome:
+            requests.append(request)
+            reply = replies[min(len(requests), len(replies)) - 1]
+            return reply(request) if callable(reply) else reply
+
+        return await execute_batch(cmd, attempt, env=self.env), requests
+
+    def errors(self, case: str = "C0") -> list[str | None]:
+        return [o.error for o in load_run(RUN, env=self.env).observations(case)]
+
+    @property
+    def images(self) -> set[str]:
+        return {str(p.relative_to(self.env.workspace)) for p in (self.env.runs / RUN).glob("*.png")}
+
+
+@pytest.fixture
+def work(tmp_path: Path) -> Workspace:
+    return Workspace(tmp_path)
+
+
+def reply(
+    error: str = "",
+    *,
+    done: int = 1,
+    failure: AttemptFailure | None = None,
+    png: bytes = b"\x89PNG",
+    needed: bool = True,
+    mismatch: bool = False,
+    expired: bool = False,
+    counts: dict[str, int] | None = None,
+) -> AttemptOutcome:
+    result = StepResult(
+        not error,
+        done,
+        SITE + "/orders",
+        matched_route="/orders",
+        evidence=COUNTS | (counts or {}),
+        error=error or None,
+        auth_expired=expired,
+        check_failed=mismatch or msgspec.UNSET,
+    )
+    return AttemptOutcome(result, failure, ScreenshotCapture(png, bool(error), needed))
+
+
+CLEAN = reply(needed=False)
+WRONG = reply("Mismatch", done=0, mismatch=True)
+
+
+async def test_every_image_is_saved_off_the_event_loop(work: Workspace) -> None:
+    token = work.sampled()
+    outcome, requests = await work.act(Act([CHECK], token), reply(), CLEAN, WRONG)
+    assert outcome.result and outcome.result.check_failed is True and len(requests) == 3
+    first, second, last = load_run(RUN, env=work.env).observations("C0")
+    assert last.last_clean and last.last_clean[0] == second.began.binding.batch and not second.screenshot
+    assert {first.screenshot, last.screenshot, last.last_clean[1]} == work.images
+    assert sum(work.off_loop) == 3
+    assert {p.suffix for p in (work.env.runs / RUN).iterdir()} == {".png", ".jsonl"}
+
+
+async def test_the_deadline_ends_sampling_and_keeps_the_last_image(work: Workspace) -> None:
+    token = work.sampled()
+
+    def slow(_: AttemptRequest) -> AttemptOutcome:
+        work.clock += 16_000_000_000
+        return CLEAN
+
+    outcome, requests = await work.act(Act([CHECK], token), slow)
+    assert outcome.result and outcome.result.ok and len(requests) == 2
+    assert [r.live and r.live.flags[-1] for r in requests] == [("#cycle", "1"), ("#cycle", "2")]
+    first, last = load_run(RUN, env=work.env).observations("C0")
+    assert not first.screenshot and {last.screenshot} == {outcome.result.screenshot_path} == work.images
+    assert sum(work.off_loop) == 1
+
+
+async def test_sampling_stops_at_its_threshold(work: Workspace) -> None:
+    token = work.sampled()
+    outcome, requests = await work.act(Act([CHECK], token), CLEAN)
+    assert outcome.result and outcome.result.ok and work.errors() == [None] * 4
+    assert [r.cmd.screenshot for r in requests] == [True, False, False, True]
+    assert all(r.sampling and r.cmd.run_id == RUN for r in requests)
+
+
+@pytest.mark.parametrize(
+    ("replies", "recorded"),
+    [
+        ([reply(needed=False), WRONG], [None, "check_failed"]),
+        (
+            [reply(needed=False), reply("Late", done=0, failure=AttemptFailure.WAIT_TIMEOUT)],
+            [None, "execution"],
+        ),
+        ([reply("Cut", failure=AttemptFailure.CROPPED)], ["execution"]),
+        ([reply()], ["execution"]),
+    ],
+)
+async def test_a_full_disk_never_loses_an_observation(
+    work: Workspace, replies: list[AttemptOutcome], recorded: list[str | None]
+) -> None:
+    token = work.sampled()
+    folder = work.env.runs / RUN
+
+    def full(_: AttemptRequest) -> AttemptOutcome:
+        folder.chmod(0o500)
+        return replies[-1]
+
+    try:
+        outcome, _ = await work.act(Act([CHECK], token), *replies[:-1], full)
+    finally:
+        folder.chmod(0o700)
+    assert outcome.result and not outcome.result.ok and outcome.result.error
+    assert work.errors() == recorded and not work.images
+
+
+async def test_a_full_disk_at_the_deadline_fails_the_last_sample(work: Workspace) -> None:
+    token = work.sampled()
+
+    def slow(_: AttemptRequest) -> AttemptOutcome:
+        work.clock += 31_000_000_000
+        (work.env.runs / RUN).chmod(0o500)
+        return CLEAN
+
+    try:
+        outcome, _ = await work.act(Act([CHECK], token), slow)
+    finally:
+        (work.env.runs / RUN).chmod(0o700)
+    assert outcome.result and "Cannot save the screenshot" in str(outcome.result.error)
+    assert work.errors() == ["execution"]
+
+
+@pytest.mark.parametrize(
+    ("ops", "outcome", "recorded"),
+    [
+        (["goto", "check"], reply("Late", failure=AttemptFailure.WAIT_TIMEOUT), "wait_timeout"),
+        (["goto", "check"], reply("Cut", done=2, failure=AttemptFailure.CROPPED), "cropped"),
+        (["click", "check"], reply("Cut", done=2, failure=AttemptFailure.CROPPED), "execution"),
+        (["goto"], reply("Refused", done=0, failure=AttemptFailure.PREFLIGHT), "preflight"),
+        (["click"], reply("Refused", done=0, failure=AttemptFailure.PREFLIGHT), "execution"),
+        (["click"], reply("Stale", done=0, failure=AttemptFailure.STALE_PREFLIGHT), "preflight"),
+        (["click"], reply("Unsafe", done=0, failure=AttemptFailure.SAFETY), "safety"),
+        (["goto"], reply("Lost", done=0), "read_interrupted"),
+        (["goto"], reply("Sign in", done=0, expired=True), "auth_navigation"),
+        (["check"], reply("Sign in", done=0, expired=True), "auth_read"),
+        (["click"], reply("Sign in", done=0, expired=True), "auth"),
+        (["check", "wait", "check"], reply("Mismatch", mismatch=True, done=2), "check_failed"),
+        (["check", "check", "check"], reply("Mismatch", mismatch=True), "partial_check_failed"),
+        (["check", "check"], reply("Mismatch", done=0, mismatch=True, png=b""), "check_failed"),
+        (
+            ["check", "check"],
+            reply("Mismatch", done=0, mismatch=True, counts=dict(console=1)),
+            "check_failed",
+        ),
+    ],
+)
+async def test_the_recorded_error_says_what_may_be_retried(
+    work: Workspace, ops: list[str], outcome: AttemptOutcome, recorded: str
+) -> None:
+    work.start()
+    work.decide()
+    steps = [msgspec.convert(dict(op=op, target="css:#tax"), Step) for op in ops]
+    await work.act(Act(steps, work.issue()), outcome)
+    assert work.errors() == [recorded]
+
+
+async def test_a_live_safety_failure_stops_the_run(work: Workspace) -> None:
+    token = work.sampled()
+    unsafe = reply("Unsafe", done=0, failure=AttemptFailure.SAFETY, needed=False)
+    _, requests = await work.act(Act([CHECK], token), CLEAN, unsafe)
+    assert len(requests) == 2 and work.errors() == [None, "safety"]
+    last = load_run(RUN, env=work.env).observations("C0")[-1]
+    assert not last.screenshot and not last.live_checked and last.last_clean
+    with pytest.raises(SettingsError, match="requires a stop"):
+        work.decide(attempt=3)
+
+
+def grouped(work: Workspace) -> Act:
+    work.start(cases=3, protected=True)
+    live = LIVE | ROW | dict(release=["#build", "abc"])
+    work.decide(live=live, source="User this run")
+    targets = [f"css:#rule{i}" for i in range(3)]
+    items = [
+        dict(case=f"C{i}", attempt=1, expected=f"Rule {i}", target=t, value="visible")
+        | dict(authorized=True, independent=True)
+        for i, t in enumerate(targets)
+    ]
+    batch = dict(case="C0", attempt=1, revision="abc", record="item1", snapshot_id="s1", row="s1:e2")
+    token = work.record(kind="checks", batch=batch, items=items)
+    steps = [Step("check", t, "visible", "e2") for t in targets]
+    return Act(steps, token, screenshot=True, snapshot_id="s1")
+
+
+async def test_grouped_checks_record_each_case_and_continue_after_a_mismatch(work: Workspace) -> None:
+    outcome, requests = await work.act(grouped(work), reply(), WRONG, reply())
+    result = outcome.result
+    assert result and isinstance(result.checks, tuple) and result.unattempted == ()
+    assert [(c.case, c.error) for c in result.checks] == [("C0", None), ("C1", "check_failed"), ("C2", None)]
+    assert len({c.batch for c in result.checks}) == 3 and result.error == "Mismatch"
+    assert [r.cmd.steps[0].target for r in requests] == ["css:#rule0", "css:#rule1", "css:#rule2"]
+    assert [work.errors(f"C{i}") for i in range(3)] == [[None], ["check_failed"], [None]]
+
+
+@pytest.mark.parametrize(
+    ("first", "error"),
+    [
+        (reply(counts=dict(console=1)), "passive activity"),
+        (reply("Gone", done=0, failure=AttemptFailure.PREREQUISITE), "prerequisite"),
+        (reply("Mismatch", done=0, mismatch=True, png=b""), "missing evidence"),
+    ],
+)
+async def test_grouped_checks_stop_without_complete_evidence(
+    work: Workspace, first: AttemptOutcome, error: str
+) -> None:
+    outcome, requests = await work.act(grouped(work), first)
+    assert outcome.result and isinstance(outcome.result.checks, tuple) and len(requests) == 1
+    assert [c.error for c in outcome.result.checks] == [error]
+    assert outcome.result.unattempted == ("C1", "C2") and work.errors("C1") == []
+
+
+async def test_grouped_checks_stop_at_the_deadline(work: Workspace) -> None:
+    def slow(_: AttemptRequest) -> AttemptOutcome:
+        work.clock += 30_000_000_000
+        return reply()
+
+    outcome, requests = await work.act(grouped(work), slow)
+    assert outcome.result and "deadline" in str(outcome.result.error) and len(requests) == 1
+    assert outcome.result.unattempted == ("C1", "C2")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        dict(target="css:#other"),
+        dict(value="hidden"),
+        dict(scope="e3"),
+        dict(op="click"),
+    ],
+)
+async def test_grouped_checks_must_match_their_saved_digests(work: Workspace, change: dict[str, str]) -> None:
+    cmd = grouped(work)
+    cmd.steps[1] = msgspec.structs.replace(cmd.steps[1], **change)
+    with pytest.raises(ValueError, match="Invalid batch"):
+        await work.act(cmd, reply())
+    with pytest.raises(ValueError, match="Invalid batch"):
+        await work.act(msgspec.structs.replace(cmd, steps=cmd.steps[:2]), reply())
+    assert work.errors() == [] and "Uncertain action" not in read_report(RUN, env=work.env).text
+
+
+async def test_an_active_run_blocks_unrecorded_actions_but_not_reads(work: Workspace) -> None:
+    work.start()
+    click = Act([Step("click", "css:#save")])
+    with pytest.raises(ValueError, match="Active run"):
+        await work.act(click, reply())
+    outcome, requests = await work.act(Act([CHECK]), reply())
+    assert outcome.result and outcome.result.ok and requests == [AttemptRequest(Act([CHECK]))]
+    assert Path(str(outcome.result.screenshot_path)).parent.name == "local"
+    finish_run(RUN, env=work.env)
+    assert (await work.act(click, reply()))[0].result
+
+
+async def test_a_batch_runs_once_and_only_while_its_run_is_active(work: Workspace) -> None:
+    work.start()
+    work.decide()
+    token = work.issue()
+    for wrong in ("b.trial", "b.00000000000g.trial", "b.000000000009.trial", "b.000000000001.other"):
+        with pytest.raises(ValueError, match="Invalid batch"):
+            await work.act(Act([CHECK], wrong), reply())
+    finish_run(RUN, env=work.env)
+    with pytest.raises(ValueError, match="Invalid batch"):
+        await work.act(Act([CHECK], token), reply())
+    assert work.errors() == []
+    work.decide(attempt=2)
+    token = work.record(kind="batch", case="C0", attempt=2, revision="abc", record="item1")
+    assert (await work.act(Act([CHECK], token), reply()))[0].result
+    with pytest.raises(ValueError, match="Invalid batch"):
+        await work.act(Act([CHECK], token), reply())
+    assert work.errors() == [None]
+
+
+async def test_an_attempt_rechecks_preparation_approval_at_dispatch(work: Workspace) -> None:
+    work.config = WorkspaceConfig(App(SITE), standing_approval=GRANT)
+    work.start()
+    change = dict(record="item1", designation="user", button="Hold", effects=["save"], after="Held")
+    live = LIVE | ROW | dict(prepare=change | dict(cleanup="manual"))
+    work.decide(rule="Preparation", expected="Held", live=live)
+    token = work.issue(snapshot_id="s1", row="s1:e2")
+    click = Act([Step("click", "role:button:Hold", scope="s1:e2")], token)
+
+    def dispatch(request: AttemptRequest) -> AttemptOutcome:
+        request.verify_preparation()
+        work.config = WorkspaceConfig(App(SITE))
+        with pytest.raises(SettingsError, match="Personal approval required"):
+            request.verify_preparation()
+        return reply("Refused", done=0, failure=AttemptFailure.PREREQUISITE)
+
+    outcome, _ = await work.act(click, dispatch)
+    assert outcome.result and work.errors() == ["prerequisite"]
+
+
+async def test_a_request_without_a_live_binding_cannot_approve_preparation(work: Workspace) -> None:
+    def dispatch(request: AttemptRequest) -> AttemptOutcome:
+        with pytest.raises(ValueError, match="No live preparation"):
+            request.verify_preparation()
+        return reply()
+
+    assert (await work.act(Act([CHECK]), dispatch))[0].result

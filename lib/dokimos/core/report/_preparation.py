@@ -7,7 +7,7 @@ from hashlib import sha256
 import msgspec
 
 from dokimos.core import SettingsError
-from dokimos.core.report._env import DEFAULT_ENV, ReportEnv
+from dokimos.core.report._env import ReportEnv, run_of
 from dokimos.core.report._events import (
     UNKNOWN_REVISIONS,
     Batch,
@@ -25,7 +25,7 @@ def _digest(batch: Batch, live: Live, effect: str, env: ReportEnv) -> str:
     cfg = env.settings()
     context = (
         str(env.workspace.resolve()),
-        batch.batch.split(".", 2)[2],
+        run_of(batch.batch),
         batch.case,
         batch.build,
         batch.revision,
@@ -37,7 +37,7 @@ def _digest(batch: Batch, live: Live, effect: str, env: ReportEnv) -> str:
     return sha256(msgspec.json.encode(context)).hexdigest()
 
 
-def authorize(batch: Batch, live: Live, env: ReportEnv = DEFAULT_ENV) -> dict[str, str]:
+def authorize(batch: Batch, live: Live, env: ReportEnv) -> dict[str, str]:
     change = live.prepare
     if not change or batch.record != change.record or batch.revision.lower() in UNKNOWN_REVISIONS:
         raise SettingsError(

@@ -52,16 +52,13 @@ async def _visible(node: ElementHandle) -> bool:
 
 
 class Checkpoint:
-    diagnostics: tuple[tuple[dict[str, str | int], ...], int] = ((), 0)
-    sampling = False
-    pending: bytes | None = None
+    _shown = False
     _target: tuple[Locator, ElementHandle] | None = None
     _series: tuple[str, str, int] | None = None
     _state: int | None = None
 
-    def requested(self, cmd: Act, batch: Batch | None) -> bool:
-        self._target = None
-        series = (cmd.run_id, batch.case, 0 if self.sampling else batch.attempt) if batch else None
+    def requested(self, cmd: Act, batch: Batch | None, *, sampling: bool) -> bool:
+        series = (cmd.run_id, batch.case, 0 if sampling else batch.attempt) if batch else None
         repeat = series is not None and self._series == series
         self._series = series if cmd.screenshot or repeat else None
         return cmd.screenshot or repeat
@@ -96,11 +93,17 @@ class Checkpoint:
         if not self._target:
             return True
         element, node = self._target
-        async with disposed(node):
+        with suppress(Error):
+            return (
+                self._shown
+                and await _visible(node)
+                and bool(await element.evaluate("(el,ref)=>el===ref", node, timeout=500))
+            )
+        return False
+
+    async def release(self) -> None:
+        """Drop the element handle, however the attempt ended."""
+        target, self._target = self._target, None
+        if target:
             with suppress(Error):
-                return (
-                    self._shown
-                    and await _visible(node)
-                    and bool(await element.evaluate("(el,ref)=>el===ref", node, timeout=500))
-                )
-            return False
+                await target[1].dispose()

@@ -356,7 +356,7 @@ def test_trial_restricts_plan_metadata_and_report_commands(tmp_path: Path) -> No
     ],
 )
 def test_selected_plan_scores_only_finished_sessions(tmp_path: Path, status: str, historical: bool) -> None:
-    from dokimos.core.report import Batch, Began, Case, Decision, Event, Observation, Start
+    from dokimos.core.report import Batch, Began, Case, Decision, Observation, Start
     from qa import review_runs
     from qa_live import PLAN, WORKLOAD
 
@@ -375,7 +375,7 @@ def test_selected_plan_scores_only_finished_sessions(tmp_path: Path, status: str
     batch = Batch(case, 1, "abc", "item1", "b.123.proof", "sample")
     began = Began(batch, 10, ["wait"])
     transition = persistence and status != "unmarked transition"
-    events: list[Event] = [
+    events: list[Start | Decision | Batch | Began | Observation] = [
         Start("run", "", [], [], [Case(case, "CHECK BEHAVIOR", [], [], [], transition)], [case]),
         Decision(
             case,

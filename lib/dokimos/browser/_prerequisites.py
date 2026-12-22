@@ -15,20 +15,28 @@ from dokimos.browser.locators import ready_to_click
 from dokimos.browser.snapshot import Snapshot
 from dokimos.core.config import WorkspaceConfig
 from dokimos.core.models import MacroStep, opt_str
-from dokimos.core.report import Batch, Live, Marker, authorize
+from dokimos.core.report import AttemptFailure, AttemptRequest, Batch, Live, Marker
 from dokimos.store.navigation import verify_route
 
 
-class UnsafeSession(ValueError):
-    pass
+class AttemptStop(ValueError):
+    failure: AttemptFailure
 
 
-class Unavailable(ValueError):
-    pass
+class UnsafeSession(AttemptStop):
+    failure = AttemptFailure.SAFETY
 
 
-class WaitTimeout(ValueError):
-    pass
+class Unavailable(AttemptStop):
+    failure = AttemptFailure.PREREQUISITE
+
+
+class WaitTimeout(AttemptStop):
+    failure = AttemptFailure.WAIT_TIMEOUT
+
+
+class Cropped(AttemptStop):
+    failure = AttemptFailure.CROPPED
 
 
 async def _match(root: Locator, *markers: Marker, record: bool = False) -> bool:
@@ -93,7 +101,7 @@ async def arrival(view: Snapshot, conn: sqlite3.Connection, batch: Batch, live: 
     raise UnsafeSession("Record, route, frame or deployment unverified. Stop. Never replay.")
 
 
-async def _needed(component: Locator, live: Live, batch: Batch, step: MacroStep) -> None:
+async def _needed(component: Locator, live: Live, request: AttemptRequest, step: MacroStep) -> None:
     change = live.prepare
     if not change or not live.state or step.target != "role:button:" + change.button:
         raise ValueError
@@ -109,21 +117,25 @@ async def _needed(component: Locator, live: Live, batch: Batch, step: MacroStep)
         )
     ):
         raise ValueError
-    authorize(batch, live)
+    request.verify_preparation()
 
 
 async def verify(
-    view: Snapshot, live: Live, batch: Batch, step: MacroStep, route: str | None, *, result: bool = False
+    view: Snapshot, request: AttemptRequest, step: MacroStep, route: str | None, *, result: bool = False
 ) -> None:
+    batch, live = request.batch, request.live
     try:
+        if not batch or not live:
+            raise ValueError
         parse_selector(step.target or "", True)
         body = view.page.locator("body")
         component = await view.live_root(batch.snapshot_id, batch.frame)
-        if live.route != route or (
-            batch.frame and await component.evaluate("() => location.origin") != live.frame_origin
+        if (
+            live.route != route
+            or (batch.frame and await component.evaluate("() => location.origin") != live.frame_origin)
+            or opt_str(step.scope) != (batch.row or batch.frame or None)
+            or opt_str(step.save_as)
         ):
-            raise ValueError
-        if opt_str(step.scope) != (batch.row or batch.frame or None) or opt_str(step.save_as):
             raise ValueError
         if not await _match(body, live.role) or not await _match(component, *live.component()):
             raise ValueError
@@ -134,7 +146,7 @@ async def verify(
             if not await _match(row[0], *live.row(result=result), record=True):
                 raise ValueError
             if live.prepare and not result:
-                await _needed(component, live, batch, step)
+                await _needed(component, live, request, step)
         shared = bool(live.prepare and live.prepare.shared)
         if step.op == "click" and not await ready_to_click(view, step, shared=shared):
             raise ValueError
@@ -152,14 +164,11 @@ async def wait_sample(view: Snapshot, live: Live, batch: Batch) -> None:
         raise WaitTimeout("Independent sample timed out.") from exc
 
 
-async def confirm(
-    view: Snapshot, live: Live, batch: Batch, step: MacroStep | None, route: str | None
-) -> None:
-    if not step:
-        return
-    if not live.prepare:
-        await verify(view, live, batch, step, route)
+async def confirm(view: Snapshot, request: AttemptRequest, step: MacroStep, route: str | None) -> None:
+    live = request.live
+    if not live or not live.prepare:
+        await verify(view, request, step, route)
         return
     if not live.state:
         raise ValueError
-    await verify(view, live, batch, msgspec.structs.replace(step, op="check"), route, result=True)
+    await verify(view, request, msgspec.structs.replace(step, op="check"), route, result=True)

@@ -16,13 +16,13 @@ from typing import Literal, NamedTuple, Protocol
 from playwright.async_api import Error, Page
 
 from dokimos.browser import auth
-from dokimos.browser._act import record_batch, validate_act
+from dokimos.browser._act import rejection, validate_act
 from dokimos.browser.monitors import activity_summary
 from dokimos.browser.session import SAVED_EXPIRY, TAB_STOP, LivePage
 from dokimos.browser.shared import Client, Reply, Request
 from dokimos.core.config import WorkspaceConfig, load_config
-from dokimos.core.models import Act, Command, Outcome, Reset, Snapshot, StepResult
-from dokimos.core.report import Batch, Live
+from dokimos.core.models import Act, Command, Outcome, Reset, Snapshot
+from dokimos.core.report import AttemptFailure, AttemptOutcome, AttemptRequest, execute_batch
 from dokimos.store import db
 
 RESET_FAILED = "Reset failed. Get approval before retrying browser_reset."
@@ -291,14 +291,12 @@ class Browser:
                     reason = "Field state needs a current snapshot."
                 if reason:
 
-                    async def reject(
-                        _: Act, _batch: Batch | None, _live: Live | None
-                    ) -> tuple[StepResult, str | None]:
+                    async def reject(_: AttemptRequest) -> AttemptOutcome:
                         expired = blocked is not None and blocked.cause == "sign_in"
-                        result = StepResult(False, 0, "", auth_expired=expired, error=reason)
-                        return result, None if blocked else "preflight"
+                        failure = None if blocked else AttemptFailure.PREFLIGHT
+                        return rejection(reason, failure, expired=expired)
 
-                    return await record_batch(command, reject)
+                    return await execute_batch(command, reject, validate=validate_act)
             return await (self._execute_shared(command) if self._shared else self._execute_local(command))
         except ValueError as exc:
             return Outcome(error=str(exc))
