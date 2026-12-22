@@ -195,8 +195,6 @@ def batches_for(root: Path, hosted: str | None) -> tuple[dict[str, Args], ...]:
 
 def main(*, hosted: str | None = None) -> int:
     start = time.monotonic()
-    # Instrument only pytest. Child commands have their own startup benchmarks.
-    command = [sys.executable, "-m", "coverage", "run", "-m", "pytest"] if hosted == "coverage" else [PYTEST]
     interrupted = False
     pending: dict[str, None] = {}
     run = None
@@ -225,7 +223,7 @@ def main(*, hosted: str | None = None) -> int:
                 tmp.mkdir(mode=0o700)
                 began[name] = time.monotonic()
                 workers[name] = subprocess.Popen(  # noqa: S603 - prepared environment's pytest
-                    [*command, "-q", "-rfEs", "-p", "no:cacheprovider", f"--basetemp={tmp / 'p'}", *args],
+                    [PYTEST, "-q", "-rfEs", "-p", "no:cacheprovider", f"--basetemp={tmp / 'p'}", *args],
                     env={**os.environ, "TMPDIR": str(tmp), "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD": "1"},
                     cwd=ROOT,
                     umask=0o077,
@@ -299,9 +297,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--hosted",
-        nargs="?",
-        const="coverage",
-        choices=("browser", "mcp", "remaining", "extra", "coverage"),
-        help="Run one CI group or the full hosted suite with coverage",
+        choices=("browser", "mcp", "remaining", "extra"),
+        help="Run one CI group",
     )
     sys.exit(main(hosted=parser.parse_args().hosted))
