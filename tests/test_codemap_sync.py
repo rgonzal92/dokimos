@@ -1655,15 +1655,19 @@ def test_delta_sync_differential_parity_and_no_monolithic_interfaces(tmp_path: P
         (web / "barrel.ts").write_text("export * from './Leaf';\n")
         _assert_matches_full(conn, cfg, "/cards", expect_delta=True)
 
-        # 5. Symbol collision (duplicate Leaf in another file).
+        # 5. Barrel export that changes only why another file's import of it fails.
+        (web / "barrel.ts").write_text("export * from './Leaf';\nexport { Alt } from './gone';\n")
+        _assert_matches_full(conn, cfg, "/cards", expect_delta=False)
+
+        # 6. Symbol collision (duplicate Leaf in another file).
         (web / "Dup.tsx").write_text("export function Leaf() { return <div/>; }\n")
         _assert_matches_full(conn, cfg, "/cards", expect_delta=False)
 
-        # 6. File deletion.
+        # 7. File deletion.
         (web / "Dup.tsx").unlink()
         _assert_matches_full(conn, cfg, "/cards", expect_delta=False)
 
-        # 7. tsconfig edit.
+        # 8. tsconfig edit.
         (web / "tsconfig.json").write_text('{"compilerOptions":{"paths":{"@ui/*":["./*"]}}}')
         _assert_matches_full(conn, cfg, "/cards", expect_delta=False)
 

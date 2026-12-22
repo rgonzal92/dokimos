@@ -1266,3 +1266,20 @@ def test_failed_sync_rolls_back_sample_index(tmp_path: Path) -> None:
         with pytest.raises(sqlite3.IntegrityError, match="sync interrupted"):
             sync_repos(conn, cfg.repos)
         assert conn.execute("PRAGMA schema_version").fetchone()[0] == before
+
+
+def test_evidence_edited_after_a_sync_reads_it_is_never_published(tmp_path: Path) -> None:
+    signals(tmp_path)
+    source = declaration(tmp_path).with_name("criteria.md")
+    cfg = load_config(tmp_path / ".dokimos/config.toml")
+
+    def edit_before_history(root: Path, *args: str) -> str | None:
+        """The history pass runs after the sync has read its evidence."""
+        if args[0] == "log":
+            source.write_text("Superseded")
+        return None
+
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        with pytest.raises(store.MapChanged, match="Evidence changed"):
+            sync_repos(conn, cfg.repos, knowledge=cfg.knowledge, run_git=edit_before_history)
+        assert not conn.execute("SELECT 1 FROM indexed_files").fetchone()
