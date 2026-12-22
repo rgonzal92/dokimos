@@ -1,17 +1,72 @@
 """General QA Requirements use the same private review path as specific rules."""
 
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
+import msgspec
 import pytest
+import pytest_asyncio
 from blake3 import blake3
+from playwright.async_api import Browser as PlaywrightBrowser
+from playwright.async_api import async_playwright
 
 from dokimos.core.config import load_config
+from dokimos.surface import mcp_server
 from mcp_client import launch
 from sample_code import command, workspace
 from skill_guides import guide_text
+from synthetic_app import serve, system_browser
+from test_browser_session import Harness
 from test_report import record
+
+
+class _LocalClient:
+    def __init__(self, server: mcp_server.Server) -> None:
+        self._server = server
+
+    async def tool(self, name: str, *, error: bool = False, **args: Any) -> str:
+        frame = msgspec.json.encode(
+            {
+                "jsonrpc": "2.0",
+                "id": "task",
+                "method": "tools/call",
+                "params": {"name": name, "arguments": args},
+            }
+        )
+        response = await self._server.reply(frame)
+        assert response is not None and "result" in response, response
+        result = response["result"]
+        assert result["isError"] == error, result
+        text: str = result["content"][0]["text"]
+        return text
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module")
+async def general_runtime() -> AsyncIterator[tuple[str, PlaywrightBrowser]]:
+    async with serve() as base, async_playwright() as pw:
+        chromium = await pw.chromium.launch(executable_path=system_browser(), headless=True)
+        try:
+            yield base, chromium
+        finally:
+            await chromium.close()
+
+
+@asynccontextmanager
+async def open_local(root: Path, runtime: tuple[str, PlaywrightBrowser]) -> AsyncIterator[_LocalClient]:
+    base, chromium = runtime
+    settings = root / ".dokimos/config.toml"
+    config = settings.read_text().replace("https://app.example.test", base)
+    settings.write_text(config + f'[browser]\nexecutable_path="{system_browser()}"\n')
+    cfg = load_config(settings)
+    harness = Harness(root / ".dokimos/state.db", cfg, chromium)
+    server = mcp_server.Server(root / ".dokimos/state.db", browser=harness.browser)
+    try:
+        yield _LocalClient(server)
+    finally:
+        await harness.close()
 
 
 def proposal(root: Path, target: str = "Render") -> Path:
@@ -172,7 +227,7 @@ def test_a_command_rechecks_the_live_grant_for_each_batch(
     assert record(batch) == 1
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 @pytest.mark.parametrize(
     ("target", "condition", "verdict"),
     [
@@ -190,13 +245,14 @@ async def test_general_evidence(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
+    general_runtime: tuple[str, PlaywrightBrowser],
     target: str,
     condition: str,
     verdict: str,
 ) -> None:
     monkeypatch.chdir(tmp_path)
     file = proposal(tmp_path, target)
-    async with launch(tmp_path) as client:
+    async with open_local(tmp_path, general_runtime) as client:
         application = load_config().app.base_url
         file.write_text(file.read_text().replace("https://app.example.test", application))
         digest = command(tmp_path, "knowledge", "record", str(file)).split()[-1]
@@ -259,7 +315,55 @@ async def test_general_evidence(
         assert command(tmp_path, "report", "trial") == output
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
+async def test_general_evidence_over_mcp_stdio(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    file = proposal(tmp_path, "Render")
+    async with launch(tmp_path) as client:
+        application = load_config().app.base_url
+        file.write_text(file.read_text().replace("https://app.example.test", application))
+        digest = command(tmp_path, "knowledge", "record", str(file)).split()[-1]
+        publish(tmp_path, digest)
+        await client.tool("browser_reset", reload_auth=False)
+        opened = json.loads(await client.tool("browser_act", steps=[dict(op="goto", target="/invoices")]))
+        assert opened["ok"] and opened["matched_route"] == "/invoices"
+        begin("test", "Render")
+        event = decision(digest, "Render", application)
+        assert record(event) == 0
+        capsys.readouterr()
+        key = dict(case="C1", attempt=1)
+        assert record(dict(kind="batch", **key, revision="v1", record="sample")) == 0
+        batch = capsys.readouterr().out.strip()
+        result = await client.tool(
+            "browser_act",
+            steps=[dict(op="check", target="text:New invoice", value="visible")],
+            run_id=batch,
+            screenshot=True,
+        )
+        assert json.loads(result)["ok"]
+        assert (
+            record(
+                dict(
+                    kind="assessment",
+                    **key,
+                    batch=batch,
+                    actual="New invoice",
+                    conclusion="match",
+                    decisive=True,
+                    general=event["general"],
+                    explanation="",
+                )
+            )
+            == 0
+        )
+        assert "## C1 PASS" in command(tmp_path, "report", "trial")
+
+
+@pytest.mark.asyncio(loop_scope="module")
 @pytest.mark.parametrize(
     ("target", "reopen", "refused", "verdict"),
     [
@@ -273,6 +377,7 @@ async def test_single_authorized_change(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
+    general_runtime: tuple[str, PlaywrightBrowser],
     target: str,
     reopen: bool,
     refused: bool,
@@ -283,7 +388,7 @@ async def test_single_authorized_change(
     page = "/spaces"
     routes = tmp_path / "web/routes.tsx"
     routes.write_text(routes.read_text().replace("/orders", page))
-    async with launch(tmp_path) as client:
+    async with open_local(tmp_path, general_runtime) as client:
         application = load_config().app.base_url
         file.write_text(
             file.read_text().replace("https://app.example.test", application).replace("/orders", page)

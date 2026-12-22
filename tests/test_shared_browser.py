@@ -21,7 +21,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import msgspec
 import pytest
 import pytest_asyncio
-from playwright.async_api import BrowserContext, Route
+from playwright.async_api import BrowserContext, Route, async_playwright
 
 from diagnostics import check_offline_status
 from dokimos.browser import auth
@@ -104,7 +104,7 @@ def test_profile_and_offline_status() -> None:
             assert other != path and marker.is_symlink()
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_unsupported_host(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DISPLAY", ":98")
     monkeypatch.setenv("WSL_INTEROP", "synthetic")
@@ -144,7 +144,7 @@ async def test_unsupported_host(monkeypatch: pytest.MonkeyPatch) -> None:
     assert ok_proc.call_count == 3
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_uncertain_start_and_release(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DISPLAY", ":98")
     cfg = load_config()
@@ -186,7 +186,7 @@ async def test_uncertain_start_and_release(monkeypatch: pytest.MonkeyPatch) -> N
     start.assert_not_called()
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_racing_starts_and_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DISPLAY", ":98")
     cfg = load_config()
@@ -211,7 +211,7 @@ async def test_racing_starts_and_timeout(monkeypatch: pytest.MonkeyPatch) -> Non
         assert fd is not None and not (reg.root / "profiles").exists()
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_wire_refuses_incomplete_or_oversized_messages() -> None:
     cfg = load_config()
     reg = Registry()
@@ -330,7 +330,7 @@ def test_handshake_and_foreign_peer() -> None:
             registry.peer(second, getuid=lambda: os.getuid() + 1)
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_shipped_bootstrap_without_installed_project(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -439,7 +439,36 @@ class _HostSession:
         return self.context.pages[0]
 
 
-@pytest_asyncio.fixture
+_SHARED: dict[str, Any] = {}
+
+
+@pytest_asyncio.fixture(scope="module", autouse=True, loop_scope="module")
+async def _close_shared_browser() -> AsyncIterator[None]:
+    yield
+    if chromium := _SHARED.pop("browser", None):
+        await chromium.close()
+    if pw := _SHARED.pop("pw", None):
+        await pw.stop()
+
+
+def _shared_temp_driver() -> auth.BrowserDriver:
+    @asynccontextmanager
+    async def open_context(
+        cfg: WorkspaceConfig, path: Path | str, headless: bool
+    ) -> AsyncIterator[BrowserContext]:
+        assert not path and headless
+        if "browser" not in _SHARED:
+            pw = await async_playwright().start()
+            _SHARED["pw"] = pw
+            _SHARED["browser"] = await pw.chromium.launch(executable_path=system_browser(), headless=True)
+        opts = auth.launch_options(cfg, headless=True)
+        async with await _SHARED["browser"].new_context(viewport=opts["viewport"]) as ctx:
+            yield ctx
+
+    return auth.BrowserDriver(open_context=open_context)
+
+
+@pytest_asyncio.fixture(loop_scope="module")
 async def host_page() -> AsyncIterator[tuple[owner.Owner, BrowserContext, list[Callable[..., Any]]]]:
     # Use an ordinary, in-process temporary browser to exercise Owner page logic, not a detached launch.
     verifier: list[Callable[..., Any]] = [auth.verify_page]
@@ -451,7 +480,7 @@ async def host_page() -> AsyncIterator[tuple[owner.Owner, BrowserContext, list[C
         SETTINGS.write_text(CONFIG.format(url))
         cfg = load_config()
         temporary = WorkspaceConfig(App(url), Browser(executable_path=system_browser()))
-        async with auth.browser_page(temporary, "", True) as tab:
+        async with auth.browser_page(temporary, "", True, driver=_shared_temp_driver()) as tab:
             reg = Registry()
             host = owner.Owner(
                 reg,
@@ -474,7 +503,7 @@ def act(*steps: MacroStep) -> Request:
     return Request.tool(Act(list(steps)))
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_swap_stops_and_prior_activity() -> None:
     async with attached_owner() as session:
         host, context = session.host, session.context
@@ -527,7 +556,7 @@ async def test_swap_stops_and_prior_activity() -> None:
             b.close()
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 @pytest.mark.parametrize("status", [401, 500])
 async def test_shared_idle_401_verifies_before_detach(status: int) -> None:
     async with attached_owner() as session:
@@ -548,7 +577,7 @@ async def test_shared_idle_401_verifies_before_detach(status: int) -> None:
             client.close()
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_login_keeps_draft_and_stops_on_verification_failure(
     host_page: tuple[owner.Owner, BrowserContext, list[Callable[..., Any]]],
 ) -> None:
@@ -582,7 +611,7 @@ async def test_login_keeps_draft_and_stops_on_verification_failure(
         await host.verify(False, messages.append)
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_failed_swap_requires_explicit_reset(
     host_page: tuple[owner.Owner, BrowserContext, list[Callable[..., Any]]],
 ) -> None:
@@ -619,7 +648,7 @@ async def simulate_login(host: owner.Owner, context: BrowserContext) -> None:
     assert await page.evaluate("document.cookie") == "trial=active"
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_provider_closes_after_personal_login_tab(
     host_page: tuple[owner.Owner, BrowserContext, list[Callable[..., Any]]],
 ) -> None:
@@ -633,7 +662,7 @@ async def test_provider_closes_after_personal_login_tab(
     assert not host.stopped()
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_abandoned_login_stays_blocked() -> None:
     async with attached_owner() as session:
         host, context = session.host, session.context
@@ -683,7 +712,7 @@ def _headless_playwright(
     return _Factory
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 @pytest.mark.parametrize("independent_close", [False, True])
 async def test_in_process_chrome_identity_and_graceful_exit(independent_close: bool) -> None:
     """Exercise the private Playwright pipe in-process. Not evidence for the visible launch."""
@@ -709,7 +738,7 @@ async def test_in_process_chrome_identity_and_graceful_exit(independent_close: b
         pass
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_shared_shutdown_flushes_storage_burst() -> None:
     """PlaywrightChrome.close must drain DOMStorage and close tabs before CDP Browser.close."""
     async with serve() as url:
@@ -741,7 +770,7 @@ async def test_shared_shutdown_flushes_storage_burst() -> None:
                 assert await page.evaluate("[localStorage.space, localStorage.recent]") == ["Green", "latest"]
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_client_lost_before_driver_ready_does_not_launch() -> None:
     cfg = load_config()
     reg = Registry()
@@ -785,7 +814,7 @@ async def attached_owner(extra_config: str = "") -> AsyncIterator[_HostSession]:
         SETTINGS.write_text(CONFIG.format(url) + extra_config)
         cfg = load_config()
         temporary = WorkspaceConfig(App(url), Browser(executable_path=system_browser()))
-        async with auth.browser_page(temporary, "", True) as tab:
+        async with auth.browser_page(temporary, "", True, driver=_shared_temp_driver()) as tab:
             reg = Registry()
             host = owner.Owner(
                 reg,
@@ -821,7 +850,7 @@ async def detached(host: owner.Owner) -> None:
             await asyncio.sleep(0.01)
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_shared_source_check_keeps_the_hint_until_verified_use() -> None:
     from contextlib import closing
 
@@ -848,7 +877,7 @@ async def test_shared_source_check_keeps_the_hint_until_verified_use() -> None:
             client.close()
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_owner_roundtrip_and_exclusion() -> None:
     async with attached_owner() as session:
         host = session.host
@@ -903,7 +932,7 @@ async def value_error(client: Client, request: Request) -> ValueError:
     return exc.value
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_disconnect_during_operation_and_reset() -> None:
     async with attached_owner() as session:
         host = session.host
@@ -929,7 +958,7 @@ async def test_disconnect_during_operation_and_reset() -> None:
             b.close()
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_plugin_disconnect_during_shared_action() -> None:
     # Only the clients are subprocesses. A missing fixture executable forbids a real detached launch.
     async with attached_owner('executable_path="/missing/fixture-chrome"\n') as session:
@@ -955,7 +984,7 @@ async def test_plugin_disconnect_during_shared_action() -> None:
             assert session.page.url == "about:blank"
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_control_lease_and_mcp_usage() -> None:
     async with attached_owner() as session:
         host, context = session.host, session.context
@@ -997,7 +1026,7 @@ async def test_control_lease_and_mcp_usage() -> None:
             client.close()
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_shared_invalid_act_rejected_before_dialing_owner() -> None:
     from dokimos.browser.connection import Browser as BrowserSession
 
@@ -1016,7 +1045,7 @@ async def test_shared_invalid_act_rejected_before_dialing_owner() -> None:
         await session.close()
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_shutdown_requires_observed_exit_and_absent_marker() -> None:
     cfg = load_config()
     for observed, leftover in ((True, False), (True, True), (False, False)):
@@ -1121,7 +1150,7 @@ async def release_fixture(reg: Registry, handle: int | None) -> None:
         raise
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_failed_fixture_release_is_not_a_pass() -> None:
     reg = Registry()
     with (
@@ -1138,7 +1167,7 @@ async def test_failed_fixture_release_is_not_a_pass() -> None:
         stop.assert_awaited_once_with(42)
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 @pytest.mark.skipif(
     os.getenv("GITHUB_ACTIONS") != "true",
     reason="Visible detached Chrome requires a disposable hosted runner",
@@ -1262,7 +1291,7 @@ async def test_visible_shared_browser_on_hosted_linux(monkeypatch: pytest.Monkey
                     os.close(handle)
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_shared_batch(capsys: pytest.CaptureFixture[str]) -> None:
     from dokimos.surface.cli import main
     from test_report import issue, record, start
@@ -1314,7 +1343,7 @@ async def test_shared_batch(capsys: pytest.CaptureFixture[str]) -> None:
             client.close()
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_shared_recovered_transition(capsys: pytest.CaptureFixture[str]) -> None:
     from test_report import recovered_transition
 
@@ -1327,7 +1356,7 @@ async def test_shared_recovered_transition(capsys: pytest.CaptureFixture[str]) -
             client.close()
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_shared_visit_and_independent_proof(capsys: pytest.CaptureFixture[str]) -> None:
     from contextlib import closing
 

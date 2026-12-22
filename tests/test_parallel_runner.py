@@ -198,11 +198,14 @@ def test_balance_new_cases(monkeypatch: pytest.MonkeyPatch) -> None:
     import conftest
 
     groups = ("A1", "A2", "A3")
-    monkeypatch.setattr(conftest, "COST", {"slow": 40})
+    monkeypatch.setattr(conftest, "COST", {"slow": conftest.DEFAULT_COST * 5})
     names = ["slow", *(f"new_{i}" for i in range(16))]
     assigned = [conftest._members(groups, group, names) for group in groups]
     assert sorted(name for cases in assigned for name in cases) == sorted(names)
-    assert [sum(conftest.COST.get(name, 8) for name in cases) for cases in assigned] == [56] * 3
+    expected = conftest.DEFAULT_COST * 7
+    assert [sum(conftest.COST.get(name, conftest.DEFAULT_COST) for name in cases) for cases in assigned] == [
+        expected
+    ] * 3
     assert assigned == [conftest._members(groups, group, names[::-1]) for group in groups]
 
 
