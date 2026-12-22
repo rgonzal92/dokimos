@@ -1585,24 +1585,22 @@ def _assert_matches_full(
 ) -> None:
     """Sync the edit, check which path saved it, and compare the result with a fresh full map."""
     git_calls: list[str] = []
-    statements: list[str] = []
+    stale = "source:links:0"  # Belongs to no symbol. Only a relink clears it.
+    db.put(conn, stale, "{}")
 
     def fake_git(root: Path, *args: str) -> str | None:
         git_calls.append(args[0])
         return None
 
-    conn.set_trace_callback(statements.append)
     sync.sync_repos(conn, cfg.repos, run_git=fake_git)
-    conn.set_trace_callback(None)
+    assert bool(db.meta(conn, stale)) is expect_delta
+    conn.execute("DELETE FROM meta WHERE key=?", (stale,))
     with (
         tempfile.TemporaryDirectory() as folder,
         closing(db.connect(Path(folder) / "full.db")) as fresh,
     ):
         sync.sync_repos(fresh, cfg.repos, full=True, run_git=lambda *_: None)
         assert _saved_graph(conn, cfg, target) == _saved_graph(fresh, cfg, target)
-    # Only a full relink clears the saved unresolved links.
-    relinked = any(sql.startswith("DELETE FROM code_nodes") for sql in statements)
-    assert relinked is not expect_delta
     assert not (expect_delta and "log" in git_calls)
     assert db.meta(conn, "source:interfaces") == ""
 
