@@ -1456,6 +1456,34 @@ def test_map_saved_by_another_sync_after_prepare_is_kept(tmp_path: Path) -> None
         assert conn.execute("SELECT 1 FROM code_nodes WHERE name='Newer'").fetchone()
 
 
+def test_map_saved_by_another_sync_while_this_one_opens_is_kept(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    database = tmp_path / "state.db"
+    with closing(db.connect(database)) as conn, closing(db.connect(database)) as other:
+        sync.sync_repos(conn, cfg.repos)
+        files_read = False
+        winners: list[store.SyncResult | None] = []
+
+        def race(sql: str) -> None:
+            """Commit from the other connection once this one has moved on from the saved files."""
+            nonlocal files_read
+            if "indexed_files" in sql:
+                files_read = True
+            elif files_read and not winners:
+                winners.append(None)
+                (tmp_path / "web/New.tsx").write_text("export function Newer(){return null}")
+                winners[0] = sync.sync_repos(other, cfg.repos)
+
+        conn.set_trace_callback(race)
+        with pytest.raises(store.MapChanged, match="Concurrent map update"):
+            sync.sync_repos(conn, cfg.repos)
+        conn.set_trace_callback(None)
+        (winner,) = winners
+        assert winner and winner.publication
+        assert store.check_workspace(conn, cfg)[0] == winner.publication.generation
+        assert conn.execute("SELECT 1 FROM code_nodes WHERE name='Newer'").fetchone()
+
+
 @pytest.mark.parametrize("edit", ["none", "body", "export"])
 def test_map_with_modules_saved_as_one_value_is_upgraded_without_reparsing(tmp_path: Path, edit: str) -> None:
     cfg = workspace(tmp_path)
