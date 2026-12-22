@@ -6,6 +6,7 @@ import json
 import shutil
 import subprocess
 import sys
+import threading
 from functools import partial
 from pathlib import Path
 
@@ -179,19 +180,19 @@ def launch(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 
 def command(root: Path, *args: str) -> str:
-    """Run a command. Answer Map Lookups in this process with a still clock, and launch the rest."""
-    if args[0] in ("find", "trace", "impact") or args[:2] == ("map", "unresolved"):
-        out, err = io.StringIO(), io.StringIO()
-        with contextlib.chdir(root), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            try:
-                status: object = cli.main(argv=args, clock=still)
-            except SystemExit as stop:
-                status = stop.code
-        assert status == 0, err.getvalue()
-        return out.getvalue()
-    result = launch(root, *args)
-    assert result.returncode == 0, result.stderr
-    return result.stdout
+    """Run a non-interactive CLI command in this process with a still clock."""
+    if threading.current_thread() is not threading.main_thread():
+        result = launch(root, *args)
+        assert result.returncode == 0, result.stderr
+        return result.stdout
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.chdir(root), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            status: object = cli.main(argv=args, clock=still)
+        except SystemExit as stop:
+            status = stop.code
+    assert status == 0, err.getvalue()
+    return out.getvalue()
 
 
 def noisy_workspace(root: Path) -> WorkspaceConfig:

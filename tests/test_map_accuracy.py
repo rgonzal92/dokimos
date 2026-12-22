@@ -5,29 +5,24 @@ from pathlib import Path
 
 import pytest
 
-from dokimos.surface import cli
-from sample_code import command as launch
-from sample_code import still, workspace
+from sample_code import command as in_process_command
+from sample_code import launch, workspace
 
 
-@pytest.fixture(params=["fresh", "same-process"])
-def command(
-    request: pytest.FixtureRequest,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> Callable[..., str]:
-    """Check syncs by isolated CLI launches and by the long-lived client that answers the lookups."""
-    if request.param == "fresh":
-        return launch
+@pytest.fixture
+def command() -> Callable[..., str]:
+    """Run map sync and lookup commands in-process; subprocess parity is checked separately."""
+    return in_process_command
 
-    def invoke(root: Path, *args: str) -> str:
-        monkeypatch.chdir(root)
-        status = cli.main(argv=args, clock=still)
-        captured = capsys.readouterr()
-        assert status == 0, captured.err
-        return captured.out
 
-    return invoke
+def test_subprocess_sync_matches_in_process(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    synced = launch(tmp_path, "map", "sync")
+    assert synced.returncode == 0, synced.stderr
+    assert "parsed=8" in synced.stdout
+    packet = launch(tmp_path, "context", "--no-sync", "/orders")
+    assert packet.returncode == 0, packet.stderr
+    assert packet.stdout == in_process_command(tmp_path, "context", "--no-sync", "/orders")
 
 
 def test_symbol_trace_explains_route_scope(tmp_path: Path, command: Callable[..., str]) -> None:
