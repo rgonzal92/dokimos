@@ -55,8 +55,6 @@ GROUPS: dict[str, Args] = {
         "tests/test_knowledge.py",
         "tests/test_source_tracing.py",
         "tests/test_shared_settings.py",
-        "tests/test_csharp.py",
-        "tests/test_deployment.py",
     ),
     "F": (
         "tests/test_finding_status.py",
@@ -65,6 +63,7 @@ GROUPS: dict[str, Args] = {
         "tests/test_preparation.py",
         "tests/test_qa.py",
         "tests/test_e2e_workflow.py",
+        "tests/test_deployment.py",
     ),
 }
 HOSTED_ORDER = ("B", "A1", "A2", "A3", "D", "A4", "E", "A5", "F", "U")
@@ -188,7 +187,9 @@ def batches_for(root: Path, hosted: str | None) -> tuple[dict[str, Args], ...]:
     if hosted == "mcp":
         return (batches[2], batches[-2])
     if hosted == "remaining":
-        return (*batches[3:-2], batches[-1])
+        return (batches[3], batches[-1])
+    if hosted == "extra":
+        return batches[4:-2]
     return batches
 
 
@@ -300,7 +301,7 @@ if __name__ == "__main__":
         "--hosted",
         nargs="?",
         const="coverage",
-        choices=("browser", "mcp", "remaining", "coverage"),
+        choices=("browser", "mcp", "remaining", "extra", "coverage"),
         help="Run one CI group or the full hosted suite with coverage",
     )
     sys.exit(main(hosted=parser.parse_args().hosted))
