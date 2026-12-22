@@ -16,7 +16,9 @@ nothing. Apply all stop rules first, including Execution faults in the report gu
   navigation began. If a check-only batch reports several matches, verify
   `preflight` in the report before trying a fresh Ref. A partial batch
   with an execution error stays locked.
-- `wait_timeout` permits a corrected read on the current page. Preserve the
+- `wait_timeout` permits a corrected read on the current page. It also covers a
+  wait that matched several elements. If the message names a listed Ref, find
+  that control in a fresh Snapshot and use its Ref there. Preserve the
   failure capture and completed steps. Never repeat goto or any trigger.
 - `cropped` means a completed read-only check or wait saved an image that
   could not show the whole target. Use separate read-only checkpoints on
