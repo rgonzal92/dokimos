@@ -14,7 +14,8 @@ nothing. Apply all stop rules first, including Execution faults in the report gu
 - `preflight` confirms rejection before any step ran, for reads and writes
   outside a protected flow. The record stays unlocked. Start recovery with a fresh read only. On a blank tab start with goto alone only when no
   navigation began. If a check-only batch reports several matches, verify
-  `preflight` in the report before trying a fresh Ref. A partial batch
+  `preflight` in the report before trying a fresh Ref. If the message asks
+  for one action per batch in a row, follow that in the later acting Attempt. A partial batch
   with an execution error stays locked.
 - `wait_timeout` permits a corrected read on the current page. It also covers a
   wait that matched several elements. If the message names a listed Ref, find
