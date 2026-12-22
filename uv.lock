@@ -231,7 +231,7 @@ wheels = [
 
 [[package]]
 name = "dokimos"
-version = "0.1.82"
+version = "0.1.83"
 source = { editable = "." }
 dependencies = [
     { name = "ast-grep-py" },
