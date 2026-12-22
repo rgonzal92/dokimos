@@ -225,6 +225,46 @@ def test_guard(command: str, expected: str, tmp_path: Path) -> None:
     record("guard", seconds=elapsed)
 
 
+JIRA = "Dokimos only reads Jira. Changes are blocked."
+REMOVE = "Removing a protected folder is blocked."
+GIT = "Confirm this destructive Git command."
+SQL = "Confirm this destructive SQL statement."
+HTTP = "Confirm this HTTP write to an unlisted or unclear host."
+SETTINGS = "Verify the exact Dokimos settings and approvals."
+
+
+@pytest.mark.parametrize(
+    ("command", "decision", "reason"),
+    [
+        ("mcp__jira__create_issue", "deny", JIRA),
+        ("acli jira workitem edit PROJ-1", "deny", JIRA),
+        ("rm -rf /etc", "deny", REMOVE),
+        ("git reset --hard HEAD", "ask", GIT),
+        ('psql -c "DROP TABLE demo"', "ask", SQL),
+        ("curl -d a https://other.example.test", "ask", HTTP),
+        ('curl -d a "$URL"', "ask", HTTP),
+        ("cp new.toml .dokimos/config.toml; rm -rf /etc", "deny", REMOVE),
+        ("rm -rf /etc; cp new.toml .dokimos/config.toml", "deny", REMOVE),
+        ("git push --force && acli jira workitem edit PROJ-1", "deny", JIRA),
+        ("acli jira workitem edit PROJ-1 && git push --force", "deny", JIRA),
+        ("git push --force; curl -d a https://other.example.test", "ask", GIT),
+        ("git push --force; cp new.toml .dokimos/config.toml", "ask", SETTINGS),
+        ("cp new.toml .dokimos/config.toml; git push --force", "ask", SETTINGS),
+    ],
+)
+def test_reason_names_the_deciding_rule(command: str, decision: str, reason: str, tmp_path: Path) -> None:
+    name = command if command.startswith("mcp__") else "Bash"
+    frame = msgspec.json.encode({"tool_name": name, "tool_input": {"command": command}})
+    interpreter = shutil.which("python3")
+    assert interpreter
+    result = subprocess.run(  # noqa: S603 - only the actual hook runs
+        [interpreter, "-IS", HOOKS / "guard.py"], cwd=tmp_path, input=frame, capture_output=True, check=True
+    )
+    assert not result.stderr
+    response = msgspec.json.decode(result.stdout)["hookSpecificOutput"]
+    assert (response["permissionDecision"], response["permissionDecisionReason"]) == (decision, reason)
+
+
 @pytest.mark.parametrize("name", ["counted", "jira", "knowledge", "effects", "example"])
 def test_approval_file(name: str, tmp_path: Path) -> None:
     path = tmp_path / ".local/share/dokimos" / (name + ".allow")

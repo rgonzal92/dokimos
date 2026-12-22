@@ -16,17 +16,18 @@ try:
     event = json.load(sys.stdin)
 except ValueError:
     sys.exit()
-tool, decision = event.get("tool_name", "") if isinstance(event, dict) else "", ""
+tool = event.get("tool_name", "") if isinstance(event, dict) else ""
 tool_input = event["tool_input"] if tool and isinstance(event.get("tool_input"), dict) else {}
-reason = ""
+jira = ("deny", "Dokimos only reads Jira. Changes are blocked.")
+found: list[tuple[str, str]] = []
 read_only_cmds = {"cat", "head", "tail", "less", "grep", "rg", "wc", "stat", "ls", "diff", "file"}
 if re.match(r"mcp__.*(jira|atlassian)", tool, re.I):
-    decision = "" if re.match(r"^(get|search|list)(?:_|[A-Z]|$)", tool.split("__")[-1]) else "deny"
+    if not re.match(r"^(get|search|list)(?:_|[A-Z]|$)", tool.split("__")[-1]):
+        found.append(jira)
 if tool in {"Edit", "Write", "MultiEdit", "NotebookEdit"}:  # Only the user widens a Standing Approval.
     path = str(tool_input.get("file_path") or tool_input.get("notebook_path"))
-    reason = rules["approval"]([path])
-    if reason:
-        decision = "ask"
+    if grant := rules["approval"]([path]):
+        found.append(("ask", grant))
 if tool == "Bash":
     for args in rules["commands"](tool_input.get("command", "")):
         words = [t.strip("'\"") for t in args]
@@ -37,24 +38,23 @@ if tool == "Bash":
         folder = cmd in {"cp", "mv", "install", "rsync", "ln"} and re.search(r"(^|/)\.dokimos/*$", words[-1])
         grant = rules["approval"](targets)
         if folder or grant:
-            reason = "Verify the settings folder." if folder else grant
-            decision = decision or "ask"
+            found.insert(0, ("ask", "Verify the settings folder." if folder else grant))
         if cmd == "acli" and rest != "version" and not ({"-h", "--help", "--version"} & set(raw)):
             read = r"jira (workitem (view|search|(comment|link|attachment) list)|project (view|list))"
-            decision = decision if re.match(rf"({read}|(jira )?auth status)( |$)", rest) else "deny"
+            if not re.match(rf"({read}|(jira )?auth status)( |$)", rest):
+                found.append(jira)
         if cmd == "rm" and re.search(r"(^| )-(\w*[rfR]|-recursive|-force)", rest):
             if any(map(rules["protected"], words[1:])):
-                decision = "deny"
+                found.append(("deny", "Removing a protected folder is blocked."))
         git = re.search(r"(^| )(push .*?(-f\b|--force)|clean .*?-\w*f|reset .*?--hard)", rest)
         sql = re.search(r"\b(drop\s+(database|table)|truncate)\b", rest, re.I)
-        if cmd == "git" and git or cmd in {"psql", "sqlite3", "mysql", "sqlcmd", "echo"} and sql:
-            decision = decision or "ask"
+        if cmd == "git" and git:
+            found.append(("ask", "Confirm this destructive Git command."))
+        if cmd in {"psql", "sqlite3", "mysql", "sqlcmd", "echo"} and sql:
+            found.append(("ask", "Confirm this destructive SQL statement."))
         if cmd in {"curl", "wget", "xh"} and rules["external"](rest):
-            decision = decision or "ask"
-if decision:
-    reply = {
-        "hookEventName": "PreToolUse",
-        "permissionDecision": decision,
-        "permissionDecisionReason": reason or "Check this protected operation.",
-    }
-    print(json.dumps({"hookSpecificOutput": reply}))
+            found.append(("ask", "Confirm this HTTP write to an unlisted or unclear host."))
+if found:
+    first_deny_or_ask = max(found, key=lambda item: item[0] == "deny")
+    reply = dict(zip(("permissionDecision", "permissionDecisionReason"), first_deny_or_ask, strict=True))
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", **reply}}))
