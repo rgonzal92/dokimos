@@ -266,11 +266,11 @@ names show together as `[withheld]`. To list every importer, run
 `dokimos map unresolved --source 1 --files --details --reason "target excluded"`.
 These counts cannot tell you how many imports succeeded.
 
-When saved totals differ from the declared Pages and seeded controls, sync adds
-a line such as `Stored index: pages=6 (4 declared in indexed source) locators=9
-(5 seeded from source or tests)`. The extra entries usually come from earlier
-browser runs, saved findings or tests for a route that no indexed source
-declares.
+When the map keeps more Pages than the source declares, or a browser run has
+used a saved locator, sync adds a line such as `Stored totals: pages=6 (4
+declared in indexed source) locators=9 (5 used in a browser)`. Extra Pages
+usually come from earlier browser runs, saved findings or tests for a route that
+no indexed source declares.
 
 Sync lists file and definition counts for the first 20 sources in configuration
 order. Count from 1. The warning list has its own limit. Up to 21 groups fit.

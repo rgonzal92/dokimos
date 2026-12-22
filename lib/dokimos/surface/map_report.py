@@ -15,7 +15,7 @@ from dokimos.core.models import MapQuery
 from dokimos.core.sanitize import evidence_text, fence, shown
 from dokimos.store import codemap_store as store
 from dokimos.store import db
-from dokimos.store.navigation import stored_pages
+from dokimos.store.navigation import stored_totals
 
 _MISMATCH = (
     "This --after value does not match the lookup. Repeat the printed command with every option. "
@@ -155,7 +155,7 @@ def sync_report(conn: sqlite3.Connection, cfg: WorkspaceConfig, stats: store.Syn
     with db.read(conn):
         summary = store.sync_summary(conn, cfg)
         gaps = store.source_gaps(conn, cfg)
-        pages = stored_pages(conn)
+        pages, used = stored_totals(conn)
     counts = msgspec.structs.asdict(stats)
     refreshed = counts.pop("history_refreshed")
     if not counts["knowledge_gaps"]:
@@ -163,10 +163,10 @@ def sync_report(conn: sqlite3.Connection, cfg: WorkspaceConfig, stats: store.Syn
     lines = [" ".join(f"{k}={v}" for k, v in counts.items() if isinstance(v, int))]
     if not stats.publication or stats.publication.generation != summary.generation:
         raise SettingsError("The Source Map changed before the summary was ready. Retry map sync.")
-    if (pages, stats.locators) != (stats.pages, stats.seeded_controls):
+    if pages != stats.pages or used:
         lines.append(
-            f"Stored index: pages={pages} ({stats.pages} declared in indexed source) "
-            f"locators={stats.locators} ({stats.seeded_controls} seeded from source or tests)"
+            f"Stored totals: pages={pages} ({stats.pages} declared in indexed source) "
+            f"locators={stats.locators} ({used} used in a browser)"
         )
     lines.append(f"Generation {summary.generation}")
     if stats.knowledge_gaps:

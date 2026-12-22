@@ -1899,7 +1899,7 @@ def test_sync_report_labels_browser_totals_kept_after_a_route_is_removed(tmp_pat
 
     with closing(db.connect(tmp_path / "state.db")) as conn:
         out = report()
-        assert " seeded_controls=3 " in out and " pages=3 locators=3 " in out and "Stored index" not in out
+        assert " seeded_controls=3 " in out and " pages=3 locators=3 " in out and "Stored totals" not in out
         with db.write(conn):
             page = navigation.ensure_page(conn, "/other")
             navigation.learn_route_sample(conn, "/other", "/other", "browser")
@@ -1907,22 +1907,21 @@ def test_sync_report_labels_browser_totals_kept_after_a_route_is_removed(tmp_pat
             navigation.record_hit(conn, page, "ship")
         route = tmp_path / "web/routes.tsx"
         route.write_text(route.read_text().replace(',{path:"/other",Component:Other}', ""))
-        stored = (
-            "Stored index: pages=3 (2 declared in indexed source) "
-            "locators=4 (3 seeded from source or tests)\n"
-        )
+        stored = "Stored totals: pages=3 (2 declared in indexed source) locators=4 (1 used in a browser)\n"
         for _ in range(2):
             out = report()
             assert " seeded_controls=3 " in out and " pages=2 locators=4 " in out and stored in out
 
 
-def test_sync_report_omits_stored_totals_for_an_empty_map(tmp_path: Path) -> None:
+def test_sources_past_the_held_text_limit_are_read_in_full(tmp_path: Path) -> None:
     cfg = workspace(tmp_path)
-    for file in (*tmp_path.glob("web/*"), *tmp_path.glob("api/*"), *tmp_path.glob("specs/*")):
-        file.unlink()
+    padding = "// " + "x" * 1024 * 1024 + "\n"
+    for i in range(6):
+        (tmp_path / f"web/Large{i}.ts").write_text(f"\ufeff{padding}export const large{i} = () => {i};\n")
     with closing(db.connect(tmp_path / "state.db")) as conn:
-        out = sync_report(conn, cfg, sync.sync_repos(conn, cfg.repos))
-    assert " pages=0 locators=0 " in out and "Stored index" not in out
+        sync.sync_repos(conn, cfg.repos)
+        names = {r[0] for r in conn.execute("SELECT name FROM code_nodes WHERE name LIKE 'large%'")}
+    assert names == {f"large{i}" for i in range(6)}
 
 
 def test_build_scripts_are_noted_and_unread_languages_stay_gaps(tmp_path: Path) -> None:

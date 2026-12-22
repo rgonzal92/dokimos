@@ -18,8 +18,8 @@ Without arguments refresh the map.
    `test_files` and `skipped_unbound` (selectors with no clear page, including those used after a page object
    that Dokimos cannot link to a route). Explain that `seeded_controls` counts eligible controls seeded from source or tests
    and can repeat on unchanged runs. It proves no live use.
-   A `Stored index` line appears when saved totals differ from those. Report both totals with their labels. The extra
-   entries usually come from earlier browser runs, saved findings or tests for undeclared routes.
+   A `Stored totals` line appears when the map keeps Pages that no indexed source declares, or locators that a browser
+   run has used. Report both totals with their labels. Extra Pages usually come from earlier browser runs, saved findings or tests.
    Snapshots can list Intent Locator names. Screenshots capture the live page. healed_locators lists repaired intents after successful use.
    Report the Generation, rejected declarations and counts by source in configuration order. List offline sources and `not indexed` Gaps as Gaps. A `not indexed` Note covers files such as documents and build scripts. Explain omitted sources and show unresolved counts by extension and reason.
    The first 20 sources get summaries. Up to 21 warning groups fit. Beyond that, report the first 20
