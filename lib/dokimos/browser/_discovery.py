@@ -10,7 +10,7 @@ from dokimos.core.sanitize import evidence_text, fence
 
 _FIELDS = re.compile(r"^\s*(?:f\d+)?e\d+ (searchbox|textbox|combobox) (.*?)(?: \[|$)")
 _REGIONS = r"""() => {
- const rows=[];
+ const rows=[], positions=new Map();
  const visible=e=>e.checkVisibility({visibilityProperty:true}) && e.getClientRects().length;
  if(Array.from(document.querySelectorAll('canvas')).some(visible))
    rows.push('Canvas content not observable from accessible text. Check the original screenshot.');
@@ -28,10 +28,12 @@ _REGIONS = r"""() => {
        rows.push(name(e)+' opens '+(panel.getAttribute('role')||panel.localName)+' '+name(panel));
    }
    if(e.matches('button,[role=button]')){
-     for(let p=e;p;p=p.parentElement)
-       if(['fixed','sticky'].includes(getComputedStyle(p).position)){
+     for(let p=e;p;p=p.parentElement){
+       if(!positions.has(p)) positions.set(p,getComputedStyle(p).position);
+       if(['fixed','sticky'].includes(positions.get(p))){
          rows.push('Fixed region '+name(e)); break;
        }
+     }
    }
    if(e.matches(validation)
       && !e.matches('button,input,textarea,select,[contenteditable]') && e.innerText?.trim())

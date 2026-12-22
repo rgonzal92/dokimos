@@ -10,7 +10,7 @@ from playwright.async_api import ElementHandle, Error, Frame, JSHandle, Locator,
 
 from dokimos.browser._act import validate_find
 from dokimos.browser._discovery import Discovery, panel
-from dokimos.browser._field_state import FILL_PROBE, FieldPin
+from dokimos.browser._field_state import FILL_PROBE, FieldPin, check_probes
 from dokimos.browser._refs import FIELDS, PASSIVE, Identities, absence, disposed, ref_hint
 from dokimos.core.config import FieldRule
 from dokimos.core.models import (
@@ -45,7 +45,7 @@ class Snapshot:
         self.page, self._generations = page, generations
         self._scrolls = 0
         self._fill_run: str | None = None
-        self._fills: list[JSHandle] = []
+        self._fills: list[tuple[Frame, JSHandle]] = []
         self._pin: FieldPin | None = None
         self._delivered: set[str] = set()
         self._cleanup: set[asyncio.Task[None]] = set()
@@ -137,9 +137,9 @@ class Snapshot:
                         self._documents[frame] = await frame.evaluate_handle("document")
                     probe = await element.evaluate_handle(FILL_PROBE, [value, PRIVATE.pattern])
                     if await probe.evaluate("probe => probe !== null"):
-                        self._fills.append(probe)
+                        self._fills.append((frame, probe))
                         if len(self._fills) > 20:
-                            await self._fills.pop(0).dispose()
+                            await self._fills.pop(0)[1].dispose()
                     else:
                         await probe.dispose()
             else:
@@ -150,15 +150,17 @@ class Snapshot:
         await self._identity.enter(self.page, raw, value, write)
 
     async def check_fill(self, target: Locator, check: str) -> bool:
-        with suppress(Error):
-            async with disposed(await target.element_handle(timeout=500)) as element:
-                for probe in reversed(self._fills):
-                    with suppress(Error):
-                        result = await element.evaluate(
-                            "(el, [probe, check]) => probe(el, check)", [probe, check]
-                        )
-                        if result is not None:
-                            return bool(result)
+        if self._fills:
+            with suppress(Error):
+                async with disposed(await target.element_handle(timeout=500)) as element:
+                    recent = [probe for _, probe in self._fills[-1:]]
+                    result = await check_probes(element, recent, check)
+                    if result is None and len(self._fills) > 1:
+                        frame = await element.owner_frame()
+                        older = [probe for owner, probe in reversed(self._fills[:-1]) if owner is frame]
+                        result = await check_probes(element, older, check)
+                    if result is not None:
+                        return bool(result)
         raise ValueError("UI check unavailable. Fill this control in the current run first.")
 
     def _schedule_dispose(self, handle: JSHandle | FieldPin) -> None:
@@ -171,7 +173,7 @@ class Snapshot:
         task.add_done_callback(self._cleanup.discard)
 
     def _clear_fills(self) -> None:
-        for probe in self._fills:
+        for _, probe in self._fills:
             self._schedule_dispose(probe)
         self._fills.clear()
 

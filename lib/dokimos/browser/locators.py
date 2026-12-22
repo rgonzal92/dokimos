@@ -122,7 +122,7 @@ async def _resolve(
         element, role, name = resolved
         if not checking and await element.count() != 1:
             raise ValueError("Stale reference (element unavailable). Take a new snapshot.")
-        chain = "" if checking or view.main_ref(target) else await _owner_chain(element)
+        chain = "" if checking or not page_id or view.main_ref(target) else await _owner_chain(element)
         return element, None, False, (role, name), chain
     root = await view.search_root(scope)
     if checking and isinstance(root, Element) and await root.count() != 1:
@@ -131,7 +131,7 @@ async def _resolve(
         chain = "" if scope else await _default_chain(view.page, conn, page_id, step)
         element = await _explicit(root if scope else _frame(view.page, chain), target, step)
         info = named_role(target) if opt_str(step.save_as) else None
-        if scope and not checking:
+        if scope and page_id and not checking:
             chain = await _owner_chain(element)
         return element, None, False, info, chain
     cached = None if ":" in target or scope or not page_id else nav.get_locator(conn, page_id, target)
