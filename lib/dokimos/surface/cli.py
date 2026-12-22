@@ -191,6 +191,17 @@ def _knowledge(args: argparse.Namespace, cfg: WorkspaceConfig) -> int:
     return 0
 
 
+_SYNC_HELP = (
+    "Hash eligible local sources and reuse unchanged parses. Both modes skip node_modules. "
+    "Aliases use local tsconfig.json or jsconfig.json. Git omits ignored untracked targets. "
+    "Unmapped package imports are external. Local re-exports can warn. "
+    "Warnings are unresolved links plus alias failures. "
+    "skipped_unbound counts test selectors with no clear page, including those used after "
+    "a page object that Dokimos cannot link to a route. "
+    "30-day File Changes use saved Git history on unchanged syncs. Check its age and availability."
+)
+
+
 def _parser(prog: str, *, auth_only: bool) -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
     parser = argparse.ArgumentParser(prog=prog)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -221,13 +232,7 @@ def _parser(prog: str, *, auth_only: bool) -> tuple[argparse.ArgumentParser, arg
     sync = mapping.add_parser(
         "sync",
         help="Refresh changed files",
-        description=(
-            "Hash eligible local sources and reuse unchanged parses. Both modes skip node_modules. "
-            "Aliases use local tsconfig.json or jsconfig.json. Git omits ignored untracked targets. "
-            "Unmapped package imports are external. Local re-exports can warn. "
-            "Warnings are unresolved links plus alias failures. "
-            "30-day File Changes use saved Git history on unchanged syncs. Check its age and availability."
-        ),
+        description=_SYNC_HELP,
     )
     sync.add_argument(
         "--full", action="store_true", help="Reparse all eligible files and refresh Git history"

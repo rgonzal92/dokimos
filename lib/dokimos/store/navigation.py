@@ -100,6 +100,11 @@ def learn_route_sample(conn: sqlite3.Connection, route: str, sample: str, source
         )
 
 
+def stored_pages(conn: sqlite3.Connection) -> int:
+    """Count every saved Page, including ones no current route declares."""
+    return int(conn.execute("SELECT count(*) FROM pages").fetchone()[0])
+
+
 def page_frame(conn: sqlite3.Connection, page_id: int) -> str:
     row = conn.execute("SELECT frame_chain FROM pages WHERE page_id=?", (page_id,)).fetchone()
     return row[0] if row else ""

@@ -46,7 +46,7 @@ def _extension(name: str) -> str:
     ext = os.path.splitext(name)[1][1:].lower()
     if name.lower() == ".gitignore":
         return "gitignore"
-    if ext in NON_CODE or ext in {"mts", "cts", "mjs", "cjs", "java", "py", "go", "rs", "vue", "sh", "sql"}:
+    if ext in NON_CODE or ext in {"java", "py", "go", "rs", "vue", "sql"}:
         return ext
     return "other" if ext else "extensionless"
 

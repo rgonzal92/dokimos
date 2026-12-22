@@ -15,6 +15,7 @@ from dokimos.core.models import MapQuery
 from dokimos.core.sanitize import evidence_text, fence, shown
 from dokimos.store import codemap_store as store
 from dokimos.store import db
+from dokimos.store.navigation import stored_pages
 
 _MISMATCH = (
     "This --after value does not match the lookup. Repeat the printed command with every option. "
@@ -30,23 +31,7 @@ def unresolved_report(conn: sqlite3.Connection, cfg: WorkspaceConfig, query: Map
     if not query.files:
         rows = _breakdown(entries, source)
         return fence("\n".join(rows), max_lines=len(rows), max_chars=30000)
-    rows = []
-    for (ext, kind, label), group in groupby(entries, key=lambda e: (e.ext, e.kind, e.reason)):
-        if query.reason is not None and query.reason != label:
-            continue
-        hidden = withheld = 0
-        for item in group:
-            if ":" in item.path or shown(item.path) == "[withheld]" or evidence_text(item.path) != item.path:
-                hidden += 1
-                withheld += item.count
-            elif query.details:
-                for target in item.targets:
-                    rows.append(f"{ext} {kind}=1 ({label}) {item.path} -> {target}")
-            else:
-                rows.append(f"{ext} {kind}={item.count} ({label}) {item.path}")
-        if hidden:
-            rows.append(f"{ext} {kind}={withheld} ({label}) [withheld] files={hidden}")
-
+    rows, assets = _file_rows(entries, query)
     heading = f"Source {source} · warnings by file"
     command = f"map unresolved --source {source} --files"
     if query.details:
@@ -55,6 +40,9 @@ def unresolved_report(conn: sqlite3.Connection, cfg: WorkspaceConfig, query: Map
     if query.reason:
         heading += f"\n{query.reason} — {store.REASONS[query.reason]}"
         command += f' --reason "{query.reason}"'
+    if assets:
+        noun, them = ("import", "it") if assets == 1 else ("imports", "them")
+        heading += f'\nLeft out {assets} asset {noun}. To list {them}, add --reason "asset import".'
     digest = db.fingerprint(generation, source, repos[source - 1], query.reason, query.details, rows)
 
     def cursor(index: int) -> str:
@@ -89,6 +77,31 @@ def unresolved_report(conn: sqlite3.Connection, cfg: WorkspaceConfig, query: Map
     if end < len(rows):
         page.append(footer(end))
     return fence("\n".join(page), max_lines=55)
+
+
+def _file_rows(entries: tuple[store.WarningEntry, ...], query: MapQuery) -> tuple[list[str], int]:
+    """Return display-safe rows and the number of asset imports left out of them."""
+    rows = []
+    assets = 0
+    for (ext, kind, label), group in groupby(entries, key=lambda e: (e.ext, e.kind, e.reason)):
+        if query.reason is not None and query.reason != label:
+            continue
+        if query.reason is None and label == "asset import":
+            assets += sum(item.count for item in group)
+            continue
+        hidden = withheld = 0
+        for item in group:
+            if ":" in item.path or shown(item.path) == "[withheld]" or evidence_text(item.path) != item.path:
+                hidden += 1
+                withheld += item.count
+            elif query.details:
+                for target in item.targets:
+                    rows.append(f"{ext} {kind}=1 ({label}) {item.path} -> {target}")
+            else:
+                rows.append(f"{ext} {kind}={item.count} ({label}) {item.path}")
+        if hidden:
+            rows.append(f"{ext} {kind}={withheld} ({label}) [withheld] files={hidden}")
+    return rows, assets
 
 
 def _breakdown(entries: tuple[store.WarningEntry, ...], source: int | None = None) -> list[str]:
@@ -142,6 +155,7 @@ def sync_report(conn: sqlite3.Connection, cfg: WorkspaceConfig, stats: store.Syn
     with db.read(conn):
         summary = store.sync_summary(conn, cfg)
         gaps = store.source_gaps(conn, cfg)
+        pages = stored_pages(conn)
     counts = msgspec.structs.asdict(stats)
     refreshed = counts.pop("history_refreshed")
     if not counts["knowledge_gaps"]:
@@ -149,6 +163,11 @@ def sync_report(conn: sqlite3.Connection, cfg: WorkspaceConfig, stats: store.Syn
     lines = [" ".join(f"{k}={v}" for k, v in counts.items() if isinstance(v, int))]
     if not stats.publication or stats.publication.generation != summary.generation:
         raise SettingsError("The Source Map changed before the summary was ready. Retry map sync.")
+    if (pages, stats.locators) != (stats.pages, stats.seeded_controls):
+        lines.append(
+            f"Stored index: pages={pages} ({stats.pages} declared in indexed source) "
+            f"locators={stats.locators} ({stats.seeded_controls} seeded from source or tests)"
+        )
     lines.append(f"Generation {summary.generation}")
     if stats.knowledge_gaps:
         for key, reason in summary.gaps[:5]:

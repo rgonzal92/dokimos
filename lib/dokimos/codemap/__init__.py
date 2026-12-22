@@ -6,7 +6,10 @@ from dokimos import __version__
 from dokimos.core.build import running_build
 
 NON_CODE = frozenset(
-    "yaml yml md html csv xml txt gitignore csproj props wxs css scss ico jpg jpeg webp gif".split()
+    (
+        "yaml yml md html csv xml txt gitignore csproj props wxs css scss ico jpg jpeg webp gif "
+        "mts cts mjs cjs sh"
+    ).split()
 )
 
 
