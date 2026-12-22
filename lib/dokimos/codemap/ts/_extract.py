@@ -11,7 +11,6 @@ from dokimos.codemap.ts._modules import (
     LITERAL_IMPORT,
     Bindings,
     client_argument,
-    describe_root,
     dynamic_name,
     expression_value,
     gql_literal,
@@ -51,17 +50,9 @@ _DECL_KINDS = (
 ).split()
 
 
-def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]:
+def extract_root(root: SgNode, bindings: Bindings) -> list[Symbol]:
     result: list[Symbol] = []
     owners: dict[int, Symbol] = {}
-    if bindings is None:
-        info = describe_root(root, root.text())
-        bindings = Bindings(
-            imports={key: mod + "#" + name for key, (mod, name) in info.imports.items()},
-            exports=info.local_exports(),
-            documents=info.documents,
-            routes=info.routes,
-        )
     imports = bindings.imports
 
     def reference_to(owner: Symbol, handle: str, ref: str, kind: str = "render") -> None:
@@ -316,8 +307,12 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
                 or called in behavior.STORAGE_READ | behavior.STORAGE_WRITE | {"fetch"}
                 or called.startswith("axios.")
             ):
+
+                def scoped(name: str) -> str:
+                    return scoped_fast(name, scope_blocks)
+
                 fact = behavior.called(
-                    node, owner, imports, declared, lambda: format_when(cond_parts), scopes, bindings.bases
+                    node, owner, imports, declared, lambda: format_when(cond_parts), scoped, bindings.bases
                 )
                 if fact and called in behavior.STORAGE_READ and fact.subject != "?":
                     owner.refs.append(("storage_key", fact.subject))
@@ -400,7 +395,7 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
 
         elif kind == "return_statement":
             if has_owner and len(ch := node.children()) > 1:
-                if _ROLE_CHECK.search(ch[1].text()) and behavior.unwrap(ch[1]).kind() == "binary_expression":
+                if behavior.unwrap(ch[1]).kind() == "binary_expression" and _ROLE_CHECK.search(ch[1].text()):
                     add_condition(owner, behavior.unwrap(ch[1]))
                 res_expr = behavior.expression(ch[1], issues=owner.issues)
                 if res_expr != "?":
@@ -409,7 +404,7 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
 
         elif kind == "arrow_function":
             body = node.field("body")
-            if has_owner and body and _ROLE_CHECK.search(body.text()) and body.kind() == "binary_expression":
+            if has_owner and body and body.kind() == "binary_expression" and _ROLE_CHECK.search(body.text()):
                 add_condition(owner, body)
 
         elif kind == "throw_statement":

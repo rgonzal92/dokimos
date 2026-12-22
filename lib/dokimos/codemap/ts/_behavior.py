@@ -216,14 +216,6 @@ def conditions(node: SgNode, owner: SgNode | None) -> str:
     return result if len(result) <= 240 else "?"
 
 
-def scoped(node: SgNode, name: str, scopes: dict[str, dict[int, str]]) -> str:
-    if name in scopes:
-        for parent in node.ancestors():
-            if (key_idx := parent.range().start.index) in scopes[name]:
-                return scopes[name][key_idx]
-    return name
-
-
 def _setting(node: SgNode, name: str, guard: str) -> Effect | None:
     if name in STORAGE_WRITE and node.inside(pattern="$PAGE.addInitScript($$$)"):
         return None
@@ -245,11 +237,11 @@ def called(
     imports: dict[str, str],
     local: set[str],
     when: str | Callable[[], str],
-    scopes: dict[str, dict[int, str]],
+    scoped: Callable[[str], str],
     bases: dict[str, str],
 ) -> Effect | None:
     fn = node.field("function")
-    name = scoped(node, fn.text(), scopes) if fn else ""
+    name = scoped(fn.text()) if fn else ""
     line = node.range().start.line + 1
     if name in READ | WRITE:
         return _setting(node, name, when() if callable(when) else when)
@@ -262,7 +254,7 @@ def called(
                 args[0].kind() == "template_string"
                 and (prefix := re.fullmatch(r"\$\{(\w+\.\w+)\}(/.+)", path))
                 and prefix[1] in bases
-                and scoped(node, prefix[1].split(".")[0], scopes)
+                and scoped(prefix[1].split(".")[0])
             ):
                 path = bases[prefix[1]] + prefix[2]
                 item.issues.append("Request path inferred from store field, base URL unverified")

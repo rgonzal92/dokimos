@@ -257,11 +257,12 @@ def _receiver(root: SgNode, b: Bindings, components: dict[str, Symbol]) -> None:
 def annotate(symbols: list[Symbol], root: SgNode, b: Bindings, path: str) -> list[Symbol]:
     if not b.configs and not any(s.kind == "route" and s.inputs for s in symbols):
         return symbols
-    if path == "vite.config.ts" and (server := _server(root, b)):
+    if b.configs and path == "vite.config.ts" and (server := _server(root, b)):
         symbols.append(Symbol("frame", "origin", server.line, frame=server))
     components = {s.name: s for s in symbols if s.kind == "component"}
     if components:
         _receiver(root, b, components)
+    if components and b.configs:
         for fn in root.find_all(kind="function_declaration"):
             if (
                 (name := fn.field("name"))

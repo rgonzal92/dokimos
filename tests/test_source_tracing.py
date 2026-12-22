@@ -1244,12 +1244,18 @@ def test_floe_permission_patterns(tmp_path: Path) -> None:
         web,
         "routes.tsx",
         "const routes=[{path:'/drift',element:<Drift/>}]; function Drift({level}){"
-        "if(!hasViewPermission(level) || !hasReadPermission(level)) return null; return <div/>}",
+        "if(!hasViewPermission(level) || !hasReadPermission(level)) return null;"
+        "if(!hasAccess`view`) return null; return <div/>}",
     )
     with closing(db.connect(tmp_path / "state.db")) as conn:
         sync_repos(conn, cfg.repos)
         assert "permission unverified" not in explain(conn, cfg, "/drift")
-        for pattern, count in [("has*Permission", 2), ("hasViewPermission", 1), ("other*", 0)]:
+        for pattern, count in [
+            ("has*Permission", 2),
+            ("hasViewPermission", 1),
+            ("hasAccess", 1),
+            ("other*", 0),
+        ]:
             conf.write_text(original + f'\n[map]\npermission_helpers=["{pattern}"]\n')
             out = explain(conn, load_config(conf), "/drift")
             assert ("permission unverified" in out) == bool(count), out

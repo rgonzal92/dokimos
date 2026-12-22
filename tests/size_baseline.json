@@ -41,11 +41,11 @@
   "lines": 43
  },
  "lib/dokimos/codemap/ts/_extract.py": {
-  "lines": 542
+  "lines": 537
  },
  "lib/dokimos/codemap/ts/_extract.py::extract_root": {
-  "complexity": 25,
-  "lines": 92
+  "complexity": 24,
+  "lines": 84
  },
  "lib/dokimos/codemap/ts/_extract.py::extract_root.walk": {
   "complexity": 81,
@@ -64,8 +64,8 @@
   "lines": 51
  },
  "lib/dokimos/codemap/ts/_modules.py::describe_root": {
-  "complexity": 56,
-  "lines": 156
+  "complexity": 55,
+  "lines": 154
  },
  "lib/dokimos/codemap/ts/_projects.py::Projects._find_owner": {
   "complexity": 12

@@ -175,9 +175,9 @@ def computed(call: SgNode, constants: Constants) -> bool:
         return False
     for _ in range(8):
         node = _bare(node)
-        if node and node.kind() == "identifier":
-            node = constant(node, constants)
-        if not node:
+        if node and node.kind() != "identifier":
+            break
+        if not node or not (node := constant(node, constants)):
             return True
     text = node.text()
     literal = node.kind() == "string" or node.kind() == "template_string" and "${" not in text

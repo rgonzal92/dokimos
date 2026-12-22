@@ -72,8 +72,10 @@ def _hits(run: Run, terms: set[str], *, primary: bool) -> set[int]:
 
 def _control_leads(run: Run, terms: set[str]) -> list[str]:
     needles = [{t, *_SPELLINGS.get(t, ())} for t in terms]
-    rows = run.conn.execute("""SELECT route_pattern,intent,test_id,aria_name FROM pages p
-        CROSS JOIN locator_cache l ON l.page_id=p.page_id ORDER BY route_pattern,intent LIMIT 5001""")
+    sql = """SELECT route_pattern,intent,test_id,aria_name FROM pages p
+        CROSS JOIN locator_cache l ON l.page_id=p.page_id ORDER BY route_pattern,intent LIMIT 5001"""
+    rows = run.conn.execute(sql)
+    pages: list[str] | None = None
     result: list[str] = []
     for i, (path, intent, test_id, label) in enumerate(rows):
         if i == 5000:
@@ -84,19 +86,17 @@ def _control_leads(run: Run, terms: set[str]) -> list[str]:
         if all(any(n in hay for n in group) for group in needles) and terms <= store.words(raw):
             result.append(safe(declared_page_route(path)) + " Intent Locator, effects unknown")
             if ":" in path:
-                result.extend(_compatible_pages(run, path))
+                if pages is None:
+                    page_sql = "SELECT route_pattern FROM pages ORDER BY route_pattern LIMIT 2000"
+                    pages = [p for (p,) in run.conn.execute(page_sql)]
+                result.extend(
+                    safe(declared_page_route(other)) + " parameter-compatible only"
+                    for other in pages
+                    if other != path and compatible_route(path, other)
+                )
         if len(result) >= 5:
             break
     return result
-
-
-def _compatible_pages(run: Run, path: str) -> list[str]:
-    pages = run.conn.execute("SELECT route_pattern FROM pages ORDER BY route_pattern LIMIT 2000")
-    return [
-        safe(declared_page_route(other)) + " parameter-compatible only"
-        for (other,) in pages
-        if other != path and compatible_route(path, other)
-    ]
 
 
 class _Ancestors:
