@@ -4,12 +4,14 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
+from blake3 import blake3
 
 from dokimos.codemap import csharp
 from dokimos.codemap.sync import sync_repos
+from dokimos.store import codemap_store as store
 from dokimos.store import db
 from dokimos.surface.map_report import sync_report
-from sample_code import workspace
+from sample_code import sync_peak, workspace
 
 
 @pytest.mark.parametrize("shape", ["record", "record struct"])
@@ -156,3 +158,38 @@ def test_floe_excluded_sources(tmp_path: Path) -> None:
             assert [
                 (r[0]) for r in conn.execute("SELECT name FROM code_nodes WHERE name IN ('Lake','Frost')")
             ] == ["Lake"]
+
+
+def test_full_sync_memory_stays_below_the_csharp_source_size(tmp_path: Path) -> None:
+    workspace(tmp_path / "warm")
+    workspace(tmp_path / "app")
+    body = "".join(f"  total = total + Scale(total, {n}) * (total - {n});\n" for n in range(600))
+    for i in range(400):
+        source = f"class Drift{i} {{ private int Melt(int total) {{\n{body}  return total; }} }}"
+        (tmp_path / f"app/api/Drift{i}.cs").write_text(source)
+    parsed, peak = sync_peak(tmp_path / "app", tmp_path / "warm")
+    # Holding only the raw text would already use this much. Held syntax trees use far more.
+    assert parsed > 400 and peak < 400 * len(body)
+
+
+@pytest.mark.parametrize("change", ["edited", "linked", "removed"])
+def test_split_root_changed_before_its_second_read_is_detected(tmp_path: Path, change: str) -> None:
+    sources = {
+        "Mark.cs": b"[ExtendObjectType(OperationTypeNames.Query)] partial class Floe {}",
+        "Read.cs": b"partial class Floe { public int GetDrift()=>1; }",
+    }
+    files = csharp.Sources(tmp_path, {})
+    for name, data in sources.items():
+        (tmp_path / name).write_bytes(data)
+        files.add(name, blake3(data).hexdigest(), data)
+    file = tmp_path / "Read.cs"
+    if change == "edited":
+        file.write_text("partial class Floe { public int GetGale()=>1; }")
+    else:
+        file.rename(tmp_path / "moved")
+        if change == "linked":
+            file.symlink_to("moved")
+    batch = store.SyncBatch(())
+    with pytest.raises(store.MapChanged, match="Map inputs changed"):
+        files.finish(batch, "api", {})
+    assert not [s.name for f in batch.changes for s in f.symbols if s.kind == "resolver"]

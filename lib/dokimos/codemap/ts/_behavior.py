@@ -136,6 +136,18 @@ def guard_parts(node: SgNode, issues: list[str]) -> tuple[dict[SgNode | None, st
     return {node.field("consequence"): text, node.field("alternative"): f"!({text})"}, members
 
 
+def single_guards(symbols: list[Symbol]) -> list[Symbol]:
+    """Keep each guard with no effect once per file. A repeat marks the first one ambiguous."""
+    kept: list[Symbol] = []
+    sites: dict[str, Symbol] = {}
+    for item in symbols:
+        if item.kind == "guard_site" and (first := sites.setdefault(item.name, item)) is not item:
+            first.ambiguous = True
+        else:
+            kept.append(item)
+    return kept
+
+
 def direct_exit(node: SgNode) -> bool:
     # A callback's exit cannot stop the enclosing render; only compound statements can hold exits.
     kind = node.kind()

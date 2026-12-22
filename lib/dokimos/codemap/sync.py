@@ -33,6 +33,7 @@ SUFFIXES = {".ts", ".tsx", ".js", ".jsx", ".cs", ".graphql", ".gql"}
 _TS_SUFFIXES = frozenset({".ts", ".tsx", ".js", ".jsx"})
 ASSETS = {".json", ".svg", ".png"}
 _RACY_WINDOW_NS = 2_000_000_000
+_MAX_HELD_TEXT_BYTES = 4 * 1024 * 1024
 
 
 def _parallel_map[K, V](items: list[K], fn: Callable[[K], V]) -> list[V]:
@@ -202,6 +203,33 @@ def _history(
     return churn, history, refresh_history
 
 
+def _queue_modules(
+    batch: store.SyncBatch,
+    repo: str,
+    extracted: ts.RepoExtraction,
+    cached: LazyModules,
+    digests: dict[str, str],
+    legacy: bool,
+) -> set[str]:
+    """Hand one source's facts to the batch and return the reused paths, so nothing else keeps them alive."""
+    batch.reused += len(extracted.reused)
+    for path in extracted.reused:
+        if path in extracted.updated or (legacy and path in extracted.interfaces):
+            batch.module_updates[repo, path] = msgspec.json.encode(extracted.interfaces[path]).decode()
+    for path, symbols in extracted.symbols.items():
+        batch.limitations[repo, path] = extracted.limitations[path]
+        mod = extracted.interfaces[path]
+        prior = cached.get(path)
+        if mod.aliases or mod.errors or (prior and (prior.aliases or prior.errors)):
+            batch.delta_alias_clean = False
+        module_json = msgspec.json.encode(mod).decode()
+        lang = os.path.splitext(path)[1][1:]
+        batch.changes.append(
+            store.FileExtract(repo, path, digests[path], lang, symbols, module_json=module_json)
+        )
+    return extracted.reused
+
+
 def sync_repos(
     conn: sqlite3.Connection,
     repos: tuple[Repo, ...],
@@ -280,12 +308,13 @@ def sync_repos(
         settings: dict[str, bytes] = {}
         repo_configs: list[tuple[str, str]] = []
         assets: set[str] = set()
-        ts_changed: dict[str, str] = {}
+        ts_changed: dict[str, str | None] = {}
+        held = 0
         ts_unchanged: list[str] = []
         ts_digests: dict[str, str] = {}
         specs: dict[str, store.SpecStats | None] = {}
 
-        cs_files: dict[str, tuple[str, bytes | None]] = {}
+        cs_files = csharp.Sources(root, store.csharp_index(conn, repo.id))
         for path, file, info in _scan_repo(root, tracked, repo, unsupported):
             cur_stat = (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
             versions[file] = cur_stat
@@ -322,17 +351,16 @@ def sync_repos(
                 ts_digests[path] = digest
                 continue
             if ext == ".cs":
-                cs_files[path] = (digest, None if same else file_data)
+                cs_files.add(path, digest, None if same else file_data)
                 continue
             if ext in _TS_SUFFIXES:
                 ts_digests[path] = digest
                 if same and (cached_meta is not None or (repo_cached is not None and path in repo_cached)):
                     ts_unchanged.append(path)
                 else:
-                    if file_data is None:
-                        with open(file, "rb") as stream:
-                            file_data = stream.read()
-                    ts_changed[path] = file_data.decode("utf-8-sig", errors="replace")
+                    ts_changed[path] = None
+                    if file_data is not None and (held := held + len(file_data)) <= _MAX_HELD_TEXT_BYTES:
+                        ts_changed[path] = file_data.decode("utf-8-sig", errors="replace")
                 continue
             if same:
                 del old[repo.id, path]
@@ -343,9 +371,7 @@ def sync_repos(
                     file_data = stream.read()
             symbols, _, _ = parse_file(path, repo.role, file_data.decode("utf-8-sig", errors="replace"))
             batch.changes.append(store.FileExtract(repo.id, path, digest, ext[1:], symbols))
-        csharp.sync(
-            batch, repo.id, root, cs_files, store.csharp_index(conn, repo.id) if cs_files else {}, old
-        )
+        cs_files.finish(batch, repo.id, old)
         for spec in pwtest.sync(batch, repo.id, specs, ts_digests, settings, root):
             del old[repo.id, spec]
         batch.file_stats[repo.id] = (scan_start_ns, repo_stats)
@@ -362,8 +388,15 @@ def sync_repos(
             recorded[candidate] = probes[target]
             return probes[target]
 
-        def read_source(p: str, base: Path = root) -> str:
-            return (base / p).read_bytes().decode("utf-8-sig", errors="replace")
+        def read_source(
+            p: str,
+            base: Path = root,
+            digests: dict[str, str] = ts_digests,
+            texts: dict[str, str | None] = ts_changed,
+        ) -> str:
+            if (text := texts.get(p)) is not None:
+                return text
+            return _files.read_again(base / p, digests[p]).decode("utf-8-sig", errors="replace")
 
         cfg_fp = db.fingerprint(repo_configs)
         same_env = False
@@ -396,35 +429,30 @@ def sync_repos(
                 if path in repo_cached:
                     still_unchanged.append(path)
                 else:
-                    ts_changed[path] = read_source(path)
+                    ts_changed[path] = None
                     same_env = False
             ts_unchanged = still_unchanged
 
-        extracted = ts.analyze_repo(
-            ts_changed, ts_unchanged, settings, assets, repo_cached, read_source, excluded, same_env=same_env
+        reused = _queue_modules(
+            batch,
+            repo.id,
+            ts.analyze_repo(
+                ts_changed,
+                ts_unchanged,
+                settings,
+                assets,
+                repo_cached,
+                read_source,
+                excluded,
+                same_env=same_env,
+            ),
+            repo_cached,
+            ts_digests,
+            cursor.legacy_interfaces,
         )
-        batch.ts_cache[repo.id] = (cfg_fp, len(ts_digests), repo_probes)
-        for path in extracted.reused:
+        for path in reused:
             del old[repo.id, path]
-            batch.reused += 1
-            if path in extracted.updated or (cursor.legacy_interfaces and path in extracted.interfaces):
-                batch.module_updates[repo.id, path] = msgspec.json.encode(extracted.interfaces[path]).decode()
-        for path, symbols in extracted.symbols.items():
-            batch.limitations[repo.id, path] = extracted.limitations[path]
-            mod = extracted.interfaces[path]
-            prior_mod = repo_cached.get(path)
-            if mod.aliases or mod.errors or (prior_mod and (prior_mod.aliases or prior_mod.errors)):
-                batch.delta_alias_clean = False
-            batch.changes.append(
-                store.FileExtract(
-                    repo.id,
-                    path,
-                    ts_digests[path],
-                    os.path.splitext(path)[1][1:],
-                    symbols,
-                    module_json=msgspec.json.encode(mod).decode(),
-                )
-            )
+        batch.ts_cache[repo.id] = (cfg_fp, len(ts_digests), repo_probes)
     batch.probes = sorted(str(file) for file, present in probes.items() if present)
     batch.deleted_files = tuple(old)
     plan = store.prepare_sync(conn, cursor, batch, env=env)

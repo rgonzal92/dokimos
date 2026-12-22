@@ -552,4 +552,4 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
             if symbol.kind != "unresolved":
                 symbol.issues.append(bindings.project_error)
     controls.finish()
-    return result + labels.texts
+    return behavior.single_guards(result) + labels.texts

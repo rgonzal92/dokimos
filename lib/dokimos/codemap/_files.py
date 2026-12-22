@@ -4,12 +4,29 @@ import os
 import stat
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator
+from pathlib import Path
+
+from blake3 import blake3
 
 from dokimos.codemap import ts
+from dokimos.core.files import regular_file
+from dokimos.store.codemap_store import MapChanged
 
 ALWAYS_SKIP = frozenset({".git", ".dokimos", "node_modules"})
 BUILD_SKIP = frozenset({"dist", "build", "bin", "obj", ".venv"})
 BUILD_ENTRIES = 10_000
+
+
+def read_again(file: Path, digest: str) -> bytes:
+    """Read a file already hashed in this sync, so callers need not hold its text. Never follows links."""
+    try:
+        with regular_file(file) as fd, os.fdopen(fd, "rb", closefd=False) as stream:
+            data = stream.read()
+    except (OSError, ValueError) as exc:
+        raise MapChanged("Map inputs changed") from exc
+    if blake3(data).hexdigest() != digest:
+        raise MapChanged("Map inputs changed")
+    return data
 
 
 def in_build_folder(path: str) -> bool:

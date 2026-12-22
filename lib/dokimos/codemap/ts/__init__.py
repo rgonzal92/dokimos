@@ -1,6 +1,6 @@
 """Deep in-process JS/TS Source Map analyzer. Parses each changed file once."""
 
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from hashlib import sha256
 
 import msgspec
@@ -89,7 +89,7 @@ _MAX_AST_CACHE_BYTES = 256 * 1024
 
 
 def analyze_repo(
-    changed_sources: Mapping[str, str],
+    changed_paths: Collection[str],
     unchanged_paths: Iterable[str],
     configs: dict[str, bytes],
     assets: set[str],
@@ -103,8 +103,9 @@ def analyze_repo(
     changed_mods: dict[str, Module] = {}
     roots: dict[str, SgNode] = {}
     cached_bytes = 0
-    interfaces_unchanged = same_env and len(changed_sources) > 0
-    for path, source in changed_sources.items():
+    interfaces_unchanged = same_env and len(changed_paths) > 0
+    for path in changed_paths:
+        source = read_source(path)
         root = SgRoot(source, "tsx").root()
         mod = describe_root(root, source)
         changed_mods[path] = mod
@@ -122,7 +123,7 @@ def analyze_repo(
         and len(all_paths) == len(cached_interfaces)
         and all(path in cached_interfaces for path in all_paths)
     )
-    skip_unchanged_bind = same_set and (not changed_sources or interfaces_unchanged)
+    skip_unchanged_bind = same_set and (not changed_paths or interfaces_unchanged)
 
     symbols: dict[str, list[Symbol]] = {}
     reused: set[str] = set()
@@ -135,7 +136,7 @@ def analyze_repo(
     view: Mapping[str, Module]
     if skip_unchanged_bind:
         reused.update(unchanged_list)
-        if not changed_sources:
+        if not changed_paths:
             return result
         view = _ModuleView(all_paths, modules, cached_interfaces)
     else:
@@ -147,21 +148,19 @@ def analyze_repo(
         view = modules
     resolver = Resolver(Projects(configs, view, assets, excluded), view)
     for path, mod in modules.items():
-        is_changed = path in changed_sources
+        is_changed = path in changed_paths
         prev_aliases, prev_errors, prev_sig = mod.aliases, mod.errors, mod.signature
         binding = resolver.bind(path)
         aliases[path] = mod.aliases = binding.aliases
         errors[path] = mod.errors = binding.errors
         digest = _binding_signature(binding)
-        parsed = roots.pop(path, None)
         if not is_changed and digest == prev_sig:
             reused.add(path)
             if mod.aliases != prev_aliases or mod.errors != prev_errors:
                 updated.add(path)
             continue
         mod.signature = digest
-        if parsed is None:
-            parsed = SgRoot(changed_sources[path] if is_changed else read_source(path), "tsx").root()
+        parsed = roots.pop(path, None) or SgRoot(read_source(path), "tsx").root()
         result.limitations[path] = binding.project_error, bool(parsed.find(kind="ERROR"))
         symbols[path] = _frames.annotate(extract_root(parsed, binding), parsed, binding, path)
     return result
