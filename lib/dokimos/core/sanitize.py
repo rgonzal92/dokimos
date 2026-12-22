@@ -7,15 +7,16 @@ from dokimos.core.models import Effect, Locator, Symbol
 
 _CONTROL = re.compile(
     r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u00ad\u034f\u061c\u180e\u200b-\u200f"
-    r"\u202a-\u202e\u2060-\u206f\ufeff\U000e0000-\U000e007f]"
+    r"\u202a-\u202e\u2060-\u206f\ud800-\udfff\ufeff\U000e0000-\U000e007f]"
 )
 _SECRET = re.compile(
     r"""(?ix)
     \b(?:authorization|(?:set-)?cookie|x-api-key)["']?\s*[:=][^\n]*
     | \bbearer\s+[\w.~+/=-]+
     | (?<![\w-])(?=[\w-]*\beyJ[\w-])[\w-]++\.[\w-]++\.[\w-]*+
-    | \b(?:\w*token|api[_-]?key|password|secret|session_?id)["']?\s*[:=]\s*
+    | \b\w*(?:token|passw(?:or)?d|pwd|secret|session_?id|(?:api|access|private|secret)[_-]?key)["']?\s*[:=]\s*
       (?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s&,;]+)
+    | (?-i:\b(?:gh[pousr]_|github_pat_)\w{20,}|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b)
     | (?<=://)[^/\s:@]+:[^/\s@]+@
     """
 )

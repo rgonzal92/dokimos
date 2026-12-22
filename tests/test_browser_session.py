@@ -5173,6 +5173,27 @@ async def test_ice_panel(app: Harness) -> None:
     assert "Check validation: Select a thread" in tree
 
 
+async def test_cut_emoji_keeps_the_server_running(app: Harness) -> None:
+    from dokimos.surface.mcp_server import Server
+
+    assert (await app.act([HOME])).ok
+    await app.page.set_content(
+        "<div role=alert>" + "x" * 139 + "📦</div><button id=b>Go</button><h1 id=h></h1>"
+        "<script>b.ariaLabel='Bind \\ud83d'; h.textContent='Half \\ud83d'</script>"
+    )
+    server = Server(app.browser.database, browser=app.browser)
+    for name, arguments in (
+        ("browser_snapshot", {}),
+        ("browser_act", {"steps": [{"op": "eval", "value": "h.textContent"}], "snapshot": True}),
+        ("browser_act", {"steps": [{"op": "check", "target": "text:Missing", "value": "visible"}]}),
+    ):
+        request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call"}
+        reply = await server.reply(
+            msgspec.json.encode(request | {"params": {"name": name, "arguments": arguments}})
+        )
+        assert reply and msgspec.json.encode(reply)
+
+
 async def test_frost_read_redirect(app: Harness, capsys: pytest.CaptureFixture[str]) -> None:
     from dokimos.surface.cli import main
     from test_report import issue, record, start
