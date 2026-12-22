@@ -1,14 +1,13 @@
-"""Internal JS/TS module summaries and cross-file export binding resolution."""
+"""Discover JS/TS imports, exports, and declarations in a single source file."""
 
 import posixpath as pp
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator
 
 import msgspec
 from ast_grep_py import SgNode
 
 from dokimos.codemap.ts._behavior import arguments, forwarding_route
-from dokimos.codemap.ts._projects import Projects
 from dokimos.core.models import AliasOrigin
 from dokimos.core.sanitize import PRIVATE
 
@@ -79,7 +78,6 @@ _DECL_NODE = frozenset(
     "function_declaration function_signature generator_function_declaration "
     "abstract_class_declaration class_declaration variable_declarator enum_declaration".split()
 )
-type _FollowResult = tuple[frozenset[tuple[str, str, int]], tuple[AliasOrigin, ...]]
 
 
 def expression_value(node: SgNode) -> SgNode:
@@ -182,96 +180,73 @@ def wrapped_default(node: SgNode) -> tuple[str, str] | None:
     return None
 
 
-def describe_root(root: SgNode, source: str) -> Module:
-    """Summarize imports, exports, hooks, and wrappers from an already-parsed AST root."""
-    info = Module()
-    if "import(" in source:
-        info.dynamic = [
-            match[1]
-            for keyword in root.find_all(kind="import")
-            if (call := keyword.parent()) and (match := LITERAL_IMPORT.fullmatch(call.text()))
-        ]
-    locals_: list[str] = []
-    classes: set[str] = set()
-    instance = ""
-    defaults = 0
-    for stmt in root.children():
-        decl = stmt
-        if stmt.kind() == "ERROR" and re.search(r"\bexport\b", stmt.text()):
-            info.incomplete = True
-        if stmt.kind() == "import_statement":
-            src = stmt.field("source")
-            kids = stmt.children()
-            if not src or _TYPE_ONLY.match(source, kids[0].range().start.index):
-                continue
-            module = src.text()[1:-1]
-            for spec in stmt.find_all(kind="import_specifier"):
-                if (key := spec.field("name")) and not spec.text().startswith("type "):
-                    info.imports[(spec.field("alias") or key).text()] = (module, key.text())
-            for clause in kids:
-                if clause.kind() != "import_clause":
-                    continue
-                for child in clause.children():
-                    if child.kind() == "identifier":
-                        info.imports[child.text()] = (module, "default")
-                    if child.kind() == "namespace_import":
-                        info.imports[child.children()[-1].text()] = (module, "*")
+def _imports(info: Module, stmt: SgNode, source: str) -> None:
+    src = stmt.field("source")
+    kids = stmt.children()
+    if not src or _TYPE_ONLY.match(source, kids[0].range().start.index):
+        return
+    module = src.text()[1:-1]
+    for spec in stmt.find_all(kind="import_specifier"):
+        if (key := spec.field("name")) and not spec.text().startswith("type "):
+            info.imports[(spec.field("alias") or key).text()] = (module, key.text())
+    for clause in kids:
+        if clause.kind() != "import_clause":
             continue
-        exported = stmt.kind() == "export_statement"
-        default = False
-        if exported:
-            kids = stmt.children()
-            start = kids[0].range().start.index
-            # A TSX parse error inside a function body does not invalidate sibling exports.
-            if any(c.kind() == "ERROR" or c.kind() == "export_clause" and c.find(kind="ERROR") for c in kids):
-                info.incomplete = True
-            if _TYPE_ONLY.match(source, start):
-                if (declaration := stmt.field("declaration")) and (type_name := declaration.field("name")):
-                    info.types.add(type_name.text())
-                for spec in stmt.find_all(kind="export_specifier"):
-                    if type_name := spec.field("alias") or spec.field("name"):
-                        info.types.add(type_name.text())
-                continue
-            default = any(c.kind() == "default" for c in kids)
-            if _EXPORT_EQUALS.match(source, start):
-                info.incomplete = True
-            defaults += int(default)
-            src = stmt.field("source")
-            if ns := stmt.find(kind="namespace_export"):
-                info.uncertain.add(ns.children()[-1].text())
-                continue
-            if src and any(c.kind() == "*" for c in kids):
-                info.stars.append(src.text()[1:-1])
-            for spec in stmt.find_all(kind="export_specifier"):
-                key = spec.field("name")
-                if key and spec.text().startswith("type "):
-                    info.types.add((spec.field("alias") or key).text())
-                elif key:
-                    defaults += int((spec.field("alias") or key).text() == "default")
-                    info.exports[(spec.field("alias") or key).text()] = (
-                        src.text()[1:-1] if src else "",
-                        key.text(),
-                    )
-            if value := stmt.field("value"):
-                if value.kind() == "identifier":
-                    info.exports["default"] = ("", value.text())
-                elif value.kind() == "new_expression":
-                    constructor = value.field("constructor")
-                    if constructor and constructor.kind() == "identifier" and not value.find(kind="ERROR"):
-                        instance = constructor.text()
-                    info.unsupported_instance = True
-                elif value.kind() == "call_expression":
-                    if wrapped := wrapped_default(value):
-                        info.wrapped = value.range().start.line + 1
-                        info.wrapper, component = wrapped
-                        info.exports["default"] = ("", component)
-                    else:
-                        info.unknown_default = True
-                else:
-                    info.unknown_default = True
-            if not (decl_node := stmt.field("declaration")):
-                continue
-            decl = decl_node
+        for child in clause.children():
+            if child.kind() == "identifier":
+                info.imports[child.text()] = (module, "default")
+            if child.kind() == "namespace_import":
+                info.imports[child.children()[-1].text()] = (module, "*")
+
+
+def _class_fields(info: Module, d: SgNode, name: str) -> None:
+    for field in (d.field("body") or d).children():
+        if (
+            field.kind() == "public_field_definition"
+            and (key := field.field("name"))
+            and key.text().lower() == "baseurl"
+            and (init := field.field("value"))
+        ):
+            info.fields.setdefault(name, {})[key.text()] = (
+                init.text() if init.kind() == "identifier" else base_path(init)
+            )
+
+
+class _Declarations(msgspec.Struct):
+    info: Module
+    locals: list[str] = []
+    classes: set[str] = set()
+    instance: str = ""
+    defaults: int = 0
+
+    def _binding(self, d: SgNode, name: str, decl: SgNode) -> None:
+        info = self.info
+        if d.kind() != "function_signature":
+            self.locals.append(name)
+        value = d.field("value")
+        if value and decl.children()[0].kind() == "const" and (base := base_path(value)):
+            info.bases[name] = base
+        if name[:1].isupper() and (wrapper := forwarding_route(value or d)):
+            info.routes[name] = wrapper
+        if (
+            d.kind() in {"function_declaration", "class_declaration"}
+            or value
+            and value.kind() in {"arrow_function", "function_expression"}
+            or name[:1].isupper()
+        ):
+            info.declarations = True
+        if value and value.kind() == "call_expression":
+            if mod := lazy_import(value):
+                info.lazy[name] = mod
+            if gql_literal(value):
+                info.documents.add(name)
+        if name.startswith("use"):
+            docs = {doc for call in d.find_all(kind="call_expression") if (doc := client_argument(call))}
+            if len(docs) == 1 and "?" not in docs:
+                info.hooks[name] = docs.pop()
+
+    def declaration(self, decl: SgNode, *, exported: bool = False, default: bool = False) -> None:
+        info = self.info
         if decl.kind() in ("expression_statement", "ERROR") and re.search(r"\bexports\b", decl.text()):
             info.incomplete = True
         for d in (
@@ -280,8 +255,7 @@ def describe_root(root: SgNode, source: str) -> Module:
             ident = d.field("name")
             if ident and ident.kind() in ("object_pattern", "array_pattern"):
                 if exported:
-                    for export in names(ident):
-                        info.exports[export] = ("", export)
+                    info.exports.update((name, ("", name)) for name in names(ident))
                 continue
             if not ident or d.kind() not in _DECL_NODE:
                 if default:
@@ -291,251 +265,104 @@ def describe_root(root: SgNode, source: str) -> Module:
                 continue
             name = ident.text()
             if d.kind() == "class_declaration":
-                classes.add(name)
-                for field in (d.field("body") or d).children():
-                    if (
-                        field.kind() == "public_field_definition"
-                        and (key := field.field("name"))
-                        and key.text().lower() == "baseurl"
-                        and (init := field.field("value"))
-                    ):
-                        info.fields.setdefault(name, {})[key.text()] = (
-                            init.text() if init.kind() == "identifier" else base_path(init)
-                        )
-            if d.kind() != "function_signature":
-                locals_.append(name)
-            value = d.field("value")
-            if value and decl.children()[0].kind() == "const" and (base := base_path(value)):
-                info.bases[name] = base
-            if name[:1].isupper() and (wrapper := forwarding_route(value or d)):
-                info.routes[name] = wrapper
-            if (
-                d.kind() in {"function_declaration", "class_declaration"}
-                or value
-                and value.kind() in {"arrow_function", "function_expression"}
-                or name[:1].isupper()
-            ):
-                info.declarations = True
+                self.classes.add(name)
+                _class_fields(info, d, name)
             if exported:
                 info.exports["default" if default else name] = ("", name)
-            if value and value.kind() == "call_expression":
-                if mod := lazy_import(value):
-                    info.lazy[name] = mod
-                if gql_literal(value):
-                    info.documents.add(name)
-            if name.startswith("use"):
-                docs = {doc for call in d.find_all(kind="call_expression") if (doc := client_argument(call))}
-                if len(docs) == 1 and "?" not in docs:
-                    info.hooks[name] = docs.pop()
-    if (
-        instance in classes
-        and defaults == 1
-        and locals_.count(instance) == 1
-        and instance not in info.imports
-        and not info.incomplete
-    ):
-        # Preserve the distinction from a named import of the constructor through re-exports.
-        info.exports["default"] = ("", "new " + instance)
-        info.unsupported_instance = False
-    if defaults > 1 or info.wrapped and locals_.count(info.exports["default"][1]) != 1:
-        info.unknown_default = True
-    return info
+            self._binding(d, name, decl)
 
-
-class Resolver:
-    def __init__(self, projects: Projects, modules: Mapping[str, Module]):
-        self.projects = projects
-        self.modules = modules
-        self._follow_cache: dict[tuple[str, str], _FollowResult | ValueError] = {}
-
-    def _follow_top(self, dest: str, key: str) -> _FollowResult:
-        if (cached := self._follow_cache.get((dest, key))) is not None:
-            if isinstance(cached, ValueError):
-                raise cached
-            return cached
-        origins: list[AliasOrigin] = []
-        try:
-            result = (frozenset(self.follow(dest, key, {}, origins)), tuple(origins))
-        except ValueError as exc:
-            self._follow_cache[dest, key] = exc
-            raise
-        self._follow_cache[dest, key] = result
-        return result
-
-    def follow(
-        self,
-        path: str,
-        name: str,
-        seen: dict[tuple[str, str], set[tuple[str, str, int]] | None],
-        origins: list[AliasOrigin],
-        depth: int = 0,
-    ) -> set[tuple[str, str, int]]:
-        if depth > 8 or len(seen) >= 64:
-            raise ValueError("export limit")
-        if (path, name) in seen:
-            prior = seen[path, name]
-            if prior is None:
-                raise ValueError("export cycle")
-            return prior
-        seen[path, name] = None
-        info = self.modules.get(path)
-        if info and name == "default" and info.unsupported_instance:
-            raise ValueError("constructed default export unsupported")
-        if not info or name in info.uncertain or info.incomplete and name not in info.exports:
-            raise ValueError("unknown")
-        if name == "default" and info.unknown_default:
-            raise ValueError("unknown")
-        if name in info.exports:
-            module, key = info.exports[name]
-            if not module and key in info.imports:
-                module, key = info.imports[key]
-            if not module:
-                target = {(path, key, info.wrapped if name == "default" else 0)}
-                seen[path, name] = target
-                return target
-            next_steps = [(module, key)]
-        elif name in info.types:
-            # A type can satisfy an import but must never supply a runtime edge.
-            typed = {(path, "*", 0)}
-            seen[path, name] = typed
-            return typed
-        elif name == "default":
-            seen[path, name] = set()
-            return set()
+    def default_value(self, value: SgNode) -> None:
+        info = self.info
+        if value.kind() == "identifier":
+            info.exports["default"] = ("", value.text())
+        elif value.kind() == "new_expression":
+            constructor = value.field("constructor")
+            if constructor and constructor.kind() == "identifier" and not value.find(kind="ERROR"):
+                self.instance = constructor.text()
+            info.unsupported_instance = True
+        elif value.kind() == "call_expression" and (wrapped := wrapped_default(value)):
+            info.wrapped = value.range().start.line + 1
+            info.wrapper, component = wrapped
+            info.exports["default"] = ("", component)
         else:
-            next_steps = [(m, name) for m in info.stars]
-        results = set()
-        for module, key in next_steps:
-            dest, error, alias = self.projects.resolve(path, module, self.projects.owner(path))
-            try:
-                if not dest:
-                    raise ValueError(error or "external re-export")
-                matches = self.follow(dest, key, seen, origins, depth + 1)
-                if alias:
-                    origins.append(AliasOrigin(path, module, key, name))
-                results.update(matches)
-            except ValueError as exc:
-                if alias and not exc.args[1:]:
-                    raise ValueError(exc.args[0], AliasOrigin(path, module, key, name)) from exc
-                raise
-        runtime = {item for item in results if item[1] != "*"}
-        results = runtime or set(sorted(results)[:1])
-        seen[path, name] = results
-        return results
+            info.unknown_default = True
 
-    def definition(self, path: str, name: str) -> tuple[str, str] | None:
-        owner = self.modules[path]
-        if name not in owner.imports:
-            return path, name
-        spec, key = owner.imports[name]
-        dest, _, _ = self.projects.resolve(path, spec, self.projects.owner(path))
-        if not dest:
-            return None
-        try:
-            matches, _ = self._follow_top(dest, key)
-        except ValueError:
-            return None
-        if len(matches) != 1:
-            return None
-        file, var, _ = next(iter(matches))
-        return file, var
+    def export_names(self, stmt: SgNode, module: str, *, type_only: bool = False) -> None:
+        for spec in stmt.find_all(kind="export_specifier"):
+            key = spec.field("name")
+            alias = spec.field("alias") or key
+            if not alias:
+                continue
+            if type_only or key and spec.text().startswith("type "):
+                self.info.types.add(alias.text())
+            elif key:
+                self.defaults += int(alias.text() == "default")
+                self.info.exports[alias.text()] = module, key.text()
 
-    def hook_document(self, path: str, name: str) -> tuple[str, str] | None:
-        doc = self.modules[path].hooks.get(name)
-        if doc and (target := self.definition(path, doc)):
-            file, var = target
-            if var in self.modules[file].documents:
-                return target
-        return None
+    def export(self, stmt: SgNode, source: str) -> None:
+        info = self.info
+        kids = stmt.children()
+        start = kids[0].range().start.index
+        # A TSX parse error inside a function body does not invalidate sibling exports.
+        if any(c.kind() == "ERROR" or c.kind() == "export_clause" and c.find(kind="ERROR") for c in kids):
+            info.incomplete = True
+        decl = stmt.field("declaration")
+        if _TYPE_ONLY.match(source, start):
+            if decl and (type_name := decl.field("name")):
+                info.types.add(type_name.text())
+            self.export_names(stmt, "", type_only=True)
+            return
+        default = any(c.kind() == "default" for c in kids)
+        if _EXPORT_EQUALS.match(source, start):
+            info.incomplete = True
+        self.defaults += int(default)
+        if ns := stmt.find(kind="namespace_export"):
+            info.uncertain.add(ns.children()[-1].text())
+            return
+        src = stmt.field("source")
+        module = src.text()[1:-1] if src else ""
+        if src and any(c.kind() == "*" for c in kids):
+            info.stars.append(module)
+        self.export_names(stmt, module)
+        if value := stmt.field("value"):
+            self.default_value(value)
+        if decl:
+            self.declaration(decl, exported=True, default=default)
 
-    def base(self, path: str, name: str) -> str:
-        if name.startswith("/"):
-            return name
-        if target := self.definition(path, name):
-            file, var = target
-            return self.modules[file].bases.get(var, "")
-        return ""
+    def finish(self) -> Module:
+        info = self.info
+        if (
+            self.instance in self.classes
+            and self.defaults == 1
+            and self.locals.count(self.instance) == 1
+            and self.instance not in info.imports
+            and not info.incomplete
+        ):
+            # Preserve the distinction from a named import of the constructor through re-exports.
+            info.exports["default"] = ("", "new " + self.instance)
+            info.unsupported_instance = False
+        if self.defaults > 1 or info.wrapped and self.locals.count(info.exports["default"][1]) != 1:
+            info.unknown_default = True
+        return info
 
-    def bind(self, path: str) -> Bindings:
-        info = self.modules[path]
-        opts = self.projects.owner(path)
-        result = Bindings(
-            exports=info.local_exports(),
-            routes=info.routes.copy(),
-            documents=info.documents,
-            project_error=opts.error,
-        )
 
-        folder = pp.dirname(path) or "."
-
-        def relative(dest: str, key: str) -> str:
-            return "./" + pp.relpath(dest, folder) + "#" + key
-
-        def resolve(module: str, key: str, handle: str) -> str:
-            origin = AliasOrigin(path, module, key, handle)
-            dest, error, alias = self.projects.resolve(path, module, opts, result.configs, origin)
-            raw = module + "#" + (handle if key in ("default", "*") else key)
-            if not dest and not alias and not module.startswith(".") and not error:
-                return raw
-            if dest and key == "*":
-                return relative(dest, "*")
-            if dest:
-                try:
-                    targets, origins = self._follow_top(dest, key)
-                except ValueError as exc:
-                    error = exc.args[0]
-                    if len(exc.args) > 1:
-                        alias, origin = True, exc.args[1]
-                else:
-                    if len(targets) == 1:
-                        file, actual, line = next(iter(targets))
-                        if (
-                            file == dest
-                            and actual == key
-                            and module.startswith(".")
-                            and module not in ("./", ".", "..")
-                            and not module.endswith("/")
-                            and not pp.splitext(module)[1]
-                        ):
-                            ref = raw
-                        else:
-                            ref = relative(file, actual)
-                        if actual.startswith("new "):
-                            for field, variable in self.modules[file].fields.get(actual[4:], {}).items():
-                                if base := self.base(file, variable):
-                                    result.bases[handle + "." + field] = base
-                        if actual in self.modules[file].routes:
-                            result.routes[handle] = self.modules[file].routes[actual]
-                        if line:
-                            result.wrapped[handle] = line, self.modules[file].wrapper
-                        if alias:
-                            result.aliases.setdefault(ref, []).append(origin)
-                        if doc := self.hook_document(file, actual):
-                            result.operations[handle] = relative(*doc)
-                        return ref
-                    target = self.modules[dest]
-                    if origins:
-                        result.aliases.setdefault(raw, []).extend(origins)
-                        alias = False
-                    error = (
-                        "multiple candidates"
-                        if targets
-                        else "no matching export"
-                        if target.exports or target.stars or target.declarations or target.uncertain
-                        else "no indexed definitions"
-                    )
-            if alias:
-                result.aliases.setdefault(raw, []).append(origin)
-            result.errors[raw] = error or "unknown"
-            return raw
-
-        for handle, (module, key) in info.imports.items():
-            result.imports[handle] = resolve(module, key, handle)
-        for handle, module in info.lazy.items():
-            result.lazy[handle] = resolve(module, "default", handle)
-        for module in sorted(set(info.dynamic).difference(info.lazy.values())):
-            result.dynamic[module] = resolve(module, "*", dynamic_name(module))
-        for name, doc in info.hooks.items():
-            if doc in info.imports or doc in info.documents:
-                result.operations[name] = result.imports.get(doc, relative(path, doc))
-        return result
+def describe_root(root: SgNode, source: str) -> Module:
+    """Summarize imports, exports, hooks, and wrappers from an already-parsed AST root."""
+    info = Module()
+    if "import(" in source:
+        info.dynamic = [
+            match[1]
+            for keyword in root.find_all(kind="import")
+            if (call := keyword.parent()) and (match := LITERAL_IMPORT.fullmatch(call.text()))
+        ]
+    declarations = _Declarations(info)
+    for stmt in root.children():
+        if stmt.kind() == "import_statement":
+            _imports(info, stmt, source)
+        elif stmt.kind() == "export_statement":
+            declarations.export(stmt, source)
+        else:
+            if stmt.kind() == "ERROR" and re.search(r"\bexport\b", stmt.text()):
+                info.incomplete = True
+            declarations.declaration(stmt)
+    return declarations.finish()

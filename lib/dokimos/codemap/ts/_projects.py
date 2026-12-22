@@ -28,38 +28,23 @@ def _stem(path: str) -> str:
 
 
 def _seg_regex(seg: str) -> str:
-    out: list[str] = []
-    i, n = 0, len(seg)
-    while i < n:
-        c = seg[i]
-        i += 1
-        if c == "*":
-            out.append("[^/]*")
-        elif c == "?":
-            out.append("[^/]")
-        elif c == "[":
-            j = i
-            if j < n and seg[j] in ("!", "^"):
-                j += 1
-            if j < n and seg[j] == "]":
-                j += 1
-            while j < n and seg[j] != "]":
-                j += 1
-            if j >= n:
-                out.append(r"\[")
-            else:
-                stuff = seg[i:j]
-                neg = stuff.startswith("!")
-                if neg:
-                    stuff = stuff[1:]
-                stuff = stuff.replace("\\", r"\\").replace("[", r"\[").replace("--", r"\-\-")
-                if stuff.startswith("^"):
-                    stuff = "\\" + stuff
-                out.append(f"(?!/)[^{stuff}]" if neg else f"(?!/)[{stuff}]")
-                i = j + 1
-        else:
-            out.append(re.escape(c))
-    return "".join(out)
+    """Treat ] after an optional ! or ^ as a class member, so [] on its own stays literal."""
+
+    def token(match: re.Match[str]) -> str:
+        if match[0] == "*":
+            return "[^/]*"
+        if match[0] == "?":
+            return "[^/]"
+        if match[1] is None:
+            return re.escape(match[0])
+        negated = match[1].startswith("!")
+        chars = match[1].removeprefix("!")
+        chars = chars.replace("\\", r"\\").replace("[", r"\[").replace("--", r"\-\-")
+        if chars.startswith("^"):
+            chars = "\\" + chars
+        return f"(?!/)[^{chars}]" if negated else f"(?!/)[{chars}]"
+
+    return re.sub(r"\[([!^]?+\]?+[^]]*+)\]|.", token, seg, flags=re.S)
 
 
 @lru_cache(maxsize=512)
@@ -105,6 +90,17 @@ type _CompiledNode = tuple[
 ]
 
 
+def _covers(node: _CompiledNode, path: str) -> bool:
+    _, prefix, include, exclude, files = node
+    if files is not None and path in files:
+        return True
+    if include is None:
+        included = files is None and path.startswith(prefix)
+    else:
+        included = any(_match_glob(p, rx, path) for p, rx in include)
+    return included and not any(_match_glob(p, rx, path) for p, rx in exclude)
+
+
 class Options(msgspec.Struct):
     base: str | None = None
     directory: str = ""
@@ -126,6 +122,26 @@ class Options(msgspec.Struct):
             return groups
 
         return ties(self) == ties(other)
+
+    def choices(self, module: str) -> tuple[str, list[str]]:
+        best: tuple[bool, int] = (False, -1)
+        pattern = part = ""
+        for key in self.paths:
+            prefix, star, suffix = key.partition("*")
+            if key != module and not (
+                star and len(module) >= len(key) - 1 and module.startswith(prefix) and module.endswith(suffix)
+            ):
+                continue
+            score = key == module, len(prefix)
+            if score > best:
+                best, pattern = score, key
+                part = module[len(prefix) : len(module) - len(suffix)]
+        paths = [
+            local(self.base or self.directory, v.replace("*", part)) for v in self.paths.get(pattern, [])
+        ]
+        if pattern in ("", "*") and self.base is not None and not module.startswith("/"):
+            paths.append(local(self.base, module))
+        return pattern, paths
 
 
 _DEFAULT_OPTIONS = Options()
@@ -190,6 +206,13 @@ class Projects:
             if stem.endswith("/index"):
                 self.modules.setdefault(stem[:-6], []).append(path)
 
+    def _inherit(self, folder: str, parent: object, depth: int) -> Options:
+        if not isinstance(parent, str) or not parent.startswith("."):
+            raise ValueError
+        base = local(folder, parent)
+        inherited = self.options(base if base.endswith(".json") else base + ".json", depth + 1)
+        return msgspec.structs.replace(inherited, includes=inherited.includes.copy())
+
     def options(self, path: str, depth: int = 0) -> Options:
         if depth >= 16:
             raise ValueError
@@ -197,16 +220,7 @@ class Projects:
             return self.cache[path]
         obj = decode(self.configs[path])
         folder = pp.dirname(path)
-        opts = Options()
-        if "extends" in obj:
-            parent = obj["extends"]
-            if not isinstance(parent, str) or not parent.startswith("."):
-                raise ValueError
-            base = local(folder, parent)
-            if not base.endswith(".json"):
-                base += ".json"
-            inherited = self.options(base, depth + 1)
-            opts = msgspec.structs.replace(inherited, includes=inherited.includes.copy())
+        opts = self._inherit(folder, obj["extends"], depth) if "extends" in obj else Options()
         co = obj.get("compilerOptions", {})
         if not isinstance(co, dict):
             raise ValueError
@@ -274,17 +288,7 @@ class Projects:
                 dag = self._dag(config)
                 if isinstance(dag, Options):
                     return dag
-                owners: list[Options] = []
-                for opts, prefix, inc_globs, exc_globs, files in dag:
-                    if files is not None and path in files:
-                        owners.append(opts)
-                        continue
-                    if inc_globs is not None:
-                        included = any(_match_glob(p, rx, path) for p, rx in inc_globs)
-                    else:
-                        included = files is None and (not prefix or path.startswith(prefix))
-                    if included and not any(_match_glob(p, rx, path) for p, rx in exc_globs):
-                        owners.append(opts)
+                owners = [node[0] for node in dag if _covers(node, path)]
                 if owners:
                     if all(owners[0].agrees(o) for o in owners[1:]):
                         return owners[0]
@@ -333,28 +337,9 @@ class Projects:
             if relative:
                 choices = [local(folder, module)]
             else:
-                if opts.error:
+                if opts.error or re.match(r"^[\w+.-]+:", module):
                     return "", opts.error, False
-                if re.match(r"^[\w+.-]+:", module):
-                    return "", "", False
-                best: tuple[bool, int] = (False, -1)
-                part = ""
-                for p in opts.paths:
-                    pre, star, suf = p.partition("*")
-                    matched = p == module or (
-                        bool(star)
-                        and len(module) >= len(p) - 1
-                        and module.startswith(pre)
-                        and module.endswith(suf)
-                    )
-                    if matched and (score := (p == module, len(pre))) > best:
-                        best, pattern, part = score, p, module[len(pre) : len(module) - len(suf)]
-                choices = [
-                    local(opts.base or opts.directory, v.replace("*", part))
-                    for v in opts.paths.get(pattern, [])
-                ]
-                if pattern in ("", "*") and opts.base is not None and not module.startswith("/"):
-                    choices.append(local(opts.base, module))
+                pattern, choices = opts.choices(module)
             for choice in choices:
                 found = self.candidates(choice)
                 if len(found) > 1:
