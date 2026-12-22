@@ -10,7 +10,7 @@ from playwright.async_api import ElementHandle, Error, Frame, JSHandle, Locator,
 
 from dokimos.browser._discovery import Discovery, panel
 from dokimos.browser._field_state import FILL_PROBE, FieldPin
-from dokimos.browser._refs import absence, identities
+from dokimos.browser._refs import FIELDS, Identities, absence
 from dokimos.core.config import FieldRule
 from dokimos.core.models import (
     REF_TOKEN,
@@ -54,7 +54,7 @@ class Snapshot:
         self._cleanup: set[asyncio.Task[None]] = set()
         self._tokens: dict[int, _Token] = {}
         self._refs: dict[str, tuple[str, str]] = {}
-        self._identity: dict[str, int] = {}
+        self._identity = Identities([])
         self._frames: dict[str, str] = {}
         self._rows: list[str] = []
         self._cursor: str | None = None
@@ -150,6 +150,9 @@ class Snapshot:
         finally:
             await element.dispose()
 
+    async def accept_entry(self, target: Locator) -> None:
+        await self._identity.accept(self.page, target)
+
     async def check_fill(self, target: Locator, check: str) -> bool:
         with suppress(Error):
             element = await target.element_handle(timeout=500)
@@ -197,7 +200,7 @@ class Snapshot:
         if reason != "tree replaced":
             self._discovery = Discovery()
         self._release_pin()
-        self._identity.clear()
+        self._identity = Identities([])
         if self._generation:
             self._previous, self._reason = self._generation, reason
             self._generation = ""
@@ -264,13 +267,14 @@ class Snapshot:
             await self._verify(required, optional)
 
     async def _verify(self, required: set[str], optional: set[str]) -> None:
-        live = identities(await self.page.aria_snapshot_json(mode="ai"))
+        live = Identities(await self.page.aria_snapshot_json(mode="ai"))
         await self.check_documents()
         for ref in required | optional:
             raw = self._frames.get(ref, split_ref(ref)[1])
             if ref not in self._frames and ref not in self._refs:
                 raise self._invalid(ref)
-            if (raw in live or ref in required) and (raw not in live or live[raw] != self._identity.get(raw)):
+            seen = live.get(raw)
+            if (seen or ref in required) and (not seen or seen != self._identity.get(raw)):
                 raise ValueError(
                     f"Stale reference (changed). Current snapshot={self._generation}. Take a new snapshot."
                 )
@@ -436,7 +440,7 @@ class Snapshot:
         pin = await FieldPin.capture(self.page, rule) if rule else None
         try:
             tree = await root.aria_snapshot_json(mode="ai")
-            identity = identities(tree if scope is None else await self.page.aria_snapshot_json(mode="ai"))
+            identity = Identities(tree if scope is None else await self.page.aria_snapshot_json(mode="ai"))
         except BaseException:
             if pin:
                 await pin.dispose()
@@ -466,7 +470,7 @@ class Snapshot:
             return
         role, name = node["role"], node.get("name", "")
         children = node.get("children", [])
-        field = role in {"textbox", "searchbox", "combobox", "spinbutton"}
+        field = role in FIELDS
         label = name if field else name or node.get("text", "")
         label = evidence_text(" ".join(label.split()))[:160]
         raw = node.get("ref", "")
