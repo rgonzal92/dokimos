@@ -20,6 +20,7 @@ from dokimos.core._render import render as render
 from dokimos.core._render import same_attempt as same_attempt
 from dokimos.core._render import uncertain as uncertain
 from dokimos.core._report_input import check_id, decode_record, unique
+from dokimos.core._report_input import field_names as field_names
 from dokimos.core._resolutions import activity_batch as activity_batch
 from dokimos.core.build import running_build
 from dokimos.core.files import safe_file
@@ -59,7 +60,7 @@ def pending_recovery(events: list[Event], batch: Batch) -> Batch | None:
 def check_decision(events: list[Event], event: Batch) -> None:
     active = next((e for e in reversed(events) if isinstance(e, (Decision, Rollout))), None)
     if not isinstance(active, Decision) or active.case != event.case:
-        raise SettingsError("batch.case must match the active decision after any deployment.")
+        raise SettingsError("Match the batch case to the active decision after any deployment.")
     if active.attempt != event.attempt:
         raise SettingsError("Copy batch.attempt from the active decision for this case.")
     if active.intermittent and events[-1] != active:
@@ -204,7 +205,7 @@ def validate_review(events: list[Event], event: Review | Rollout) -> None:
         if len(set(event.resolved)) != len(event.resolved) or not set(event.resolved) <= known:
             raise SettingsError(
                 "Invalid resolved list. Copy each open gap exactly once. "
-                "Uncertain actions cannot be cleared by review. See recovery.md."
+                "Uncertain actions cannot be cleared by review. See skills/run/recovery.md."
             )
 
 
@@ -238,7 +239,7 @@ def validate(events: list[Event], event: Event) -> None:
         validate_start(events, event)
     else:
         if not events or not isinstance(events[0], Start) or event.case not in events[0].selected:
-            raise SettingsError(f"Use a selected case ID for {event.__struct_config__.tag}.case.")
+            raise SettingsError(f"Use a selected case ID in the {event.__struct_config__.tag} record.")
         check_stop(events, event)
         if isinstance(event, (Fault, Batch)):
             return

@@ -1,6 +1,8 @@
 """TEST-003 and TEST-004. Every test owns an isolated workspace."""
 
+import ast
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -16,9 +18,11 @@ import msgspec
 import pytest
 
 from diagnostics import record
+from dokimos.codemap import map_metadata
+from dokimos.core.build import PLUGIN_ROOT
 from dokimos.core.models import Finding, Locator
 from dokimos.store import db, findings, navigation
-from dokimos.surface import cli
+from dokimos.surface import build_info, cli
 from profile_lock import simulated_lock
 
 
@@ -835,10 +839,24 @@ def test_warning_validation(workspace: Path) -> None:
             assert "no unresolved" in run("map", "unresolved", "--source", "2")
 
 
+def debrief_check(draft: str, folder: Path) -> tuple[int, str]:
+    command = Path(sys.executable).with_name("dokimos")
+    result = subprocess.run(  # noqa: S603 - local CLI with fixed command
+        [command, "debrief-check"], input=draft, capture_output=True, text=True, cwd=folder, timeout=4
+    )
+    assert not result.stderr and not list(folder.iterdir())
+    return result.returncode, result.stdout
+
+
 @pytest.mark.parametrize(
     ("draft", "status"),
     [
         ("Unknown intent. Take a snapshot or use an explicit selector.\nDokimos 0.8.3", 0),
+        (
+            "Check settings in .dokimos/config.toml. Compare with the example in /dokimos:setup.\n"
+            "Provide separate fault.independent_evidence or use category unknown.",
+            0,
+        ),
         ("moss.invalid", 1),
         ("https://reed.invalid/wisp", 1),
         ("/home/fir/draft", 1),
@@ -848,10 +866,91 @@ def test_warning_validation(workspace: Path) -> None:
     ],
 )
 def test_debrief_scan(tmp_path: Path, draft: str, status: int) -> None:
-    command = Path(sys.executable).with_name("dokimos")
-    result = subprocess.run(  # noqa: S603 - local CLI with fixed command
-        [command, "debrief-check"], input=draft, capture_output=True, text=True, cwd=tmp_path, timeout=4
-    )
-    assert result.returncode == status and not result.stderr
-    assert draft not in result.stdout and not list(tmp_path.iterdir())
-    assert ("Review" if status else "manual review") in result.stdout
+    code, output = debrief_check(draft, tmp_path)
+    assert code == status and draft not in output
+    assert ("Review" if status else "manual review") in output
+
+
+def fixed_messages() -> list[str]:
+    """The text written in production code. Names built from placeholders, code and docs are left out."""
+    messages = []
+    for path in sorted(Path(cli.__file__).parents[1].rglob("*.py")):
+        tree = ast.parse(path.read_text())
+        docs = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Expr)}
+        docs |= {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
+        parts = {
+            id(part) for node in ast.walk(tree) if isinstance(node, ast.JoinedStr) for part in node.values
+        }
+        for node in ast.walk(tree):
+            if id(node) in docs | parts:
+                continue
+            if isinstance(node, ast.JoinedStr):
+                text = "".join(str(p.value) if isinstance(p, ast.Constant) else "\0" for p in node.values)
+                text = re.sub(r"\0[\w.]*", "1", text)
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                text = node.value
+            else:
+                continue
+            if re.search(r"[A-Za-z]{2,} ", text) and not re.search(
+                r"[{}$\\<>=]|://|\b(?:SELECT|WHERE|JOIN|AND|NOT IN|GROUP BY|ORDER BY|import sys)\b", text
+            ):
+                messages.append(" ".join(text.split()))
+    return messages
+
+
+def test_debrief_accepts_dokimos_text(tmp_path: Path) -> None:
+    skills = [f"Run /dokimos:{path.parent.name}." for path in PLUGIN_ROOT.glob("skills/*/SKILL.md")]
+    lines = [*fixed_messages(), *skills, build_info(), map_metadata(0)]
+    assert "Provide separate fault.independent_evidence or use category unknown." in lines
+    flagged = []
+    for start in range(0, len(lines), 500):
+        output = debrief_check("\n".join(lines[start : start + 500]), tmp_path)[1]
+        flagged += [lines[start + int(number) - 1] for number in re.findall(r"line (\d+)", output)]
+        assert flagged or "No pattern matched" in output
+    assert not flagged, f"Reword these messages or let the check accept their Dokimos names: {flagged}"
+
+
+HEX = "0123456789abcdef" * 4
+
+
+@pytest.mark.parametrize(
+    ("line", "kinds"),
+    [
+        ("fault.independent_evidence.example.test", "address, identifier"),
+        ("x-review.item", "address"),
+        ("review.item@host", "address"),
+        ("user:pass@review.item", "address"),
+        ("ssh://review.item", "address"),
+        ("review.item:8080", "address"),
+        ("review.item/tmp", "address"),
+        ("Review.Item", "address"),
+        ("evil.dokimos/config.toml", "address"),
+        ("/home/fir/.dokimos/config.toml", "address, path"),
+        ("Use review.item and moss.invalid", "address"),
+        ("Use review.item at 192.0.2.7", "address"),
+        ("Use review.item for fern@mist.invalid", "address"),
+        ("Use review.item in ~/draft", "path"),
+        ("Use review.item for 12345678", "identifier"),
+        ("password=review.item", "address, secret"),
+        ("token: review.item hunter2", "secret"),
+        ("Use review.item, password=hunter2", "secret"),
+        ("batch.build", "address"),
+        ("recovery.md", "address"),
+        ("review.unknown", "address"),
+        (HEX, "identifier"),
+        (f"build={HEX}", "identifier"),
+        (f"Acme 0.1.81 build={HEX}", "identifier"),
+        (f"Dokimos 0.1.81 build={HEX}0", "identifier"),
+        (f"Dokimos 0.1.81 build={HEX}.example.test", "address, identifier"),
+        (f"Dokimos 0.1.81 build={HEX} {HEX}", "identifier"),
+        (f"commit {HEX[:40]}", "identifier"),
+    ],
+)
+def test_debrief_flags_private_text_beside_dokimos_names(tmp_path: Path, line: str, kinds: str) -> None:
+    code, output = debrief_check("Safe line\n" + line, tmp_path)
+    assert (code, output) == (1, f"Review line 2 for private details. Found {kinds}.\n")
+
+
+def test_debrief_accepts_labelled_commit_and_list_items(tmp_path: Path) -> None:
+    draft = f"Dokimos 0.1.81 commit={HEX[:40]}.\nCopy `start.cases[0].criteria` (plan.cases[].id)."
+    assert debrief_check(draft, tmp_path)[0] == 0

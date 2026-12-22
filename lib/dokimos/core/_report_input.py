@@ -2,6 +2,7 @@
 
 import json
 import re
+from collections.abc import Iterator
 from types import UnionType
 from typing import Literal, get_args, get_origin
 
@@ -11,6 +12,7 @@ from dokimos.core import SettingsError
 from dokimos.core._checks import Checks
 from dokimos.core._plan import Plan
 from dokimos.core._render import LIMIT
+from dokimos.core.config import WorkspaceConfig
 from dokimos.core.run_events import ID, Batch, Decision, Input
 
 _RECORDS = {model.__struct_config__.tag: model for model in get_args(Input | Plan | Checks)}
@@ -59,6 +61,29 @@ def _field(model: object, name: str) -> object:
             if field.name == name:
                 return get_args(field.type)[0] if get_origin(field.type) is UnionType else field.type
     return None
+
+
+def _children(annotation: object, suffix: str = "") -> Iterator[tuple[str, type[msgspec.Struct]]]:
+    if isinstance(annotation, type) and issubclass(annotation, msgspec.Struct):
+        yield suffix, annotation
+    inner = "[]" if get_origin(annotation) in (list, tuple, dict) else suffix
+    for part in get_args(annotation):
+        yield from _children(part, inner)
+
+
+def _names(model: type[msgspec.Struct], prefix: str) -> Iterator[str]:
+    for field in msgspec.structs.fields(model):
+        if prefix:
+            yield f"{prefix}.{field.name}"
+        for suffix, child in _children(field.type):
+            for start in {f"{prefix}.{field.name}" if prefix else field.name, field.name}:
+                yield from _names(child, start + suffix)
+
+
+def field_names() -> frozenset[str]:
+    """Every `<record>.<field>` name in the report records and settings, with `[]` for list items."""
+    records = {name for tag, model in _RECORDS.items() for name in _names(model, str(tag))}
+    return frozenset(records.union(_names(WorkspaceConfig, "")))
 
 
 def _location(model: object, data: object, path: str) -> tuple[str, object, object]:
