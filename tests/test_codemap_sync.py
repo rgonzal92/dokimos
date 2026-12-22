@@ -1993,11 +1993,22 @@ def test_form_rules_come_from_direct_members_only() -> None:
     }
 
 
-def test_flag_calls_on_objects() -> None:
-    symbols = ts.extract_source(
-        'export function Map() { const live = flags.isEnabled("live-map"); return null }'
-    )
-    assert ("flag", "live-map") in {(item.kind, item.name) for item in symbols}
+def test_flags_and_query_parameters_on_objects() -> None:
+    symbols = ts.extract_source("""
+        export function Map() {
+            const live = flags.isEnabled("live-map")
+            const beta = features.HASFEATURE("beta")
+            const tab = URLSearchParams(location.search).get("tab")
+            const depot = query.get("depot")
+            return null
+        }
+    """)
+    assert [(s.kind, s.name) for s in symbols if s.kind in {"flag", "query_param"}] == [
+        ("flag", "live-map"),
+        ("flag", "beta"),
+        ("query_param", "tab"),
+        ("query_param", "depot"),
+    ]
 
 
 def test_csharp_data_annotations() -> None:

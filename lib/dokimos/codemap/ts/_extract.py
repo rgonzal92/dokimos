@@ -20,6 +20,7 @@ from dokimos.codemap.ts._modules import (
 from dokimos.core.models import Effect, Symbol, package_import
 from dokimos.core.sanitize import PERMISSION_CALL
 
+_MODULE_CALLS = behavior.STORAGE_READ | behavior.STORAGE_WRITE | {"fetch"}
 _POSSIBLE_READ = re.compile(r"import|(?:\w+\.)?(?:use|is|has)|(?:urlsearch|search)?params|query", re.I)
 READS = {
     "flag": re.compile(
@@ -93,7 +94,7 @@ def _exported_value(decl: SgNode, fn: SgNode) -> bool:
 
 
 class _Extractor:
-    def __init__(self, bindings: Bindings) -> None:
+    def __init__(self, root: SgNode, bindings: Bindings) -> None:
         self.bindings = bindings
         self.imports = bindings.imports
         self.module = Symbol("module", "module", 1)
@@ -105,16 +106,17 @@ class _Extractor:
         self.labels = _controls.Labels(self.module.issues)
         self.controls = _controls.Controls()
         self.inputs = _inputs.RouteInputs(self.imports)
+        self._declarations(root)
 
     def reference(self, owner: Symbol, handle: str, kind: str = "render", *, lazy: bool = False) -> str:
-        b = self.bindings
-        ref = b.lazy[handle] if lazy else self.imports.get(handle, handle)
+        bindings = self.bindings
+        ref = bindings.lazy[handle] if lazy else self.imports.get(handle, handle)
         owner.refs.append((kind, ref))
-        if handle in b.wrapped and ref == b.lazy.get(handle, self.imports.get(handle)):
-            owner.wrapped[ref] = b.wrapped[handle]
+        if handle in bindings.wrapped and ref == bindings.lazy.get(handle, self.imports.get(handle)):
+            owner.wrapped[ref] = bindings.wrapped[handle]
         return ref
 
-    def declarations(self, root: SgNode) -> None:
+    def _declarations(self, root: SgNode) -> None:
         declarations = root.find_all(any=[{"kind": k} for k in _DECL_KINDS])
         counts = Counter(ident.text() for d in declarations if (ident := d.field("name")))
         for decl in declarations:
@@ -180,8 +182,9 @@ class _Extractor:
                     return table[index]
         return name
 
-    def condition(self, item: Symbol, found: SgNode, text: str = "", category: str = "") -> None:
-        text = text or "(" + " ".join(found.text().split()) + ")"
+    def condition(self, item: Symbol, found: SgNode, text: str | None = None, category: str = "") -> None:
+        if text is None:
+            text = "(" + " ".join(found.text().split()) + ")"
         item.refs.append(("guard", text))
         self.result.append(Symbol("guard", text, found.range().start.line + 1, category=category))
 
@@ -280,7 +283,7 @@ class _Extractor:
                 if key != "store":
                     self.result.append(Symbol(key, match[1], line))
 
-    def _client(self, node: SgNode, ctx: _Ctx, called: str, line: int) -> None:
+    def _call_facts(self, node: SgNode, ctx: _Ctx, called: str, line: int) -> None:
         if literal := gql_literal(node):
             self.result.extend(_documents.tagged(node, literal, self.imports))
             return
@@ -303,12 +306,8 @@ class _Extractor:
         line = node.range().start.line + 1
         fn = node.field("function")
         called = fn.text() if fn else ""
-        self._client(node, ctx, called, line)
-        if (
-            not ctx.has_owner
-            and called not in behavior.STORAGE_READ | behavior.STORAGE_WRITE | {"fetch"}
-            and not called.startswith("axios.")
-        ):
+        self._call_facts(node, ctx, called, line)
+        if not ctx.has_owner and called not in _MODULE_CALLS and not called.startswith("axios."):
             return
         fact = behavior.called(
             node, ctx.owner, self.bindings, self.declared, ctx.when, lambda name: self.scoped(name, ctx)
@@ -345,17 +344,14 @@ class _Extractor:
             if expr.kind() == "binary_expression" and _ROLE_CHECK.search(node.text()):
                 self.condition(owner, expr)
 
-    def _assignment(self, node: SgNode, ctx: _Ctx) -> _Ctx:
-        name = node.field("name")
-        if ctx.has_owner:
-            lhs = name or node.field("left")
-            rhs = node.field("value") or node.field("right")
-            if node.kind() == "variable_declarator":
-                self._role(ctx.owner, rhs)
-            if lhs and rhs and rhs.kind() in {"binary_expression", "unary_expression", "member_expression"}:
-                value = behavior.expression(rhs, issues=ctx.owner.issues)
-                ctx.effect(node, "binds", behavior.identifier(lhs.text()), value)
-        return ctx._replace(binding=behavior.identifier(name.text())) if name else ctx
+    def _assignment(self, node: SgNode, ctx: _Ctx) -> None:
+        lhs = node.field("name") or node.field("left")
+        rhs = node.field("value") or node.field("right")
+        if node.kind() == "variable_declarator":
+            self._role(ctx.owner, rhs)
+        if lhs and rhs and rhs.kind() in {"binary_expression", "unary_expression", "member_expression"}:
+            value = behavior.expression(rhs, issues=ctx.owner.issues)
+            ctx.effect(node, "binds", behavior.identifier(lhs.text()), value)
 
     def _visit(self, node: SgNode, kind: str, ctx: _Ctx) -> _Ctx:
         owner = ctx.owner
@@ -376,8 +372,8 @@ class _Extractor:
                 owner.refs.append(("store", store[1]))
         elif kind == "pair":
             return self._pair(node, ctx)
-        elif kind in {"variable_declarator", "assignment_expression"}:
-            return self._assignment(node, ctx)
+        elif ctx.has_owner and kind in {"variable_declarator", "assignment_expression"}:
+            self._assignment(node, ctx)
         elif ctx.has_owner:
             return self._statement(node, kind, ctx)
         return ctx
@@ -401,22 +397,21 @@ class _Extractor:
             ctx = ctx._replace(blocks=(*ctx.blocks, node.range().start.index))
         prior: list[str] = []
         members = set(ctx.members)
+        current = ctx
         for child in node.children():
             if not child.is_named():
                 continue
-            current = ctx
-            if prior:
-                current = ctx._replace(parts=(*ctx.parts, *reversed(prior)), members=frozenset(members))
             yield child, current
             if ctx.has_owner:
+                before = len(prior)
                 behavior.block_exit_step(child, prior, members)
+                if len(prior) != before:
+                    current = ctx._replace(parts=(*ctx.parts, *reversed(prior)), members=frozenset(members))
 
     def _branches(self, node: SgNode, ctx: _Ctx) -> Iterator[tuple[SgNode, _Ctx]]:
         owner = ctx.owner
         if node.kind() == "if_statement" and (condition := node.field("condition")):
-            text, line = condition.text(), node.range().start.line + 1
-            owner.refs.append(("guard", text))
-            self.result.append(Symbol("guard", text, line))
+            self.condition(owner, node, condition.text())
         parts, keys = behavior.guard_parts(node, owner.issues) if ctx.has_owner else ({}, set())
         first = len(owner.effects)
         for child in node.children():
@@ -427,14 +422,14 @@ class _Extractor:
                 current = ctx._replace(parts=(*ctx.parts, parts[child]), members=ctx.members.union(keys))
             yield child, current
         for key in sorted(keys.difference(k for e in owner.effects[first:] for k in e.guards)):
-            self.result.append(
-                Symbol(
-                    "guard_site",
-                    key,
-                    node.range().start.line + 1,
-                    issues=["limit: guard with no effect found"],
-                )
-            )
+            issues = ["limit: guard with no effect found"]
+            self.result.append(Symbol("guard_site", key, node.range().start.line + 1, issues=issues))
+
+    def _identifier(self, node: SgNode, ctx: _Ctx) -> None:
+        if self.imports and not ctx.in_route and not ctx.computed:
+            text = node.text()
+            if text in self.imports and self.scoped(text, ctx) == text:
+                self.reference(ctx.owner, text, "import")
 
     def walk(self, node: SgNode, ctx: _Ctx, parent: str = "") -> None:
         kind = node.kind()
@@ -443,14 +438,7 @@ class _Extractor:
         if self.computed and not ctx.computed and node.range().start.index in self.computed:
             ctx = ctx._replace(computed=True)
         if kind == "identifier":
-            if (
-                self.imports
-                and not ctx.in_route
-                and not ctx.computed
-                and (text := node.text()) in self.imports
-                and self.scoped(text, ctx) == text
-            ):
-                self.reference(ctx.owner, text, "import")
+            self._identifier(node, ctx)
             return
         if kind in {"statement_block", "if_statement", "ternary_expression", "binary_expression"}:
             children = self._block(node, ctx) if kind == "statement_block" else self._branches(node, ctx)
@@ -460,14 +448,15 @@ class _Extractor:
         ctx = self._jsx(node, kind, parent, ctx) if kind.startswith("jsx_") else self._visit(node, kind, ctx)
         if kind in _OWNER_KINDS and (owner := self.owners.get(node.range().start.index)):
             ctx = ctx._replace(owner=owner, parts=(), members=frozenset(), binding="", event="")
+        elif kind == "variable_declarator" and (name := node.field("name")):
+            ctx = ctx._replace(binding=behavior.identifier(name.text()))
         for child in node.children():
             if child.is_named():
                 self.walk(child, ctx, kind)
 
 
 def extract_root(root: SgNode, bindings: Bindings) -> list[Symbol]:
-    extract = _Extractor(bindings)
-    extract.declarations(root)
+    extract = _Extractor(root, bindings)
     module = extract.module
     extract.walk(root, _Ctx(module, module))
     if module.issues or module.refs or module.rules or module.effects:
