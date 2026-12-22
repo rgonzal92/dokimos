@@ -191,8 +191,9 @@ Review results.
   latest run.
 - `/dokimos:debrief` prepares a redacted summary of Dokimos issues for you to
   review and copy. Run `debrief-check` on the draft first. It names each line
-  that may hold an address, path, identifier or secret. It accepts Dokimos's
-  own names, but it cannot find every private detail.
+  that may hold an address, path, identifier or secret. It accepts most
+  of Dokimos's own names, but flags a few that could be websites, such as
+  `batch.build`. It cannot find every private detail.
 
 You can also [check an exported PDF privately](skills/setup/pdf-check.md) in a
 separate terminal.
