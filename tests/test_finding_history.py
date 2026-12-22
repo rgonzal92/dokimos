@@ -5,8 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from dokimos.core.report import Assessment, Batch, Began, Case, Decision, Observation, Start, journal
+from dokimos.core.report import Assessment, Batch, Case, Decision, Start, record_event
 from dokimos.surface.cli import main
+from recorded_checks import clock, run_check
 from sample_code import command, workspace
 
 ROUTES = ("/orders", "/invoices", "/other", "/returns", "/detail")
@@ -32,44 +33,34 @@ def failure(
     name = f"run.{run}"
     case = Case("C1", "CHECK BEHAVIOR", ["Show tax"], [route], [role])
     ticket = f"INV-{run}"
-    token = f"b.000000000001.{name}"
-    counts = dict(console=0, page=0, http=0, graphql_checked=0, graphql_errors=0, graphql_incomplete=0)
-    image = Path(".dokimos/runs") / name / "tax.png"
-    with journal(name, create=True) as (_, append):
-        append(Start("test", ticket, case.criteria, case.pages, [case], ["C1"], started_ms=1))
-        append(
-            Decision(
-                "C1",
-                1,
-                f"Open link {run}, recalculate",
-                expected="Show tax",
-                source="User",
-                authorized=True,
-                verified=True,
-                rule="Current",
-                checkpoint=checkpoint,
-                conditions=role,
-            )
-        )
-        batch = Batch("C1", 1, "A", "item1", token, "tool")
-        append(batch)
-        began = Began(batch, 100 + run, ["check"])
-        append(began)
-        image.touch(mode=0o600)
-        image.write_bytes(b"\x89PNG\r\n\x1a\n" + name.encode())
-        append(Observation(began, 5, 1, route, counts, str(image), error))
-        append(
-            Assessment(
-                "C1",
-                1,
-                token,
-                symptom,
-                "contradiction",
-                True,
-                finding=finding,
-                match_basis="Same tax failure under the shared rounding rule" if finding else "",
-            )
-        )
+    env = clock(100 + run)
+    record_event(name, Start("test", ticket, case.criteria, case.pages, [case], ["C1"]), env=env)
+    decision = Decision(
+        "C1",
+        1,
+        f"Open link {run}, recalculate",
+        expected="Show tax",
+        source="User",
+        authorized=True,
+        verified=True,
+        rule="Current",
+        checkpoint=checkpoint,
+        conditions=role,
+    )
+    record_event(name, decision, env=env)
+    token = record_event(name, Batch("C1", 1, "A", "item1"), env=env).batch
+    run_check(token, "C1", route, env, error=error)
+    claim = Assessment(
+        "C1",
+        1,
+        token,
+        symptom,
+        "contradiction",
+        True,
+        finding=finding,
+        match_basis="Same tax failure under the shared rounding rule" if finding else "",
+    )
+    record_event(name, claim, env=env)
     return [
         "finding",
         "add",
@@ -106,7 +97,7 @@ def test_one_finding_across_pages_preserves_each_original_failure(tmp_path: Path
         listing = command(tmp_path, "finding", "list", "--route", route)
         assert listing.count(key) == 1 and route in listing
         proof = next(line for line in detail.splitlines() if f"Open link {i}," in line)
-        assert all(s in proof for s in (route, f"INV-{i}", "Viewer", f"run.{i}/tax.png", "Blank"))
+        assert all(s in proof for s in (route, f"INV-{i}", "Viewer", f"run.{i}/step-", "Blank"))
         assert detail.count(f"Open link {i},") == 1
     assert key in command(tmp_path, "context", "--no-sync", "/invoices")
     assert command(tmp_path, "finding", "list", "--search", "Blank").count(key) == 1
@@ -155,7 +146,7 @@ def test_a_gap_in_one_run_never_licenses_a_new_match(tmp_path: Path, damage: str
     key = command(tmp_path, *first).strip()
     assert command(tmp_path, *failure(2, "/other", key)).strip() == key
     folder = Path(".dokimos/runs/run.1")
-    image, report = folder / "tax.png", folder / "report.jsonl"
+    (image,), report = folder.glob("*.png"), folder / "report.jsonl"
     if damage == "lost":
         image.unlink()
     elif damage == "replaced":
@@ -225,6 +216,7 @@ def test_secondary_page_keeps_its_verified_identity_when_a_fixed_step_is_removed
 
 def test_neither_automation_failure_nor_borrowed_evidence_is_a_finding(tmp_path: Path) -> None:
     assert main(argv=failure(1, "/orders", error="wait_timeout")) == 1
+    (borrowed,) = Path(".dokimos/runs/run.1").glob("*.png")
     actual = failure(2, "/orders")
     for option, bad in (
         ("--ticket", "INV-1"),
@@ -232,7 +224,7 @@ def test_neither_automation_failure_nor_borrowed_evidence_is_a_finding(tmp_path:
         ("--symptom", "Something else"),
         ("--trigger", "unknown"),
         ("--dependency", "pending"),
-        ("--screenshot", ".dokimos/runs/run.1/tax.png"),
+        ("--screenshot", str(borrowed)),
     ):
         assert main(argv=[*actual, option, bad]) == 1
     assert "No findings." in command(tmp_path, "finding", "list")

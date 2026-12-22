@@ -8,26 +8,25 @@ import msgspec
 import pytest
 
 from dokimos.core import SettingsError
-from dokimos.core.build import running_build
 from dokimos.core.config import WorkspaceConfig, load_config
 from dokimos.core.report import (
     Assessment,
     Batch,
-    Began,
     Case,
     Decision,
     Deployment,
     Intermittent,
     Live,
-    Observation,
     ReportEnv,
     Rollout,
     Start,
-    journal,
+    load_run,
+    record_event,
 )
 from dokimos.store import db, findings
 from dokimos.store.db import now_ms
 from dokimos.surface.cli import main
+from recorded_checks import PNG, clock, run_check
 from sample_code import command
 from test_finding_history import ROUTES, failure
 from test_finding_history import setup as setup
@@ -53,63 +52,53 @@ def correction(
     problem: str = "",
 ) -> list[str]:
     cases = [Case(f"C{i}", "VERIFY FIX", ["Show tax"], [r], ["Viewer"]) for i, r in enumerate(ROUTES)]
-    counts = dict(console=0, page=0, http=0, graphql_checked=0, graphql_errors=0, graphql_incomplete=0)
+    env = clock(at, 0)
     if problem == "behavior":
         cases[-1] = msgspec.structs.replace(cases[-1], intent="CHECK BEHAVIOR")
     if problem in ("both", "later"):
         cases.append(Case("C5", "VERIFY FIX", ["Show tax"], [ROUTES[-1]], ["Viewer"]))
-    with journal(name, create=True) as (_, append):
-        append(
-            Start("test", "FIX-9", ["Show tax"], list(ROUTES), cases, [c.id for c in cases], started_ms=at)
+    start = Start("test", "FIX-9", ["Show tax"], list(ROUTES), cases, [c.id for c in cases])
+    record_event(name, start, env=env)
+    for i, case in enumerate(cases):
+        route = case.pages[0]
+        if route not in routes:
+            continue
+        different = problem if i == 4 else ""
+        version = "C" if different == "revision" else revision
+        correction_id = "other" if different == "correction" else "tax-change"
+        proof = Deployment("visible", at, "https://app.example.test", "web", version, correction_id)
+        decision = Decision(
+            case.id,
+            1,
+            "Recalculate",
+            expected="Show tax",
+            source="Other" if different == "source" else "User",
+            authorized=True,
+            verified=True,
+            rule="Current",
+            checkpoint="Price cell" if different == "checkpoint" else "Tax cell",
+            conditions="Manager" if different == "role" else "Viewer",
+            deployment_fix=correction_id,
+            deployment=None if different == "behavior" else proof,
         )
-        for i, case in enumerate(cases):
-            route = case.pages[0]
-            if route not in routes:
-                continue
-            different = problem if i == 4 else ""
-            version = "C" if different == "revision" else revision
-            correction_id = "other" if different == "correction" else "tax-change"
-            proof = Deployment("visible", at, "https://app.example.test", "web", version, correction_id)
-            append(
-                Decision(
-                    case.id,
-                    1,
-                    "Recalculate",
-                    expected="Show tax",
-                    source="Other" if different == "source" else "User",
-                    authorized=True,
-                    verified=True,
-                    rule="Current",
-                    checkpoint="Price cell" if different == "checkpoint" else "Tax cell",
-                    conditions="Manager" if different == "role" else "Viewer",
-                    deployment_fix=correction_id,
-                    deployment=None if different == "behavior" else proof,
-                )
-            )
-            token = f"b.{i:012d}.{name}"
-            second = different == "record" or i == 5 and problem == "both"
-            batch = Batch(case.id, 1, version, "item2" if second else "item1", token, "tool")
-            append(batch)
-            began = Began(batch, at + 10 + i, ["check"])
-            append(began)
-            image = Path(".dokimos/runs") / name / f"{case.id}.png"
-            image.touch(mode=0o600)
-            image.write_bytes(b"\x89PNG\r\n\x1a\n" + token.encode())
-            append(Observation(began, 5, 1, route, counts, str(image), None))
-            unlinked = i == 5 and problem == "later"
-            wrong = route == failed or unlinked
-            append(
-                Assessment(
-                    case.id,
-                    1,
-                    token,
-                    "Blank" if wrong else "Tax visible",
-                    "contradiction" if wrong else "match",
-                    True,
-                    finding="" if unlinked else key,
-                    match_basis="" if unlinked else "Same tax checkpoint after recalculation",
-                )
-            )
+        record_event(name, decision, env=env)
+        second = different == "record" or i == 5 and problem == "both"
+        batch = Batch(case.id, 1, version, "item2" if second else "item1")
+        token = record_event(name, batch, env=env).batch
+        run_check(token, case.id, route, env)
+        unlinked = i == 5 and problem == "later"
+        wrong = route == failed or unlinked
+        claim = Assessment(
+            case.id,
+            1,
+            token,
+            "Blank" if wrong else "Tax visible",
+            "contradiction" if wrong else "match",
+            True,
+            finding="" if unlinked else key,
+            match_basis="" if unlinked else "Same tax checkpoint after recalculation",
+        )
+        record_event(name, claim, env=env)
     return [
         "finding",
         "verify",
@@ -121,6 +110,10 @@ def correction(
         "--dependency",
         "calculateTax",
     ]
+
+
+def image(run: str, case: str) -> str:
+    return str(load_run(run).observations(case)[-1].screenshot)
 
 
 def test_unchecked_or_still_failing_pages_leave_the_finding_active(tmp_path: Path) -> None:
@@ -161,13 +154,13 @@ def test_only_explicit_fresh_evidence_advances_status_once_across_restarts(tmp_p
     assert "VERIFIED FIXED" in command(tmp_path, *second)
     detail = command(tmp_path, "finding", "show", key)
     assert "OPEN → VERIFIED FIXED → REOPENED → VERIFIED FIXED" in detail
-    assert "ticket_key: INV-1" in detail and "run.1/tax.png" in detail
+    assert "ticket_key: INV-1" in detail and image("run.1", "C1") in detail
     for _ in range(2):
         assert "PASS 5" in command(tmp_path, "report", "second")
         assert command(tmp_path, *recurrence).strip() == key
         assert "VERIFIED FIXED" in command(tmp_path, *second)
         assert command(tmp_path, "finding", "show", key) == detail
-    assert "second/C4.png" in command(tmp_path, "finding", "show", key, "--page", "4")
+    assert image("second", "C4") in command(tmp_path, "finding", "show", key, "--page", "4")
 
 
 def test_passes_must_cover_the_original_behavior_on_one_changed_deployment(tmp_path: Path) -> None:
@@ -188,8 +181,7 @@ def test_passes_must_cover_the_original_behavior_on_one_changed_deployment(tmp_p
     config.write_text(prior)
     for bad in (good[:-2], [*good, "--trigger", "Delete"], [*good, "--dependency", "unrelated"]):
         assert main(argv=bad) == 1
-    image = Path(".dokimos/runs/run.2/tax.png")
-    image.write_bytes(b"\x89PNG\r\n\x1a\nwrong")
+    Path(image("run.2", "C1")).write_bytes(PNG + b"wrong")
     assert main(argv=good) == 1
     assert "status: OPEN" in command(tmp_path, "finding", "show", key)
 
@@ -210,7 +202,7 @@ def test_distinct_records_on_one_page_need_their_own_evidence(tmp_path: Path) ->
             "--route",
             route,
             "--batch",
-            "b.000000000004.another",
+            "b.000000000000.another",
             "--trigger",
             "Recalculate",
             "--dependency",
@@ -223,13 +215,13 @@ def test_distinct_records_on_one_page_need_their_own_evidence(tmp_path: Path) ->
     both = command(tmp_path, *correction(key, "two", problem="both", revision="C"))
     assert "VERIFIED FIXED" in both and "Covered 5/5" in both
     details = command(tmp_path, "finding", "show", key, "--page", "3")
-    assert "two/C4.png" in details and "two/C5.png" in details
+    assert image("two", "C4") in details and image("two", "C5") in details
 
 
 def test_interruption_rolls_back_all_evidence_and_concurrent_retries_record_once(tmp_path: Path) -> None:
     key = original(tmp_path)
     attempt = correction(key, "interrupted")
-    final = Path(".dokimos/runs/interrupted/C4.png")
+    final = Path(image("interrupted", "C4"))
     original_image = final.read_bytes()
     final.write_bytes(b"incomplete capture")
     assert main(argv=attempt) == 1
@@ -251,9 +243,8 @@ def test_a_recurrence_recorded_during_verification_blocks_the_fix(tmp_path: Path
     def config(path: Path) -> WorkspaceConfig:
         if raced:
             raced.clear()
-            with journal("raced") as (events, append):
-                latest = [e for e in events if isinstance(e, Decision)][-1]
-                append(msgspec.structs.replace(latest, attempt=2))
+            *_, latest = load_run("raced").linked(key)
+            record_event("raced", msgspec.structs.replace(latest.decision, attempt=2))
         return load_config(path)
 
     def verify() -> str:
@@ -290,63 +281,42 @@ def samples(name: str, key: str, count: int, threshold: int) -> list[str]:
         else None
     )
     deployment = Deployment("visible", at, "https://app.example.test", "web", version, "fix") if key else None
-    counts = dict(console=0, page=0, http=0, graphql_checked=0, graphql_errors=0, graphql_incomplete=0)
-    with journal(name, create=True) as (_, append):
-        append(Start("test", "INV-1", case.criteria, case.pages, [case], ["C"], started_ms=at))
-        for n in range(1, count + 1):
-            append(
-                Decision(
-                    "C",
-                    n,
-                    "Check tax",
-                    deployment_fix="fix" if key else "",
-                    expected="Show tax",
-                    source="User",
-                    authorized=True,
-                    verified=True,
-                    rule="Current",
-                    revision=version,
-                    checkpoint="Tax",
-                    conditions="Viewer",
-                    deployment=deployment,
-                    live=live,
-                    intermittent=plan,
-                    offset=n - 1,
-                )
-            )
-            token = f"b.{n:012d}.{name}"
-            batch = Batch("C", n, version, "item1", token, "tool", snapshot_id="s1")
-            append(batch)
-            began = Began(batch, at + n, ["check"])
-            append(began)
-            image = Path(".dokimos/runs") / name / f"{n}.png"
-            image.touch(mode=0o600)
-            image.write_bytes(b"\x89PNG\r\n\x1a\n" + token.encode())
-            append(
-                Observation(
-                    began,
-                    5,
-                    int(bool(key)),
-                    route,
-                    counts,
-                    str(image),
-                    None if key else "check_failed",
-                    live_checked=True,
-                    generation=n if plan and name != "short" else 0,
-                )
-            )
-        append(
-            Assessment(
-                "C",
-                count,
-                token,
-                "Visible" if key else "Blank",
-                "match" if key else "contradiction",
-                True,
-                finding=key,
-                match_basis="Same tax behavior",
-            )
-        )
+    env = clock(at)
+    record_event(name, Start("test", "INV-1", case.criteria, case.pages, [case], ["C"]), env=env)
+    decision = Decision(
+        "C",
+        1,
+        "Check tax",
+        deployment_fix="fix" if key else "",
+        expected="Show tax",
+        source="User",
+        authorized=True,
+        verified=True,
+        rule="Current",
+        revision=version,
+        checkpoint="Tax",
+        conditions="Viewer",
+        deployment=deployment,
+        live=live,
+        intermittent=plan,
+    )
+    record_event(name, decision, env=env)
+    issued = record_event(name, Batch("C", 1, version, "item1", snapshot_id="s1"), env=env).batch
+    error = None if key else "check_failed"
+    last = run_check(issued, "C", route, env, error=error, late=name == "short").began.binding
+    assert last.attempt == count
+    token = last.batch
+    claim = Assessment(
+        "C",
+        count,
+        token,
+        "Visible" if key else "Blank",
+        "match" if key else "contradiction",
+        True,
+        finding=key,
+        match_basis="Same tax behavior",
+    )
+    record_event(name, claim, env=env)
     if key:
         return ["finding", "verify", key, "--run", name, "--trigger", "Recalculate"]
     return [
@@ -388,49 +358,36 @@ def test_a_change_outside_the_corrected_component_does_not_verify_a_fix(tmp_path
             Deployment("visible", at, "https://app.example.test", "web", web, ""),
             Deployment("visible", at, "https://app.example.test", "api", api, "fix"),
         )
-        token = f"b.000000000001.{name}"
-        with journal(name, create=True) as (_, append):
-            append(Start("test", "INV-1", case.criteria, case.pages, [case], ["C"], started_ms=at))
-            rollout = Rollout("start", components)
-            append(rollout)
-            append(
-                Decision(
-                    "C",
-                    1,
-                    "Tax",
-                    deployment_fix="fix" if key else "",
-                    expected="Present",
-                    source="User",
-                    authorized=True,
-                    verified=True,
-                    rule="Current",
-                    conditions="Viewer",
-                    checkpoint="Total",
-                )
-            )
-            batch = Batch("C", 1, web, "invoice", token, running_build())
-            append(batch)
-            began = Began(batch, rollout.at, ["check"])
-            append(began)
-            image = Path(".dokimos/runs") / name / "tax.png"
-            image.touch(mode=0o600)
-            image.write_bytes(b"\x89PNG\r\n\x1a\n" + token.encode())
-            counts = dict(
-                console=0, page=0, http=0, graphql_checked=0, graphql_errors=0, graphql_incomplete=0
-            )
-            append(Observation(began, 0, 1, "/orders", counts, str(image), None))
-            append(
-                Assessment(
-                    "C",
-                    1,
-                    token,
-                    "Visible" if key else "Blank",
-                    "match" if key else "contradiction",
-                    True,
-                    finding=key,
-                    match_basis="Same total",
-                )
-            )
+        env = clock(at)
+        record_event(name, Start("test", "INV-1", case.criteria, case.pages, [case], ["C"]), env=env)
+        record_event(name, Rollout("start", components), env=env)
+        decision = Decision(
+            "C",
+            1,
+            "Tax",
+            deployment_fix="fix" if key else "",
+            expected="Present",
+            source="User",
+            authorized=True,
+            verified=True,
+            rule="Current",
+            conditions="Viewer",
+            checkpoint="Total",
+        )
+        record_event(name, decision, env=env)
+        token = record_event(name, Batch("C", 1, web, "invoice"), env=env).batch
+        run_check(token, "C", "/orders", env)
+        claim = Assessment(
+            "C",
+            1,
+            token,
+            "Visible" if key else "Blank",
+            "match" if key else "contradiction",
+            True,
+            finding=key,
+            match_basis="Same total",
+        )
+        record_event(name, claim, env=env)
         if key:
             return command(tmp_path, "finding", "verify", key, "--run", name, "--trigger", "Recalculate")
         return command(

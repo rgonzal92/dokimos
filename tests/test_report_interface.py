@@ -1,5 +1,6 @@
 """Record, read and finish runs through the reporting interface, with a temporary Workspace and clock."""
 
+import json
 from pathlib import Path
 
 import msgspec
@@ -11,29 +12,26 @@ from dokimos.core.report import (
     REPORT_FIELDS,
     Assessment,
     Batch,
-    Began,
     Case,
     CaseEvidence,
     Decision,
     Deployment,
     Intermittent,
-    Observation,
     Plan,
     ReportEnv,
     Start,
     decode_record,
     finish_run,
-    journal,
     load_run,
     preview_plan,
     read_report,
     record_event,
     verifies_fix,
 )
+from recorded_checks import COUNTS, PNG, run_check
 
 SITE = "https://app.example.test"
 NOW = 1_700_000_000_000
-COUNTS = dict(console=0, page=0, http=0, graphql_checked=0, graphql_errors=0, graphql_incomplete=0)
 
 
 @pytest.fixture
@@ -87,15 +85,7 @@ def check(
         record_event(run, start("VERIFY FIX" if deployment else "CHECK BEHAVIOR"), env=env)
     record_event(run, decision(attempt, deployment=deployment), env=env)
     batch = record_event(run, Batch("C1", attempt, revision, "item1"), env=env).batch
-    image = Path(".dokimos/runs") / run / ("tax.png" if attempt == 1 else f"tax{attempt}.png")
-    with journal(run, env) as (events, append):
-        saved = events[-1]
-        assert isinstance(saved, Batch)
-        began = Began(saved, env.now_ms() + 1, ["check"])
-        append(began)
-        (env.workspace / image).touch(mode=0o600)
-        (env.workspace / image).write_bytes(b"\x89PNG\r\n\x1a\n" + run.encode())
-        append(Observation(began, 5, 1, "/orders", COUNTS, str(image), None))
+    run_check(batch, "C1", "/orders", env)
     if assess:
         claim = dict(kind="assessment", case="C1", attempt=attempt, batch=batch, actual="Blank")
         claim |= dict(conclusion=conclusion, decisive=True)
@@ -167,10 +157,34 @@ def test_a_run_or_batch_id_loads_the_same_case_evidence(env: ReportEnv) -> None:
 
 
 def test_saved_finding_digests_stay_valid(env: ReportEnv) -> None:
-    batch = check(env, "trial", "contradiction")
+    image = ".dokimos/runs/trial/tax.png"
+    case = dict(id="C1", intent="CHECK BEHAVIOR", criteria=["Show tax"], pages=["/orders"])
+    case |= dict(prerequisites=["Viewer"])
+    opening: dict[str, object] = dict(kind="start", command="test", ticket="INV-1")
+    opening |= dict(criteria=["Show tax"], pages=["/orders"])
+    opening |= dict(cases=[case], selected=["C1"], started_ms=NOW, scoped=True)
+    decided = dict(kind="decision", case="C1", attempt=1, note="Open the order", expected="Show tax")
+    decided |= dict(source="User", authorized=True, verified=True, rule="Current", checkpoint="Tax cell")
+    decided |= dict(conditions="Viewer")
+    batch = "b.0123456789ab.trial"
+    issued = dict(kind="batch", case="C1", attempt=1, revision="A", record="item1", batch=batch)
+    issued |= dict(build="build1", environment=SITE, revision_source="declared")
+    began = dict(kind="began", binding=issued, at=NOW + 1, ops=["check"])
+    seen = dict(kind="observation", began=began, duration_ms=5, completed=1, route="/orders", counts=COUNTS)
+    seen |= dict(screenshot=image, error=None)
+    claim = dict(kind="assessment", case="C1", attempt=1, batch=batch, actual="Blank")
+    claim |= dict(conclusion="contradiction", decisive=True, require_same_record=True)
+    entries = [opening, decided, issued, began, seen, claim]
+    lines = (json.dumps(["trial", entry], separators=(",", ":")) + "\n" for entry in entries)
+    for folder in (env.runs, env.runs / "trial"):
+        folder.mkdir(mode=0o700)
+    saved = {image: PNG + b"trial", ".dokimos/runs/trial/report.jsonl": "".join(lines).encode()}
+    for name, data in saved.items():
+        (env.workspace / name).touch(mode=0o600)
+        (env.workspace / name).write_bytes(data)
     # Computed by release 0.1.84 from this same journal and image.
-    saved = "94a662bf05bcc5fa9b703e6fa83d0a27a83b007e233153eef6cb5fc3f49326fa"
-    assert load_run(batch, env=env).assessed(batch).digest(env) == saved
+    digest = "94a662bf05bcc5fa9b703e6fa83d0a27a83b007e233153eef6cb5fc3f49326fa"
+    assert load_run(batch, env=env).assessed(batch).digest(env) == digest
 
 
 def test_an_archived_run_is_graded_in_place_and_stays_read_only(env: ReportEnv, tmp_path: Path) -> None:
@@ -191,7 +205,7 @@ def test_an_archived_run_is_graded_in_place_and_stays_read_only(env: ReportEnv, 
     assert unfinished.observations("C1") and unfinished.proof("C1", 1) == []
     with pytest.raises(SettingsError, match="read-only"):
         record_event("trial", decision(2), env=saved)
-    (archive / "trial/tax.png").unlink()
+    next(archive.glob("trial/*.png")).unlink()
     assert load_run("trial", env=saved).verdict("C1") == "BLOCKED"
 
 

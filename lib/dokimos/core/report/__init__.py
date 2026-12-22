@@ -1,8 +1,4 @@
-"""Record Run Reports, read them back and preview a Test Plan.
-
-Only tests that build saved Findings still use `journal` and `Began`. Browser batches go through
-`execute_batch`.
-"""
+"""Record Run Reports, run browser batches, read reports back and preview a Test Plan."""
 
 from dokimos.core.report._authority import UNAVAILABLE_AUTHORITY as UNAVAILABLE_AUTHORITY
 from dokimos.core.report._authority import ApprovedGeneralQA as ApprovedGeneralQA
@@ -22,7 +18,6 @@ from dokimos.core.report._env import ReportEnv as ReportEnv
 from dokimos.core.report._events import SHARED_CONTROL as SHARED_CONTROL
 from dokimos.core.report._events import Assessment as Assessment
 from dokimos.core.report._events import Batch as Batch
-from dokimos.core.report._events import Began as Began
 from dokimos.core.report._events import Case as Case
 from dokimos.core.report._events import Decision as Decision
 from dokimos.core.report._events import Deployment as Deployment
@@ -40,11 +35,7 @@ from dokimos.core.report._evidence import RunEvidence as RunEvidence
 from dokimos.core.report._evidence import load_run as load_run
 from dokimos.core.report._input import REPORT_FIELDS as REPORT_FIELDS
 from dokimos.core.report._input import decode_record as decode_record
-from dokimos.core.report._journal import FinishResult as FinishResult
-from dokimos.core.report._journal import RecordResult as RecordResult
-from dokimos.core.report._journal import ReportView as ReportView
 from dokimos.core.report._journal import finish_run as finish_run
-from dokimos.core.report._journal import journal as journal
 from dokimos.core.report._journal import read_report as read_report
 from dokimos.core.report._journal import record_event as record_event
 from dokimos.core.report._plan import Plan as Plan

@@ -10,6 +10,13 @@ def journal_line(run: str, event: object) -> bytes:
     return msgspec.json.encode((run, event)) + b"\n"
 
 
+def checked(batch: object, at: int, op: str, duration: int, screenshot: str) -> list[object]:
+    """Return the saved entries of one finished browser batch."""
+    began = dict(kind="began", binding=batch, at=at, ops=[op])
+    seen = dict(kind="observation", began=began, duration_ms=duration, completed=1, route="/devices")
+    return [batch, began, seen | dict(counts={}, screenshot=screenshot, error=None)]
+
+
 def test_wrong_explanation() -> None:
     result = score(
         {"page": ["/map"], "path": ["/map FleetMap DeviceDetails"]},
@@ -356,7 +363,7 @@ def test_trial_restricts_plan_metadata_and_report_commands(tmp_path: Path) -> No
     ],
 )
 def test_selected_plan_scores_only_finished_sessions(tmp_path: Path, status: str, historical: bool) -> None:
-    from dokimos.core.report import Batch, Began, Case, Decision, Observation, Start
+    from dokimos.core.report import Batch, Case, Decision, Start
     from qa import review_runs
     from qa_live import PLAN, WORKLOAD
 
@@ -373,9 +380,8 @@ def test_selected_plan_scores_only_finished_sessions(tmp_path: Path, status: str
     case = "D2" if persistence or status in ("wrong case", "other claim") else "D1"
     path = ".dokimos/runs/proof/" + ("other.png" if status == "wrong image" else "step.png")
     batch = Batch(case, 1, "abc", "item1", "b.123.proof", "sample")
-    began = Began(batch, 10, ["wait"])
     transition = persistence and status != "unmarked transition"
-    events: list[Start | Decision | Batch | Began | Observation] = [
+    events: list[object] = [
         Start("run", "", [], [], [Case(case, "CHECK BEHAVIOR", [], [], [], transition)], [case]),
         Decision(
             case,
@@ -387,19 +393,13 @@ def test_selected_plan_scores_only_finished_sessions(tmp_path: Path, status: str
             verified=True,
             rule="Current",
         ),
-        batch,
-        began,
-        Observation(began, 50, 1, "/devices", {}, path, None),
+        *checked(batch, 10, "wait", 50, path),
     ]
     images = {image: {"ink_rows": 20}}
     if persistence and status != "only after":
-        first = Began(Batch(case, 1, "abc", "item1", "b.122.proof", "sample"), 1, ["check"])
+        first = Batch(case, 1, "abc", "item1", "b.122.proof", "sample")
         images[image.replace("step", "before")] = {"ink_rows": 0 if status == "blank before" else 20}
-        events[2:2] = [
-            first.binding,
-            first,
-            Observation(first, 5, 1, "/devices", {}, path.replace("step", "before"), None),
-        ]
+        events[2:2] = checked(first, 1, "check", 5, path.replace("step", "before"))
     folder = (tmp_path / image).parent
     folder.mkdir(parents=True)
     if status != "no report":
