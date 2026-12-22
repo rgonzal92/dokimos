@@ -150,10 +150,14 @@ def mark_regressed(conn: sqlite3.Connection, locator: Locator) -> None:
             )
 
 
+def source_marker(locator: Locator) -> tuple[str, str]:
+    return f"source:locator:{locator.page_id}:{locator.intent}", msgspec.json.encode(locator).decode()
+
+
 def upsert_locator(conn: sqlite3.Connection, locator: Locator, *, source: bool = False) -> None:
     _save_locator(conn, locator, healed=False, regressed=False)
     if source:
-        put(conn, f"source:locator:{locator.page_id}:{locator.intent}", msgspec.json.encode(locator).decode())
+        put(conn, *source_marker(locator))
     else:
         _adopt(conn, locator.page_id, locator.intent)
 

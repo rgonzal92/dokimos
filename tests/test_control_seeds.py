@@ -1,5 +1,6 @@
 """Source Map controls and browser-owned navigation survive independent refreshes."""
 
+import sqlite3
 from contextlib import closing
 from pathlib import Path
 
@@ -11,6 +12,26 @@ from dokimos.core.models import Locator
 from dokimos.store import db
 from dokimos.store import navigation as nav
 from sample_code import explain, workspace
+
+
+@pytest.mark.parametrize("target", ["page_nodes", "meta WHEN NEW.key GLOB 'source:locator:*:comment'"])
+def test_interrupted_refresh_restores_routes_controls_and_sources(tmp_path: Path, target: str) -> None:
+    cfg = workspace(tmp_path)
+    spec = tmp_path / "specs/main.spec.ts"
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        page = nav.ensure_page(conn, "/orders")
+        controls = nav.list_locators(conn, page)
+        sources = nav.control_sources(conn, page)
+        assert "note" in sources[0]
+        spec.write_text(spec.read_text().replace("note", "comment"))
+        conn.execute(f"""CREATE TEMP TRIGGER interrupt_refresh BEFORE INSERT ON {target}
+                         BEGIN SELECT RAISE(ABORT, 'interrupted refresh'); END""")
+        with pytest.raises(sqlite3.IntegrityError, match="interrupted refresh"):
+            sync_repos(conn, cfg.repos, full=True)
+        assert "StatusBadge" in explain(conn, cfg, "/orders")
+        assert nav.list_locators(conn, page) == controls
+        assert nav.control_sources(conn, page) == sources
 
 
 def test_browser_save_of_identical_identity_survives_source_removal(tmp_path: Path) -> None:

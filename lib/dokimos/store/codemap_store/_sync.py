@@ -126,7 +126,7 @@ def _save(conn: sqlite3.Connection, plan: SyncPlan, history: GitHistory | None, 
     _save_limitations(conn, plan)
     legacy = findings.legacy_routes(conn)
     save_files(conn, plan, saved, history, prior)
-    seeded = seed_navigation(conn, _packet.saved_ms(conn) or saved)
+    seeded = seed_navigation(conn, _packet.saved_ms(conn) or saved, saved)
     tests = {s.repo: s.test_files for s in plan.scans if s.test_files}
     meta = dict(revision=cursor.extraction_revision, files=tests, seeded_controls=seeded)
     _base.write_meta_json(conn, "test_extraction", meta)
