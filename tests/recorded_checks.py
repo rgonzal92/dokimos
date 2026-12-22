@@ -53,5 +53,5 @@ def run_check(
 
     act = Act([MacroStep("check", "css:#tax", "visible")], batch)
     timed = msgspec.structs.replace(env, monotonic_ns=lambda: elapsed)
-    asyncio.run(execute_batch(act, attempt, env=timed))
+    asyncio.run(execute_batch(act, attempt, validate=lambda _: None, env=timed))
     return load_run(batch, env=env).observations(case)[-1]

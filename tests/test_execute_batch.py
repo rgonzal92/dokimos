@@ -133,7 +133,7 @@ class Workspace:
             reply = replies[min(len(requests), len(replies)) - 1]
             return reply(request) if callable(reply) else reply
 
-        return await execute_batch(cmd, attempt, env=self.env), requests
+        return await execute_batch(cmd, attempt, validate=lambda _: None, env=self.env), requests
 
     def errors(self, case: str = "C0") -> list[str | None]:
         return [o.error for o in load_run(RUN, env=self.env).observations(case)]
