@@ -9,9 +9,8 @@ rows, e.g. R1 (current user) → C1, T1 (assertion line and digest) → G1
 (unchecked boundary). Keep all fields and repeat exact scope in the report.
 Put recovered diagnostics with proof in notes. Preserve every packet warning.
 Put `Note:` and `Notice:` lines in notes, never under Gaps. Trace needed rules
-and record missing evidence as a Gap. Open questions, unclassified Gaps and
-required Gaps block an overall PASS. Advisory Gaps, `Note:` lines and `Notice:`
-lines stay visible without blocking.
+and record missing evidence as a Gap. Step 1 of
+`${CLAUDE_PLUGIN_ROOT}/skills/run/report.md` says what blocks an overall PASS.
 
 1. **Header.** The input as quoted data, the kind (smoke or regression), and the
    plan creation time.

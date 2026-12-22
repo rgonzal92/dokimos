@@ -73,7 +73,15 @@ never a verdict. _Avoid_: technical lead, unverified lead, link
 
 **Gap**: A recorded limit of a lookup or plan, such as an unresolved link, an
 offline root or a case with no sourced rule. A Gap never counts as a pass. An
-unresolved warning is one kind of Gap.
+unresolved warning is one kind of Gap. An excluded target and a guard with no
+effect found are each a **Note** in the sync summary, and a Gap when a Trace
+reaches them.
+
+**Note**: A `Note:` line in the sync summary that states a known limit of the
+map, such as skipped build folders or an import of a file outside the index. A
+Note never blocks a PASS. If it could affect a requested check, whatever a Trace
+leaves unproven becomes a separate **Gap**. _Avoid_: warning, Advisory (that is
+a Gap)
 
 **Advisory**: A Gap about mapping, a tentative lead or automation coverage
 that cannot affect the requested check. It remains visible without giving
