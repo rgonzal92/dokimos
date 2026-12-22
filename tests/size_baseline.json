@@ -141,14 +141,10 @@
   "complexity": 11
  },
  "lib/dokimos/store/codemap_store/__init__.py": {
-  "lines": 1474
+  "lines": 1303
  },
  "lib/dokimos/store/codemap_store/__init__.py::_candidates": {
   "complexity": 11
- },
- "lib/dokimos/store/codemap_store/__init__.py::_delta_relink_file": {
-  "complexity": 20,
-  "lines": 89
  },
  "lib/dokimos/store/codemap_store/__init__.py::_forwarding": {
   "lines": 43
@@ -168,8 +164,8 @@
   "complexity": 11
  },
  "lib/dokimos/store/codemap_store/__init__.py::_try_delta_commit": {
-  "complexity": 17,
-  "lines": 88,
+  "complexity": 12,
+  "lines": 69,
   "params": 8
  },
  "lib/dokimos/store/codemap_store/__init__.py::commit_sync": {
