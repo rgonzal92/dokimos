@@ -214,7 +214,8 @@ is valid only with its Snapshot ID, either passed once or written as `s12:e24`.
 _Avoid_: bare ref, element ID, reference
 
 **Cursor**:
-A paging token that continues the same Snapshot. Any action cancels it.
+A paging token that continues the same Snapshot. It can be read again until an
+action or a new Snapshot cancels it. Steps that only `wait` or `check` keep it.
 
 **Intent Locator**: A name and identity for finding a control on a Page. A
 source seed comes from mapped code or tests. It becomes browser-verified after a

@@ -8,6 +8,7 @@ from typing import Any, NamedTuple
 
 from playwright.async_api import ElementHandle, Error, Frame, JSHandle, Locator, Page
 
+from dokimos.browser._act import validate_find
 from dokimos.browser._discovery import Discovery, panel
 from dokimos.browser._field_state import FILL_PROBE, FieldPin
 from dokimos.browser._refs import FIELDS, Identities, absence
@@ -25,17 +26,14 @@ from dokimos.core.models import (
 from dokimos.core.models import Snapshot as SnapshotRequest
 from dokimos.core.sanitize import PRIVATE, evidence_text, fence, mask, private
 
+_PASSIVE = ("wait", "check", "field_state")
+
 
 class _Token(NamedTuple):
     ref: str
     role: str
     name: str
     frame: str
-
-
-def _validate_find(find: str | None) -> None:
-    if find is not None and not 1 <= len(find.strip()) <= 80:
-        raise ValueError("Use 1 to 80 nonblank characters for find.")
 
 
 def _matches(query: str, label: str) -> bool:
@@ -57,8 +55,8 @@ class Snapshot:
         self._identity = Identities([])
         self._frames: dict[str, str] = {}
         self._rows: list[str] = []
-        self._cursor: str | None = None
-        self._cancelled: str | None = None
+        self._cursors: dict[str, int] = {}
+        self._cancelled: dict[str, int] = {}
         self._generation, self._previous, self._reason = "", "", "unknown"
         self._navigated_since_snapshot = False
         self._documents: dict[Frame, JSHandle] = {}
@@ -117,15 +115,16 @@ class Snapshot:
         await target.evaluate("el => el.scrollIntoView({block:'center',inline:'center',behavior:'instant'})")
         self._scrolls += 1
 
-    def begin_batch(self, run_id: str) -> None:
-        """Cancel the open cursor. Keep fill checks only within one Run Report batch."""
+    def begin_batch(self, run_id: str, steps: list[MacroStep]) -> None:
+        """Cancel cursors unless every step only reads. Keep fill checks only within one Run Report batch."""
         if run_id == "local" or run_id != self._fill_run:
             self._clear_fills()
         self._fill_run = run_id
-        self._cancel_cursor()
+        if any(step.op not in _PASSIVE for step in steps):
+            self._cancel_cursors()
 
     def note_steps(self, steps: list[MacroStep]) -> None:
-        self._discovery.dirty |= any(s.op not in ("wait", "check", "field_state") for s in steps)
+        self._discovery.dirty |= any(step.op not in _PASSIVE for step in steps)
 
     async def fill(self, target: Locator, value: str) -> None:
         element = await target.element_handle(timeout=4000)
@@ -187,8 +186,9 @@ class Snapshot:
             return "frame"
         return "subtree" if scope else "main page"
 
-    def _cancel_cursor(self) -> None:
-        self._cancelled, self._cursor = self._cursor, None
+    def _cancel_cursors(self) -> None:
+        self._cancelled.update(self._cursors)
+        self._cursors.clear()
 
     def reset(self, reason: str = "frame navigated") -> None:
         """Drop fill checks and Refs."""
@@ -206,7 +206,8 @@ class Snapshot:
             self._generation = ""
         for box in (self._delivered, self._tokens, self._rows, self._refs, self._frames):
             box.clear()
-        self._cursor = None
+        self._cursors.clear()
+        self._cancelled.clear()
 
     def _release_pin(self) -> None:
         if self._pin:
@@ -233,8 +234,10 @@ class Snapshot:
         reason = self._reason if generation and generation == self._previous else "unknown"
         if cursor:
             if current:
-                reason = "cancelled by action" if token == self._cancelled else "consumed or unlisted"
-            return ValueError(f"Invalid cursor ({reason}). Use newest cursor alone or take a new snapshot.")
+                reason = "cancelled by action" if token in self._cancelled else "never issued"
+            newest = max(self._cursors, key=self._cursors.__getitem__, default="")
+            hint = f"Newest cursor={newest}. Use it alone or take" if newest else "Take"
+            return ValueError(f"Invalid cursor ({reason}). {hint} a new snapshot.")
         status = f"Current snapshot={self._generation or 'none'}."
         if current:
             return ValueError(f"Unlisted token. {status} Use a listed ref or the scope beside iframe.")
@@ -242,7 +245,7 @@ class Snapshot:
 
     async def qualify(self, cmd: Act) -> Act:
         cmd = qualify(cmd)
-        _validate_find(cmd.find)
+        validate_find(cmd.find)
         await self.check_documents()
         await self.validate(cmd.steps, cmd.scope)
         return cmd
@@ -339,7 +342,7 @@ class Snapshot:
         *,
         check: Callable[[], Awaitable[None]],
     ) -> FieldState | None:
-        self._cancel_cursor()
+        self._cancel_cursors()
         pin = self._pin
         try:
             await check()
@@ -361,7 +364,7 @@ class Snapshot:
             scope = qualify_ref(scope, cmd.snapshot_id)
         if not 1 <= cmd.max_lines <= 200:
             raise ValueError("Use 1 to 200 snapshot lines.")
-        _validate_find(find)
+        validate_find(find)
         broaden = bool(cursor is None and not scope and find and self._discovery.dirty)
         if broaden:
             scope = find = None
@@ -370,14 +373,14 @@ class Snapshot:
             await self._discovery.describe(self.page, self._rows, not scope and not find)
         elif scope is not None or find is not None:
             raise ValueError("Invalid cursor combination. Use cursor alone.")
-        elif cursor != self._cursor:
+        elif cursor not in self._cursors:
             raise self._invalid(cursor, cursor=True)
         result, rows = self._slice(cursor, cmd.max_lines)
         await self._deliver(rows)
         if broaden:
             result += "\nUnfiltered after view change. Recheck the target."
         result += "" if cursor else self._discovery.hint
-        if cursor and not self._cursor and self._discovery.full:
+        if cursor and rows.stop == len(self._rows) and self._discovery.full:
             result += (
                 "\nScan complete for mounted accessible rows. Check footers, portals and deferred content."
             )
@@ -394,13 +397,13 @@ class Snapshot:
                 break
             end += 1
         body = self._rows[start:end]
-        self._cursor = None
         if end < len(self._rows):
             if max_lines > 1 and len(body) == max_lines:
                 body.pop()
                 end -= 1
-            self._cursor = f"{self._generation}:{end}"
-            footer = f"next={self._cursor}"
+            following = f"{self._generation}:{end}"
+            self._cursors[following] = end
+            footer = f"next={following}"
             if max_lines == 1:
                 body[0] += " … " + footer
             else:
