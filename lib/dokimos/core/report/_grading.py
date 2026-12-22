@@ -3,6 +3,7 @@ from itertools import groupby
 import msgspec
 
 from dokimos.core.report import _intermittent
+from dokimos.core.report._correction import CaseEvidence, verifies_fix
 from dokimos.core.report._deployment import Attempt, permits, retained, timeline
 from dokimos.core.report._env import ReportEnv
 from dokimos.core.report._events import (
@@ -133,6 +134,14 @@ def grade(start: Start, case: Case, attempt: Attempt, rollout: Rollout | None, e
     return "FAIL" if a.conclusion == "contradiction" else "PASS"
 
 
+def case_evidence(
+    start: Start, case: Case, attempt: Attempt, claim: Assessment, rollouts: list[Rollout], env: ReportEnv
+) -> CaseEvidence:
+    release = rollouts[attempt.epoch - 1] if attempt.epoch else None
+    verdict = grade(start, case, attempt, release, env)
+    return CaseEvidence(start, case, attempt.decision, attempt.proof, claim, verdict, release)
+
+
 def disposition(
     case: Case, attempts: list[Attempt], rollouts: list[Rollout], verdict: str, versions: tuple[str, ...]
 ) -> tuple[str, str]:
@@ -186,22 +195,22 @@ def outcome(start: Start, case: Case, events: list[Event], env: ReportEnv) -> Ca
         return CaseOutcome("BLOCKED")
     current = rollouts[-1].revisions(case) if rollouts else (current_revision(start, events),)
     history: list[str] = []
-    failures: list[tuple[tuple[str, ...], Attempt]] = []
+    failures: list[tuple[tuple[str, ...], CaseEvidence]] = []
     verdict, versions = "BLOCKED", tuple[str, ...]()
     for attempt in attempts:
         verdict = "BLOCKED"
         if not attempt.assessment or not attempt.proof:
             continue
-        release = rollouts[attempt.epoch - 1] if attempt.epoch else None
+        found = case_evidence(start, case, attempt, attempt.assessment, rollouts, env)
+        verdict, release = found.verdict, found.deployment
         versions = release.revisions(case) if release else (attempt.proof[-1].began.binding.revision,)
-        verdict = grade(start, case, attempt, release, env)
         if verdict == "FAIL":
-            failures.append((versions, attempt))
+            failures.append((versions, found))
         if verdict == "PASS" and (
             start.scoped
             and unexplained(attempt.proof, events)
             or not settings_current(events, case, attempt.proof[-1].began.binding, attempt.decision.live)
-            or not all(attempt.corrected(start, case, old, release) for _, old in failures)
+            or not all(verifies_fix(old, found) for _, old in failures)
         ):
             verdict = "BLOCKED"
         if start.started_ms and (failures or rollouts):
