@@ -2,7 +2,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit|mcp__.*jira.*|mcp__.*atlassian.*",
+        "matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit|mcp__.*[Jj][Ii][Rr][Aa].*|mcp__.*[Aa]tlassian.*",
         "hooks": [
           {
             "type": "command",

@@ -1,6 +1,7 @@
 """TEST-013. Commands are input strings only. Never send them to a shell."""
 
 import io
+import re
 import runpy
 import shutil
 import subprocess
@@ -21,7 +22,22 @@ def test_scope() -> None:
     (event,) = config["hooks"]
     assert event == "PreToolUse"
     (rule,) = config["hooks"][event]
-    assert rule["matcher"] == "Bash|Edit|Write|MultiEdit|NotebookEdit|mcp__.*jira.*|mcp__.*atlassian.*"
+    # Claude Code tests this pattern against the tool name, and case counts.
+    for tool in (
+        "Bash",
+        "Edit",
+        "Write",
+        "MultiEdit",
+        "NotebookEdit",
+        "mcp__jira__create_issue",
+        "mcp__Jira__create_issue",
+        "mcp__JIRA__create_issue",
+        "mcp__plugin_atlassian_atlassian__editJiraIssue",
+        "mcp__claude_ai_Atlassian__transition",
+        "mcp__claude_ai_Atlassian_Rovo__createJiraIssue",
+    ):
+        assert re.search(rule["matcher"], tool), tool
+    assert not re.search(rule["matcher"], "Read") and not re.search(rule["matcher"], "mcp__other__write")
     assert rule["hooks"] == [
         {
             "type": "command",
@@ -158,6 +174,36 @@ def test_malformed_input(tool: str, tool_input: object, tmp_path: Path) -> None:
         ("cat <<END\n  END\ngit push --force", "ask"),
         ("cat /tmp/foo.json | jq . > /tmp/out.json; cat ../notes", ""),
         ("rm -rf ./dist", ""),
+        *[
+            (command.format("acli jira workitem edit PROJ-1"), "deny")
+            for command in (
+                "timeout 60 {}",
+                "timeout -k 5 1m {}",
+                "nohup {} &",
+                "nice -n 5 {}",
+                "env -u HOME A=b {}",
+                "sudo -u root {}",
+                "cat keys | xargs -I {{}} -n 1 {}",
+                "if true; then {}; fi",
+                "for k in a b; do {}; done",
+                "({})",
+                "{{ {}; }}",
+                "x=$({})",
+                "x=`{}`",
+            )
+        ],
+        ("timeout 60 acli jira workitem view PROJ-1", ""),
+        ("x=$(acli jira workitem view PROJ-1)", ""),
+        ("command -v acli", ""),
+        ("sudo -u root rm -rf /etc", "deny"),
+        ("(cd /tmp && rm -rf /etc)", "deny"),
+        ("xargs grep acli", ""),
+        ("cd .dokimos && echo x > config.toml", "ask"),
+        ("cd .dokimos; cp /tmp/new.toml .", "ask"),
+        ("cd .dokimos && cat config.toml", ""),
+        ("cd .dokimos && cd .. && echo x > config.toml", ""),
+        ("cd src && echo x > config.toml", ""),
+        ("mcp__claude_ai_Atlassian__editJiraIssue", "deny"),
         ("mcp__jira__create_issue", "deny"),
         ("mcp__atlassian__editJiraIssue", "deny"),
         ("mcp__atlassian__unknown", "deny"),
