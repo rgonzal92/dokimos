@@ -165,6 +165,7 @@ class _MapState(NamedTuple):
     def footer(self, saved_ms: int | None, cfg: WorkspaceConfig) -> str:
         return (
             f"map {self.counts or self.kind} {map_metadata(saved_ms)} {CAPABILITIES} {browser_settings(cfg)}"
+            f"{cfg.map.changed_limits()}"
         )
 
 

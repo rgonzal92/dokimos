@@ -17,14 +17,17 @@ fit the remaining budget. If you cannot bound a read, leave a Gap.
    Follow qualified members, imports, aliases, wrappers, column callbacks and
    configuration to the view. Break cycles by definition site.
 3. Use one initial search per definition, at most
-   5 lookups and 50 unique locations. Return location, enclosing symbol if known
+   5 lookups and 50 unique locations. Five is the default lookup limit, which the
+   workspace can change as described below. Return location, enclosing symbol if known
    and one hit line. Allow 5 binding checks total, one per file and definition
    pair, up to 2 import, export or definition lines at known locations or by
    exact in-file match. Clip each line to 200 characters. Count failures. Charge
-   wider excerpts to the 3 ordinary reads.
+   wider excerpts to the shared source excerpts.
 4. If output cannot be bounded, stop that search. Record counts, caps, missing
-   roots, ambiguity, dynamic uses and unresolved branches. For 12 known consumers and 5 checked,
-   report a Gap of 7 unchecked. Use "additional count unknown" for an incomplete inventory. Request a focused
+   roots, ambiguity, dynamic uses and unresolved branches. For a
+   helper used by 12 Pages, report every Page as checked or a Gap with the exact
+   number not checked. For 12 known consumers and 5 checked, report a Gap of
+   7 unchecked. Use "additional count unknown" for an incomplete inventory. Request a focused
    expansion only if needed. Never count a text hit alone as a consumer.
 5. Link each consumer to a route or state, prerequisites, prior expectation,
    checkpoint and required evidence. Merge only equivalent cases. Record
@@ -59,8 +62,12 @@ file behind that decision. Skip unrelated results and stop once resolved.
 **What counts?** After initial context use one shared budget across the
 investigation. Stop at 5 lookups, 50 unique locations, 5 binding checks,
 3 source excerpts of up to 40 lines each, 30,000 bytes of follow-up evidence
-or 60 seconds waiting for discovery, whichever comes first. Count every
-failure, retry, continuation, manual search and ticket or proof page.
+or 60 seconds waiting for discovery, whichever comes first. When the Context
+Packet footer outside the evidence fences names `discovery_lookups`,
+`discovery_excerpts` or `discovery_excerpt_lines`, use that value for lookups,
+source excerpts or lines per excerpt. Limits it does not name keep their
+defaults. Application, test and helper reads share the one excerpt limit.
+Count every failure, retry, continuation, manual search and ticket or proof page.
 Bound the next read by what remains. Keep each tool's tighter limits.
 A required freshness check before grading remains separate.
 
@@ -128,7 +135,7 @@ saved selection, preserve its scope and report other discoveries separately.
 
 ## Existing Tests and Findings
 
-Use the initial packet first. Reserve one of three excerpts for a
+Use the initial packet first. Reserve one of the shared source excerpts for a
 relevant assertion before reading application code. Identity and safety
 take priority. For a saved selection without a verified map, keep coverage
 unknown. Never refresh it or invent a citation. Even for a visible test title, if a citation is missing choose the most
@@ -171,7 +178,7 @@ Use the existing Context Packet's map. If MCP is connected, use `map_query`.
 For a known route use mode=context with target alone. Correct invalid arguments
 once within budget. A confirmed missing map ends all map probes. Keep the gap.
 If MCP is offline, use the launcher forms in `${CLAUDE_PLUGIN_ROOT}/skills/explain/SKILL.md`.
-Count every lookup, failure and proof page toward the five above. Check cited
+Count every lookup, failure and proof page toward the shared discovery budget. Check cited
 source only for gaps,
 changes or disputed bindings within the same limits. Never grant approvals or
 write knowledge during a test.
