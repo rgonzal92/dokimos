@@ -591,3 +591,12 @@ async def test_a_request_without_a_live_binding_cannot_approve_preparation(work:
         return reply()
 
     assert (await work.act(Act([CHECK]), dispatch))[0].result
+
+
+async def test_invalid_plain_run_never_starts_or_saves(work: Workspace) -> None:
+    def unexpected(_: AttemptRequest) -> AttemptOutcome:
+        pytest.fail("Started an invalid run")
+
+    with pytest.raises(SettingsError, match="Invalid run"):
+        await work.act(Act([CHECK], "../escape", screenshot=True), unexpected)
+    assert not work.env.runs.exists()

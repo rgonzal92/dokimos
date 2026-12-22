@@ -17,13 +17,25 @@ BUILD_SKIP = frozenset({"dist", "build", "bin", "obj", ".venv"})
 BUILD_ENTRIES = 10_000
 
 
-def read_again(file: Path, digest: str) -> bytes:
-    """Read a file already hashed in this sync, so callers need not hold its text. Never follows links."""
+def read_bytes(file: Path, listed_info: os.stat_result | None = None) -> bytes:
     try:
         with regular_file(file) as fd, os.fdopen(fd, "rb", closefd=False) as stream:
-            data = stream.read(os.fstat(fd).st_size)
+            info = os.fstat(fd)
+            if listed_info is not None and (
+                info.st_size != listed_info.st_size or not os.path.samestat(info, listed_info)
+            ):
+                raise ValueError
+            data = stream.read(info.st_size + 1)
     except (OSError, ValueError) as exc:
         raise MapChanged("Map inputs changed") from exc
+    if len(data) != info.st_size:
+        raise MapChanged("Map inputs changed")
+    return data
+
+
+def read_again(file: Path, digest: str) -> bytes:
+    """Read a file already hashed in this sync, so callers need not hold its text. Never follows links."""
+    data = read_bytes(file)
     if blake3(data).hexdigest() != digest:
         raise MapChanged("Map inputs changed")
     return data
@@ -69,23 +81,15 @@ def walk(
 
 def listed(root_str: str, paths: Iterable[str]) -> Iterator[tuple[str, str, os.stat_result]]:
     # Recheck directories on the pre-commit scan, including replacements during parsing.
-    direct: dict[tuple[str, int, int], bool] = {}
     sep = os.sep
     for path in sorted(paths):
         file = root_str + sep + (path if sep == "/" else path.replace("/", sep))
         parent = os.path.dirname(file)
-        try:
-            pinfo = os.lstat(parent)
-        except (FileNotFoundError, NotADirectoryError):
-            continue
-        key = (parent, pinfo.st_dev, pinfo.st_ino)
-        if key not in direct:
-            direct[key] = os.path.realpath(parent) == parent
-        if not direct[key]:
+        if os.path.realpath(parent) != parent:
             continue
         try:
             info = os.lstat(file)
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
             continue
         mode = info.st_mode
         if stat.S_ISREG(mode) or (stat.S_ISLNK(mode) and ts.config_file(path)):

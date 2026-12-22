@@ -195,8 +195,7 @@ class _Source:
         saved, current = self.baseline.check(path, info, test=test)
         digest, data = saved, b""
         if not current:
-            with open(file, "rb") as stream:
-                data = stream.read()
+            data = _files.read_bytes(Path(file), info)
             digest = blake3(data).hexdigest()
         same = digest == saved
         self.scan.files[path] = digest

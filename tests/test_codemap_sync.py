@@ -1417,12 +1417,11 @@ def test_stat_gated_sync_racy_window_and_scandir(tmp_path: Path) -> None:
         before_changes = conn.total_changes
         with patch("dokimos.codemap.sync.blake3", wraps=blake3) as hasher:
             warm = sync.sync_repos(conn, repos, run_git=lambda *_: None, env=env)
-        assert warm.parsed == 0 and warm.reused == 2
-        assert hasher.call_count == 0
-        assert conn.total_changes == before_changes
+            assert warm.parsed == 0 and warm.reused == 2
+            assert hasher.call_count == 0
+            assert conn.total_changes == before_changes
 
-        # 3. Full sync hashes every source file regardless of stat cache.
-        with patch("dokimos.codemap.sync.blake3", wraps=blake3) as hasher:
+            # 3. Full sync hashes every source file regardless of stat cache.
             full = sync.sync_repos(conn, repos, full=True, run_git=lambda *_: None)
         assert full.parsed == 2 and hasher.call_count == 2
 
@@ -2057,3 +2056,51 @@ def test_symbols_saved_twice_by_an_earlier_build_are_rebuilt(tmp_path: Path) -> 
         db.put(conn, "test_extraction", json.dumps(dict(tests, revision=17)))
         sync.sync_repos(conn, cfg.repos)
         assert effects(conn) == expected
+
+
+def test_listed_files_under_a_moved_ancestor_are_skipped(tmp_path: Path) -> None:
+    parent = tmp_path / "src/nested"
+    parent.mkdir(parents=True)
+    for name in ("a.ts", "b.ts"):
+        (parent / name).touch()
+    entries = sync.untracked_sources(tmp_path, "frontend", "src/nested/a.ts\0src/nested/b.ts")
+    assert next(entries) == "src/nested/a.ts"
+    (tmp_path / "src").rename(tmp_path / "moved")
+    (tmp_path / "src").symlink_to(tmp_path / "moved")
+    assert not list(entries)
+
+
+@pytest.mark.parametrize("change", ["edit", "delete"])
+def test_playwright_analysis_refuses_a_changed_input(tmp_path: Path, change: str) -> None:
+    from blake3 import blake3
+
+    from dokimos.codemap import pwtest
+
+    path = "a.spec.ts"
+    file = tmp_path / path
+    file.write_text("test('before', async () => page.goto('/orders'))")
+    digest = blake3(file.read_bytes()).hexdigest()
+    if change == "edit":
+        file.write_text("test('after', async () => page.goto('/other'))")
+    else:
+        file.unlink()
+    with pytest.raises(sync.MapChanged, match="Map inputs changed"):
+        list(pwtest.analyze({path: None}, {path: digest}, {}, tmp_path))
+
+
+def test_link_substituted_after_listing_stops_source_read(tmp_path: Path) -> None:
+    root = tmp_path / "src"
+    root.mkdir()
+    file = root / "page.ts"
+    file.write_text("export const Page = () => null")
+    outside = tmp_path / "moved.ts"
+
+    def swap(*args: object, **kwargs: object) -> tuple[str, bool]:
+        file.unlink()
+        file.symlink_to(outside)
+        return "", False
+
+    with closing(db.connect(tmp_path / "state.db")) as conn, patch.object(store.RepoBaseline, "check", swap):
+        with pytest.raises(sync.MapChanged, match="Map inputs changed"):
+            sync.sync_repos(conn, (Repo("web", str(root), "frontend"),), run_git=lambda *_: None)
+        assert not conn.execute("SELECT 1 FROM indexed_files").fetchall()

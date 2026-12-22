@@ -19,7 +19,7 @@ from dokimos.core.report._events import Batch, Began, Decision, Event, Fault, Li
 from dokimos.core.report._grading import READ_ONLY
 from dokimos.core.report._journal import ACTIVE, journal, run_lock
 from dokimos.core.report._preparation import authorize
-from dokimos.core.report._validation import ReadOnlyAttempt
+from dokimos.core.report._validation import ReadOnlyAttempt, check_id
 
 _DEADLINE_NS = 30_000_000_000
 _UNSAFE = ("safety", "auth", "auth_navigation", "auth_read")
@@ -72,6 +72,9 @@ type Validator = Callable[[Act], str | None]
 
 
 def _save_png(env: ReportEnv, run: str, capture: ScreenshotCapture) -> str:
+    check_id(run, "run")
+    if env.runs_dir is not None or (env.workspace / ".dokimos").is_symlink():
+        raise PermissionError
     folder = env.runs / run
     for directory in (env.runs, folder):
         directory.mkdir(mode=0o700, exist_ok=True)
@@ -400,6 +403,7 @@ class _Execution(msgspec.Struct, frozen=True):
 
 
 async def _unrecorded(cmd: Act, run_attempt: AttemptRunner, env: ReportEnv) -> StepResult:
+    check_id(cmd.run_id, "run")
     writes = any(step.op not in READ_ONLY for step in cmd.steps)
     with run_lock(env) if writes else nullcontext(Path()) as folder:
         if writes and folder.exists() and any(p.name.startswith(ACTIVE) for p in folder.iterdir()):
