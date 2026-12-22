@@ -987,3 +987,88 @@ def test_debrief_accepts_record_errors_about_domain_like_fields(tmp_path: Path) 
 def test_debrief_accepts_labelled_commit_and_list_items(tmp_path: Path) -> None:
     draft = f"Dokimos 0.1.81 commit={HEX[:40]}.\nCopy `start.cases[0].criteria` (plan.cases[].id)."
     assert debrief_check(draft, tmp_path)[0] == 0
+
+
+def flagged_lines(output: str) -> list[int]:
+    return [int(number) for number in re.findall(r"line (\d+)", output)]
+
+
+STEP_FAILED = 'return "Invalid selector." if invalid else "Browser step failed. Take a new snapshot.", None'
+
+
+def test_debrief_accepts_shipped_paths_and_exact_source_lines(tmp_path: Path) -> None:
+    draft = f"""\
+Raised in `lib/dokimos/browser/session.py:31`, lib/dokimos/browser/session.py:31-40.
+Guide skills/run/report.md:12, hook (hooks/guard.py:3) and scripts/check-env:2
+        {STEP_FAILED}
+294\t        {STEP_FAILED}
+  294: {STEP_FAILED}"""
+    assert debrief_check(draft, tmp_path) == (
+        0,
+        "No pattern matched. Complete a manual review before sharing.\n",
+    )
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "lib/dokimos/browser/fern.py:31",
+        "moss/lib/dokimos/browser/session.py:31",
+        "/lib/dokimos/browser/session.py:31",
+        "lib/dokimos/../dokimos/browser/session.py:31",
+        "Lib/dokimos/browser/session.py:31",
+        "tests/skill_guides.py:9",
+        "session.py:31",
+        "lib/dokimos/browser/session.py:31:reed.invalid",
+        "lib/dokimos/browser/session.py:123456789",
+        "lib/dokimos/browser/session.py:31 moss.invalid",
+        "review.item:31",
+        "raise ValueError(registry.FERN)",
+        "raise ValueError(registry.BLOCKED) # moss.invalid",
+        "fern@mist.invalid raise ValueError(registry.BLOCKED)",
+        "raise 31: ValueError(registry.BLOCKED)",
+        "31: 32: raise ValueError(registry.BLOCKED)",
+        "registry.BLOCKED",
+        "12345678: raise ValueError(registry.BLOCKED)",
+        'READ = re.compile(r"read and follow',
+    ],
+)
+def test_debrief_flags_text_that_only_resembles_shipped_source(tmp_path: Path, line: str) -> None:
+    code, output = debrief_check("Safe line\n" + line, tmp_path)
+    assert (code, flagged_lines(output)) == (1, [2])
+    assert line not in output
+
+
+def test_debrief_reads_only_real_text_files_in_the_shipped_folders(tmp_path: Path) -> None:
+    plugin, private, empty = tmp_path / "plugin", tmp_path / "private", tmp_path / "empty"
+    for folder in ("lib", "hooks", "skills", "scripts", ".claude-plugin"):
+        shutil.copytree(PLUGIN_ROOT / folder, plugin / folder, ignore=shutil.ignore_patterns("__pycache__"))
+    private.mkdir()
+    empty.mkdir()
+    (private / "fern.py").write_text("fern = moss.invalid\n")
+    (plugin / "lib/linked.py").symlink_to(private / "fern.py")
+    (plugin / "lib/linked").symlink_to(private)
+    (plugin / "notes.md").write_text("wisp = moss.invalid\n")
+    (plugin / "lib/latin.py").write_bytes(b"reed = moss.invalid\n\xe9\n")
+    (plugin / "lib/closed.py").write_text("closed = moss.invalid\n")
+    (plugin / "lib/closed.py").chmod(0)
+    (plugin / "lib/real.py").write_text("real = moss.invalid\n")
+    draft = """\
+lib/real.py:1
+real = moss.invalid
+lib/linked.py:1
+lib/linked/fern.py:1
+fern = moss.invalid
+notes.md:1
+wisp = moss.invalid
+reed = moss.invalid
+closed = moss.invalid"""
+    result = subprocess.run(  # noqa: S603 - this interpreter with the copied plugin
+        [sys.executable, plugin / "lib", "debrief-check"],
+        input=draft,
+        capture_output=True,
+        text=True,
+        cwd=empty,
+        timeout=4,
+    )
+    assert (result.stderr, flagged_lines(result.stdout)) == ("", [3, 4, 5, 6, 7, 8, 9])

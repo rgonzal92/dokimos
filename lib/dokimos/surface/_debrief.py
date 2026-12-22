@@ -3,11 +3,16 @@
 Some field names are also internet domain endings. A two-part name such as `batch.build` could be a
 real website, so it is accepted only inside a Dokimos error about that field. Add new field names that
 are domain endings to `_DOMAIN_ENDINGS`.
+
+The plugin's own source is public, so a line equal to a whole shipped line is accepted. Parts of a line
+and changed lines get the usual checks.
 """
 
 import re
+from contextlib import suppress
 
 from dokimos.core.build import PLUGIN_ROOT
+from dokimos.core.files import regular_file
 from dokimos.core.report import REPORT_FIELDS
 from dokimos.core.sanitize import mask
 
@@ -22,11 +27,17 @@ _FILES = frozenset(
         "jsconfig.json",
     )
 )
+_SOURCE_FOLDERS = ("lib", "hooks", "skills", "scripts", ".claude-plugin")
+_SOURCE_TYPES = frozenset(("", ".json", ".md", ".py", ".sh", ".sql", ".toml"))
+_SOURCE_LIMIT = 1_000_000
 _PHRASES = ("Component-to-Backend", "parameter-compatible", "--paste @file")
 _BEFORE = r"""(?<![^\s("'`])"""
 _AFTER = r"""(?=[.,;:!?)"'`]*(?:\s|$))"""
 _PHRASE = re.compile(_BEFORE + "(?:" + "|".join(map(re.escape, _PHRASES)) + ")" + _AFTER)
-_NAME = re.compile(_BEFORE + r"[\w./-]+(?:\[(?:[0-9]{1,5}|\.{3})?\][\w.-]+)*(?<!\.)" + _AFTER)
+_NAME = re.compile(
+    _BEFORE + r"[\w./-]+(?:\[(?:[0-9]{1,5}|\.{3})?\][\w.-]+)*(?<!\.)(?::\d{1,5}(?:-\d{1,5})?)?" + _AFTER
+)
+_LINE_NUMBER = re.compile(r"\A\d{1,5}(?::|\s)\s*")
 _BUILD = re.compile(
     _BEFORE + r"((?:Dokimos |version=)[0-9]{1,4}(?:\.[0-9]{1,4}){2} )"
     r"(?:build=[0-9a-f]{64}|commit=[0-9a-f]{40})" + _AFTER
@@ -45,28 +56,45 @@ _PRIVATE = {
 }
 
 
+def _shipped_source() -> tuple[set[str], set[str]]:
+    """Return shipped file names and their stripped lines. Skip links and unreadable files."""
+    files, lines = set[str](), set[str]()
+    for path in (path for folder in _SOURCE_FOLDERS for path in (PLUGIN_ROOT / folder).rglob("*")):
+        if path.suffix not in _SOURCE_TYPES:
+            continue
+        with suppress(OSError, ValueError), regular_file(path) as fd:
+            with open(fd, encoding="utf-8", closefd=False) as stream:
+                text = stream.read(_SOURCE_LIMIT + 1)
+            if len(text) <= _SOURCE_LIMIT:
+                files.add(path.relative_to(PLUGIN_ROOT).as_posix())
+                lines.update(line.strip() for line in text.splitlines())
+    return files, lines
+
+
 def _known_names(names: frozenset[str]) -> frozenset[str]:
-    fields = {
+    return _FILES | {
         name
         for name in names
         if "_" in name or name.count(".") > 1 or name.rpartition(".")[2] not in _DOMAIN_ENDINGS
     }
-    guides = {path.relative_to(PLUGIN_ROOT).as_posix() for path in PLUGIN_ROOT.glob("skills/*/*.md")}
-    return _FILES | fields | guides
 
 
 def private_details(draft: str) -> list[tuple[int, list[str]]]:
     """Return each line number to review with the categories found there."""
     known = _known_names(REPORT_FIELDS)
+    files, source = _shipped_source()
 
     def drop_known(match: re.Match[str]) -> str:
-        return " " if re.sub(r"\[[^]]+\]", "[]", match[0]) in known else match[0]
+        name = re.sub(r"\[[^]]+\]", "[]", match[0])
+        return " " if name in known or name.partition(":")[0] in files else match[0]
 
     def drop_field(match: re.Match[str]) -> str:
         return " " if match[0] in REPORT_FIELDS else match[0]
 
     found = []
     for number, line in enumerate(draft.splitlines(), 1):
+        if line.strip() in source or _LINE_NUMBER.sub("", line.strip(), count=1) in source:
+            continue
         rest = _NAME.sub(drop_known, _PHRASE.sub(" ", _ERROR.sub(drop_field, _BUILD.sub(r"\1 ", line))))
         kinds = [kind for kind, pattern in _PRIVATE.items() if pattern.search(rest)]
         if mask(line) != line:
