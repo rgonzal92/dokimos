@@ -10,13 +10,14 @@ from unittest.mock import patch
 import pytest
 
 from dokimos.codemap import sync
+from dokimos.codemap.trace import Budget
 from dokimos.core import SettingsError
 from dokimos.core.config import App, Repo, WorkspaceConfig
 from dokimos.core.models import Locator
 from dokimos.store import codemap_store as store
 from dokimos.store import db, navigation
 from dokimos.surface.map_report import sync_report
-from sample_code import explain, history, workspace
+from sample_code import explain, history, still, workspace
 
 
 def test_route_aliases_and_spacing() -> None:
@@ -1168,14 +1169,11 @@ def test_workspace_env_and_sync_summary_seams(tmp_path: Path) -> None:
         digest = store.propose_evidence(conn, cfg, record, env=env)
         approved.add(digest)
         sync.sync_repos(conn, cfg.repos, knowledge=cfg.knowledge, env=env)
-        view = store.open_workspace(conn, cfg, max_nodes=200, max_links=400, check=lambda: None, env=env)
-        assert len(view.entries) == 1 and view.entries[0][1] == "expected"
-        assert not any(flag == "withheld" for _, _, flag in view.gaps)
+        granted = explain(conn, cfg, "/signals", budget=Budget(clock=still, env=env))
+        assert "expected [R1 Site/Viewer]" in granted and "Evidence withheld" not in granted
         revoked = store.WorkspaceEnv(workspace_dir=tmp_path / "virtual-root", read_grants=set)
-        withheld_view = store.open_workspace(
-            conn, cfg, max_nodes=200, max_links=400, check=lambda: None, env=revoked
-        )
-        assert not withheld_view.entries and any(flag == "withheld" for _, _, flag in withheld_view.gaps)
+        withheld = explain(conn, cfg, "/signals", budget=Budget(clock=still, env=revoked))
+        assert "[R1" not in withheld and "Gap: Evidence withheld. Check declarations." in withheld
         summary = store.sync_summary(conn, cfg)
         assert len(summary.repo_counts) == len(cfg.repos)
         assert summary.repo_counts[0][0] > 0 and summary.repo_counts[0][1] > 0

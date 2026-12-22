@@ -1111,9 +1111,9 @@ export function Leaf(){useGenerated();useQuery(Hand)}""",
 
 
 @pytest.mark.parametrize("count", [100, 101])
-@pytest.mark.parametrize("primary", [False, True])
+@pytest.mark.parametrize("phrase", ["lantern", "lantern beacon"])
 def test_phrase_cutoff_breaks_ties_by_name_and_ignores_path_hits(
-    tmp_path: Path, count: int, primary: bool
+    tmp_path: Path, count: int, phrase: str
 ) -> None:
     cfg = workspace(tmp_path)
     names = [f"LanternBeacon{i:03d}" for i in range(count)]
@@ -1122,12 +1122,10 @@ def test_phrase_cutoff_breaks_ties_by_name_and_ignores_path_hits(
     )
     with closing(db.connect(tmp_path / "state.db")) as conn:
         sync_repos(conn, cfg.repos)
-        graph = store.open_workspace(conn, cfg, max_nodes=200, max_links=400, check=lambda: None).graph
-        gaps: list[str] = []
-        found = graph.search_ids({"lantern", "beacon"}, primary, lambda text, *_: gaps.append(text))
-        graph.get(found, headers=True)
-        assert sorted(graph.nodes[n].item.name for n in found) == names[:100]
-        assert gaps == (["partial: additional search hits omitted"] if count > 100 else [])
+        out = explain(conn, cfg, phrase, kind="phrase")
+    leads = [line.rpartition("#")[2] for line in out.splitlines() if line.startswith("Unmapped lead")]
+    assert leads == names[:5]
+    assert ("Gap: partial: additional search hits omitted" in out) == (count > 100)
 
 
 def test_phrase_search_bounded_queries_and_variant_controls(tmp_path: Path) -> None:

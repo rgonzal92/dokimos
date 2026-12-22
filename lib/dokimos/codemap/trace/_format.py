@@ -10,11 +10,14 @@ from typing import Literal
 import msgspec
 
 from dokimos.core.endpoints import declared_page_route, normalize_route
-from dokimos.core.models import Symbol
+from dokimos.core.models import Effect, Symbol
 from dokimos.core.sanitize import PRIVATE, describe_rule, evidence_text, fence, operation_kind, shown_pattern
 from dokimos.core.sanitize import shown as safe
-from dokimos.store.codemap_store import GapTier, StatusFlag
+from dokimos.store.codemap_store import DEFAULT_ENV, WorkspaceEnv
 from dokimos.store.db import fingerprint
+
+type StatusFlag = Literal["offline", "stale", "withheld", "ambiguous", "competing", "conflict"]
+type GapTier = Literal[0, 1, 2]
 
 _MAP_METADATA_BYTES = 130
 _PROOF_BYTES = 1800
@@ -28,6 +31,7 @@ class Budget(msgspec.Struct, frozen=True):
     max_settings: int = 256
     started: float | None = None
     clock: Callable[[], float] = time.monotonic
+    env: WorkspaceEnv = DEFAULT_ENV
 
     def __post_init__(self) -> None:
         if (
@@ -66,6 +70,10 @@ class Stop(msgspec.Struct, frozen=True):
 class Fact(msgspec.Struct, frozen=True):
     text: str
     tier: Literal[0, 1, 2, 3] = 2
+
+
+def effect_tier(effect: Effect, withheld: bool) -> Literal[1, 2]:
+    return 1 if effect.when and not withheld or effect.action == "event" else 2
 
 
 def title(item: Symbol) -> str:

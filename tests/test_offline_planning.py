@@ -443,7 +443,8 @@ def test_stops_and_retained_facts(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         sync_repos(c, cfg.repos)
 
         def ask(**limits: int) -> str:
-            return explain(c, cfg, "/signals", focus=PANEL, budget=Budget(clock=still, **limits))
+            budget = msgspec.structs.replace(Budget(clock=still), **limits)
+            return explain(c, cfg, "/signals", focus=PANEL, budget=budget)
 
         assert "250 ms deadline" in explain(c, cfg, "/signals", budget=Budget(started=0.0, clock=lambda: 1.0))
         c.set_progress_handler(lambda: 1, 1)

@@ -19,46 +19,8 @@
   "complexity": 12,
   "lines": 52
  },
- "lib/dokimos/codemap/trace/__init__.py::_execute": {
-  "params": 7
- },
  "lib/dokimos/codemap/trace/__init__.py::explain": {
   "params": 7
- },
- "lib/dokimos/codemap/trace/_explain.py": {
-  "lines": 896
- },
- "lib/dokimos/codemap/trace/_explain.py::_Explanation._collect": {
-  "complexity": 31,
-  "lines": 130
- },
- "lib/dokimos/codemap/trace/_explain.py::_Explanation.expand": {
-  "complexity": 21,
-  "lines": 79
- },
- "lib/dokimos/codemap/trace/_explain.py::_Explanation.parent_inputs": {
-  "complexity": 18,
-  "lines": 50
- },
- "lib/dokimos/codemap/trace/_explain.py::_Explanation.render": {
-  "complexity": 22,
-  "lines": 71
- },
- "lib/dokimos/codemap/trace/_explain.py::_find_phrase": {
-  "complexity": 24,
-  "lines": 98
- },
- "lib/dokimos/codemap/trace/_explain.py::_paths": {
-  "complexity": 16,
-  "lines": 56
- },
- "lib/dokimos/codemap/trace/_explain.py::lookup": {
-  "complexity": 15,
-  "lines": 66
- },
- "lib/dokimos/codemap/trace/_explain.py::subject": {
-  "complexity": 12,
-  "lines": 52
  },
  "lib/dokimos/codemap/trace/_format.py::format_reply": {
   "complexity": 20,
@@ -124,20 +86,6 @@
  },
  "lib/dokimos/codemap/ts/_projects.py::_seg_regex": {
   "complexity": 11
- },
- "lib/dokimos/store/codemap_store/_graph.py": {
-  "lines": 753
- },
- "lib/dokimos/store/codemap_store/_graph.py::SourceGraph.get": {
-  "complexity": 15,
-  "lines": 52
- },
- "lib/dokimos/store/codemap_store/_graph.py::SourceGraph.neighbors": {
-  "complexity": 45,
-  "lines": 144
- },
- "lib/dokimos/store/codemap_store/_graph.py::open_workspace": {
-  "params": 7
  },
  "lib/dokimos/store/codemap_store/_impact.py": {
   "lines": 599
