@@ -297,42 +297,17 @@ def page_memories(conn: sqlite3.Connection, route: str) -> tuple[list[str], bool
     return kept, len(kept) < len(lines)
 
 
-def _legacy_routes(conn: sqlite3.Connection) -> set[str]:
-    """Old numeric or UUID grouping could have folded these declarations into a record Page."""
-    routes = conn.execute("SELECT DISTINCT route_pattern FROM pages JOIN page_nodes USING(page_id)")
-    return {key for (route,) in routes if "?" not in route and (key := normalize_route(route)) != route}
-
-
-def legacy_routes(conn: sqlite3.Connection) -> str:
-    """Only maps without the route index need the old declarations as a fallback."""
-    return meta(conn, "finding:legacy") or msgspec.json.encode(sorted(_legacy_routes(conn))).decode()
-
-
-def refresh_pages(conn: sqlite3.Connection, previous: str) -> None:
-    """Finish a map refresh after stale source seeds and samples have been reconciled."""
-    conn.execute(
-        """INSERT OR IGNORE INTO meta SELECT 'finding:legacy:'||value,value FROM json_each(?)""",
-        (previous,),
-    )
-    conn.execute(
-        """DELETE FROM meta WHERE key GLOB 'finding:legacy:*' AND value NOT IN (
-           SELECT substr(route_pattern,1,instr(route_pattern||'#','#')-1)
-           FROM pages JOIN findings USING(page_id)
-           UNION ALL SELECT value FROM meta WHERE key GLOB 'finding:page:*')"""
-    )
-    conn.executemany(
-        "INSERT OR IGNORE INTO meta VALUES ('finding:legacy:'||?,?)", ((r, r) for r in _legacy_routes(conn))
-    )
-    put(conn, "finding:legacy", "[]")
+def refresh_pages(conn: sqlite3.Connection, cited: list[str]) -> None:
+    """Finish a map refresh. Drop Pages with no source, no saved memory and no citing Finding."""
     conn.execute("CREATE INDEX IF NOT EXISTS samples_by_path ON route_samples(sample_path,route_pattern)")
     conn.execute(
         """DELETE FROM pages WHERE frame_chain=''
            AND NOT EXISTS (SELECT 1 FROM page_nodes WHERE page_id=pages.page_id)
            AND NOT EXISTS (SELECT 1 FROM locator_cache WHERE page_id=pages.page_id)
            AND NOT EXISTS (SELECT 1 FROM route_samples WHERE route_pattern=pages.route_pattern)
-           AND NOT EXISTS (SELECT 1 FROM meta WHERE key='finding:page:'||pages.route_pattern)
-           AND page_id NOT IN (SELECT page_id FROM findings WHERE page_id IS NOT NULL)
-           AND page_id NOT IN (SELECT target_page_id FROM nav_macros)"""
+           AND route_pattern NOT IN (SELECT value FROM json_each(?))
+           AND page_id NOT IN (SELECT target_page_id FROM nav_macros)""",
+        (msgspec.json.encode(cited).decode(),),
     )
 
 

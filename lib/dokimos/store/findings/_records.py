@@ -1,4 +1,4 @@
-"""Deduplicated findings for one local application."""
+"""Save and read deduplicated Findings for one local application."""
 
 import re
 import secrets
@@ -10,10 +10,20 @@ from blake3 import blake3
 from dokimos.core import SettingsError
 from dokimos.core.endpoints import normalize_route
 from dokimos.core.models import Finding
+from dokimos.core.report import DEFAULT_ENV, ReportEnv
 from dokimos.core.sanitize import mask
 from dokimos.store.db import fingerprint as digest
-from dokimos.store.db import meta, now_ms
-from dokimos.store.navigation import ensure_page, legacy_routes, mapped_route
+from dokimos.store.findings._routes import finding_route, is_mapped, legacy_routes, route_prefix
+from dokimos.store.navigation import ensure_page
+
+
+class SavedFinding(msgspec.Struct, frozen=True):
+    finding_id: str
+    page_id: int | None
+    severity: str
+    status: str
+    title: str
+    route: str
 
 
 def _endpoint(value: str) -> str:
@@ -23,28 +33,14 @@ def _endpoint(value: str) -> str:
     return " ".join((parts[0].upper(), normalize_route(parts[1]), *parts[2:]))
 
 
-def _mapped(conn: sqlite3.Connection, route: str) -> bool:
-    base = route.partition("#")[0]
-    return ":id" in base and bool(
-        meta(conn, "finding:legacy:" + base)
-        or base in msgspec.json.decode(legacy_routes(conn), type=set[str])
-    )
-
-
 def _fingerprint(conn: sqlite3.Connection, route: str | None, values: dict[str, object]) -> str:
     if not route:
         return secrets.token_hex(32)
     terms = re.findall(r"\w+", str(values["title"]).casefold())
     key = (route, values["endpoint"], values["http_status"], terms)
-    if _mapped(conn, route):
+    if is_mapped(conn, route):
         return blake3(msgspec.json.encode(("mapped", *key))).hexdigest() + ":mapped"
     return blake3(msgspec.json.encode(key)).hexdigest()
-
-
-def finding_route(conn: sqlite3.Connection, value: str) -> str | None:
-    path, _, fragment = value.partition("#")
-    route = mapped_route(conn, path)
-    return route + "#" + fragment if route and fragment else route
 
 
 def prepare(conn: sqlite3.Connection, finding: Finding) -> tuple[str | None, str, Finding]:
@@ -61,7 +57,9 @@ def prepare(conn: sqlite3.Connection, finding: Finding) -> tuple[str | None, str
     return route, _fingerprint(conn, route, values), msgspec.structs.replace(finding, **values)
 
 
-def add_finding(conn: sqlite3.Connection, finding: Finding, *, batch: str = "") -> str:
+def add_finding(
+    conn: sqlite3.Connection, finding: Finding, *, batch: str = "", env: ReportEnv = DEFAULT_ENV
+) -> str:
     route, fingerprint, normalized = prepare(conn, finding)
     if batch:
         fingerprint = digest(fingerprint, batch) + ":" + fingerprint
@@ -83,7 +81,7 @@ def add_finding(conn: sqlite3.Connection, finding: Finding, *, batch: str = "") 
             "page_id": ensure_page(conn, route) if route else None,
             "fingerprint": fingerprint,
             "finding_id": fingerprint[:16],
-            "ts": now_ms(),
+            "ts": env.now_ms(),
         },
     ).fetchone()
     if row is None:
@@ -100,45 +98,44 @@ _FINDINGS = """SELECT f.*, coalesce(p.route_pattern, 'Page unknown') AS route
                       substr(p.route_pattern,1,instr(p.route_pattern||'#','#')-1)))"""
 
 
-def list_findings(conn: sqlite3.Connection, limit: int = -1, offset: int = 0) -> list[sqlite3.Row]:
-    return conn.execute(
-        _FINDINGS + " ORDER BY last_seen_ms DESC, f.id DESC LIMIT ? OFFSET ?",
-        (legacy_routes(conn), limit, offset),
-    ).fetchall()
+def _rows(conn: sqlite3.Connection, tail: str, *values: object) -> list[dict[str, str | int | None]]:
+    return [dict(row) for row in conn.execute(_FINDINGS + tail, (legacy_routes(conn), *values))]
 
 
-def get_finding(conn: sqlite3.Connection, finding_id: str) -> sqlite3.Row | None:
-    row: sqlite3.Row | None = conn.execute(
-        _FINDINGS + " WHERE finding_id = ?", (legacy_routes(conn), finding_id)
-    ).fetchone()
-    return row
+def _select(conn: sqlite3.Connection, tail: str, *values: object) -> list[SavedFinding]:
+    return [msgspec.convert(row, SavedFinding) for row in _rows(conn, tail, *values)]
+
+
+def list_findings(conn: sqlite3.Connection, limit: int = -1, offset: int = 0) -> list[SavedFinding]:
+    return _select(conn, " ORDER BY last_seen_ms DESC, f.id DESC LIMIT ? OFFSET ?", limit, offset)
+
+
+def get_finding(conn: sqlite3.Connection, finding_id: str) -> SavedFinding | None:
+    return next(iter(_select(conn, " WHERE finding_id = ?", finding_id)), None)
+
+
+def finding_fields(conn: sqlite3.Connection, finding_id: str) -> dict[str, str | int]:
+    """Return every saved value to display. An unknown ID has none."""
+    rows = _rows(conn, " WHERE finding_id = ?", finding_id)
+    return {name: value for row in rows for name, value in row.items() if value is not None}
 
 
 def search_findings(
     conn: sqlite3.Connection, query: str, limit: int = -1, offset: int = 0
-) -> list[sqlite3.Row]:
-    terms = re.findall(r"\w+", query)
+) -> list[SavedFinding]:
+    terms = " ".join(f'"{word}"' for word in re.findall(r"\w+", query))
     if not terms:
         return []
-    return conn.execute(
-        _FINDINGS + " JOIN findings_fts ON findings_fts.rowid = f.id WHERE findings_fts MATCH ?"
-        " ORDER BY rank, f.id DESC LIMIT ? OFFSET ?",
-        (legacy_routes(conn), " ".join(f'"{word}"' for word in terms), limit, offset),
-    ).fetchall()
-
-
-def route_prefix(conn: sqlite3.Connection, route: str) -> str:
-    return "finding:route:" + digest(route, _mapped(conn, route)) + ":"
+    tail = """ JOIN findings_fts ON findings_fts.rowid = f.id WHERE findings_fts MATCH ?
+        ORDER BY rank, f.id DESC LIMIT ? OFFSET ?"""
+    return _select(conn, tail, terms, limit, offset)
 
 
 def open_findings_for_page(
     conn: sqlite3.Connection, route: str, limit: int, offset: int = 0
-) -> list[sqlite3.Row]:
-    filters = """
+) -> list[SavedFinding]:
+    tail = """
         WHERE (p.route_pattern=? OR f.finding_id IN (SELECT value FROM meta WHERE key GLOB ?))
           AND status IN ('OPEN', 'REOPENED')
         ORDER BY last_seen_ms DESC, f.id DESC LIMIT ? OFFSET ?"""
-    prefix = route_prefix(conn, route)
-    return conn.execute(
-        _FINDINGS + filters, (legacy_routes(conn), route, prefix + "*", limit, offset)
-    ).fetchall()
+    return _select(conn, tail, route, route_prefix(conn, route) + "*", limit, offset)

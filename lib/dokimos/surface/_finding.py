@@ -12,7 +12,7 @@ from dokimos.core import SettingsError
 from dokimos.store import db
 
 if TYPE_CHECKING:
-    from dokimos.store.observations import Link
+    from dokimos.store.findings import Link, Proof
 
 PAGE_SIZE = 20
 HISTORY_SIZE = 5
@@ -74,67 +74,58 @@ def _list_page(database: Path, args: argparse.Namespace) -> None:
             rows = findings.list_findings(conn, limit, offset)
     lines = []
     for row in rows[:PAGE_SIZE]:
-        page_route = route if args.route is not None else row["route"]
-        line = evidence_text(
-            f"{row['finding_id']} {row['status']} {row['severity']} {page_route} {row['title']}"
-        )
+        page_route = route if args.route is not None else row.route
+        line = evidence_text(f"{row.finding_id} {row.status} {row.severity} {page_route} {row.title}")
         lines.append(cap_lines(" ".join(line.split()), max_chars=6000 // PAGE_SIZE - 1))
     print(fence("\n".join(lines)) if lines else "No findings.")
     if len(rows) > PAGE_SIZE:
         print(f"Continue with the same command and --page {page + 1}")
 
 
-def _detail(link: Link) -> str:
+def _sighting(link: Link, p: Proof | None) -> str:
     label = f"{link.batch} {link.route} {'Correction' if link.verified else 'Failure'}"
-    try:
-        evidence = link.evidence()
-    except (OSError, ValueError):
+    if not p:
         return label + " · Evidence unavailable or changed"
-    d, a, last = evidence.decision, evidence.assessment, evidence.proof[-1]
     return (
-        f"{label} · {a.case} Attempt {a.attempt} · Revision {last.began.binding.revision} · "
-        f"Record {last.began.binding.record} · Source {d.source} · "
-        f"Run ticket {evidence.start.ticket or 'none'} · {last.screenshot} · Conditions {d.conditions} · "
-        f"At {d.checkpoint} expected {d.expected} · Observed {a.actual} · Trigger {link.trigger} · "
-        f"Dependency {link.dependency or 'unknown'} · Steps {d.note} · {a.match_basis}"
+        f"{label} · {p.case} Attempt {p.attempt} · Revision {p.revision} · Record {p.record} · "
+        f"Source {p.source} · Run ticket {p.ticket or 'none'} · {p.screenshot} · Conditions {p.conditions} · "
+        f"At {p.checkpoint} expected {p.expected} · Observed {p.actual} · Trigger {link.trigger} · "
+        f"Dependency {link.dependency or 'unknown'} · Steps {p.steps} · {p.match_basis}"
     )
 
 
 def _show(database: Path, key: str, page: int) -> int:
     from dokimos.core.sanitize import cap_lines, evidence_text, fence
-    from dokimos.store import findings, observations
+    from dokimos.store import findings
 
     with db.snapshot(database) as conn:
         db.validate_map(conn)
-        row = findings.get_finding(conn, key)
-        if row is None:
-            print("Finding not found.", file=sys.stderr)
-            return 1
-        links = observations.history(conn, key, HISTORY_SIZE + 1, (page - 1) * HISTORY_SIZE)
-        states = observations.statuses(conn, key)
-    header = "\n".join(f"{k}: {row[k]}" for k in row.keys() if row[k] is not None)
-    lines = [cap_lines(evidence_text(header), 20, 900) if links else header]
-    if len(states) > 1:
-        lines.insert(0, cap_lines(" → ".join(state for _, state in states), max_chars=120))
-    for link in links[:HISTORY_SIZE]:
-        lines.append(cap_lines(" ".join(evidence_text(_detail(link)).split()), max_chars=990))
+        detail = findings.finding_detail(conn, key, HISTORY_SIZE, (page - 1) * HISTORY_SIZE)
+    if detail is None:
+        print("Finding not found.", file=sys.stderr)
+        return 1
+    header = "\n".join(f"{k}: {v}" for k, v in detail.fields.items())
+    lines = [cap_lines(evidence_text(header), 20, 900) if detail.sightings else header]
+    if len(detail.states) > 1:
+        lines.insert(0, cap_lines(" → ".join(detail.states), max_chars=120))
+    for link, proof in detail.sightings:
+        lines.append(cap_lines(" ".join(evidence_text(_sighting(link, proof)).split()), max_chars=990))
     print(fence("\n".join(lines)))
-    if len(links) > HISTORY_SIZE:
+    if detail.more:
         print(f"Continue with the same command and --page {page + 1}")
     return 0
 
 
 def _verify(args: argparse.Namespace, database: Path) -> None:
     from dokimos.core.sanitize import fence
-    from dokimos.store import verification
+    from dokimos.store import findings
 
     with closing(db.connect(database)) as conn, db.write(conn):
-        status, exercised, covered, missing = verification.verify(
-            conn, args.id, args.run, args.trigger, args.dependency
-        )
+        result = findings.verify_finding(conn, args.id, args.run, args.trigger, args.dependency)
+    covered, missing = result.covered, result.missing
     print(
         fence(
-            f"{args.id} {status}\nExercised: {', '.join(exercised) or 'none'}\n"
+            f"{args.id} {result.status}\nExercised: {', '.join(result.exercised) or 'none'}\n"
             f"Covered {len(covered)}/{len(covered) + len(missing)}: "
             f"{', '.join(covered) or 'none'}\nRemaining: {', '.join(missing) or 'none'}"
         )
@@ -161,17 +152,14 @@ def run(args: argparse.Namespace, database: Path) -> int:
         possible = ""
         with closing(db.connect(database)) as conn, db.write(conn):
             if args.batch is not None:
-                from dokimos.store import observations
-
-                finding_id, possible = observations.record(
-                    conn, finding, args.batch, args.trigger, args.dependency
-                )
+                saved = findings.record_failure(conn, finding, args.batch, args.trigger, args.dependency)
+                finding_id, possible = saved.finding_id, saved.possible_match
             else:
                 finding_id = findings.add_finding(conn, finding)
             row = findings.get_finding(conn, finding_id)
         print(finding_id)
         if possible:
             print(fence(f"Possible match {possible}. Kept separate."), file=sys.stderr)
-        if row and row["page_id"] is None:
+        if row and row.page_id is None:
             print(navigation.AMBIGUOUS_PAGE, "Finding saved.", file=sys.stderr)
     return 0

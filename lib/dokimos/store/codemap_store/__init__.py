@@ -16,7 +16,7 @@ from dokimos.core.endpoints import declared_page_route
 from dokimos.core.endpoints import matches as endpoint_matches
 from dokimos.core.models import AliasOrigin, Symbol, package_import
 from dokimos.core.sanitize import evidence_text, shown, shown_pattern
-from dokimos.store import db
+from dokimos.store import db, findings
 from dokimos.store import navigation as nav
 from dokimos.store.codemap_store import _applications, _evidence, _readers, _sources
 from dokimos.store.codemap_store._evidence import CODE_LEAD as CODE_LEAD
@@ -1194,7 +1194,7 @@ def commit_sync(
                 changes = [[r, p, c] for (r, p), c in sorted(churn.items()) if c]
                 _write_meta_json(conn, "source:churn", changes)
             _sources.save_inputs(conn, batch, stale)
-            legacy = nav.legacy_routes(conn)
+            legacy = findings.legacy_routes(conn)
             if not _try_delta_commit(
                 conn,
                 cursor,
@@ -1260,7 +1260,7 @@ def commit_sync(
             seeded = _seed_navigation(conn, saved)
             meta = dict(revision=cursor.extraction_revision, files=batch.test_files, seeded_controls=seeded)
             _write_meta_json(conn, "test_extraction", meta)
-            nav.refresh_pages(conn, legacy)
+            nav.refresh_pages(conn, findings.refresh_routes(conn, legacy))
     u, a = _sources.warning_counts(conn)
     f, p, loc = conn.execute(
         """SELECT (SELECT count(*) FROM indexed_files),

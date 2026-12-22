@@ -2,11 +2,29 @@
 
 import sqlite3
 
+import msgspec
+
 from dokimos.core import SettingsError
-from dokimos.core.config import load_config
-from dokimos.core.report import CaseEvidence, Rollout, RunEvidence, load_run, verifies_fix
-from dokimos.store import db, findings, observations
-from dokimos.store.observations import Link
+from dokimos.core.report import (
+    DEFAULT_ENV,
+    CaseEvidence,
+    ReportEnv,
+    Rollout,
+    RunEvidence,
+    load_run,
+    verifies_fix,
+)
+from dokimos.store import db
+from dokimos.store.findings._history import Link, history, save, transition
+from dokimos.store.findings._records import SavedFinding, get_finding
+from dokimos.store.findings._routes import route_prefix
+
+
+class Verification(msgspec.Struct, frozen=True):
+    status: str
+    exercised: list[str]
+    covered: list[str]
+    missing: list[str]
 
 
 def _eligible(item: CaseEvidence, latest: int, release: Rollout | None, target: str) -> bool:
@@ -41,10 +59,9 @@ def _checks(run: RunEvidence, key: str, failures: dict[str, list[CaseEvidence]])
 
 
 def _coverage(
-    release: Rollout | None, checks: list[CaseEvidence], failures: dict[str, list[CaseEvidence]]
+    release: Rollout | None, checks: list[CaseEvidence], failures: dict[str, list[CaseEvidence]], target: str
 ) -> dict[str, list[CaseEvidence]]:
     latest = max(e.finished() for group in failures.values() for e in group)
-    target = load_config().app.base_url
     covered: dict[str, list[CaseEvidence]] = {}
     blocked = set()
     deployment = None
@@ -67,42 +84,50 @@ def _coverage(
     }
 
 
-def _record(conn: sqlite3.Connection, row: sqlite3.Row, proofs: list[CaseEvidence], original: Link) -> str:
+def _record(
+    conn: sqlite3.Connection, row: SavedFinding, proofs: list[CaseEvidence], original: Link, env: ReportEnv
+) -> str:
     for item in proofs:
         batch = item.assessment.batch
         if db.meta(conn, "finding:batch:" + batch):
             raise SettingsError("Batch already recorded. Check the latest Finding Status.")
         route = item.proof[-1].route or ""
-        link = Link(batch, route, original.trigger, original.dependency, item.digest(), True)
-        observations.save(conn, row["finding_id"], link, item.proof[-1].began.at, link.digest)
+        link = Link(batch, route, original.trigger, original.dependency, item.digest(env), True)
+        save(conn, row.finding_id, link, item.proof[-1].began.at, link.digest)
     last = max(proofs, key=CaseEvidence.finished)
-    observations.transition(conn, row, "VERIFIED FIXED", last)
+    transition(conn, row, "VERIFIED FIXED", last)
     return "VERIFIED FIXED"
 
 
-def verify(
-    conn: sqlite3.Connection, key: str, run: str, trigger: str, dependency: str
-) -> tuple[str, list[str], list[str], list[str]]:
-    row = findings.get_finding(conn, key)
-    links = [link for link in observations.history(conn, key, -1) if not link.verified]
+def verify_finding(
+    conn: sqlite3.Connection,
+    key: str,
+    run: str,
+    trigger: str,
+    dependency: str,
+    *,
+    env: ReportEnv = DEFAULT_ENV,
+) -> Verification:
+    row = get_finding(conn, key)
+    links = [link for link in history(conn, key, -1) if not link.verified] if row else []
     if (
         not row
         or not links
-        or row["route"] != links[0].route
+        or row.route != links[0].route
         or any((link.trigger, link.dependency) != (trigger, dependency) for link in links)
     ):
         raise SettingsError("Check the original Finding, Page, trigger and dependency.")
     failures: dict[str, list[CaseEvidence]] = {}
     for link in links:
-        if link.route != row["route"] and db.meta(conn, findings.route_prefix(conn, link.route) + key) != key:
+        if link.route != row.route and db.meta(conn, route_prefix(conn, link.route) + key) != key:
             raise SettingsError("Affected Page no longer matches. Check the original Finding.")
-        failures.setdefault(link.route, []).append(link.evidence())
-    status = row["status"]
-    evidence = load_run(run)
+        failures.setdefault(link.route, []).append(link.evidence(env))
+    status = row.status
+    evidence = load_run(run, env=env)
     checks = _checks(evidence, key, failures)
-    covered = _coverage(evidence.deployment, checks, failures)
+    covered = _coverage(evidence.deployment, checks, failures, env.target())
     missing = [route for route in failures if route not in covered]
     if not missing and status in ("OPEN", "REOPENED"):
-        status = _record(conn, row, checks, links[0])
+        status = _record(conn, row, checks, links[0], env)
     exercised = list(dict.fromkeys(item.proof[-1].route or "" for item in checks))
-    return status, exercised, list(covered), missing
+    return Verification(status, exercised, list(covered), missing)
