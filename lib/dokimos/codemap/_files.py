@@ -21,7 +21,7 @@ def read_again(file: Path, digest: str) -> bytes:
     """Read a file already hashed in this sync, so callers need not hold its text. Never follows links."""
     try:
         with regular_file(file) as fd, os.fdopen(fd, "rb", closefd=False) as stream:
-            data = stream.read()
+            data = stream.read(os.fstat(fd).st_size)
     except (OSError, ValueError) as exc:
         raise MapChanged("Map inputs changed") from exc
     if blake3(data).hexdigest() != digest:
