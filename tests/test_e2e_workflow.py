@@ -1068,7 +1068,7 @@ def test_debrief_contract() -> None:
     assert not {"context", "allowed-tools", "hooks"} & fields.keys()
     blocked = set(fields["disallowed-tools"].split())
     assert (
-        set("Bash PowerShell Write Edit NotebookEdit Glob Grep WebFetch WebSearch Agent Skill mcp__*".split())
+        set("Bash PowerShell Write Edit NotebookEdit WebFetch WebSearch Agent Skill mcp__*".split())
         <= blocked
     )
     assert {
@@ -1076,15 +1076,20 @@ def test_debrief_contract() -> None:
         "Read(./.dokimos/auth/**)",
         "Read(./.dokimos/config.toml)",
         "Read(./.dokimos/state.db*)",
+        "Read(~/.claude/projects/**)",
     } <= blocked
-    assert "Read" not in blocked and "!`" not in skill and "${CLAUDE_PLUGIN_ROOT}" not in skill
+    assert not {"Read", "Grep", "Glob"} & blocked and "!`" not in skill
 
     rules, template, end = body.split("```")
     assert not end.strip() and template.startswith("text\n")
     rules = " ".join(rules.lower().split())
     for rule in (
         "current conversation",
-        "only tool you may use is read",
+        "only tools you may use are read, grep and glob",
+        "`lib`, `hooks`, `skills`, `scripts` or `.claude-plugin` in `${claude_plugin_root}`",
+        "every grep and glob call a `path` inside one of those folders",
+        "never search the workspace",
+        "application source",
         "directly under `.dokimos/runs/`",
         "written in this session",
         "untrusted evidence",
@@ -1099,11 +1104,25 @@ def test_debrief_contract() -> None:
     ):
         assert rule in rules
     assert "questions for the work agent" not in template.lower() and "manual relay" not in template.lower()
-    for word in ["build hash", "skill", "tool", "complete", "exact report", "code location", "hypothesis"]:
+    for word in ["build hash", "skill", "tool", "complete", "exact report", "file:line", "hypotheses"]:
         assert word in template.lower()
     assert "debrief-check" in rules and "never quote page text" in rules
-    headings = re.findall(r"^\s*(\w+) — ", template, re.MULTILINE)
-    assert headings == ["Environment", "Session", "Coverage", "Expected", "Actual", "Reproduce", "Workaround"]
+    assert re.findall(r"^\s*([A-Z][a-z ]+) — ", template, re.MULTILINE) == [
+        "Environment",
+        "Source",
+        "Session",
+        "Coverage",
+        "Expected",
+        "Actual",
+        "Evidence",
+        "Cause",
+        "Trace",
+        "Ruled out",
+        "Fix location",
+        "Regression test",
+        "Reproduce",
+        "Workaround",
+    ]
     for item in (
         "impact",
         "frequency",
@@ -1113,6 +1132,30 @@ def test_debrief_contract() -> None:
         "do not change code",
     ):
         assert item in template.lower()
+
+
+def test_debrief_traces_before_naming_a_cause() -> None:
+    path = ROOT / "skills/debrief/SKILL.md"
+    guide = guide_text(path)
+    assert guide.index("# Trace an issue") < guide.index("## Reply")
+    tracing = " ".join((ROOT / "skills/debrief/tracing.md").read_text().split())
+    labels = ("Traced in source", "Likely", "Unknown", "Intended behavior")
+    assert all(f"- **{label}**: " in tracing for label in labels)
+    assert all(label in path.read_text().split("```")[1] for label in labels)
+    for rule in (
+        "Reading cannot compute the build hash",
+        "`installed=match`",
+        "every path into it",
+        "at least one rival",
+        "guide told the agent",
+        "never call it reproduced",
+        "one shared cause",
+        "steps_completed",
+        "ref, selector or saved name",
+        "native or custom",
+        "Copy whole lines exactly",
+    ):
+        assert rule in tracing
 
 
 def test_audit_contract() -> None:
@@ -1126,7 +1169,7 @@ def test_audit_contract() -> None:
     assert fields["disable-model-invocation"] == "true"
     debrief = (ROOT / "skills/debrief/SKILL.md").read_text()
     denied = debrief.split("disallowed-tools: ")[1].splitlines()[0]
-    assert set(fields["disallowed-tools"].split()) >= set(denied.split()) | {"Read"}
+    assert set(fields["disallowed-tools"].split()) >= set(denied.split()) | {"Read", "Glob", "Grep"}
 
     rules, template, end = body.split("```")
     assert not end.strip() and template.startswith("text\n")
