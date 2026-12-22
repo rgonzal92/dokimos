@@ -3197,6 +3197,8 @@ async def test_field_pin_drift_and_ambiguity(numbers: Harness) -> None:
         "field.hidden=true",
         "field.parentNode.append(field)",
         "document.body.append(document.querySelector('form').cloneNode(true))",
+        "document.body.appendChild(document.createElement('div')).attachShadow({mode:'open'})"
+        ".append(document.querySelector('form').cloneNode(true))",
     ):
         html = await frame.content()
         target = await number_ref(numbers)
@@ -4357,6 +4359,38 @@ async def test_fill_checks_follow_the_exact_control(app: Harness) -> None:
     assert sensitive.error and "unavailable" in sensitive.error and "example" not in str(sensitive)
 
 
+@pytest.mark.parametrize("stale", [False, True])
+async def test_fill_checks_keep_latest_result_across_frames(app: Harness, stale: bool) -> None:
+    from dokimos.browser.snapshot import Snapshot as BrowserSnapshot
+
+    main = app.page.locator("#note")
+    nested = app.page.frame_locator("iframe").locator("#note")
+    view = BrowserSnapshot(app.page, count())
+    try:
+        if stale:
+            await app.page.set_content('<input id="note">')
+            await view.fill(main, "old")
+            await app.page.reload()
+        await app.page.set_content('<input id="note"><iframe srcdoc="<input id=note>"></iframe>')
+        await view.fill(main, "first")
+        await view.fill(nested, "other")
+        await view.fill(main, "second")
+        await main.fill("first")
+        assert not await view.check_fill(main, "retained")
+        await view.fill(nested, "another")
+        assert await view.check_fill(nested, "retained")
+        assert not await view.check_fill(main, "retained")
+        await main.evaluate("""el => Object.defineProperty(el, 'value', {
+            configurable: true, get() { delete this.value; throw Error(); }
+        })""")
+        assert await view.check_fill(main, "retained")
+        await main.evaluate("el => el.setAttribute('data-private', '')")
+        with pytest.raises(ValueError, match="unavailable"):
+            await view.check_fill(main, "valid")
+    finally:
+        await view.close()
+
+
 async def test_fill_and_check_survive_disposal_error(app: Harness) -> None:
     from dokimos.browser.snapshot import Snapshot as BrowserSnapshot
 
@@ -4381,6 +4415,9 @@ async def test_missing_fill_check_resolves_once(app: Harness) -> None:
     view = BrowserSnapshot(app.page, count())
     target = app.page.locator("#note")
     try:
+        async with asyncio.timeout(0.2):
+            with pytest.raises(ValueError, match="unavailable"):
+                await view.check_fill(app.page.locator("#absent"), "retained")
         for _ in range(20):
             await view.fill(target, "value")
         await target.evaluate("el => el.remove()")
@@ -5842,12 +5879,14 @@ async def test_ice_panel(app: Harness) -> None:
     assert (await app.act([HOME])).ok
     await app.page.set_content("""
     <section><input aria-label="Frost"><span hidden id="hint" style="color:red">Select a thread</span>
-    <footer style="position:fixed;bottom:0"><button onclick="hint.hidden=false">Bind</button></footer>
+    <footer style="position:fixed;bottom:0">
+      <button onclick="hint.hidden=false">Bind</button><button>Cancel</button>
+    </footer>
     </section>""")
     await app.snapshot()
     assert (await app.act([Step("click", "text:Bind")])).ok
     tree = await app.snapshot(find="missing")
-    assert "Unfiltered" in tree and "Fixed region Bind" in tree
+    assert "Unfiltered" in tree and "Fixed region Bind" in tree and "Fixed region Cancel" in tree
     assert "Check validation: Select a thread" in tree
 
 

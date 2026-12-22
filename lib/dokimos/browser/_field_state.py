@@ -5,7 +5,7 @@ from contextlib import suppress
 from urllib.parse import urlsplit
 
 import msgspec
-from playwright.async_api import Error, Frame, JSHandle, Page
+from playwright.async_api import ElementHandle, Error, Frame, JSHandle, Page
 
 from dokimos.core.config import FieldRule
 from dokimos.core.models import FieldState
@@ -29,6 +29,26 @@ FILL_PROBE = r"""(el, [value, pattern]) => {
         return failed === (check === 'invalid');
     };
 }"""
+
+
+async def check_probes(element: ElementHandle, probes: list[JSHandle], check: str) -> bool | None:
+    if len(probes) > 1:
+        with suppress(Error):
+            result: bool | None = await element.evaluate(
+                """(el, [probes, key]) => probes.reduce((result, probe) => {
+                    try { return result ?? probe(el, key); }
+                    catch { return null; }
+                }, null)""",
+                [probes, check],
+            )
+            return result
+    for probe in probes:
+        with suppress(Error):
+            result = await element.evaluate("(el, [probe, key]) => probe(el, key)", [probe, check])
+            if result is not None:
+                return result
+    return None
+
 
 # The handle stays in the frame. Only booleans and fixed categories may cross back.
 _PIN = r"""
@@ -139,12 +159,12 @@ class FieldPin:
         )
 
     async def observe(self, raw_ref: str) -> FieldState:
-        if not await self.valid():
+        if await _unique_frame(self.page, self.rule) is not self.frame:
             raise ValueError
         control = self.page.get_by_ref(raw_ref)
-        if not await control.evaluate("(el,pin) => el === pin.field", self.handle, timeout=500):
-            raise ValueError
-        state = await self.handle.evaluate("pin => pin.sample()")
+        state = await control.evaluate(
+            "(el,pin) => pin && el === pin.field && pin.sample()", self.handle, timeout=500
+        )
         if not state:
             raise ValueError
         first = state["group_end"]
