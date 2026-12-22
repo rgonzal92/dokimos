@@ -30,8 +30,10 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    For each `exclusions` entry name the candidate, cite the source and explain
    why it falls outside scope. Exclusions grant no coverage. The report lists
    selected case IDs per criterion and Page. Keep every unselected case intact.
-   **Every open question or unclassified gap prevents an overall PASS.** Grade each case on its evidence.
-   Keep preview truncation notices in notes. Trace omitted rules when required. Record unresolved required evidence as a Gap.
+   **Every open question, unclassified Gap or required Gap prevents an overall PASS.** Grade each case on its evidence.
+   Advisory Gaps, `Note:` lines and `Notice:` lines stay visible without blocking.
+   Put `Note:` and `Notice:` lines in notes, never in `gaps`. If one could affect a requested check,
+   trace it and record what stays unproven as a separate Gap.
    Preserve all plan and packet gaps in `gaps`. At start mark informational items by
    their 1-based gap ID. Example for unknown automated coverage, unrelated map
    warnings and a shared header on another page, in that order:

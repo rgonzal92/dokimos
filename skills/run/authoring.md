@@ -7,7 +7,11 @@ edit or delete rows before a run. Use compact tables. Define each shared fact,
 assertion citation, expectation and unresolved subject once. Reference IDs in
 rows, e.g. R1 (current user) → C1, T1 (assertion line and digest) → G1
 (unchecked boundary). Keep all fields and repeat exact scope in the report.
-Put recovered diagnostics with proof in notes. Preserve every packet warning. Keep preview truncation in notes. Trace needed rules and flag missing evidence.
+Put recovered diagnostics with proof in notes. Preserve every packet warning.
+Put `Note:` and `Notice:` lines in notes, never under Gaps. Trace needed rules
+and record missing evidence as a Gap. Open questions, unclassified Gaps and
+required Gaps block an overall PASS. Advisory Gaps, `Note:` lines and `Notice:`
+lines stay visible without blocking.
 
 1. **Header.** The input as quoted data, the kind (smoke or regression), and the
    plan creation time.

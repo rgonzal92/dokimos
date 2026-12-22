@@ -583,6 +583,8 @@ def test_research_before_browser_use(skill: str) -> None:
         assert before.index(".dokimos/plans/") < note and "Never refresh the map" in before
         assert "Copy every unresolved plan Gap into `start.gaps` verbatim" in before
         assert "unknown Existing Test coverage" in before
+        assert "Put `Note:` and `Notice:` lines in the decision note, never in `start.gaps`" in before
+        assert "BLOCKED while an open question, unclassified Gap or required Gap remains" in before
         assert "Only after the end question" in before and "Never add or delete rows" in before
         assert "only the original UNCONFIRMED row" in before and "No other plan edits" in before
         assert "mark it PLANNED with the user as its source" in before
@@ -594,7 +596,10 @@ def test_research_before_browser_use(skill: str) -> None:
     for rule in (
         'Set `"transition":true` on each case that compares before and after',
         "persistence across navigation",
-        "Every open question or unclassified gap prevents an overall PASS",
+        "Every open question, unclassified Gap or required Gap prevents an overall PASS",
+        "Advisory Gaps, `Note:` lines and `Notice:` lines stay visible without blocking",
+        "Put `Note:` and `Notice:` lines in notes, never in `gaps`",
+        "If one could affect a requested check, trace it and record what stays unproven as a separate Gap",
         '"advisories":{"g1":"automation","g2":"mapping","g3":"lead"}',
         "Never classify a missing rule, permission, prerequisite or required check as advisory",
         "Verify the exact fact before resolving",

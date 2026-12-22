@@ -16,7 +16,7 @@ Use one guide per Read, once. One command per shell call, no shell date, pipes o
    If resuming after context loss, verify this run's exact plan, report and instructions or stop for explicit /dokimos:test invocation.
 2. Refresh the Source Map and get the Context Packet once with `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" context "<ticket>"`.
    Only if the command fails, run `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" context --no-sync "<ticket>"` once. Stop if that fails. Never sync twice.
-   Record refresh failures and packet warnings as Gaps. Put preview notices in notes and trace required rules.
+   Record refresh failures and packet warnings as Gaps. Put `Note:` and `Notice:` lines in notes and trace required rules.
    **Inspect the relevant test now, before Trace or application source.** If Existing Tests shows a plausible lead, read Existing Tests and Findings in `${CLAUDE_PLUGIN_ROOT}/skills/test/verification.md` once. Respect its shared limits, identity and safety checks.
    Use saved `map_query` with `mode="context"` and `target="<affected route>"` for test locations. Match the behavior under test. For a screen check prefer a UI assertion over export contents.
    Spend the first of three excerpts on that test. Verify the source root and cited path, then Read with `offset` at the declaration and `limit` at most 40. Never run it. Carry the assertion line, digest and uncovered conditions forward. If unreachable, keep the specific reason as a Gap.

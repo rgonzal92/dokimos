@@ -211,7 +211,8 @@ def _coverage(
             lines.extend(_excluded_targets(summary.excluded.get(key, Counter()), index))
             for (repo, reason), count in sorted(summary.incomplete.items()):
                 if repo == key:
-                    prefix = "Note" if reason == "dynamic expressions not summarized" else "Gap"
+                    noted = ("dynamic expressions not summarized", "guard with no effect found")
+                    prefix = "Note" if reason in noted else "Gap"
                     lines.append(
                         f"{prefix}: Source {index} {reason} in {count} file{'s' if count > 1 else ''}."
                     )
