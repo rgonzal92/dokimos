@@ -233,9 +233,9 @@ Pending", that the user approved personally in `counted.allow` so it can be
 saved as an Intent Locator. _Avoid_: numbered button
 
 **Info-only Check**: A Snapshot call with only `info_only=true`. It reports the
-build, capabilities, configured browser mode, Standing Approval and page state
-without touching the page. `profile=owned` means this connection holds the
-configured Saved Profile lock.
+build, capabilities, configured browser mode, Standing Approval, current time
+with its UTC offset and page state without touching the page. `profile=owned`
+means this connection holds the configured Saved Profile lock.
 
 **Field State Check**: An opt-in, read-only observation of one approved number
 input's invalid flag and error slot. It never reports the value.

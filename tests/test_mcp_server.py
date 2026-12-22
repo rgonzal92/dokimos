@@ -4,6 +4,7 @@ import asyncio
 import re
 import signal
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, Mock
@@ -190,6 +191,9 @@ async def test_conversation(tmp_path: Path) -> None:
         assert "info_only" in info and info.endswith("\npage=none")
         assert "mode=default approval=none" in info and "profile=owned" not in info
         assert "installed=match" in info
+        now = datetime.fromisoformat(info.split("\nnow=")[1].splitlines()[0])
+        assert now.utcoffset() == now.astimezone().utcoffset()
+        assert abs(datetime.now(now.tzinfo) - now) < timedelta(minutes=1)
         assert not descendants(client.proc.pid)
         assert not (tmp_path / ".dokimos/state.db").exists()
         assert "MISSING" in await client.tool("browser_reset", error=True)
@@ -756,6 +760,29 @@ async def test_status_preserves_failed_connection(tmp_path: Path) -> None:
             assert reply["error"]["code"] == -32602
     assert (await server.call(Snapshot())) == mcp_server.content("pending", True)
     assert len(calls) == 1 and not server.database.exists()
+
+
+async def test_info_only_reads_the_clock_on_every_call(tmp_path: Path) -> None:
+    class IdleBrowser:
+        async def execute(self, command: Command) -> Outcome:
+            raise AssertionError("The Info-only Check reached the page")
+
+        def info(self) -> BrowserInfo:
+            return BrowserInfo("open", None)
+
+        async def close(self) -> None:
+            pass
+
+    zone = timezone(-timedelta(hours=3, minutes=30))
+    ticks = iter([datetime(2026, 1, 31, 23, 59, 59, 999_999, zone), datetime(2026, 2, 1, 0, 0, 0, 0, zone)])
+    server = mcp_server.Server(tmp_path / "unused.db", browser=IdleBrowser(), clock=lambda: next(ticks))
+    params = {"name": "browser_snapshot", "arguments": {"info_only": True}}
+    request = msgspec.json.encode({"jsonrpc": "2.0", "method": "tools/call", "id": 1, "params": params})
+    for expected in ("2026-01-31T23:59:59-03:30", "2026-02-01T00:00:00-03:30"):
+        reply = await server.reply(request)
+        assert reply
+        body = check_usage(reply["result"]["content"][0]["text"])
+        assert body.splitlines()[-2:] == [f"now={expected}", "page=open"]
 
 
 async def test_eof_does_not_cancel_slow_browser_close(

@@ -4,8 +4,9 @@ import asyncio
 import re
 import signal
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import redirect_stdout
+from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic_ns
 from typing import Any, get_args
@@ -117,8 +118,20 @@ def _measured(text: str, start: int) -> dict[str, Any]:
     return content(f"{text}\nusage bytes={size} ms={ms}")
 
 
+def _local_time() -> datetime:
+    return datetime.now(UTC).astimezone()
+
+
 class Server:
-    def __init__(self, database: Path, *, browser: BrowserPort | None = None, plugin: Path | None = None):
+    def __init__(
+        self,
+        database: Path,
+        *,
+        browser: BrowserPort | None = None,
+        plugin: Path | None = None,
+        clock: Callable[[], datetime] = _local_time,
+    ):
+        self.clock = clock
         self.plugin = plugin or PLUGIN_ROOT
         self.build = build_info(plugin)
         self.database = database
@@ -159,7 +172,8 @@ class Server:
             settings += " settings=changed"
         if info.owned:
             settings += " profile=owned"
-        return f"{self.build}\n{settings}\npage={info.page}"
+        now = self.clock().isoformat(timespec="seconds")
+        return f"{self.build}\n{settings}\nnow={now}\npage={info.page}"
 
     async def reply(self, line: bytes) -> dict[str, Any] | None:
         response: dict[str, Any] = {"jsonrpc": "2.0", "id": None}
