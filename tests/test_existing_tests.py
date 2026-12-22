@@ -538,6 +538,10 @@ def navigation_gaps(root: Path, body: str, helper: str = ITEMS) -> list[str]:
         ("await page.goto(process.env.BASE_URL)", ["goto=1"]),
         ("if (late) { const url = '/orders'; await items.visit(url) }", []),
         ("await test.step('s', async () => { const url = '/orders'; await items.visit(url) })", []),
+        (
+            "await test.step('s', async () => { const url = ('/orders' as const); await items.visit(url) })",
+            [],
+        ),
         ("if (late) { const url = next(); await items.visit(url) }", ["ItemsPage.visit=1"]),
         ("if (late) { let url = '/orders'; await items.visit(url) }", ["ItemsPage.visit=1"]),
         ("if (late) { const url = '/orders' } await items.visit(url)", ["ItemsPage.visit=1"]),

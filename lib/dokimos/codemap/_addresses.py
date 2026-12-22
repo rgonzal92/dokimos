@@ -154,7 +154,8 @@ def nested(node: SgNode, block: SgNode, found: Bindings) -> str:
     line = decl.parent() if decl else None
     if not line or not line.text().startswith("const ") or scope(value) == block:
         return ""
-    return destination(value.text()) if block in value.ancestors() else ""
+    bare = _bare(value)
+    return destination(bare.text()) if bare and block in value.ancestors() else ""
 
 
 def constant(ident: SgNode, constants: Constants) -> SgNode | None:
@@ -173,9 +174,8 @@ def computed(call: SgNode, constants: Constants) -> bool:
     if not node:
         return False
     for _ in range(8):
-        if node.kind() in ("as_expression", "satisfies_expression", "parenthesized_expression"):
-            node = node.child(int(node.kind() == "parenthesized_expression"))
-        elif node.kind() == "identifier":
+        node = _bare(node)
+        if node and node.kind() == "identifier":
             node = constant(node, constants)
         if not node:
             return True
