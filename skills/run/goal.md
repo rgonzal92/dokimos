@@ -51,9 +51,10 @@ Use times the user named. Otherwise work them out:
   `now=` at the form's precision. For a form in whole minutes, 10:04:30 gives
   10:05.
 - End 5 minutes after the start unless the task requires longer.
-- Fill both times in one batch.
+- Fill both times in one batch. In a table row or list item, send one per
+  batch with a fresh Snapshot between them.
 - Read `now=` again just before the final action. If the start has passed,
-  refill both times without asking. A refill before the final action is not
-  a replay.
+  take a fresh Snapshot and refill both times without asking. A refill before
+  the final action is not a replay.
 - Ask only when the page's time zone conflicts with the offset in `now=` or
   cannot be established. A visible zone label or page clock can establish it.
