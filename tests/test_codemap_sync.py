@@ -1606,6 +1606,15 @@ def _rules(path: str, source: str) -> tuple[set[tuple[str, str, str]], set[tuple
     return rules, {(item.name, item.line) for item in symbols if item.kind == "guard"}
 
 
+def test_repeated_guards_without_effects_are_kept_once_per_file() -> None:
+    from dokimos.codemap.ts import extract_source
+
+    checks = ["if (row.open) { count(); }"] * 3 + ["if (row.late) { count(); }"]
+    source = "export function Panel({ row }) {\n" + "\n".join(checks) + "\nreturn <p/>; }"
+    sites = [(s.name, s.line, s.ambiguous) for s in extract_source(source) if s.kind == "guard_site"]
+    assert sites == [("row.open", 2, True), ("row.late", 5, False)]
+
+
 def test_control_states_become_conditions_on_the_control() -> None:
     _, guards = _rules(
         "Admin.tsx",

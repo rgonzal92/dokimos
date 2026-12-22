@@ -229,3 +229,32 @@ def noisy_workspace(root: Path) -> WorkspaceConfig:
     )
     (root / "api/Unrelated.cs").write_text("class OtherValidator : AbstractValidator<OtherRequest> {}")
     return config
+
+
+_PEAK = """
+import re, sys
+from contextlib import closing
+from pathlib import Path
+from dokimos.codemap.sync import sync_repos
+from dokimos.core.config import load_config
+from dokimos.store import db
+warm, cfg = (load_config(Path(p) / ".dokimos/config.toml") for p in sys.argv[1:])
+def kib(field):
+    return int(re.search(field + r":\\s+(\\d+) kB", Path("/proc/self/status").read_text())[1])
+with closing(db.connect(Path(sys.argv[1]) / "peak.db")) as conn:
+    sync_repos(conn, warm.repos, full=True)
+before = kib("VmRSS")
+with closing(db.connect(Path(sys.argv[2]) / "peak.db")) as conn:
+    parsed = sync_repos(conn, cfg.repos, full=True).parsed
+print(parsed, (kib("VmHWM") - before) * 1024)
+"""
+
+
+def sync_peak(root: Path, warm: Path) -> tuple[int, int]:
+    """Parsed files and the rise in peak bytes for one full sync in a new process.
+
+    The small `warm` workspace is synced first, so parsers and imports are not counted.
+    """
+    out = subprocess.check_output([sys.executable, "-c", _PEAK, warm, root], text=True)  # noqa: S603 - fixed local script
+    parsed, peak = map(int, out.split())
+    return parsed, peak

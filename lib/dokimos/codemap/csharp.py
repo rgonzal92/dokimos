@@ -1,14 +1,14 @@
 """Trace controller actions and resolver calls to requests, handlers and validators."""
 
-import os
 import re
 from collections import Counter, defaultdict
 from collections.abc import Iterator
 from pathlib import Path
+from typing import NamedTuple
 
 from ast_grep_py import SgNode, SgRoot
 
-from dokimos.core.files import regular_file
+from dokimos.codemap import _files
 from dokimos.core.models import Effect, Symbol
 from dokimos.store import codemap_store as store
 
@@ -329,35 +329,47 @@ def extract(source: str) -> list[Symbol]:
     return _symbols(root, _roots({"": _declarations(root)}))
 
 
-def _parse(path: Path, data: bytes | None = None) -> SgNode:
-    if data is None:
-        with regular_file(path) as fd, os.fdopen(fd, "rb", closefd=False) as stream:
-            data = stream.read()
+class _File(NamedTuple):
+    digest: str
+    declarations: list[tuple[str, str, bool]]
+    roots: dict[str, str]
+    symbols: list[Symbol] | None
+
+
+class Sources:
+    """Reduce each changed file to its facts at once, so no text or syntax tree is held for a whole source."""
+
+    def __init__(self, base: Path, prior: store.CSharpIndex) -> None:
+        self._base, self._prior = base, prior
+        self._files: dict[str, _File] = {}
+
+    def _parse(self, path: str, digest: str) -> SgNode:
+        return _root(_files.read_again(self._base / path, digest))
+
+    def add(self, path: str, digest: str, data: bytes | None) -> None:
+        """Read one file as if it were alone. `data` is None when the file has not changed."""
+        if data is None and path in self._prior:
+            self._files[path] = _File(digest, self._prior[path], {}, None)
+            return
+        root = self._parse(path, digest) if data is None else _root(data)
+        declarations = _declarations(root)
+        roots = _roots({path: declarations})
+        self._files[path] = _File(digest, declarations, roots, _symbols(root, roots))
+
+    def finish(self, batch: store.SyncBatch, repo: str, old: dict[tuple[str, str], str]) -> None:
+        """Queue changed files, reading again only those whose root depends on another file."""
+        current = batch.csharp[repo] = {path: file.declarations for path, file in self._files.items()}
+        roots, before = _roots(current), _roots(self._prior)
+        for path, (digest, declarations, alone, symbols) in self._files.items():
+            assumed = before if symbols is None else alone
+            if any(assumed.get(k) != roots.get(k) for k, _, _ in declarations):
+                symbols = _symbols(self._parse(path, digest), roots)
+            if symbols is None:
+                del old[repo, path]
+                batch.reused += 1
+            else:
+                batch.changes.append(store.FileExtract(repo, path, digest, "cs", symbols))
+
+
+def _root(data: bytes) -> SgNode:
     return SgRoot(data.decode("utf-8-sig", errors="replace"), "csharp").root()
-
-
-def sync(
-    batch: store.SyncBatch,
-    repo: str,
-    base: Path,
-    files: dict[str, tuple[str, bytes | None]],
-    prior: store.CSharpIndex,
-    old: dict[tuple[str, str], str],
-) -> None:
-    current = batch.csharp[repo] = {}
-    changed = {}
-    for path, (_, data) in files.items():
-        if path in prior and data is None:
-            current[path] = prior[path]
-        else:
-            changed[path] = _parse(base / path, data)
-            current[path] = _declarations(changed[path])
-    roots = _roots(current)
-    before = _roots(prior)
-    for path, (digest, _) in files.items():
-        if path not in changed and all(before.get(k) == roots.get(k) for k, _, _ in current[path]):
-            del old[repo, path]
-            batch.reused += 1
-            continue
-        root = changed.get(path) or _parse(base / path)
-        batch.changes.append(store.FileExtract(repo, path, digest, "cs", _symbols(root, roots)))

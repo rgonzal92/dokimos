@@ -30,8 +30,8 @@
   "lines": 52
  },
  "lib/dokimos/codemap/sync.py::sync_repos": {
-  "complexity": 35,
-  "lines": 181,
+  "complexity": 32,
+  "lines": 174,
   "params": 7
  },
  "lib/dokimos/codemap/trace/__init__.py::_execute": {
@@ -81,8 +81,8 @@
   "params": 7
  },
  "lib/dokimos/codemap/ts/__init__.py::analyze_repo": {
-  "complexity": 13,
-  "lines": 63,
+  "complexity": 12,
+  "lines": 62,
   "params": 8
  },
  "lib/dokimos/codemap/ts/_behavior.py::called": {

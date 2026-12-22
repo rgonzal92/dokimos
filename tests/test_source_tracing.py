@@ -13,7 +13,7 @@ from dokimos.core.config import load_config
 from dokimos.store import codemap_store as store
 from dokimos.store import db
 from dokimos.store.codemap_store import SyncResult, check_workspace, compute_impact
-from sample_code import command, explain, workspace
+from sample_code import command, explain, sync_peak, workspace
 
 
 def write(root: Path, path: str, text: str) -> Path:
@@ -1173,6 +1173,11 @@ def test_scale_tree(tmp_path: Path) -> None:
         assert sync_repos(conn, cfg.repos).parsed == 1
     text = command(tmp_path, "find", "Frozen Vines")
     assert "Glow" in text and "partial:" not in text
+    app(tmp_path / "warm")
+    parsed, peak = sync_peak(tmp_path, tmp_path / "warm")
+    print(f"Peak memory rise {peak / 2**20:.1f} MiB")
+    # About 32 MiB on Linux. Holding every syntax tree takes 48 MiB.
+    assert parsed >= 2061 and peak < 44 * 2**20
 
 
 def test_ice_alias_seeds(tmp_path: Path) -> None:
