@@ -90,8 +90,6 @@ def activity_batch(events: list[Event], review: Review) -> Batch:
 
 def explain_activity(events: list[Event], review: Review, env: ReportEnv) -> None:
     target = activity_batch(events, review)
-    if review.source == "rule":
-        return
     reads = [e for e in events if isinstance(e, Observation) and e.began.binding.batch == review.reference]
     if not reads or review.reference == target.batch:
         raise SettingsError("Cite a separate recorded check in review.reference.")
@@ -153,8 +151,10 @@ def activity_review(run: str, events: list[Event], event: Review, env: ReportEnv
                 "Cite a current activity review as RUN:ENTRY in review.reference and give evidence."
             )
         event.after = old
-    elif event.source in ("observation", "rule"):
+    elif event.source == "observation":
         explain_activity(events, event, env)
+    elif event.source == "rule":
+        return
     elif event.after or event.reference:
         raise SettingsError("Omit review.reference and review.after for an acknowledgement.")
     elif event.resolved:

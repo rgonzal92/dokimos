@@ -15,12 +15,9 @@ from dokimos.core.report import (
     Case,
     Decision,
     Deployment,
-    ExpectationAuthority,
-    GeneralQA,
     Observation,
     Plan,
     ReportEnv,
-    Review,
     Start,
     decode_record,
     finish_run,
@@ -153,28 +150,6 @@ def test_a_plan_preview_touches_no_run_and_cannot_be_recorded(tmp_path: Path) ->
     with pytest.raises(SettingsError, match="No journal found"):
         record_event("trial", plan, env=clock)  # type: ignore[arg-type]  # a Plan is never recorded
     assert not (tmp_path / "absent").exists()
-
-
-@pytest.mark.parametrize(
-    "event",
-    [
-        decision(source="jira https://jira.example.test INV-1 section 0123"),
-        msgspec.structs.replace(decision(), general=GeneralQA("a", "r", "b", ())),
-        Review(source="rule", resolved=["http in b.1.trial"], evidence="Show tax", reference="R1"),
-    ],
-)
-def test_without_an_authority_nothing_that_needs_one_is_saved(
-    env: ReportEnv, event: Decision | Review
-) -> None:
-    record_event("trial", start(), env=env)
-    before = (env.runs / "trial/report.jsonl").read_bytes()
-    with pytest.raises(SettingsError, match="approved source"):
-        record_event("trial", event, env=env)
-    assert (env.runs / "trial/report.jsonl").read_bytes() == before
-    if isinstance(event, Decision):
-        record_event("trial", event, authority=ExpectationAuthority(lambda *_: None), env=env)
-        with pytest.raises(SettingsError, match="approved source"):
-            record_event("trial", Batch("C1", 1, "A", "item1"), env=env)
 
 
 def test_a_run_or_batch_id_loads_the_same_case_evidence(env: ReportEnv) -> None:

@@ -153,6 +153,13 @@ def check_stop(events: list[Event], event: Event) -> None:
         validate_batch(events, event)
 
 
+def _check_save(events: list[Event], event: Began) -> None:
+    if event.ops != ["click"] or any(
+        isinstance(e, Began) and e.binding.case == event.binding.case and "click" in e.ops for e in events
+    ):
+        raise ValueError
+
+
 def validate_browser(events: list[Event], event: Began | Observation) -> None:
     if not events or events[-1] != (event.binding if isinstance(event, Began) else event.began):
         raise ValueError
@@ -167,7 +174,7 @@ def validate_browser(events: list[Event], event: Began | Observation) -> None:
         if not set(event.ops) - READ_ONLY:
             return
         if decision.general and decision.expected == "Persist":
-            event.check_save(events)
+            _check_save(events, event)
         if decision.rule in ("Suggestion", "Prerequisite") or pending_recovery(events, event.binding):
             raise ValueError
 

@@ -58,7 +58,7 @@ def uncertain(events: list[Event]) -> list[Began]:
     return [e for e in events if isinstance(e, Began) and e.binding.batch not in completed]
 
 
-def same_attempt(a: Batch | Decision | Assessment, b: Batch | Fault | Assessment) -> bool:
+def same_attempt(a: Batch | Decision | Assessment, b: Batch | Decision | Fault | Assessment) -> bool:
     return a.case == b.case and a.attempt == b.attempt
 
 

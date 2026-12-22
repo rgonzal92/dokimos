@@ -151,7 +151,7 @@ def _append(fd: int, run: str, events: list[Event], env: ReportEnv, event: Event
         if event.counts or event.reset_id:
             _resolutions.validate_reset(event, events)
     if isinstance(event, Assessment):
-        event.require_same_record = True
+        event = msgspec.structs.replace(event, require_same_record=True)
     data = _encode(run, event)
     reserve = LIMIT + 1 if isinstance(event, Began) else 0
     if os.fstat(fd).st_size + len(data) + reserve > MAX_RUN:
@@ -225,7 +225,7 @@ def record_event(
     event = deepcopy(event)
     _supply(run, event, env)
     with journal(run, env, create=isinstance(event, Start)) as (events, append):
-        authority.check(events, event)
+        event = authority.check(events, event, env)
         if isinstance(event, (Start, Decision, Batch)):
             with _active(run, env):
                 append(event)

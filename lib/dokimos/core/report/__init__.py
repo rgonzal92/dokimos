@@ -1,12 +1,14 @@
 """Record Run Reports, read them back and preview a Test Plan.
 
-Two groups of exports serve rules that still run outside core. Browser batches use `authorize`,
-`fingerprint`, `journal`, `run_lock`, `BATCH_PREFIX`, `READ_ONLY`, `SHARED_CONTROL`, `Began`, `Event` and
-`Fault`. Expectation Authority policy uses `activity_batch` and `same_attempt`.
+Some exports serve browser batch rules that still run outside core: `authorize`, `fingerprint`, `journal`,
+`run_lock`, `BATCH_PREFIX`, `READ_ONLY`, `SHARED_CONTROL`, `Began`, `Event` and `Fault`.
 """
 
 from dokimos.core.report._authority import UNAVAILABLE_AUTHORITY as UNAVAILABLE_AUTHORITY
+from dokimos.core.report._authority import ApprovedGeneralQA as ApprovedGeneralQA
 from dokimos.core.report._authority import ExpectationAuthority as ExpectationAuthority
+from dokimos.core.report._authority import JiraCriterion as JiraCriterion
+from dokimos.core.report._authority import JiraTicketCriteria as JiraTicketCriteria
 from dokimos.core.report._checks import fingerprint as fingerprint
 from dokimos.core.report._env import BATCH_PREFIX as BATCH_PREFIX
 from dokimos.core.report._env import DEFAULT_ENV as DEFAULT_ENV
@@ -48,5 +50,3 @@ from dokimos.core.report._journal import run_lock as run_lock
 from dokimos.core.report._plan import Plan as Plan
 from dokimos.core.report._plan import preview_plan as preview_plan
 from dokimos.core.report._preparation import authorize as authorize
-from dokimos.core.report._render import same_attempt as same_attempt
-from dokimos.core.report._resolutions import activity_batch as activity_batch

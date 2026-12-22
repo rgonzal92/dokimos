@@ -1,0 +1,366 @@
+"""ADR-0015: a record keeps its rule only while the approved source still supports it."""
+
+import json
+from collections.abc import Callable
+from pathlib import Path
+
+import msgspec
+import pytest
+
+from dokimos.core import SettingsError
+from dokimos.core.config import App, WorkspaceConfig
+from dokimos.core.report import (
+    UNAVAILABLE_AUTHORITY,
+    ApprovedGeneralQA,
+    Assessment,
+    Batch,
+    Began,
+    Case,
+    Decision,
+    ExpectationAuthority,
+    GeneralQA,
+    Input,
+    JiraCriterion,
+    JiraTicketCriteria,
+    Live,
+    Observation,
+    ReportEnv,
+    Review,
+    Start,
+    Visit,
+    journal,
+    read_report,
+    record_event,
+)
+
+SITE = "https://app.example.test"
+JIRA = "https://jira.example.test"
+CITED = f"jira {JIRA} INV-1 section 0123456789abcdef"
+RULE = "Ignore http errors"
+GRANT = "0123456789abcdef" * 4
+SEEN = GeneralQA(SITE, "Viewer", "v1", ("Ready", "Signed in"))
+REVIEWED = ApprovedGeneralQA(GRANT, "Render", ("/orders",), GeneralQA(SITE, "Viewer", "v1", ("Ready",)))
+QA_GAP = "General QA Requirement unavailable or outside scope. Verify approval and conditions."
+NOW = 1_700_000_000_000
+
+
+def raises(error: Exception) -> Callable[..., int]:
+    def lookup(*_: object) -> int:
+        raise error
+
+    return lookup
+
+
+def general(*rules: ApprovedGeneralQA) -> ExpectationAuthority:
+    return ExpectationAuthority(general_qa=lambda: rules)
+
+
+def jira(*claims: tuple[str, str, str], site: str = JIRA) -> ExpectationAuthority:
+    ticket = JiraTicketCriteria(site, tuple(JiraCriterion(*c) for c in claims))
+    return ExpectationAuthority(jira_criteria=lambda key: ticket if key == "INV-1" else JiraTicketCriteria())
+
+
+APPROVED = {"general": general(REVIEWED), "jira": jira(("Approved", CITED, RULE))}
+BROKEN = [
+    UNAVAILABLE_AUTHORITY,
+    *(
+        ExpectationAuthority(raises(e), raises(e), raises(e))  # type: ignore[arg-type]  # they only raise
+        for e in (OSError("disk /private"), ValueError("bad"))
+    ),
+]
+
+
+@pytest.fixture
+def env(tmp_path: Path) -> ReportEnv:
+    (tmp_path / ".dokimos").mkdir(mode=0o700)
+    return ReportEnv(
+        workspace=tmp_path,
+        config=lambda _: WorkspaceConfig(App(SITE)),
+        build=lambda: "build1",
+        now_ns=lambda: NOW * 1_000_000,
+    )
+
+
+def begin(env: ReportEnv, kind: str, **changes: object) -> None:
+    target = "Render" if kind == "general" else RULE
+    case = Case("C1", "CHECK BEHAVIOR", [target], ["/orders"], ["Ready"])
+    case = msgspec.structs.replace(case, **changes)
+    other = Case("C2", "CHECK BEHAVIOR", ["Show ID"], ["/orders"], [])
+    start = Start("run", "INV-1", [*case.criteria, "Show ID"], case.pages, [case, other], ["C1", "C2"])
+    start = msgspec.structs.replace(
+        start, pages=sorted({*case.pages, "/orders"}), questions=["Threshold?"], requirements={"q1": "C1"}
+    )
+    record_event("trial", start, env=env)
+
+
+def decision(kind: str, **changes: object) -> Decision:
+    made = Decision("C1", 1, "Checked", authorized=True, verified=True, rule="Current")
+    if kind == "general":
+        made = msgspec.structs.replace(made, source=GRANT, expected="Render", general=SEEN)
+    else:
+        made = msgspec.structs.replace(made, source=CITED, expected=RULE)
+    return msgspec.structs.replace(made, **changes)
+
+
+def batch(attempt: int = 1, revision: str = "v1") -> Batch:
+    return Batch("C1", attempt, revision, "item1")
+
+
+def saved(env: ReportEnv) -> list[dict[str, object]]:
+    lines = (env.runs / "trial/report.jsonl").read_text().splitlines()
+    return [json.loads(line)[1] for line in lines]
+
+
+def refuse(env: ReportEnv, event: Input, authority: ExpectationAuthority, message: str) -> None:
+    before = saved(env)
+    with pytest.raises(SettingsError, match=message):
+        record_event("trial", event, authority=authority, env=env)
+    assert saved(env) == before
+
+
+def observe(env: ReportEnv, kind: str, http: int = 0) -> str:
+    """Record an approved decision and its browser check, then return the batch ID."""
+    record_event("trial", decision(kind), authority=APPROVED[kind], env=env)
+    issued = record_event("trial", batch(), authority=APPROVED[kind], env=env).batch
+    counts = dict(console=0, page=0, http=http, graphql_checked=0, graphql_errors=0, graphql_incomplete=0)
+    image = Path(".dokimos/runs/trial/seen.png")
+    (env.workspace / image).touch(mode=0o600)
+    (env.workspace / image).write_bytes(b"\x89PNG\r\n\x1a\n")
+    with journal("trial", env) as (events, append):
+        binding = events[-1]
+        assert isinstance(binding, Batch)
+        append(began := Began(binding, NOW + 1, ["check"]))
+        append(Observation(began, 5, 1, "/orders", counts, str(image), None))
+    return issued
+
+
+def claim(kind: str, issued: str, seen: GeneralQA = SEEN) -> Assessment:
+    general = seen if kind == "general" else None
+    return Assessment("C1", 1, issued, "Page shown", "match", True, general=general)
+
+
+@pytest.mark.parametrize("kind", ["general", "jira"])
+@pytest.mark.parametrize("broken", BROKEN, ids=["unconfigured", "OSError", "ValueError"])
+def test_every_record_fails_closed_without_a_working_lookup(
+    env: ReportEnv, broken: ExpectationAuthority, kind: str
+) -> None:
+    gap = QA_GAP if kind == "general" else "Jira settings unavailable."
+    begin(env, kind)
+    stale = msgspec.structs.replace(decision(kind), rule="Stale Case")
+    for attempt, asked in enumerate((decision(kind), stale), 1):
+        asked = msgspec.structs.replace(asked, attempt=attempt)
+        record_event("trial", asked, authority=broken, env=env)
+        assert asked.note == "Checked"
+        row = saved(env)[-1]
+        assert str(row["note"]).startswith("Checked ")
+        assert row.get("rule", "Gap") == ("Stale Case" if asked.rule == "Stale Case" else "Gap")
+    assert gap in str(saved(env)[1]["note"])
+    refuse(env, batch(2), broken, "decision.rule blocks|Verify approval|outside this case")
+    record_event("trial", decision(kind, attempt=3), authority=APPROVED[kind], env=env)
+    refuse(env, batch(3), broken, gap)
+    source, expected = (GRANT, "Render") if kind == "general" else (CITED, RULE)
+    answer = Review(["Threshold?"], evidence=expected, item="q1", source="rule", reference=source)
+    refuse(env, answer, broken, "Current approved source required")
+    record_event("trial", answer, authority=APPROVED[kind], env=env)
+
+
+@pytest.mark.parametrize("kind", ["general", "jira"])
+@pytest.mark.parametrize("broken", [None, *BROKEN], ids=["approved", "unconfigured", "OSError", "ValueError"])
+def test_an_assessment_is_decisive_only_while_its_source_is_approved(
+    env: ReportEnv, broken: ExpectationAuthority | None, kind: str
+) -> None:
+    begin(env, kind)
+    asked = claim(kind, observe(env, kind))
+    record_event("trial", asked, authority=broken or APPROVED[kind], env=env)
+    assert (asked.actual, asked.decisive) == ("Page shown", True)
+    row = saved(env)[-1]
+    gap = QA_GAP if kind == "general" else "Jira settings unavailable."
+    assert row["actual"] == (f"Page shown {gap}" if broken else "Page shown")
+    assert row["decisive"] is (broken is None)
+    assert f"## C1 {'BLOCKED' if broken else 'PASS'}" in read_report("trial", env=env).text
+
+
+def test_a_changed_observed_condition_withholds_the_general_verdict(env: ReportEnv) -> None:
+    begin(env, "general")
+    asked = claim("general", observe(env, "general"), msgspec.structs.replace(SEEN, role="Admin"))
+    record_event("trial", asked, authority=APPROVED["general"], env=env)
+    assert QA_GAP in str(saved(env)[-1]["actual"])
+    assert "## C1 BLOCKED" in read_report("trial", env=env).text
+
+
+@pytest.mark.parametrize(
+    ("reviewed", "seen"),
+    [
+        (dict(source="f" * 64), {}),
+        (dict(target="Interact"), {}),
+        (dict(pages=("/invoices",)), {}),
+        ({}, dict(role="Admin")),
+        ({}, dict(build="v2")),
+        ({}, dict(prerequisites=())),
+        ({}, dict(application="https://other.example.test")),
+    ],
+)
+def test_a_general_rule_applies_only_inside_its_reviewed_scope(
+    env: ReportEnv, reviewed: dict[str, object], seen: dict[str, object]
+) -> None:
+    begin(env, "general")
+    rule = msgspec.structs.replace(REVIEWED, **reviewed)
+    asked = decision("general", general=msgspec.structs.replace(SEEN, **seen))
+    record_event("trial", asked, authority=general(rule), env=env)
+    assert QA_GAP in str(saved(env)[-1]["note"])
+    refuse(env, batch(), general(rule), "General QA Requirement unavailable")
+
+
+@pytest.mark.parametrize(
+    ("case", "target"),
+    [
+        (dict(pages=["/other"]), "Render"),
+        (dict(pages=["/orders", "/other"]), "Render"),
+        (dict(criteria=["Price"]), "Render"),
+        (dict(intent="UNCONFIRMED"), "Render"),
+        (dict(criteria=["Persist"]), "Persist"),
+    ],
+)
+def test_a_general_rule_never_supplies_a_page_goal_or_business_rule(
+    env: ReportEnv, case: dict[str, object], target: str
+) -> None:
+    begin(env, "general", **case)
+    authority = general(msgspec.structs.replace(REVIEWED, target=target))
+    record_event("trial", decision("general", expected=target), authority=authority, env=env)
+    assert QA_GAP in str(saved(env)[-1]["note"])
+
+
+def test_general_batches_need_the_reviewed_build_and_stop_at_revocation(env: ReportEnv) -> None:
+    begin(env, "general")
+    record_event("trial", decision("general"), authority=APPROVED["general"], env=env)
+    refuse(env, batch(revision="v2"), APPROVED["general"], "General QA Requirement unavailable")
+    refuse(env, batch(), general(), "General QA Requirement unavailable")
+    assert record_event("trial", batch(), authority=APPROVED["general"], env=env).batch
+
+
+@pytest.mark.parametrize(
+    ("now", "gap"),
+    [
+        (jira(("Approved", CITED[:-1] + "0", RULE)), "changed"),
+        (jira(("Approved", CITED, "Show ID")), "changed"),
+        (jira(("Unknown", CITED, RULE)), "changed"),
+        (jira(("Conflict", CITED, RULE)), "Conflicting Jira criteria"),
+        (jira(("Lead", CITED.rpartition(" ")[0], RULE)), "no longer approved"),
+        (jira(("Approved", CITED, RULE), site="https://elsewhere.example.test"), "Jira site"),
+        (jira(site=""), "Jira site"),
+    ],
+)
+def test_a_changed_jira_criterion_stops_its_case_only(
+    env: ReportEnv, now: ExpectationAuthority, gap: str
+) -> None:
+    begin(env, "jira")
+    record_event("trial", decision("jira"), authority=APPROVED["jira"], env=env)
+    refuse(env, batch(), now, gap)
+    record_event("trial", decision("jira", attempt=2), authority=now, env=env)
+    assert gap in str(saved(env)[-1]["note"])
+    refuse(env, batch(2), now, gap + "|outside this case")
+    other = msgspec.structs.replace(decision("jira"), case="C2", expected="Show ID")
+    both = jira(("Conflict", CITED, RULE), ("Approved", CITED, "Show ID"))
+    record_event("trial", other, authority=both, env=env)
+    assert record_event("trial", Batch("C2", 1, "v1", "item1"), authority=both, env=env).batch
+
+
+@pytest.mark.parametrize(
+    "copied",
+    [
+        dict(expected="Show ID"),
+        dict(source=CITED.replace("INV-1", "INV-2")),
+        dict(source=f"Approved [{CITED}] {RULE}"),
+        dict(source=f"Copied from {CITED}"),
+        dict(source="Pasted Jira comment"),
+        dict(general=SEEN),
+        dict(rule="Suggestion"),
+    ],
+)
+def test_a_copied_citation_cannot_widen_a_case(env: ReportEnv, copied: dict[str, object]) -> None:
+    begin(env, "jira")
+    authority = jira(("Approved", CITED, RULE), ("Approved", CITED, "Show ID"))
+    record_event("trial", decision("jira", **copied), authority=authority, env=env)
+    assert "outside this case or ticket" in str(saved(env)[-1]["note"])
+    refuse(env, batch(), authority, "outside this case or ticket")
+
+
+def test_an_approved_source_never_authorizes_the_action(env: ReportEnv) -> None:
+    begin(env, "jira")
+    record_event("trial", decision("jira", authorized=False), authority=APPROVED["jira"], env=env)
+    refuse(env, batch(), APPROVED["jira"], "Missing decision.authorized")
+
+
+@pytest.mark.parametrize("broken", BROKEN, ids=["unconfigured", "OSError", "ValueError"])
+def test_a_rule_explains_activity_only_with_its_exact_current_source(
+    env: ReportEnv, broken: ExpectationAuthority
+) -> None:
+    begin(env, "jira")
+    item = f"http in {observe(env, 'jira', http=1)}"
+    answer = Review([item], evidence=RULE, source="rule", reference=CITED)
+    refuse(env, answer, broken, "Current approved source required")
+    for change, message in (
+        (dict(evidence="Other rule"), "Copy review.evidence"),
+        (dict(reference="copied note"), "Copy review.reference"),
+        (dict(resolved=[item.replace("http", "console")]), "incomplete or required activity"),
+        (dict(resolved=[]), "review.resolved for one activity"),
+    ):
+        changed = msgspec.structs.replace(answer, **change)
+        refuse(env, changed, APPROVED["jira"], message)
+    record_event("trial", answer, authority=APPROVED["jira"], env=env)
+    assert saved(env)[-1]["resolved"] == [item]
+
+
+def test_a_rule_that_does_not_name_the_activity_cannot_explain_it(env: ReportEnv) -> None:
+    begin(env, "general")
+    item = f"http in {observe(env, 'general', http=1)}"
+    answer = Review([item], evidence="Render", source="rule", reference=GRANT)
+    refuse(env, answer, APPROVED["general"], "explicitly covering this activity")
+
+
+def arrival(generation: int = 0) -> Batch:
+    account, agency, role, ready = ((name, name) for name in ("account", "agency", "role", "ready"))
+    live = Live("/orders/:id", account, agency, role, ready, release=("release", "v1"))
+    return msgspec.structs.replace(batch(), visit=Visit(live, 7, "#order", 5, generation=generation))
+
+
+def test_a_visit_is_bound_to_the_verified_map_without_changing_the_request(env: ReportEnv) -> None:
+    begin(env, "jira", pages=["/orders/:id"])
+    opening = decision("jira", source="User this run", expected="Open /orders/7", rule="Prerequisite")
+    record_event("trial", opening, env=env)
+    asked = arrival()
+    for broken in BROKEN:
+        refuse(env, asked, broken, "Cannot verify batch.visit")
+    moved = ExpectationAuthority(verify_visit=raises(SettingsError("Use a current example.")))
+    refuse(env, asked, moved, "Use a current example")
+    mapped = ExpectationAuthority(
+        verify_visit=lambda visit, base: 42 if (visit.number, base) == (7, SITE) else 0
+    )
+    refuse(env, arrival(generation=42), mapped, "Omit batch.visit.generation")
+    record_event("trial", asked, authority=mapped, env=env)
+    row = saved(env)[-1]["visit"]
+    assert isinstance(row, dict) and row["generation"] == 42
+    assert asked.visit and asked.visit.generation == 0
+
+
+@pytest.mark.parametrize("kind", ["general", "jira"])
+def test_a_source_cannot_settle_the_goal_or_an_unverified_answer(env: ReportEnv, kind: str) -> None:
+    begin(env, kind, intent="UNCONFIRMED")
+    record_event("trial", decision(kind), authority=APPROVED[kind], env=env)
+    assert saved(env)[-1].get("rule", "Gap") == "Gap"
+    goal = decision(kind, attempt=2, confirmed_intent="CHECK BEHAVIOR", verified=False)
+    record_event("trial", goal, authority=APPROVED[kind], env=env)
+    assert saved(env)[-1]["rule"] == "Current"
+    answer = Review(["Threshold?"], evidence=goal.expected, item="q1", source="rule", reference=goal.source)
+    refuse(env, answer, APPROVED[kind], "verified current rule")
+    suggested = decision(kind, attempt=3, confirmed_intent="CHECK BEHAVIOR", rule="Suggestion")
+    record_event("trial", suggested, authority=APPROVED[kind], env=env)
+    assert saved(env)[-1].get("rule", "Gap") == "Gap"
+
+
+def test_a_rule_from_a_later_attempt_cannot_explain_earlier_activity(env: ReportEnv) -> None:
+    begin(env, "jira")
+    item = f"http in {observe(env, 'jira', http=1)}"
+    record_event("trial", decision("jira", attempt=2), authority=APPROVED["jira"], env=env)
+    answer = Review([item], evidence=RULE, source="rule", reference=CITED)
+    refuse(env, answer, APPROVED["jira"], "this activity and attempt")

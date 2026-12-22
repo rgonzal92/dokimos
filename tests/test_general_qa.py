@@ -109,10 +109,10 @@ def test_no_expansion_through_edited_scope_or_application(tmp_path: Path) -> Non
         assert "invalid record" in command(tmp_path, "map", "sync")
 
 
-def begin(mode: str, target: str, page: str = "/invoices", *, intent: str = "CHECK BEHAVIOR") -> None:
+def begin(mode: str, target: str, page: str = "/invoices") -> None:
     case = dict(
         id="C1",
-        intent=intent,
+        intent="CHECK BEHAVIOR",
         criteria=[target],
         pages=[page],
         prerequisites=["Viewer", "Ready"],
@@ -150,40 +150,25 @@ def decision(digest: str, target: str, application: str = "https://app.example.t
     )
 
 
-@pytest.mark.parametrize("mode", ["test", "run", "bug-hunt"])
-def test_scope_and_live_conditions_apply_only_to_selected_cases(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+def test_a_command_rechecks_the_live_grant_for_each_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.chdir(tmp_path)
     file = proposal(tmp_path)
     digest = command(tmp_path, "knowledge", "record", str(file)).split()[-1]
     allow = publish(tmp_path, digest)
-    begin(mode, "Render")
+    begin("run", "Render")
     event = decision(digest, "Render")
-    if mode != "test":
-        assert record(event | dict(case="C2")) == 1
-    batch = dict(kind="batch", case="C1", revision="v1", record="sample")
-    observed = dict(
-        application="https://app.example.test", role="Viewer", build="v1", prerequisites=["Ready"]
-    )
-    changes: list[dict[str, object]] = [
-        dict(role="Admin"),
-        dict(build="v2"),
-        dict(prerequisites=[]),
-        dict(application="https://other.example.test"),
-    ]
-    for i, change in enumerate(changes, 1):
-        assert record(event | dict(attempt=i, general=observed | change)) == 0
-        assert record(batch | dict(attempt=i)) == 1
-    assert record(event | dict(attempt=5, authorized=False)) == 0
-    assert record(batch | dict(attempt=5)) == 1
-    assert record(event | dict(attempt=6)) == 0
-    assert record(batch | dict(attempt=6, revision="v2")) == 1
-    assert record(batch | dict(attempt=6)) == 0
+    assert record(event | dict(case="C2")) == 1
+    assert record(event) == 0
+    batch = dict(kind="batch", case="C1", attempt=1, revision="v1", record="sample")
+    assert record(batch) == 0
     allow.write_text("")
-    assert record(batch | dict(attempt=6)) == 1
-    output = command(tmp_path, "report", "trial")
-    assert "General QA" in output and "## C1 BLOCKED" in output
+    assert record(batch) == 1
+    allow.write_text(digest)
+    assert record(batch) == 0
+    (tmp_path / ".dokimos/state.db").rename(tmp_path / "moved.db")
+    assert record(batch) == 1
 
 
 @pytest.mark.asyncio
@@ -192,10 +177,8 @@ def test_scope_and_live_conditions_apply_only_to_selected_cases(
     [
         ("Render", "ready", "PASS"),
         ("Interact", "no-action", "BLOCKED"),
-        ("Render", "wrong-page", "BLOCKED"),
         ("Render", "wrong-origin", "BLOCKED"),
         ("Render", "revoked", "BLOCKED"),
-        ("Render", "changed-role", "BLOCKED"),
         ("Render", "missing-image", "BLOCKED"),
         ("Withhold", "seen-once", "BLOCKED"),
         ("Withhold", "broken-locator", "BLOCKED"),
@@ -230,7 +213,7 @@ async def test_general_evidence(
             opening.append(dict(op="eval", value=f"() => document.body.innerHTML='<p>{actual}</p>'"))
         opened = json.loads(await client.tool("browser_act", steps=opening))
         assert opened["ok"] and opened["matched_route"] == "/invoices"
-        begin("test", target, "/orders" if condition == "wrong-page" else "/invoices")
+        begin("test", target)
         event = decision(digest, target, application)
         assert record(event) == 0
         capsys.readouterr()
@@ -250,9 +233,6 @@ async def test_general_evidence(
             assert json.loads(result)["ok"] != broken
         if condition == "revoked":
             allow.write_text("")
-        observed = event["general"]
-        if condition == "changed-role":
-            observed = dict(role="Admin", build="v1", prerequisites=["Ready"], application=application)
         conclusion = "contradiction" if target == "Withhold" else "match"
         explanation = "Raw exception visible on every read" if target == "Withhold" else ""
         assert (
@@ -264,7 +244,7 @@ async def test_general_evidence(
                     actual="Exception visible" if target == "Withhold" else actual,
                     conclusion=conclusion,
                     decisive=True,
-                    general=observed,
+                    general=event["general"],
                     explanation=explanation,
                 )
             )
@@ -403,24 +383,3 @@ def test_proposal_shows_every_reviewed_name_and_rejects_oversized_scope(tmp_path
     for update in (dict(exclude=pages[49:]), dict(prerequisites=prerequisites)):
         file.write_text(json.dumps(data | dict(general=scope | update)))
         assert "invalid record" in command(tmp_path, "map", "sync")
-
-
-@pytest.mark.parametrize(
-    ("criterion", "page", "intent"),
-    [
-        ("Render", "/other", "CHECK BEHAVIOR"),
-        ("Price", "/invoices", "CHECK BEHAVIOR"),
-        ("Render", "/invoices", "UNCONFIRMED"),
-    ],
-)
-def test_scope_cannot_supply_other_pages_business_rules_or_goals(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, criterion: str, page: str, intent: str
-) -> None:
-    monkeypatch.chdir(tmp_path)
-    file = proposal(tmp_path)
-    digest = command(tmp_path, "knowledge", "record", str(file)).split()[-1]
-    publish(tmp_path, digest)
-    begin("run", criterion, page, intent=intent)
-    assert record(decision(digest, "Render")) == 0
-    assert record(dict(kind="batch", case="C1", attempt=1, revision="v1", record="sample")) == 1
-    assert "General QA Requirement unavailable" in command(tmp_path, "report", "trial")

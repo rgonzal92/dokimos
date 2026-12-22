@@ -1,37 +1,197 @@
-"""Decide who may confirm that an expectation still has its approved source."""
+"""Decide whether an expectation still has its approved source (ADR-0015)."""
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 import msgspec
+from msgspec.structs import replace
 
 from dokimos.core import SettingsError
-from dokimos.core.report._events import Assessment, Batch, Decision, Event, Input, Review
+from dokimos.core.report._env import ReportEnv
+from dokimos.core.report._events import (
+    Assessment,
+    Batch,
+    Case,
+    Decision,
+    Event,
+    GeneralQA,
+    Input,
+    Review,
+    Start,
+    Visit,
+)
 from dokimos.core.report._render import same_attempt
+from dokimos.core.report._resolutions import activity_batch
+
+
+class ApprovedGeneralQA(msgspec.Struct, frozen=True):
+    """A reviewed General QA Requirement. `source` is its approval digest."""
+
+    source: str
+    target: str
+    pages: tuple[str, ...]
+    conditions: GeneralQA
+
+    def covers(self, case: Case, decision: Decision, live: GeneralQA) -> bool:
+        reviewed = self.conditions
+        return (
+            self.source == decision.source
+            and case.criteria == [decision.expected] == [self.target]
+            and len(case.pages) == 1
+            and case.pages[0] in self.pages
+            and (reviewed.role, reviewed.build, reviewed.application)
+            == (live.role, live.build, live.application)
+            and set(reviewed.prerequisites) <= set(live.prerequisites)
+            and (case.intent != "UNCONFIRMED" or bool(decision.confirmed_intent))
+            and (self.target != "Persist" or case.transition)
+        )
+
+
+class JiraCriterion(msgspec.Struct, frozen=True):
+    status: str
+    source: str
+    expected: str
+
+
+class JiraTicketCriteria(msgspec.Struct, frozen=True):
+    """One live read of a ticket. Leave `site` empty unless the read proved the site and issue key."""
+
+    site: str = ""
+    claims: tuple[JiraCriterion, ...] = ()
 
 
 class ExpectationAuthority(msgspec.Struct, frozen=True):
-    """`review` rejects or downgrades a new record in place, before it is saved."""
+    """Read-only lookups of live approvals. A missing or failing lookup approves nothing."""
 
-    review: Callable[[list[Event], Input], None] | None = None
+    general_qa: Callable[[], Sequence[ApprovedGeneralQA]] | None = None
+    jira_criteria: Callable[[str], JiraTicketCriteria] | None = None
+    verify_visit: Callable[[Visit, str], int] | None = None
 
-    def check(self, events: list[Event], event: Input) -> None:
-        if self.review:
-            self.review(events, event)
-        elif _needs_source(events, event):
-            raise SettingsError("Cannot verify the approved source for this record. Stop here.")
+    def check(self, events: list[Event], event: Input, env: ReportEnv) -> Input:
+        """Return the record to save, downgraded when its source is not approved now."""
+        if not events or not isinstance(start := events[0], Start):
+            return event
+        if isinstance(event, Review):
+            if event.source == "rule":
+                self._check_review(start, events, event)
+            return event
+        if isinstance(event, Batch) and event.visit:
+            event = replace(event, visit=self._mapped(event.visit, env))
+        if not isinstance(event, (Decision, Batch, Assessment)):
+            return event
+        gap = self._record_gap(start, events, event)
+        return _withhold(event, gap) if gap else event
+
+    def _mapped(self, visit: Visit, env: ReportEnv) -> Visit:
+        if visit.generation:
+            raise SettingsError("Omit batch.visit.generation. Dokimos verifies the current map.")
+        try:
+            if self.verify_visit:
+                return replace(visit, generation=self.verify_visit(visit, env.target()))
+        except SettingsError:
+            raise
+        except (OSError, ValueError):
+            pass
+        raise SettingsError("Cannot verify batch.visit against the Source Map. Stop here.")
+
+    def _record_gap(self, start: Start, events: list[Event], event: Decision | Batch | Assessment) -> str:
+        rules = (e for e in (event, *reversed(events)) if isinstance(e, Decision))
+        active = next((rule for rule in rules if same_attempt(rule, event)), None)
+        case = next((c for c in start.cases if c.id == event.case), None)
+        if not active or not case or event.case not in start.selected or not _needs_source(active):
+            return ""
+        return self._source_gap(start, case, active, event)
+
+    def _source_gap(
+        self, start: Start, case: Case, rule: Decision, event: Decision | Batch | Assessment | Review
+    ) -> str:
+        if _cites_jira(rule):
+            return self._jira_gap(start, case, rule)
+        if (
+            rule.rule == "Current"
+            and not (isinstance(event, Batch) and rule.general and event.revision != rule.general.build)
+            and not (isinstance(event, Assessment) and event.general != rule.general)
+            and self._general_approved(case, rule)
+        ):
+            return ""
+        return "General QA Requirement unavailable or outside scope. Verify approval and conditions."
+
+    def _general_approved(self, case: Case, rule: Decision) -> bool:
+        if not self.general_qa or not (live := rule.general):
+            return False
+        try:
+            return any(reviewed.covers(case, rule, live) for reviewed in self.general_qa())
+        except (OSError, ValueError):
+            return False
+
+    def _jira_gap(self, start: Start, case: Case, rule: Decision) -> str:
+        if (
+            rule.general
+            or case.criteria != [rule.expected]
+            or (case.intent == "UNCONFIRMED" and not rule.confirmed_intent)
+            or not rule.source.startswith("jira https://")
+            or rule.source.split()[2:3] != [start.ticket]
+            or rule.rule != "Current"
+        ):
+            return "Jira criterion outside this case or ticket."
+        try:
+            ticket = self.jira_criteria(start.ticket) if self.jira_criteria else None
+        except (OSError, ValueError):
+            ticket = None
+        return _claim_gap(ticket, rule) if ticket else "Jira settings unavailable."
+
+    def _check_review(self, start: Start, events: list[Event], event: Review) -> None:
+        target = None if event.item else activity_batch(events, event)
+        key = target.case if target else start.requirements.get(event.item)
+        case = next((c for c in start.cases if c.id == key), None)
+        rule = next((e for e in reversed(events) if isinstance(e, Decision) and e.case == key), None)
+        if not rule or not case or rule.rule != "Current" or not rule.verified:
+            raise SettingsError(
+                "Use review.source rule only for a bound requirement with a verified current rule."
+            )
+        if target and (
+            rule.attempt != target.attempt
+            or event.resolved[0].partition(" in ")[0] not in rule.expected.lower()
+        ):
+            raise SettingsError("Use a current rule explicitly covering this activity and attempt.")
+        if event.evidence != rule.expected:
+            raise SettingsError("Copy review.evidence from the approved decision.expected.")
+        if event.reference != rule.source:
+            raise SettingsError("Copy review.reference from the approved decision.source.")
+        if not _needs_source(rule) or self._source_gap(start, case, rule, event):
+            raise SettingsError("Current approved source required for this item.")
 
 
-def _needs_source(events: list[Event], event: Input) -> bool:
-    if isinstance(event, Review):
-        return event.source == "rule"
-    if isinstance(event, Batch) and event.visit:
-        return True
-    rule = event if isinstance(event, Decision) else None
-    if isinstance(event, (Batch, Assessment)):
-        prior = (e for e in reversed(events) if isinstance(e, Decision) and same_attempt(e, event))
-        rule = next(prior, None)
-    return bool(rule and (rule.general or re.search(r"(?i)\bjira\b", rule.source)))
+def _cites_jira(rule: Decision) -> bool:
+    return bool(re.search(r"(?i)\bjira\b", rule.source))
+
+
+def _needs_source(rule: Decision) -> bool:
+    return bool(rule.general) or _cites_jira(rule)
+
+
+def _claim_gap(ticket: JiraTicketCriteria, rule: Decision) -> str:
+    if not ticket.site or not rule.source.startswith(f"jira {ticket.site} "):
+        return "Cannot verify the Jira site and issue."
+    for claim in ticket.claims:
+        if claim.expected != rule.expected:
+            continue
+        if claim.status == "Conflict":
+            return "Conflicting Jira criteria. Clarify this rule."
+        if claim.status == "Approved" and claim.source == rule.source:
+            return ""
+        if claim.status == "Lead" and claim.source == rule.source.rpartition(" ")[0]:
+            return "Jira source no longer approved or unclear."
+    return "Jira criterion or its sources changed. Review the original case."
+
+
+def _withhold(event: Decision | Batch | Assessment, gap: str) -> Input:
+    if isinstance(event, Batch):
+        raise SettingsError(gap)
+    if isinstance(event, Decision):
+        rule = event.rule if event.rule == "Stale Case" else "Gap"
+        return replace(event, rule=rule, note=f"{event.note} {gap}")
+    return replace(event, decisive=False, actual=f"{event.actual} {gap}")
 
 
 UNAVAILABLE_AUTHORITY = ExpectationAuthority()
