@@ -394,7 +394,7 @@ def _page_details(
             route = selected
         rows = open_findings_for_page(conn, route, 6)
         more |= len(rows) > 5
-        bugs.extend(" ".join(f"{route} {r['finding_id']} {r['title']}".split()) for r in rows[:5])
+        bugs.extend(" ".join(f"{route} {r.finding_id} {r.title}".split()) for r in rows[:5])
     if more or len(evidence_text("\n".join(bugs)).encode()) > SECTIONS[-1][1]:
         bugs.insert(0, "Findings omitted. Run finding list --route <path>")
     if regressed:

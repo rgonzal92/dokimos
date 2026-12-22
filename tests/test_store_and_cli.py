@@ -22,7 +22,7 @@ from dokimos.codemap import map_metadata
 from dokimos.core import SettingsError
 from dokimos.core.build import PLUGIN_ROOT
 from dokimos.core.models import Finding, Locator
-from dokimos.core.report import decode_record
+from dokimos.core.report import ReportEnv, decode_record
 from dokimos.store import db, findings, navigation
 from dokimos.surface import build_info, cli
 from profile_lock import simulated_lock
@@ -150,7 +150,7 @@ def test_commit_locator_outcomes(conn: sqlite3.Connection) -> None:
     assert not navigation.page_frame(conn, other)
 
 
-def test_findings(conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_findings(conn: sqlite3.Connection) -> None:
     first = Finding(
         "/items/1/?filter=test",
         "Save failed",
@@ -159,9 +159,7 @@ def test_findings(conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch) -> 
         http_status=500,
         screenshot_path="first.png",
     )
-    monkeypatch.setattr(findings, "now_ms", lambda: 10)
-    key = findings.add_finding(conn, first)
-    monkeypatch.setattr(findings, "now_ms", lambda: 20)
+    key = findings.add_finding(conn, first, env=ReportEnv(now_ns=lambda: 10_000_000))
     duplicate = Finding(
         "https://example.test/items/99",
         " SAVE Failed!",
@@ -169,11 +167,12 @@ def test_findings(conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch) -> 
         endpoint="post /api/99",
         http_status=500,
     )
-    assert findings.add_finding(conn, duplicate) == key
+    assert findings.add_finding(conn, duplicate, env=ReportEnv(now_ns=lambda: 20_000_000)) == key
     row = findings.get_finding(conn, key)
-    assert row and row["first_seen_ms"] == 10 and row["last_seen_ms"] == 20
-    assert row["screenshot_path"] == "first.png"
-    assert row["route"] == "/items/:id"
+    detail = findings.finding_detail(conn, key, 1)
+    assert row and detail and row.route == "/items/:id"
+    assert detail.fields["first_seen_ms"] == 10 and detail.fields["last_seen_ms"] == 20
+    assert detail.fields["screenshot_path"] == "first.png"
     assert findings.search_findings(conn, "timeout") == [row]
     assert findings.search_findings(conn, 'save "timeout"') == [row]
     assert findings.search_findings(conn, '"*(') == []

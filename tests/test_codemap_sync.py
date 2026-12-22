@@ -310,7 +310,7 @@ def test_all_offline_then_recovered_rebuilds_only_source_evidence(tmp_path: Path
         assert navigation.get_locator(conn, page, "note") == saved
         assert navigation.page_frame(conn, page) == "#browser"
         assert navigation.list_route_samples(conn, "/orders") == ["/orders"]
-        assert findings.list_findings(conn)[0]["finding_id"] == key
+        assert findings.list_findings(conn)[0].finding_id == key
         for repo in cfg.repos:
             (tmp_path / (repo.id + "-gone")).rename(repo.root)
         assert "offline at sync" in explain(conn, cfg, "/orders")
