@@ -6,7 +6,7 @@ import msgspec
 
 from dokimos.core import SettingsError
 from dokimos.core.models import Finding
-from dokimos.core.report import DEFAULT_ENV, CaseEvidence, ReportEnv, load_run
+from dokimos.core.report import BATCH_ID, DEFAULT_ENV, CaseEvidence, ReportEnv, load_run
 from dokimos.core.sanitize import mask
 from dokimos.store import db
 from dokimos.store.findings._records import SavedFinding, add_finding, finding_fields, get_finding, prepare
@@ -157,6 +157,8 @@ def record_failure(
     *,
     env: ReportEnv = DEFAULT_ENV,
 ) -> RecordedFailure:
+    if not BATCH_ID.fullmatch(batch):
+        raise SettingsError("Invalid --batch. Copy the full batch ID, starting with b., from the Run Report.")
     evidence = load_run(batch, env=env).assessed(batch)
     last = evidence.proof[-1]
     route, fingerprint, normalized = prepare(conn, finding)

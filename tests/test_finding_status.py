@@ -1,11 +1,15 @@
 """Record only confirmed corrections or recurrences, never a requested status."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 
 import msgspec
+import pytest
 
+from dokimos.core import SettingsError
 from dokimos.core.build import running_build
+from dokimos.core.config import WorkspaceConfig, load_config
 from dokimos.core.report import (
     Assessment,
     Batch,
@@ -16,10 +20,12 @@ from dokimos.core.report import (
     Intermittent,
     Live,
     Observation,
+    ReportEnv,
     Rollout,
     Start,
     journal,
 )
+from dokimos.store import db, findings
 from dokimos.store.db import now_ms
 from dokimos.surface.cli import main
 from sample_code import command
@@ -235,6 +241,31 @@ def test_interruption_rolls_back_all_evidence_and_concurrent_retries_record_once
     assert len(set(results)) == 1
     assert "OPEN → VERIFIED FIXED" in command(tmp_path, "finding", "show", key)
     assert "--page 3" not in command(tmp_path, "finding", "show", key, "--page", "2")
+
+
+def test_a_recurrence_recorded_during_verification_blocks_the_fix(tmp_path: Path) -> None:
+    key = original(tmp_path)
+    correction(key, "raced")
+    raced = [True]
+
+    def config(path: Path) -> WorkspaceConfig:
+        if raced:
+            raced.clear()
+            with journal("raced") as (events, append):
+                latest = [e for e in events if isinstance(e, Decision)][-1]
+                append(msgspec.structs.replace(latest, attempt=2))
+        return load_config(path)
+
+    def verify() -> str:
+        with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn, db.write(conn):
+            env = ReportEnv(config=config)
+            return findings.verify_finding(conn, key, "raced", "Recalculate", "calculateTax", env=env).status
+
+    with pytest.raises(SettingsError, match="Run Report changed"):
+        verify()
+    detail = command(tmp_path, "finding", "show", key)
+    assert "status: OPEN" in detail and "Correction" not in detail
+    assert verify() == "OPEN"
 
 
 def samples(name: str, key: str, count: int, threshold: int) -> list[str]:
