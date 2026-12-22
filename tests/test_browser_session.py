@@ -13,7 +13,7 @@ from contextlib import asynccontextmanager, closing
 from itertools import count
 from pathlib import Path
 from typing import Any, Literal, cast
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import msgspec
 import pytest
@@ -4107,6 +4107,31 @@ async def test_batch_recovery(app: Harness, capsys: pytest.CaptureFixture[str]) 
     report = capsys.readouterr().out
     assert "private answer" not in report
     assert "check_failed" in report and ".dokimos/runs/trial/fail-" in report
+
+
+async def test_reconnect_starts_unverified_without_old_refs(app: Harness) -> None:
+    await app.act([HOME])
+    await app.page.set_content("<button>Save</button>")
+    old = ref(await app.snapshot(), "button Save")
+    assert app.browser.info().page == "open"
+    context = MagicMock(spec=BrowserContext)
+    context.pages = [MagicMock(spec=Page, url="about:blank", context=context)]
+    context.pages[0].is_closed.return_value = False
+
+    @asynccontextmanager
+    async def open_context(*_: object) -> AsyncIterator[BrowserContext]:
+        yield context
+
+    again = Browser(app.browser.database, driver=auth.BrowserDriver(open_context=open_context))
+    try:
+        info = again.info()
+        assert info.page == "none" and not info.owned
+        assert "Verify sign-in and Agency selection" in (await again.execute(Reset(False))).text
+        assert again.info().page == "blank"
+        result = (await again.execute(Act([Step("click", old)]))).result
+        assert result and result.steps_completed == 0 and "Current snapshot=none" in str(result.error)
+    finally:
+        await again.close()
 
 
 @pytest.mark.parametrize("shared", [False, True])

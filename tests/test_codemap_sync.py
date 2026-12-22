@@ -1437,7 +1437,7 @@ def test_stat_gated_sync_racy_window_and_scandir(tmp_path: Path, monkeypatch: py
 
 
 def test_parallel_multi_repo_git_in_sync(tmp_path: Path) -> None:
-    import time
+    import threading
 
     from dokimos.core.config import Repo
 
@@ -1448,8 +1448,11 @@ def test_parallel_multi_repo_git_in_sync(tmp_path: Path) -> None:
         (d / f"A{i}.ts").write_text(f"export const a{i} = {i};\n")
         repos.append(Repo(f"r{i}", str(d), "frontend"))
 
+    # Each Git command waits until all four repositories are running it.
+    together = threading.Barrier(len(repos), timeout=10)
+
     def slow_git(root: Path, *args: str) -> str | None:
-        time.sleep(0.08)
+        together.wait()
         if args[0] == "rev-parse":
             return "deadbeef\n"
         if args[0] == "ls-files":
@@ -1459,12 +1462,8 @@ def test_parallel_multi_repo_git_in_sync(tmp_path: Path) -> None:
         return None
 
     with closing(db.connect(tmp_path / "state.db")) as conn:
-        started = time.monotonic()
         stats = sync.sync_repos(conn, tuple(repos), run_git=slow_git)
-        elapsed = time.monotonic() - started
     assert stats.files == 4 and stats.parsed == 4
-    # 4 repos x 4 git calls x 80ms = 1.28s serial; parallel finishes in ~0.32s.
-    assert elapsed < 0.75
 
 
 def test_delta_sync_differential_parity_and_no_monolithic_interfaces(tmp_path: Path) -> None:

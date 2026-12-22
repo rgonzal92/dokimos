@@ -1,7 +1,11 @@
 """TEST-011. Traverse in both directions and exercise both command entry points."""
 
-import time
+import os
+import shutil
+import sqlite3
+from collections.abc import Callable
 from contextlib import closing
+from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 
@@ -60,6 +64,41 @@ def test_shared_rule_resolved_helpers_and_intermediate_limit(tmp_path: Path) -> 
     assert "Gaps: affected Pages not shown (2)" in command(tmp_path, "impact", "formatLabel")
 
 
+def database_steps(conn: sqlite3.Connection, work: Callable[[], object]) -> int:
+    """Count the steps SQLite takes, which stay the same however slow the machine is."""
+    steps = 0
+
+    def step() -> int:
+        nonlocal steps
+        steps += 1
+        return 0
+
+    conn.set_progress_handler(step, 1)
+    try:
+        work()
+    finally:
+        conn.set_progress_handler(None, 0)
+    return steps
+
+
+def test_impact_work_ignores_unrelated_files(tmp_path: Path) -> None:
+    config = workspace(tmp_path)
+    targets = ("StatusBadge", "StatusValidator", "web:Badge.tsx", "useOrderStore", "/api/status", "/orders")
+    added = 100
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+
+        def measure() -> dict[str, int]:
+            sync_repos(conn, config.repos)
+            return {t: database_steps(conn, partial(compute_impact, conn, config, t)) for t in targets}
+
+        small = measure()
+        for i in range(added):
+            (tmp_path / f"web/Extra{i}.tsx").write_text(f"export function Extra{i}(){{return <div/>}}")
+        large = measure()
+    # Reading every added file would take several steps each.
+    assert all(large[t] < small[t] + added for t in targets), (small, large)
+
+
 def test_shared_impact(tmp_path: Path) -> None:
     config = workspace(tmp_path)
     history(tmp_path / "web")
@@ -74,9 +113,7 @@ def test_shared_impact(tmp_path: Path) -> None:
             "/api/status",
             "/orders",
         ):
-            start = time.monotonic()
             impact = compute_impact(conn, config, target)
-            assert time.monotonic() - start < 0.05
             assert [p.route_pattern for p in impact.pages] == ["/orders", "/invoices"]
             chain = "\n".join(impact.chain)
             assert "StatusBadge (web:Badge.tsx:2)" in chain
@@ -230,12 +267,21 @@ def test_deep_paths_found_and_deeper_report_partial(tmp_path: Path) -> None:
         assert "remaining unknown" in "\n".join(capped.chain)
 
 
-def test_unchanged_sync_is_fast(tmp_path: Path) -> None:
+def test_unchanged_sync_does_no_extra_work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     workspace(tmp_path)
     command(tmp_path, "map", "sync", "--full")
-    start = time.monotonic()
-    assert "parsed=0" in command(tmp_path, "map", "sync")
-    assert time.monotonic() - start < 0.2
+    tools, calls = tmp_path / "tools", tmp_path / "calls"
+    tools.mkdir()
+    (tools / "git").write_text(f'#!/bin/sh\necho "$@" >> "{calls}"\nexec "{shutil.which("git")}" "$@"\n')
+    (tools / "git").chmod(0o700)
+    monkeypatch.setenv("PATH", str(tools) + os.pathsep + os.environ["PATH"])
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        saved = list(conn.iterdump())
+        assert "parsed=0 reused=8" in command(tmp_path, "map", "sync")
+        assert list(conn.iterdump()) == saved
+    # Git reads each source's commit and file list, never its history.
+    commands = [line.split()[0] for line in calls.read_text().splitlines()]
+    assert sorted(commands) == ["ls-files"] * 3 + ["rev-parse"] * 3
 
 
 def test_commands(tmp_path: Path) -> None:

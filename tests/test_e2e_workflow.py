@@ -373,6 +373,10 @@ def test_setup_workspace_settings() -> None:
     assert step.index("`init`") < step.index("Git excludes .dokimos/") < step.index("one turn")
     assert "git check-ignore" not in step
     settings, edit = step.split("one edit")
+    connection, approvals = settings.split("In the next turn")
+    assert "connection question from `init`" in connection and "source folders" in connection
+    for phrase in ("Jira key", "Standing Approval", "General QA Requirements"):
+        assert phrase not in connection and phrase in approvals
     assert "staging URL, sign-in hosts, browser, source folders and roles" in settings
     for phrase in (
         "Shared Browser",
@@ -389,6 +393,14 @@ def test_setup_workspace_settings() -> None:
     assert "Run one check, `doctor --jira` if the user requested Jira, otherwise `doctor`" in edit
     assert "edit diff" in example
     assert '# [standing_approval]\n# agency = "' in example and "# allow = [" in example
+
+
+def test_init_on_wsl_leaves_out_the_shared_browser(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A display alone must not bring the offer back.
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setenv("WSL_DISTRO_NAME", "Ubuntu")
+    output = command(tmp_path, "init")
+    assert "Use the default browser connection." in output and "Shared Browser" not in output
 
 
 @pytest.mark.parametrize("skill", ["run", "bug-hunt"])
