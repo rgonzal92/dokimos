@@ -27,10 +27,10 @@ class Link(msgspec.Struct, omit_defaults=True):
             raise SettingsError("Original Case Evidence changed. Keep this observation separate.")
         return saved
 
-    def matches(self, original: "Link", evidence: CaseEvidence, env: ReportEnv) -> bool:
+    def matches(self, original: "Link", evidence: CaseEvidence) -> bool:
         if self.route != original.route and not self.dependency:
             return False
-        prior = original.evidence(env)
+        prior = original.evidence(DEFAULT_ENV)
         return (
             self.trigger == original.trigger
             and self.dependency == original.dependency
@@ -127,24 +127,17 @@ def _validate(finding: Finding, link: Link, evidence: CaseEvidence) -> None:
         raise SettingsError("Use the confirmed failure, trigger, conditions and original Case Evidence.")
 
 
-def _associate(
-    conn: sqlite3.Connection, key: str, link: Link, evidence: CaseEvidence, env: ReportEnv
-) -> None:
+def _associate(conn: sqlite3.Connection, key: str, link: Link, evidence: CaseEvidence) -> None:
     row = get_finding(conn, key)
     original = history(conn, key, 1)
-    if (
-        not original
-        or not row
-        or row.route != original[0].route
-        or not link.matches(original[0], evidence, env)
-    ):
+    if not original or not row or row.route != original[0].route or not link.matches(original[0], evidence):
         raise SettingsError("Finding match unconfirmed. Keep this observation separate.")
     if link.route != row.route:
         link_page(conn, link.route, key)
     if row.status == "VERIFIED FIXED":
         transition(conn, row, "REOPENED", evidence)
     conn.execute(
-        "UPDATE findings SET last_seen_ms=max(last_seen_ms,?) WHERE finding_id=?", (env.now_ms(), key)
+        "UPDATE findings SET last_seen_ms=max(last_seen_ms,?) WHERE finding_id=?", (DEFAULT_ENV.now_ms(), key)
     )
 
 
@@ -154,17 +147,15 @@ def record_failure(
     batch: str,
     trigger: str,
     dependency: str,
-    *,
-    env: ReportEnv = DEFAULT_ENV,
 ) -> RecordedFailure:
     if not BATCH_ID.fullmatch(batch):
         raise SettingsError("Invalid --batch. Copy the full batch ID, starting with b., from the Run Report.")
-    evidence = load_run(batch, env=env).assessed(batch)
+    evidence = load_run(batch).assessed(batch)
     last = evidence.proof[-1]
     route, fingerprint, normalized = prepare(conn, finding)
     if not route or route != last.route or route not in evidence.case.pages:
         raise SettingsError("Use the batch and Page of a confirmed failure.")
-    link = Link(batch, route, trigger, dependency, evidence.digest(env))
+    link = Link(batch, route, trigger, dependency, evidence.digest())
     _validate(normalized, link, evidence)
     delivery = db.fingerprint(normalized, link)
     if saved := db.meta(conn, "finding:batch:" + batch):
@@ -178,19 +169,19 @@ def record_failure(
         possible = row[0]
     key = evidence.assessment.finding
     if key:
-        _associate(conn, key, link, evidence, env)
+        _associate(conn, key, link, evidence)
     else:
         finding = msgspec.structs.replace(normalized, screenshot_path=last.screenshot)
-        key = add_finding(conn, finding, batch=batch, env=env)
+        key = add_finding(conn, finding, batch=batch)
     if not possible:
         db.put(conn, candidate, key)
     save(conn, key, link, last.began.at if evidence.assessment.finding else 0, delivery)
     return RecordedFailure(key, possible if possible != key else "")
 
 
-def _proof(link: Link, env: ReportEnv) -> Proof | None:
+def _proof(link: Link) -> Proof | None:
     try:
-        saved = link.evidence(env)
+        saved = link.evidence(DEFAULT_ENV)
     except (OSError, ValueError):
         return None
     d, a, last = saved.decision, saved.assessment, saved.proof[-1]
@@ -211,12 +202,10 @@ def _proof(link: Link, env: ReportEnv) -> Proof | None:
     )
 
 
-def finding_detail(
-    conn: sqlite3.Connection, key: str, limit: int, offset: int = 0, *, env: ReportEnv = DEFAULT_ENV
-) -> FindingDetail | None:
+def finding_detail(conn: sqlite3.Connection, key: str, limit: int, offset: int = 0) -> FindingDetail | None:
     if not (fields := finding_fields(conn, key)):
         return None
     links = history(conn, key, limit + 1, offset)
     states = [state for _, state in statuses(conn, key)]
-    seen = [(link, _proof(link, env)) for link in links[:limit]]
+    seen = [(link, _proof(link)) for link in links[:limit]]
     return FindingDetail(fields, states, seen, len(links) > limit)

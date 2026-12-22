@@ -407,7 +407,7 @@ async def execute_batch(
     cmd: Act,
     run_attempt: AttemptRunner,
     *,
-    validate: Validator | None = None,
+    validate: Validator,
     env: ReportEnv = DEFAULT_ENV,
 ) -> Outcome:
     """Run a plain call as given, or a recorded batch under its run's journal lock.
@@ -421,7 +421,7 @@ async def execute_batch(
         with journal(run, env) as (events, append):
             if not (env.runs / (ACTIVE + run)).is_file():
                 raise ValueError
-            call = _Execution(cmd, run_attempt, validate or (lambda _: None), env, run, events, append)
+            call = _Execution(cmd, run_attempt, validate, env, run, events, append)
             if isinstance(batch := events[-1], Batch) and batch.checks:
                 return Outcome(result=await call.checks(batch))
             result, _ = await call.attempts(cmd)

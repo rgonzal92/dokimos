@@ -131,7 +131,8 @@ def observe(env: ReportEnv, kind: str, http: int = 0) -> str:
     async def attempt(_: AttemptRequest) -> AttemptOutcome:
         return AttemptOutcome(seen, capture=ScreenshotCapture(b"\x89PNG\r\n\x1a\n"))
 
-    asyncio.run(execute_batch(Act([MacroStep("check", "css:h1", "visible")], issued), attempt, env=env))
+    act = Act([MacroStep("check", "css:h1", "visible")], issued)
+    asyncio.run(execute_batch(act, attempt, validate=lambda _: None, env=env))
     return issued
 
 
