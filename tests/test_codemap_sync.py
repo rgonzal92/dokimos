@@ -1560,12 +1560,12 @@ def test_delta_sync_differential_parity_and_no_monolithic_interfaces(tmp_path: P
         assert_matches_full(conn, expect_delta=True)
         assert conn.execute("SELECT node_id FROM code_nodes WHERE name='Card'").fetchone()[0] == card_id
 
-        # 2. Body-only edit changing JSX render refs (Leaf -> Alt): still hits delta path & matches full.
+        # 2. Edit changing JSX render refs (Leaf -> Alt): falls back to full link & matches full.
         (web / "Card.tsx").write_text(
             "import { Leaf, Alt } from './barrel';\n"
             "export function Card() { return <><Alt /><input name='code' maxLength={12} /></>; }\n"
         )
-        assert_matches_full(conn, expect_delta=True)
+        assert_matches_full(conn, expect_delta=False)
 
         # 3. Export rename: falls back to full link & matches full.
         (web / "Alt.tsx").write_text("export function AltRenamed() { return <em>alt</em>; }\n")

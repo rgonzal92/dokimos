@@ -47,7 +47,6 @@ _TENTATIVE = "[tentative: name-only binding]"
 _UNVERIFIED = "resolver binding unverified"
 _TERMS = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[A-Za-z])(?=\d)|[_/.-]")
 _MOD_KINDS = frozenset("component store symbol operation fragment function ts_enum value".split())
-_MOD_JSON = msgspec.json.encode(sorted(_MOD_KINDS)).decode()
 _LOCAL_KINDS = frozenset("guard flag storage_key query_param".split())
 _FILE_ONLY_KINDS = frozenset("component function store symbol ts_enum value".split())
 _VALUE_KINDS = frozenset({"ts_enum", "value"})
@@ -1000,11 +999,6 @@ def _unresolved_link(
     )
 
 
-def _module_paths(base: str) -> str:
-    paths = [base, *(base + e for e in _SOURCE_EXTS), *(base + "/index" + e for e in _SOURCE_EXTS)]
-    return msgspec.json.encode(paths).decode()
-
-
 def _link_identity(item: Symbol) -> tuple[object, ...]:
     return (
         item.aliases,
@@ -1017,152 +1011,6 @@ def _link_identity(item: Symbol) -> tuple[object, ...]:
         item.route_matcher,
         item.frame_factory,
     )
-
-
-def _delta_candidates(
-    conn: sqlite3.Connection, repo: str, path: str, target: str, kind: str
-) -> tuple[set[int], dict[int, tuple[str, str]]]:
-    source, _, name = target.rpartition("#")
-    instance = name.startswith("new ")
-    if instance:
-        if not source.startswith("."):
-            return set(), {}
-        name = name.removeprefix("new ")
-    nodes: dict[int, Symbol] = {}
-    files: dict[int, tuple[str, str]] = {}
-
-    def fetch(sql: str, params: tuple[object, ...]) -> list[int]:
-        pool: list[int] = []
-        sql += " AND kind IN (SELECT value FROM json_each(?))"
-        for idx, rel, raw in conn.execute(sql, (*params, _MOD_JSON)):
-            nodes[idx] = _SYM_DECODER.decode(raw)
-            files[idx] = (repo, rel)
-            pool.append(idx)
-        return pool
-
-    if source.startswith("."):
-        pool = fetch(
-            "SELECT node_id,rel_path,attrs FROM code_nodes "
-            "WHERE repo_id=? AND rel_path IN (SELECT value FROM json_each(?)) AND name COLLATE NOCASE=?",
-            (repo, _module_paths(_rel_module(path, source)), name),
-        )
-        return _match_pool(nodes, pool, name, kind, instance, allow_values=True), files
-    if not source:
-        local_pool = fetch(
-            "SELECT node_id,rel_path,attrs FROM code_nodes "
-            "WHERE repo_id=? AND rel_path=? AND name COLLATE NOCASE=?",
-            (repo, path, name),
-        )
-        if local_pool:
-            local_matches = _match_pool(nodes, local_pool, name, kind, False, allow_values=False)
-            if local_matches:
-                return local_matches, files
-    elif "/" not in source and (source != "member" or kind != "call"):
-        return set(), {}
-    repo_pool = fetch(
-        "SELECT node_id,rel_path,attrs FROM code_nodes WHERE name COLLATE NOCASE=? AND repo_id=?",
-        (name, repo),
-    )
-    if source and source != "member":
-        repo_pool = [n for n in repo_pool if nodes[n].exported and not nodes[n].ambiguous]
-        if package_import(target):
-            peer = posixpath.join(posixpath.dirname(path), name)
-            repo_pool = [n for n in repo_pool if posixpath.splitext(files[n][1])[0] == peer]
-    return _match_pool(nodes, repo_pool, name, kind, False, allow_values=False), files
-
-
-def _delta_relink_file(
-    conn: sqlite3.Connection, repo: str, path: str, items: list[tuple[int, Symbol]]
-) -> None:
-    conn.execute(
-        "DELETE FROM code_nodes WHERE repo_id=? AND rel_path=? AND kind='unresolved' AND name GLOB 'link:*'",
-        (repo, path),
-    )
-    file = (repo, path)
-    for idx, item in items:
-        if item.kind == "unresolved":
-            continue
-        node_links = _Links(issues=item.issues.copy())
-        new_edges: set[tuple[int, int, str]] = set()
-        references = set(item.refs)
-        for kind, target in sorted(references):
-            if kind == "import" and ("operation", target) in references:
-                continue
-            source, _, name = target.rpartition("#")
-            files_map: dict[int, tuple[str, str]] = {}
-            if kind == "inner":
-                targets = {
-                    r[0]
-                    for r in conn.execute(
-                        "SELECT node_id FROM code_nodes "
-                        "WHERE repo_id=? AND rel_path=? AND kind='function' AND name=?",
-                        (repo, path, name),
-                    )
-                }
-            elif (
-                source.startswith(".")
-                or kind == "store"
-                and source
-                or kind in {"render", "event", "call", "import"}
-            ):
-                if name == "*":
-                    continue
-                targets, files_map = _delta_candidates(conn, repo, path, target, kind)
-                if source.startswith(".") and len(targets) != 1:
-                    if not targets:
-                        if (
-                            kind in {"call", "event", "render"}
-                            and len(_delta_candidates(conn, repo, path, target, "import")[0]) == 1
-                        ):
-                            continue
-                        base = _rel_module(path, source)
-                        exists = conn.execute(
-                            "SELECT 1 FROM indexed_files "
-                            "WHERE repo_id=? AND rel_path IN (SELECT value FROM json_each(?)) LIMIT 1",
-                            (repo, _module_paths(base)),
-                        ).fetchone()
-                        reason = "exported but unindexed" if exists else "no local target"
-                    else:
-                        reason = "multiple candidates"
-                    _unresolved_link(conn, file, target, item.line, reason)
-                    continue
-            elif kind in _LOCAL_KINDS or (kind == "store" and not source):
-                targets = {
-                    r[0]
-                    for r in conn.execute(
-                        "SELECT node_id FROM code_nodes "
-                        "WHERE repo_id=? AND rel_path=? AND kind=? AND name COLLATE NOCASE=?",
-                        (repo, path, kind, name),
-                    )
-                }
-            else:
-                targets = {
-                    r[0]
-                    for r in conn.execute(
-                        "SELECT node_id FROM code_nodes WHERE kind=? AND name COLLATE NOCASE=?",
-                        (kind, name),
-                    )
-                }
-            if kind in {"render", "event", "call", "import", "operation"}:
-                for dst in targets:
-                    if target in item.wrapped:
-                        node_links.wrapped[dst] = item.wrapped[target]
-                    if not source.startswith(".") and (source or files_map.get(dst) != file):
-                        node_links.tentative.add(dst)
-            for dst in targets - {idx}:
-                new_edges.add((idx, dst, kind))
-        existing_edges = {
-            (idx, dst, k) for dst, k in conn.execute("SELECT dst,kind FROM code_edges WHERE src=?", (idx,))
-        }
-        if removed := existing_edges - new_edges:
-            conn.executemany("DELETE FROM code_edges WHERE src=? AND dst=? AND kind=?", removed)
-        if added := new_edges - existing_edges:
-            conn.executemany("INSERT INTO code_edges VALUES(?,?,?)", sorted(added))
-        encoded_links = msgspec.json.encode(node_links).decode()
-        if encoded_links != "{}":
-            db.put(conn, "source:links:" + str(idx), encoded_links)
-        else:
-            conn.execute("DELETE FROM meta WHERE key=?", ("source:links:" + str(idx),))
 
 
 def _try_delta_commit(
@@ -1197,8 +1045,7 @@ def _try_delta_commit(
     test_keys = {(r, p) for r, fs in batch.test_files.items() for p in fs}
     if changed_keys & test_keys or not batch.delta_alias_clean:
         return False
-    has_churn = db.meta(conn, "source:churn") not in ("", "[]")
-    plan_rows: list[tuple[FileExtract, list[tuple[int, Symbol, Symbol]], bool]] = []
+    plan_rows: list[tuple[FileExtract, list[tuple[int, Symbol, Symbol]]]] = []
     for entry in batch.changes:
         new_unique = _prepare_symbols(entry.symbols)
         old_rows = {
@@ -1212,39 +1059,23 @@ def _try_delta_commit(
         if set(old_rows) != set(new_unique):
             return False
         updates: list[tuple[int, Symbol, Symbol]] = []
-        needs_relink = False
         for key, new_sym in new_unique.items():
             node_id, old_sym = old_rows[key]
             if (
                 new_sym.kind in _DELTA_SKIP_KINDS
                 or _link_identity(old_sym) != _link_identity(new_sym)
+                or old_sym.refs != new_sym.refs
+                or old_sym.wrapped != new_sym.wrapped
+                or old_sym.issues != new_sym.issues
                 or any(s.fragments or s.spreads or s.forwards for s in (old_sym, new_sym))
                 or _sources.symbol_settings(old_sym) != _sources.symbol_settings(new_sym)
                 or _sources.symbol_guards(old_sym) != _sources.symbol_guards(new_sym)
             ):
                 return False
-            refs_changed = (
-                old_sym.refs != new_sym.refs
-                or old_sym.wrapped != new_sym.wrapped
-                or old_sym.issues != new_sym.issues
-            )
-            if refs_changed:
-                if (
-                    has_churn
-                    or new_sym.kind == "route"
-                    or not needs_relink
-                    and _load_links(conn, {n for n, _ in old_rows.values()})
-                ):
-                    return False
-                for rkind, rtarget in new_sym.refs:
-                    _, _, rname = rtarget.rpartition("#")
-                    if rkind in _DELTA_SKIP_KINDS or not rname.isascii():
-                        return False
-                needs_relink = True
             updates.append((node_id, old_sym, new_sym))
-        plan_rows.append((entry, updates, needs_relink))
+        plan_rows.append((entry, updates))
 
-    for entry, updates, needs_relink in plan_rows:
+    for entry, updates in plan_rows:
         conn.execute(
             "UPDATE indexed_files SET blake3_hash=?,lang=?,last_synced_ms=?,module_json=? "
             "WHERE repo_id=? AND rel_path=?",
@@ -1262,8 +1093,6 @@ def _try_delta_commit(
                         "INSERT OR IGNORE INTO schema_constraints(node_id,field,rule,value) VALUES(?,?,?,?)",
                         ((node_id, *rule) for rule in new_sym.rules),
                     )
-        if needs_relink:
-            _delta_relink_file(conn, entry.repo, entry.path, [(nid, ns) for nid, _, ns in updates])
     return True
 
 
