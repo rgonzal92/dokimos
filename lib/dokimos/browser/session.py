@@ -46,6 +46,7 @@ class PageOptions(msgspec.Struct, frozen=True):
 
 
 DEFAULT_OPTIONS = PageOptions()
+_GOTO_ONLY = "page requested, sign-in interrupted it, no click or form step ran,"
 
 
 class LivePage:
@@ -337,6 +338,7 @@ class LivePage:
         cmd, batch, live, sampling = request.cmd, request.batch, request.live, request.sampling
         self._view.begin_batch(cmd.run_id, cmd.steps)
         scrolling = cmd.steps[0].op == "scroll"
+        effect = _GOTO_ONLY if all(s.op == "goto" for s in cmd.steps) else "action may have run"
         completed, cache = 0, []
         values: list[str] = []
         failure: type[Exception] | None = None
@@ -367,7 +369,7 @@ class LivePage:
                     if completed or live:
                         await prepare(step, route)
                     await self._check_page()
-                    self._monitor.advance(f"step {position}, action may have run")
+                    self._monitor.advance(f"step {position}, {effect}")
                     proof = requested and position == len(cmd.steps)
                     page_id = 0 if live and not visit else page_id
                     outcome, intent = await self._run_step(step, route, page_id, values, proof, visit)
