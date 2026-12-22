@@ -19,7 +19,8 @@ from dokimos.core._render import MAX_RUN as MAX_RUN
 from dokimos.core._render import render as render
 from dokimos.core._render import same_attempt as same_attempt
 from dokimos.core._render import uncertain as uncertain
-from dokimos.core._report_input import check_id, decode_record, unique
+from dokimos.core._report_input import check_id, unique
+from dokimos.core._report_input import decode_record as decode_record
 from dokimos.core._report_input import field_names as field_names
 from dokimos.core._resolutions import activity_batch as activity_batch
 from dokimos.core.build import running_build

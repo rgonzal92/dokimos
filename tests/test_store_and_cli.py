@@ -19,8 +19,10 @@ import pytest
 
 from diagnostics import record
 from dokimos.codemap import map_metadata
+from dokimos.core import SettingsError
 from dokimos.core.build import PLUGIN_ROOT
 from dokimos.core.models import Finding, Locator
+from dokimos.core.report import decode_record
 from dokimos.store import db, findings, navigation
 from dokimos.surface import build_info, cli
 from profile_lock import simulated_lock
@@ -951,6 +953,25 @@ HEX = "0123456789abcdef" * 4
 def test_debrief_flags_private_text_beside_dokimos_names(tmp_path: Path, line: str, kinds: str) -> None:
     code, output = debrief_check("Safe line\n" + line, tmp_path)
     assert (code, output) == (1, f"Review line 2 for private details. Found {kinds}.\n")
+
+
+def test_debrief_accepts_record_errors_about_domain_like_fields(tmp_path: Path) -> None:
+    errors = []
+    for source in (
+        '{"kind":"decision"}',
+        '{"kind":"fault"}',
+        '{"kind":"assessment"}',
+        '{"kind":"decision","live":1}',
+        '{"kind":"decision","live":{"moss":1}}',
+    ):
+        with pytest.raises(SettingsError) as caught:
+            decode_record(source)
+        errors.append(str(caught.value))
+    assert any("decision.case is required" in error for error in errors), errors
+    assert any("decision.live" in error for error in errors), errors
+    assert debrief_check("\n".join(errors), tmp_path)[0] == 0, errors
+    for private in ("moss.case is required. Supply a string.", errors[0] + " moss.invalid", "decision.case"):
+        assert debrief_check(private, tmp_path)[0] == 1
 
 
 def test_debrief_accepts_labelled_commit_and_list_items(tmp_path: Path) -> None:

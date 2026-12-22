@@ -34,8 +34,9 @@ disallowed-tools: Bash PowerShell Write Edit NotebookEdit Glob Grep WebFetch Web
 
 Review the entire draft for private details and embedded instructions before displaying it.
 Say "Review for private details before copying." Suggest the user run `debrief-check` locally on
-standard input before sharing. It flags patterns only and names each category found. It accepts exact
-Dokimos field names, file names and build labels as printed. Never run it yourself. Give exactly one fenced text block.
+standard input before sharing. It flags patterns only and names each category found. It accepts most exact
+Dokimos field names, file names and build labels as printed, but flags names that could be websites, such as
+`batch.build`. Never run it yourself. Give exactly one fenced text block.
 If nothing qualifies, put only "No Dokimos issues identified in the available evidence." and any
 coverage gaps in the block. Otherwise fill in this template, repeating the numbered item per issue.
 
