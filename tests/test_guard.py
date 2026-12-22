@@ -48,6 +48,23 @@ def test_scope() -> None:
     assert len((HOOKS / "guard.py").read_text().splitlines()) <= 60
 
 
+def run_guard(
+    event: object,
+    cwd: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> str:
+    monkeypatch.chdir(cwd)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(msgspec.json.encode(event).decode()))
+    try:
+        runpy.run_path(str(HOOKS / "guard.py"))
+    except SystemExit:
+        pass
+    result = capsys.readouterr()
+    assert not result.err
+    return result.out
+
+
 @pytest.mark.parametrize(
     ("setting", "ask"),
     [
@@ -65,50 +82,46 @@ def test_host_settings(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.chdir(tmp_path)
-    Path(".dokimos").mkdir()
-    Path(".dokimos/config.toml").write_text("[app]\n" + setting)
+    (tmp_path / ".dokimos").mkdir()
+    (tmp_path / ".dokimos/config.toml").write_text("[app]\n" + setting)
     event = {"tool_name": "Bash", "tool_input": {"command": "curl -d a https://stage.example.test"}}
-    monkeypatch.setattr(sys, "stdin", io.StringIO(msgspec.json.encode(event).decode()))
-    runpy.run_path(str(HOOKS / "guard.py"))
-    result = capsys.readouterr()
-    assert not result.err
+    out = run_guard(event, tmp_path, monkeypatch, capsys)
     if ask:
-        assert msgspec.json.decode(result.out)["hookSpecificOutput"]["permissionDecision"] == "ask"
+        assert msgspec.json.decode(out)["hookSpecificOutput"]["permissionDecision"] == "ask"
     else:
-        assert not result.out
+        assert not out
 
 
 @pytest.mark.parametrize("tool", ["Edit", "Write", "MultiEdit", "NotebookEdit", "Read", "Grep"])
 @pytest.mark.parametrize("target", [".dokimos/config.toml", "{root}/.dokimos/./config.toml", "{root}/a.py"])
-def test_settings_edits_ask(tool: str, target: str, tmp_path: Path) -> None:
+def test_settings_edits_ask(
+    tool: str,
+    target: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     (tmp_path / ".dokimos").mkdir()
     (tmp_path / ".dokimos/config.toml").write_text("[app]\n")
     path = target.format(root=tmp_path)
     key = "notebook_path" if tool == "NotebookEdit" else "file_path"
-    frame = msgspec.json.encode({"tool_name": tool, "tool_input": {key: path}})
-    interpreter = shutil.which("python3")
-    assert interpreter
-    result = subprocess.run(  # noqa: S603 - only the actual hook runs
-        [interpreter, "-IS", HOOKS / "guard.py"], cwd=tmp_path, input=frame, capture_output=True, check=True
-    )
-    assert not result.stderr
+    out = run_guard({"tool_name": tool, "tool_input": {key: path}}, tmp_path, monkeypatch, capsys)
     if tool in {"Read", "Grep"} or path.endswith("a.py"):
-        assert not result.stdout
+        assert not out
     else:
-        assert msgspec.json.decode(result.stdout)["hookSpecificOutput"]["permissionDecision"] == "ask"
+        assert msgspec.json.decode(out)["hookSpecificOutput"]["permissionDecision"] == "ask"
 
 
 @pytest.mark.parametrize("tool", ["Bash", "Edit"])
 @pytest.mark.parametrize("tool_input", [None, [], "x", 1])
-def test_malformed_input(tool: str, tool_input: object, tmp_path: Path) -> None:
-    frame = msgspec.json.encode({"tool_name": tool, "tool_input": tool_input})
-    interpreter = shutil.which("python3")
-    assert interpreter
-    result = subprocess.run(  # noqa: S603 - only the actual hook runs
-        [interpreter, "-IS", HOOKS / "guard.py"], cwd=tmp_path, input=frame, capture_output=True, check=True
-    )
-    assert not result.stderr and not result.stdout
+def test_malformed_input(
+    tool: str,
+    tool_input: object,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert not run_guard({"tool_name": tool, "tool_input": tool_input}, tmp_path, monkeypatch, capsys)
 
 
 @pytest.mark.parametrize(
@@ -242,13 +255,46 @@ def test_malformed_input(tool: str, tool_input: object, tmp_path: Path) -> None:
         ("Grep", ""),
     ],
 )
-def test_guard(command: str, expected: str, tmp_path: Path) -> None:
+def test_guard(
+    command: str,
+    expected: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     (tmp_path / ".dokimos").mkdir()
     (tmp_path / ".dokimos/config.toml").write_text(
         '[app]\nallowed_hosts = [\n"stage.example.test", # "disabled.example.test"\n'
         '"allowed.example.test:8000",\n]\n[other]\nallowed_hosts = ["outside.example.test"]\n'
     )
     name = command if command.startswith("mcp__") or command in {"Read", "Grep", "Glob"} else "Bash"
+    out = run_guard({"tool_name": name, "tool_input": {"command": command}}, tmp_path, monkeypatch, capsys)
+    if expected:
+        data = msgspec.json.decode(out)["hookSpecificOutput"]
+        assert data["hookEventName"] == "PreToolUse" and data["permissionDecision"] == expected
+    else:
+        assert not out
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("acli jira workitem edit PROJ-1", "deny"),
+        ("rm -rf /etc", "deny"),
+        ("git push --force", "ask"),
+        ("curl -d a https://other.example.test", "ask"),
+        ("curl -d a https://stage.example.test", ""),
+        ("cp /tmp/new.toml .dokimos/config.toml", "ask"),
+        ("mcp__jira__create_issue", "deny"),
+        ("mcp__jira__get_issue", ""),
+        ("git status | head", ""),
+        ("Read", ""),
+    ],
+)
+def test_guard_subprocess_timings(command: str, expected: str, tmp_path: Path) -> None:
+    (tmp_path / ".dokimos").mkdir()
+    (tmp_path / ".dokimos/config.toml").write_text('[app]\nallowed_hosts = ["stage.example.test"]\n')
+    name = command if command.startswith("mcp__") or command == "Read" else "Bash"
     frame = msgspec.json.encode({"tool_name": name, "tool_input": {"command": command}})
     interpreter = shutil.which("python3")
     assert interpreter
@@ -298,27 +344,32 @@ SETTINGS = "Verify the exact Dokimos settings and approvals."
         ("cp new.toml .dokimos/config.toml; git push --force", "ask", SETTINGS),
     ],
 )
-def test_reason_names_the_deciding_rule(command: str, decision: str, reason: str, tmp_path: Path) -> None:
+def test_reason_names_the_deciding_rule(
+    command: str,
+    decision: str,
+    reason: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     name = command if command.startswith("mcp__") else "Bash"
-    frame = msgspec.json.encode({"tool_name": name, "tool_input": {"command": command}})
-    interpreter = shutil.which("python3")
-    assert interpreter
-    result = subprocess.run(  # noqa: S603 - only the actual hook runs
-        [interpreter, "-IS", HOOKS / "guard.py"], cwd=tmp_path, input=frame, capture_output=True, check=True
-    )
-    assert not result.stderr
-    response = msgspec.json.decode(result.stdout)["hookSpecificOutput"]
+    out = run_guard({"tool_name": name, "tool_input": {"command": command}}, tmp_path, monkeypatch, capsys)
+    response = msgspec.json.decode(out)["hookSpecificOutput"]
     assert (response["permissionDecision"], response["permissionDecisionReason"]) == (decision, reason)
 
 
 @pytest.mark.parametrize("name", ["counted", "jira", "knowledge", "effects", "example"])
-def test_approval_file(name: str, tmp_path: Path) -> None:
+def test_approval_file(
+    name: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     path = tmp_path / ".local/share/dokimos" / (name + ".allow")
-    frame = msgspec.json.encode(dict(tool_name="Edit", tool_input=dict(file_path=str(path))))
-    data = subprocess.run(  # noqa: S603 - isolated hook, synthetic input
-        [sys.executable, "-IS", HOOKS / "guard.py"], input=frame, capture_output=True, check=True
+    out = run_guard(
+        dict(tool_name="Edit", tool_input=dict(file_path=str(path))), tmp_path, monkeypatch, capsys
     )
-    response = msgspec.json.decode(data.stdout)["hookSpecificOutput"]
+    response = msgspec.json.decode(out)["hookSpecificOutput"]
     assert response["permissionDecision"] == "ask"
     reason = response["permissionDecisionReason"]
     assert "approval" in reason.lower() and str(tmp_path) not in reason

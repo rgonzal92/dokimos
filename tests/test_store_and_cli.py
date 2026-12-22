@@ -1,6 +1,8 @@
 """TEST-003 and TEST-004. Every test owns an isolated workspace."""
 
 import ast
+import contextlib
+import io
 import os
 import re
 import shutil
@@ -235,6 +237,18 @@ def run(*args: str, code: int = 0) -> str:
     return result.stdout + result.stderr
 
 
+def invoke(*args: str, code: int = 0) -> str:
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            status: object = cli.main(argv=args)
+        except SystemExit as stop:
+            status = stop.code
+    assert status == code, err.getvalue()
+    assert "Traceback" not in err.getvalue()
+    return out.getvalue() + err.getvalue()
+
+
 def test_audit_inventory(workspace: Path) -> None:
     run("init")
     expected = "status=readable files=0 pages=0 controls=0 hits=0 repairs=0"
@@ -261,7 +275,7 @@ def test_audit_inventory(workspace: Path) -> None:
 
 @pytest.mark.parametrize("kind", ["missing", "directory", "fifo", "link", "-wal", "-shm", "-journal"])
 def test_inventory_refuses_unsafe_files(workspace: Path, kind: str) -> None:
-    assert "setup" in run("audit", code=2)
+    assert "setup" in invoke("audit", code=2)
     assert not cli.WORK.exists()
     cli.WORK.mkdir()
     cli.CONFIG.write_text("private")
@@ -276,7 +290,7 @@ def test_inventory_refuses_unsafe_files(workspace: Path, kind: str) -> None:
         with closing(db.connect(cli.DATABASE)):
             pass
         (cli.WORK / ("state.db" + kind)).symlink_to(target)
-    result = run("audit", code=2 if kind == "link" else 1)
+    result = invoke("audit", code=2 if kind == "link" else 1)
     reason = {"link": "without symbolic links", "missing": "status=missing"}
     assert reason.get(kind, "status=denied") in result
     assert "files=" not in result and "private" not in result and not target.exists()
@@ -288,7 +302,7 @@ def test_inventory_refuses_unsafe_files(workspace: Path, kind: str) -> None:
     "kind", ["view", "virtual", "missing", "version", "malformed", "negative", "overflow", "bad_flag"]
 )
 def test_inventory_rejects_bad_data(workspace: Path, kind: str) -> None:
-    run("init")
+    invoke("init")
     with closing(db.connect(cli.DATABASE)) as conn:
         if kind == "version":
             conn.execute("PRAGMA user_version=2")
@@ -311,7 +325,7 @@ def test_inventory_rejects_bad_data(workspace: Path, kind: str) -> None:
     if kind == "malformed":
         cli.DATABASE.write_bytes(b"private")
     before = cli.DATABASE.read_bytes()
-    result = run("audit", code=1)
+    result = invoke("audit", code=1)
     assert "files=" not in result and "private" not in result
     assert ("unreadable" if kind in ("malformed", "overflow") else "unsupported") in result
     assert cli.DATABASE.read_bytes() == before
@@ -398,7 +412,7 @@ def test_finding_reads_preserve_unavailable_storage(workspace: Path, kind: str) 
             conn.execute("PRAGMA user_version=2")
     before = None if kind == "missing" else cli.DATABASE.read_bytes()
     for args in (("list",), ("show", "missing")):
-        assert "Cannot complete finding" in run("finding", *args, code=1)
+        assert "Cannot complete finding" in invoke("finding", *args, code=1)
         assert (cli.DATABASE.read_bytes() if cli.DATABASE.exists() else None) == before
 
 
@@ -420,7 +434,7 @@ def test_finding_reads_during_and_after_exclusive_lock(workspace: Path) -> None:
 
 
 def test_finding_commands(workspace: Path) -> None:
-    run("init")
+    invoke("init")
     args = [
         "finding",
         "add",
@@ -437,21 +451,21 @@ def test_finding_commands(workspace: Path) -> None:
         "--screenshot",
         "demo.png",
     ]
-    key = run(*args).strip()
-    assert key and key == run(*args).strip()
-    assert run("finding", "list").count(key) == 1
-    assert "No findings." in run("finding", "list", "--page", "2")
+    key = invoke(*args).strip()
+    assert key and key == invoke(*args).strip()
+    assert invoke("finding", "list").count(key) == 1
+    assert "No findings." in invoke("finding", "list", "--page", "2")
     for page in ("0", "-1", "9" * 20):
-        assert "positive" in run("finding", "list", "--route", "/items/42", "--page", page, code=1)
-    assert key in run("finding", "list", "--search", "timeout")
-    assert "No findings" in run("finding", "list", "--search", "missing")
-    output = run("finding", "show", key)
+        assert "positive" in invoke("finding", "list", "--route", "/items/42", "--page", page, code=1)
+    assert key in invoke("finding", "list", "--search", "timeout")
+    assert "No findings" in invoke("finding", "list", "--search", "missing")
+    output = invoke("finding", "show", key)
     assert "demo.png" in output and "DEMO-1" in output
     assert "500" in output and "Timeout" in output and "hidden" not in output
     assert output.count("</untrusted_evidence>") == 1
-    assert "not found" in run("finding", "show", "missing", code=1)
-    run("init")
-    assert key in run("finding", "list")
+    assert "not found" in invoke("finding", "show", "missing", code=1)
+    invoke("init")
+    assert key in invoke("finding", "list")
 
 
 def test_doctor_saved_profile(workspace: Path) -> None:
@@ -459,55 +473,55 @@ def test_doctor_saved_profile(workspace: Path) -> None:
     from dokimos.core.config import load_config
     from dokimos.core.files import personal_storage
 
-    run("init")
-    assert "Saved Profile MISSING" in run("doctor")
+    invoke("init")
+    assert "Saved Profile MISSING" in invoke("doctor")
     assert not (personal_storage() / "profiles").exists()
     with profile(load_config(), create=True) as folder:
-        assert "Saved Profile BUSY" in run("doctor")
-    assert "Saved Profile UNCHECKED" in run("doctor")
+        assert "Saved Profile BUSY" in invoke("doctor")
+    assert "Saved Profile UNCHECKED" in invoke("doctor")
     with simulated_lock(folder, "external"):
-        assert "Saved Profile LOCK_PRESENT" in run("doctor")
+        assert "Saved Profile LOCK_PRESENT" in invoke("doctor")
 
 
 @pytest.mark.parametrize("symlink", [True, False])
 def test_doctor_rejects_unsafe_profile(workspace: Path, symlink: bool) -> None:
     from dokimos.core.files import personal_storage
 
-    run("init")
+    invoke("init")
     folder = personal_storage(create=True) / "profiles"
     if symlink:
         folder.symlink_to(workspace)
     else:
         folder.mkdir()
         folder.chmod(0o755)
-    assert "FAIL  Saved Profile" in run("doctor", code=1)
+    assert "FAIL  Saved Profile" in invoke("doctor", code=1)
 
 
 def test_doctor_custom_browser(workspace: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    run("init")
+    invoke("init")
     path = cli.CONFIG.read_text().replace("[browser]", '[browser]\nexecutable_path="missing"')
     cli.CONFIG.write_text(path)
-    assert "FAIL" in run("doctor", code=1)
+    assert "FAIL" in invoke("doctor", code=1)
     cli.CONFIG.write_text(path.replace('"missing"', '"google-chrome"'))
-    assert "FAIL" not in run("doctor")
+    assert "FAIL" not in invoke("doctor")
     monkeypatch.setenv("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "0")
-    assert "FAIL" in run("doctor", code=1)
+    assert "FAIL" in invoke("doctor", code=1)
 
 
 def test_doctor_standing_approval(workspace: Path) -> None:
-    run("init")
-    assert "Standing Approval" not in run("doctor")
+    invoke("init")
+    assert "Standing Approval" not in invoke("doctor")
     local = cli.CONFIG.read_text()
     section = '\n[standing_approval]\nagency="Staging North"\nrole="Dispatcher"\nallow=["save","edit"]\n'
     cli.CONFIG.write_text(local + section)
-    line = next(text for text in run("doctor").splitlines() if "Standing Approval" in text)
+    line = next(text for text in invoke("doctor").splitlines() if "Standing Approval" in text)
     assert line.startswith("OK ") and "Staging North" in line and "Dispatcher" in line
     assert "save, edit" in line and "Shared Browser ignores" in line
     cli.CONFIG.write_text(local + section.replace('role="Dispatcher"\n', ""))
-    line = next(text for text in run("doctor").splitlines() if "Standing Approval" in text)
+    line = next(text for text in invoke("doctor").splitlines() if "Standing Approval" in text)
     assert "Staging North" in line and "role" not in line
     cli.CONFIG.write_text(local + section.replace('"edit"', '"delete"'))
-    hint = run("doctor", code=1)
+    hint = invoke("doctor", code=1)
     assert "standing_approval in .dokimos/config.toml" in hint and "delete" not in hint
 
 
@@ -520,19 +534,19 @@ def test_init_verifies_exclusion(workspace: Path, capsys: pytest.CaptureFixture[
 
 def test_init_refuses_links(workspace: Path) -> None:
     cli.WORK.symlink_to(workspace / "bin")
-    assert "symbolic links" in run("init", code=2)
+    assert "symbolic links" in invoke("init", code=2)
     assert not (workspace / "bin/config.toml").exists()
 
 
 def test_local_workspace_without_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
-    output = run("init")
+    output = invoke("init")
     assert "No Git repository" in output and "Git excludes" not in output
     monkeypatch.setenv("PATH", str(tmp_path))
-    output = run("init")
+    output = invoke("init")
     assert "Git unavailable" in output and "Git excludes" not in output
-    assert "No findings" in run("finding", "list")
-    assert "between 100 and 599" in run(
+    assert "No findings" in invoke("finding", "list")
+    assert "between 100 and 599" in invoke(
         "finding",
         "add",
         "--route",
@@ -550,8 +564,8 @@ def test_local_workspace_without_git(tmp_path: Path, monkeypatch: pytest.MonkeyP
 def test_invalid_database_is_preserved(workspace: Path) -> None:
     cli.WORK.mkdir()
     cli.DATABASE.write_bytes(b"unexpected data")
-    assert "Cannot complete" in run("init", code=1)
-    assert "SQLite" in run("doctor", code=1)
+    assert "Cannot complete" in invoke("init", code=1)
+    assert "SQLite" in invoke("doctor", code=1)
     assert cli.DATABASE.read_bytes() == b"unexpected data"
 
 
@@ -591,14 +605,14 @@ def test_settings_update_preserves_choices_and_hides_errors(workspace: Path) -> 
     from dokimos.browser.auth import profile_id
     from dokimos.core.config import load_config
 
-    run("init")
+    invoke("init")
     old = '[app]\nbase_url="https://app.example.test"\nallowed_hosts=[]\n[browser]\nheadless=false\n# keep\n'
     cli.CONFIG.write_text(old)
     cli.CONFIG.chmod(0o600)
     cfg = load_config()
     assert not cfg.browser.headless and not cfg.browser.shared
     assert not cfg.app.allowed_hosts
-    run("init")
+    invoke("init")
     assert cli.CONFIG.read_bytes() == old.encode() and cli.CONFIG.stat().st_mode & 0o777 == 0o600
     assert profile_id(load_config()) == profile_id(cfg)
     # Exercise a possible spelling change only in the fixture. No released key has been renamed.
@@ -610,9 +624,9 @@ def test_settings_update_preserves_choices_and_hides_errors(workspace: Path) -> 
     assert load_config() == cfg
     for change in ('channel="private-marker"', "private-marker=true", "private-marker="):
         cli.CONFIG.write_text(old + change)
-        for text in (run("doctor", code=1), run("trace", "/orders", code=1)):
+        for text in (invoke("doctor", code=1), invoke("trace", "/orders", code=1)):
             assert "private-marker" not in text and "config.toml" in text
-        assert "status=readable" in run("audit")
+        assert "status=readable" in invoke("audit")
         assert cli.CONFIG.read_text() == old + change
 
 
@@ -624,11 +638,11 @@ def test_settings_update_preserves_choices_and_hides_errors(workspace: Path) -> 
     ],
 )
 def test_host_conflict_names_settings_only(workspace: Path, hosts: str) -> None:
-    run("init")
+    invoke("init")
     base = '[app]\nbase_url="https://app.example.test"\n'
     message = "Keep auth_hosts separate from base_url and allowed_hosts"
     cli.CONFIG.write_text(base + hosts)
-    shown = run("trace", "/orders", code=1)
+    shown = invoke("trace", "/orders", code=1)
     assert f"{message} in .dokimos/config.toml. Compare with the example in /dokimos:setup." in shown
     assert "example.test" not in shown
     # Settings that quote the fixed message get the general hint, without their other text.
@@ -637,7 +651,7 @@ def test_host_conflict_names_settings_only(workspace: Path, hosts: str) -> None:
         f'[browser]\nchannel="{message} - at `$.app` private-marker"',
     ):
         cli.CONFIG.write_text(base + quoted)
-        shown = run("trace", "/orders", code=1)
+        shown = invoke("trace", "/orders", code=1)
         assert "Check settings in" in shown
         assert "private-marker" not in shown and message not in shown
 
@@ -796,13 +810,13 @@ def test_warning_validation(workspace: Path) -> None:
             ("--after", "1"),
             ("--files", "--reason", "Unknown"),
         ):
-            error = run(*args, *extra, code=2)
+            error = invoke(*args, *extra, code=2)
             assert "error:" in error and "--full" not in error
-        assert "nonliteral import" in run(*args, "--files")
+        assert "nonliteral import" in invoke(*args, "--files")
 
         def rejected() -> None:
             for flags in ((), ("--files",)):
-                error = run(*args, *flags, code=1)
+                error = invoke(*args, *flags, code=1)
                 assert (
                     "Check map inputs" in error and "private-marker" not in error and "Source 1" not in error
                 )
@@ -834,7 +848,7 @@ def test_warning_validation(workspace: Path) -> None:
             "PasswordReset",
         ]
         db.put(conn, "source:aliases", msgspec.json.encode([("web", p, "unknown") for p in paths]).decode())
-        out = run(*args, "--files")
+        out = invoke(*args, "--files")
         assert "ts alias=5 (unknown) [withheld] files=5" in out and "other alias=1 (unknown) ts" in out
         assert "prefix" not in out and "123456" not in out
         assert "other alias=1 (unknown) .ts" in out
@@ -842,7 +856,7 @@ def test_warning_validation(workspace: Path) -> None:
         record = '{"kind":"unresolved","name":"x","line":1}'
         for saved in (None, record.ljust(65536)):
             conn.execute("UPDATE code_nodes SET attrs=? WHERE kind='unresolved'", (saved,))
-            assert "tsx unresolved=1 (unknown) routes.tsx" in run(*args, "--files")
+            assert "tsx unresolved=1 (unknown) routes.tsx" in invoke(*args, "--files")
         for attrs in (
             "private-marker",
             record.ljust(65537),
@@ -850,16 +864,20 @@ def test_warning_validation(workspace: Path) -> None:
         ):
             conn.execute("UPDATE code_nodes SET attrs=? WHERE kind='unresolved'", (attrs,))
             rejected()
-            assert "no unresolved" in run("map", "unresolved", "--source", "2")
+            assert "no unresolved" in invoke("map", "unresolved", "--source", "2")
 
 
 def debrief_check(draft: str, folder: Path) -> tuple[int, str]:
-    command = Path(sys.executable).with_name("dokimos")
-    result = subprocess.run(  # noqa: S603 - local CLI with fixed command
-        [command, "debrief-check"], input=draft, capture_output=True, text=True, cwd=folder, timeout=4
-    )
-    assert not result.stderr and not list(folder.iterdir())
-    return result.returncode, result.stdout
+    out, err = io.StringIO(), io.StringIO()
+    saved = sys.stdin
+    sys.stdin = io.StringIO(draft)
+    try:
+        with contextlib.chdir(folder), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.main(argv=["debrief-check"])
+    finally:
+        sys.stdin = saved
+    assert not err.getvalue() and not list(folder.iterdir())
+    return code, out.getvalue()
 
 
 @pytest.mark.parametrize(
