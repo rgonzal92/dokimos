@@ -59,7 +59,8 @@ def _assign_guards(item: Symbol) -> None:
         item.effects[slot].guards += (key,)
 
 
-def _prepare_symbols(symbols: list[Symbol]) -> dict[tuple[str, str], Symbol]:
+def _prepare_symbols(symbols: list[Symbol]) -> None:
+    """Merge repeated declarations in place. Run once: a second pass would repeat their effects."""
     unique: dict[tuple[str, str], Symbol] = {}
     for item in symbols:
         first = unique.setdefault((item.kind, item.name), item)
@@ -72,7 +73,7 @@ def _prepare_symbols(symbols: list[Symbol]) -> dict[tuple[str, str], Symbol]:
             item.issues.append("ambiguous document")
         item.refs = list(dict.fromkeys(item.refs))
         _assign_guards(item)
-    return unique
+    symbols[:] = unique.values()
 
 
 def _save_rules(conn: sqlite3.Connection, node_id: int | None, item: Symbol) -> None:
@@ -87,7 +88,7 @@ def _index_file(conn: sqlite3.Connection, entry: FileExtract, saved: int) -> Non
     repo, path = entry.repo, entry.path
     row = (repo, path, entry.digest, entry.lang, saved, entry.stored_json())
     conn.execute("INSERT INTO indexed_files VALUES (?,?,?,?,?,?)", row)
-    for item in _prepare_symbols(entry.symbols).values():
+    for item in entry.symbols:
         terms = _TERMS.sub(" ", " ".join([path, item.name, *item.aliases]))
         node_id = conn.execute(
             "INSERT INTO code_nodes(repo_id,rel_path,kind,name,terms,line,attrs) VALUES(?,?,?,?,?,?,?)",
@@ -116,6 +117,7 @@ def _link_facts(item: Symbol) -> tuple[object, ...]:
         item.refs,
         item.wrapped,
         item.issues,
+        {(e.subject, e.value) for e in item.effects if e.action == "requests"},
         _sources.symbol_settings(item),
         _sources.symbol_guards(item),
     )
@@ -143,25 +145,29 @@ def _small_edit(plan: SyncPlan, prior: tuple[str, str]) -> bool:
     )
 
 
-def _same_links(old: Symbol, new: Symbol) -> bool:
+def _same_links(old: Symbol, new: Symbol, unresolved: bool) -> bool:
     return (
         new.kind not in _DELTA_SKIP_KINDS
         and not any(s.fragments or s.spreads or s.forwards for s in (old, new))
         and _link_facts(old) == _link_facts(new)
+        and not (unresolved and old.line != new.line)
     )
 
 
 def _matched_symbols(conn: sqlite3.Connection, entry: FileExtract) -> list[tuple[int, Symbol, Symbol]] | None:
     """Pair each saved symbol with its new version, or return None when a link could change."""
     old: dict[tuple[str, str], tuple[int, Symbol]] = {}
+    unresolved = False
     for node_id, kind, name, attrs in conn.execute(
         "SELECT node_id,kind,name,attrs FROM code_nodes WHERE repo_id=? AND rel_path=?",
         (entry.repo, entry.path),
     ):
-        if kind != "unresolved" or not name.startswith("link:"):
+        if kind == "unresolved" and name.startswith("link:"):
+            unresolved = True
+        else:
             old[kind, name] = node_id, _base.SYM_DECODER.decode(attrs)
-    new = _prepare_symbols(entry.symbols)
-    if old.keys() != new.keys() or not all(_same_links(old[k][1], new[k]) for k in new):
+    new = {(item.kind, item.name): item for item in entry.symbols}
+    if old.keys() != new.keys() or not all(_same_links(old[k][1], new[k], unresolved) for k in new):
         return None
     return [(*old[k], new[k]) for k in new]
 
@@ -251,5 +257,7 @@ def save_files(
     conn: sqlite3.Connection, plan: SyncPlan, saved: int, history: GitHistory | None, prior: tuple[str, str]
 ) -> None:
     """Save the changed files and their links. `prior` is the saved declarations and evidence."""
+    for change in plan.batch.changes:
+        _prepare_symbols(change.symbols)
     if history or not _update_in_place(conn, plan, saved, prior):
         _rebuild(conn, plan, saved, history)
