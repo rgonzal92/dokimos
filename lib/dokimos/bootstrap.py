@@ -200,8 +200,7 @@ def publish(folder: Path, key: str, abi: str) -> None:
         raise
 
 
-def select(data: Path, project: Path, mode: str, lock: str) -> str:
-    record = release(lock)
+def _existing_runtime(data: Path, project: Path, mode: str, record: dict[str, Any]) -> str | None:
     key = record["fingerprint"]
     candidates = []
     for path in sorted(data.glob(f"verified-{key}-{PLATFORM}-cp3*")):
@@ -213,8 +212,7 @@ def select(data: Path, project: Path, mode: str, lock: str) -> str:
             name, previous = path.read_text().splitlines()
             require(bool(re.fullmatch("runtime-[a-z0-9_-]+", name)))
             folder = data / name
-            if folder.is_symlink():
-                continue
+            require(not folder.is_symlink())
             candidates.append(folder)
             if mode == "run" and not any((folder / p).is_symlink() for p in ("bin", ".ready", "pyvenv.cfg")):
                 if stamp(folder) == previous:
@@ -235,10 +233,21 @@ def select(data: Path, project: Path, mode: str, lock: str) -> str:
         return folder.name if mode == "run" else "READY"
     if unsafe:
         raise SystemExit(PACKAGE_PERMISSIONS)
+    return None
+
+
+def _missing_runtime(mode: str, lock: str) -> str:
     if mode == "--check":
         return f"APPROVAL_REQUIRED {lock}"
+    raise SystemExit("Run /dokimos:setup to prepare the plugin.")
+
+
+def select(data: Path, project: Path, mode: str, lock: str) -> str:
+    record = release(lock)
+    if ready := _existing_runtime(data, project, mode, record):
+        return ready
     if mode != "--install":
-        raise SystemExit("Run /dokimos:setup to prepare the plugin.")
+        return _missing_runtime(mode, lock)
     # Never relocate an environment: entry points hold absolute paths (test_marketplace_setup).
     folder = Path(tempfile.mkdtemp(prefix="runtime-", dir=data))
     release(lock)
@@ -266,7 +275,7 @@ def select(data: Path, project: Path, mode: str, lock: str) -> str:
         raise SystemExit(PACKAGE_PERMISSIONS) from None
     require(release(lock) == record)
     (folder / ".ready").touch(exist_ok=False)
-    publish(folder, key, abi)
+    publish(folder, record["fingerprint"], abi)
     return "READY"
 
 
@@ -287,11 +296,9 @@ def main() -> None:
                 ) from None
     if not root.exists():
         release(lock)
-        if mode == "--check":
-            print(f"APPROVAL_REQUIRED {lock}")
-            return
         if mode != "--install":
-            raise SystemExit("Run /dokimos:setup to prepare the plugin.")
+            print(_missing_runtime(mode, lock))
+            return
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
     require(root.resolve(strict=True) == root and check_path(root, True).st_uid == os.getuid())
     descriptor = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW)
