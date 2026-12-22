@@ -13,7 +13,7 @@ from dokimos.core.report import (
     read_report,
     record_event,
 )
-from dokimos.surface import _assertions, _qa
+from dokimos.surface import _qa
 
 
 def run(args: argparse.Namespace, database: Path) -> int:
@@ -22,7 +22,9 @@ def run(args: argparse.Namespace, database: Path) -> int:
     elif args.record is None:
         _show(args.run)
     elif isinstance(event := decode_record(args.record), Plan):
-        print(preview_plan(args.run, event, verify=partial(_assertions.verify, database)))
+        from dokimos.codemap import pwtest
+
+        print(preview_plan(args.run, event, verify=partial(pwtest.verify, database)))
     else:
         if batch := record_event(args.run, event, authority=_qa.authority(database)).batch:
             print(batch)

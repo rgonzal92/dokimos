@@ -1,0 +1,99 @@
+"""Read cited Existing Tests only while the saved map still describes them."""
+
+import os
+import sqlite3
+from collections.abc import Iterable
+from pathlib import Path
+
+import msgspec
+from blake3 import blake3
+
+from dokimos.core.config import WorkspaceConfig
+from dokimos.core.files import read_regular, regular_file
+from dokimos.core.sanitize import shown
+from dokimos.store.codemap_store import _base
+from dokimos.store.codemap_store._batch import FileStat, file_stat
+from dokimos.store.codemap_store._queries import check_workspace
+from dokimos.store.navigation import Spec, existing_tests
+
+
+class SpecCitation(msgspec.Struct, frozen=True):
+    """One test as a Context Packet cites it: `app:route`, `source:path`, line and short revision."""
+
+    page: str
+    file: str
+    line: int
+    revision: str
+
+
+def _site(conn: sqlite3.Connection, roots: dict[str, Path], cited: SpecCitation) -> Spec | None:
+    """Find the cited test on its Page in the saved map."""
+    app, _, route = cited.page.partition(":")
+    page = conn.execute("SELECT page_id FROM pages WHERE route_pattern=?", (route,)).fetchone()
+    if not page or app not in roots or len(cited.revision) != 16:
+        return None
+    for site in existing_tests(conn, page[0])[1]:
+        if site.title != "[withheld]" and (cited.file, cited.line, cited.revision) == (
+            f"{site.repo}:{site.file}",
+            site.line,
+            site.revision,
+        ):
+            return site
+    return None
+
+
+def _check_dependencies(conn: sqlite3.Connection, root: Path, site: Spec) -> None:
+    deps = _base.read_meta_json(conn, "test_extraction")["files"][site.repo][site.file][1]
+    if not isinstance(deps, dict) or len(deps) > 5:
+        raise ValueError
+    if not deps:
+        return
+    _, stats = _base.read_meta_json(conn, "source:stat:" + site.repo, schema=tuple[int, dict[str, FileStat]])
+    sql = "SELECT rel_path FROM indexed_files WHERE repo_id=? AND blake3_hash=? LIMIT 2"
+    for name, digest in deps.items():
+        if not isinstance(name, str) or not isinstance(digest, str):
+            raise ValueError
+        if not digest and not name.startswith("."):
+            continue
+        [(file,)] = conn.execute(sql, (site.repo, digest))
+        if Path(file).is_absolute():
+            raise ValueError
+        with regular_file(root / file) as fd:
+            if file_stat(os.fstat(fd)) != stats[file]:
+                raise ValueError
+
+
+def _read(conn: sqlite3.Connection, root: Path, site: Spec) -> str:
+    sql = """SELECT blake3_hash FROM indexed_files JOIN repos USING(repo_id)
+        WHERE repo_id=? AND rel_path=? AND repos.last_synced_ms IS NOT NULL"""
+    (digest,) = conn.execute(sql, (site.repo, site.file)).fetchone()
+    if Path(site.file).is_absolute() or shown(site.file) != site.file or not site.line:
+        raise ValueError
+    _check_dependencies(conn, root, site)
+    data = read_regular(root / site.file, limit=1024 * 1024, private=False)
+    if digest != blake3(data).hexdigest() or site.revision != digest[:16]:
+        raise ValueError
+    return data.decode("utf-8-sig")
+
+
+def read_fresh_specs(
+    conn: sqlite3.Connection, cfg: WorkspaceConfig, citations: Iterable[SpecCitation], *, max_files: int = 3
+) -> dict[SpecCitation, str]:
+    """Return the text of each cited test file that, with its imports, still matches the saved map.
+
+    Opens at most `max_files` files. Citations that are unknown, stale or over that cap are left out.
+    """
+    _, roots = check_workspace(conn, cfg)
+    texts: dict[str, str | None] = {}
+    fresh: dict[SpecCitation, str] = {}
+    for cited in citations:
+        if not (site := _site(conn, roots, cited)):
+            continue
+        if cited.file not in texts and len(texts) < max_files:
+            try:
+                texts[cited.file] = _read(conn, roots[site.repo], site)
+            except (OSError, ValueError, KeyError, TypeError, IndexError):
+                texts[cited.file] = None
+        if (text := texts.get(cited.file)) is not None:
+            fresh[cited] = text
+    return fresh

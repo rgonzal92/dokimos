@@ -221,7 +221,5 @@ def test_split_root_changed_before_its_second_read_is_detected(tmp_path: Path, c
         file.rename(tmp_path / "moved")
         if change == "linked":
             file.symlink_to("moved")
-    batch = store.SyncBatch(())
     with pytest.raises(store.MapChanged, match="Map inputs changed"):
-        files.finish(batch, "api", {})
-    assert not [s.name for f in batch.changes for s in f.symbols if s.kind == "resolver"]
+        files.finish()

@@ -3,7 +3,6 @@
 import json
 from contextlib import AbstractContextManager, closing
 from pathlib import Path
-from typing import Any
 
 import msgspec
 import pytest
@@ -365,18 +364,17 @@ def test_cross_source(
         patch.setattr(Path, "read_bytes", unexpected)
         answer = invoke("trace", "--setting", "license.panel")
         assert "api:Policy.cs:1" in answer and build in answer
-    with monkeypatch.context() as patch:
-        prior = store.prepare_sync
 
-        def changing(*args: Any, **kwargs: Any) -> store.SyncPlan:
-            # The record changes after sync read it and before sync saves it.
-            plan = prior(*args, **kwargs)
+    def changing(_root: Path, *args: str) -> None:
+        # Sync reads the history after it reads the record and before it saves the map.
+        if args[0] == "log":
             record.write_text(json.dumps(dict(data, reason="changed")))
-            return plan
 
-        patch.setattr(store, "prepare_sync", changing)
-        assert "Cannot complete" in invoke("map", "sync", "--full", status=1)
-        record.write_text(json.dumps(data))
+    cfg = load_config(spec)
+    with closing(db.connect(Path(".dokimos/state.db"))) as conn:
+        with pytest.raises(store.MapChanged, match="Map inputs changed"):
+            sync_repos(conn, cfg.repos, full=True, knowledge=cfg.knowledge, run_git=changing)
+    record.write_text(json.dumps(data))
     with db.snapshot(Path(".dokimos/state.db")) as reader:
         assert db.meta(reader, "knowledge:generation") == original
     answer = invoke("trace", "--setting", "license.panel")

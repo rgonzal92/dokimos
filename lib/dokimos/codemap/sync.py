@@ -3,9 +3,8 @@
 import os
 import sqlite3
 import stat
-import time
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -16,7 +15,6 @@ from dokimos.codemap import NON_CODE, _files, _git, csharp, pwtest, ts
 from dokimos.codemap._git import GitListingError as GitListingError
 from dokimos.codemap._git import GitRunner as GitRunner
 from dokimos.codemap._git import git as git
-from dokimos.codemap._modules import LazyModules
 from dokimos.core.config import KnowledgeInput, Repo
 from dokimos.core.files import regular_file
 from dokimos.core.models import Symbol
@@ -30,9 +28,8 @@ EXTRACTION_REVISION = 17
 _HISTORY = ("log", "--since=30 days ago", "--format=", "--name-only", "-z", "--relative", "--", ".")
 SKIP = _files.ALWAYS_SKIP | _files.BUILD_SKIP
 SUFFIXES = {".ts", ".tsx", ".js", ".jsx", ".cs", ".graphql", ".gql"}
-_TS_SUFFIXES = frozenset({".ts", ".tsx", ".js", ".jsx"})
+_TS_SUFFIXES = (".ts", ".tsx", ".js", ".jsx")
 ASSETS = {".json", ".svg", ".png"}
-_RACY_WINDOW_NS = 2_000_000_000
 _MAX_HELD_TEXT_BYTES = 4 * 1024 * 1024
 
 
@@ -120,44 +117,30 @@ def parse_file(path: str, role: str, source: str) -> tuple[list[Symbol], store.S
     return ts.extract_source(source), [], 0
 
 
-def _digest(
-    file: str,
-    current: store.FileStat,
-    previous: store.FileStat | None,
-    cutoff: int | None,
-    cached: str | None,
-) -> tuple[str, bytes | None]:
-    if cached and cutoff and current == previous and max(current[2:]) <= cutoff:
-        return cached, None
-    with open(file, "rb") as stream:
-        data = stream.read()
-    return blake3(data).hexdigest(), data
-
-
-def _inclusion(source: str, unsupported: Counter[tuple[str, str]]) -> Callable[[str], bool]:
+def _inclusion(unsupported: Counter[str]) -> Callable[[str], bool]:
     def include(name: str) -> bool:
         if _supported(name):
             return True
-        unsupported[source, "generated" if _generated(name) else _extension(name)] += 1
+        unsupported["generated" if _generated(name) else _extension(name)] += 1
         return False
 
     return include
 
 
-def _scan_repo(
-    root: Path, raw: str | None, repo: Repo, unsupported: Counter[tuple[str, str]]
+def _list_files(
+    root: Path, raw: str | None, role: str, unsupported: Counter[str]
 ) -> Iterator[tuple[str, str, os.stat_result]]:
     """Yield map inputs, then count the source files left out because they sit in build folders."""
-    include = _inclusion(repo.id, unsupported)
+    include = _inclusion(unsupported)
     count, partial = 0, False
     if raw is None:
         folders: list[tuple[str, str]] = []
         yield from _files.walk(str(root), include, folders)
-        count, partial = _files.count_sources(folders, lambda path: _source(path, repo.role))
+        count, partial = _files.count_sources(folders, lambda path: _source(path, role))
     else:
         yield from _scan(root, raw, include)
         names = sorted(
-            {path for path in raw.split("\0") if _files.in_build_folder(path) and _source(path, repo.role)}
+            {path for path in raw.split("\0") if _files.in_build_folder(path) and _source(path, role)}
         )
         partial = len(names) > _files.BUILD_ENTRIES
         try:
@@ -166,7 +149,7 @@ def _scan_repo(
         except OSError:
             partial = True
     if count or partial:
-        unsupported[repo.id, "build_folders_partial" if partial else "build_folders"] = count
+        unsupported["build_folders_partial" if partial else "build_folders"] = count
 
 
 def _config(file: str, info: os.stat_result) -> bytes:
@@ -176,59 +159,190 @@ def _config(file: str, info: os.stat_result) -> bytes:
         return stream.read(262145)
 
 
-def _history(
-    plan: store.SyncPlan, resolved: list[tuple[Repo, Path]], git_fn: GitRunner
-) -> store.GitHistory | None:
-    """Read recent changes, or return None to keep the saved ones."""
-    cursor, batch = plan.cursor, plan.batch
+class _Source:
+    """Read one source and extract only the files that changed since the last sync."""
+
+    def __init__(self, repo: Repo, state: store.RepoState, cursor: store.SyncCursor) -> None:
+        self.root, self.repo = Path(state.root), repo
+        self.baseline = store.RepoBaseline(cursor, repo.id, state)
+        self.unsupported: Counter[str] = Counter()
+        self.scan = store.RepoScan(repo.id, state, self.baseline, unsupported=self.unsupported)
+        self.versions: dict[str, store.FileStat] = {}
+        self.settings: dict[str, bytes] = {}
+        self.assets: set[str] = set()
+        self.specs: dict[str, store.SpecStats | None] = {}
+        self.csharp = csharp.Sources(self.root, self.baseline.csharp())
+        self.unchanged: list[str] = []
+        self.texts: dict[str, str | None] = {}
+        self.held = 0
+        self.probes: dict[str, bool] = {}
+
+    def read(self, tracked: str | None) -> store.RepoScan:
+        for path, file, info in _list_files(self.root, tracked, self.repo.role, self.unsupported):
+            self.versions[file] = store.file_stat(info)
+            if os.path.splitext(path)[1] in ASSETS:
+                self._setting(path, file, info)
+            elif (test := _test(path, self.repo.role)) and _withheld(path):
+                self.scan.withheld_tests += 1
+            else:
+                self._file(path, file, info, test)
+        self.scan.csharp, changed = self.csharp.finish()
+        for path, symbols in changed.items():
+            self._change(path, symbols)
+        self._tests()
+        self._modules()
+        return self.scan
+
+    def _change(
+        self, path: str, symbols: list[Symbol], seeds: store.Seeds | None = None, module: str | None = None
+    ) -> None:
+        digest, lang = self.scan.files[path], os.path.splitext(path)[1][1:]
+        entry = store.FileExtract(self.repo.id, path, digest, lang, symbols, seeds or [], module)
+        self.scan.changes.append(entry)
+
+    def _setting(self, path: str, file: str, info: os.stat_result) -> None:
+        if not ts.config_file(path, frames=True):
+            self.assets.add(path)
+            self.scan.configs.append((path, "asset"))
+            return
+        data = _config(file, info)
+        self.scan.configs.append((path, blake3(data).hexdigest()))
+        self.settings[path] = data if len(data) <= 262144 else b""
+
+    def _file(self, path: str, file: str, info: os.stat_result, test: bool) -> None:
+        saved, current = self.baseline.check(path, info, test=test)
+        digest, data = saved, b""
+        if not current:
+            with open(file, "rb") as stream:
+                data = stream.read()
+            digest = blake3(data).hexdigest()
+        same = digest == saved
+        self.scan.files[path] = digest
+        if test:
+            self.specs[path] = self.baseline.tests[path] if same else None
+        elif path.endswith(".cs"):
+            self.csharp.add(path, digest, None if same else data)
+        elif path.endswith(_TS_SUFFIXES):
+            if same:
+                self.unchanged.append(path)
+            else:
+                self.held += len(data)
+                fits = self.held <= _MAX_HELD_TEXT_BYTES
+                self.texts[path] = data.decode("utf-8-sig", errors="replace") if fits else None
+        elif not same:
+            symbols, _, _ = parse_file(path, self.repo.role, data.decode("utf-8-sig", errors="replace"))
+            self._change(path, symbols)
+
+    def _tests(self) -> None:
+        digests = {p: d for p, d in self.scan.files.items() if p.endswith(_TS_SUFFIXES)}
+        for path, stats, seeds, problem, broken in pwtest.analyze(
+            self.specs, digests, self.settings, self.root
+        ):
+            self.scan.limitations[path] = problem, broken
+            self.scan.test_files[path] = stats
+            if seeds is not None:
+                self._change(path, [], seeds)
+
+    def _present(self, candidate: str) -> bool:
+        path = Path(candidate)
+        if path.suffix not in _TS_SUFFIXES or SKIP.intersection(path.parts):
+            return False
+        if candidate not in self.probes:
+            self.probes[candidate] = _present(self.root / path)
+        return self.probes[candidate]
+
+    def _text(self, path: str) -> str:
+        if (text := self.texts.get(path)) is not None:
+            return text
+        data = _files.read_again(self.root / path, self.scan.files[path])
+        return data.decode("utf-8-sig", errors="replace")
+
+    def _same_environment(self) -> bool:
+        """Record the inputs that decide how imports resolve, and compare them with the saved ones."""
+        inputs = db.fingerprint(self.scan.configs), len(self.texts) + len(self.unchanged)
+        self.scan.ts_env = *inputs, self.probes
+        if not (saved := self.baseline.ts_env) or saved[:2] != inputs:
+            return False
+        self.probes.update((path, _present(self.root / path)) for path in saved[2])
+        return self.probes == saved[2]
+
+    def _modules(self) -> None:
+        same_env = self._same_environment()
+        if same_env and not self.texts:
+            return
+        cached = self.baseline.modules(ts.Module)
+        missing = [path for path in self.unchanged if path not in cached]
+        self.texts.update(dict.fromkeys(missing))
+        extracted = ts.analyze_repo(
+            self.texts,
+            [path for path in self.unchanged if path in cached],
+            self.settings,
+            self.assets,
+            cached,
+            self._text,
+            self._present,
+            same_env=same_env and not missing,
+        )
+        for path in extracted.reused & extracted.updated:
+            self.scan.module_updates[path] = msgspec.json.encode(extracted.interfaces[path]).decode()
+        self.scan.limitations.update(extracted.limitations)
+        for path, symbols in extracted.symbols.items():
+            module = msgspec.json.encode(extracted.interfaces[path]).decode()
+            self._change(path, symbols, module=module)
+
+
+def _read_source(
+    repo: Repo, state: store.RepoState, tracked: str | None, cursor: store.SyncCursor
+) -> tuple[store.RepoScan, dict[str, store.FileStat]]:
+    """Keep only the scan, so no source text or parsed file outlives its source."""
+    source = _Source(repo, state, cursor)
+    return source.read(tracked), source.versions
+
+
+def _list_repo(
+    repo: Repo, root: Path, prior: store.RepoState | None, git_fn: GitRunner
+) -> tuple[store.RepoState, str | None]:
+    """Reserve a null head for non-Git roots. A listed tree without a commit uses an empty head."""
+    was_git = prior is not None and prior.root == str(root) and prior.head_sha is not None
+    head = git_fn(root, "rev-parse", "HEAD")
+    tracked = _git.inputs(root, git_fn, known_git=was_git or head is not None)
+    if tracked is not None and head is None:
+        head = ""
+    return store.RepoState(str(root), repo.role, head), tracked
+
+
+def _history(scans: Sequence[store.RepoScan], git_fn: GitRunner) -> store.GitHistory:
     churn: Counter[tuple[str, str]] = Counter()
-    states = dict.fromkeys(batch.updated_repos.keys() - batch.file_stats.keys(), "unavailable")
-    if not plan.refresh or not (
-        batch.full
-        or cursor.upgrade
-        or not cursor.test_revision_ok
-        or batch.updated_repos != cursor.previous_repos
-        or cursor.history_state == "unrecorded"
-        or not cursor.has_churn
-    ):
-        return None
-    logs = _parallel_map(resolved, lambda item: git_fn(item[1], *_HISTORY))
-    for (repo, _), log in zip(resolved, logs, strict=True):
-        key = repo.id
-        if log is None:
-            states[key] = "unavailable"
-            continue
-        paths = [p for p in log.split("\0") if p]
-        states[key] = "available" if paths else "empty"
-        churn.update((key, p) for p in paths if p in batch.file_stats[key][1])
+    states = {s.repo: "unavailable" for s in scans}
+    online = [s for s in scans if not s.state.offline]
+    logs = _parallel_map(online, lambda scan: git_fn(Path(scan.state.root), *_HISTORY))
+    for scan, log in zip(online, logs, strict=True):
+        if log is not None:
+            paths = [p for p in log.split("\0") if p]
+            states[scan.repo] = "available" if paths else "empty"
+            churn.update((scan.repo, p) for p in paths if p in scan.files)
     return store.GitHistory(churn, states)
 
 
-def _queue_modules(
-    batch: store.SyncBatch,
-    repo: str,
-    extracted: ts.RepoExtraction,
-    cached: LazyModules,
-    digests: dict[str, str],
-    legacy: bool,
-) -> set[str]:
-    """Hand one source's facts to the batch and return the reused paths, so nothing else keeps them alive."""
-    batch.reused += len(extracted.reused)
-    for path in extracted.reused:
-        if path in extracted.updated or (legacy and path in extracted.interfaces):
-            batch.module_updates[repo, path] = msgspec.json.encode(extracted.interfaces[path]).decode()
-    for path, symbols in extracted.symbols.items():
-        batch.limitations[repo, path] = extracted.limitations[path]
-        mod = extracted.interfaces[path]
-        prior = cached.get(path)
-        if mod.aliases or mod.errors or (prior and (prior.aliases or prior.errors)):
-            batch.delta_alias_clean = False
-        module_json = msgspec.json.encode(mod).decode()
-        lang = os.path.splitext(path)[1][1:]
-        batch.changes.append(
-            store.FileExtract(repo, path, digests[path], lang, symbols, module_json=module_json)
-        )
-    return extracted.reused
+def _inputs_changed(
+    scans: Sequence[store.RepoScan], versions: dict[str, store.FileStat], git_fn: GitRunner
+) -> bool:
+    """Compare the files with what the scan read, after the slow parse and history pass."""
+
+    def stats(scan: store.RepoScan) -> dict[str, store.FileStat]:
+        root = Path(scan.state.root)
+        tracked = _git.inputs(root, git_fn, known_git=scan.state.head_sha is not None)
+        return {file: store.file_stat(info) for _, file, info in _scan(root, tracked)}
+
+    current: dict[str, store.FileStat] = {}
+    for part in _parallel_map([s for s in scans if not s.state.offline], stats):
+        current.update(part)
+    return current != versions or any(
+        _present(Path(s.state.root) / path) != found
+        for s in scans
+        if s.ts_env
+        for path, found in s.ts_env[2].items()
+    )
 
 
 def sync_repos(
@@ -238,248 +352,26 @@ def sync_repos(
     knowledge: tuple[KnowledgeInput, ...] = (),
     *,
     run_git: GitRunner | None = None,
-    now: Callable[[], int] | None = None,
     env: store.WorkspaceEnv = store.DEFAULT_ENV,
 ) -> SyncResult:
-    git_fn = git if run_git is None else run_git
-    cursor = store.load_sync_cursor(conn, full=full, extraction_revision=EXTRACTION_REVISION)
-    legacy_interfaces: dict[str, dict[str, ts.Module]] | None = None
-
-    def get_legacy_interfaces() -> dict[str, dict[str, ts.Module]]:
-        nonlocal legacy_interfaces
-        if legacy_interfaces is None:
-            raw = store.load_legacy_interfaces_raw(conn) if cursor.legacy_interfaces else ""
-            legacy_interfaces = msgspec.json.decode(raw, type=dict[str, dict[str, ts.Module]]) if raw else {}
-        return legacy_interfaces
-
-    def repo_modules(repo_id: str) -> LazyModules:
-        paths = cursor.ts_module_paths.get(repo_id, set())
-        if not paths and cursor.legacy_interfaces:
-            return LazyModules(conn, repo_id, set(), get_legacy_interfaces().get(repo_id, {}))
-        return LazyModules(conn, repo_id, paths)
-
-    old = dict(cursor.old_files)
-    versions: dict[str, store.FileStat] = {}
-    probes: dict[Path, bool] = {}
-    withheld_tests = 0
-    unsupported: Counter[tuple[str, str]] = Counter()
-    batch = store.SyncBatch(repos, knowledge, full)
-    legacy_backfill: list[str] = []
+    git_fn = run_git or git
+    cursor = store.open_sync(conn, full=full, extraction_revision=EXTRACTION_REVISION, env=env)
+    previous = cursor.previous_repos
     roots = _git.roots(repos)
-
-    def _available() -> list[tuple[Repo, Path]]:
-        for repo, (root, identity) in roots.items():
-            if not identity:
-                prior = cursor.previous_repos.get(repo.id)
-                batch.updated_repos[repo.id] = store.RepoState.missing(root, repo.role, prior)
-        return [(repo, path) for repo, (path, identity) in roots.items() if identity]
-
-    resolved = _available()
-
-    def _repo_git(item: tuple[Repo, Path]) -> tuple[str | None, str | None]:
-        """Reserve a null head for non-Git roots. A listed tree without a commit uses an empty head."""
-        repo, root = item
-        prior = cursor.previous_repos.get(repo.id)
-        was_git = prior is not None and prior.root == str(root) and prior.head_sha is not None
-        head = git_fn(root, "rev-parse", "HEAD")
-        tracked = _git.inputs(root, git_fn, known_git=was_git or head is not None)
-        if tracked is not None and head is None:
-            head = ""
-        return head, tracked
-
-    for (repo, root), (head_sha, tracked) in zip(resolved, _parallel_map(resolved, _repo_git), strict=True):
-        state = store.RepoState(str(root), repo.role, head_sha)
-        batch.updated_repos[repo.id] = state
-        prior = cursor.previous_repos.get(repo.id)
-        same_repo = prior is not None and (prior.root, prior.role) == (state.root, state.role)
-        cached_meta = cursor.ts_cache.get(repo.id) if not full and not cursor.upgrade and same_repo else None
-        repo_cached: LazyModules | None = None
-        if cached_meta is None:
-            repo_cached = repo_modules(repo.id)
-        scan_start_ns = time.time_ns()
-        prev_stat_entry = cursor.file_stats.get(repo.id) if not full and same_repo else None
-        prev_stats = prev_stat_entry[1] if prev_stat_entry else {}
-        prev_cutoff = (
-            prev_stat_entry[0] - _RACY_WINDOW_NS
-            if prev_stat_entry and prev_stat_entry[0] <= scan_start_ns
-            else None
-        )
-        prev_test_files = cursor.test_files.get(repo.id, {})
-        repo_stats: dict[str, store.FileStat] = {}
-        settings: dict[str, bytes] = {}
-        repo_configs: list[tuple[str, str]] = []
-        assets: set[str] = set()
-        ts_changed: dict[str, str | None] = {}
-        held = 0
-        ts_unchanged: list[str] = []
-        ts_digests: dict[str, str] = {}
-        specs: dict[str, store.SpecStats | None] = {}
-
-        cs_files = csharp.Sources(root, store.csharp_index(conn, repo.id))
-        for path, file, info in _scan_repo(root, tracked, repo, unsupported):
-            cur_stat = (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-            versions[file] = cur_stat
-            ext = os.path.splitext(path)[1]
-            if ext in ASSETS and not ts.config_file(path, frames=True):
-                assets.add(path)
-                batch.configs.append((repo.id, path, "asset"))
-                repo_configs.append((path, "asset"))
-                continue
-            if ext == ".json":
-                data = _config(file, info)
-                cfg_digest = blake3(data).hexdigest()
-                batch.configs.append((repo.id, path, cfg_digest))
-                repo_configs.append((path, cfg_digest))
-                settings[path] = data if len(data) <= 262144 else b""
-                continue
-            test = _test(path, repo.role)
-            if test and _withheld(path):
-                withheld_tests += 1
-                continue
-            repo_stats[path] = cur_stat
-            can_reuse = (
-                not full
-                and (test or not cursor.upgrade)
-                and same_repo
-                and (not test or path in prev_test_files)
-            )
-            cached = old.get((repo.id, path)) if can_reuse else None
-            digest, file_data = _digest(file, cur_stat, prev_stats.get(path), prev_cutoff, cached)
-            same = digest == cached
-            batch.manifest.append((repo.id, path, digest))
-            if test:
-                specs[path] = prev_test_files[path] if same else None
-                ts_digests[path] = digest
-                continue
-            if ext == ".cs":
-                cs_files.add(path, digest, None if same else file_data)
-                continue
-            if ext in _TS_SUFFIXES:
-                ts_digests[path] = digest
-                if same and (cached_meta is not None or (repo_cached is not None and path in repo_cached)):
-                    ts_unchanged.append(path)
-                else:
-                    ts_changed[path] = None
-                    if file_data is not None and (held := held + len(file_data)) <= _MAX_HELD_TEXT_BYTES:
-                        ts_changed[path] = file_data.decode("utf-8-sig", errors="replace")
-                continue
-            if same:
-                del old[repo.id, path]
-                batch.reused += 1
-                continue
-            if file_data is None:
-                with open(file, "rb") as stream:
-                    file_data = stream.read()
-            symbols, _, _ = parse_file(path, repo.role, file_data.decode("utf-8-sig", errors="replace"))
-            batch.changes.append(store.FileExtract(repo.id, path, digest, ext[1:], symbols))
-        cs_files.finish(batch, repo.id, old)
-        for spec in pwtest.sync(batch, repo.id, specs, ts_digests, settings, root):
-            del old[repo.id, spec]
-        batch.file_stats[repo.id] = (scan_start_ns, repo_stats)
-
-        repo_probes: dict[str, bool] = {}
-
-        def excluded(candidate: str, base: Path = root, recorded: dict[str, bool] = repo_probes) -> bool:
-            path_obj = Path(candidate)
-            if path_obj.suffix not in _TS_SUFFIXES or SKIP.intersection(path_obj.parts):
-                return False
-            target = base / path_obj
-            if target not in probes:
-                probes[target] = _present(target)
-            recorded[candidate] = probes[target]
-            return probes[target]
-
-        def read_source(
-            p: str,
-            base: Path = root,
-            digests: dict[str, str] = ts_digests,
-            texts: dict[str, str | None] = ts_changed,
-        ) -> str:
-            if (text := texts.get(p)) is not None:
-                return text
-            return _files.read_again(base / p, digests[p]).decode("utf-8-sig", errors="replace")
-
-        cfg_fp = db.fingerprint(repo_configs)
-        same_env = False
-        if cached_meta is not None:
-            saved_fp, saved_ts_count, saved_probes = cached_meta
-            if cfg_fp == saved_fp and len(ts_digests) == saved_ts_count:
-                probes_ok = True
-                for cand, was_present in saved_probes.items():
-                    target = root / cand
-                    now_present = _present(target)
-                    probes[target] = now_present
-                    repo_probes[cand] = now_present
-                    if now_present != was_present:
-                        probes_ok = False
-                same_env = probes_ok
-
-        if same_env and not ts_changed:
-            for path in ts_unchanged:
-                del old[repo.id, path]
-                batch.reused += 1
-            batch.ts_cache[repo.id] = (cfg_fp, len(ts_digests), repo_probes)
-            if cursor.legacy_interfaces and ts_unchanged:
-                legacy_backfill.append(repo.id)
-            continue
-
-        if repo_cached is None:
-            repo_cached = repo_modules(repo.id)
-            still_unchanged: list[str] = []
-            for path in ts_unchanged:
-                if path in repo_cached:
-                    still_unchanged.append(path)
-                else:
-                    ts_changed[path] = None
-                    same_env = False
-            ts_unchanged = still_unchanged
-
-        reused = _queue_modules(
-            batch,
-            repo.id,
-            ts.analyze_repo(
-                ts_changed,
-                ts_unchanged,
-                settings,
-                assets,
-                repo_cached,
-                read_source,
-                excluded,
-                same_env=same_env,
-            ),
-            repo_cached,
-            ts_digests,
-            cursor.legacy_interfaces,
-        )
-        for path in reused:
-            del old[repo.id, path]
-        batch.ts_cache[repo.id] = (cfg_fp, len(ts_digests), repo_probes)
-    batch.probes = sorted(str(file) for file, present in probes.items() if present)
-    batch.deleted_files = tuple(old)
-    plan = store.prepare_sync(conn, cursor, batch, env=env)
-    history = _history(plan, resolved, git_fn)
-    if plan.refresh:
-        for repo_id in legacy_backfill:
-            for path, mod in get_legacy_interfaces().get(repo_id, {}).items():
-                batch.module_updates[repo_id, path] = msgspec.json.encode(mod).decode()
-
-        # Check inputs after the slow parse/history pass and serialize competing publications.
-        def _scan_versions(state: store.RepoState) -> dict[str, store.FileStat]:
-            root = Path(state.root)
-            tracked = _git.inputs(root, git_fn, known_git=state.head_sha is not None)
-            return {
-                file: (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-                for _, file, info in _scan(root, tracked)
-            }
-
-        current: dict[str, store.FileStat] = {}
-        for part in _parallel_map([s for s in batch.updated_repos.values() if not s.offline], _scan_versions):
-            current.update(part)
-        if current != versions or any(_present(p) != present for p, present in probes.items()):
-            raise MapChanged("Map inputs changed")
-    if roots != _git.roots(repos):
+    scans = [
+        store.RepoScan(repo.id, store.RepoState.missing(root, repo.role, previous.get(repo.id)))
+        for repo, (root, identity) in roots.items()
+        if not identity
+    ]
+    online = [(repo, root) for repo, (root, identity) in roots.items() if identity]
+    listings = _parallel_map(online, lambda item: _list_repo(*item, previous.get(item[0].id), git_fn))
+    versions: dict[str, store.FileStat] = {}
+    for (repo, _), (state, tracked) in zip(online, listings, strict=True):
+        scan, seen = _read_source(repo, state, tracked, cursor)
+        scans.append(scan)
+        versions.update(seen)
+    plan = store.prepare_sync(cursor, repos, scans, knowledge=knowledge)
+    history = _history(scans, git_fn) if plan.needs_history else None
+    if (plan.refresh and _inputs_changed(scans, versions, git_fn)) or roots != _git.roots(repos):
         raise MapChanged("Map inputs changed")
-    result = store.commit_sync(conn, plan, history, now=now, env=env)
-    return msgspec.structs.replace(
-        result, withheld_tests=withheld_tests, unsupported=dict(unsupported), test_gaps=pwtest.gaps(batch)
-    )
+    return store.commit_sync(plan, history)

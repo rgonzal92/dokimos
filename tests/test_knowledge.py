@@ -1260,12 +1260,11 @@ def test_trace_retains_facts_before_only_relevant_declarations(
 
 def test_failed_sync_rolls_back_sample_index(tmp_path: Path) -> None:
     cfg = workspace(tmp_path)
-
-    def fail() -> int:
-        raise RuntimeError("sync interrupted")
-
     with closing(db.connect(tmp_path / "state.db")) as conn:
         before = conn.execute("PRAGMA schema_version").fetchone()[0]
-        with pytest.raises(RuntimeError, match="sync interrupted"):
-            sync_repos(conn, cfg.repos, now=fail)
+        # Fail on the last value a sync saves, after the index is created.
+        conn.execute("""CREATE TEMP TRIGGER fail BEFORE INSERT ON meta WHEN NEW.key='test_extraction'
+                        BEGIN SELECT RAISE(ABORT, 'sync interrupted'); END""")
+        with pytest.raises(sqlite3.IntegrityError, match="sync interrupted"):
+            sync_repos(conn, cfg.repos)
         assert conn.execute("PRAGMA schema_version").fetchone()[0] == before
