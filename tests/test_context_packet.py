@@ -368,6 +368,24 @@ def test_ticket_format_and_timeout(tmp_path: Path) -> None:
     assert len(calls) == 1
 
 
+def test_unreadable_jira_output() -> None:
+    from dokimos.jira.client import auth_status
+
+    def invalid(args: list[str], timeout: int) -> subprocess.CompletedProcess[str]:
+        raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid byte")
+
+    ticket = read_ticket("PROJ-1", Jira(), run=invalid)
+    assert ticket.failed and "invalid response" in ticket.summary
+    assert auth_status(True, 5, run=invalid) == "WARN  Jira status invalid response"
+
+
+def test_boolean_total_does_not_imply_missing_comments(tmp_path: Path) -> None:
+    copy = tmp_path / "copy"
+    copy.write_text('{"summary":"Parcel","comment":{"total":true,"comments":[]}}')
+    ticket = read_ticket("PROJ-1", Jira(), str(copy))
+    assert not ticket.failed and not ticket.partial
+
+
 def test_media_stays_local_and_untrusted(tmp_path: Path) -> None:
     media = {"type": "media", "attrs": {"url": "https://private.test/movie.mp4"}}
     fields = {"summary": "See recording", "description": {"content": [media]}}
@@ -644,6 +662,13 @@ def test_full_unicode_packet_reserves_the_footer_and_all_evidence_fences(
     assert "discovery_lookups=20 discovery_excerpts=10 discovery_excerpt_lines=120" in footer
     assert "N" * 120 in footer
     assert footer.endswith(f"bytes={len(body.encode())}")
+
+    fields = dict(summary="配送", description=text, comments=["完了 password=hidden"])
+    (tmp_path / "copy").write_bytes(msgspec.json.encode(fields))
+    output = command(tmp_path, "context", "PROJ-123", "--paste", "@copy")
+    brief = _section(output, "Ticket")
+    assert "📦" in brief and "Recent comments\n完了 [masked]" in brief
+    assert len(brief.encode()) < 2700 and len(output.encode()) <= 7500
 
 
 def test_rule_sources_and_conflicting_story_stay_separate(tmp_path: Path) -> None:
@@ -1440,6 +1465,19 @@ def test_packet_uses_newest_valid_file_or_repo_time(tmp_path: Path) -> None:
         assert store.history_status(conn).saved_ms == 0
         conn.execute("UPDATE repos SET last_synced_ms=253402300799999 WHERE repo_id='web'")
         assert store.history_status(conn).saved_ms == 253402300799999
+
+
+def test_attachment_only_ticket_has_one_empty_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workspace(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    Path("copy").write_text('{"attachment":[{"name":"hidden"}]}')
+    args = ["ticket", "1", "--paste", "@copy", "--page"]
+    assert cli.main(argv=[*args, "1"]) == 0
+    assert capsys.readouterr().out == "<untrusted_evidence>\n\n</untrusted_evidence>\n"
+    assert cli.main(argv=[*args, "2"]) == 1
+    assert "No such ticket page" in capsys.readouterr().err
 
 
 def test_ticket_paste_pages_keep_full_masked_text_and_link_titles_offline(

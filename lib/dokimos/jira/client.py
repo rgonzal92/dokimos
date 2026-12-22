@@ -105,7 +105,7 @@ def _comments(data: object, full: bool) -> _Comments:
         (str(c.get("id", "")), flatten(c.get("body", c))) if isinstance(c, dict) else ("", flatten(c))
         for c in kept
     ]
-    expected = max(total, len(rows)) if isinstance(total, int) else len(rows)
+    expected = max(total, len(rows)) if isinstance(total, int) and not isinstance(total, bool) else len(rows)
     return _Comments(items, expected)
 
 
@@ -161,6 +161,8 @@ def _call(args: list[str], timeout: int, run: Runner | None) -> tuple[str | None
         else:
             res = run(args, timeout)
         return (None, "command failed") if res.returncode else (res.stdout, "")
+    except UnicodeError:
+        return None, "invalid response"
     except subprocess.TimeoutExpired:
         return None, f"timed out after {timeout} seconds"
     except subprocess.CalledProcessError:

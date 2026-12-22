@@ -51,6 +51,36 @@ def test_application_origins() -> None:
     assert not extra.allowed("ftp://cdn.example.test/a.js")
 
 
+@pytest.mark.parametrize(("scheme", "port"), [("https", 443), ("http", 80)])
+def test_host_rules_recognize_omitted_default_ports(scheme: str, port: int) -> None:
+    app = App("https://app.example.test", (f"cdn.invalid:{port}",), (f"login.invalid:{port}",))
+    for suffix in ("", f":{port}"):
+        sign_in = f"{scheme}://login.invalid{suffix}"
+        assert app.signing_in(sign_in) and app.sign_in_url(sign_in) and not app.allowed(sign_in)
+        assert app.allowed(f"{scheme}://cdn.invalid{suffix}")
+        assert app.sign_in_url(f"{scheme}://cdn.invalid{suffix}/login")
+    assert not app.signing_in(f"{scheme}://login.invalid:8443")
+    assert not app.allowed(f"{scheme}://cdn.invalid:8443")
+    with pytest.raises(ValueError, match="auth_hosts"):
+        App(f"{scheme}://app.invalid", auth_hosts=(f"app.invalid:{port}",))
+
+
+def test_invalid_sign_in_addresses_are_ignored() -> None:
+    for url in (
+        "https://[invalid",
+        "https://login.example.test:invalid",
+        "https://login.example.test:65536",
+        "https://login.example.test:0",
+        "https://login.example.test:",
+        "https://user@login.example.test/",
+        "https://login.example.test/\n",
+        "https://app.example.test:invalid/login",
+    ):
+        assert not APP.signing_in(url)
+        assert not APP.sign_in_url(url)
+        assert not APP.allowed(url)
+
+
 @pytest.mark.asyncio
 async def test_login_route_detection() -> None:
     async def check(final_url: str) -> str:

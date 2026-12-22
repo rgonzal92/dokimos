@@ -88,8 +88,8 @@
   "lines": 65
  },
  "lib/dokimos/surface/cli.py::main": {
-  "complexity": 20,
-  "lines": 66
+  "complexity": 18,
+  "lines": 63
  },
  "lib/dokimos/surface/map_report.py::unresolved_report": {
   "complexity": 11

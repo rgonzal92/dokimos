@@ -546,19 +546,16 @@ def test_local_workspace_without_git(tmp_path: Path, monkeypatch: pytest.MonkeyP
     output = invoke("init")
     assert "Git unavailable" in output and "Git excludes" not in output
     assert "No findings" in invoke("finding", "list")
-    assert "between 100 and 599" in invoke(
-        "finding",
-        "add",
-        "--route",
-        "/",
-        "--title",
-        "Missing",
-        "--symptom",
-        "Blank",
-        "--http-status",
-        "999999999999999999999",
-        code=2,
-    )
+
+
+def test_finding_http_status_does_not_echo_bad_input(workspace: Path) -> None:
+    invoke("init")
+    args = ["finding", "add", "--route", "/", "--title", "Missing", "--symptom", "Blank", "--http-status"]
+    for value in ("secret-token", "99", "600", "999999999999999999999"):
+        error = invoke(*args, value, code=2)
+        assert "between 100 and 599" in error and "secret-token" not in error
+    key = invoke(*args, "200").strip()
+    assert "200" in invoke("finding", "show", key)
 
 
 def test_invalid_database_is_preserved(workspace: Path) -> None:
@@ -889,6 +886,7 @@ def debrief_check(draft: str, folder: Path) -> tuple[int, str]:
             "Provide separate fault.independent_evidence or use category unknown.",
             0,
         ),
+        ("Review jira.allow and knowledge.allow", 0),
         ("moss.invalid", 1),
         ("https://reed.invalid/wisp", 1),
         ("/home/fir/draft", 1),

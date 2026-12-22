@@ -22,6 +22,8 @@ _FILES = frozenset(
         ".dokimos/config.toml",
         "counted.allow",
         "effects.allow",
+        "jira.allow",
+        "knowledge.allow",
         "report.jsonl",
         "tsconfig.json",
         "jsconfig.json",

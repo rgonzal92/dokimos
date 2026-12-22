@@ -25,6 +25,16 @@ def _page_number(text: str) -> int:
         raise argparse.ArgumentTypeError("expected a positive result page number") from None
 
 
+def _http_status(text: str) -> int:
+    try:
+        status = int(text)
+    except ValueError:
+        status = 0
+    if not 100 <= status <= 599:
+        raise argparse.ArgumentTypeError("must be between 100 and 599")
+    return status
+
+
 def configure(actions: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     add = actions.add_parser("add", help="Record a finding or update its last sighting")
     for field in ("route", "title", "symptom"):
@@ -32,7 +42,7 @@ def configure(actions: argparse._SubParsersAction[argparse.ArgumentParser]) -> N
     add.add_argument("--severity", default="medium")
     add.add_argument("--ticket", dest="ticket_key")
     add.add_argument("--endpoint")
-    add.add_argument("--http-status", type=int)
+    add.add_argument("--http-status", type=_http_status)
     add.add_argument("--screenshot", dest="screenshot_path")
     add.add_argument("--batch", help="Final browser batch of a confirmed failure")
     add.add_argument("--trigger", default="")
