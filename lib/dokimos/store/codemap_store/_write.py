@@ -11,7 +11,7 @@ from dokimos.store import db
 from dokimos.store import navigation as nav
 from dokimos.store.codemap_store import _base, _sources
 from dokimos.store.codemap_store._batch import FileExtract, GitHistory
-from dokimos.store.codemap_store._cursor import SyncPlan, legacy_modules
+from dokimos.store.codemap_store._cursor import SyncPlan
 from dokimos.store.codemap_store._linking import link
 
 _TERMS = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[A-Za-z])(?=\d)|[_/.-]")
@@ -132,7 +132,6 @@ def _small_edit(plan: SyncPlan, prior: tuple[str, str]) -> bool:
     return bool(
         not cursor.full
         and not cursor.upgrade
-        and not cursor.legacy_interfaces
         and cursor.test_revision_ok
         and changed
         and not any(s.module_updates for s in plan.scans)
@@ -249,9 +248,6 @@ def _rebuild(conn: sqlite3.Connection, plan: SyncPlan, saved: int, history: GitH
     if not full:
         conn.executemany("DELETE FROM indexed_files WHERE repo_id=? AND rel_path=?", plan.deleted_files)
     update = "UPDATE indexed_files SET module_json=? WHERE repo_id=? AND rel_path=?"
-    if plan.cursor.legacy_interfaces:
-        for repo, modules in legacy_modules(conn).items():
-            conn.executemany(update, ((bytes(raw).decode(), repo, path) for path, raw in modules.items()))
     for scan in plan.scans:
         for change in scan.changes:
             _index_file(conn, change, saved)
