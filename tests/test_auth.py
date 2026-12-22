@@ -184,7 +184,9 @@ def test_offline_cli() -> None:
     assert not (personal_storage(create=True) / "profiles").exists()
     opened, driver = _fail_if_opened()
     with auth.profile(CFG, True) as path:
-        check("BUSY. Dokimos profile is in use")
+        check("BUSY. Dokimos profile is in use. If this session's Info-only Check shows profile=owned")
+        ours, _, other = auth.offline_status(CFG).partition(", this session holds it. ")
+        assert ours and other == "Otherwise ask its owner to release it."
         assert not auth.control("login", CFG, live=False, driver=driver).ok
         assert not auth.control("status", CFG, live=True, driver=driver).ok
         assert not opened
