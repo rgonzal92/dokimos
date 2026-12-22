@@ -5,6 +5,7 @@ import re
 import signal
 import time
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 import msgspec
@@ -20,7 +21,7 @@ from synthetic_app import snapshot_id_of
 
 pytestmark = pytest.mark.asyncio
 # All tool definitions share one budget, so a new tool must fit beside the others.
-TOOL_BUDGET = 1800
+TOOL_BUDGET = 1860
 
 
 def check_usage(text: str) -> str:
@@ -278,6 +279,10 @@ async def test_bad_messages_and_recovery(tmp_path: Path) -> None:
             ("browser_act", {"steps": [click, {"op": "eval", "expression": "private"}]}),
             ("browser_snapshot", {"max_lines": True}),
             ("browser_reset", {"reload_auth": "false"}),
+            ("map_query", {"mode": "find", "target": "x", "timeout": True}),
+            ("map_query", {"mode": "find", "target": "x", "timeout": "private"}),
+            ("map_query", {"mode": "find", "target": "x", "max_nodes": True}),
+            ("map_query", {"mode": "find", "target": "x", "max_nodes": 100.5}),
         ):
             response = await client.request("tools/call", name=name, arguments=args)
             assert response["error"]["code"] == -32602 and "private" not in str(response)
@@ -855,6 +860,42 @@ async def test_map_query_matches_saved_context_when_workspace_evidence_returns(t
         recovered = await client.tool("map_query", mode="context", target="/signals")
         assert recovered == saved
         assert "Gap: Workspace evidence" not in recovered and "LatestStatus" in recovered
+
+
+async def test_map_query_takes_higher_limits(tmp_path: Path) -> None:
+    from contextlib import closing
+
+    from dokimos.codemap.sync import sync_repos
+    from dokimos.store import db
+    from sample_code import grow_chain, workspace
+
+    cfg = workspace(tmp_path)
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+    grow_chain(tmp_path / ".dokimos/state.db")
+    async with connect(tmp_path, Path.home()) as client:
+        (tool,) = [
+            t for t in (await client.request("tools/list"))["result"]["tools"] if t["name"] == "map_query"
+        ]
+        properties = tool["inputSchema"]["properties"]
+        assert properties["timeout"] == {"type": "number"} and properties["max_nodes"] == {"type": "integer"}
+        chain: dict[str, Any] = {"mode": "trace", "target": "/other"}
+        # Either default limit can stop this first. The machine decides which.
+        partial = await client.tool("map_query", **chain)
+        assert "stopped (" in partial and "Nodes visited: " in partial and "Elapsed: " in partial
+        full = await client.tool("map_query", **chain, timeout=5, max_nodes=12000)
+        assert "9002 definitions" in full or "5000 ms deadline)" in full or "database time limit)" in full
+        for limits, hint in (
+            ({"timeout": 9.87}, "Use a timeout from 0.25 to 5.0 seconds."),
+            ({"max_nodes": 98765}, "Use a node limit from 100 to 50000."),
+        ):
+            assert await client.tool("map_query", error=True, **chain, **limits) == hint
+        client.writer.write(
+            b'{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"map_query",'
+            b'"arguments":{"mode":"find","target":"x","timeout":1e999}}}\n'
+        )
+        reply = await asyncio.wait_for(client.reader.readline(), 6)
+        assert b"999" not in reply and (b"error" in reply or b"Use a timeout from" in reply)
 
 
 async def test_map_query_is_read_only_and_starts_no_browser(tmp_path: Path) -> None:

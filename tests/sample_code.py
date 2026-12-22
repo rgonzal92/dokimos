@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import json
 import shutil
 import subprocess
 import sys
@@ -10,6 +11,7 @@ from pathlib import Path
 
 from dokimos.codemap import trace
 from dokimos.core.config import WorkspaceConfig, load_config
+from dokimos.store import db
 from dokimos.surface import cli, map_lookup
 
 SOURCES = {
@@ -117,6 +119,42 @@ def fixture_git(root: Path, *args: str) -> str:
 def history(root: Path) -> None:
     fixture_git(root, "add", "Orders.tsx")
     fixture_git(root, "commit", "-m", "PROJ-123 change")
+
+
+def grow_chain(database: Path, *, links: int = 1) -> None:
+    """Put 9,000 components behind the /other Page, where each one renders the next `links`."""
+    first = 100_000
+
+    def component(i: int, name: str) -> dict[str, object]:
+        refs = [("render", f"Link{j}") for j in range(i + 1, min(i + 1 + links, 9000))]
+        return {"kind": "component", "name": name, "line": 1, "refs": refs}
+
+    with contextlib.closing(db.connect(database)) as conn:
+        page = conn.execute("SELECT node_id FROM code_nodes WHERE name='Other'").fetchone()[0]
+        ids = [page, *range(first, first + 9000)]
+        conn.executemany(
+            "INSERT INTO code_nodes(node_id,repo_id,rel_path,kind,name,terms,attrs) "
+            "VALUES(?,'web','routes.tsx','component',?,?,?)",
+            (
+                (
+                    first + i,
+                    f"Link{i}",
+                    f"link {i}",
+                    json.dumps(component(i, f"Link{i}"), separators=(",", ":")),
+                )
+                for i in range(9000)
+            ),
+        )
+        conn.executemany(
+            "INSERT INTO code_edges VALUES(?,?,'render')",
+            ((src, dst) for i, src in enumerate(ids) for dst in ids[i + 1 : i + 1 + links]),
+        )
+        # A link counts as evidence only when the source of the component names its target.
+        refs = json.dumps([("render", f"Link{j}") for j in range(links)])
+        conn.execute(
+            "UPDATE code_nodes SET attrs=json_set(attrs,'$.refs',json(?)) WHERE node_id=?", (refs, page)
+        )
+        conn.commit()
 
 
 def still() -> float:

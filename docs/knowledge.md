@@ -36,9 +36,25 @@ dokimos map unresolved --source 1
 ```
 
 Each continuation repeats the search against the saved map. The first lookup has
-250 ms. A `--gaps` lookup has one second to rebuild and verify the list. Two
-runs can stop at different points even with the same saved map. After a timeout,
-the printed `--gaps` value restarts the list from the first group. This can
+250 ms and can visit 8,000 nodes. A `--gaps` lookup has one second to rebuild
+and verify the list. A partial answer names the limit it reached, the elapsed
+milliseconds and the number of nodes visited.
+
+On a very large map, raise the limits for `find` and `trace`:
+
+```sh
+dokimos trace --timeout 5 --max-nodes 12000 -- /signals
+```
+
+`--timeout` takes 0.25 to 5.0 seconds. With `--gaps` it never drops below one
+second. `--max-nodes` takes 100 to 50000 and also allows four links per node,
+with at least 32,000 links. If an answer stops at a link limit, raise
+`--max-nodes`. `map_query` accepts the same limits as `timeout` and `max_nodes`.
+Printed `--gaps` and `--page` values include the limits you chose. Keep them
+when you repeat the command.
+
+Two runs can stop at different points even with the same saved map. After a
+timeout, the printed `--gaps` value restarts the list from the first group. This can
 repeat warnings and avoids skipping any that were missing from the partial
 result. If a retry times out, try the same continuation again or narrow the
 search with `--focus`. A changed map, query or set of results requires a fresh

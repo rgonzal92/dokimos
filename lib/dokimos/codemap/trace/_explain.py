@@ -893,4 +893,4 @@ def proof_lines(run: Run, g: store.SourceGraph, ref: str, page: int) -> tuple[li
     report.render()
     if not report.proof:
         raise ValueError("Invalid page")
-    return fmt.proof_page(report.proof, page), g.nodes[next(iter(chosen))]
+    return fmt.proof_page(report.proof, page, run.budget.options()), g.nodes[next(iter(chosen))]

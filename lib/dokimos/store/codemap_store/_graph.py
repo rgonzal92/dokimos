@@ -149,7 +149,7 @@ class SourceGraph:
         self.jumps: dict[int, int] = {}
         self.nodes: dict[int, Node] = {}
         self.out, self.parents = (defaultdict[int, list[tuple[str, int]]](list) for _ in range(2))
-        self.link_count = 0
+        self.link_count = self.reached = 0
         self.tentative: set[tuple[int, str, int]] = set()
         self.alternatives: dict[int, set[int]] = defaultdict(set)
         self.wrapped: dict[int, set[tuple[str, str]]] = defaultdict(set)
@@ -412,6 +412,7 @@ class SourceGraph:
         limit: int | None = None,
         within: set[int] | None = None,
     ) -> set[int]:
+        """Follow saved links. The `+` below stops SQLite rescanning all of `within` at every step."""
         self.check()
         sql = _WALK_SQL[direction]
         params: list[str | int] = [store._ids(seeds)]
@@ -419,15 +420,14 @@ class SourceGraph:
             # A previously resolved parent still points at its immediate child.
             params.append(store._ids(self.loaded - self.jumps.keys()))
         if within is not None:
-            constraint = (
-                " AND e.src IN (SELECT value FROM json_each(?)) LIMIT ?"
-                if direction == "backward"
-                else " AND e.dst IN (SELECT value FROM json_each(?)) LIMIT ?"
-            )
-            sql = sql.replace(" LIMIT ?", constraint)
+            sql = sql.replace(" LIMIT ?", " AND +e.dst IN (SELECT value FROM json_each(?)) LIMIT ?")
+            if direction == "backward":
+                sql = sql.replace("+e.dst", "+e.src")
             params.append(store._ids(within))
         cap = self.max_nodes + 1 if limit is None else limit
-        return {r[0] for r in self._conn.execute(sql, (*params, cap))}
+        found = {r[0] for r in self._conn.execute(sql, (*params, cap))}
+        self.reached = max(self.reached, len(found))
+        return found
 
     def walk(self, seeds: set[int], reverse: bool = False, render: bool = False) -> set[int]:
         if not seeds:

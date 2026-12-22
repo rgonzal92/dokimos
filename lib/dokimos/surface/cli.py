@@ -252,15 +252,14 @@ def _parser(prog: str, *, auth_only: bool) -> tuple[argparse.ArgumentParser, arg
     warnings.add_argument("--reason", help="Exact reason label with --files, e.g. 'no local target'")
     find = commands.add_parser("find", help="Find a saved feature")
     find.add_argument("target")
-    find.add_argument("--gaps")
     trace = commands.add_parser("trace", help="Explain a saved route, setting, criterion or proof")
     trace.add_argument("target", nargs="?")
     trace.add_argument("--focus")
-    trace.add_argument("--gaps")
     trace.add_argument("--setting", help="Trace an application setting, such as a feature flag")
     trace.add_argument("--criterion")
     trace.add_argument("--cite")
     trace.add_argument("--page", type=int)
+    _search_options(find, trace)
     group("knowledge", "Propose workspace evidence").add_parser("record").add_argument("file", type=Path)
     impact = commands.add_parser(
         "impact",
@@ -281,6 +280,27 @@ def _parser(prog: str, *, auth_only: bool) -> tuple[argparse.ArgumentParser, arg
     )
     _finding.configure(group("finding", "Manage local findings"))
     return parser, warnings
+
+
+def _number(kind: type[float]) -> Callable[[str], float]:
+    """Read a limit. Turn other text into -1, so the lookup rejects it without repeating it."""
+
+    def read(text: str) -> float:
+        try:
+            return kind(text)
+        except ValueError:
+            return kind(-1)
+
+    return read
+
+
+def _search_options(*lookups: argparse.ArgumentParser) -> None:
+    seconds = "Seconds from 0.25 to 5.0. Default 0.25. With --gaps the default and minimum are 1.0"
+    nodes = "Nodes from 100 to 50000. Default 8000. Allows four links per node, at least 32000"
+    for lookup in lookups:
+        lookup.add_argument("--gaps", help="Continue the same lookup with the printed value")
+        lookup.add_argument("--timeout", type=_number(float), help=seconds)
+        lookup.add_argument("--max-nodes", type=_number(int), help=nodes)
 
 
 def _planning_commands(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:

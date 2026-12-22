@@ -216,11 +216,16 @@ def test_cap_names(tmp_path: Path) -> None:
             "expression truncated at 160",
         ):
             assert "Gap: Source 1 " + detail in report, report
+    trace = command(tmp_path, "trace", "/current")
+    assert "unresolved frame message" in trace and "frame routes exceed 128" in trace, trace
+    assert "ambiguous" not in trace
     frame(128, "/" + "x" * 121)
     page.write_text("function Snow(){return null}")
     guard.unlink()
     report = command(tmp_path, "map", "sync")
     assert "frame path exceeds 120" in report
+    trace = command(tmp_path, "trace", "/current")
+    assert "frame path exceeds 120" in trace and "ambiguous" not in trace, trace
     assert (
         "UI text" not in report and "frame routes exceed" not in report and "condition exceeds" not in report
     )
