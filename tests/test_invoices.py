@@ -271,8 +271,6 @@ async def test_capacity_reserves_an_observation_before_dispatch(
 ) -> None:
     import json
 
-    from dokimos.core.report import MAX_RUN
-
     run = "full"
     data = await prepare(browser, run, RULES)
     token, steps = dispatch(data, run, capsys)
@@ -289,7 +287,7 @@ async def test_capacity_reserves_an_observation_before_dispatch(
     raw = (
         lines[0] + b"".join(rows) + msgspec.json.encode(decision) + b"\n" + msgspec.json.encode(batch) + b"\n"
     )
-    assert 0 < MAX_RUN - len(raw) < 65536
+    assert 0 < 4 * 1024 * 1024 - len(raw) < 65536
     path.write_bytes(raw)
     assert main(argv=["report", run]) == 0
     with pytest.raises(ValueError, match="Never replay"):

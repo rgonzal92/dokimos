@@ -1,8 +1,13 @@
 from pathlib import Path
 
+import msgspec
 import pytest
 
 from qa import score
+
+
+def journal_line(run: str, event: object) -> bytes:
+    return msgspec.json.encode((run, event)) + b"\n"
 
 
 def test_wrong_explanation() -> None:
@@ -351,8 +356,7 @@ def test_trial_restricts_plan_metadata_and_report_commands(tmp_path: Path) -> No
     ],
 )
 def test_selected_plan_scores_only_finished_sessions(tmp_path: Path, status: str, historical: bool) -> None:
-    from dokimos.core.report import encode
-    from dokimos.core.run_events import Batch, Began, Case, Decision, Event, Observation, Start
+    from dokimos.core.report import Batch, Began, Case, Decision, Event, Observation, Start
     from qa import review_runs
     from qa_live import PLAN, WORKLOAD
 
@@ -406,7 +410,7 @@ def test_selected_plan_scores_only_finished_sessions(tmp_path: Path, status: str
             report.parent.mkdir()
             if status == "symlink":
                 (folder / "report.jsonl").symlink_to(report)
-        journal = b"".join(encode(run, event) for event in events)
+        journal = b"".join(journal_line(run, event) for event in events)
         report.write_bytes(journal[:-1] if status == "truncated" else journal)
     data = dict(mode="live", sessions=sessions, images=images)
     row = dict(
@@ -432,8 +436,7 @@ def test_selected_plan_scores_only_finished_sessions(tmp_path: Path, status: str
 
 @pytest.mark.parametrize("in_scope", [True, False])
 def test_saved_plan_gap_cannot_live_only_in_a_note(tmp_path: Path, in_scope: bool) -> None:
-    from dokimos.core.report import encode
-    from dokimos.core.run_events import Case, Decision, Start
+    from dokimos.core.report import Case, Decision, Start
     from qa import review_runs
     from qa_live import PLAN, WORKLOAD
 
@@ -444,7 +447,7 @@ def test_saved_plan_gap_cannot_live_only_in_a_note(tmp_path: Path, in_scope: boo
     cases = [Case(key, "CHECK BEHAVIOR", [], [], []) for key in ("D1", "D2")]
     start = Start("run", "", [], [], cases, ["D1", "D2"], gaps=[gap + " (plan Gap)"] if in_scope else [])
     (folder / "report.jsonl").write_bytes(
-        encode("example", start) + encode("example", Decision("D1", 1, gap))
+        journal_line("example", start) + journal_line("example", Decision("D1", 1, gap))
     )
     data = dict(mode="live", sessions={"2-1": {"task": WORKLOAD[2]}}, images={})
     results = review_runs(tmp_path, trial, {}, data, {})
@@ -818,10 +821,8 @@ def test_protected_guide_keeps_visit_markers_off_the_decision(
 ) -> None:
     import re
 
-    import msgspec
-
     from dokimos.core.models import MacroStep
-    from dokimos.core.run_events import Batch, Decision
+    from dokimos.core.report import Batch, Decision
     from test_prerequisites import DECISION, LIVE
     from test_report import record
     from test_verified import scope

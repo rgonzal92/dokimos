@@ -1,8 +1,8 @@
 import msgspec
 
 from dokimos.core import SettingsError
-from dokimos.core._deployment import Attempt
-from dokimos.core.run_events import (
+from dokimos.core.report._deployment import Attempt
+from dokimos.core.report._events import (
     ID,
     UNKNOWN_REVISIONS,
     Assessment,

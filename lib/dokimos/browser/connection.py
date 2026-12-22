@@ -22,7 +22,7 @@ from dokimos.browser.session import SAVED_EXPIRY, TAB_STOP, LivePage
 from dokimos.browser.shared import Client, Reply, Request
 from dokimos.core.config import WorkspaceConfig, load_config
 from dokimos.core.models import Act, Command, Outcome, Reset, Snapshot, StepResult
-from dokimos.core.run_events import Batch, Live
+from dokimos.core.report import Batch, Live
 from dokimos.store import db
 
 RESET_FAILED = "Reset failed. Get approval before retrying browser_reset."

@@ -6,8 +6,18 @@ from pathlib import Path
 
 from dokimos.core import SettingsError
 from dokimos.core.config import load_config
-from dokimos.core.report import activity_batch, same_attempt
-from dokimos.core.run_events import Assessment, Batch, Case, Decision, Event, Input, Review, Start
+from dokimos.core.report import (
+    Assessment,
+    Batch,
+    Case,
+    Decision,
+    Event,
+    Input,
+    Review,
+    Start,
+    activity_batch,
+    same_attempt,
+)
 from dokimos.store import db
 
 

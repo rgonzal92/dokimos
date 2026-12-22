@@ -1,19 +1,8 @@
 import msgspec
 
-from dokimos.core import _resolutions
-from dokimos.core._preparation import cleanup
-from dokimos.core.grading import (
-    BACKGROUND,
-    INCOMPLETE,
-    current_revision,
-    for_case,
-    image_bytes,
-    needs_review,
-    outcome,
-    resolved_activity,
-    revision_label,
-)
-from dokimos.core.run_events import (
+from dokimos.core.report import _resolutions
+from dokimos.core.report._env import ReportEnv
+from dokimos.core.report._events import (
     Assessment,
     Batch,
     Began,
@@ -26,6 +15,17 @@ from dokimos.core.run_events import (
     Rollout,
     Start,
 )
+from dokimos.core.report._grading import (
+    BACKGROUND,
+    INCOMPLETE,
+    CaseOutcome,
+    for_case,
+    needs_review,
+    outcome,
+    resolved_activity,
+    revision_label,
+)
+from dokimos.core.report._preparation import cleanup
 from dokimos.core.sanitize import fence
 
 LIMIT = 65536
@@ -113,7 +113,7 @@ def classify(start: Start, events: list[Event]) -> tuple[list[str], list[str]]:
     return [x for x in pending if x not in incidental], [x for x in pending if x in incidental]
 
 
-def block_reason(related: list[Event]) -> str:
+def block_reason(related: list[Event], env: ReportEnv) -> str:
     decision = next((e for e in reversed(related) if isinstance(e, Decision)), None)
     if not decision:
         return "Missing decision or unattempted case."
@@ -123,7 +123,7 @@ def block_reason(related: list[Event]) -> str:
     for o in proof:
         if o.error:
             return f"Batch {o.began.binding.batch} stopped ({o.error}). See skills/run/recovery.md."
-        if o.screenshot and not image_bytes(o.screenshot):
+        if o.screenshot and not env.image_bytes(o.screenshot):
             return "Screenshot unavailable for " + o.began.binding.batch
     if not proof or not proof[-1].screenshot:
         return "Missing observation or decisive screenshot."
@@ -185,18 +185,20 @@ def revisions(events: list[Event]) -> tuple[str, str]:
     )
 
 
-def render(events: list[Event], interrupted: bool = False) -> str:
+def render(events: list[Event], env: ReportEnv, interrupted: bool = False) -> str:
     start = events[0]
     if not isinstance(start, Start):
         raise ValueError
-    findings: dict[str, list[str]] = {}
-    history: list[str] = []
-    revision = current_revision(start, events)
-    results = {
-        c.id: "BLOCKED" if interrupted else outcome(start, c, events, findings, revision, history)
+    graded = {
+        c.id: CaseOutcome("BLOCKED") if interrupted else outcome(start, c, events, env)
         for c in start.cases
         if c.id in start.selected
     }
+    results = {key: result.verdict for key, result in graded.items()}
+    findings: dict[str, list[str]] = {}
+    for key, result in graded.items():
+        if result.finding:
+            findings.setdefault(result.finding, []).append(key)
     scope = start.scope()
     uncovered = uncovered_items(scope, results)
     pending, notes = classify(start, events)
@@ -209,7 +211,7 @@ def render(events: list[Event], interrupted: bool = False) -> str:
         missing,
         *(f"Entry {i}\n{display(e)}" for i, e in enumerate(events, 1) if isinstance(e, (Review, Rollout))),
         " · ".join(f"{s} {list(results.values()).count(s)}" for s in ("PASS", "FAIL", "BLOCKED")),
-        *history,
+        *(line for result in graded.values() for line in result.history),
         *(["Observations", fence("\n".join(notes), LIMIT, MAX_RUN)] if notes else []),
         *cleanup(events),
         *(f"Finding {key} · {', '.join(cases)}" for key, cases in findings.items()),
@@ -221,7 +223,7 @@ def render(events: list[Event], interrupted: bool = False) -> str:
         scope_text(start, pending + uncovered, scope, actions),
     ]
     for case in start.cases:
-        lines.extend(case_evidence(case, results.get(case.id, "Not rerun"), events))
+        lines.extend(case_evidence(case, results.get(case.id, "Not rerun"), events, env))
     return "\n\n".join(lines)
 
 
@@ -240,11 +242,11 @@ def display(e: Event | Case) -> str:
     return fence(msgspec.json.encode(e).decode(), LIMIT, LIMIT)
 
 
-def case_evidence(case: Case, status: str, events: list[Event]) -> list[str]:
+def case_evidence(case: Case, status: str, events: list[Event], env: ReportEnv) -> list[str]:
     related = for_case(events, case.id)
     checked = [o for o in related if isinstance(o, Observation)]
-    images = [image_bytes(o.screenshot) for o in checked if o.screenshot]
-    images.extend(image_bytes(o.last_clean[1]) for o in checked if o.last_clean)
+    images = [env.image_bytes(o.screenshot) for o in checked if o.screenshot]
+    images.extend(env.image_bytes(o.last_clean[1]) for o in checked if o.last_clean)
     cost = f"{sum(o.duration_ms for o in checked)} ms · {len(images)} captures · {sum(images)} bytes"
     build = revision_label(checked[-1].began.binding) if checked else "unrecorded"
     lines = [
@@ -253,7 +255,7 @@ def case_evidence(case: Case, status: str, events: list[Event]) -> list[str]:
         display(case),
     ]
     if status == "BLOCKED":
-        lines.append(block_reason(related))
+        lines.append(block_reason(related, env))
     lines.extend(display(e) for e in related if not isinstance(e, Batch))
     lines.extend(
         f"Uncertain action on {x.binding.record}. Never replay. Batch {x.binding.batch}. Verify effects."

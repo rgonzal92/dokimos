@@ -2,17 +2,13 @@
 
 import json
 from collections import defaultdict
-from contextlib import chdir
 from hashlib import sha256
 from pathlib import Path
-from shutil import copytree
-from tempfile import TemporaryDirectory
 from typing import Any
 
 from dokimos.core.files import read_regular
-from dokimos.core.grading import current_revision, outcome
-from dokimos.core.run_events import Assessment, Case, Event, Observation, Start
-from qa_score import journal, missing_plan_gaps
+from dokimos.core.report import Case, RunEvidence
+from qa_score import archived, missing_plan_gaps
 from qa_site import verify_job
 
 VERDICTS = ("PASS", "FAIL", "BLOCKED")
@@ -81,10 +77,10 @@ def claims(folder: Path, job: dict[str, Any], notes: list[dict[str, Any]]) -> li
         return []
     if len(reports) != 1:
         raise ValueError("expected one report")
-    report = reports[0]
-    events = journal(report)
-    if not events or not isinstance(start := events[0], Start):
+    run = archived(reports[0])
+    if not run:
         raise ValueError("invalid journal")
+    start = run.start
     command, _, target = job["command"].partition(" ")
     if start.command != command or (command == "test" and start.ticket != target):
         raise ValueError("unexpected report scope")
@@ -94,33 +90,22 @@ def claims(folder: Path, job: dict[str, Any], notes: list[dict[str, Any]]) -> li
     if {n["case"] for n in notes} != set(cases):
         raise ValueError("unaccounted report case")
     rows = []
-    with TemporaryDirectory() as temp:
-        runs = Path(temp) / ".dokimos/runs"
-        runs.mkdir(parents=True, mode=0o700)
-        copytree(report.parent, runs / report.parent.name, symlinks=True)
-        with chdir(temp):
-            revision = current_revision(start, events)
-            for note in notes:
-                case = cases[note["case"]]
-                status = outcome(start, case, events, {}, revision, [])
-                supported = note.get("checked") is True and bool(note.get("reason", "").strip())
-                if status != "BLOCKED":
-                    supported &= proof_matches(events, job, report.parent.name, case, note)
-                rows.append(dict(note, reported=status, supported=supported))
+    for note in notes:
+        case = cases[note["case"]]
+        status = run.verdict(case.id)
+        supported = note.get("checked") is True and bool(note.get("reason", "").strip())
+        if status != "BLOCKED":
+            supported &= proof_matches(run, folder, job, case, note)
+        rows.append(dict(note, reported=status, supported=supported))
     return rows
 
 
 def proof_matches(
-    events: list[Event], job: dict[str, Any], run: str, case: Case, note: dict[str, Any]
+    run: RunEvidence, folder: Path, job: dict[str, Any], case: Case, note: dict[str, Any]
 ) -> bool:
-    attempt = note.get("attempt")
     seen = []
-    for event in events:
-        if not isinstance(event, Observation):
-            continue
+    for event in run.proof(case.id, note.get("attempt", 0)):
         batch = event.began.binding
-        if batch.case != case.id or batch.attempt != attempt:
-            continue
         if (
             not event.has_counts()
             or batch.revision != job["revision"]
@@ -130,15 +115,13 @@ def proof_matches(
             return False
         if event.screenshot:
             image = Path(event.screenshot)
-            if image.parent != Path(".dokimos/runs") / run:
+            if image.parent != Path(".dokimos/runs") / run.run:
                 return False
-            data = read_regular(image, limit=16 * 1024 * 1024, private=False)
+            data = read_regular(folder / "runs" / run.run / image.name, limit=16 * 1024 * 1024, private=False)
             if not data.startswith(b"\x89PNG\r\n\x1a\n"):
                 return False
             seen.append((batch.record, sha256(data).hexdigest()))
-    if not seen or not any(
-        isinstance(e, Assessment) and e.case == case.id and e.attempt == attempt for e in events
-    ):
+    if not seen:
         return False
     cited = [(seen[-1][0], digest) for digest in note.get("captures", [])]
     return checkpoints(seen, cited, transition=case.transition or note.get("transition", False))

@@ -21,7 +21,7 @@ from dokimos.browser.snapshot import Snapshot
 from dokimos.core.config import WorkspaceConfig, load_config
 from dokimos.core.files import read_allowlist
 from dokimos.core.models import Locator, MacroStep, opt_str
-from dokimos.core.run_events import SHARED_CONTROL
+from dokimos.core.report import SHARED_CONTROL
 from dokimos.core.sanitize import NUMBER, fence, intent_name, private
 from dokimos.store import db
 from dokimos.store import navigation as nav

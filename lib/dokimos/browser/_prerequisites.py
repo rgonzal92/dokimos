@@ -15,8 +15,7 @@ from dokimos.browser.locators import ready_to_click
 from dokimos.browser.snapshot import Snapshot
 from dokimos.core.config import WorkspaceConfig
 from dokimos.core.models import MacroStep, opt_str
-from dokimos.core.report import authorize
-from dokimos.core.run_events import Batch, Live, Marker
+from dokimos.core.report import Batch, Live, Marker, authorize
 from dokimos.store.navigation import verify_route
 
 

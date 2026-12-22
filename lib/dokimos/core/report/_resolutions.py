@@ -3,8 +3,9 @@
 from collections import Counter
 
 from dokimos.core import SettingsError
-from dokimos.core.grading import INCOMPLETE, corrected_reviews, current_revision, image_bytes, outcome
-from dokimos.core.run_events import Assessment, Batch, Decision, Event, Observation, Review, Start
+from dokimos.core.report._env import ReportEnv
+from dokimos.core.report._events import Assessment, Batch, Decision, Event, Observation, Review, Start
+from dokimos.core.report._grading import INCOMPLETE, corrected_reviews, outcome
 
 
 def items(start: Start) -> dict[str, str]:
@@ -57,9 +58,9 @@ def check_scope(start: Start) -> None:
                 )
 
 
-def check_observation(start: Start, events: list[Event], event: Review) -> None:
+def check_observation(start: Start, events: list[Event], event: Review, env: ReportEnv) -> None:
     case = next((c for c in start.cases if c.id == start.observations.get(event.item)), None)
-    if not case or outcome(start, case, events, {}, current_revision(start, events), []) != "PASS":
+    if not case or outcome(start, case, events, env).verdict != "PASS":
         raise SettingsError("review.item needs a bound, passing observation. Leave unproven facts open.")
     claim = next((e for e in reversed(events) if isinstance(e, Assessment) and e.case == case.id), None)
     if not claim or not claim.decisive:
@@ -87,7 +88,7 @@ def activity_batch(events: list[Event], review: Review) -> Batch:
     raise SettingsError("Leave incomplete or required activity open. Check review.resolved.")
 
 
-def explain_activity(events: list[Event], review: Review) -> None:
+def explain_activity(events: list[Event], review: Review, env: ReportEnv) -> None:
     target = activity_batch(events, review)
     if review.source == "rule":
         return
@@ -119,12 +120,12 @@ def explain_activity(events: list[Event], review: Review) -> None:
         and read.has_counts()
         and not read.activity()
         and read.screenshot
-        and image_bytes(read.screenshot)
+        and env.image_bytes(read.screenshot)
     ):
         raise SettingsError("Cite matching assessment.independent_evidence and a decisive read-only check.")
 
 
-def activity_review(run: str, events: list[Event], event: Review) -> None:
+def activity_review(run: str, events: list[Event], event: Review, env: ReportEnv) -> None:
     if event.source == "correction":
         old = next(
             (
@@ -153,7 +154,7 @@ def activity_review(run: str, events: list[Event], event: Review) -> None:
             )
         event.after = old
     elif event.source in ("observation", "rule"):
-        explain_activity(events, event)
+        explain_activity(events, event, env)
     elif event.after or event.reference:
         raise SettingsError("Omit review.reference and review.after for an acknowledgement.")
     elif event.resolved:
@@ -162,12 +163,12 @@ def activity_review(run: str, events: list[Event], event: Review) -> None:
         event.acknowledged, event.resolved = event.resolved, []
 
 
-def validate(run: str, start: Start, events: list[Event], event: Review) -> None:
+def validate(run: str, start: Start, events: list[Event], event: Review, env: ReportEnv) -> None:
     opening = items(start)
     if not event.item:
         if set(event.resolved).intersection(opening.values()):
             raise SettingsError("Resolve one opening item with its source and reference.")
-        activity_review(run, events, event)
+        activity_review(run, events, event, env)
         return
     if event.item not in opening:
         raise SettingsError("Copy review.item from a blocking gap or question ID in this report.")
@@ -181,18 +182,18 @@ def validate(run: str, start: Start, events: list[Event], event: Review) -> None
     if event.source == "correction":
         correct(run, events, event, position, list(opening.values()).count(text))
         return
-    validate_source(start, events, event, position, text)
+    validate_source(start, events, event, position, env)
 
 
-def validate_source(start: Start, events: list[Event], event: Review, position: int, text: str) -> None:
+def validate_source(start: Start, events: list[Event], event: Review, position: int, env: ReportEnv) -> None:
     if position > 0:
         raise SettingsError("Already resolved review.item. Use a correction for a mistaken resolution.")
     if event.after != -position:
         raise SettingsError("Use the reopening entry number for review.after, or omit it for a new item.")
-    if event.resolved != [text]:
+    if event.resolved != [items(start)[event.item]]:
         raise SettingsError("Copy just the original text of review.item into review.resolved.")
     if event.source == "observation" and event.item in start.observations:
-        check_observation(start, events, event)
+        check_observation(start, events, event, env)
         return
     if event.source == "rule" and event.item in start.requirements:
         return

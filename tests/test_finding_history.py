@@ -5,8 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from dokimos.core.report import journal
-from dokimos.core.run_events import Assessment, Batch, Began, Case, Decision, Observation, Start
+from dokimos.core.report import Assessment, Batch, Began, Case, Decision, Observation, Start, journal
 from dokimos.surface.cli import main
 from sample_code import command, workspace
 

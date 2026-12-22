@@ -82,15 +82,10 @@ def test_unsafe_record(tmp_path: Path) -> None:
     assert not (tmp_path / "trial").exists()
 
 
-def test_older_journal_opens_after_masking_widens(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    from dokimos.core import report
-
+def test_older_journal_opens_after_masking_widens(capsys: pytest.CaptureFixture[str]) -> None:
     assert record(start()) == 0
-    with monkeypatch.context() as patch:
-        patch.setattr(report, "mask", lambda text: text)
-        assert record(dict(kind="decision", case="C0", attempt=1, note="client_secret=frost")) == 0
+    with Path(".dokimos/runs/trial/report.jsonl").open("ab") as stream:
+        stream.write(b'["trial",{"kind":"decision","case":"C0","attempt":1,"note":"client_secret=frost"}]\n')
     capsys.readouterr()
     assert main(argv=["report", "trial"]) == 0
     text = capsys.readouterr().out

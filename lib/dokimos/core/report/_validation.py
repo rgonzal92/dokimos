@@ -1,51 +1,38 @@
-import fcntl
-import os
-import secrets
-import stat
-import time
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
-from pathlib import Path
+"""Check each new or saved record against the entries before it."""
 
-import msgspec
-
-from dokimos.core import SettingsError, _checks, _deployment, _intermittent, _resolutions
-from dokimos.core._checks import fingerprint as fingerprint
-from dokimos.core._plan import Plan as Plan
-from dokimos.core._preparation import authorize as authorize
-from dokimos.core._preparation import check_history, settings_current
-from dokimos.core._render import LIMIT, RECOVERABLE, gaps
-from dokimos.core._render import MAX_RUN as MAX_RUN
-from dokimos.core._render import render as render
-from dokimos.core._render import same_attempt as same_attempt
-from dokimos.core._render import uncertain as uncertain
-from dokimos.core._report_input import check_id, unique
-from dokimos.core._report_input import decode_record as decode_record
-from dokimos.core._report_input import field_names as field_names
-from dokimos.core._resolutions import activity_batch as activity_batch
-from dokimos.core.build import running_build
-from dokimos.core.files import safe_file
-from dokimos.core.grading import READ_ONLY as READ_ONLY
-from dokimos.core.grading import (
-    for_case,
-    prevent_replay,
-)
-from dokimos.core.run_events import (
+from dokimos.core import SettingsError
+from dokimos.core.report import _checks, _deployment, _intermittent, _resolutions
+from dokimos.core.report._env import ReportEnv
+from dokimos.core.report._events import (
+    ID,
     Assessment,
     Batch,
     Began,
     Decision,
     Event,
     Fault,
-    Input,
     Observation,
     Review,
     Rollout,
     Start,
 )
-from dokimos.core.sanitize import fence, mask
+from dokimos.core.report._grading import READ_ONLY, for_case
+from dokimos.core.report._preparation import authorize, check_history, settings_current
+from dokimos.core.report._render import RECOVERABLE, gaps, same_attempt, uncertain
 
-BATCH_PREFIX = "b."
+
+def unique(items: list[str], field: str) -> set[str]:
+    if len(set(items)) != len(items) or any(not s.strip() or not s.isprintable() for s in items):
+        raise SettingsError(f"Use distinct, nonblank, printable entries in {field}.")
+    return set(items)
+
+
+def check_id(value: str, field: str) -> None:
+    if not ID.fullmatch(value):
+        raise SettingsError(
+            f"Invalid {field}. Start with a letter or digit. "
+            "Use 1–64 ASCII letters, digits, dots, underscores or hyphens."
+        )
 
 
 def pending_recovery(events: list[Event], batch: Batch) -> Batch | None:
@@ -259,7 +246,7 @@ def validate(events: list[Event], event: Event) -> None:
             )
 
 
-def check_deployment(events: list[Event], event: Batch | Began) -> None:
+def check_deployment(events: list[Event], event: Batch | Began, env: ReportEnv) -> None:
     start = events[0]
     if not isinstance(start, Start):
         raise ValueError
@@ -278,48 +265,19 @@ def check_deployment(events: list[Event], event: Batch | Began) -> None:
         raise SettingsError(
             "Record alias changed within the attempt. Keep one record or separate prerequisite work."
         )
-    if not settings_current(events, case, batch, active.live, dispatch=True):
+    if not settings_current(events, case, batch, active.live, dispatch=env):
         raise SettingsError("Recheck the shared setting and its version before dependent work.")
     if live := active.live:
         if not batch.bound(live) or active.revision and active.revision != batch.revision:
             raise SettingsError("Bind live Prerequisites to the current Snapshot and record.")
-        check_history(events, batch, live)
+        check_history(events, batch, live, env)
         if live.prepare:
-            batch.grants = authorize(batch, live)
+            batch.grants = authorize(batch, live, env)
     elif batch.row or batch.frame or batch.snapshot_id or case.protected and active.rule != "Prerequisite":
         raise SettingsError("This case needs live Prerequisites.")
     if batch.checks:
         _checks.validate(start, events, active, batch)
-    _deployment.check(events, event, active, case, start)
-
-
-def path(run: str, create: bool) -> Path:
-    check_id(run, "run")
-    work = Path(".dokimos")
-    runs = work / "runs"
-    for folder in (work, runs, runs / run):
-        if create and folder != work:
-            folder.mkdir(mode=0o700, exist_ok=folder == runs)
-        info = folder.lstat()
-        if info.st_uid != os.getuid() or info.st_mode != stat.S_IFDIR | 0o700:
-            raise PermissionError
-    return runs / run / "report.jsonl"
-
-
-def encode(run: str, event: Event) -> bytes:
-    data = msgspec.json.encode((run, event))
-    text = data.decode()
-    if len(data) > LIMIT:
-        raise SettingsError(f"Shorten the report record to fit {LIMIT} bytes including the run ID.")
-    if mask(text) != text:
-        label = str(event.__struct_config__.tag)
-        for field in msgspec.structs.fields(event):
-            value = msgspec.json.encode(getattr(event, field.name)).decode()
-            if mask(value) != value:
-                label += "." + field.name
-                break
-        raise SettingsError(f"Remove sensitive text or control characters from {label}.")
-    return data + b"\n"
+    _deployment.check(events, event, active, case, start, env)
 
 
 def require_proof(fault: Fault) -> None:
@@ -328,154 +286,3 @@ def require_proof(fault: Fault) -> None:
         not proof or not proof.isprintable() or proof.casefold() == fault.basis.strip().casefold()
     ):
         raise SettingsError("Provide separate fault.independent_evidence or use category unknown.")
-
-
-def _open_journal(run: str, create: bool, write: bool) -> int:
-    flags = os.O_RDWR | os.O_APPEND if write else os.O_RDONLY
-    if create:
-        flags |= os.O_CREAT | os.O_EXCL
-    try:
-        return os.open(path(run, create), flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
-    except FileExistsError:
-        raise SettingsError(
-            "This run ID is in use. Read its report. Use a fresh ID only for new work."
-        ) from None
-    except FileNotFoundError:
-        raise SettingsError(
-            "No journal found. Check the run ID and workspace before recording work."
-        ) from None
-
-
-@contextmanager
-def journal(
-    run: str, *, create: bool = False, write: bool = True, display_interruption: bool = True
-) -> Iterator[tuple[list[Event], Callable[[Event], None]]]:
-    """Saved text is masked when shown, so a mask that widens later does not lock an older journal."""
-    fd = _open_journal(run, create, write)
-    with os.fdopen(fd, "rb") as stream:
-        fcntl.flock(fd, fcntl.LOCK_NB | (fcntl.LOCK_EX if write else fcntl.LOCK_SH))
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or not safe_file(info, limit=MAX_RUN):
-            raise PermissionError
-        events: list[Event] = []
-        while raw := stream.readline(LIMIT + 2):
-            if not write and events and not raw.endswith(b"\n") and len(raw) <= LIMIT:
-                if display_interruption:
-                    print("# Interrupted record · BLOCKED · Never replay. Valid prefix only.")
-                    print(render(events, interrupted=True))
-                raise SettingsError("Interrupted report entry. Keep the original journal and never replay.")
-            try:
-                _, saved = msgspec.json.decode(raw, type=tuple[str, Event])
-                if raw != msgspec.json.encode((run, saved)) + b"\n":
-                    raise ValueError
-                validate(events, saved)
-            except ValueError:
-                raise SettingsError(
-                    f"Invalid saved entry #{len(events) + 1}. Keep the journal. Stop and never replay."
-                ) from None
-            events.append(saved)
-        if not events and not create:
-            raise SettingsError("Empty report journal. Verify the run ID. Never replay uncertain actions.")
-
-        def append(event: Event) -> None:
-            validate(events, event)
-            if isinstance(event, Fault):
-                require_proof(event)
-            if isinstance(event, (Batch, Began)):
-                check_deployment(events, event)
-            if isinstance(event, Began):
-                prevent_replay(events, event)
-            if isinstance(event, Rollout):
-                _deployment.stamp(events, event, time.time_ns() // 1_000_000)
-            if isinstance(event, Review) and isinstance(events[0], Start):
-                _resolutions.validate(run, events[0], events, event)
-                if event.counts or event.reset_id:
-                    _resolutions.validate_reset(event, events)
-            if isinstance(event, Assessment):
-                event.require_same_record = True
-            data = encode(run, event)
-            reserve = LIMIT + 1 if isinstance(event, Began) else 0
-            if os.fstat(fd).st_size + len(data) + reserve > MAX_RUN:
-                raise SettingsError("Run journal full. Stop and preserve existing evidence. Never replay.")
-            if os.write(fd, data) != len(data):
-                raise OSError
-            os.fsync(fd)
-            events.append(event)
-
-        yield events, append
-
-
-def batch_id(run: str) -> str:
-    return f"{BATCH_PREFIX}{secrets.token_hex(6)}.{run}"
-
-
-@contextmanager
-def run_lock() -> Iterator[Path]:
-    fd = os.open(".", os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        yield Path(".dokimos/runs")
-    finally:
-        os.close(fd)
-
-
-def finish(run: str) -> int:
-    with journal(run) as (events, _), run_lock() as folder:
-        marker = folder / (".active-" + run)
-        if not marker.is_file():
-            raise SettingsError("No active run with that ID.")
-        marker.unlink()
-    print("Run finished. Journal and replay restrictions preserved.")
-    return 0
-
-
-def _save(run: str, event: Input, append: Callable[[Event], None]) -> None:
-    if not isinstance(event, (Start, Decision, Batch)):
-        append(event)
-        return
-    with run_lock() as folder:
-        marker = folder / (".active-" + run)
-        try:
-            with marker.open("xb") as stream:
-                os.fchmod(stream.fileno(), 0o600)
-        except FileExistsError:
-            if marker.is_symlink() or not marker.is_file():
-                raise PermissionError from None
-        append(event)
-
-
-def report(
-    run: str,
-    record: str | None,
-    review: Callable[[list[Event], Input], None],
-    verify: Callable[[Plan], dict[str, bool]],
-) -> int:
-    event = decode_record(record) if record is not None else None
-    if isinstance(event, Plan):
-        check_id(run, "run")
-        unique([c.id for c in event.cases], "plan.cases[].id")
-        print(fence(event.select(time.time_ns() // 1_000_000, verify(event)), LIMIT, LIMIT))
-        return 0
-    if isinstance(event, Assessment) and event.confirmation:
-        if event.confirmation.build:
-            raise SettingsError("Omit assessment.confirmation.build. Dokimos records the running build.")
-        event.confirmation.build = running_build()
-    if isinstance(event, Batch):
-        for field in ("batch", "build", "environment", "components", "grants"):
-            if getattr(event, field):
-                raise SettingsError(f"Omit batch.{field}. Dokimos supplies this field.")
-        event.batch, event.build = batch_id(run), running_build()
-    if isinstance(event, Start):
-        event.scoped = True
-        event.started_ms = time.time_ns() // 1_000_000
-        validate([], event)
-        encode(run, event)
-    with journal(run, create=isinstance(event, Start), write=event is not None) as (events, append):
-        if event is None:
-            print(render(events))
-        else:
-            review(events, event)
-            _save(run, event, append)
-            if isinstance(event, Batch):
-                print(event.batch)
-    return 0
