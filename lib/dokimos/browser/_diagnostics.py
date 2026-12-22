@@ -14,6 +14,7 @@ from dokimos.core.sanitize import mask, private
 from dokimos.store.db import fingerprint
 
 type Detail = dict[str, str | int]
+_ROW_BUDGET = 16382
 _UNSAFE = re.compile(r"""(?ix)
 (?:[a-z]+://|www\.|\S+@|\b[\w-]+\.[a-z]{2,}\b|\b\d+\.\d+\.)\S*
 |\b(?:bearer|password|secret|cookie|authorization|token|session|api.key)\b.*
@@ -147,14 +148,14 @@ class Diagnostics:
     def _keep(self, row: Detail) -> None:
         kind = str(row["kind"])
         size = self.size + len(msgspec.json.encode(row)) + 1
-        if size > 16382 or len(self.rows) >= 24:
+        if size > _ROW_BUDGET or len(self.rows) >= 24:
             self.dropped += 1
             if kind.endswith(("graphql", "http")):
                 for i, old in enumerate(self.rows):
                     if old["kind"] != "console":
                         continue
                     replacement = size - len(msgspec.json.encode(old)) - 1
-                    if replacement + 1 <= 16384:
+                    if replacement <= _ROW_BUDGET:
                         self.size = replacement
                         self.rows[i] = row
                         break

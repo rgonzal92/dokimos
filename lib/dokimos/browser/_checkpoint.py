@@ -6,7 +6,7 @@ from contextlib import suppress
 import msgspec
 from playwright.async_api import ElementHandle, Error, Locator
 
-from dokimos.browser._refs import disposed
+from dokimos.browser._refs import control_snapshot, disposed
 from dokimos.browser.snapshot import Snapshot
 from dokimos.core.models import Act, MacroStep
 from dokimos.core.report import Batch
@@ -65,8 +65,7 @@ class Checkpoint:
                     return True
                 if await node.evaluate("(el,s)=>!!(el.closest(s)||el.querySelector(s))", FIELDS):
                     return True
-                tree = await element.aria_snapshot_json(mode="ai", timeout=500)
-                await view.page.aria_snapshot_json(mode="ai")
+                tree = await control_snapshot(view.page, element)
                 state = (cmd.steps[0], cmd.snapshot_id, batch.revision, batch.record, view.page.url)
                 self._state = hash((state, msgspec.json.encode(tree))) if tree else None
         return self._state is None or self._state != previous
