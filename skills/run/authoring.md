@@ -105,11 +105,10 @@ and needs a screenshot and passive error counts for each PASS or FAIL.
 
 ## Before saving
 
-Check each parent alone with `stat -c '%F' '.dokimos'` then
-`stat -c '%F' '.dokimos/plans'`. Require directories. Create a missing plans folder
-only under a verified parent. Never combine these commands or follow links.
-Check collisions with a single `ls -la .dokimos/plans/` after verification.
-Never Read a proposed filename or assume a refused check proves absence.
+Verify `.dokimos` and `.dokimos/plans/` (creating a missing plans folder mode
+0700 under a verified parent) and list recent files with one launcher call:
+`"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" plans --init`
+Never follow links, Read a proposed filename or assume a refused check proves absence.
 
 1. Merge duplicates only within the same intent when the checks are equivalent.
    Keep all sources and label assumptions. For each numbered rule verify that

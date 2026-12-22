@@ -1098,3 +1098,37 @@ closed = moss.invalid"""
         timeout=4,
     )
     assert (result.stderr, flagged_lines(result.stdout)) == ("", [3, 4, 5, 6, 7, 8, 9])
+
+
+def test_plans_init_listing_and_validation(workspace: Path) -> None:
+    run("init")
+    assert "Missing plans" in run("plans", code=1)
+    assert "No saved plans" in run("plans", "--init")
+    plans_dir = workspace / ".dokimos/plans"
+    assert plans_dir.is_dir() and plans_dir.stat().st_mode & 0o077 == 0
+    for i in range(7):
+        plan = plans_dir / f"plan-{i}.md"
+        plan.write_text(f"# plan {i}\n")
+        os.utime(plan, ns=(1_700_000_000_000_000_000 + i * 1_000_000_000,) * 2)
+    (plans_dir / "notes.txt").write_text("ignore\n")
+    (plans_dir / "sub").mkdir()
+    (plans_dir / "sub/nested.md").write_text("# nested\n")
+    outside = workspace / "outside.md"
+    outside.write_text("# outside\n")
+    (plans_dir / "link.md").symlink_to(outside)
+    listed = run("plans").splitlines()
+    assert listed == [f".dokimos/plans/plan-{i}.md" for i in (6, 5, 4, 3, 2)]
+    assert run("plans", ".dokimos/plans/plan-6.md").strip() == "OK .dokimos/plans/plan-6.md"
+    for bad in (
+        ".dokimos/plans/link.md",
+        ".dokimos/plans/sub/nested.md",
+        ".dokimos/plans/../config.toml",
+        str(outside),
+        ".dokimos/plans/missing.md",
+        ".dokimos/plans/sub",
+    ):
+        assert run("plans", bad, code=1)
+    assert run("plans", "--init", ".dokimos/plans/plan-6.md", code=1)
+    shutil.rmtree(plans_dir)
+    plans_dir.symlink_to(workspace)
+    assert "Unsafe" in run("plans", "--init", code=1)

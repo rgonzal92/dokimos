@@ -285,23 +285,26 @@ def test_trial_rejects_changed_inputs(tmp_path: Path) -> None:
 
 def test_trial_restricts_plan_metadata_and_report_commands(tmp_path: Path) -> None:
     import json
-    import re
     import subprocess
     import sys
 
     from qa_live import FENCE
 
     plan = ".dokimos/plans/selected.md"
-    root, plans, example = re.findall(r"`(stat [^`]+)`", Path("skills/run/SKILL.md").read_text())
-    assert [root, plans, example] == [
+    skill = Path("skills/run/SKILL.md").read_text()
+    assert 'plans ".dokimos/plans/example.md"' in skill and " plans`" in skill
+    root, plans, example = (
         "stat -c '%F' '.dokimos'",
         "stat -c '%F' '.dokimos/plans'",
         "stat -c '%F' '.dokimos/plans/example.md'",
-    ]
+    )
     check = example.replace(".dokimos/plans/example.md", plan)
     report = f"/plugin /data {tmp_path} report qa-1"
     record = report + """ --record '{"kind":"decision","note":"a > b"}'"""
     for cmd, code in [
+        (f"/plugin /data {tmp_path} plans", 0),
+        (f"/plugin /data {tmp_path} plans {plan}", 0),
+        (f"/plugin /data {tmp_path} plans --init", 0),
         (report, 0),
         (report + " --finish", 0),
         (report + " --finish && cat x", 2),

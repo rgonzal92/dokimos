@@ -233,6 +233,7 @@ def test_plugin_contract(tmp_path: Path) -> None:
         "impact",
         "finding list",
         "finding show",
+        "plans",
     }
 
 

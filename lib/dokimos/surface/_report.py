@@ -1,10 +1,13 @@
 """Command for previewing a Test Plan and for recording, reading and finishing a run."""
 
 import argparse
+import os
+import stat
 from functools import partial
 from pathlib import Path
 
 from dokimos.core import SettingsError
+from dokimos.core.files import safe_file
 from dokimos.core.report import (
     Plan,
     decode_record,
@@ -13,6 +16,7 @@ from dokimos.core.report import (
     read_report,
     record_event,
 )
+from dokimos.core.sanitize import mask
 from dokimos.surface import _qa
 
 
@@ -38,3 +42,73 @@ def _show(run_id: str) -> None:
     print(view.text)
     if view.interrupted:
         raise SettingsError("Interrupted report entry. Keep the original journal and never replay.")
+
+
+def _open_dir(parent_fd: int | None, name: str, *, create: bool = False) -> int:
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        fd = os.open(name, flags, dir_fd=parent_fd)
+    except FileNotFoundError:
+        if not create:
+            raise SettingsError(f"Missing {name} directory.") from None
+        os.mkdir(name, 0o700, dir_fd=parent_fd)
+        fd = os.open(name, flags, dir_fd=parent_fd)
+    except OSError as exc:
+        raise SettingsError(f"Unsafe or unavailable {name} directory.") from exc
+    info = os.fstat(fd)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+        os.close(fd)
+        raise SettingsError(f"Unsafe ownership, type or permissions on {name}.")
+    return fd
+
+
+def _check_plan(plans_fd: int, raw: str) -> str:
+    parts = Path(raw).parts
+    if len(parts) != 3 or parts[:2] != (".dokimos", "plans") or parts[2] in ("", ".", ".."):
+        raise SettingsError("Use a direct regular file path under .dokimos/plans/.")
+    name = parts[2]
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY
+    try:
+        fd = os.open(name, flags, dir_fd=plans_fd)
+    except OSError as exc:
+        raise SettingsError("Plan path is missing, linked or unreadable.") from exc
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or not safe_file(info, private=False):
+            raise SettingsError("Expected an owner-only regular file under .dokimos/plans/.")
+    finally:
+        os.close(fd)
+    return f"OK .dokimos/plans/{mask(name).replace(chr(10), ' ')}"
+
+
+def plans(args: argparse.Namespace) -> int:
+    if args.init and args.path:
+        raise SettingsError("Use --init without a plan path.")
+    dot_fd = _open_dir(None, ".dokimos")
+    try:
+        plans_fd = _open_dir(dot_fd, "plans", create=args.init)
+    finally:
+        os.close(dot_fd)
+    try:
+        if args.path:
+            print(_check_plan(plans_fd, args.path))
+            return 0
+        entries: list[tuple[int, str]] = []
+        for name in os.listdir(plans_fd):
+            if not name.endswith(".md"):
+                continue
+            try:
+                info = os.stat(name, dir_fd=plans_fd, follow_symlinks=False)
+            except OSError:
+                continue
+            if stat.S_ISREG(info.st_mode) and safe_file(info, private=False):
+                entries.append((info.st_mtime_ns, name))
+        entries.sort(reverse=True)
+        if not entries:
+            print("No saved plans in .dokimos/plans")
+        else:
+            for _, name in entries[:5]:
+                print(f".dokimos/plans/{mask(name).replace(chr(10), ' ')}")
+    finally:
+        os.close(plans_fd)
+    return 0
