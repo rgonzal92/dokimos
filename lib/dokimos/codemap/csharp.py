@@ -83,6 +83,9 @@ _RULES = {
 _ACCESS = re.compile(r"(?:Check|Authorize|Require)\w*(?:Access|Permission|Policy|Role)\w*|Authorize[A-Z]\w*")
 
 
+_HTTP = re.compile(r'[\[,]\s*(?:\w+\.)*Http(Get|Post|Put|Patch|Delete)\b(?:\s*\(\s*"([^"]*)")?')
+
+
 def _modifiers(node: SgNode) -> set[str]:
     return {a.text() for a in node.children() if a.kind() == "modifier"}
 
@@ -215,30 +218,32 @@ def _endpoint(attrs: str, name: str, method: SgNode, action: str, endpoint: re.M
     return node
 
 
-def _action(cls: SgNode, method: SgNode, name: str, category: str) -> Symbol | None:
+def _actions(cls: SgNode, method: SgNode, name: str, category: str) -> list[Symbol]:
     attrs = _attributes(method)
     if "public" not in _modifiers(method) or re.search(
         r"\b(?:NonAction|GraphQLIgnore|GraphQLNonAction)(?:Attribute)?\b", attrs
     ):
-        return None
+        return []
     action = (method.field("name") or method).text().removesuffix("Async")
-    if endpoint := re.search(r'\bHttp(Get|Post|Put|Patch|Delete)\b(?:\s*\(\s*"([^"]*)")?', attrs):
-        return _endpoint(_attributes(cls), name, method, action, endpoint)
+    if endpoints := list(_HTTP.finditer(attrs)):
+        return [_endpoint(_attributes(cls), name, method, action, endpoint) for endpoint in endpoints]
     if category and category != "conflict":
         alias = re.search(r'GraphQLName\("(\w+)"', attrs)
         if re.search(r"\bSubscribe\b", attrs):
             if category not in ("registered", "subscription"):
-                return None
+                return []
             category = "subscription"
-        return Symbol(
-            "resolver",
-            action,
-            method.range().start.line + 1,
-            owner=name,
-            category=category,
-            aliases=[alias[1] if alias else action.removeprefix("Get")],
-        )
-    return None
+        return [
+            Symbol(
+                "resolver",
+                action,
+                method.range().start.line + 1,
+                owner=name,
+                category=category,
+                aliases=[alias[1] if alias else action.removeprefix("Get")],
+            )
+        ]
+    return []
 
 
 def _guards(method: SgNode) -> Iterator[Symbol]:
@@ -257,7 +262,7 @@ def _guards(method: SgNode) -> Iterator[Symbol]:
 
 
 def _references(method: SgNode, node: Symbol, attrs: str) -> Iterator[Symbol]:
-    if "Authorize" in attrs:
+    if "Authorize" in attrs and "AllowAnonymous" not in attrs:
         node.rules.append(
             ("access", "authorize", next(iter(re.findall(r"Authorize\((.*?)\)", attrs)), "required"))
         )
@@ -305,11 +310,12 @@ def _type_symbols(cls: SgNode, category: str) -> Iterator[Symbol]:
         if not item:
             yield data
     for method in _members(cls, "method_declaration"):
-        node = _action(cls, method, name, category) or item
-        if node:
-            if node is not item:
-                yield node
-            yield from _references(method, node, _attributes(cls) + " " + _attributes(method))
+        nodes = _actions(cls, method, name, category)
+        yield from nodes
+        guards: list[Symbol] = []
+        for node in nodes or ([item] if item else []):
+            guards = list(_references(method, node, _attributes(cls) + " " + _attributes(method)))
+        yield from guards
 
 
 def _symbols(root: SgNode, roots: dict[str, str]) -> list[Symbol]:
