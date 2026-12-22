@@ -2011,6 +2011,18 @@ def test_sync_report_labels_browser_totals_kept_after_a_route_is_removed(tmp_pat
             assert " seeded_controls=3 " in out and " pages=2 locators=4 " in out and stored in out
 
 
+def test_oversized_input_leaves_the_saved_map_intact(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync.sync_repos(conn, cfg.repos)
+        saved = conn.execute("SELECT * FROM indexed_files").fetchall()
+        with (tmp_path / "web/generated.ts").open("wb") as stream:
+            stream.truncate(32 * 1024 * 1024 + 1)
+        with pytest.raises(SettingsError, match="32 MiB"):
+            sync.sync_repos(conn, cfg.repos)
+        assert conn.execute("SELECT * FROM indexed_files").fetchall() == saved
+
+
 def test_sources_past_the_held_text_limit_are_read_in_full(tmp_path: Path) -> None:
     cfg = workspace(tmp_path)
     padding = "// " + "x" * 1024 * 1024 + "\n"
