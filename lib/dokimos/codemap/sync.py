@@ -12,7 +12,7 @@ from pathlib import Path
 import msgspec
 from blake3 import blake3
 
-from dokimos.codemap import NON_CODE, _git, csharp, pwtest, ts
+from dokimos.codemap import NON_CODE, _files, _git, csharp, pwtest, ts
 from dokimos.codemap._git import GitListingError as GitListingError
 from dokimos.codemap._git import GitRunner as GitRunner
 from dokimos.codemap._git import git as git
@@ -28,7 +28,7 @@ from dokimos.store.codemap_store import SyncResult as SyncResult
 
 EXTRACTION_REVISION = 14
 _HISTORY = ("log", "--since=30 days ago", "--format=", "--name-only", "-z", "--relative", "--", ".")
-SKIP = {".git", ".dokimos", "node_modules", "dist", "build", "bin", "obj", ".venv"}
+SKIP = _files.ALWAYS_SKIP | _files.BUILD_SKIP
 SUFFIXES = {".ts", ".tsx", ".js", ".jsx", ".cs", ".graphql", ".gql"}
 _TS_SUFFIXES = frozenset({".ts", ".tsx", ".js", ".jsx"})
 ASSETS = {".json", ".svg", ".png"}
@@ -63,36 +63,6 @@ def _supported(name: str) -> bool:
     return (ext in SUFFIXES or ext in ASSETS) and not _generated(name)
 
 
-def _walk_scandir(root_str: str, include: Callable[[str], bool]) -> Iterator[tuple[str, str, os.stat_result]]:
-    root_real = os.path.realpath(root_str)
-    sep = os.sep
-    stack: list[tuple[str, str]] = [(root_str, "")]
-    while stack:
-        folder, prefix = stack.pop()
-        if prefix:
-            rel = prefix[:-1] if sep == "/" else prefix[:-1].replace("/", sep)
-            if os.path.realpath(folder) != root_real + sep + rel:
-                continue
-        with os.scandir(folder) as it:
-            entries = sorted(it, key=lambda e: e.name)
-        dirs: list[tuple[str, str]] = []
-        for entry in entries:
-            name = entry.name
-            if name in SKIP:
-                continue
-            if entry.is_dir(follow_symlinks=False):
-                dirs.append((entry.path, prefix + name + "/"))
-                continue
-            if not include(prefix + name):
-                continue
-            info = entry.stat(follow_symlinks=False)
-            mode = info.st_mode
-            if stat.S_ISREG(mode) or (stat.S_ISLNK(mode) and ts.config_file(name)):
-                yield prefix + name, entry.path, info
-        for item in reversed(dirs):
-            stack.append(item)
-
-
 def _present(file: Path) -> bool:
     # Check only the mapped name; never follow links or read excluded data (test_generated_enum_alias_counts).
     try:
@@ -105,36 +75,10 @@ def _present(file: Path) -> bool:
 def _scan(
     root: Path, raw: str | None, include: Callable[[str], bool] = _supported
 ) -> Iterator[tuple[str, str, os.stat_result]]:
-    root_str = str(root)
     if raw is None:
-        yield from _walk_scandir(root_str, include)
-        return
-    # Recheck directories on the pre-commit scan, including replacements during parsing.
-    direct: dict[tuple[str, int, int], bool] = {}
-    sep = os.sep
-    for path in sorted(set(raw.split("\0")) - {""}):
-        if SKIP.intersection(path.split("/")):
-            continue
-        if not include(path):
-            continue
-        file = root_str + sep + (path if sep == "/" else path.replace("/", sep))
-        parent = os.path.dirname(file)
-        try:
-            pinfo = os.lstat(parent)
-        except (FileNotFoundError, NotADirectoryError):
-            continue
-        key = (parent, pinfo.st_dev, pinfo.st_ino)
-        if key not in direct:
-            direct[key] = os.path.realpath(parent) == parent
-        if not direct[key]:
-            continue
-        try:
-            info = os.lstat(file)
-        except FileNotFoundError:
-            continue
-        mode = info.st_mode
-        if stat.S_ISREG(mode) or (stat.S_ISLNK(mode) and ts.config_file(path)):
-            yield path, file, info
+        return _files.walk(str(root), include, [])
+    names = set(raw.split("\0")) - {""}
+    return _files.listed(str(root), (p for p in names if not SKIP.intersection(p.split("/")) and include(p)))
 
 
 def _inputs(root: Path, run_git: GitRunner | None = None) -> Iterator[str]:
@@ -149,10 +93,16 @@ def _withheld(path: str) -> bool:
     return private(path) or mask(path) != path or ".." in Path(path).parts
 
 
+def _source(path: str, role: str) -> bool:
+    return (
+        os.path.splitext(path)[1] in SUFFIXES
+        and not _generated(path)
+        and not (_test(path, role) and _withheld(path))
+    )
+
+
 def untracked_sources(root: Path, role: str, raw: str) -> Iterator[str]:
-    for path, _, _ in _scan(root.resolve(), raw):
-        if os.path.splitext(path)[1] in SUFFIXES and not (_test(path, role) and _withheld(path)):
-            yield path
+    return (path for path, _, _ in _scan(root.resolve(), raw) if _source(path, role))
 
 
 def parse_file(path: str, role: str, source: str) -> tuple[list[Symbol], store.Seeds, int]:
@@ -191,6 +141,30 @@ def _inclusion(source: str, unsupported: Counter[tuple[str, str]]) -> Callable[[
         return False
 
     return include
+
+
+def _scan_repo(
+    root: Path, raw: str | None, repo: Repo, unsupported: Counter[tuple[str, str]]
+) -> Iterator[tuple[str, str, os.stat_result]]:
+    """Yield map inputs, then count the source files left out because they sit in build folders."""
+    include = _inclusion(repo.id, unsupported)
+    count, partial = 0, False
+    if raw is None:
+        folders: list[tuple[str, str]] = []
+        yield from _files.walk(str(root), include, folders)
+        count, partial = _files.count_sources(folders, lambda path: _source(path, repo.role))
+    else:
+        yield from _scan(root, raw, include)
+        names = {
+            path for path in raw.split("\0") if _files.in_build_folder(path) and _source(path, repo.role)
+        }
+        try:
+            for _ in _files.listed(str(root), names):
+                count += 1
+        except OSError:
+            partial = True
+    if count or partial:
+        unsupported[repo.id, "build_folders_partial" if partial else "build_folders"] = count
 
 
 def _config(file: str, info: os.stat_result) -> bytes:
@@ -311,7 +285,7 @@ def sync_repos(
         specs: dict[str, store.SpecStats | None] = {}
 
         cs_files: dict[str, tuple[str, bytes | None]] = {}
-        for path, file, info in _scan(root, tracked, _inclusion(repo.id, unsupported)):
+        for path, file, info in _scan_repo(root, tracked, repo, unsupported):
             cur_stat = (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
             versions[file] = cur_stat
             ext = os.path.splitext(path)[1]

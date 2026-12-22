@@ -350,11 +350,19 @@ from a local constant. The actual server remains unverified. An endpoint
 lookup can show callers in standalone scripts even without a mapped page.
 `trace` prefers a declared page when a page and endpoint share a path.
 
-Both sync modes skip `node_modules`. Direct package imports without a local
-mapping do not by themselves create missing local link warnings. A local file
-that forwards a package export can produce `external re-export`, even if another
-star export offers a local match. Installing the package does not clear that
-warning. `reused` counts files hashed without another parse. A new local file or
+Both sync modes skip source files in folders named `dist`, `build`, `bin`,
+`obj` or `.venv`. When there are any, sync prints
+`Note: Source 1 skipped in build folders=4.` The count covers only files the map
+could otherwise index. To map one of these files, move it to another folder.
+In a Git repository, untracked ignored files do not count. Outside Git, the
+count checks at most 10,000 files and folders per source. The Note adds
+`(partial count)` if the count stops there or Dokimos cannot read a folder.
+
+Both sync modes skip `node_modules` without a count. Direct package imports
+without a local mapping do not by themselves create missing local link warnings.
+A local file that forwards a package export can produce `external re-export`,
+even if another star export offers a local match. Installing the package does not
+clear that warning. `reused` counts files hashed without another parse. A new local file or
 changed project settings can still update links. Use `map sync --full` to
 reparse all eligible inputs, rebuild missing indexes or retry Git history.
 

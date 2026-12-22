@@ -163,11 +163,14 @@ def sync_report(conn: sqlite3.Connection, cfg: WorkspaceConfig, stats: store.Syn
 def _excluded(stats: store.SyncResult, key: str, index: int) -> list[str]:
     groups: dict[str, list[tuple[int, str]]] = {}
     for (repo, ext), count in stats.unsupported.items():
-        if repo == key and ext != "generated":
+        if repo == key and ext not in {"generated", "build_folders", "build_folders_partial"}:
             groups.setdefault("Note" if ext in NON_CODE else "Gap", []).append((-count, ext))
     lines = []
     if skipped := stats.unsupported.get((key, "generated")):
         lines.append(f"Note: Source {index} generated or migration C# files skipped={skipped}.")
+    for name, tail in (("build_folders", ""), ("build_folders_partial", " (partial count)")):
+        if (found := stats.unsupported.get((key, name))) is not None:
+            lines.append(f"Note: Source {index} skipped in build folders={found}{tail}.")
     for label, entries in sorted(groups.items()):
         detail = " ".join(f"{ext}={-n}" for n, ext in sorted(entries)[:5])
         tail = f" (+{len(entries) - 5} other types)" if len(entries) > 5 else ""
