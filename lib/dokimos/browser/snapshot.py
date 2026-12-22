@@ -10,7 +10,7 @@ from playwright.async_api import ElementHandle, Error, Frame, JSHandle, Locator,
 
 from dokimos.browser import _refs as refs
 from dokimos.browser._discovery import Discovery, panel
-from dokimos.browser.field_state import FieldPin
+from dokimos.browser._field_state import FILL_PROBE, FieldPin
 from dokimos.core.config import FieldRule
 from dokimos.core.models import Act, FieldState, MacroStep, opt_str
 from dokimos.core.models import Snapshot as SnapshotRequest
@@ -33,34 +33,13 @@ def _matches(query: str, label: str) -> bool:
     return any(query in part for part in label.casefold().split("[masked]"))
 
 
-_FILL_PROBE = r"""(el, [value, pattern]) => {
-    const sensitive = new RegExp(pattern, 'i');
-    const eligible = () => el.isConnected &&
-        el.matches('textarea,input:is([type=text],[type=search],[type=number],:not([type]))') &&
-        !el.closest('[data-private],[data-sensitive]') &&
-        !sensitive.test([el.id, el.name, el.placeholder, el.getAttribute('aria-label'),
-            el.getAttribute('data-testid'), ...Array.from(el.labels || [], label => label.textContent)]
-            .join(' ')) &&
-        ['', 'off'].includes(el.autocomplete);
-    if (!eligible()) return null;
-    return (target, check) => {
-        if (target !== el || !eligible()) return null;
-        if (check === 'retained') return el.value === value;
-        const invalid = el.getAttribute('aria-invalid');
-        if (invalid && invalid !== 'false' && invalid !== 'true') return check === 'invalid';
-        const failed = invalid === 'true' || !el.validity.valid;
-        return failed === (check === 'invalid');
-    };
-}"""
-
-
 class RejectedReference(ValueError):
     pass
 
 
 class Snapshot:
     def __init__(self, page: Page, generations: Iterator[int]):
-        self.discovery = Discovery()
+        self._discovery = Discovery()
         self.page, self._generations = page, generations
         self._scrolls = 0
         self._fill_run: str | None = None
@@ -85,8 +64,7 @@ class Snapshot:
     def _detach(self, frame: Frame) -> None:
         self._navigated.discard(frame)
         self._documents.pop(frame, None)
-        self.clear_fills()
-        self.clear()
+        self.reset()
 
     async def check_documents(self) -> None:
         """Keep Refs on history updates while rejecting replaced documents (ADR-0004)."""
@@ -103,38 +81,46 @@ class Snapshot:
                 except Error:
                     pass
             self._documents.pop(frame, None)
-            self.clear_fills()
             if frame == self.page.main_frame:
                 self._scrolls = 0
-            self.clear()
+            self.reset()
 
-    async def scroll(self, target: ElementHandle | str | None) -> None:
+    def _require_scroll(self) -> None:
         if self._scrolls >= 5:
             raise ValueError("Five-scroll limit reached. Report remaining rows as unknown.")
-        if isinstance(target, ElementHandle):
-            await target.evaluate(
-                "el => el.scrollIntoView({block:'center',inline:'center',behavior:'instant'})"
-            )
-        else:
-            root = self.root(target, allow_iframe_owner=False)
-            moved = await root.evaluate("""el => {
-                const frame = el === document.body;
-                const box = frame ? document.scrollingElement : el;
-                if (!box || (!frame && !['auto','scroll'].includes(getComputedStyle(box).overflowY)))
-                    return false;
-                const prior = box.scrollTop;
-                box.scrollBy({top: box.clientHeight, behavior: 'instant'});
-                return box.scrollTop > prior;
-            }""")
-            if not moved:
-                raise ValueError("No scroll movement. Check the region or end of content.")
-            self.clear("scrolled")
+
+    async def scroll_region(self, scope: str | None) -> None:
+        """Scroll one region down a page. Its rows may change, so its Refs end."""
+        self._require_scroll()
+        moved = await self.root(scope, allow_iframe_owner=False).evaluate("""el => {
+            const frame = el === document.body;
+            const box = frame ? document.scrollingElement : el;
+            if (!box || (!frame && !['auto','scroll'].includes(getComputedStyle(box).overflowY)))
+                return false;
+            const prior = box.scrollTop;
+            box.scrollBy({top: box.clientHeight, behavior: 'instant'});
+            return box.scrollTop > prior;
+        }""")
+        if not moved:
+            raise ValueError("No scroll movement. Check the region or end of content.")
+        self.clear("scrolled")
         self._scrolls += 1
 
-    def begin_fill_batch(self, run_id: str) -> None:
+    async def reveal_element(self, target: ElementHandle) -> None:
+        """Center a checkpoint's control and keep the current Refs."""
+        self._require_scroll()
+        await target.evaluate("el => el.scrollIntoView({block:'center',inline:'center',behavior:'instant'})")
+        self._scrolls += 1
+
+    def begin_batch(self, run_id: str) -> None:
+        """Cancel the open cursor. Keep fill checks only within one Run Report batch."""
         if run_id == "local" or run_id != self._fill_run:
-            self.clear_fills()
+            self._clear_fills()
         self._fill_run = run_id
+        self._cancel_cursor()
+
+    def note_steps(self, steps: list[MacroStep]) -> None:
+        self._discovery.dirty |= any(s.op not in ("wait", "check", "field_state") for s in steps)
 
     async def fill(self, target: Locator, value: str) -> None:
         element = await target.element_handle(timeout=4000)
@@ -147,7 +133,7 @@ class Snapshot:
                         return
                     if frame not in self._documents:
                         self._documents[frame] = await frame.evaluate_handle("document")
-                    probe = await element.evaluate_handle(_FILL_PROBE, [value, PRIVATE.pattern])
+                    probe = await element.evaluate_handle(FILL_PROBE, [value, PRIVATE.pattern])
                     if await probe.evaluate("probe => probe !== null"):
                         self._fills.append(probe)
                         if len(self._fills) > 20:
@@ -155,7 +141,7 @@ class Snapshot:
                     else:
                         await probe.dispose()
             else:
-                self.clear_fills()
+                self._clear_fills()
         finally:
             await element.dispose()
 
@@ -174,7 +160,7 @@ class Snapshot:
                 await element.dispose()
         raise ValueError("UI check unavailable. Fill this control in the current run first.")
 
-    def clear_fills(self) -> None:
+    def _clear_fills(self) -> None:
         for probe in self._fills:
             task = asyncio.create_task(self._dispose_fill(probe))
             self._cleanup.add(task)
@@ -193,13 +179,19 @@ class Snapshot:
             return "frame"
         return "subtree" if scope else "main page"
 
-    def cancel_cursor(self) -> None:
+    def _cancel_cursor(self) -> None:
         self._cancelled, self._cursor = self._cursor, None
 
+    def reset(self, reason: str = "frame navigated") -> None:
+        """Drop fill checks and Refs."""
+        self._clear_fills()
+        self.clear(reason)
+
     def clear(self, reason: str = "frame navigated") -> None:
+        """Drop Refs but keep fill checks."""
         if reason != "tree replaced":
-            self.discovery = Discovery()
-        self.release_pin()
+            self._discovery = Discovery()
+        self._release_pin()
         self._identity.clear()
         if self._generation:
             self._previous, self._reason = self._generation, reason
@@ -208,7 +200,7 @@ class Snapshot:
             box.clear()
         self._cursor = None
 
-    def release_pin(self) -> None:
+    def _release_pin(self) -> None:
         if self._pin:
             task = asyncio.create_task(self._pin.dispose())
             self._cleanup.add(task)
@@ -223,8 +215,7 @@ class Snapshot:
             with suppress(Error):
                 await handle.dispose()
         self._documents.clear()
-        self.clear_fills()
-        self.clear()
+        self.reset()
         if self._cleanup:
             await asyncio.gather(*self._cleanup)
 
@@ -327,6 +318,11 @@ class Snapshot:
             raise ValueError("Iframe owner. Use the separate frame scope beside iframe.")
         return self.page.get_by_ref(refs.split(scope)[1])
 
+    async def search_root(self, scope: str | None, *, allow_iframe_owner: bool = False) -> Page | Locator:
+        """Return the scope to search. A Ref that opens a panel stands for that panel."""
+        root = self.root(scope, allow_iframe_owner=allow_iframe_owner)
+        return await panel(root) if scope in self._refs else root
+
     async def observe_field(
         self,
         target: str,
@@ -334,7 +330,7 @@ class Snapshot:
         *,
         check: Callable[[], Awaitable[None]],
     ) -> FieldState | None:
-        self.cancel_cursor()
+        self._cancel_cursor()
         pin = self._pin
         try:
             await check()
@@ -346,7 +342,7 @@ class Snapshot:
                     return observed
         except (Error, OSError, ValueError, TypeError, TimeoutError, KeyError):
             pass
-        self.release_pin()
+        self._release_pin()
         return None
 
     async def capture(self, cmd: SnapshotRequest, intents: list[str], rule: FieldRule | None = None) -> str:
@@ -357,12 +353,12 @@ class Snapshot:
         if not 1 <= cmd.max_lines <= 200:
             raise ValueError("Use 1 to 200 snapshot lines.")
         _validate_find(find)
-        broaden = bool(cursor is None and not scope and find and self.discovery.dirty)
+        broaden = bool(cursor is None and not scope and find and self._discovery.dirty)
         if broaden:
             scope = find = None
         if cursor is None:
             await self._render(intents, scope, (find or "").strip().casefold(), rule)
-            await self.discovery.describe(self.page, self._rows, not scope and not find)
+            await self._discovery.describe(self.page, self._rows, not scope and not find)
         elif scope is not None or find is not None:
             raise ValueError("Invalid cursor combination. Use cursor alone.")
         elif cursor != self._cursor:
@@ -371,8 +367,8 @@ class Snapshot:
         await self._deliver(rows)
         if broaden:
             result += "\nUnfiltered after view change. Recheck the target."
-        result += "" if cursor else self.discovery.hint
-        if cursor and not self._cursor and self.discovery.full:
+        result += "" if cursor else self._discovery.hint
+        if cursor and not self._cursor and self._discovery.full:
             result += (
                 "\nScan complete for mounted accessible rows. Check footers, portals and deferred content."
             )
@@ -418,7 +414,7 @@ class Snapshot:
                     if await pin.valid() and pin is self._pin:
                         self._delivered.update(numbers)
                         return
-            self.release_pin()
+            self._release_pin()
 
     async def _render(
         self, intents: list[str], scope: str | None, query: str, rule: FieldRule | None
@@ -428,7 +424,7 @@ class Snapshot:
             self.clear("exhausted")
             raise ValueError("Snapshot generations exhausted. Reconnect.")
         await self.validate([], scope)
-        root = await panel(self.root(scope)) if scope in self._refs else self.root(scope)
+        root = await self.search_root(scope, allow_iframe_owner=True)
         for frame in self.page.frames:
             if frame not in self._documents:
                 self._documents[frame] = await frame.evaluate_handle("document")

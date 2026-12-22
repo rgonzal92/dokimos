@@ -2813,10 +2813,16 @@ async def number_ref(app: Harness) -> str:
     return str(re.findall(r"(s\d+:f\d+e\d+) spinbutton Amount", long_refs(tree))[1])
 
 
-async def test_field_observation(numbers: Harness) -> None:
-    from unittest.mock import patch
+async def count_frame_scans(app: Harness) -> None:
+    """Each search for the configured group reads the frame's origin once."""
+    await app.page.frames[-1].evaluate("""() => {
+        const origin = self.origin;
+        window.scans = 0;
+        Object.defineProperty(self, 'origin', {configurable: true, get: () => (window.scans++, origin)});
+    }""")
 
-    from dokimos.browser import field_state as snap_mod
+
+async def test_field_observation(numbers: Harness) -> None:
     from dokimos.core.models import FieldState
 
     target = await number_ref(numbers)
@@ -2826,9 +2832,9 @@ async def test_field_observation(numbers: Harness) -> None:
         console.error('hidden-sentinel');
         setTimeout(()=>slot.replaceChildren(),600)
     }""")
-    with patch.object(snap_mod, "_unique_frame", wraps=snap_mod._unique_frame) as unique_fn:
-        result = await numbers.act([Step("field_state", target)])
-    assert unique_fn.call_count <= 3
+    await count_frame_scans(numbers)
+    result = await numbers.act([Step("field_state", target)])
+    assert 0 < await frame.evaluate("scans") <= 3
     assert result.ok and result.steps_completed == 1
     assert result.field_state == FieldState(
         "number", True, True, True, True, True, "false", "visible", "inactive"
@@ -2955,19 +2961,16 @@ async def test_field_pin_drift_and_ambiguity(numbers: Harness) -> None:
 
 
 async def test_field_delivery(numbers: Harness) -> None:
-    from unittest.mock import patch
-
-    from dokimos.browser.field_state import FieldPin
-
-    await numbers.page.frames[-1].evaluate("slot.remove()")
+    frame = numbers.page.frames[-1]
+    await frame.evaluate("slot.remove()")
     page_id = nav.ensure_page(numbers.conn, "/items/:id")
     nav.upsert_locator(numbers.conn, SavedLocator(page_id, "sample", test_id="sample"))
     known_raw = (await number_ref(numbers)).partition(":")[2]
     for query in (None, "Amount"):
-        with patch.object(FieldPin, "valid", wraps=FieldPin.valid, autospec=True) as valid_fn:
-            first = await numbers.snapshot(max_lines=1, find=query)
-        # First slice delivers no spinbutton ref, so Snapshot.capture skips pin.valid().
-        assert valid_fn.call_count == 0
+        await count_frame_scans(numbers)
+        first = await numbers.snapshot(max_lines=1, find=query)
+        # Capture scans once. A slice without a spinbutton Ref needs no second scan.
+        assert await frame.evaluate("scans") == 1
         gen = first.split("next=")[1].split(":")[0]
         assert not (await numbers.act([Step("field_state", f"{gen}:{known_raw}")])).ok
         tree = await numbers.snapshot(max_lines=1, find=query)
@@ -3888,7 +3891,7 @@ async def test_missing_fill_check_resolves_once(app: Harness) -> None:
             await view.check_fill(missing, "retained")
         missing.element_handle.assert_awaited_once_with(timeout=500)
     finally:
-        view.clear_fills()
+        await view.close()
 
 
 async def test_fragment_navigation_preserves_query(app: Harness) -> None:
@@ -5225,6 +5228,21 @@ async def test_ice_portal(app: Harness, attribute: str) -> None:
     opener = ref(await app.snapshot(), "combobox Crystal")
     with pytest.raises(ValueError, match="panel"):
         await app.snapshot(scope=opener, find="Snow")
+
+
+async def test_frame_scope_ignores_opener_links_on_its_body(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("<iframe></iframe>")
+    frame = app.page.frames[-1]
+    await frame.set_content("""<body aria-controls="ice">
+      <button onclick="document.title='outside'">Thaw</button>
+      <div id="ice"><button>Snow</button></div></body>""")
+    scope = frame_scopes(await app.snapshot())[-1]
+    result = await app.act([Step("check", "role:button:Thaw", "visible", scope)])
+    assert result.ok, result.error
+    result = await app.act([Step("click", "role:button:Thaw", scope=scope)])
+    assert result.ok, result.error
+    assert await frame.title() == "outside"
 
 
 async def test_glacier_hover_and_toasts(app: Harness) -> None:

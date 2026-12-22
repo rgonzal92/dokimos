@@ -74,9 +74,8 @@ class LivePage:
     def drain_background(self, *, clear_snapshot: str | None = None) -> dict[str, int]:
         self._monitor.details = Diagnostics()
         if clear_snapshot is not None:
-            self._view.clear_fills()
             self._checkpoint = Checkpoint()
-            self._view.clear(clear_snapshot)
+            self._view.reset(clear_snapshot)
             return self._monitor.checkpoint()
         return self._monitor.take_unassigned()
 
@@ -332,7 +331,7 @@ class LivePage:
     ) -> tuple[str | None, str | None]:
         val, scope = opt_str(step.value), opt_str(step.scope)
         if step.op == "scroll":
-            await self._view.scroll(scope)
+            await self._view.scroll_region(scope)
         elif step.op == "goto":
             await _navigation.goto(self.page, self.cfg, step.target, visit)
         elif step.op in ("back", "reload"):
@@ -359,9 +358,8 @@ class LivePage:
     async def _execute(
         self, cmd: Act, batch: Batch | None, live: Live | None, *, requested: bool
     ) -> tuple[StepResult, str | None]:
-        self._view.begin_fill_batch(cmd.run_id)
+        self._view.begin_batch(cmd.run_id)
         scrolling = cmd.steps[0].op == "scroll"
-        self._view.cancel_cursor()
         completed, cache = 0, []
         values: list[str] = []
         failure = None
@@ -444,7 +442,7 @@ class LivePage:
                         if sampling
                         else ("Preparation result uncertain. Never replay.", None)
                     )
-            self._view.discovery.dirty |= any(s.op not in ("wait", "check", "field_state") for s in cmd.steps)
+            self._view.note_steps(cmd.steps)
             if (cmd.snapshot or scrolling) and not error and not self._monitor.stopped:
                 with suppress(Error, ValueError):
                     request = Snapshot(cmd.scope, find=cmd.find, snapshot_id=cmd.snapshot_id)

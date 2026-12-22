@@ -1,4 +1,4 @@
-"""Collect fixed observations for the configured private number field."""
+"""Track filled fields and collect fixed observations for the configured private number field."""
 
 import asyncio
 from contextlib import suppress
@@ -9,6 +9,26 @@ from playwright.async_api import Error, Frame, JSHandle, Page
 
 from dokimos.core.config import FieldRule
 from dokimos.core.models import FieldState
+
+FILL_PROBE = r"""(el, [value, pattern]) => {
+    const sensitive = new RegExp(pattern, 'i');
+    const eligible = () => el.isConnected &&
+        el.matches('textarea,input:is([type=text],[type=search],[type=number],:not([type]))') &&
+        !el.closest('[data-private],[data-sensitive]') &&
+        !sensitive.test([el.id, el.name, el.placeholder, el.getAttribute('aria-label'),
+            el.getAttribute('data-testid'), ...Array.from(el.labels || [], label => label.textContent)]
+            .join(' ')) &&
+        ['', 'off'].includes(el.autocomplete);
+    if (!eligible()) return null;
+    return (target, check) => {
+        if (target !== el || !eligible()) return null;
+        if (check === 'retained') return el.value === value;
+        const invalid = el.getAttribute('aria-invalid');
+        if (invalid && invalid !== 'false' && invalid !== 'true') return check === 'invalid';
+        const failed = invalid === 'true' || !el.validity.valid;
+        return failed === (check === 'invalid');
+    };
+}"""
 
 # The handle stays in the frame. Only booleans and fixed categories may cross back.
 _PIN = r"""
