@@ -12,7 +12,7 @@ UNKNOWN_REVISIONS = {"unknown", "pending", "unverified"}
 Intent = Literal["REPRODUCE", "VERIFY FIX", "CHECK BEHAVIOR"]
 
 
-class Case(msgspec.Struct, forbid_unknown_fields=True, omit_defaults=True):
+class Case(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_defaults=True):
     id: str
     intent: Literal["REPRODUCE", "VERIFY FIX", "CHECK BEHAVIOR", "UNCONFIRMED"]
     criteria: list[str]
@@ -66,7 +66,9 @@ class Start(msgspec.Struct, tag="start", tag_field="kind", forbid_unknown_fields
         return {"Criteria": criteria, "Pages": pages}
 
 
-class _AttemptEvent(msgspec.Struct, tag_field="kind", forbid_unknown_fields=True, omit_defaults=True):
+class _AttemptEvent(
+    msgspec.Struct, frozen=True, tag_field="kind", forbid_unknown_fields=True, omit_defaults=True
+):
     case: str
     attempt: int
 
@@ -228,7 +230,7 @@ class Live(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_default
                 raise SettingsError("Use safe, distinct live marker names and short non-sensitive values.")
 
 
-class Recheck(msgspec.Struct, forbid_unknown_fields=True, omit_defaults=True):
+class Recheck(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_defaults=True):
     source: Literal["visible", "user"]
     observed_ms: int
     conditions: str
@@ -291,7 +293,7 @@ class Intermittent(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit
         return msgspec.structs.replace(live, flags=readings)
 
 
-class Decision(_AttemptEvent, tag="decision"):
+class Decision(_AttemptEvent, tag="decision", frozen=True):
     note: str
     confirmed_intent: Intent | None = None
     deployment_fix: str = ""
@@ -336,7 +338,7 @@ class Confirmation(msgspec.Struct, forbid_unknown_fields=True, omit_defaults=Tru
     build: str = ""
 
 
-class Assessment(_AttemptEvent, tag="assessment"):
+class Assessment(_AttemptEvent, tag="assessment", frozen=True):
     batch: str
     actual: str
     conclusion: Literal["match", "contradiction", "uncertain"]
@@ -396,7 +398,7 @@ class Assessment(_AttemptEvent, tag="assessment"):
             raise SettingsError("Explain unrelated activity in assessment.exclusion.")
 
 
-class Visit(msgspec.Struct, forbid_unknown_fields=True, omit_defaults=True):
+class Visit(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_defaults=True):
     live: Live
     number: int
     selector: str
@@ -405,7 +407,9 @@ class Visit(msgspec.Struct, forbid_unknown_fields=True, omit_defaults=True):
     generation: int = 0
 
 
-class Batch(_AttemptEvent, tag="batch"):
+class Batch(msgspec.Struct, tag="batch", tag_field="kind", forbid_unknown_fields=True, omit_defaults=True):
+    case: str
+    attempt: int
     revision: str
     record: str
     batch: str = ""
@@ -435,12 +439,6 @@ class Began(msgspec.Struct, tag="began", tag_field="kind", forbid_unknown_fields
     binding: Batch
     at: int
     ops: list[str]
-
-    def check_save(self, events: list["Event"]) -> None:
-        if self.ops != ["click"] or any(
-            isinstance(e, Began) and e.binding.case == self.binding.case and "click" in e.ops for e in events
-        ):
-            raise ValueError
 
 
 class Observation(
@@ -477,7 +475,7 @@ class Observation(
         return kinds
 
 
-class Fault(_AttemptEvent, tag="fault"):
+class Fault(_AttemptEvent, tag="fault", frozen=True):
     category: Literal["automation", "environment", "unknown", "safety", "independent"]
     cause: str
     basis: str

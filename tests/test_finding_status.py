@@ -3,6 +3,8 @@
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import msgspec
+
 from dokimos.core.build import running_build
 from dokimos.core.report import (
     Assessment,
@@ -47,7 +49,7 @@ def correction(
     cases = [Case(f"C{i}", "VERIFY FIX", ["Show tax"], [r], ["Viewer"]) for i, r in enumerate(ROUTES)]
     counts = dict(console=0, page=0, http=0, graphql_checked=0, graphql_errors=0, graphql_incomplete=0)
     if problem == "behavior":
-        cases[-1].intent = "CHECK BEHAVIOR"
+        cases[-1] = msgspec.structs.replace(cases[-1], intent="CHECK BEHAVIOR")
     if problem in ("both", "later"):
         cases.append(Case("C5", "VERIFY FIX", ["Show tax"], [ROUTES[-1]], ["Viewer"]))
     with journal(name, create=True) as (_, append):

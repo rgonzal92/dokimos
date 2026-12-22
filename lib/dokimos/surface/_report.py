@@ -6,7 +6,6 @@ from pathlib import Path
 
 from dokimos.core import SettingsError
 from dokimos.core.report import (
-    ExpectationAuthority,
     Plan,
     decode_record,
     finish_run,
@@ -25,8 +24,7 @@ def run(args: argparse.Namespace, database: Path) -> int:
     elif isinstance(event := decode_record(args.record), Plan):
         print(preview_plan(args.run, event, verify=partial(_assertions.verify, database)))
     else:
-        authority = ExpectationAuthority(partial(_qa.review, database))
-        if batch := record_event(args.run, event, authority=authority).batch:
+        if batch := record_event(args.run, event, authority=_qa.authority(database)).batch:
             print(batch)
     return 0
 

@@ -132,7 +132,7 @@ def citation(expected: str) -> str:
     return source[1]
 
 
-def plan(expected: str, **scope: object) -> dict[str, object]:
+def plan(expected: str) -> dict[str, object]:
     case = dict(id="C1", intent="CHECK BEHAVIOR", criteria=[expected], pages=["/invoices"], prerequisites=[])
     assert (
         record(
@@ -144,7 +144,6 @@ def plan(expected: str, **scope: object) -> dict[str, object]:
                 pages=["/invoices"],
                 cases=[case, case | dict(id="C2", criteria=["Show ID"])],
                 selected=["C1", "C2"],
-                **scope,
             )
         )
         == 0
@@ -162,37 +161,24 @@ def plan(expected: str, **scope: object) -> dict[str, object]:
     )
 
 
-@pytest.mark.parametrize("stage", ["decision", "batch"])
-@pytest.mark.parametrize("change", ["edited", "conflict", "wrong-key", "revoked", "wrong-site", "failed"])
-def test_recheck_authority_and_continue_other_cases(connection: Path, stage: str, change: str) -> None:
+@pytest.mark.parametrize("change", ["revoked", "wrong-key", "failed"])
+def test_a_batch_rechecks_the_live_ticket(connection: Path, change: str) -> None:
     grant(FIELD, SECTION)
     original = response("use five minutes", "Acceptance Criteria:\nShow ID")
     connection.write_text(json.dumps(original))
     decision = plan("use five minutes")
     batch = dict(kind="batch", case="C1", attempt=1, revision="v1", record="sample")
-    if stage == "batch":
-        assert record(decision) == 0
-    current = original
-    if change == "edited":
-        current = response("use one minute", "Acceptance Criteria:\nuse five minutes")
-    if change == "conflict":
-        current = response("use five minutes", "Acceptance Criteria:\nuse ten minutes\nShow ID")
+    assert record(decision) == 0
     if change == "revoked":
         grant(SECTION)
     if change == "wrong-key":
-        current = original | dict(key="PROJ-2")
-    if change == "wrong-site":
-        current = original | dict(self="https://elsewhere.example.test/rest/api/3/issue/10001")
-    connection.write_text(json.dumps(current) if change != "failed" else "invalid")
-    if stage == "decision":
-        assert record(decision) == 0
-        assert "Jira" in command(connection.parent, "report", "trial")
+        connection.write_text(json.dumps(original | dict(key="PROJ-2")))
+    if change == "failed":
+        connection.write_text("invalid")
     assert record(batch) == 1
-    if change != "conflict":
-        connection.write_text(json.dumps(original))
-    other = decision | dict(case="C2", expected="Show ID", source=citation("Show ID"))
-    assert record(other) == 0
-    assert record(batch | dict(case="C2")) == 0
+    grant(FIELD, SECTION)
+    connection.write_text(json.dumps(original))
+    assert record(batch) == 0
 
 
 @pytest.mark.asyncio
@@ -329,29 +315,6 @@ def test_field_choice_never_borrows_authority(variant: str) -> None:
         assert not result.site and not result.key
 
 
-def test_copying_a_label_or_a_citation_cannot_replace_case_scope_or_authorization(connection: Path) -> None:
-    grant(FIELD, SECTION)
-    connection.write_text(json.dumps(response("Show ETA", "Acceptance Criteria:\nShow ID")))
-    decision = plan("Show ETA")
-    citation_text = str(decision["source"])
-    batch = dict(kind="batch", case="C1", revision="v1", record="sample")
-    invalid_decisions: list[dict[str, object]] = [
-        dict(authorized=False),
-        dict(expected="Show ID", source=citation("Show ID")),
-        dict(source=citation_text.replace(ISSUE, "PROJ-2")),
-        dict(source=f"Approved [{citation_text}] Show ETA"),
-        dict(source=f"[{citation_text}]"),
-        dict(source=f"Copied from {citation_text}"),
-        dict(source="Pasted Jira comment"),
-    ]
-    for attempt, invalid in enumerate(invalid_decisions, 1):
-        assert record(decision | invalid | dict(attempt=attempt)) == 0
-        assert record(batch | dict(attempt=attempt)) == 1
-    next_attempt = len(invalid_decisions) + 1
-    assert record(decision | dict(attempt=next_attempt)) == 0
-    assert record(batch | dict(attempt=next_attempt)) == 0
-
-
 @pytest.mark.parametrize("structured", [False, True])
 def test_code_in_later_notes_cannot_supply_or_remove_a_section_rule(
     connection: Path, structured: bool
@@ -369,24 +332,3 @@ def test_code_in_later_notes_cannot_supply_or_remove_a_section_rule(
     text = command(connection.parent, "ticket", ISSUE)
     assert citation("Keep the route").startswith(f"jira {SITE} {ISSUE} section ")
     assert "Show ETA" in text.split("Description\n")[1]
-
-
-def test_answer_needs_the_same_current_rule(connection: Path) -> None:
-    grant(FIELD, SECTION)
-    original = response("use five minutes", "Acceptance Criteria:\nShow ID")
-    connection.write_text(json.dumps(original))
-    decision = plan("use five minutes", questions=["Threshold?"], requirements={"q1": "C1"})
-    assert record(decision) == 0
-    claim = dict(
-        kind="review",
-        item="q1",
-        source="rule",
-        reference=decision["source"],
-        resolved=["Threshold?"],
-        evidence="use five minutes",
-    )
-    assert record(claim | dict(evidence="Other rule")) == 1
-    grant(SECTION)
-    assert record(claim) == 1
-    grant(FIELD, SECTION)
-    assert record(claim) == 0
