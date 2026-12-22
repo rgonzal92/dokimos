@@ -34,6 +34,17 @@ printf %s 'jira https://jira.example.test PROJ section' | sha256sum
 printf %s 'jira https://jira.example.test PROJ attachments' | sha256sum
 ```
 
+Or create or append only the chosen lines in one user-run command (owner-only
+mode 0600, refusing symlinks; keep only the approved lines):
+
+```sh
+sh -c 'umask 077 && f="$HOME/.local/share/dokimos/jira.allow" && [ ! -L "$f" ] && {
+  printf %s "jira https://jira.example.test PROJ customfield_10000" | sha256sum
+  printf %s "jira https://jira.example.test PROJ section" | sha256sum
+  printf %s "jira https://jira.example.test PROJ attachments" | sha256sum
+} | awk "{print \$1}" >> "$f"'
+```
+
 The user adds just the 64 lowercase hex digits for each choice, one per
 line. To revoke, remove that line. To trust neither criteria source, remove the
 field and section lines for that site and project. To disable attachment

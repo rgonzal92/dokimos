@@ -291,16 +291,84 @@ async def test_the_recorded_error_says_what_may_be_retried(
     assert work.errors() == [recorded]
 
 
-async def test_a_refused_live_write_keeps_its_lock(work: Workspace) -> None:
+async def test_a_refused_live_write_unlocks_while_safety_stops(work: Workspace) -> None:
     work.start(cases=1)
     work.decide(live=LIVE)
     token = work.issue(snapshot_id="s1")
     refused = reply("Refused", done=0, failure=AttemptFailure.PREFLIGHT)
     await work.act(Act([Step("click", "role:button:Save")], token), refused)
-    assert work.errors() == ["execution"]
+    assert work.errors() == ["preflight"]
+    work.decide(attempt=2, live=LIVE)
+    retry = work.record(kind="batch", case="C0", attempt=2, revision="abc", record="item1", snapshot_id="s1")
+    unsafe = reply("Unsafe", done=0, failure=AttemptFailure.SAFETY)
+    await work.act(Act([Step("click", "role:button:Save")], retry), unsafe)
+    assert work.errors() == ["preflight", "safety"]
+    with pytest.raises(SettingsError, match="requires a stop"):
+        work.decide(attempt=3)
+
+
+async def test_preflight_allows_immediate_write_without_clearing_read_recovery(work: Workspace) -> None:
+    work.start()
+    work.decide()
+    refused = reply("Refused", done=0, failure=AttemptFailure.PREFLIGHT)
+    await work.act(Act([Step("select", "css:#pattern", "A")], work.issue()), refused)
+    with pytest.raises(SettingsError, match="Start a new Attempt"):
+        work.issue()
     work.decide(attempt=2)
-    with pytest.raises(SettingsError, match="Record locked"):
-        work.record(kind="batch", case="C0", attempt=2, revision="abc", record="item1")
+    second = work.record(kind="batch", case="C0", attempt=2, revision="abc", record="item1")
+    outcome, _ = await work.act(Act([Step("click", "css:#pattern")], second), reply())
+    assert outcome.result and outcome.result.ok and work.errors() == ["preflight", None]
+    work.decide(attempt=3)
+    third = work.record(kind="batch", case="C0", attempt=3, revision="abc", record="item1")
+    await work.act(Act([CHECK], third), reply("Late", done=0, failure=AttemptFailure.WAIT_TIMEOUT))
+    work.decide(attempt=4)
+    fourth = work.record(kind="batch", case="C0", attempt=4, revision="abc", record="item1")
+    await work.act(Act([CHECK], fourth), refused)
+    work.decide(attempt=5)
+    fifth = work.record(kind="batch", case="C0", attempt=5, revision="abc", record="item1")
+    with pytest.raises(ValueError, match="read-only Attempt"):
+        await work.act(Act([Step("click", "css:#pattern")], fifth), reply())
+
+
+@pytest.mark.parametrize(
+    ("ops", "outcome", "recorded"),
+    [
+        (["wait", "check"], reply("Lost at step 2", done=1), "read_interrupted"),
+        (
+            ["wait", "check"],
+            reply("Late", done=1, failure=AttemptFailure.WAIT_TIMEOUT, png=b""),
+            "read_interrupted",
+        ),
+        (
+            ["wait", "check"],
+            reply("HTTP 401 interrupted", done=1, counts=dict(http=1)),
+            "read_interrupted",
+        ),
+        (["click", "check"], reply("HTTP 401 interrupted", done=1, counts=dict(http=1)), "execution"),
+        (
+            ["wait", "check"],
+            reply("Sign-in verification inconclusive", done=0, failure=AttemptFailure.SAFETY),
+            "safety",
+        ),
+    ],
+)
+async def test_read_only_failures_unlock_while_writes_and_unverified_stay_locked(
+    work: Workspace, ops: list[str], outcome: AttemptOutcome, recorded: str
+) -> None:
+    work.start()
+    work.decide()
+    steps = [msgspec.convert(dict(op=op, target="css:#tax"), Step) for op in ops]
+    await work.act(Act(steps, work.issue()), outcome)
+    assert work.errors() == [recorded]
+    work.decide(attempt=2)
+    if recorded == "read_interrupted":
+        token = work.record(kind="batch", case="C0", attempt=2, revision="abc", record="item1")
+        with pytest.raises(ValueError, match="read-only Attempt"):
+            await work.act(Act([Step("click", "css:#save")], token), reply())
+        assert (await work.act(Act([CHECK], token), reply()))[0].result
+    elif recorded == "execution":
+        with pytest.raises(SettingsError, match="Record locked"):
+            work.record(kind="batch", case="C0", attempt=2, revision="abc", record="item1")
 
 
 @pytest.mark.parametrize("refused", [True, False])
@@ -331,9 +399,9 @@ async def test_a_write_in_a_read_only_attempt_says_why_and_leaves_the_batch_usab
 ) -> None:
     work.start()
     work.decide()
-    refused = reply("Refused", done=0, failure=AttemptFailure.PREFLIGHT)
+    timed_out = reply("Late", done=0, failure=AttemptFailure.WAIT_TIMEOUT)
     if rule == "Current":
-        await work.act(Act([Step("click", "css:#save")], work.issue()), refused)
+        await work.act(Act([CHECK], work.issue()), timed_out)
     work.decide(attempt=2, rule=rule)
     token = work.record(kind="batch", case="C0", attempt=2, revision="abc", record="item1")
     with pytest.raises(ValueError, match="read-only Attempt") as caught:

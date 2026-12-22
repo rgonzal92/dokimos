@@ -36,7 +36,12 @@ Recheck dependent conditions in fresh Attempts. For authorized cleanup
 make a second Preparation on the same case, record and revision. Include
 `"restore":"ORIGINAL_BATCH_ID"` in `prepare`, use the confirmed state as
 the starting state, target the original state and use `"cleanup":"none"`.
-Name the actual button and effects. Require separate personal approval.
+Name the actual button and effects. A matching Standing Approval can cover
+restoring a non-shared record that Standing Approval prepared in this same run
+when the cleanup uses only allowed routine effects (`save`, `create` or `edit`).
+Restoring with `delete`, `send` or `command`, restoring a shared setting, or
+restoring a record prepared with `effects.allow` still requires separate
+personal approval.
 Never infer deletion or automatically undo or repeat a change. On conflict,
 interruption or missing confirmation preserve the redacted reference and
 outstanding cleanup. Apply all existing stops.

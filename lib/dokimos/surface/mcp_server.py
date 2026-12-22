@@ -162,6 +162,8 @@ class Server:
     def _info(self) -> str:
         info = self.browser.info()
         settings = browser_settings(info.config)
+        if info.config and not info.config.browser.shared:
+            settings += f" headless={'true' if info.config.browser.headless else 'false'}"
         try:
             settings += " installed=match" if self.build == build_info(self.plugin) else " installed=changed"
         except FileNotFoundError:

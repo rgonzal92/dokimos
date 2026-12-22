@@ -436,12 +436,16 @@ def test_browser_start_after_clear(skill: str) -> None:
     assert "Never reset, run setup or check live solely to reconnect" in continuity
     assert "An empty chat proves nothing" in default
     assert default.index("Info-only Check") < default.index("On `open` never inspect the prior page")
+    assert "With `headless=false`" in default
     assert default.index("lose drafts and session-only sign-in") < default.index("Ask once")
     assert default.index("Ask once") < default.index("Stop on refusal") < default.index("browser_reset")
     assert "On `blank` with `profile=owned` continue without reset or live check" in default
-    assert "On `none`, temporary `blank` or approval use `browser_reset`" in default
+    assert (
+        "On `none`, temporary `blank`, `open` with `headless=true` or approval use `browser_reset`" in default
+    )
     assert "reload_auth=true` once before any ordinary snapshot, action or navigation" in default
-    assert "Never ask for `none` or `blank`" in default and "`unknown` means shared" in default
+    assert "Never ask for `none`, `blank` or `open` with `headless=true`" in default
+    assert "`unknown` means shared" in default
     end = "end in default mode with `browser_reset` with `reload_auth=true` as the last browser call"
     assert end in after and "Unless stopped for /dokimos:setup" in after
     assert "After reset compare the build with the Info-only Check" in after
@@ -771,8 +775,13 @@ def test_ask_once_at_end() -> None:
         )
         shared = guide_text(ROOT / "skills/run/report.md")
         assert (
-            "Stop after three consecutive distinct "
-            "cases blocked by the same confirmed automation or environment problem."
+            "Stop the whole run immediately on `safety`, after three consecutive distinct cases blocked "
+            "by the same confirmed `environment` problem, or after a trailing streak of `unknown` faults "
+            "spanning three distinct Pages"
+        ) in shared
+        assert (
+            "stop further cases on the affected Page after three consecutive distinct cases "
+            "with the same cause and continue unrelated Pages."
         ) in shared
         assert stop in rules
         agency = rules[rules.index("With a Standing Approval and another Agency selected") :]

@@ -37,6 +37,10 @@ class PageHealth:
     def clean(self) -> bool:
         return not (self._monitor.expired or self._monitor.unauthorized or self._monitor.stopped)
 
+    @property
+    def unverified(self) -> bool:
+        return self._unverified
+
     def error(self, *, check_url: bool = True, check_tab: bool = True) -> str | None:
         """Return why the page must not be used, and forget its refs unless it is only outside the app."""
         if not self.expired and (self._monitor.expired or self._app.sign_in_url(self._page.url)):
@@ -71,7 +75,7 @@ class PageHealth:
 
     async def resolve_401(self) -> str | None:
         """Check a held 401 in its own tab. Return a stop reason even when sign-in is still valid."""
-        if not self._monitor.unauthorized or self.expired or self._unverified:
+        if not self._monitor.unauthorized or self.expired or self._monitor.expired or self._unverified:
             return None
         try:
             async with asyncio.timeout(35):

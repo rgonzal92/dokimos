@@ -1405,15 +1405,18 @@ async def test_extra_page_does_not_wait_for_popup() -> None:
 
 
 async def test_busy_route_memory_does_not_fail_action(app: Harness) -> None:
-    assert (await app.act([HOME])).ok
+    assert (await app.act([Step("goto", "/shell")])).ok
     with closing(db.connect(app.browser.database)) as other:
         other.execute("BEGIN IMMEDIATE")
         try:
             started = time.monotonic()
-            result = await app.act([Step("goto", "/items/2")])
+            result = await app.act([Step("goto", "/items/299")])
             assert result.ok and time.monotonic() - started < 2
         finally:
             other.execute("ROLLBACK")
+    assert (await app.act([Step("wait", "css:h1")])).ok
+    samples = nav.list_route_samples(app.conn, "/items/:id")
+    assert any(sample.endswith("/items/299") for sample in samples)
 
 
 async def test_idle_errors_stay_outside_the_next_case(app: Harness) -> None:
@@ -1742,6 +1745,63 @@ async def test_inconclusive_401_blocks_further_actions(app: Harness) -> None:
     assert first.error and "inconclusive" in first.error
     assert second.error == first.error and second.steps_completed == 0
     assert not first.auth_expired and page.context.pages == [page]
+
+
+@pytest.mark.parametrize(
+    ("run", "mode", "recorded"),
+    [
+        ("read-local-401", "read", "read_interrupted"),
+        ("write-local-401", "write", "execution"),
+        ("read-unverified-401", "unverified", "safety"),
+    ],
+)
+async def test_recorded_401_unlocks_reads_locks_writes_and_stops_on_unverified(
+    app: Harness, capsys: pytest.CaptureFixture[str], run: str, mode: str, recorded: str
+) -> None:
+    from dokimos.surface.cli import main
+    from test_report import issue, record, start
+
+    assert (await app.act([HOME])).ok
+    assert record(start(), run) == 0
+    token = issue(capsys, run=run)
+    if mode == "unverified":
+        await app.page.context.route(app.cfg.app.base_url + "/", lambda r: r.fulfill(status=500, body="down"))
+    if mode == "write":
+        await app.page.set_content("<button onclick=\"fetch('/401')\">Go</button>")
+        steps = [Step("click", "role:button:Go")]
+    else:
+        steps = [Step("goto", "/session")]
+    stopped = await app.act(steps, run_id=token)
+    assert not stopped.ok and stopped.evidence and stopped.evidence["http"] == 1
+    assert main(argv=["report", run]) == 0
+    report = capsys.readouterr().out
+    assert f'"error":"{recorded}"' in report and "## C0 BLOCKED" in report
+    if mode == "read":
+        assert "Uncertain action" not in report
+        fresh = issue(capsys, attempt=2, run=run)
+        with pytest.raises(ValueError, match="read-only Attempt"):
+            await app.act([Step("click", "css:h1")], run_id=fresh)
+        assert (await app.act([HOME], run_id=fresh, screenshot=True)).ok
+    elif mode == "write":
+        assert "Uncertain action" in report
+    else:
+        assert "inconclusive" in str(stopped.error)
+
+
+async def test_resolve_401_skips_verification_tab_when_already_expired(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    checks: list[str] = []
+
+    async def count_checks(route: Route) -> None:
+        checks.append(route.request.url)
+        await route.continue_()
+
+    await app.page.context.route(app.cfg.app.base_url + "/", count_checks)
+    await app.page.set_content(
+        "<button onclick=\"fetch('/401').then(() => location.assign('/redirect'))\">Go</button>"
+    )
+    result = await app.act([Step("click", "role:button:Go")])
+    assert not result.ok and result.auth_expired and not checks
 
 
 async def test_expiration_and_reset(app: Harness, verified_profile: None) -> None:
@@ -4584,15 +4644,12 @@ async def test_rejected_read_can_start_a_fresh_attempt(
     with pytest.raises(ValueError, match="evidence"):
         await app.act([HOME], run_id=token)
     assert record(dict(kind="batch", case="C0", attempt=1, revision="abc", record="item1"), run) == 1
-    assert "new read-only Attempt" in capsys.readouterr().err
+    assert "Start a new Attempt" in capsys.readouterr().err
     fresh = issue(capsys, attempt=2, run=run)
     assert fresh != token
     assert (await app.act([HOME], run_id=fresh, screenshot=True)).ok
     assert record(dict(kind="batch", case="C0", attempt=2, revision="abc", record="item1"), run) == 0
     recovery = capsys.readouterr().out.strip()
-    with pytest.raises(ValueError, match="read-only Attempt"):
-        await app.act([Step("click", "text:Open")], run_id=recovery)
-    assert not await app.page.locator("dialog").is_visible()
     assert (await app.act([Step("wait", "text:Open")], run_id=recovery)).ok
     assert main(argv=["report", run]) == 0
     report = capsys.readouterr().out
@@ -4778,7 +4835,11 @@ async def test_refused_write_allows_a_read_only_attempt(
     report = capsys.readouterr().out
     assert '"error":"preflight"' in report and "Uncertain action" not in report
     fresh = issue(capsys, attempt=2, run=run)
-    assert (await app.act([Step("wait", "text:Other")], run_id=fresh)).ok
+    if run == "custom-select":
+        opened = await app.act([Step("click", refs["{Pattern}"])], run_id=fresh, snapshot=True)
+        assert opened.ok and opened.snapshot and "option P-A" in opened.snapshot
+    else:
+        assert (await app.act([Step("wait", "text:Other")], run_id=fresh)).ok
 
 
 async def test_an_open_custom_select_is_refused_and_its_option_can_be_clicked(app: Harness) -> None:

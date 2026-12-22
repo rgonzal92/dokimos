@@ -30,15 +30,16 @@ from dokimos.core.sanitize import fence
 
 LIMIT = 65536
 MAX_RUN = 4 * 1024 * 1024
-RECOVERABLE = {
+IMMEDIATE_RECOVERY = {"preflight"}
+READ_RECOVERY = {
     "auth_navigation",
     "read_interrupted",
     "auth_read",
-    "preflight",
     "wait_timeout",
     "cropped",
     "partial_check_failed",
 }
+RECOVERABLE = IMMEDIATE_RECOVERY | READ_RECOVERY
 
 
 def uncertain(events: list[Event]) -> list[Began]:

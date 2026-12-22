@@ -23,6 +23,7 @@ from dokimos.core.report._validation import ReadOnlyAttempt
 
 _DEADLINE_NS = 30_000_000_000
 _UNSAFE = ("safety", "auth", "auth_navigation", "auth_read")
+_SAVE_ERROR = "Cannot save the screenshot. Check the local run folder."
 
 
 class AttemptFailure(Enum):
@@ -112,8 +113,7 @@ async def _keep(
 ) -> AttemptOutcome:
     result = msgspec.structs.replace(outcome.result, screenshot_path=await _saved(env, run, capture))
     if not result.screenshot_path and not result.error:
-        error = "Cannot save the screenshot. Check the local run folder."
-        result = msgspec.structs.replace(result, ok=False, error=error)
+        result = msgspec.structs.replace(result, ok=False, error=_SAVE_ERROR)
     return msgspec.structs.replace(outcome, result=result)
 
 
@@ -125,19 +125,26 @@ def _error(began: Began, decision: Decision, outcome: AttemptOutcome) -> str | N
         if stopped_read:
             return "auth_navigation" if began.ops == ["goto"] else "auth_read"
         return "auth"
-    if failure is AttemptFailure.PREFLIGHT and not result.steps_completed and not decision.live:
+    shared_prep = bool(decision.live and decision.live.prepare and decision.live.prepare.shared)
+    if failure is AttemptFailure.PREFLIGHT and not result.steps_completed and not shared_prep:
         return AttemptFailure.PREFLIGHT.value
     if result.check_failed is True:
         return "check_failed"
+    capture = outcome.capture
+    save_failed = (
+        bool(capture and capture.png and capture.required and not result.screenshot_path)
+        or result.error == _SAVE_ERROR
+    )
     if failure and (read_only or failure in (AttemptFailure.SAFETY, AttemptFailure.PREREQUISITE)):
-        needs_image = failure in (AttemptFailure.WAIT_TIMEOUT, AttemptFailure.CROPPED)
-        return "execution" if needs_image and not result.screenshot_path else failure.value
+        if failure in (AttemptFailure.WAIT_TIMEOUT, AttemptFailure.CROPPED) and not result.screenshot_path:
+            return "execution" if save_failed else "read_interrupted"
+        return failure.value
     general = decision.general
     if general and not (result.current_url + "/").startswith(general.application.rstrip("/") + "/"):
         return "application mismatch"
     if result.ok:
         return None
-    return "read_interrupted" if stopped_read else "execution"
+    return "read_interrupted" if read_only and not save_failed else "execution"
 
 
 def _observation(began: Began, d: Decision, outcome: AttemptOutcome, duration_ms: int) -> Observation:
@@ -260,7 +267,7 @@ class _Execution(msgspec.Struct, frozen=True):
 
     def _request(self, cmd: Act, batch: Batch, d: Decision) -> AttemptRequest:
         request, live = self._bound(msgspec.structs.replace(cmd, run_id=self.run), batch, d)
-        verify = partial(authorize, batch, live, self.env) if live else _unapproved
+        verify = partial(authorize, batch, live, self.env, self.events) if live else _unapproved
         return AttemptRequest(request, batch, live, bool(d.intermittent), verify)
 
     def _next(self, d: Decision, batch: Batch) -> tuple[Decision, Batch]:

@@ -92,3 +92,23 @@ unique success receipt. A reread of the same value cannot distinguish an
 untouched setting from one changed twice. Confirm ownership before an
 approved restore and verify its result. Otherwise leave recovery to the
 user. Dependent checks require fresh evidence after either change.
+
+## Amendment on same-run restore and headless open tabs (2026-12-22)
+
+A matching Standing Approval also covers restoring a non-shared staging record
+prepared solely under Standing Approval in the same run (`restore` naming the
+verified original batch and `cleanup="none"`), when the restore uses only the
+allowed routine effects (`save`, `create` or `edit`) and passes dispatch-time
+re-verification. Restoring with `delete`, `send` or `command`, restoring a
+shared setting, or restoring a record prepared via `effects.allow` still
+requires `effects.allow`.
+
+In default (non-shared) mode, `browser_snapshot` with `info_only=true` appends
+`headless=true` or `headless=false` to the settings line. With `headless=true`,
+a prior `page=open` tab resets directly without prompting for interactive
+drafts; `headless=false` keeps the draft-loss warning and confirmation prompt.
+
+Deferred without implementation: opt-in Standing Approval for Shared Browser
+(kept off per ADR-0002 unless `shared = true` is actively used) and
+configurable `[browser]` wait/settle timeouts (deferred unless live Run Reports
+show recurring 2 s settle or 4 s wait blocks).
