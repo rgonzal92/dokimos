@@ -12,6 +12,8 @@ import msgspec
 from dokimos.core import SettingsError
 from dokimos.core.files import regular_file, safe_file
 
+_HOST_CONFLICT = "Keep auth_hosts separate from base_url and allowed_hosts"
+
 
 def _matches(url: str, hosts: tuple[str, ...]) -> bool:
     parsed = urlsplit(url)
@@ -43,7 +45,7 @@ class App(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
         if any(_matches("//" + host, self.auth_hosts) for host in (base, *self.allowed_hosts)) or any(
             _matches("//" + host, self.allowed_hosts) for host in self.auth_hosts
         ):
-            raise ValueError("Keep auth_hosts separate from base_url and allowed_hosts.")
+            raise ValueError(_HOST_CONFLICT)
 
     def signing_in(self, url: str) -> bool:
         return _matches(url, self.auth_hosts)
@@ -197,13 +199,15 @@ class WorkspaceConfig(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
 
 
 def _setting_hint(error: ValueError) -> str:
-    # Show only a known section, never a TOML fragment or an unknown key.
+    # Show only a known section or our own fixed text, never a TOML fragment or an unknown key.
     match = re.search(r" - at `\$\.([a-z_]+)(?:[.\[`])", str(error))
     section = match[1] if match and match[1] in WorkspaceConfig.__struct_fields__ else ""
     if str(error).startswith("Duplicate repository ID"):
         return "Duplicate repository ID. Choose unique IDs in .dokimos/config.toml."
-    where = f" in {section}" if section else ""
-    return f"Check settings{where} in .dokimos/config.toml. Compare with the example in /dokimos:setup."
+    problem = f"Check settings in {section}" if section else "Check settings"
+    if str(error) == f"{_HOST_CONFLICT} - at `$.app`":
+        problem = _HOST_CONFLICT
+    return f"{problem} in .dokimos/config.toml. Compare with the example in /dokimos:setup."
 
 
 _MAX_SETTINGS = 1_048_576
