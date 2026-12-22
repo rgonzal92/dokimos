@@ -23,6 +23,10 @@ def config_file(path: str, *, frames: bool = False) -> bool:
     )
 
 
+def _stem(path: str) -> str:
+    return re.sub(r"\.[jt]sx?$", "", path)
+
+
 def _seg_regex(seg: str) -> str:
     out: list[str] = []
     i, n = 0, len(seg)
@@ -125,6 +129,7 @@ class Options(msgspec.Struct):
 
 
 _DEFAULT_OPTIONS = Options()
+_EXTENSIONS = (".ts", ".tsx", ".js", ".jsx")
 
 
 def local(directory: str, path: str) -> str:
@@ -174,6 +179,7 @@ class Projects:
         self._owners: dict[str, Options] = {}
         self._dag_cache: dict[str, tuple[_CompiledNode, ...] | Options] = {}
         self._resolved: dict[tuple[str, str, int], tuple[str, str, bool]] = {}
+        self._outside: dict[str, bool] = {}
         self.references: dict[str, list[str]] = {}
         self.modules: dict[str, list[str]] = {}
         for path in self.files:
@@ -290,7 +296,15 @@ class Projects:
     def candidates(self, path: str) -> list[str]:
         if path in self.files:
             return [path]
-        return self.modules.get(re.sub(r"\.[jt]sx?$", "", path), [])
+        return self.modules.get(_stem(path), [])
+
+    def _unindexed(self, path: str) -> bool:
+        """Check the names that candidates() would match for a file outside the index."""
+        if self.excluded and path not in self._outside:
+            stem = _stem(path)
+            names = [pp.normpath(stem + end + ext) for end in ("", "/index") for ext in _EXTENSIONS]
+            self._outside[path] = any(map(self.excluded, names))
+        return self._outside.get(path, False)
 
     def resolve(
         self,
@@ -349,7 +363,7 @@ class Projects:
                     return found[0], "", not relative
                 if choice.removesuffix("?raw") in self.assets or choice + ".json" in self.assets:
                     return choice if choice in self.frame_files else "", "asset import", not relative
-            if pattern not in ("", "*") and self.excluded and any(self.excluded(p) for p in choices):
+            if pattern not in ("", "*") and any(map(self._unindexed, choices)):
                 return "", "target excluded", True
         except ValueError:
             return "", "outside root", not relative

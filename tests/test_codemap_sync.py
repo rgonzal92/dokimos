@@ -838,6 +838,90 @@ def test_excluded_target_notes(tmp_path: Path) -> None:
     assert "Note: Source 1 has 2 more excluded targets." in out
 
 
+@pytest.mark.parametrize(
+    ("mapping", "module", "file", "excluded"),
+    [
+        ("./generated/*", "client", "generated/client.ts", True),
+        ("./generated/*", "client", "generated/client.jsx", True),
+        ("./generated/*", "client", "generated/client/index.tsx", True),
+        ("./generated/*", "client.gen", "generated/client.gen.ts", True),
+        ("./generated/*.js", "client", "generated/client.ts", True),
+        ("./generated/*", "client", "generated/client.json", False),
+        ("./generated/*", "data.json", "generated/data.json", False),
+        ("./node_modules/*", "client", "node_modules/client.ts", False),
+    ],
+)
+def test_excluded_target_without_extension(
+    tmp_path: Path, mapping: str, module: str, file: str, excluded: bool
+) -> None:
+    from sample_code import command, fixture_git
+
+    workspace(tmp_path)
+    web = tmp_path / "web"
+    (web / "routes.tsx").write_text("")
+    (web / "tsconfig.json").write_text('{"compilerOptions":{"paths":{"@gen/*":["' + mapping + '"]}}}')
+    (web / "a.ts").write_text(f"import {{v}} from '@gen/{module}'; export function use(){{return v()}}")
+    (web / ".gitignore").write_text("generated/\n")
+    fixture_git(web, "status", "--short")
+    target = web / file
+    target.parent.mkdir(parents=True)
+    note = f"Note: Source 1 excluded target @gen/{module} (1 import, not indexed)."
+    missing = "unresolved=0 alias=1 warnings=1"
+
+    out = command(tmp_path, "map", "sync")
+    assert missing in out and "alias=1 (no local target)" in out and note not in out
+    # Adding or removing only the unindexed file updates the next sync.
+    target.write_text("export const v = 1")
+    out = command(tmp_path, "map", "sync")
+    assert (note in out) == excluded and (missing in out) != excluded
+    moved = target.rename(web / "generated.txt")
+    assert missing in command(tmp_path, "map", "sync")
+    target.symlink_to(moved)
+    assert missing in command(tmp_path, "map", "sync")
+
+
+def test_excluded_target_checks_are_bounded_and_skip_the_catch_all() -> None:
+    from dokimos.codemap import ts
+
+    config = b'{"compilerOptions":{"paths":{"@gen/*":["./generated/*"],"*":["./vendor/*"]}}}'
+    source = "import {v} from '@gen/client'; import {w} from 'package'; export const x = [v, w]"
+    files = {f"src/d{i}/a.ts": source for i in range(20)}
+    checked: list[str] = []
+
+    def absent(path: str) -> bool:
+        checked.append(path)
+        return False
+
+    result = ts.analyze_repo(files, (), {"tsconfig.json": config}, set(), {}, files.__getitem__, absent)
+    assert all(list(errors.values()) == ["no local target"] for errors in result.errors.values())
+    # One set of checks serves every importing folder, in the order indexed names are listed.
+    assert checked == [
+        "generated/client.ts",
+        "generated/client.tsx",
+        "generated/client.js",
+        "generated/client.jsx",
+        "generated/client/index.ts",
+        "generated/client/index.tsx",
+        "generated/client/index.js",
+        "generated/client/index.jsx",
+    ]
+
+
+def test_map_from_build_without_extension_checks_is_rebuilt(tmp_path: Path) -> None:
+    from dokimos.core.config import Repo
+
+    web = tmp_path / "web"
+    web.mkdir()
+    (web / "a.ts").write_text("export function use(){return 1}")
+    repos = (Repo("web", str(web), "frontend"),)
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync.sync_repos(conn, repos)
+        assert sync.sync_repos(conn, repos).parsed == 0
+        # Revision 14 saved extensionless excluded targets as missing.
+        db.put(conn, "knowledge:revision", "14")
+        assert sync.sync_repos(conn, repos).parsed == 1
+
+
 @pytest.mark.parametrize("use_git", [False, True])
 def test_build_folder_note(tmp_path: Path, use_git: bool) -> None:
     from sample_code import command, fixture_git
