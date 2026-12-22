@@ -1804,6 +1804,23 @@ async def test_resolve_401_skips_verification_tab_when_already_expired(app: Harn
     assert not result.ok and result.auth_expired and not checks
 
 
+@pytest.mark.parametrize("snapshot", [False, True])
+async def test_pending_401_skips_verification_after_window_close(app: Harness, snapshot: bool) -> None:
+    assert (await app.act([HOME])).ok
+    opened: list[Page] = []
+    page = app.page
+    page.context.on("page", opened.append)
+    await page.evaluate("fetch('/401').then(r => r.status)")
+    await page.close()
+    if snapshot:
+        with pytest.raises(ValueError, match="Window closed. Call browser_reset."):
+            await app.snapshot()
+    else:
+        stopped = await app.act([HOME])
+        assert stopped.error == "Window closed. Call browser_reset." and not stopped.current_url
+    assert not opened
+
+
 async def test_expiration_and_reset(app: Harness, verified_profile: None) -> None:
     assert (await app.act([HOME])).ok
 
@@ -3030,6 +3047,31 @@ async def count_frame_scans(app: Harness) -> None:
         window.scans = 0;
         Object.defineProperty(self, 'origin', {configurable: true, get: () => (window.scans++, origin)});
     }""")
+
+
+@pytest.mark.parametrize("checkpoint", [False, True])
+async def test_field_ref_survives_control_verification(
+    numbers: Harness, capsys: pytest.CaptureFixture[str], checkpoint: bool
+) -> None:
+    from test_report import issue, record, start
+
+    await numbers.page.set_content("""
+        <button data-testid="open">Open</button>
+        <form data-testid="form">
+          <div data-testid="item"></div>
+          <div data-testid="item"><input data-testid="amount" type=number aria-label="Amount"></div>
+        </form>
+    """)
+    read = Step("field_state", ref(await numbers.snapshot(), "spinbutton Amount"))
+    if checkpoint:
+        assert record(start("run")) == 0
+        check = Step("check", "role:button:Open", "visible")
+        assert (await numbers.act([check], run_id=issue(capsys), screenshot=True)).ok
+    else:
+        page = nav.ensure_page(numbers.conn, "/items/:id")
+        nav.upsert_locator(numbers.conn, SavedLocator(page, "open", test_id="open"), source=True)
+        assert (await numbers.act([Step("wait", "open")])).ok
+    assert (await numbers.act([read])).ok
 
 
 async def test_field_observation(numbers: Harness) -> None:
@@ -4313,6 +4355,22 @@ async def test_fill_checks_follow_the_exact_control(app: Harness) -> None:
     assert sensitive.error and "unavailable" in sensitive.error and "example" not in str(sensitive)
 
 
+async def test_fill_and_check_survive_disposal_error(app: Harness) -> None:
+    from dokimos.browser.snapshot import Snapshot as BrowserSnapshot
+
+    await app.page.set_content('<input id="note">')
+    view = BrowserSnapshot(app.page, count())
+    element = await app.page.locator("#note").element_handle()
+    target = Mock(spec=Locator)
+    target.element_handle.return_value = Mock(wraps=element, dispose=AsyncMock(side_effect=Error("unloaded")))
+    try:
+        await view.fill(target, "value")
+        assert await view.check_fill(target, "retained")
+    finally:
+        await element.dispose()
+        await view.close()
+
+
 async def test_missing_fill_check_resolves_once(app: Harness) -> None:
     assert (await app.act([HOME])).ok
     await app.page.set_content('<input id="note">')
@@ -5564,6 +5622,35 @@ async def test_spool_scan(app: Harness, capsys: pytest.CaptureFixture[str]) -> N
             assert "Check the spindle" in tree
         if n == 6:
             assert "dialog Thaw" in tree
+
+
+async def test_dropped_and_replaced_diagnostics_free_space(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    monitor = Monitor(app.page, app.cfg.app, testing=True)
+
+    async def events() -> None:
+        with monitor.phase("x" * 16200):
+            await app.page.evaluate("console.error('first')")
+        with monitor.phase("x" * 17000):
+            await app.page.evaluate("console.error('oversized')")
+        await app.page.evaluate("fetch('/500').then(r => r.text())")
+        await monitor.settle()
+        await app.page.evaluate("console.error('last')")
+
+    try:
+        _, (_, _, seen) = await monitor.run(events)
+        assert [row["kind"] for row in seen.rows] == ["http", "console"]
+        assert seen.rows[-1]["message"] == "last" and seen.dropped == 2
+        network, console = seen.rows
+        earlier = network | {"phase": ""}
+        padding = "x" * (16384 - len(msgspec.json.encode([earlier, network])))
+        earlier["phase"] = padding
+        kept, _ = seen.after((earlier, console), 0)
+        assert kept == (earlier, network) and len(msgspec.json.encode(kept)) == 16384
+        overflow, _ = seen.after((earlier | {"phase": padding + "x"}, console), 0)
+        assert network not in overflow
+    finally:
+        monitor.close()
 
 
 async def test_flint_private_diagnostics(app: Harness, capsys: pytest.CaptureFixture[str]) -> None:

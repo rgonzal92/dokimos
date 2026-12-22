@@ -146,18 +146,20 @@ class Diagnostics:
 
     def _keep(self, row: Detail) -> None:
         kind = str(row["kind"])
-        self.size += len(msgspec.json.encode(row)) + 1
-        if self.size > 16382 or len(self.rows) >= 24:
+        size = self.size + len(msgspec.json.encode(row)) + 1
+        if size > 16382 or len(self.rows) >= 24:
             self.dropped += 1
             if kind.endswith(("graphql", "http")):
                 for i, old in enumerate(self.rows):
-                    if (
-                        old["kind"] == "console"
-                        and len(msgspec.json.encode(self.rows[:i] + [row] + self.rows[i + 1 :])) <= 16384
-                    ):
+                    if old["kind"] != "console":
+                        continue
+                    replacement = size - len(msgspec.json.encode(old)) - 1
+                    if replacement + 1 <= 16384:
+                        self.size = replacement
                         self.rows[i] = row
                         break
         else:
+            self.size = size
             self.rows.append(row)
 
     def after(self, rows: tuple[Detail, ...], dropped: int) -> tuple[tuple[Detail, ...], int]:

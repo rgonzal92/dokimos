@@ -53,7 +53,9 @@ class PageHealth:
         elif check_tab and self._monitor.stopped:
             reason = TAB_STOP
         else:
-            reason = self._address_error() if check_url or self._reset_hint else None
+            reason = (
+                self._address_error() if check_url or self._reset_hint or self._page.is_closed() else None
+            )
         if reason and reason != OUTSIDE:
             self._clear_view()
         return reason
@@ -75,7 +77,13 @@ class PageHealth:
 
     async def resolve_401(self) -> str | None:
         """Check a held 401 in its own tab. Return a stop reason even when sign-in is still valid."""
-        if not self._monitor.unauthorized or self.expired or self._monitor.expired or self._unverified:
+        if (
+            not self._monitor.unauthorized
+            or self.expired
+            or self._monitor.expired
+            or self._unverified
+            or self._page.is_closed()
+        ):
             return None
         try:
             async with asyncio.timeout(35):

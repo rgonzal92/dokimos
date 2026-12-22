@@ -1,26 +1,17 @@
 """Keep a browser checkpoint tied to the verified live control."""
 
 import asyncio
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager, suppress
+from contextlib import suppress
 
 import msgspec
 from playwright.async_api import ElementHandle, Error, Locator
 
+from dokimos.browser._refs import disposed
 from dokimos.browser.snapshot import Snapshot
 from dokimos.core.models import Act, MacroStep
 from dokimos.core.report import Batch
 
 FIELDS = "input,textarea,select,option,[contenteditable],[role=textbox],[role=spinbutton]"
-
-
-@asynccontextmanager
-async def disposed(handle: ElementHandle) -> AsyncIterator[ElementHandle]:
-    try:
-        yield handle
-    finally:
-        with suppress(Error):
-            await handle.dispose()
 
 
 _VISIBLE = """(el, child) => {
@@ -75,8 +66,7 @@ class Checkpoint:
                 if await node.evaluate("(el,s)=>!!(el.closest(s)||el.querySelector(s))", FIELDS):
                     return True
                 tree = await element.aria_snapshot_json(mode="ai", timeout=500)
-                if batch.row or batch.frame:
-                    await view.page.aria_snapshot_json(mode="ai")
+                await view.page.aria_snapshot_json(mode="ai")
                 state = (cmd.steps[0], cmd.snapshot_id, batch.revision, batch.record, view.page.url)
                 self._state = hash((state, msgspec.json.encode(tree))) if tree else None
         return self._state is None or self._state != previous
