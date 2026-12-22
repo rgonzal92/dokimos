@@ -190,11 +190,16 @@ Review results.
   reopens the defect. Reading the report never changes its status.
 - `/dokimos:audit` reviews tool use, cache reuse and avoidable work in your
   latest run.
-- `/dokimos:debrief` prepares a redacted summary of Dokimos issues for you to
-  review and copy. Run `debrief-check` on the draft first. It names each line
-  that may hold an address, path, identifier or secret. It accepts most
-  of Dokimos's own names, but flags a few that could be websites, such as
-  `batch.build`. It cannot find every private detail.
+- `/dokimos:debrief` traces each Dokimos issue through the plugin's own source
+  and prepares a redacted report for you to review and copy. It names the
+  likely code, says how certain the cause is and lists what it ruled out. It
+  reads this session's Run Reports and the installed plugin, never your
+  application's source. It runs nothing and sends nothing.
+  Run `debrief-check` on the draft first. It names each line that may hold an
+  address, path, identifier or secret. It accepts most of Dokimos's own names,
+  its source file paths and whole lines copied exactly from its source. It
+  flags a few names that could be websites, such as `batch.build`. It cannot
+  find every private detail.
 
 You can also [check an exported PDF privately](skills/setup/pdf-check.md) in a
 separate terminal.
