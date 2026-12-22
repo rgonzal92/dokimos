@@ -16,6 +16,7 @@ from dokimos.browser import _navigation, _prerequisites, locators
 from dokimos.browser._act import query_keys, rejection, validate_act
 from dokimos.browser._checkpoint import Checkpoint
 from dokimos.browser._health import SAVED_EXPIRY, TAB_STOP, PageHealth
+from dokimos.browser._select import select
 from dokimos.browser.monitors import Monitor
 from dokimos.browser.snapshot import Snapshot as View
 from dokimos.core.config import FieldRule, WorkspaceConfig, load_config
@@ -238,8 +239,10 @@ class LivePage:
             raise ValueError("This step requires a value.")
         elif step.op == "fill":
             await self._view.fill(target.element, val)
-        elif step.op in ("select", "press"):
-            await getattr(target.element, "select_option" if step.op == "select" else step.op)(val)
+        elif step.op == "select":
+            await select(target.element, val)
+        elif step.op == "press":
+            await target.element.press(val)
         else:
             raise ValueError("Unknown operation.")
         return nav.commit_locator(self.conn, target.anchor, target.cached, target.frame)
