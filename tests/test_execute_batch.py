@@ -263,8 +263,9 @@ async def test_a_full_disk_at_the_deadline_fails_the_last_sample(work: Workspace
         (["goto", "check"], reply("Cut", done=2, failure=AttemptFailure.CROPPED), "cropped"),
         (["click", "check"], reply("Cut", done=2, failure=AttemptFailure.CROPPED), "execution"),
         (["goto"], reply("Refused", done=0, failure=AttemptFailure.PREFLIGHT), "preflight"),
-        (["click"], reply("Refused", done=0, failure=AttemptFailure.PREFLIGHT), "execution"),
-        (["click"], reply("Stale", done=0, failure=AttemptFailure.STALE_PREFLIGHT), "preflight"),
+        (["click"], reply("Refused", done=0, failure=AttemptFailure.PREFLIGHT), "preflight"),
+        (["fill", "click"], reply("Refused", done=0, failure=AttemptFailure.PREFLIGHT), "preflight"),
+        (["click", "select"], reply("Refused", done=1, failure=AttemptFailure.PREFLIGHT), "execution"),
         (["click"], reply("Unsafe", done=0, failure=AttemptFailure.SAFETY), "safety"),
         (["goto"], reply("Lost", done=0), "read_interrupted"),
         (["goto"], reply("Sign in", done=0, expired=True), "auth_navigation"),
@@ -288,6 +289,58 @@ async def test_the_recorded_error_says_what_may_be_retried(
     steps = [msgspec.convert(dict(op=op, target="css:#tax"), Step) for op in ops]
     await work.act(Act(steps, work.issue()), outcome)
     assert work.errors() == [recorded]
+
+
+async def test_a_refused_live_write_keeps_its_lock(work: Workspace) -> None:
+    work.start(cases=1)
+    work.decide(live=LIVE)
+    token = work.issue(snapshot_id="s1")
+    refused = reply("Refused", done=0, failure=AttemptFailure.PREFLIGHT)
+    await work.act(Act([Step("click", "role:button:Save")], token), refused)
+    assert work.errors() == ["execution"]
+    work.decide(attempt=2)
+    with pytest.raises(SettingsError, match="Record locked"):
+        work.record(kind="batch", case="C0", attempt=2, revision="abc", record="item1")
+
+
+@pytest.mark.parametrize("refused", [True, False])
+async def test_only_a_write_that_may_have_run_blocks_a_write_on_a_new_revision(
+    work: Workspace, refused: bool
+) -> None:
+    work.start()
+    work.decide()
+    click = Step("click", "css:#save")
+    first = reply("Refused", done=0, failure=AttemptFailure.PREFLIGHT) if refused else reply()
+    await work.act(Act([click], work.issue()), first)
+    work.decide(attempt=2)
+    token = work.record(kind="batch", case="C0", attempt=2, revision="abc", record="item1")
+    assert (await work.act(Act([CHECK], token), reply()))[0].result
+    work.decide(attempt=3, revision="def")
+    token = work.record(kind="batch", case="C0", attempt=3, revision="def", record="item1")
+    if refused:
+        assert (await work.act(Act([click], token), reply()))[0].result
+        assert work.errors() == ["preflight", None, None]
+    else:
+        with pytest.raises(ValueError, match="Invalid batch"):
+            await work.act(Act([click], token), reply())
+
+
+@pytest.mark.parametrize("rule", ["Current", "Suggestion", "Prerequisite"])
+async def test_a_write_in_a_read_only_attempt_says_why_and_leaves_the_batch_usable(
+    work: Workspace, rule: str
+) -> None:
+    work.start()
+    work.decide()
+    refused = reply("Refused", done=0, failure=AttemptFailure.PREFLIGHT)
+    if rule == "Current":
+        await work.act(Act([Step("click", "css:#save")], work.issue()), refused)
+    work.decide(attempt=2, rule=rule)
+    token = work.record(kind="batch", case="C0", attempt=2, revision="abc", record="item1")
+    with pytest.raises(ValueError, match="read-only Attempt") as caught:
+        await work.act(Act([CHECK, Step("click", "css:#private")], token), reply())
+    assert "private" not in str(caught.value) and "Invalid batch" not in str(caught.value)
+    outcome, _ = await work.act(Act([CHECK], token), reply())
+    assert outcome.result and outcome.result.ok and work.errors()[-1] is None
 
 
 async def test_a_live_safety_failure_stops_the_run(work: Workspace) -> None:

@@ -42,10 +42,6 @@ def _matches(query: str, label: str) -> bool:
     return any(query in part for part in label.casefold().split("[masked]"))
 
 
-class RejectedReference(ValueError):
-    pass
-
-
 class Snapshot:
     def __init__(self, page: Page, generations: Iterator[int]):
         self._discovery = Discovery()
@@ -238,8 +234,8 @@ class Snapshot:
             return ValueError(f"Invalid cursor ({reason}). Use newest cursor alone or take a new snapshot.")
         status = f"Current snapshot={self._generation or 'none'}."
         if current:
-            return RejectedReference(f"Unlisted token. {status} Use a listed ref or the scope beside iframe.")
-        return RejectedReference(f"Stale reference ({reason}). {status} Take a new snapshot.")
+            return ValueError(f"Unlisted token. {status} Use a listed ref or the scope beside iframe.")
+        return ValueError(f"Stale reference ({reason}). {status} Take a new snapshot.")
 
     async def qualify(self, cmd: Act) -> Act:
         cmd = qualify(cmd)
@@ -275,7 +271,7 @@ class Snapshot:
             if ref not in self._frames and ref not in self._refs:
                 raise self._invalid(ref)
             if (raw in live or ref in required) and (raw not in live or live[raw] != self._identity.get(raw)):
-                raise RejectedReference(
+                raise ValueError(
                     f"Stale reference (changed). Current snapshot={self._generation}. Take a new snapshot."
                 )
 

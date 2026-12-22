@@ -19,6 +19,7 @@ from dokimos.core.report._events import Batch, Began, Decision, Event, Fault, Li
 from dokimos.core.report._grading import READ_ONLY
 from dokimos.core.report._journal import ACTIVE, journal, run_lock
 from dokimos.core.report._preparation import authorize
+from dokimos.core.report._validation import ReadOnlyAttempt
 
 _DEADLINE_NS = 30_000_000_000
 _UNSAFE = ("safety", "auth", "auth_navigation", "auth_read")
@@ -27,7 +28,6 @@ _UNSAFE = ("safety", "auth", "auth_navigation", "auth_read")
 class AttemptFailure(Enum):
     """Why an attempt stopped. A failure that permits a fresh read is recorded by its value."""
 
-    STALE_PREFLIGHT = "stale_preflight"
     PREFLIGHT = "preflight"
     SAFETY = "safety"
     PREREQUISITE = "prerequisite"
@@ -125,7 +125,7 @@ def _error(began: Began, decision: Decision, outcome: AttemptOutcome) -> str | N
         if stopped_read:
             return "auth_navigation" if began.ops == ["goto"] else "auth_read"
         return "auth"
-    if failure is AttemptFailure.STALE_PREFLIGHT:
+    if failure is AttemptFailure.PREFLIGHT and not result.steps_completed and not decision.live:
         return AttemptFailure.PREFLIGHT.value
     if result.check_failed is True:
         return "check_failed"
@@ -426,5 +426,7 @@ async def execute_batch(
                 return Outcome(result=await call.checks(batch))
             result, _ = await call.attempts(cmd)
             return Outcome(result=result)
+    except ReadOnlyAttempt:
+        raise
     except (ValueError, OSError) as exc:
         raise ValueError("Invalid batch or unavailable evidence. Stop. Never replay.") from exc

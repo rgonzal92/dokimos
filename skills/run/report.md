@@ -406,7 +406,7 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    After final rendering and all browser work, use the same launcher with
    `report RUN --finish`. Never finish to bypass a refusal or during recovery.
 
-On a read-only interruption, ambiguous check, timeout or cropped proof, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/recovery.md` before attempting recovery. Preserve the original failure. Never retry an uncertain effect.
+On a read-only interruption, refused batch, ambiguous check, timeout or cropped proof, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/recovery.md` before attempting recovery. Preserve the original failure. Never retry an uncertain effect.
 
 ## Execution faults
 
