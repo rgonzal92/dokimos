@@ -29,14 +29,14 @@ if tool in {"Edit", "Write", "MultiEdit", "NotebookEdit"}:  # Only the user wide
     if grant := rules["approval"]([path]):
         found.append(("ask", grant))
 if tool == "Bash":
-    for args in rules["commands"](tool_input.get("command", "")):
+    for args, here in rules["commands"](tool_input.get("command", "")):
         words = [t.strip("'\"") for t in args]
         cmd, raw, rest = os.path.basename(words[0]), args[1:], " ".join(words[1:])
         reading = cmd in read_only_cmds or cmd == "sed" and not re.search(r"(^| )(-\w*i|--in-place)", rest)
         write_targets = [] if reading else words[-1:] if cmd in {"cp", "install", "rsync"} else words[1:]
         targets = [*write_targets, *re.findall(r"(?:>>?\|?|(?<![a-zA-Z])[wW])\s*(\S+)", " ".join(words))]
-        folder = cmd in {"cp", "mv", "install", "rsync", "ln"} and re.search(r"(^|/)\.dokimos/*$", words[-1])
-        grant = rules["approval"](targets)
+        folder = cmd in {"cp", "mv", "install", "rsync", "ln"} and rules["settings_folder"](words[-1], here)
+        grant = rules["approval"](targets, here)
         if folder or grant:
             found.insert(0, ("ask", "Verify the settings folder." if folder else grant))
         if cmd == "acli" and rest != "version" and not ({"-h", "--help", "--version"} & set(raw)):
