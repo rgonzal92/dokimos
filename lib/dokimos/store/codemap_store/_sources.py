@@ -1,6 +1,7 @@
 """Keep offline source identities in the map without a verification timestamp."""
 
 import sqlite3
+from collections import Counter
 from pathlib import Path
 
 import msgspec
@@ -9,6 +10,9 @@ from dokimos.core.config import WorkspaceConfig
 from dokimos.core.models import Symbol
 from dokimos.core.sanitize import shown
 from dokimos.store import codemap_store as store
+from dokimos.store import db
+
+NOTED_REASONS = frozenset({"asset import", "target excluded"})
 
 
 class RepoState(msgspec.Struct, frozen=True):
@@ -31,13 +35,32 @@ def warning_counts(conn: sqlite3.Connection) -> tuple[int, int]:
         """SELECT count(*) FROM code_nodes WHERE kind='unresolved'
            AND CASE WHEN json_valid(attrs) THEN json_extract(attrs,'$.reason') END IS NOT 'asset import'"""
     ).fetchone()
-    aliases = store._read_meta_json(conn, "source:aliases", [], schema=list[tuple[str, str, str]])
-    return unresolved, sum(reason != "asset import" for _, _, reason in aliases)
+    return unresolved, sum(reason not in NOTED_REASONS for _, _, reason, _ in aliases(conn))
+
+
+def aliases(conn: sqlite3.Connection, include_targets: bool = False) -> list[tuple[str, str, str, str]]:
+    """Return the source, path, reason and target of each failed alias. Unavailable targets are empty."""
+    rows = store._read_meta_json(conn, "source:aliases", [], schema=list[tuple[str, str, str]])
+    refs: list[str] = []
+    if include_targets and (saved := db.meta(conn, "source:alias-targets")):
+        digest, refs = msgspec.json.decode(saved, type=tuple[str, list[str]])
+        if digest != db.fingerprint(rows) or len(refs) != len(rows):
+            refs = []
+    return [(*row, refs[i].rpartition(":")[0] if refs else "") for i, row in enumerate(rows)]
+
+
+def excluded_targets(conn: sqlite3.Connection) -> dict[str, Counter[str]]:
+    """Count excluded imports by source and display-safe module, ignoring the imported names."""
+    counts: dict[str, Counter[str]] = {}
+    for repo, path, reason, target in aliases(conn, include_targets=True):
+        if reason == "target excluded":
+            ref = target and target.rpartition("#")[0] + "#all"
+            label = store._target_label(path, ref).removesuffix("#all")
+            counts.setdefault(repo, Counter())[label] += 1
+    return counts
 
 
 def limitations(conn: sqlite3.Connection) -> dict[tuple[str, str], int]:
-    from collections import Counter
-
     rows = store._read_meta_json(conn, "source:limitations", [], schema=list[tuple[str, str, str]])
     return Counter((r, k) for r, _, k in rows)
 

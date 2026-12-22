@@ -153,7 +153,7 @@ def sync_report(conn: sqlite3.Connection, cfg: WorkspaceConfig, stats: store.Syn
         if len(summary.gaps) > 5:
             lines.append(f"{len(summary.gaps) - 5} additional declaration gaps.")
     lines.extend(_coverage(cfg, stats, summary, gaps))
-    lines.extend(_breakdown(tuple(w for w in summary.warnings if w.reason != "asset import")))
+    lines.extend(_breakdown(tuple(w for w in summary.warnings if w.reason not in store.NOTED_REASONS)))
     lines.append("Top routes by 30-day File Changes")
     lines.append(_history_line(summary.history, refreshed))
     lines.extend(f"{route} {count}" for route, count in summary.top_churn_routes)
@@ -172,6 +172,17 @@ def _excluded(stats: store.SyncResult, key: str, index: int) -> list[str]:
         detail = " ".join(f"{ext}={-n}" for n, ext in sorted(entries)[:5])
         tail = f" (+{len(entries) - 5} other types)" if len(entries) > 5 else ""
         lines.append(f"{label}: Source {index} not indexed {detail}{tail}.")
+    return lines
+
+
+def _excluded_targets(targets: Counter[str], index: int) -> list[str]:
+    ranked = sorted(targets.items(), key=lambda item: (-item[1], item[0]))
+    lines = [
+        f"Note: Source {index} excluded target {label} ({n} import{'s' if n > 1 else ''}, Git-ignored)."
+        for label, n in ranked[:5]
+    ]
+    if (more := len(ranked) - 5) > 0:
+        lines.append(f"Note: Source {index} has {more} more excluded target{'s' if more > 1 else ''}.")
     return lines
 
 
@@ -194,6 +205,7 @@ def _coverage(
                 w.count for w in summary.warnings if w.source == index and w.reason == "asset import"
             ):
                 lines.append(f"Note: Source {index} assets not indexed={assets}.")
+            lines.extend(_excluded_targets(summary.excluded.get(key, Counter()), index))
             for (repo, reason), count in sorted(summary.incomplete.items()):
                 if repo == key:
                     prefix = "Note" if reason == "dynamic expressions not summarized" else "Gap"

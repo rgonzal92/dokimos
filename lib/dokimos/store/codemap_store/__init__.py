@@ -30,6 +30,7 @@ from dokimos.store.codemap_store._evidence import check_label as check_label
 from dokimos.store.codemap_store._evidence import format_claim as format_claim
 from dokimos.store.codemap_store._seeds import Seeds as Seeds
 from dokimos.store.codemap_store._seeds import seed_navigation as _seed_navigation
+from dokimos.store.codemap_store._sources import NOTED_REASONS as NOTED_REASONS
 from dokimos.store.codemap_store._sources import RepoState as RepoState
 from dokimos.store.codemap_store._sources import csharp_index as csharp_index
 from dokimos.store.codemap_store._sources import source_gaps as source_gaps
@@ -211,6 +212,7 @@ class SyncSummary(msgspec.Struct, frozen=True):
     top_churn_routes: tuple[tuple[str, int], ...]
     generation: str
     incomplete: dict[tuple[str, str], int]
+    excluded: dict[str, Counter[str]]
 
 
 def _wrapper(name: str) -> str:
@@ -518,14 +520,8 @@ def warnings(
                 raise ValueError("Invalid warning")
             ref = item.name.removeprefix("link:") if item and item.name.startswith("link:") else ""
             add(repo, path, "unresolved", item.reason if item else "unknown", ref)
-        aliases = _read_meta_json(conn, "source:aliases", [], schema=list[tuple[str, str, str]])
-        refs: list[str] = []
-        if include_targets and (saved := db.meta(conn, "source:alias-targets")):
-            digest, refs = msgspec.json.decode(saved, type=tuple[str, list[str]])
-            if digest != db.fingerprint(aliases) or len(refs) != len(aliases):
-                refs = []
-        for i, (repo, path, reason) in enumerate(aliases):
-            add(repo, path, "alias", reason, refs[i].rpartition(":")[0] if refs else "")
+        for repo, path, reason, target in _sources.aliases(conn, include_targets):
+            add(repo, path, "alias", reason, target)
     except (msgspec.DecodeError, RecursionError) as exc:
         raise ValueError("Invalid saved warnings") from exc
 
@@ -550,8 +546,8 @@ def sync_summary(conn: sqlite3.Connection, cfg: WorkspaceConfig) -> SyncSummary:
         routes = tuple((route, int(count)) for route, count in conn.execute(sql))
         warns = warnings(conn, (r.id for r in cfg.repos))
         generation = db.meta(conn, _evidence.GENERATION)
-        incomplete = _sources.limitations(conn)
-        return SyncSummary(tuple(gaps), counts, warns, history_status(conn), routes, generation, incomplete)
+        saved = _sources.limitations(conn), _sources.excluded_targets(conn)
+        return SyncSummary(tuple(gaps), counts, warns, history_status(conn), routes, generation, *saved)
 
 
 def _save_resolvers(nodes: dict[int, Symbol], links: dict[int, _Links]) -> None:
