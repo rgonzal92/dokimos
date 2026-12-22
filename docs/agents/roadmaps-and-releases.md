@@ -54,11 +54,6 @@ and bump the version before marking it ready. `batches_for` in
 before its timed MCP or CLI checks. Guard and CLI timings appear in the job
 summary. Functional checks and subprocess timeouts still fail the job.
 
-Weekly quality runs on main on Sundays at 08:00 UTC. To check coverage and the
-Sonar quality gate sooner, run Weekly quality manually on main. The full hosted
-suite uses `tests/run_parallel.py --hosted coverage`. The local pre-merge
-command is unchanged.
-
 ## When test times change
 
 Use `PYTEST_ADDOPTS="--durations=0 --durations-min=0"` on the affected browser

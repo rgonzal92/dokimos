@@ -86,7 +86,6 @@ def test_selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert serial == {"C": runner.TIMED}
     hosted = runner.selections(tmp_path, hosted=True)
     assert runner.batches_for(tmp_path, None) == (parallel, serial)
-    assert runner.batches_for(tmp_path, "coverage") == hosted
     browser = runner.batches_for(tmp_path, "browser")
     mcp = runner.batches_for(tmp_path, "mcp")
     remaining = runner.batches_for(tmp_path, "remaining")
