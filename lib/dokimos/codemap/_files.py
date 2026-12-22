@@ -9,7 +9,7 @@ from dokimos.codemap import ts
 
 ALWAYS_SKIP = frozenset({".git", ".dokimos", "node_modules"})
 BUILD_SKIP = frozenset({"dist", "build", "bin", "obj", ".venv"})
-_BUILD_ENTRIES = 10_000
+BUILD_ENTRIES = 10_000
 
 
 def in_build_folder(path: str) -> bool:
@@ -85,7 +85,7 @@ def count_sources(folders: list[tuple[str, str]], source: Callable[[str], bool])
         try:
             with os.scandir(folder) as entries:
                 for entry in entries:
-                    if seen == _BUILD_ENTRIES:
+                    if seen == BUILD_ENTRIES:
                         return count, True
                     seen += 1
                     path = prefix + entry.name
