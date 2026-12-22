@@ -16,6 +16,11 @@ from dokimos.core.sanitize import evidence_text, fence, shown
 from dokimos.store import codemap_store as store
 from dokimos.store import db
 
+_MISMATCH = (
+    "This --after value does not match the lookup. Repeat the printed command with every option. "
+    "Restart the lookup without --after if the warnings changed."
+)
+
 
 def unresolved_report(conn: sqlite3.Connection, cfg: WorkspaceConfig, query: MapQuery) -> str:
     source = query.source or 1
@@ -60,9 +65,7 @@ def unresolved_report(conn: sqlite3.Connection, cfg: WorkspaceConfig, query: Map
         suffix = query.after.rpartition(".")[2]
         offset = int(suffix) if re.fullmatch("[1-9][0-9]{0,8}", suffix) else 0
         if not offset or offset >= len(rows) or cursor(offset) != query.after:
-            raise SettingsError(
-                "Invalid continuation or changed warnings. Restart the lookup without --after."
-            )
+            raise SettingsError(_MISMATCH)
 
     if not rows:
         return fence(heading + "\nNo matching warnings.")
@@ -194,7 +197,8 @@ def _test_gaps(kind: str, names: Counter[str], index: int) -> list[str]:
     lines = [f"Gap: Source {index} {kind}{' in ' * bool(name)}{name}={n}." for name, n in ranked[:12]]
     if rest := ranked[12:]:
         total = sum(n for _, n in rest)
-        lines.append(f"Gap: Source {index} {kind} in {len(rest)} other places not listed={total}.")
+        noun = "page classes" if kind == "unbound locators" else "navigation calls"
+        lines.append(f"Gap: Source {index} {kind} in {len(rest)} other {noun} not listed={total}.")
     return lines
 
 

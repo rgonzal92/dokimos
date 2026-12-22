@@ -1,4 +1,4 @@
-"""Read navigation addresses from Playwright source and tell literal addresses from computed ones."""
+"""Read navigation addresses from Playwright source and tell readable addresses from the rest."""
 
 import re
 
@@ -145,6 +145,18 @@ def page_class(receiver: SgNode | None, found: Bindings) -> str:
     return names.pop() if len(names) == 1 else ""
 
 
+def nested(node: SgNode, block: SgNode, found: Bindings) -> str:
+    """Read an address held in a constant that is declared deeper than the test's own block."""
+    values = _held(node.text(), node, found) if node.kind() == "identifier" else None
+    if not values or len(values) != 1 or not (value := values[0]):
+        return ""
+    decl = value.parent()
+    line = decl.parent() if decl else None
+    if not line or not line.text().startswith("const ") or scope(value) == block:
+        return ""
+    return destination(value.text()) if block in value.ancestors() else ""
+
+
 def constant(ident: SgNode, constants: Constants) -> SgNode | None:
     name = ident.text()
     for block in [*ident.ancestors(), None]:
@@ -173,7 +185,7 @@ def computed(call: SgNode, constants: Constants) -> bool:
 
 
 def methods(root: SgNode, module: ts.Module) -> Methods:
-    """Map each exported class to its name and method addresses. An empty address is computed at run time."""
+    """Map each exported class to its name and method addresses. An empty address could not be read."""
     local: dict[str, dict[str, str]] = {}
     constants = declared(root)
     for method in root.find_all(kind="method_definition"):
