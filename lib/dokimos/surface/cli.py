@@ -100,6 +100,27 @@ def _local_report(args: argparse.Namespace) -> int:
     return 1
 
 
+def _workspace_checks(config: WorkspaceConfig, checks: dict[str, bool]) -> None:
+    from dokimos.browser.auth import browser_available, require_native
+
+    checks["System browser"] = browser_available(config.browser.channel, config.browser.executable_path)
+    if config.browser.shared:
+        try:
+            require_native(config)
+            checks["Shared Browser configured. Later sessions can see earlier work."] = True
+        except ValueError as exc:
+            checks[str(exc)] = False
+    else:
+        checks["Per-connection browser (default)"] = True
+    if approval := config.standing_approval:
+        role = f" as role {approval.role}" if approval.role else ""
+        kinds = ", ".join(approval.allow)
+        label = f"Standing Approval for Agency {approval.agency}{role}: {kinds}"
+        checks[f"{label}. A Shared Browser ignores it."] = True
+    for index, repo in enumerate(config.repos, 1):
+        checks[f"Source folder {index}"] = Path(repo.root).expanduser().is_dir()
+
+
 def _doctor(live: bool = False) -> int:
     print(build_info())
     timeout = 5
@@ -118,7 +139,7 @@ def _doctor(live: bool = False) -> int:
             checks[name] = False
 
     try:
-        from dokimos.browser.auth import browser_available, offline_status, require_native
+        from dokimos.browser.auth import offline_status
         from dokimos.core.config import load_config
 
         config = load_config(CONFIG)
@@ -128,22 +149,7 @@ def _doctor(live: bool = False) -> int:
             checks[f"Saved Profile {exc}"] = False
         timeout = config.jira.auth_timeout_seconds
         checks[str(CONFIG)] = True
-        checks["System browser"] = browser_available(config.browser.channel, config.browser.executable_path)
-        if config.browser.shared:
-            try:
-                require_native(config)
-                checks["Shared Browser configured. Later sessions can see earlier work."] = True
-            except ValueError as exc:
-                checks[str(exc)] = False
-        else:
-            checks["Per-connection browser (default)"] = True
-        if approval := config.standing_approval:
-            role = f" as role {approval.role}" if approval.role else ""
-            kinds = ", ".join(approval.allow)
-            label = f"Standing Approval for Agency {approval.agency}{role}: {kinds}"
-            checks[f"{label}. A Shared Browser ignores it."] = True
-        for index, repo in enumerate(config.repos, 1):
-            checks[f"Source folder {index}"] = Path(repo.root).expanduser().is_dir()
+        _workspace_checks(config, checks)
     except SettingsError as exc:
         checks[str(exc)] = False
     except (OSError, ValueError, ImportError):
@@ -198,6 +204,10 @@ _SYNC_HELP = (
 )
 
 
+def _flag(parser: argparse._ActionsContainer, name: str, help_text: str) -> None:
+    parser.add_argument(name, action="store_true", help=help_text)
+
+
 def _parser(prog: str, *, auth_only: bool) -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
     parser = argparse.ArgumentParser(prog=prog)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -208,9 +218,44 @@ def _parser(prog: str, *, auth_only: bool) -> tuple[argparse.ArgumentParser, arg
     def auth_commands() -> None:
         auth = group("auth", "Manage local browser sign-in")
         auth.add_parser("login", help="Sign in personally. Close the login tab only in shared mode.")
-        auth.add_parser("status", help="Check sign-in. LOCK_PRESENT means owner unknown.").add_argument(
-            "--live", action="store_true", help="Check sign-in in the configured browser"
+        status = auth.add_parser("status", help="Check sign-in. LOCK_PRESENT means owner unknown.")
+        _flag(status, "--live", "Check sign-in in the configured browser")
+
+    def map_commands() -> argparse.ArgumentParser:
+        mapping = group("map", "Index application source")
+        sync = mapping.add_parser("sync", help="Refresh changed files", description=_SYNC_HELP)
+        _flag(sync, "--full", "Reparse all eligible files and refresh Git history")
+        warnings = mapping.add_parser("unresolved", help="Read saved warning counts or files")
+        warnings.add_argument(
+            "--source", type=int, required=True, help="Source number in settings, starting at 1"
         )
+        _flag(warnings, "--files", "List counts by relative file, hiding sensitive names")
+        _flag(warnings, "--details", "Show saved import targets with --files, hiding sensitive names")
+        warnings.add_argument("--reason", help="Exact reason label with --files, e.g. 'no local target'")
+        find = commands.add_parser("find", help="Find a saved feature")
+        find.add_argument("target")
+        trace = commands.add_parser("trace", help="Explain a saved route, setting, criterion or proof")
+        trace.add_argument("target", nargs="?")
+        trace.add_argument("--focus")
+        trace.add_argument("--setting", help="Trace an application setting, such as a feature flag")
+        trace.add_argument("--criterion")
+        trace.add_argument("--cite")
+        trace.add_argument("--page", type=int)
+        _search_options(find, trace)
+        group("knowledge", "Propose workspace evidence").add_parser("record").add_argument("file", type=Path)
+        impact = commands.add_parser(
+            "impact",
+            help="Find affected pages and rules",
+            description=(
+                "Find affected pages and rules. Saved 30-day File Changes can affect ordering. "
+                "Check the saved time and Git history availability."
+            ),
+        )
+        impact.add_argument("target")
+        impact.add_argument("--top", type=int, default=10)
+        for lookup in (warnings, impact):
+            lookup.add_argument("--after", help="Continue the same lookup with the printed value")
+        return warnings
 
     if auth_only:
         auth_commands()
@@ -220,55 +265,10 @@ def _parser(prog: str, *, auth_only: bool) -> tuple[argparse.ArgumentParser, arg
     commands.add_parser("audit", help="Inspect local map and control totals without changing project data")
     commands.add_parser("pdf-check", help="Check one exported PDF privately in your terminal")
     commands.add_parser("debrief-check", help="Check a draft from standard input for private details")
-    commands.add_parser("doctor", help="Check the local installation").add_argument(
-        "--jira", action="store_true", help="Also check Jira authentication"
-    )
+    doctor = commands.add_parser("doctor", help="Check the local installation")
+    _flag(doctor, "--jira", "Also check Jira authentication")
     commands.add_parser("mcp", help="Serve the browser tools over standard input and output")
-    mapping = group("map", "Index application source")
-    sync = mapping.add_parser(
-        "sync",
-        help="Refresh changed files",
-        description=_SYNC_HELP,
-    )
-    sync.add_argument(
-        "--full", action="store_true", help="Reparse all eligible files and refresh Git history"
-    )
-    warnings = mapping.add_parser("unresolved", help="Read saved warning counts or files")
-    warnings.add_argument(
-        "--source", type=int, required=True, help="Source number in settings, starting at 1"
-    )
-    warnings.add_argument(
-        "--files", action="store_true", help="List counts by relative file, hiding sensitive names"
-    )
-    warnings.add_argument(
-        "--details",
-        action="store_true",
-        help="Show saved import targets with --files, hiding sensitive names",
-    )
-    warnings.add_argument("--reason", help="Exact reason label with --files, e.g. 'no local target'")
-    find = commands.add_parser("find", help="Find a saved feature")
-    find.add_argument("target")
-    trace = commands.add_parser("trace", help="Explain a saved route, setting, criterion or proof")
-    trace.add_argument("target", nargs="?")
-    trace.add_argument("--focus")
-    trace.add_argument("--setting", help="Trace an application setting, such as a feature flag")
-    trace.add_argument("--criterion")
-    trace.add_argument("--cite")
-    trace.add_argument("--page", type=int)
-    _search_options(find, trace)
-    group("knowledge", "Propose workspace evidence").add_parser("record").add_argument("file", type=Path)
-    impact = commands.add_parser(
-        "impact",
-        help="Find affected pages and rules",
-        description=(
-            "Find affected pages and rules. Saved 30-day File Changes can affect ordering. "
-            "Check the saved time and Git history availability."
-        ),
-    )
-    impact.add_argument("target")
-    impact.add_argument("--top", type=int, default=10)
-    for lookup in (warnings, impact):
-        lookup.add_argument("--after", help="Continue the same lookup with the printed value")
+    warnings = map_commands()
     _planning_commands(commands)
     auth_commands()
     group("browser", "Manage the Shared Browser").add_parser(
@@ -304,18 +304,16 @@ def _planning_commands(commands: argparse._SubParsersAction[argparse.ArgumentPar
     report.add_argument("run")
     action = report.add_mutually_exclusive_group()
     action.add_argument("--record")
-    action.add_argument(
-        "--finish", action="store_true", help="End active browser work and preserve the journal"
-    )
+    _flag(action, "--finish", "End active browser work and preserve the journal")
     plans = commands.add_parser("plans", help="List or verify saved Test Plans under .dokimos/plans")
     plans.add_argument("path", nargs="?", help="Direct .dokimos/plans/<file> path to verify")
-    plans.add_argument("--init", action="store_true", help="Create missing .dokimos/plans directory (0700)")
+    _flag(plans, "--init", "Create missing .dokimos/plans directory (0700)")
     ticket = commands.add_parser("ticket", help="Read a full ticket one page at a time")
     ticket.add_argument("key")
     ticket.add_argument("--page", type=int)
     ticket.add_argument("--question", help="Investigate one missing rule, risk, dependency or decision")
     ticket.add_argument("--after", help="Continue the same Jira question using the printed value")
-    ticket.add_argument("--done", action="store_true", help="Discard this investigation's remaining evidence")
+    _flag(ticket, "--done", "Discard this investigation's remaining evidence")
     ticket.add_argument("--attachment", metavar="ID", help="Check one attachment's metadata only")
     ticket.add_argument("--site", help="Approved HTTPS Jira origin for --attachment")
     context = commands.add_parser("context", help="Summarize a ticket, route, symbol or branch changes")
@@ -329,11 +327,7 @@ def _planning_commands(commands: argparse._SubParsersAction[argparse.ArgumentPar
     )
     for cmd in (ticket, context):
         cmd.add_argument("--paste", metavar="@FILE", help="Use a local ticket instead of Jira")
-    context.add_argument(
-        "--no-sync",
-        action="store_true",
-        help="Read the saved map read-only without syncing sources",
-    )
+    _flag(context, "--no-sync", "Read the saved map read-only without syncing sources")
 
 
 def _diff_base(text: str) -> str:
@@ -399,6 +393,58 @@ def _private(command: str) -> int:
     return int(bool(flagged))
 
 
+def _browser(args: argparse.Namespace, cfg: WorkspaceConfig | None) -> int:
+    live = getattr(args, "live", False)
+    notice = partial(print, flush=True)
+    if cfg is None or (cfg.browser.shared and (args.action == "login" or live)):
+        from dokimos.browser.shared import control as shared_control
+
+        result = shared_control(args.action, cfg, build_info() if cfg else "", on_notice=notice)
+    else:
+        from dokimos.browser.auth import BrowserDriver, control
+
+        result = control(args.action, cfg, live=live, driver=BrowserDriver(on_notice=notice))
+    print(result.text)
+    return int(not result.ok)
+
+
+def _workspace(
+    args: argparse.Namespace,
+    parser: argparse.ArgumentParser,
+    warnings: argparse.ArgumentParser,
+    start: float,
+    clock: Callable[[], float],
+) -> int:
+    reading_warnings = args.command == "map" and args.action == "unresolved"
+    if not CONFIG.is_file():
+        parser.error("Run /dokimos:setup or use the launcher with 'init' first.")
+    if reading_warnings or args.command in ("find", "trace", "impact"):
+        from dokimos.core.models import MapQuery
+        from dokimos.surface.map_lookup import lookup
+
+        fields = {k: v for k, v in vars(args).items() if k in MapQuery.__struct_fields__}
+        fields["mode"] = "unresolved" if reading_warnings else args.command
+        answer = lookup(DATABASE, MapQuery(**fields), start, clock)
+        if answer.outcome == "invalid":
+            (warnings if reading_warnings else parser).error(answer.text)
+        print(answer.text, file=sys.stdout if answer.outcome == "ok" else sys.stderr)
+        return int(answer.outcome != "ok")
+    if args.command in ("audit", "report", "plans"):
+        return _local_report(args)
+    if args.command == "finding":
+        return _finding.run(args, DATABASE)
+    from dokimos.core.config import load_config
+
+    cfg = load_config()
+    if args.command == "knowledge":
+        return _knowledge(args, cfg)
+    if args.command == "map":
+        return _map(args, cfg)
+    if args.command in ("context", "ticket"):
+        return _planning(args, cfg)
+    return _browser(args, cfg)
+
+
 def main(
     prog: str = "dokimos",
     argv: Sequence[str] | None = None,
@@ -413,18 +459,12 @@ def main(
         print(f"BLOCKED. Use {args_list[0]} alone. Enter private details only at the prompts.")
         return 1
     args = parser.parse_args(args_list)
-    reading_warnings = args.command == "map" and args.action == "unresolved"
     if args.command in ("pdf-check", "debrief-check"):
         return _private(args.command)
 
     try:
-        notice = partial(print, flush=True)
         if args.command == "browser":
-            from dokimos.browser.shared import control as shared_control
-
-            text, ok = shared_control("release", on_notice=notice)
-            print(text)
-            return int(not ok)
+            return _browser(args, None)
         if WORK.is_symlink() or DATABASE.is_symlink() or CONFIG.is_symlink():
             parser.error("Use a local workspace without symbolic links")
         if args.command == "init":
@@ -436,42 +476,6 @@ def main(
             from dokimos.surface.mcp_server import run
 
             return run(DATABASE)
-        if not CONFIG.is_file():
-            parser.error("Run /dokimos:setup or use the launcher with 'init' first.")
-        if reading_warnings or args.command in ("find", "trace", "impact"):
-            from dokimos.core.models import MapQuery
-            from dokimos.surface.map_lookup import lookup
-
-            fields = {k: v for k, v in vars(args).items() if k in MapQuery.__struct_fields__}
-            fields["mode"] = "unresolved" if reading_warnings else args.command
-            answer = lookup(DATABASE, MapQuery(**fields), start, clock)
-            if answer.outcome == "invalid":
-                (warnings if reading_warnings else parser).error(answer.text)
-            print(answer.text, file=sys.stdout if answer.outcome == "ok" else sys.stderr)
-            return int(answer.outcome != "ok")
-        if args.command in ("audit", "report", "plans"):
-            return _local_report(args)
-        if args.command == "finding":
-            return _finding.run(args, DATABASE)
-        from dokimos.core.config import load_config
-
-        cfg = load_config()
-        if args.command == "knowledge":
-            return _knowledge(args, cfg)
-        if args.command == "map":
-            return _map(args, cfg)
-        if args.command in ("context", "ticket"):
-            return _planning(args, cfg)
-        live = getattr(args, "live", False)
-        if cfg.browser.shared and (args.action == "login" or live):
-            from dokimos.browser.shared import control as shared_control
-
-            result = shared_control(args.action, cfg, build_info(), on_notice=notice)
-        else:
-            from dokimos.browser.auth import BrowserDriver, control
-
-            result = control(args.action, cfg, live=live, driver=BrowserDriver(on_notice=notice))
-        print(result.text)
-        return int(not result.ok)
+        return _workspace(args, parser, warnings, start, clock)
     except _command_errors() as exc:
         return _handle_error(args, exc)

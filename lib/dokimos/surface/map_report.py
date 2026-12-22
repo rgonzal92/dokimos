@@ -45,15 +45,18 @@ def unresolved_report(conn: sqlite3.Connection, cfg: WorkspaceConfig, query: Map
         noun, them = ("import", "it") if assets == 1 else ("imports", "them")
         heading += f'\nLeft out {assets} asset {noun}. To list {them}, add --reason "asset import".'
     digest = db.fingerprint(generation, source, repos[source - 1], query.reason, query.details, rows)
+    return _warning_page(rows, heading, command, digest, query.after)
 
+
+def _warning_page(rows: list[str], heading: str, command: str, digest: str, after: str | None) -> str:
     def cursor(index: int) -> str:
         return f"{db.fingerprint(digest, index)}.{index}"
 
     offset = 0
-    if query.after is not None:
-        suffix = query.after.rpartition(".")[2]
+    if after is not None:
+        suffix = after.rpartition(".")[2]
         offset = int(suffix) if re.fullmatch("[1-9][0-9]{0,8}", suffix) else 0
-        if not offset or offset >= len(rows) or cursor(offset) != query.after:
+        if not offset or offset >= len(rows) or cursor(offset) != after:
             raise SettingsError(_MISMATCH)
 
     if not rows:

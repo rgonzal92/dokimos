@@ -108,6 +108,10 @@ _OPTIONAL = ("matched_route", "healed_locators", "screenshot_path", "auth_expire
 _DEFAULTS = {f.name: f.default for f in msgspec.structs.fields(StepResult) if f.name in _OPTIONAL}
 
 
+def _error(code: int, message: str) -> dict[str, Any]:
+    return {"error": {"code": code, "message": message}}
+
+
 def content(text: str, failed: bool = False) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": text}], "isError": failed}
 
@@ -177,29 +181,40 @@ class Server:
         now = self.clock().isoformat(timespec="seconds")
         return f"{self.build}\n{settings}\nnow={now}\npage={info.page}"
 
+    async def _dispatch(self, params: dict[str, Any]) -> dict[str, Any]:
+        name = params.get("name")
+        if not isinstance(name, str) or name not in ARGUMENTS:
+            return _error(-32602, "Unknown tool")
+        arguments = params.get("arguments", {})
+        try:
+            if name == "browser_snapshot" and isinstance(arguments, dict) and "info_only" in arguments:
+                start = monotonic_ns()
+                if len(arguments) != 1 or arguments["info_only"] is not True:
+                    return _error(-32602, "Use info_only=true alone.")
+                return {"result": _measured(self._info(), start)}
+            args = msgspec.convert(arguments, type=ARGUMENTS[name])
+        except msgspec.ValidationError as exc:
+            return _error(-32602, _argument_error(name, exc))
+        return {"result": await self.call(args)}
+
     async def reply(self, line: bytes) -> dict[str, Any] | None:
         response: dict[str, Any] = {"jsonrpc": "2.0", "id": None}
-
-        def error(code: int, message: str) -> dict[str, Any]:
-            return {**response, "error": {"code": code, "message": message}}
 
         try:
             request = msgspec.json.decode(line)
         except msgspec.DecodeError:
-            return error(-32700, "Parse error")
-        if not isinstance(request, dict) or request.get("jsonrpc") != "2.0":
-            return error(-32600, "Invalid request")
-        method = request.get("method")
-        if not isinstance(method, str):
-            return error(-32600, "Invalid request")
+            return response | _error(-32700, "Parse error")
+        method = request.get("method") if isinstance(request, dict) else None
+        if not isinstance(method, str) or request.get("jsonrpc") != "2.0":
+            return response | _error(-32600, "Invalid request")
         if "id" not in request:
             return None  # Includes notifications/initialized.
         if type(request["id"]) not in (int, str):
-            return error(-32600, "Invalid id")
+            return response | _error(-32600, "Invalid id")
         response["id"] = request["id"]
         params = request.get("params", {})
         if not isinstance(params, dict):
-            return error(-32602, "Invalid params")
+            return response | _error(-32602, "Invalid params")
         if method == "initialize":
             response["result"] = {
                 "protocolVersion": "2024-11-05",
@@ -211,23 +226,9 @@ class Server:
         elif method == "tools/list":
             response["result"] = {"tools": TOOLS}
         elif method == "tools/call":
-            name = params.get("name")
-            if not isinstance(name, str) or name not in ARGUMENTS:
-                return error(-32602, "Unknown tool")
-            try:
-                arguments = params.get("arguments", {})
-                if name == "browser_snapshot" and isinstance(arguments, dict) and "info_only" in arguments:
-                    start = monotonic_ns()
-                    if len(arguments) != 1 or arguments["info_only"] is not True:
-                        return error(-32602, "Use info_only=true alone.")
-                    text = self._info()
-                    return response | {"result": _measured(text, start)}
-                args = msgspec.convert(arguments, type=ARGUMENTS[name])
-            except msgspec.ValidationError as exc:
-                return error(-32602, _argument_error(name, exc))
-            response["result"] = await self.call(args)
+            return response | await self._dispatch(params)
         else:
-            return error(-32601, "Method not found")
+            return response | _error(-32601, "Method not found")
         return response
 
 
@@ -262,7 +263,7 @@ async def _serve(server: Server) -> None:
                     response: dict[str, Any] | None = {
                         "jsonrpc": "2.0",
                         "id": None,
-                        "error": {"code": -32600, "message": "Request exceeds size limit"},
+                        **_error(-32600, "Request exceeds size limit"),
                     }
                 else:
                     if not line:

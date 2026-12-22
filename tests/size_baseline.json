@@ -1,8 +1,4 @@
 {
- "lib/dokimos/bootstrap.py::select": {
-  "complexity": 15,
-  "lines": 66
- },
  "lib/dokimos/browser/shared/owner.py": {
   "lines": 617
  },
@@ -17,23 +13,5 @@
  },
  "lib/dokimos/codemap/trace/__init__.py::explain": {
   "params": 7
- },
- "lib/dokimos/surface/cli.py::_doctor": {
-  "complexity": 12,
-  "lines": 54
- },
- "lib/dokimos/surface/cli.py::_parser": {
-  "lines": 65
- },
- "lib/dokimos/surface/cli.py::main": {
-  "complexity": 18,
-  "lines": 63
- },
- "lib/dokimos/surface/map_report.py::unresolved_report": {
-  "complexity": 11
- },
- "lib/dokimos/surface/mcp_server.py::Server.reply": {
-  "complexity": 15,
-  "lines": 47
  }
 }
