@@ -5,7 +5,7 @@ from hashlib import sha256
 import msgspec
 
 from dokimos.core.files import read_regular
-from dokimos.core.report._env import DEFAULT_ENV, ReportEnv
+from dokimos.core.report._env import DEFAULT_ENV, ReportEnv, run_of
 from dokimos.core.report._events import Assessment, Case, Decision, Intermittent, Observation, Rollout, Start
 
 
@@ -22,7 +22,7 @@ class CaseEvidence(msgspec.Struct, frozen=True):
 
     @property
     def run(self) -> str:
-        return self.assessment.batch.split(".", 2)[-1]
+        return run_of(self.assessment.batch)
 
     def finished(self) -> int:
         last = self.proof[-1]

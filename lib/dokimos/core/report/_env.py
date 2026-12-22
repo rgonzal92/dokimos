@@ -19,6 +19,12 @@ BATCH_ID = re.compile(r"b\.[0-9a-f]{12}\.(.+)")
 _RUNS = Path(".dokimos/runs")
 
 
+def run_of(ref: str) -> str:
+    """Return the run that a batch ID belongs to. A run ID stands for itself."""
+    batch = BATCH_ID.fullmatch(ref)
+    return batch[1] if batch else ref
+
+
 class ReportEnv(msgspec.Struct, frozen=True):
     """Point `runs_dir` at an archive to read its runs. An archive never accepts new records."""
 
@@ -28,6 +34,7 @@ class ReportEnv(msgspec.Struct, frozen=True):
     config: Callable[[Path], WorkspaceConfig] = load_config
     build: Callable[[], str] = running_build
     now_ns: Callable[[], int] = time.time_ns
+    monotonic_ns: Callable[[], int] = time.monotonic_ns
     effects: Callable[[], set[str]] = partial(read_allowlist, "effects.allow")
     token: Callable[[], str] = partial(secrets.token_hex, 6)
 

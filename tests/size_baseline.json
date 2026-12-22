@@ -6,9 +6,6 @@
  "lib/dokimos/browser/session.py::LivePage.__init__": {
   "params": 7
  },
- "lib/dokimos/browser/session.py::LivePage._execute.run_steps": {
-  "complexity": 12
- },
  "lib/dokimos/browser/shared/owner.py": {
   "lines": 620
  },

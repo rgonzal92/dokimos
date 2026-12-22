@@ -7,7 +7,7 @@ import msgspec
 from dokimos.core import SettingsError
 from dokimos.core.report._correction import CaseEvidence
 from dokimos.core.report._deployment import timeline
-from dokimos.core.report._env import BATCH_ID, DEFAULT_ENV, ReportEnv
+from dokimos.core.report._env import DEFAULT_ENV, ReportEnv, run_of
 from dokimos.core.report._events import (
     Assessment,
     Decision,
@@ -82,8 +82,7 @@ class RunEvidence(msgspec.Struct, frozen=True):
 
 def load_run(ref: str, *, env: ReportEnv = DEFAULT_ENV) -> RunEvidence:
     """Read a complete run by its run ID or by the ID of any of its batches."""
-    batch = BATCH_ID.fullmatch(ref)
-    run = batch[1] if batch else ref
+    run = run_of(ref)
     events, interrupted = read_events(run, env)
     if interrupted:
         raise SettingsError("Interrupted report entry. Keep the original journal and never replay.")

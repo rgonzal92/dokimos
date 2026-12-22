@@ -1,5 +1,6 @@
 """ADR-0015: a record keeps its rule only while the approved source still supports it."""
 
+import asyncio
 import json
 from collections.abc import Callable
 from pathlib import Path
@@ -9,12 +10,14 @@ import pytest
 
 from dokimos.core import SettingsError
 from dokimos.core.config import App, WorkspaceConfig
+from dokimos.core.models import Act, MacroStep, StepResult
 from dokimos.core.report import (
     UNAVAILABLE_AUTHORITY,
     ApprovedGeneralQA,
     Assessment,
+    AttemptOutcome,
+    AttemptRequest,
     Batch,
-    Began,
     Case,
     Decision,
     ExpectationAuthority,
@@ -23,12 +26,12 @@ from dokimos.core.report import (
     JiraCriterion,
     JiraTicketCriteria,
     Live,
-    Observation,
     ReportEnv,
     Review,
+    ScreenshotCapture,
     Start,
     Visit,
-    journal,
+    execute_batch,
     read_report,
     record_event,
 )
@@ -123,14 +126,12 @@ def observe(env: ReportEnv, kind: str, http: int = 0) -> str:
     record_event("trial", decision(kind), authority=APPROVED[kind], env=env)
     issued = record_event("trial", batch(), authority=APPROVED[kind], env=env).batch
     counts = dict(console=0, page=0, http=http, graphql_checked=0, graphql_errors=0, graphql_incomplete=0)
-    image = Path(".dokimos/runs/trial/seen.png")
-    (env.workspace / image).touch(mode=0o600)
-    (env.workspace / image).write_bytes(b"\x89PNG\r\n\x1a\n")
-    with journal("trial", env) as (events, append):
-        binding = events[-1]
-        assert isinstance(binding, Batch)
-        append(began := Began(binding, NOW + 1, ["check"]))
-        append(Observation(began, 5, 1, "/orders", counts, str(image), None))
+    seen = StepResult(True, 1, SITE + "/orders", matched_route="/orders", evidence=counts)
+
+    async def attempt(_: AttemptRequest) -> AttemptOutcome:
+        return AttemptOutcome(seen, capture=ScreenshotCapture(b"\x89PNG\r\n\x1a\n"))
+
+    asyncio.run(execute_batch(Act([MacroStep("check", "css:h1", "visible")], issued), attempt, env=env))
     return issued
 
 

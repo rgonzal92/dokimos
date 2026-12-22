@@ -3,7 +3,7 @@
 import re
 
 from dokimos.core.endpoints import OPTIONAL_PARAMETER
-from dokimos.core.models import Effect, Locator, Symbol
+from dokimos.core.models import SHORT_REF, Effect, Locator, Symbol
 
 _CONTROL = re.compile(
     r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u00ad\u034f\u061c\u180e\u200b-\u200f"
@@ -44,9 +44,6 @@ _PLAIN_TYPES = {"", "true", "false", "String", "Int", "Boolean", "Float", "ID"}
 
 
 NUMBER = re.compile(r"^[0-9]+\s+")
-
-
-SHORT_REF = re.compile(r"f\d+(?:e\d+)?|e\d+")
 
 
 def intent_name(identity: str) -> str:

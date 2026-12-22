@@ -1,0 +1,391 @@
+"""Run browser batches through an attempt runner and record every attempt in its journal."""
+
+import asyncio
+import os
+from collections.abc import Awaitable, Callable
+from contextlib import nullcontext, suppress
+from enum import Enum
+from functools import partial
+from pathlib import Path
+from secrets import token_hex
+from tempfile import NamedTemporaryFile
+
+import msgspec
+
+from dokimos.core.models import REF_TOKEN, Act, CheckResult, MacroStep, Outcome, StepResult, opt_str, qualify
+from dokimos.core.report._checks import fingerprint
+from dokimos.core.report._env import BATCH_PREFIX, DEFAULT_ENV, ReportEnv, run_of
+from dokimos.core.report._events import Batch, Began, Decision, Event, Fault, Live, Observation, Visit
+from dokimos.core.report._grading import READ_ONLY
+from dokimos.core.report._journal import ACTIVE, journal, run_lock
+from dokimos.core.report._preparation import authorize
+
+_DEADLINE_NS = 30_000_000_000
+_UNSAFE = ("safety", "auth", "auth_navigation", "auth_read")
+
+
+class AttemptFailure(Enum):
+    """Why an attempt stopped. A failure that permits a fresh read is recorded by its value."""
+
+    STALE_PREFLIGHT = "stale_preflight"
+    PREFLIGHT = "preflight"
+    SAFETY = "safety"
+    PREREQUISITE = "prerequisite"
+    WAIT_TIMEOUT = "wait_timeout"
+    CROPPED = "cropped"
+
+
+class ScreenshotCapture(msgspec.Struct, frozen=True):
+    """An image that is empty when the browser could not take it.
+
+    A repeated clean sample needs no image unless it turns out to be the last one before a stop.
+    """
+
+    png: bytes
+    failed: bool = False
+    required: bool = True
+
+
+def _unapproved() -> None:
+    raise ValueError("No live preparation to approve.")
+
+
+class AttemptRequest(msgspec.Struct, frozen=True):
+    cmd: Act
+    batch: Batch | None = None
+    live: Live | None = None
+    sampling: bool = False
+    verify_preparation: Callable[[], object] = _unapproved
+
+
+class AttemptOutcome(msgspec.Struct, frozen=True):
+    result: StepResult
+    failure: AttemptFailure | None = None
+    capture: ScreenshotCapture | None = None
+    diagnostics: tuple[dict[str, str | int], ...] = ()
+    dropped: int = 0
+
+
+type AttemptRunner = Callable[[AttemptRequest], Awaitable[AttemptOutcome]]
+type Validator = Callable[[Act], str | None]
+
+
+def _save_png(env: ReportEnv, run: str, capture: ScreenshotCapture) -> str:
+    folder = env.runs / run
+    for directory in (env.runs, folder):
+        directory.mkdir(mode=0o700, exist_ok=True)
+        if directory.is_symlink():
+            raise PermissionError
+    label = "fail" if capture.failed else "step"
+    path = folder / f"{label}-{env.now_ms()}-{token_hex(4)}.png"
+    with NamedTemporaryFile(dir=folder, prefix=".", delete_on_close=False) as stream:
+        stream.write(capture.png)
+        stream.close()
+        os.replace(stream.name, path)
+    return str(path.relative_to(env.workspace))
+
+
+async def _saved(env: ReportEnv, run: str, capture: ScreenshotCapture) -> str | None:
+    if capture.png:
+        with suppress(OSError):
+            return await asyncio.to_thread(_save_png, env, run, capture)
+    return None
+
+
+async def _keep(
+    env: ReportEnv, run: str, outcome: AttemptOutcome, capture: ScreenshotCapture
+) -> AttemptOutcome:
+    result = msgspec.structs.replace(outcome.result, screenshot_path=await _saved(env, run, capture))
+    if not result.screenshot_path and not result.error:
+        error = "Cannot save the screenshot. Check the local run folder."
+        result = msgspec.structs.replace(result, ok=False, error=error)
+    return msgspec.structs.replace(outcome, result=result)
+
+
+def _error(began: Began, decision: Decision, outcome: AttemptOutcome) -> str | None:
+    result, failure = outcome.result, outcome.failure
+    read_only = set(began.ops) <= READ_ONLY
+    stopped_read = not result.steps_completed and read_only
+    if result.auth_expired:
+        if stopped_read:
+            return "auth_navigation" if began.ops == ["goto"] else "auth_read"
+        return "auth"
+    if failure is AttemptFailure.STALE_PREFLIGHT:
+        return AttemptFailure.PREFLIGHT.value
+    if result.check_failed is True:
+        return "check_failed"
+    if failure and (read_only or failure in (AttemptFailure.SAFETY, AttemptFailure.PREREQUISITE)):
+        needs_image = failure in (AttemptFailure.WAIT_TIMEOUT, AttemptFailure.CROPPED)
+        return "execution" if needs_image and not result.screenshot_path else failure.value
+    general = decision.general
+    if general and not (result.current_url + "/").startswith(general.application.rstrip("/") + "/"):
+        return "application mismatch"
+    if result.ok:
+        return None
+    return "read_interrupted" if stopped_read else "execution"
+
+
+def _observation(began: Began, d: Decision, outcome: AttemptOutcome, duration_ms: int) -> Observation:
+    result, live = outcome.result, d.live
+    error = _error(began, d, outcome)
+    checked = bool(live and error in (None, "check_failed"))
+    obs = Observation(
+        began,
+        duration_ms,
+        result.steps_completed,
+        result.matched_route,
+        result.evidence,
+        result.screenshot_path,
+        error,
+        result.errors_observed,
+        checked,
+        live.row(result=True) if live and live.prepare and live.prepare.shared and not error else (),
+        generation=d.intermittent.number(d.offset) if checked and d.intermittent else 0,
+        diagnostics=outcome.diagnostics,
+        dropped=outcome.dropped,
+    )
+    if (
+        error == "check_failed"
+        and not live
+        and 0 <= obs.completed < len(began.ops) - 1
+        and began.ops[obs.completed] == "check"
+        and set(began.ops) <= {"check", "wait"}
+        and obs.screenshot
+        and obs.has_counts()
+        and not obs.errors_observed
+        and not obs.activity()
+    ):
+        obs.error = "partial_check_failed"
+    return obs
+
+
+def _check_result(obs: Observation, env: ReportEnv) -> CheckResult:
+    batch, error = obs.began.binding, obs.error
+    if error in (None, "check_failed"):
+        if (
+            not obs.live_checked
+            or not obs.has_counts()
+            or not obs.screenshot
+            or not env.image_bytes(obs.screenshot)
+        ):
+            error = "missing evidence"
+        elif obs.errors_observed or obs.activity():
+            error = "passive activity"
+    return CheckResult(
+        batch.case,
+        batch.attempt,
+        batch.batch,
+        obs.completed,
+        obs.screenshot,
+        obs.counts,
+        error,
+        obs.duration_ms,
+        obs.errors_observed,
+    )
+
+
+def _names_control(target: str) -> bool:
+    """Tell an explicit selector from a Snapshot Ref or a saved name."""
+    return ":" in target and not REF_TOKEN.fullmatch(target)
+
+
+class _Execution(msgspec.Struct, frozen=True):
+    """One journaled call. The journal stays locked for as long as this value is in use."""
+
+    cmd: Act
+    run_attempt: AttemptRunner
+    validate: Validator
+    env: ReportEnv
+    run: str
+    events: list[Event]
+    append: Callable[[Event], None]
+
+    def _visit(self, cmd: Act, visit: Visit) -> tuple[Act, Live]:
+        flags = (*visit.live.flags, (visit.selector, str(visit.number)))
+        live = msgspec.structs.replace(visit.live, flags=flags)
+        expected = [
+            MacroStep("goto", live.route.replace(":id", str(visit.number))),
+            MacroStep("wait", "css:" + live.ready[0]),
+            MacroStep("check", "css:" + visit.selector, f"text={visit.number}"),
+        ]
+        if cmd != Act(expected, cmd.run_id, screenshot=True) or self.validate(cmd):
+            raise ValueError
+        return cmd, live
+
+    def _bound(self, cmd: Act, batch: Batch, d: Decision) -> tuple[Act, Live | None]:
+        if batch.visit:
+            return self._visit(cmd, batch.visit)
+        plan = d.intermittent
+        if not plan:
+            return cmd, d.live
+        if not d.live or self.validate(cmd) or len(cmd.steps) != 1 or cmd.snapshot or cmd.burst:
+            raise ValueError
+        step = qualify(cmd).steps[0]
+        if (
+            step.op != "check"
+            or step.target != plan.target
+            or not _names_control(plan.target)
+            or opt_str(step.value) != plan.value
+            or opt_str(step.scope) != (batch.row or batch.frame or None)
+            or cmd.snapshot_id not in (None, batch.snapshot_id)
+        ):
+            raise ValueError
+        capture = cmd.screenshot or plan.visual or d.offset in (0, plan.threshold - 1)
+        return msgspec.structs.replace(cmd, screenshot=capture), plan.bind(d.live, batch.revision, d.offset)
+
+    def _request(self, cmd: Act, batch: Batch, d: Decision) -> AttemptRequest:
+        request, live = self._bound(msgspec.structs.replace(cmd, run_id=self.run), batch, d)
+        verify = partial(authorize, batch, live, self.env) if live else _unapproved
+        return AttemptRequest(request, batch, live, bool(d.intermittent), verify)
+
+    def _next(self, d: Decision, batch: Batch) -> tuple[Decision, Batch]:
+        batch = msgspec.structs.replace(
+            batch, case=d.case, attempt=d.attempt, batch=self.env.batch_id(self.run)
+        )
+        self.append(d)
+        self.append(batch)
+        return d, batch
+
+    async def _attempt(
+        self, request: AttemptRequest, batch: Batch, d: Decision
+    ) -> tuple[AttemptOutcome, Observation, int]:
+        began = Began(batch, self.env.now_ms(), [step.op for step in request.cmd.steps])
+        self.append(began)
+        started = self.env.monotonic_ns()
+        outcome = await self.run_attempt(request)
+        ended = self.env.monotonic_ns()
+        if outcome.capture and outcome.capture.required:
+            outcome = await _keep(self.env, self.run, outcome, outcome.capture)
+        obs = _observation(began, d, outcome, (ended - started) // 1_000_000)
+        if batch.visit and not obs.error and (obs.activity() or obs.errors_observed or not obs.has_counts()):
+            obs.error = "execution"
+            result = msgspec.structs.replace(outcome.result, ok=False, error="Check arrival activity. Stop.")
+            outcome = msgspec.structs.replace(outcome, result=result)
+        return outcome, obs, ended
+
+    async def attempts(self, cmd: Act) -> tuple[StepResult, Observation]:
+        """Repeat an intermittent check until it stops, meets its threshold or runs out of time."""
+        batch = self.events[-1]
+        if not isinstance(batch, Batch) or batch.batch != cmd.run_id or batch.build != self.env.build():
+            raise ValueError
+        d = next(e for e in reversed(self.events) if isinstance(e, Decision))
+        if d.offset or batch.grants and cmd.burst:
+            raise ValueError
+        deadline = self.env.monotonic_ns() + _DEADLINE_NS
+        previous: tuple[str, ScreenshotCapture] | None = None
+        while True:
+            request = self._request(cmd, batch, d)
+            outcome, obs, ended = await self._attempt(request, batch, d)
+            spare = outcome.capture if outcome.capture and not outcome.capture.required else None
+            stopped = bool(obs.error or obs.activity() or obs.errors_observed)
+            plan = d.intermittent
+            done = stopped or not plan or d.offset + 1 >= plan.threshold or ended >= deadline
+            if done and spare and obs.error not in _UNSAFE:
+                outcome = await _keep(self.env, self.run, outcome, spare)
+                obs = _observation(obs.began, d, outcome, obs.duration_ms)
+            if previous and stopped and (path := await _saved(self.env, self.run, previous[1])):
+                obs.last_clean = previous[0], path
+            self.append(obs)
+            if request.live and obs.error and obs.error in _UNSAFE:
+                basis = "Session or identity unverified"
+                self.append(Fault(batch.case, batch.attempt, "safety", obs.error, basis))
+            if done:
+                return outcome.result, obs
+            previous = (batch.batch, spare) if spare else None
+            d, batch = self._next(
+                msgspec.structs.replace(d, attempt=d.attempt + 1, offset=d.offset + 1), batch
+            )
+
+    def _verify_checks(self, batch: Batch) -> None:
+        cmd = self.cmd
+        if (
+            batch.batch != cmd.run_id
+            or batch.case != batch.checks[0].case
+            or cmd != Act(cmd.steps, batch.batch, True, snapshot_id=batch.snapshot_id)
+            or len(cmd.steps) != len(batch.checks)
+            or self.validate(cmd)
+        ):
+            raise ValueError
+        for step, binding in zip(qualify(cmd).steps, batch.checks, strict=True):
+            if (
+                step.op != "check"
+                or fingerprint(step) != binding.digest
+                or not _names_control(step.target or "")
+            ):
+                raise ValueError
+
+    async def checks(self, batch: Batch) -> StepResult:
+        """Give each grouped Test Case its own batch and observation. Stop on anything but a mismatch."""
+        if not isinstance(d := self.events[-2], Decision):
+            raise ValueError
+        self._verify_checks(batch)
+        deadline = self.env.monotonic_ns() + _DEADLINE_NS
+        results: list[CheckResult] = []
+        last = error = None
+        for step, b in zip(self.cmd.steps, batch.checks, strict=True):
+            if last:
+                if self.env.monotonic_ns() >= deadline:
+                    error = "Check deadline reached."
+                    break
+                following = msgspec.structs.replace(
+                    d, case=b.case, attempt=b.attempt, expected=b.expected, checkpoint=b.expected
+                )
+                d, batch = self._next(following, batch)
+            single = msgspec.structs.replace(self.cmd, steps=[step], run_id=batch.batch)
+            last, obs = await self.attempts(single)
+            item = _check_result(obs, self.env)
+            results.append(item)
+            if item.error:
+                error = error or last.error or item.error
+                if item.error != "check_failed":
+                    break
+        if not last:
+            raise ValueError
+        return StepResult(
+            not error,
+            sum(r.completed for r in results),
+            last.current_url,
+            matched_route=last.matched_route,
+            auth_expired=last.auth_expired,
+            error=error,
+            checks=tuple(results),
+            unattempted=tuple(b.case for b in batch.checks[len(results) :]),
+        )
+
+
+async def _unrecorded(cmd: Act, run_attempt: AttemptRunner, env: ReportEnv) -> StepResult:
+    writes = any(step.op not in READ_ONLY for step in cmd.steps)
+    with run_lock(env) if writes else nullcontext(Path()) as folder:
+        if writes and folder.exists() and any(p.name.startswith(ACTIVE) for p in folder.iterdir()):
+            raise ValueError("Active run. Request a fresh batch and copy its ID into run_id before acting.")
+        outcome = await run_attempt(AttemptRequest(cmd))
+        if outcome.capture:
+            outcome = await _keep(env, cmd.run_id, outcome, outcome.capture)
+        return outcome.result
+
+
+async def execute_batch(
+    cmd: Act,
+    run_attempt: AttemptRunner,
+    *,
+    validate: Validator | None = None,
+    env: ReportEnv = DEFAULT_ENV,
+) -> Outcome:
+    """Run a plain call as given, or a recorded batch under its run's journal lock.
+
+    `validate` returns the reason to refuse a call that must match its recorded binding exactly.
+    """
+    if not cmd.run_id.startswith(BATCH_PREFIX):
+        return Outcome(result=await _unrecorded(cmd, run_attempt, env))
+    try:
+        run = run_of(cmd.run_id)
+        with journal(run, env) as (events, append):
+            if not (env.runs / (ACTIVE + run)).is_file():
+                raise ValueError
+            call = _Execution(cmd, run_attempt, validate or (lambda _: None), env, run, events, append)
+            if isinstance(batch := events[-1], Batch) and batch.checks:
+                return Outcome(result=await call.checks(batch))
+            result, _ = await call.attempts(cmd)
+            return Outcome(result=result)
+    except (ValueError, OSError) as exc:
+        raise ValueError("Invalid batch or unavailable evidence. Stop. Never replay.") from exc

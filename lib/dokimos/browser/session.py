@@ -13,7 +13,7 @@ from playwright.async_api import Error, Page
 from playwright.async_api import TimeoutError as BrowserTimeout
 
 from dokimos.browser import _navigation, _prerequisites, auth, locators
-from dokimos.browser._act import query_keys, record_batch, save_png, validate_act
+from dokimos.browser._act import query_keys, rejection, validate_act
 from dokimos.browser._checkpoint import Checkpoint
 from dokimos.browser._diagnostics import Diagnostics
 from dokimos.browser.monitors import Monitor
@@ -21,7 +21,15 @@ from dokimos.browser.snapshot import RejectedReference
 from dokimos.browser.snapshot import Snapshot as View
 from dokimos.core.config import FieldRule, WorkspaceConfig, load_config
 from dokimos.core.models import Act, MacroStep, Outcome, Snapshot, StepResult, opt_str
-from dokimos.core.report import Batch, Live
+from dokimos.core.report import (
+    AttemptFailure,
+    AttemptOutcome,
+    AttemptRequest,
+    Batch,
+    Live,
+    ScreenshotCapture,
+    execute_batch,
+)
 from dokimos.core.sanitize import fence, mask
 from dokimos.store import navigation as nav
 
@@ -184,26 +192,23 @@ class LivePage:
                 if reason := (await self._resolve_401()) or self.health_error():
                     return Outcome(error=reason)
                 return Outcome(text=text)
-            return await record_batch(cmd, self._recorded, checkpoint=self._checkpoint)
+            return await execute_batch(cmd, self._attempt, validate=validate_act)
         finally:
             self._monitor.phase = "idle, no action started"
 
-    async def _recorded(
-        self, cmd: Act, batch: Batch | None, live: Live | None
-    ) -> tuple[StepResult, str | None]:
+    async def _attempt(self, request: AttemptRequest) -> AttemptOutcome:
         try:
-            return await self._act(cmd, batch, live)
+            outcome = await self._act(request)
         finally:
-            details = self._monitor.details
-            self._checkpoint.diagnostics = (tuple(details.rows), details.dropped)
-            self._monitor.details = Diagnostics()
+            await self._checkpoint.release()
+            details, self._monitor.details = self._monitor.details, Diagnostics()
+        return msgspec.structs.replace(outcome, diagnostics=tuple(details.rows), dropped=details.dropped)
 
-    async def _act(self, cmd: Act, batch: Batch | None, live: Live | None) -> tuple[StepResult, str | None]:
-        single = len(cmd.steps) == 1 and cmd.steps[0].op == "check"
-        requested = self._checkpoint.requested(cmd, batch if single else None)
+    async def _admit(self, request: AttemptRequest) -> AttemptRequest | AttemptOutcome:
+        """Return the request with full refs, or its refusal before any step starts."""
+        cmd, batch, live = request.cmd, request.batch, request.live
         reason = self.health_error(check_url=False)
-        stale = False
-        rejected = not reason
+        failure = None if reason else AttemptFailure.PREFLIGHT
         if batch and batch.checks and self._monitor.activity:
             reason = reason or "Pending activity. Inspect the previous case before proceeding."
         reason = reason or validate_act(cmd)
@@ -218,50 +223,52 @@ class LivePage:
                         self._view, self.conn, cmd.steps, 0 if live else self._current_location()[2]
                     )
             except _prerequisites.UnsafeSession as exc:
-                return StepResult(False, 0, "", error=str(exc)), "safety"
-            except (Error, ValueError) as exc:
-                stale = not live and isinstance(exc, RejectedReference) and len(cmd.steps) == 1
-                rejected = isinstance(exc, ValueError)
-                reason = self.health_error() or (
-                    str(exc) if rejected else "Cannot verify references. Take a fresh snapshot."
-                )
+                return rejection(str(exc), AttemptFailure.SAFETY)
+            except ValueError as exc:
+                if not live and isinstance(exc, RejectedReference) and len(cmd.steps) == 1:
+                    failure = AttemptFailure.STALE_PREFLIGHT
+                reason = self.health_error() or str(exc)
+            except Error:
+                failure = None
+                reason = self.health_error() or "Cannot verify references. Take a fresh snapshot."
         if reason:
             counts = self._monitor.take_documents() or None
-            result = StepResult(False, 0, "", auth_expired=self.expired, error=reason, evidence=counts)
-            safe = rejected and not self.health_error() and not self._monitor.pending_401
-            return result, ("stale_preflight" if stale else "preflight") if safe else None
-        if cmd.steps[0].op == "field_state":
-            return await self._observe(cmd.steps[0]), None
-        result, recovery = await self._execute(cmd, batch, live, requested=requested)
-        if live and batch and (batch.checks or batch.visit) and (result.ok or result.check_failed is True):
-            return await self._confirmed(cmd, batch, live, result)
-        return result, recovery
+            safe = not self.health_error() and not self._monitor.pending_401
+            return rejection(reason, failure if safe else None, expired=self.expired, counts=counts)
+        return msgspec.structs.replace(request, cmd=cmd)
 
-    async def _confirmed(
-        self, cmd: Act, batch: Batch, live: Live, result: StepResult
-    ) -> tuple[StepResult, str | None]:
+    async def _act(self, request: AttemptRequest) -> AttemptOutcome:
+        cmd, batch, live = request.cmd, request.batch, request.live
+        single = len(cmd.steps) == 1 and cmd.steps[0].op == "check"
+        requested = self._checkpoint.requested(cmd, batch if single else None, sampling=request.sampling)
+        admitted = await self._admit(request)
+        if isinstance(admitted, AttemptOutcome):
+            return admitted
+        if cmd.steps[0].op == "field_state":
+            return AttemptOutcome(await self._observe(admitted.cmd.steps[0]))
+        outcome = await self._execute(admitted, requested=requested)
+        result = outcome.result
+        if live and batch and (batch.checks or batch.visit) and (result.ok or result.check_failed is True):
+            if stop := await self._unconfirmed(admitted, batch, live):
+                result = msgspec.structs.replace(result, ok=False, check_failed=msgspec.UNSET, error=stop)
+                return msgspec.structs.replace(outcome, result=result, failure=AttemptFailure.SAFETY)
+        return outcome
+
+    async def _unconfirmed(self, request: AttemptRequest, batch: Batch, live: Live) -> str | None:
         try:
             await self._check_page()
             await _prerequisites.verify_session(self._view, live, self.cfg, self._load_cfg)
             if self._monitor.activity:
-                return msgspec.structs.replace(
-                    result,
-                    ok=False,
-                    check_failed=msgspec.UNSET,
-                    error="Late activity. Inspect before continuing.",
-                ), "safety"
+                return "Late activity. Inspect before continuing."
             if batch.visit:
                 await _prerequisites.arrival(self._view, self.conn, batch, live, "check")
             else:
-                await self._view.validate(cmd.steps)
-                await _prerequisites.verify(
-                    self._view, live, batch, cmd.steps[-1], self._current_location()[1]
-                )
-            return result, None
+                steps = request.cmd.steps
+                await self._view.validate(steps)
+                await _prerequisites.verify(self._view, request, steps[-1], self._current_location()[1])
+            return None
         except (ValueError, Error):
-            return msgspec.structs.replace(
-                result, ok=False, check_failed=msgspec.UNSET, error="Identity lost at capture. Stop."
-            ), "safety"
+            return "Identity lost at capture. Stop."
 
     async def _control(
         self, step: MacroStep, route: str | None, page_id: int, *, proof: bool
@@ -316,15 +323,21 @@ class LivePage:
         root = self._view.describe_root(opt_str(step.scope), step.target)
         return f"Locator timed out in {root}. Check frame, readiness, visibility and active filters."
 
-    async def _screenshot(self, run_id: str, error: str | None, keep: bool) -> str | None:
+    async def _screenshot(self, *, failed: bool, required: bool) -> ScreenshotCapture:
+        png = b""
         with suppress(Error, OSError, ValueError):
-            png = await self.page.screenshot()
+            image = await self.page.screenshot()
             if not self._monitor.pending_401 and not self.health_error(check_tab=False):
-                if not keep:
-                    self._checkpoint.pending = png
-                    return None
-                return await asyncio.to_thread(save_png, run_id, "fail" if error else "step", png)
-        return None
+                png = image
+        return ScreenshotCapture(png, failed, required or not png)
+
+    def _step_error(self, exc: Exception, step: MacroStep) -> tuple[str, type[Exception] | None]:
+        if isinstance(exc, ValueError):
+            return str(exc), type(exc)
+        if isinstance(exc, (BrowserTimeout, TimeoutError)):
+            return self._timeout_hint(step), None
+        invalid = "selector" in str(exc).lower()
+        return "Invalid selector." if invalid else "Browser step failed. Take a new snapshot.", None
 
     async def _run_step(
         self, step: MacroStep, route: str | None, page_id: int, values: list[str], proof: bool, visit: bool
@@ -355,20 +368,20 @@ class LivePage:
             return await self._control(step, route, page_id, proof=proof)
         return None, None
 
-    async def _execute(
-        self, cmd: Act, batch: Batch | None, live: Live | None, *, requested: bool
-    ) -> tuple[StepResult, str | None]:
+    async def _execute(self, request: AttemptRequest, *, requested: bool) -> AttemptOutcome:
+        cmd, batch, live, sampling = request.cmd, request.batch, request.live, request.sampling
         self._view.begin_batch(cmd.run_id)
         scrolling = cmd.steps[0].op == "scroll"
         completed, cache = 0, []
         values: list[str] = []
-        failure = None
-        error = path = route = recovery = None
+        failure: type[Exception] | None = None
+        image: ScreenshotCapture | None = None
+        error = route = None
         snap_text: str | msgspec.UnsetType = msgspec.UNSET
         url = ""
 
         async def prepare(step: MacroStep, route: str | None) -> None:
-            if self._checkpoint.sampling and live and batch:
+            if sampling and live and batch:
                 await _prerequisites.wait_sample(self._view, live, batch)
                 await _prerequisites.verify_session(self._view, live, self.cfg, self._load_cfg)
             if completed:
@@ -378,7 +391,7 @@ class LivePage:
             if batch and batch.visit and live:
                 await _prerequisites.arrival(self._view, self.conn, batch, live, step.op)
             elif live and batch:
-                await _prerequisites.verify(self._view, live, batch, step, route)
+                await _prerequisites.verify(self._view, request, step, route)
 
         async def run_steps() -> None:
             nonlocal completed, failure, error
@@ -402,18 +415,10 @@ class LivePage:
                     completed += 1
                     if self._monitor.stopped:
                         raise ValueError(TAB_STOP)
-            except ValueError as exc:
-                error, failure = str(exc), type(exc)
+            except (ValueError, Error, TimeoutError, TypeError) as exc:
+                error, failure = self._step_error(exc, step)
                 if failure is locators.CheckFailed and not cmd.burst:
                     await self._settle("check", cmd.steps[:completed], last=True)
-            except (BrowserTimeout, TimeoutError):
-                error = self._timeout_hint(step)
-            except (Error, TypeError) as exc:
-                error = (
-                    "Invalid selector."
-                    if "selector" in str(exc).lower()
-                    else "Browser step failed. Take a new snapshot."
-                )
             if cmd.burst:
                 await self._monitor.settle()
                 await self._view.check_documents()
@@ -422,17 +427,16 @@ class LivePage:
             await capture()
 
         async def capture() -> None:
-            nonlocal url, route, error, failure, snap_text, path, recovery
+            nonlocal url, route, error, failure, snap_text, image
             if failure is _prerequisites.UnsafeSession:
                 return
             self._monitor.phase = f"evidence after {completed} completed steps"
             url, route, _ = self._current_location()
-            sampling = self._checkpoint.sampling
             if live and batch and (sampling or (live.prepare and not error)):
                 try:
                     await _prerequisites.verify_session(self._view, live, self.cfg, self._load_cfg)
-                    step = cmd.steps[0] if not error or failure is locators.CheckFailed else None
-                    await _prerequisites.confirm(self._view, live, batch, step, route)
+                    if not error or failure is locators.CheckFailed:
+                        await _prerequisites.confirm(self._view, request, cmd.steps[0], route)
                 except _prerequisites.UnsafeSession as exc:
                     failure, error = type(exc), str(exc)
                     return
@@ -445,20 +449,16 @@ class LivePage:
             self._view.note_steps(cmd.steps)
             if (cmd.snapshot or scrolling) and not error and not self._monitor.stopped:
                 with suppress(Error, ValueError):
-                    request = Snapshot(cmd.scope, find=cmd.find, snapshot_id=cmd.snapshot_id)
-                    snap_text = await self._capture(request)
+                    wanted = Snapshot(cmd.scope, find=cmd.find, snapshot_id=cmd.snapshot_id)
+                    snap_text = await self._capture(wanted)
                 if snap_text is msgspec.UNSET:
                     error = "Snapshot interrupted. Take a fresh snapshot. Never replay the action."
             changed = requested and await self._checkpoint.changed(cmd, batch, self._view)
             take = cmd.screenshot or error or changed or (requested and self._monitor.activity)
             if (take or sampling) and url and not self.health_error(check_tab=False):
-                path = await self._screenshot(cmd.run_id, error, bool(take))
-                if not path and not error and not self._checkpoint.pending:
-                    error = "Cannot save the screenshot. Check the local run folder."
-
+                image = await self._screenshot(failed=bool(error), required=bool(take))
             if not await self._checkpoint.verified():
-                recovery = "cropped" if not error else None
-                failure = None
+                failure = None if error else _prerequisites.Cropped
                 error = error or "Checkpoint cropped or obscured. For cells, check the row. Never replay."
 
         _, errors, counts = await self._monitor.run(run_steps)
@@ -475,7 +475,6 @@ class LivePage:
             matched_route=route,
             healed_locators=tuple(name for _, state, name in cache if state == "healed"),
             errors_observed=errors,
-            screenshot_path=None if self.expired else path,
             auth_expired=self.expired,
             error=error,
             eval_results=tuple(values),
@@ -485,8 +484,7 @@ class LivePage:
             check_failed=failure is locators.CheckFailed or msgspec.UNSET,
             query_keys=query_keys(self.page.url, self.cfg) if url and not self.expired else msgspec.UNSET,
         )
-        if failure is _prerequisites.WaitTimeout:
-            recovery = "wait_timeout"
-        if failure in (_prerequisites.UnsafeSession, _prerequisites.Unavailable):
-            return result, "safety" if failure is _prerequisites.UnsafeSession else "prerequisite"
-        return result, recovery if path and not post else None
+        stop = failure.failure if failure and issubclass(failure, _prerequisites.AttemptStop) else None
+        if stop in (AttemptFailure.WAIT_TIMEOUT, AttemptFailure.CROPPED) and not (image and image.png):
+            stop = None
+        return AttemptOutcome(result, stop, None if self.expired else image)

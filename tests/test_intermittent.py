@@ -242,6 +242,33 @@ async def test_loss_of_independence_stops_and_cannot_be_assessed_as_a_match(
     assert "Symptom not reproduced — fix verification inconclusive" in text
 
 
+async def test_a_safety_stop_at_capture_releases_the_checked_element(
+    browser: Harness, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run = "released"
+    token = await begin(browser, capsys, run)
+    await browser.page.evaluate("""() => {
+        const status = document.querySelector('#status');
+        window.checked = new WeakRef(status);
+        Object.defineProperty(status, 'innerText', {
+            configurable: true,
+            get() {
+                document.querySelector('#agency').innerText = 'South';
+                delete this.innerText;
+                return this.innerText;
+            }
+        });
+    }""")
+    result = await browser.act([CHECK], token)
+    assert "unverified" in str(result.error) and not result.screenshot_path
+    assert events(run, "observation")[0]["error"] == "safety"
+    await browser.page.evaluate("document.querySelector('#status').remove()")
+    # Playwright keeps every element of its latest tree, so replace the tree before collecting.
+    await browser.snapshot()
+    await browser.page.request_gc()
+    assert await browser.page.evaluate("checked.deref() === undefined")
+
+
 async def test_local_attempts_cannot_use_another_check_or_repeat_a_trigger(
     browser: Harness, capsys: pytest.CaptureFixture[str]
 ) -> None:

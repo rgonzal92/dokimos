@@ -8,11 +8,20 @@ from typing import Any, NamedTuple
 
 from playwright.async_api import ElementHandle, Error, Frame, JSHandle, Locator, Page
 
-from dokimos.browser import _refs as refs
 from dokimos.browser._discovery import Discovery, panel
 from dokimos.browser._field_state import FILL_PROBE, FieldPin
+from dokimos.browser._refs import absence, identities
 from dokimos.core.config import FieldRule
-from dokimos.core.models import Act, FieldState, MacroStep, opt_str
+from dokimos.core.models import (
+    REF_TOKEN,
+    Act,
+    FieldState,
+    MacroStep,
+    opt_str,
+    qualify,
+    qualify_ref,
+    split_ref,
+)
 from dokimos.core.models import Snapshot as SnapshotRequest
 from dokimos.core.sanitize import PRIVATE, evidence_text, fence, mask, private
 
@@ -220,7 +229,7 @@ class Snapshot:
             await asyncio.gather(*self._cleanup)
 
     def _invalid(self, token: str, *, cursor: bool = False) -> ValueError:
-        generation = refs.split(token)[0]
+        generation = split_ref(token)[0]
         current = generation == self._generation and bool(generation)
         reason = self._reason if generation and generation == self._previous else "unknown"
         if cursor:
@@ -233,7 +242,7 @@ class Snapshot:
         return RejectedReference(f"Stale reference ({reason}). {status} Take a new snapshot.")
 
     async def qualify(self, cmd: Act) -> Act:
-        cmd = refs.qualify(cmd)
+        cmd = qualify(cmd)
         _validate_find(cmd.find)
         await self.check_documents()
         await self.validate(cmd.steps, cmd.scope)
@@ -254,15 +263,15 @@ class Snapshot:
             if step.op == "field_state" and target not in self._refs:
                 raise self._invalid(target)
             if step.op not in ("goto", "eval", "field_state") and self.resolve_ref(target, sub):
-                (optional if refs.absence(step) else required).add(target)
+                (optional if absence(step) else required).add(target)
         if required or optional:
             await self._verify(required, optional)
 
     async def _verify(self, required: set[str], optional: set[str]) -> None:
-        live = refs.identities(await self.page.aria_snapshot_json(mode="ai"))
+        live = identities(await self.page.aria_snapshot_json(mode="ai"))
         await self.check_documents()
         for ref in required | optional:
-            raw = self._frames.get(ref, refs.split(ref)[1])
+            raw = self._frames.get(ref, split_ref(ref)[1])
             if ref not in self._frames and ref not in self._refs:
                 raise self._invalid(ref)
             if (raw in live or ref in required) and (raw not in live or live[raw] != self._identity.get(raw)):
@@ -271,7 +280,7 @@ class Snapshot:
                 )
 
     def main_ref(self, target: str) -> bool:
-        return target in self._refs and refs.split(target)[1].startswith("e")
+        return target in self._refs and split_ref(target)[1].startswith("e")
 
     async def live_root(self, snapshot_id: str, frame: str) -> Locator:
         if (
@@ -294,8 +303,8 @@ class Snapshot:
             if scope is not None:
                 raise ValueError("Use the reference alone. It already includes its scope.")
             role, name = self._refs[target]
-            return self.page.get_by_ref(refs.split(target)[1]), role, name
-        if refs.REF_TOKEN.fullmatch(target):
+            return self.page.get_by_ref(split_ref(target)[1]), role, name
+        if REF_TOKEN.fullmatch(target):
             if target in self._frames:
                 raise ValueError("Put the frame in steps[i].scope and use an explicit selector.")
             raise self._invalid(target)
@@ -309,14 +318,14 @@ class Snapshot:
         if scope not in self._refs:
             if not scope.strip():
                 raise ValueError("Omit scope for the main page or use a current frame or subtree.")
-            if not refs.REF_TOKEN.fullmatch(scope):
+            if not REF_TOKEN.fullmatch(scope):
                 raise ValueError(
                     "Unsupported scope. Use a frame or subtree ref with snapshot_id, or omit scope."
                 )
             raise self._invalid(scope)
         if not allow_iframe_owner and self._refs[scope][0] == "iframe":
             raise ValueError("Iframe owner. Use the separate frame scope beside iframe.")
-        return self.page.get_by_ref(refs.split(scope)[1])
+        return self.page.get_by_ref(split_ref(scope)[1])
 
     async def search_root(self, scope: str | None, *, allow_iframe_owner: bool = False) -> Page | Locator:
         """Return the scope to search. A Ref that opens a panel stands for that panel."""
@@ -336,7 +345,7 @@ class Snapshot:
             await check()
             if pin and target in self._delivered and read_rule() == pin.rule:
                 async with asyncio.timeout(3):
-                    observed = await pin.observe(refs.split(target)[1])
+                    observed = await pin.observe(split_ref(target)[1])
                 await check()
                 if pin is self._pin and read_rule() == pin.rule:
                     return observed
@@ -349,7 +358,7 @@ class Snapshot:
         scope, cursor, find = cmd.scope, cmd.cursor, cmd.find
         # A cursor already names its snapshot, so snapshot_id is ignored and the cursor rules apply.
         if cursor is None:
-            scope = refs.qualify_ref(scope, cmd.snapshot_id)
+            scope = qualify_ref(scope, cmd.snapshot_id)
         if not 1 <= cmd.max_lines <= 200:
             raise ValueError("Use 1 to 200 snapshot lines.")
         _validate_find(find)
@@ -377,7 +386,7 @@ class Snapshot:
         return result
 
     def _slice(self, cursor: str | None, max_lines: int) -> tuple[str, range]:
-        start = end = int(refs.split(cursor)[1]) if cursor else 0
+        start = end = int(split_ref(cursor)[1]) if cursor else 0
         size = 0
         while end < len(self._rows) and end - start < max_lines:
             size += len(self._rows[end]) + 1
@@ -405,7 +414,7 @@ class Snapshot:
             if token := self._tokens.pop(index, None):
                 self._refs[token.ref] = token.role, token.name
                 if token.frame:
-                    self._frames[token.frame] = refs.split(token.ref)[1]
+                    self._frames[token.frame] = split_ref(token.ref)[1]
                 if token.role == "spinbutton":
                     numbers.append(token.ref)
         if numbers and (pin := self._pin):
@@ -431,9 +440,7 @@ class Snapshot:
         pin = await FieldPin.capture(self.page, rule) if rule else None
         try:
             tree = await root.aria_snapshot_json(mode="ai")
-            identity = refs.identities(
-                tree if scope is None else await self.page.aria_snapshot_json(mode="ai")
-            )
+            identity = identities(tree if scope is None else await self.page.aria_snapshot_json(mode="ai"))
         except BaseException:
             if pin:
                 await pin.dispose()

@@ -34,6 +34,8 @@ from dokimos.core.report._render import LIMIT, MAX_RUN, render
 from dokimos.core.report._validation import check_deployment, check_id, require_proof, validate
 from dokimos.core.sanitize import mask
 
+ACTIVE = ".active-"
+
 
 class ReportView(msgspec.Struct, frozen=True):
     """An interrupted view renders only the valid prefix, with every verdict blocked."""
@@ -205,7 +207,7 @@ def _supply(run: str, event: Input, env: ReportEnv) -> None:
 @contextmanager
 def _active(run: str, env: ReportEnv) -> Iterator[None]:
     with run_lock(env) as folder:
-        marker = folder / (".active-" + run)
+        marker = folder / (ACTIVE + run)
         try:
             with marker.open("xb") as stream:
                 os.fchmod(stream.fileno(), 0o600)
@@ -241,7 +243,7 @@ def read_report(run: str, *, env: ReportEnv = DEFAULT_ENV) -> ReportView:
 
 def finish_run(run: str, *, env: ReportEnv = DEFAULT_ENV) -> FinishResult:
     with journal(run, env), run_lock(env) as folder:
-        marker = folder / (".active-" + run)
+        marker = folder / (ACTIVE + run)
         if not marker.is_file():
             raise SettingsError("No active run with that ID.")
         marker.unlink()
