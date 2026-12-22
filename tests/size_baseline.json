@@ -41,15 +41,15 @@
   "lines": 43
  },
  "lib/dokimos/codemap/ts/_extract.py": {
-  "lines": 537
+  "lines": 531
  },
  "lib/dokimos/codemap/ts/_extract.py::extract_root": {
   "complexity": 24,
   "lines": 84
  },
  "lib/dokimos/codemap/ts/_extract.py::extract_root.walk": {
-  "complexity": 81,
-  "lines": 309,
+  "complexity": 77,
+  "lines": 306,
   "params": 13
  },
  "lib/dokimos/codemap/ts/_modules.py": {
