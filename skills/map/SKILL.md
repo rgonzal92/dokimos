@@ -15,10 +15,13 @@ Without arguments refresh the map.
 1. Run `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" map sync`.
    If setup is missing, stop and direct the user to `/dokimos:setup`.
 2. Report files parsed and `reused` (hashed but not parsed again), indexed pages, Intent Locators,
-   `test_files` and `skipped_unbound` (selectors with no clear page). Explain that `seeded_controls`
-   counts eligible controls seeded from tests and can repeat on unchanged runs. It proves no live use.
+   `test_files` and `skipped_unbound` (selectors with no clear page, including those used after a page object
+   that Dokimos cannot link to a route). Explain that `seeded_controls` counts eligible controls seeded from source or tests
+   and can repeat on unchanged runs. It proves no live use.
+   A `Stored index` line appears when saved totals differ from those. Report both totals with their labels. The extra
+   entries usually come from earlier browser runs, saved findings or tests for undeclared routes.
    Snapshots can list Intent Locator names. Screenshots capture the live page. healed_locators lists repaired intents after successful use.
-   Report the Generation, rejected declarations and counts by source in configuration order. List unsupported inputs and offline sources as Gaps. Explain omitted sources and show unresolved counts by extension and reason.
+   Report the Generation, rejected declarations and counts by source in configuration order. List offline sources and `not indexed` Gaps as Gaps. A `not indexed` Note covers files such as documents and build scripts. Explain omitted sources and show unresolved counts by extension and reason.
    The first 20 sources get summaries. Up to 21 warning groups fit. Beyond that, report the first 20
    and the visible and omitted totals for each kind. The header adds `unresolved` and `alias` into `warnings`.
    Report each `excluded target` Note with its import count. The target exists outside the index. These imports are not in the totals.

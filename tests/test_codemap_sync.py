@@ -11,6 +11,7 @@ from dokimos.core import SettingsError
 from dokimos.core.models import Locator
 from dokimos.store import codemap_store as store
 from dokimos.store import db, navigation
+from dokimos.surface.map_report import sync_report
 from sample_code import history, workspace
 
 
@@ -286,7 +287,6 @@ def test_removal_and_exclusions(tmp_path: Path) -> None:
 def test_all_offline_then_recovered_rebuilds_only_source_evidence(tmp_path: Path) -> None:
     from dokimos.core.models import Finding
     from dokimos.store import findings
-    from dokimos.surface.map_report import sync_report
     from sample_code import explain
 
     cfg = workspace(tmp_path)
@@ -1881,3 +1881,47 @@ def test_html_bounds_preserve_step_any_and_skip_private_or_dynamic_literals() ->
 }""",
     )
     assert rules == {("weight", "step", "any"), ("input:6", "type", "number")}
+
+
+def test_sync_report_labels_browser_totals_kept_after_a_route_is_removed(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+
+    def report() -> str:
+        return sync_report(conn, cfg, sync.sync_repos(conn, cfg.repos))
+
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        out = report()
+        assert " seeded_controls=3 " in out and " pages=3 locators=3 " in out and "Stored index" not in out
+        with db.write(conn):
+            page = navigation.ensure_page(conn, "/other")
+            navigation.learn_route_sample(conn, "/other", "/other", "browser")
+            navigation.upsert_locator(conn, Locator(page, "ship", test_id="ship"))
+            navigation.record_hit(conn, page, "ship")
+        route = tmp_path / "web/routes.tsx"
+        route.write_text(route.read_text().replace(',{path:"/other",Component:Other}', ""))
+        stored = (
+            "Stored index: pages=3 (2 declared in indexed source) "
+            "locators=4 (3 seeded from source or tests)\n"
+        )
+        for _ in range(2):
+            out = report()
+            assert " seeded_controls=3 " in out and " pages=2 locators=4 " in out and stored in out
+
+
+def test_sync_report_omits_stored_totals_for_an_empty_map(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    for file in (*tmp_path.glob("web/*"), *tmp_path.glob("api/*"), *tmp_path.glob("specs/*")):
+        file.unlink()
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        out = sync_report(conn, cfg, sync.sync_repos(conn, cfg.repos))
+    assert " pages=0 locators=0 " in out and "Stored index" not in out
+
+
+def test_build_scripts_are_noted_and_unread_languages_stay_gaps(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    for name in ("a.mts", "b.cts", "c.mjs", "d.cjs", "e.sh", "tool.py", "Panel.vue"):
+        (tmp_path / "web" / name).write_text("")
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        out = sync_report(conn, cfg, sync.sync_repos(conn, cfg.repos))
+    assert "Note: Source 1 not indexed cjs=1 cts=1 mjs=1 mts=1 sh=1.\n" in out
+    assert "Gap: Source 1 not indexed py=1 vue=1.\n" in out

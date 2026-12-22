@@ -250,6 +250,12 @@ names show together as `[withheld]`. To list every importer, run
 `dokimos map unresolved --source 1 --files --details --reason "target excluded"`.
 These counts cannot tell you how many imports succeeded.
 
+When saved totals differ from the declared Pages and seeded controls, sync adds
+a line such as `Stored index: pages=6 (4 declared in indexed source) locators=9
+(5 seeded from source or tests)`. The extra entries usually come from earlier
+browser runs, saved findings or tests for a route that no indexed source
+declares.
+
 Sync lists file and definition counts for the first 20 sources in configuration
 order. Count from 1. The warning list has its own limit. Up to 21 groups fit.
 For 22 or more groups, sync shows 20 and gives visible and omitted totals for
@@ -266,7 +272,9 @@ dokimos map unresolved --source 1 --files --reason "no local target" --after '<p
 ```
 
 The first command lists all counts by extension, kind and reason. Add `--files`
-to see relative filenames and warning counts. Use an exact reason label in
+to see relative filenames and warning counts. That list leaves out
+`asset import` rows and says how many imports it left out. Add
+`--reason "asset import"` to list them. Use an exact reason label in
 quotes to narrow the list. To continue, repeat the printed command with every
 option, including `--details` and `--reason`. Restart without `--after` if the
 warnings changed. These commands read the saved map without refreshing or
@@ -298,7 +306,7 @@ and colons can hide a name. Unsafe paths or damaged records stop the lookup.
 | `unknown` | Dokimos could not classify the link, or the saved reason is missing or unrecognized. |
 | `no local target` | No eligible file matched. Check the mapping and whether Git ignores an untracked target. |
 | `target excluded` | An explicit alias target exists outside the index. Check whether Git ignores it, or whether it is in an embedded Git repository. Sync shows a Note for each target instead of a warning. |
-| `asset import` | An eligible JSON, SVG or PNG file matched by name. The warning remains because the map indexes code. |
+| `asset import` | An eligible JSON, SVG or PNG file matched by name. The warning remains because the map indexes code. `--files` lists it only with `--reason "asset import"`. |
 | `constructed default export unsupported` | The instance cannot be linked to a single local class. |
 | `external re-export` | Following a local export led outside the locally resolved modules. |
 | `nonliteral import` | The import path is calculated at runtime. |
@@ -314,6 +322,10 @@ and colons can hide a name. Unsafe paths or damaged records stop the lookup.
 | `ambiguous project` | Multiple project configurations could apply. |
 
 ## Source coverage and route history
+
+Sync counts files it cannot index by extension. Documents, styles, images and
+build scripts (`.mts`, `.cts`, `.mjs`, `.cjs` and `.sh`) appear in a Note.
+Application languages Dokimos cannot read, such as `.py` and `.vue`, are Gaps.
 
 An exact route match identifies a pattern. When it has one declaration,
 impact and context show its source location when safe. The chain starts

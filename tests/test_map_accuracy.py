@@ -444,15 +444,45 @@ function Page(){return [schema,logo,A,Value,Status]}""")
     args = ("map", "unresolved", "--source", "1", "--files")
     for flags in [(), (), ("--full",)]:
         command(tmp_path, "map", "sync", *flags)
+        counts = command(tmp_path, "map", "unresolved", "--source", "1")
+        assert "tsx unresolved=3 (asset import)" in counts and "ts unresolved=1 (asset import)" in counts
         text = command(tmp_path, *args)
-        assert "asset import" in text and "unknown" not in text and "Logo" not in text, text
+        assert "(asset import)" not in text and "unknown" not in text and "Logo" not in text, text
+        note = 'Left out 4 asset imports. To list them, add --reason "asset import".'
+        assert text.count(note) == 1 and "(no local target)" in text, text
+        text = command(tmp_path, *args, "--reason", "asset import")
+        assert "tsx unresolved=3 (asset import) routes.tsx" in text and "Left out" not in text, text
+        text = command(tmp_path, *args, "--details", "--reason", "asset import")
+        assert "Schema#schema" in text and "Logo.svg?raw#logo" in text and "Left out" not in text, text
         text = command(tmp_path, *args, "--details")
-        assert "Schema#schema" in text and "Logo.svg?raw#logo" in text and "@app/types#Status" in text, text
+        assert "@app/types#Status" in text and "Schema" not in text and note in text, text
         assert "PrivateToken" not in text and "[withheld]" in text and "asset contents" not in text, text
     schema.rename(web / "Other.json")
     command(tmp_path, "map", "sync")
     text = command(tmp_path, *args, "--details", "--reason", "no local target")
-    assert "Schema#schema" in text and "Logo.svg" not in text
+    assert "Schema#schema" in text and "Logo.svg" not in text and "Left out" not in text
+
+
+def test_file_pages_repeat_the_asset_note(tmp_path: Path, command: Callable[..., str]) -> None:
+    workspace(tmp_path)
+    web = tmp_path / "web"
+    (web / "Logo.svg").write_text("art")
+    (web / "routes.tsx").write_text("import logo from './Logo.svg'\nexport const x=()=>[logo]")
+    args = ("map", "unresolved", "--source", "1", "--files")
+    command(tmp_path, "map", "sync")
+    only = command(tmp_path, *args)
+    note = 'Left out 1 asset import. To list it, add --reason "asset import".'
+    assert note in only and "No matching warnings." in only
+    for i in range(51):
+        (web / f"m{i:02}.ts").write_text(
+            f"import a from './Logo.svg'\nimport b from './gone{i}'\nexport {{a,b}}"
+        )
+    command(tmp_path, "map", "sync")
+    page = command(tmp_path, *args)
+    rest = command(tmp_path, *args, "--after", page.split("--after ")[1].split()[0])
+    note = 'Left out 52 asset imports. To list them, add --reason "asset import".'
+    assert note in page and note in rest and "1 row remaining" in page and "remaining" not in rest
+    assert page.count("(no local target)") == 50 and rest.count("(no local target)") == 1
 
 
 def test_ambiguous_endpoint_never_selects_an_action(tmp_path: Path, command: Callable[..., str]) -> None:
