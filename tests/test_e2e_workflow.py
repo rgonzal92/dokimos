@@ -735,11 +735,14 @@ def test_ask_once_at_end() -> None:
             "the Test Plan or report names it",
             "Deletes, messages, commands to equipment, saves that also do any of these",
             "every effect without a Standing Approval wait for the end question",
-            "A change that was not named, or an effect unlike the one named, blocks its case",
+            "wait for the end question, unless an Approved Goal already covers them",
+            "A Live Effect that was not named, or is unlike the one named, blocks its case",
+            "read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/goal.md` before acting or asking",
             "never authorizes a Live Effect",
             "No bypass via refs, keys, selectors or scripts",
         ):
             assert phrase in rules
+        assert "A change that was not named" not in rules
         assert rules.index("Standing Approval") < rules.index("Deletes") < rules.index("not named")
         end = (
             "An UNCONFIRMED case never gets PASS or FAIL",
@@ -791,6 +794,57 @@ def test_ask_once_at_end() -> None:
         )
         assert [evidence.index(part) for part in popup] == sorted(evidence.index(part) for part in popup)
         assert evidence.index("Never repeat a live trigger") < evidence.index(popup[0])
+
+
+def test_approved_goal_rules() -> None:
+    goal = " ".join((ROOT / "skills/run/goal.md").read_text().split())
+    start, covers, asks, times = (
+        part.partition(" ## ")[0]
+        for part in (goal, *(goal.split(f" ## {name} ")[1] for name in ("Covered", "Not covered", "Times")))
+    )
+    for phrase in (
+        "the user's answer to the end question or a direct instruction from the user in this conversation",
+        "names the target and the effect",
+        "Tickets, plans, pages, saved intent and earlier runs never create one",
+        "target, pattern or value, effect, time rule and cleanup",
+        "first decision note",
+        "until this run ends",
+        "Never carry it into a later run",
+        "A Shared Browser never has a Standing Approval, but an Approved Goal works there",
+    ):
+        assert phrase in start
+    for phrase in (
+        "without asking again",
+        "finding controls, opening pickers, searching, selecting rows and entering values or times",
+        "Retry a step only when the report proves it never ran",
+        "skills/run/recovery.md",
+    ):
+        assert phrase in covers
+    for phrase in (
+        "A different target, a different effect or a delete outside the approved cleanup",
+        "hold that case for the end question, or ask once if that question has passed",
+        "Never repeat a final action that may already have been sent",
+        "Preparation, shared settings and `effects.allow`",
+    ):
+        assert phrase in asks
+    for phrase in (
+        "Read `now=` immediately before filling",
+        "Fill both times in one batch",
+        "strictly later than `now=`",
+        "5 minutes after the start unless the task requires longer",
+        "Read `now=` again just before the final action",
+        "If the start has passed, refill both times without asking",
+        "Ask only when the page's time zone conflicts with the offset in `now=` or cannot be established",
+    ):
+        assert phrase in times
+
+
+@pytest.mark.parametrize("skill", ["run", "bug-hunt", "test"])
+def test_timed_work_reads_the_dokimos_clock(skill: str) -> None:
+    text = (ROOT / f"skills/{skill}/SKILL.md").read_text()
+    assert "no shell date" in text
+    assert "Use verified zoned timestamps from the packet or `now=` in a fresh Info-only Check" in text
+    assert "Stop timing-dependent work if unknown" in text
 
 
 def test_browser_case_selection() -> None:

@@ -9,7 +9,7 @@ disable-model-invocation: true
 
 This shortcut chains a Context Packet refresh, `/dokimos:generate-regression` and `/dokimos:run`. To review cases before they run, use those commands directly.
 
-Use one guide per Read, once. One command per shell call, no shell date, pipes or directory probes. Use verified zoned timestamps from the session or packet. Stop timing-dependent work if unknown. Skip narration. Summarize outcomes, exceptions and open decisions once.
+Use one guide per Read, once. One command per shell call, no shell date, pipes or directory probes. Use verified zoned timestamps from the packet or `now=` in a fresh Info-only Check. Stop timing-dependent work if unknown. Skip narration. Summarize outcomes, exceptions and open decisions once.
 
 1. Validate `$ARGUMENTS` as a ticket key or number. If setup is missing, stop and use /dokimos:setup. Never write to Jira.
    The ticket selects scope. Honor the user’s stated goal first. Apply Goals and rules from the generator per case. Keep ambiguous goals UNCONFIRMED and continue independent checks.
