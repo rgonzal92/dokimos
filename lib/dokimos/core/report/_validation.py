@@ -17,7 +17,13 @@ from dokimos.core.report._events import (
     Start,
 )
 from dokimos.core.report._grading import READ_ONLY, for_case, refused
-from dokimos.core.report._preparation import authorize, check_history, settings_current
+from dokimos.core.report._preparation import (
+    authorize,
+    changes,
+    check_history,
+    settings_current,
+    shared_changes,
+)
 from dokimos.core.report._render import READ_RECOVERY, RECOVERABLE, gaps, same_attempt, uncertain
 
 
@@ -337,7 +343,7 @@ def check_deployment(events: list[Event], event: Batch | Began, env: ReportEnv) 
         raise SettingsError(
             "Record alias changed within the attempt. Keep one record or separate prerequisite work."
         )
-    if not settings_current(events, case, batch, active.live, dispatch=env):
+    if not settings_current(start, shared_changes(changes(events)), case, batch, active.live, dispatch=env):
         raise SettingsError("Recheck the shared setting and its version before dependent work.")
     if live := active.live:
         if not batch.bound(live) or active.revision and active.revision != batch.revision:

@@ -68,6 +68,7 @@ def test_build_hash_of_shipped_files(tmp_path: Path) -> None:
         "hooks/guard.py",
         "skills/setup/SKILL.md",
         "lib/folder.py/ignored.pyc",
+        "lib/__pycache__/ignored.py",
         "tests/ignored.py",
     ):
         put(tmp_path, name, "fixture")

@@ -7,8 +7,8 @@ import msgspec
 
 SHORT_REF = re.compile(r"f\d+(?:e\d+)?|e\d+")
 # A snapshot ID is "s" and the generation number, as captures write it.
-_SNAPSHOT_ID = r"s\d+"
-REF_TOKEN = re.compile(rf"(?:{_SNAPSHOT_ID}:)?(?:{SHORT_REF.pattern})")
+_SNAPSHOT_ID = re.compile(r"s\d+")
+REF_TOKEN = re.compile(rf"(?:{_SNAPSHOT_ID.pattern}:)?(?:{SHORT_REF.pattern})")
 
 
 class Locator(msgspec.Struct, frozen=True):
@@ -228,7 +228,7 @@ def split_ref(token: str) -> tuple[str, str]:
 
 def qualify_ref(token: str | None, snapshot_id: str | None) -> str | None:
     """Give a short ref its snapshot ID. Leave selectors, saved names and full refs as written."""
-    if snapshot_id is not None and not re.fullmatch(_SNAPSHOT_ID, snapshot_id):
+    if snapshot_id is not None and not _SNAPSHOT_ID.fullmatch(snapshot_id):
         raise ValueError("Copy snapshot_id from the first line of a snapshot, such as s12.")
     if token is None or not REF_TOKEN.fullmatch(token):
         return token

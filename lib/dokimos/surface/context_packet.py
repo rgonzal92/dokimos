@@ -47,13 +47,26 @@ def _fit_rules[T](
     """Keep whole leading rules within `size` and say how many were left out."""
     shown = render or (lambda kept: [str(x) for x in kept])
     lines = [x for x in lines if x]
-    for keep in range(min(len(lines), MAX_LINES - 1), -1, -1):
+
+    def fits(keep: int) -> list[str] | None:
         notice = [f"Notice: {len(lines) - keep} more rules: run trace"] if keep < len(lines) else []
         out = [*shown(lines[:keep]), *notice]
         # fence also stops at MAX_LINES lines.
         if len(out) < MAX_LINES and len("\n".join(map(evidence_text, out)).encode()) <= size:
             return out
-    return []
+        return None
+
+    if len(lines) < MAX_LINES and (all_lines := fits(len(lines))) is not None:
+        return all_lines
+    low, high = 0, min(len(lines) - 1, MAX_LINES - 2)
+    best = []
+    while low <= high:
+        keep = (low + high) // 2
+        if (out := fits(keep)) is not None:
+            best, low = out, keep + 1
+        else:
+            high = keep - 1
+    return best
 
 
 def _candidate_rules(warning: str, impact: store.Impact, size: int, query: str) -> list[str]:
@@ -78,8 +91,11 @@ def _candidate_rules(warning: str, impact: store.Impact, size: int, query: str) 
 
     def render(kept: list[tuple[str, str]]) -> list[str]:
         out = [warning] if warning else []
+        by_route: dict[str, list[str]] = {}
+        for route, text in kept:
+            by_route.setdefault(route, []).append("  " + text)
         for route in groups:
-            if lines := ["  " + x for r, x in kept if r == route]:
+            if lines := by_route.get(route):
                 out += [route or "Other matched code", *lines]
         return out
 

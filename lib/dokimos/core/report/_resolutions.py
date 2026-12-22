@@ -5,7 +5,7 @@ from collections import Counter
 from dokimos.core import SettingsError
 from dokimos.core.report._env import HEX16, ReportEnv, printable
 from dokimos.core.report._events import Assessment, Batch, Decision, Event, Observation, Review, Start
-from dokimos.core.report._grading import INCOMPLETE, corrected_reviews, outcome
+from dokimos.core.report._grading import INCOMPLETE, Grading, corrected_reviews, outcome
 
 
 def items(start: Start) -> dict[str, str]:
@@ -60,7 +60,7 @@ def check_scope(start: Start) -> None:
 
 def check_observation(start: Start, events: list[Event], event: Review, env: ReportEnv) -> None:
     case = next((c for c in start.cases if c.id == start.observations.get(event.item)), None)
-    if not case or outcome(start, case, events, env).verdict != "PASS":
+    if not case or outcome(case, Grading(start, events, env)).verdict != "PASS":
         raise SettingsError("review.item needs a bound, passing observation. Leave unproven facts open.")
     claim = next((e for e in reversed(events) if isinstance(e, Assessment) and e.case == case.id), None)
     if not claim or not claim.decisive:

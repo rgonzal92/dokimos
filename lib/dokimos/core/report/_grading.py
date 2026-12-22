@@ -1,10 +1,12 @@
+from collections.abc import Callable
+from functools import cache
 from itertools import groupby
 
 import msgspec
 
 from dokimos.core.report import _intermittent
 from dokimos.core.report._correction import CaseEvidence, verifies_fix
-from dokimos.core.report._deployment import Attempt, permits, retained, timeline
+from dokimos.core.report._deployment import Attempt, permits, retained, timelines
 from dokimos.core.report._env import ReportEnv
 from dokimos.core.report._events import (
     UNKNOWN_REVISIONS,
@@ -20,7 +22,7 @@ from dokimos.core.report._events import (
     Rollout,
     Start,
 )
-from dokimos.core.report._preparation import settings_current
+from dokimos.core.report._preparation import changes, settings_current, shared_changes
 
 READ_ONLY = {"goto", "wait", "check", "scroll", "field_state"}
 BACKGROUND = {"unassigned_graphql", "unassigned_http", "unassigned_console", "unassigned_page"}
@@ -34,13 +36,14 @@ def revision_label(batch: Batch) -> str:
     return f"{batch.revision} ({source})"
 
 
+def case_id(e: Event) -> str | None:
+    if isinstance(e, (Start, Began, Review, Rollout)):
+        return None
+    return e.began.binding.case if isinstance(e, Observation) else e.case
+
+
 def for_case(events: list[Event], case: str) -> list[Event]:
-    return [
-        e
-        for e in events
-        if not isinstance(e, (Start, Began, Review, Rollout))
-        and (e.began.binding.case if isinstance(e, Observation) else e.case) == case
-    ]
+    return [e for e in events if case_id(e) == case]
 
 
 def refused(events: list[Event]) -> set[str]:
@@ -98,7 +101,9 @@ def _shows_start(first: Observation, last: Observation) -> bool:
     return bool(first.screenshot and first.screenshot != last.screenshot and ops and ops <= {"check", "wait"})
 
 
-def grade(start: Start, case: Case, attempt: Attempt, rollout: Rollout | None, env: ReportEnv) -> str:
+def grade(
+    start: Start, case: Case, attempt: Attempt, rollout: Rollout | None, image_bytes: Callable[[str], int]
+) -> str:
     d, proof, a = attempt.decision, attempt.proof, attempt.assessment
     if (
         d.rule in ("Prerequisite", "Preparation")
@@ -131,8 +136,8 @@ def grade(start: Start, case: Case, attempt: Attempt, rollout: Rollout | None, e
         or o.began.binding.build != last.began.binding.build
         or (d.live and (not o.live_checked or not o.began.binding.bound(d.live)))
         or not permits(start, case, d, o.began.binding, o.began.at, rollout)
-        or (o.screenshot and not env.image_bytes(o.screenshot))
-        or (o.last_clean and not env.image_bytes(o.last_clean[1]))
+        or (o.screenshot and not image_bytes(o.screenshot))
+        or (o.last_clean and not image_bytes(o.last_clean[1]))
         for o in proof
     ):
         return "BLOCKED"
@@ -142,10 +147,15 @@ def grade(start: Start, case: Case, attempt: Attempt, rollout: Rollout | None, e
 
 
 def case_evidence(
-    start: Start, case: Case, attempt: Attempt, claim: Assessment, rollouts: list[Rollout], env: ReportEnv
+    start: Start,
+    case: Case,
+    attempt: Attempt,
+    claim: Assessment,
+    rollouts: list[Rollout],
+    image_bytes: Callable[[str], int],
 ) -> CaseEvidence:
     release = rollouts[attempt.epoch - 1] if attempt.epoch else None
-    verdict = grade(start, case, attempt, release, env)
+    verdict = grade(start, case, attempt, release, image_bytes)
     return CaseEvidence(start, case, attempt.decision, attempt.proof, claim, verdict, release)
 
 
@@ -187,9 +197,9 @@ def resolved_activity(events: list[Event]) -> set[str]:
     }
 
 
-def unexplained(proof: list[Observation], events: list[Event]) -> bool:
+def unexplained(proof: list[Observation], resolved: set[str]) -> bool:
     pending = {f"{k} in {o.began.binding.batch}" for o in proof for k in o.activity() if k not in BACKGROUND}
-    return bool(pending - resolved_activity(events))
+    return bool(pending - resolved)
 
 
 class CaseOutcome(msgspec.Struct, frozen=True):
@@ -198,11 +208,30 @@ class CaseOutcome(msgspec.Struct, frozen=True):
     history: tuple[str, ...] = ()
 
 
-def outcome(start: Start, case: Case, events: list[Event], env: ReportEnv) -> CaseOutcome:
-    rollouts, attempts = timeline(start, events, case)
+class Grading:
+    """Evidence shared by cases in a single reading of the journal."""
+
+    def __init__(self, start: Start, events: list[Event], env: ReportEnv) -> None:
+        self.start = start
+        self.rollouts, self.attempts = timelines(start, events)
+        self.revision = current_revision(start, events)
+        self.resolved = resolved_activity(events)
+        self.changes = list(changes(events))
+        self.shared = shared_changes(self.changes)
+        self.image_bytes = cache(env.image_bytes)
+
+    def conditions_met(self, case: Case, attempt: Attempt) -> bool:
+        if self.start.scoped and unexplained(attempt.proof, self.resolved):
+            return False
+        last = attempt.proof[-1].began.binding
+        return settings_current(self.start, self.shared, case, last, attempt.decision.live)
+
+
+def outcome(case: Case, reading: Grading) -> CaseOutcome:
+    start, rollouts, attempts = reading.start, reading.rollouts, reading.attempts.get(case.id)
     if not attempts:
         return CaseOutcome("BLOCKED")
-    current = rollouts[-1].revisions(case) if rollouts else (current_revision(start, events),)
+    current = rollouts[-1].revisions(case) if rollouts else (reading.revision,)
     history: list[str] = []
     failures: list[tuple[tuple[str, ...], CaseEvidence]] = []
     verdict, versions = "BLOCKED", tuple[str, ...]()
@@ -210,15 +239,13 @@ def outcome(start: Start, case: Case, events: list[Event], env: ReportEnv) -> Ca
         verdict = "BLOCKED"
         if not attempt.assessment or not attempt.proof:
             continue
-        found = case_evidence(start, case, attempt, attempt.assessment, rollouts, env)
+        found = case_evidence(start, case, attempt, attempt.assessment, rollouts, reading.image_bytes)
         verdict, release = found.verdict, found.deployment
         versions = release.revisions(case) if release else (attempt.proof[-1].began.binding.revision,)
         if verdict == "FAIL":
             failures.append((versions, found))
         if verdict == "PASS" and (
-            start.scoped
-            and unexplained(attempt.proof, events)
-            or not settings_current(events, case, attempt.proof[-1].began.binding, attempt.decision.live)
+            not reading.conditions_met(case, attempt)
             or not all(verifies_fix(old, found) for _, old in failures)
         ):
             verdict = "BLOCKED"

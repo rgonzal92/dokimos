@@ -1,7 +1,7 @@
 """Bind every preparation effect to its own approval in this run."""
 
 import re
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from hashlib import sha256
 
 import msgspec
@@ -46,7 +46,7 @@ def _standing_restore(events: Sequence[Event], batch: Batch, live: Live, env: Re
         and _restore(prior, before, batch, live, env)
         and prior.grants
         and all(grant.startswith("standing ") for grant in prior.grants.values())
-        for prior, before, verified in _changes(events)
+        for prior, before, verified in changes(events)
     )
 
 
@@ -87,7 +87,10 @@ def authorize(batch: Batch, live: Live, env: ReportEnv, events: Sequence[Event] 
     return required
 
 
-def _changes(events: Sequence[Event]) -> Iterator[tuple[Batch, Live, bool]]:
+type Change = tuple[Batch, Live, bool]
+
+
+def changes(events: Sequence[Event]) -> Iterator[Change]:
     seen = {e.began.binding.batch: e for e in events if isinstance(e, Observation)}
     live = None
     for e in events:
@@ -140,18 +143,26 @@ def _restore(original: Batch, before: Live, batch: Batch, live: Live, env: Repor
     )
 
 
+def shared_changes(history: Iterable[Change]) -> dict[str, Change]:
+    return {b.record: (b, old, ok) for b, old, ok in history if old.prepare and old.prepare.shared}
+
+
 def settings_current(
-    events: list[Event], case: Case, batch: Batch, live: Live | None, *, dispatch: ReportEnv | None = None
+    start: Start,
+    latest: dict[str, Change],
+    case: Case,
+    batch: Batch,
+    live: Live | None,
+    *,
+    dispatch: ReportEnv | None = None,
 ) -> bool:
     """Before dispatch, also check that shared changes were approved for the current target."""
     required = set(case.shared)
-    start = events[0]
-    if live and live.prepare and isinstance(start, Start):
+    if live and live.prepare:
         if live.prepare.shared:
             required.discard(batch.record)
         elif any(batch.record in c.shared for c in start.cases):
             return False
-    latest = {b.record: (b, old, ok) for b, old, ok in _changes(events) if old.prepare and old.prepare.shared}
     for alias, (prior, before, verified) in latest.items():
         if live and live.prepare and alias == batch.record:
             continue
@@ -183,7 +194,7 @@ def settings_current(
 
 def check_history(events: list[Event], batch: Batch, live: Live, env: ReportEnv) -> None:
     matched = False
-    for prior, before, verified in _changes(events):
+    for prior, before, verified in changes(events):
         same = (
             live.identity
             and before.identity
@@ -201,9 +212,9 @@ def check_history(events: list[Event], batch: Batch, live: Live, env: ReportEnv)
         raise SettingsError("No matching preparation to restore.")
 
 
-def cleanup(events: list[Event]) -> list[str]:
+def cleanup(history: Iterable[Change]) -> list[str]:
     work = {}
-    for batch, live, verified in _changes(events):
+    for batch, live, verified in history:
         change = live.prepare
         if not change:
             continue

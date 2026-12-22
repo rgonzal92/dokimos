@@ -41,13 +41,15 @@ def require(ok: bool) -> None:
         raise ValueError("Invalid runtime")
 
 
-def check_path(path: Path, directory: bool = False) -> None:
+def check_path(path: Path, directory: bool | None = False) -> os.stat_result:
     info = path.lstat()
-    require(stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode))
-    sticky = directory and info.st_uid == 0 and bool(info.st_mode & stat.S_ISVTX)
+    is_dir = stat.S_ISDIR(info.st_mode)
+    require((directory is None or directory == is_dir) and (is_dir or stat.S_ISREG(info.st_mode)))
+    sticky = is_dir and info.st_uid == 0 and bool(info.st_mode & stat.S_ISVTX)
     require(info.st_uid in (0, os.getuid()))
     if not sticky and info.st_mode & 0o022:
         raise PermissionError("Shared write access")
+    return info
 
 
 def release(lock: str) -> dict[str, Any]:
@@ -130,11 +132,11 @@ def distribution(folder: Path, site: Path, dist: Path, minor: str) -> set[Path]:
                 )
             )
             require(path.resolve(strict=True) == path and path not in found)
-            check_path(path)
+            info = check_path(path)
             found.add(path)
             if path == record and not digest:
                 continue
-            require(not size or int(size) == path.stat().st_size)
+            require(not size or int(size) == info.st_size)
             with path.open("rb") as f:
                 actual = hashlib.file_digest(f, "sha256").digest()
             require(digest == "sha256=" + base64.urlsafe_b64encode(actual).decode().rstrip("="))
@@ -143,8 +145,7 @@ def distribution(folder: Path, site: Path, dist: Path, minor: str) -> set[Path]:
 
 
 def verify(folder: Path, project: Path, packages: dict[str, str], *, installing: bool = False) -> str:
-    check_path(folder, True)
-    require(folder.stat().st_uid == os.getuid())
+    require(check_path(folder, True).st_uid == os.getuid())
     if not installing:
         check_path(folder / ".ready")
     check_path(folder / "bin", True)
@@ -161,8 +162,8 @@ def verify(folder: Path, project: Path, packages: dict[str, str], *, installing:
         names = [re.sub("[-_.]+", "-", n.lower()) for n in metadata.get_all("Name", [])]
         require(names == [name] and metadata.get_all("Version") == [version])
     for path in site.rglob("*"):
-        check_path(path, path.is_dir())
-        require(path.is_dir() or path in recorded)
+        info = check_path(path, None)
+        require(stat.S_ISDIR(info.st_mode) or path in recorded)
     for path in (folder / "bin").iterdir():
         if path.name in {"python", "python3", "python" + minor}:
             require(path.resolve(strict=True) == (folder / "bin/python").resolve(strict=True))
@@ -292,8 +293,7 @@ def main() -> None:
         if mode != "--install":
             raise SystemExit("Run /dokimos:setup to prepare the plugin.")
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    require(root.resolve(strict=True) == root and root.stat().st_uid == os.getuid())
-    check_path(root, True)
+    require(root.resolve(strict=True) == root and check_path(root, True).st_uid == os.getuid())
     descriptor = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX)

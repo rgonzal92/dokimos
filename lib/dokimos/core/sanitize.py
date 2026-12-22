@@ -43,11 +43,15 @@ _FIELD_AFTER = re.compile(r"^\s*[!=]==?\s*\(?([\w.]+)")
 _PLAIN_TYPES = {"", "true", "false", "String", "Int", "Boolean", "Float", "ID"}
 
 
+_NON_WORD = re.compile(r"\W+")
+_PATTERN = re.compile(r"[\w .?+*^$|(){}\\[\],/-]{1,120}")
+_PARAMETER = re.compile(r"\(\w+(?:\|\w+)+\)|\{\w+(?::\w+)?\}")
+_DELIMITER = re.compile(r"[()|{}]")
 NUMBER = re.compile(r"^[0-9]+\s+")
 
 
 def intent_name(identity: str) -> str:
-    name = re.sub(r"\W+", "_", identity.lower()).strip("_")
+    name = _NON_WORD.sub("_", identity.lower()).strip("_")
     return "control_" + name if SHORT_REF.fullmatch(name) else name
 
 
@@ -120,11 +124,7 @@ def _quoted(match: re.Match[str], authorize: bool) -> str:
 def describe_rule(field: str, kind: str, value: str) -> str:
     """One Constraint as Trace and the Context Packet both print it."""
     if kind == "pattern":
-        pattern = (
-            value
-            if not private(value) and re.fullmatch(r"[\w .?+*^$|(){}\\[\],/-]{1,120}", value)
-            else "[withheld]"
-        )
+        pattern = value if not private(value) and _PATTERN.fullmatch(value) else "[withheld]"
         return f"{shown(field)} pattern {pattern}"
     value = _QUOTED.sub(lambda match: _quoted(match, kind == "authorize"), value)
     if kind == "guard":
@@ -162,7 +162,7 @@ def describe_effect(effect: Effect) -> tuple[str, bool]:
 
 def shown_pattern(path: str) -> str:
     # Only admit literal alternatives and named route parameters through the same redaction checks.
-    plain = re.sub(r"\(\w+(?:\|\w+)+\)|\{\w+(?::\w+)?\}", lambda m: re.sub(r"[()|{}]", "_", m[0]), path)
+    plain = _PARAMETER.sub(lambda m: _DELIMITER.sub("_", m[0]), path)
     plain = OPTIONAL_PARAMETER.sub(r"\1_", plain).removesuffix("/*")
     return path if shown(plain) == plain else "[withheld]"
 

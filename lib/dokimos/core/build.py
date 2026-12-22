@@ -1,4 +1,5 @@
 import stat
+from collections.abc import Callable, Iterator
 from functools import cache, lru_cache
 from hashlib import sha256
 from pathlib import Path
@@ -12,6 +13,15 @@ def running_build() -> str:
     return build_hash()
 
 
+def source_walk(
+    folder: Path, on_error: Callable[[OSError], None] | None = None
+) -> Iterator[tuple[Path, list[str]]]:
+    for directory, children, names in folder.walk(on_error=on_error):
+        if "__pycache__" in children:
+            children.remove("__pycache__")
+        yield directory, names
+
+
 def build_hash(root: Path | None = None) -> str:
     root = root or PLUGIN_ROOT
 
@@ -22,7 +32,7 @@ def build_hash(root: Path | None = None) -> str:
 
     files = ["scripts/dokimos", ".mcp.json", "uv.lock", "pyproject.toml"]
     for folder in ("lib", ".claude-plugin", "skills", "hooks"):
-        for directory, _, names in (root / folder).walk(on_error=fail):
+        for directory, names in source_walk(root / folder, fail):
             prefix = directory.relative_to(root).as_posix()
             files.extend(
                 f"{prefix}/{name}"
