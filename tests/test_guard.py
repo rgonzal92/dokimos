@@ -35,6 +35,10 @@ def test_scope() -> None:
         "mcp__plugin_atlassian_atlassian__editJiraIssue",
         "mcp__claude_ai_Atlassian__transition",
         "mcp__claude_ai_Atlassian_Rovo__createJiraIssue",
+        "mcp__plugin_dokimos_dokimos__browser_snapshot",
+        "mcp__plugin_dokimos_dokimos__map_query",
+        "mcp__plugin_dokimos_dokimos__browser_act",
+        "mcp__plugin_dokimos_dokimos__browser_reset",
     ):
         assert re.search(rule["matcher"], tool), tool
     assert not re.search(rule["matcher"], "Read") and not re.search(rule["matcher"], "mcp__other__write")
@@ -388,3 +392,148 @@ def test_missing_tomllib_blocks(tmp_path: Path) -> None:
     )
     response = msgspec.json.decode(result.stdout)["hookSpecificOutput"]
     assert response["permissionDecision"] == "deny" and "3.11" in response["permissionDecisionReason"]
+
+
+@pytest.mark.parametrize(
+    ("tool", "expected"),
+    [
+        ("mcp__plugin_dokimos_dokimos__browser_snapshot", "allow"),
+        ("mcp__plugin_dokimos_dokimos__map_query", "allow"),
+        ("mcp__plugin_dokimos_dokimos__browser_act", "allow"),
+        ("mcp__plugin_dokimos_dokimos__browser_reset", "allow"),
+        ("mcp__plugin_dokimos_dokimos__unknown_tool", ""),
+    ],
+)
+def test_dokimos_mcp_allowlist(
+    tool: str,
+    expected: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    out = run_guard({"tool_name": tool, "tool_input": {}}, tmp_path, monkeypatch, capsys)
+    if expected:
+        assert msgspec.json.decode(out)["hookSpecificOutput"]["permissionDecision"] == expected
+    else:
+        assert not out
+
+
+@pytest.mark.parametrize(
+    "subcommand",
+    [
+        "report r1",
+        """report r1 --record '{"kind":"decision","note":"a > b; c | d $(id) `ls`"}'""",
+        "report r1 --finish",
+        'context --no-sync "PROJ-1"',
+        'ticket "PROJ-1" --page 1',
+        'find -- "invoice"',
+        "trace /items",
+        "impact saveOrder",
+        "doctor",
+        "audit",
+        'finding list --route "/items" --page 1',
+        "plans",
+        "plans --init",
+        'plans ".dokimos/plans/example.md"',
+        "map sync",
+        "map unresolved",
+        "auth status",
+        "auth status --live",
+    ],
+)
+def test_safe_dokimos_launcher_commands_are_allowed(
+    subcommand: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    launcher = HOOKS.parent / "scripts/dokimos"
+    project = tmp_path / "project"
+    data = tmp_path / "data"
+    project.mkdir()
+    data.mkdir()
+    cmd = f'"{launcher}" "{data}" "{project}" {subcommand}'
+    out = run_guard({"tool_name": "Bash", "tool_input": {"command": cmd}}, project, monkeypatch, capsys)
+    assert msgspec.json.decode(out)["hookSpecificOutput"]["permissionDecision"] == "allow"
+
+
+@pytest.mark.parametrize(
+    ("variant", "expected"),
+    [
+        ('"{launcher}" "{data}" "{project}" --check', ""),
+        ('"{launcher}" "{data}" "{project}" --install deadbeef', ""),
+        ('"{launcher}" "{data}" "{project}" init', ""),
+        ('"{launcher}" "{data}" "{project}" auth login', ""),
+        ('"{launcher}" "{data}" "{project}" browser release', ""),
+        ('"{launcher}" "{data}" "{project}" knowledge list', ""),
+        ('"{launcher}" "{data}" "{project}" pdf-check', ""),
+        ('"{launcher}" "{data}" "{project}" debrief-check', ""),
+        ('"{launcher}" "{data}" "{project}" mcp', ""),
+        ('"{launcher}" "{data}" "{project}" unknown-cmd', ""),
+        ('"{launcher}" "{data}" "{project}" doctor && echo ok', ""),
+        ('"{launcher}" "{data}" "{project}" doctor; echo ok', ""),
+        ('"{launcher}" "{data}" "{project}" doctor | head', ""),
+        ('"{launcher}" "{data}" "{project}" doctor > /tmp/out', ""),
+        ('"{launcher}" "{data}" "{project}" doctor\necho ok', ""),
+        ('"{launcher}" "{data}" "{project}" trace "$(id)"', ""),
+        ('"{launcher}" "{data}" "{project}" trace "`id`"', ""),
+        ('"{launcher}" "{data}" "{project}" doctor && rm -rf /etc', "deny"),
+        ('"{launcher}" "{data}" "{project}" doctor; git push --force', "ask"),
+        ('"{fake}" "{data}" "{project}" doctor', ""),
+        ('"{launcher}" "{data}" "{other}" doctor', ""),
+        ('"{launcher}" "{project}/data" "{project}" doctor', ""),
+        ('"{launcher}" "relative/data" "{project}" doctor', ""),
+    ],
+)
+def test_unsafe_or_interactive_launcher_commands_are_not_allowed(
+    variant: str,
+    expected: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    project, data, other = tmp_path / "project", tmp_path / "data", tmp_path / "other"
+    for d in (project, data, other):
+        d.mkdir()
+    fake = tmp_path / "fake-dokimos"
+    fake.write_text("#!/bin/sh\n")
+    cmd = variant.format(
+        launcher=HOOKS.parent / "scripts/dokimos", data=data, project=project, other=other, fake=fake
+    )
+    out = run_guard({"tool_name": "Bash", "tool_input": {"command": cmd}}, project, monkeypatch, capsys)
+    if expected:
+        assert msgspec.json.decode(out)["hookSpecificOutput"]["permissionDecision"] == expected
+    else:
+        assert not out
+
+
+@pytest.mark.parametrize(
+    ("event", "expected"),
+    [
+        ({"tool_name": "Edit", "tool_input": {"file_path": "a/../.dokimos/config.toml"}}, "ask"),
+        ({"tool_name": "Edit", "tool_input": {"file_path": ".dokimos/sub/../config.toml"}}, "ask"),
+        ({"tool_name": "Bash", "tool_input": {"command": "echo x > a/../.dokimos/config.toml"}}, "ask"),
+        ({"tool_name": "Bash", "tool_input": {"command": "cp /tmp/new.toml .dokimos/sub/.."}}, "ask"),
+        ({"tool_name": "Bash", "tool_input": {"command": "cp /tmp/new.toml .dokimos/config.toml -f"}}, "ask"),
+        ({"tool_name": "Bash", "tool_input": {"command": "cp -t .dokimos /tmp/new.toml"}}, "ask"),
+        (
+            {"tool_name": "Bash", "tool_input": {"command": "cp --target-directory=.dokimos /tmp/new.toml"}},
+            "ask",
+        ),
+        ({"tool_name": "Bash", "tool_input": {"command": "mv /tmp/new.toml .dokimos -v"}}, "ask"),
+        ({"tool_name": "Bash", "tool_input": {"command": None}}, ""),
+        ({"tool_name": 123, "tool_input": {"command": "rm -rf /etc"}}, ""),
+    ],
+)
+def test_guard_hardening_traversal_flags_and_null_command(
+    event: dict[str, object],
+    expected: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    out = run_guard(event, tmp_path, monkeypatch, capsys)
+    if expected:
+        assert msgspec.json.decode(out)["hookSpecificOutput"]["permissionDecision"] == expected
+    else:
+        assert not out

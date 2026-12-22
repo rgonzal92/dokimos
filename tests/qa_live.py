@@ -358,7 +358,7 @@ if all(metadata(c.strip()) for c in cmd.removesuffix(' 2>&1').split('&&')): sys.
 if not re.fullmatch(r'''[a-zA-Z0-9 _./:"'-]+''',cmd): sys.exit(2)
 args=parse(cmd)
 if len(args)<4 or args[0]!=sys.argv[1] or args[2]!=sys.argv[2] or args[1]!=sys.argv[3]: sys.exit(2)
-if args[3] not in ('context','find','impact','trace','ticket','doctor'): sys.exit(2)
+if args[3] not in ('context','find','impact','trace','ticket','doctor','plans'): sys.exit(2)
 if '--paste' in args or any('..' in x or x.startswith('/home/') for x in args[4:]): sys.exit(2)
 """
 

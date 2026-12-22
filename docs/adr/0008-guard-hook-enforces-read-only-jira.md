@@ -41,3 +41,41 @@ alternative content reader. Keep the question open and ask for the smallest
 useful observation. Do not add credentials, download files or change the
 Guard. Media cannot authorize an action, define an expected result or
 establish a live verdict.
+
+## Amendment on safe Dokimos allowlist and `dokimos plans` (2026-12-22)
+
+Under Claude Code's default permission mode, every `scripts/dokimos` shell call
+and every Dokimos MCP tool call previously paused for user confirmation, even
+though the Guard already inspected Bash calls. A live default-mode probe on
+Claude Code `2.1.356` confirmed that a plugin `PreToolUse` hook returning
+`"permissionDecision": "allow"` auto-approves both matched Bash launcher calls
+and plugin MCP tools (`mcp__plugin_dokimos_dokimos__*`) while preserving
+`deny`, `ask`, and default prompts for unmatched calls.
+
+`hooks/guard.py` now delegates all inspection to `decide(event, plugin_root, cwd)`
+in `hooks/_rules.py`, deriving `plugin_root` strictly from `guard.py`'s own path
+(never from environment variables) and enforcing strict fail-closed precedence:
+
+1. **Tier 1 (`deny`)** and **Tier 2 (`ask`)** always run first across Jira/Atlassian
+   MCP tools, file edits, and Bash commands (including unconditional `normpath`
+   checks for `..` traversal, GNU `cp`/`mv`/`install`/`rsync`/`ln` `-t` and
+   trailing-flag targets, and safe handling of non-string `command` inputs).
+2. **Tier 3 (`allow`)** runs only when Tiers 1 and 2 find zero matches:
+   - Exact allowlist of the four Dokimos MCP tools under
+     `mcp__plugin_dokimos_dokimos__` (`browser_snapshot`, `map_query`,
+     `browser_act`, `browser_reset`).
+   - Single-command calls to the plugin's verified `scripts/dokimos` launcher
+     with no unquoted shell metacharacters or double-quoted `$`/backtick
+     expansion, `project_dir` resolving to `cwd`, absolute `data_dir` outside
+     `project_dir`, and only safe operational subcommands (`report`, `context`,
+     `ticket`, `find`, `trace`, `impact`, `doctor`, `audit`, `finding`, `plans`,
+     `map sync`, `map unresolved`, `auth status`, `auth status --live`).
+   - High-trust or interactive commands (`--check`, `--install`, `init`,
+     `auth login`, `browser release`, `knowledge`, `pdf-check`, `debrief-check`,
+     and unknown subcommands) are never auto-allowed.
+
+`dokimos plans` replaces raw `stat`/`ls` directory probes in `/dokimos:run` and
+plan authoring with one verified `O_NOFOLLOW`/`O_DIRECTORY` launcher command
+that checks `.dokimos` and `.dokimos/plans`, optionally initializes
+`.dokimos/plans` (mode 0700), lists up to the 5 newest regular `.md` plans, or
+validates one direct child path.
