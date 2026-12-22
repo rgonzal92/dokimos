@@ -89,6 +89,7 @@ def _index_file(conn: sqlite3.Connection, entry: FileExtract, saved: int) -> Non
     repo, path = entry.repo, entry.path
     row = (repo, path, entry.digest, entry.lang, saved, entry.stored_json())
     conn.execute("INSERT INTO indexed_files VALUES (?,?,?,?,?,?)", row)
+    pages = []
     for item in entry.symbols:
         terms = _TERMS.sub(" ", " ".join([path, item.name, *item.aliases]))
         node_id = conn.execute(
@@ -97,10 +98,9 @@ def _index_file(conn: sqlite3.Connection, entry: FileExtract, saved: int) -> Non
         ).lastrowid
         _save_rules(conn, node_id, item)
         if item.kind == "route":
-            conn.execute(
-                "INSERT INTO page_nodes VALUES(?,?)",
-                (nav.ensure_page(conn, declared_page_route(item.name)), node_id),
-            )
+            pages.append((nav.ensure_page(conn, declared_page_route(item.name)), node_id))
+    if pages:
+        conn.executemany("INSERT INTO page_nodes VALUES(?,?)", pages)
 
 
 def _link_facts(item: Symbol) -> tuple[object, ...]:

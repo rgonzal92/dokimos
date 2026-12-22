@@ -155,7 +155,7 @@ def _components(conn: sqlite3.Connection, candidates: Candidates) -> dict[int, d
     return handlers
 
 
-def seed_navigation(conn: sqlite3.Connection, stamp: int) -> int:
+def seed_navigation(conn: sqlite3.Connection, stamp: int, saved_ms: int) -> int:
     _retire(conn)
     candidates: Candidates = defaultdict(set)
     _specs(conn, stamp, candidates)
@@ -182,10 +182,7 @@ def seed_navigation(conn: sqlite3.Connection, stamp: int) -> int:
     conn.executemany(
         """INSERT INTO locator_cache(page_id,intent,frame_chain,test_id,aria_role,aria_name,
            stable_selector,updated_ms) VALUES(?,?,?,?,?,?,?,?)""",
-        ((*msgspec.structs.astuple(seed), db.now_ms()) for seed in seeds.values()),
+        ((*msgspec.structs.astuple(seed), saved_ms) for seed in seeds.values()),
     )
-    conn.executemany(
-        "INSERT INTO meta VALUES(?,?)",
-        ((f"source:locator:{s.page_id}:{s.intent}", msgspec.json.encode(s).decode()) for s in seeds.values()),
-    )
+    conn.executemany("INSERT INTO meta VALUES(?,?)", map(nav.source_marker, seeds.values()))
     return len(seeds)
