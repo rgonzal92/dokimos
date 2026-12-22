@@ -1729,6 +1729,12 @@ async def test_expiration_and_reset(app: Harness, verified_profile: None) -> Non
     await app.reset(False)
     result = await app.act([Step("goto", "/redirect")])
     assert result.auth_expired and not result.screenshot_path
+    error = str(result.error)
+    assert "during step 1, page requested, sign-in interrupted it, no click or form step ran, at " in error
+    assert "may have run" not in error and "Never replay" in error
+    await app.reset(False)
+    mixed = await app.act([HOME, Step("fill", "css:#note", "draft"), Step("goto", "/redirect")])
+    assert mixed.auth_expired and "during step 3, action may have run" in str(mixed.error)
     await reopen(app, HOME, "start_saved")
     await app.page.evaluate("localStorage.sample='yes'")
     with pytest.raises(ValueError, match="BUSY"), auth.profile(app.cfg):
