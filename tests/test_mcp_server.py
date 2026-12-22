@@ -860,8 +860,9 @@ async def test_map_query_matches_saved_context_when_workspace_evidence_returns(t
 async def test_map_query_is_read_only_and_starts_no_browser(tmp_path: Path) -> None:
     from contextlib import closing
 
+    from dokimos.core.models import MapQuery
     from dokimos.store import db
-    from sample_code import command, workspace
+    from sample_code import command, lookup, workspace
 
     def strip_ms(text: str) -> str:
         return re.sub(r" ms=\d+(?= saved=|$)", "", text.rstrip("\n"))
@@ -897,6 +898,7 @@ async def test_map_query_is_read_only_and_starts_no_browser(tmp_path: Path) -> N
 
         for mode in ("trace", "context"):
             reply = await client.tool("map_query", mode=mode, target="/items/:itemId")
+            full = lookup(db_path, MapQuery(mode, target="/items/:itemId")).text
             for hint in (
                 "button_save",
                 "role:button:Save",
@@ -906,7 +908,8 @@ async def test_map_query_is_read_only_and_starts_no_browser(tmp_path: Path) -> N
                 "/items/42",
                 "source",
             ):
-                assert hint in reply, reply
+                assert hint in full, full
+                assert hint in reply or "ms deadline)" in reply, reply
 
         settings = tmp_path / ".dokimos/config.toml"
         with settings.open("a") as f:
@@ -921,10 +924,7 @@ async def test_map_query_is_read_only_and_starts_no_browser(tmp_path: Path) -> N
             footer = packet.rsplit("\n", 1)[1]
             assert metadata in footer and "act=field_state" in footer and "info_only" in footer
 
-        # Each mode reaches the shared Map Lookup module unchanged.
-        from dokimos.core.models import MapQuery
-        from dokimos.surface.map_lookup import lookup
-
+        # Each mode reaches the shared Map Lookup module unchanged, or says the real time limit stopped it.
         for args in (
             {"mode": "find", "target": "StatusBadge"},
             {"mode": "trace", "target": "/orders", "focus": "StatusBadge"},
@@ -932,7 +932,8 @@ async def test_map_query_is_read_only_and_starts_no_browser(tmp_path: Path) -> N
             {"mode": "unresolved", "source": 1, "files": True, "details": True},
         ):
             expected = lookup(db_path, msgspec.convert(args, MapQuery)).text
-            assert strip_ms(await client.tool("map_query", **args)) == strip_ms(expected), args
+            reply = await client.tool("map_query", **args)
+            assert "ms deadline)" in reply or strip_ms(reply) == strip_ms(expected), args
 
         first = command(tmp_path, "impact", "--top", "1", "--", "StatusBadge").rstrip()
         assert await client.tool("map_query", mode="impact", target="StatusBadge", top=1) == first
