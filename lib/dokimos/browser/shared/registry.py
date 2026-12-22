@@ -52,6 +52,30 @@ class Process(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
         return cls(pid, int(fields[1]), int(fields[2]), int(fields[19]))
 
 
+def pin_browser(pid: int, profile: Path) -> tuple[Process, int]:
+    """Pin the browser returned by the private driver, not a PID from a stale record."""
+    before = Process.read(pid)
+    handle = os.pidfd_open(pid)
+    try:
+        parent = before.parent
+        while parent != os.getpid():
+            if parent <= 1:
+                raise ValueError(BLOCKED)
+            parent = Process.read(parent).parent
+        args = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+        if (
+            b"--user-data-dir=" + os.fsencode(profile) not in args
+            or b"--no-sandbox" in args
+            or any(arg.startswith((b"--type=", b"--remote-debugging-port")) for arg in args)
+            or before != Process.read(pid)
+        ):
+            raise ValueError(BLOCKED)
+        return before, handle
+    except BaseException:
+        os.close(handle)
+        raise
+
+
 class Record(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     identity: Identity
     owner: Process

@@ -12,17 +12,20 @@ from collections.abc import Awaitable, Callable
 from contextlib import ExitStack, closing, suppress
 from itertools import count
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any
 
 import msgspec
-from playwright.async_api import BrowserContext, CDPSession, Error, Page, Playwright, async_playwright
+from playwright.async_api import BrowserContext, Error, Page
 
 from dokimos.browser import auth
 from dokimos.browser._diagnostics import activity_summary
 from dokimos.browser._health import SAVED_EXPIRY, TAB_STOP
 from dokimos.browser.session import LivePage, PageOptions
 from dokimos.browser.shared import registry
+from dokimos.browser.shared._chrome import ChromePort as ChromePort
+from dokimos.browser.shared._chrome import PlaywrightChrome as PlaywrightChrome
 from dokimos.browser.shared.protocol import LIMIT, LOST, STARTUP, Hello, Reply, Request, receive, send
+from dokimos.browser.shared.registry import pin_browser as pin_browser
 from dokimos.core.config import App, WorkspaceConfig, load_config
 from dokimos.core.models import Act, Snapshot
 from dokimos.store import db
@@ -32,139 +35,6 @@ RESET = "Shared page stopped. Ask before browser_reset closes all managed tabs a
 LOGIN = "Shared sign-in unverified. Request personal login or release via /dokimos:setup."
 PRIOR = "Prior activity (not part of this case): "
 DATABASE = Path(".dokimos/state.db")
-
-
-def pin_browser(pid: int, profile: Path) -> tuple[registry.Process, int]:
-    """Pin the browser returned by the private driver, not a PID from a stale record."""
-    before = registry.Process.read(pid)
-    handle = os.pidfd_open(pid)
-    try:
-        parent = before.parent
-        while parent != os.getpid():
-            if parent <= 1:
-                raise ValueError(registry.BLOCKED)
-            parent = registry.Process.read(parent).parent
-        args = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
-        if (
-            b"--user-data-dir=" + os.fsencode(profile) not in args
-            or b"--no-sandbox" in args
-            or any(arg.startswith((b"--type=", b"--remote-debugging-port")) for arg in args)
-            or before != registry.Process.read(pid)
-        ):
-            raise ValueError(registry.BLOCKED)
-        return before, handle
-    except BaseException:
-        os.close(handle)
-        raise
-
-
-class ChromePort(Protocol):
-    @property
-    def attempted(self) -> bool: ...
-
-    async def launch(
-        self,
-        cfg: WorkspaceConfig,
-        profile: Path,
-        *,
-        on_pinned: Callable[[registry.Process], None],
-        on_stop: Callable[[], None],
-    ) -> BrowserContext: ...
-
-    async def close(self, *, on_unresolved: Callable[[], None]) -> bool: ...
-
-
-class PlaywrightChrome:
-    """Default ChromePort launching native Linux Chrome via Playwright + pidfd pinning."""
-
-    def __init__(
-        self,
-        *,
-        start_playwright: Callable[[], Any] = async_playwright,
-        can_launch: Callable[[], bool] | None = None,
-    ) -> None:
-        self._start_playwright, self._can_launch = start_playwright, can_launch
-        self._attempted = self._pinned = False
-        self._pw: Playwright | None = None
-        self._context: BrowserContext | None = None
-        self._cdp: CDPSession | None = None
-        self._exited, self._disconnected = asyncio.Event(), asyncio.Event()
-        self._handle: int | None = None
-        self._loop: asyncio.AbstractEventLoop | None = None
-
-    @property
-    def attempted(self) -> bool:
-        return self._attempted
-
-    async def launch(
-        self,
-        cfg: WorkspaceConfig,
-        profile: Path,
-        *,
-        on_pinned: Callable[[registry.Process], None],
-        on_stop: Callable[[], None],
-    ) -> BrowserContext:
-        def mark_exit() -> None:
-            self._exited.set()
-            on_stop()
-
-        def mark_disconnect(_: object) -> None:
-            self._disconnected.set()
-            on_stop()
-
-        profile_info = profile.lstat()  # noqa: ASYNC240 - one lstat; a thread hop would widen the race this check closes
-        self._pw = await self._start_playwright().start()
-        if (
-            (self._can_launch is not None and not self._can_launch())
-            or not os.path.samestat(profile_info, profile.lstat())  # noqa: ASYNC240 - one lstat; a thread hop would widen the race this check closes
-            or os.path.lexists(profile / "SingletonLock")  # noqa: ASYNC240 - one lstat; a thread hop would widen the race this check closes
-        ):
-            raise ValueError(registry.BLOCKED)
-        self._attempted = True
-        opts = auth.launch_options(cfg, headless=False)
-        opts.update(chromium_sandbox=True, handle_sigint=False, handle_sighup=False, handle_sigterm=False)
-        context = await self._pw.chromium.launch_persistent_context(profile, **opts)
-        self._context = context
-        chrome = context.browser
-        if not chrome:
-            context.on("close", mark_disconnect)
-            raise ValueError(registry.BLOCKED)
-        chrome.on("disconnected", mark_disconnect)
-        self._cdp = await chrome.new_browser_cdp_session()
-        processes = await self._cdp.send("SystemInfo.getProcessInfo")
-        (pid,) = [p["id"] for p in processes["processInfo"] if p["type"] == "browser"]
-        identity, handle = pin_browser(pid, profile)
-        self._loop, self._handle, self._pinned = asyncio.get_running_loop(), handle, True
-        self._loop.add_reader(handle, mark_exit)
-        on_pinned(identity)
-        return context
-
-    async def close(self, *, on_unresolved: Callable[[], None]) -> bool:
-        if self._cdp and not self._exited.is_set() and not self._disconnected.is_set():
-            if self._context:
-                await auth.flush_saved_writes(self._context)
-            with suppress(Error, TimeoutError):
-                async with asyncio.timeout(5):
-                    await self._cdp.send("Browser.close")
-        if self._pinned:
-            try:
-                await asyncio.wait_for(self._exited.wait(), 15)
-            except TimeoutError:
-                on_unresolved()
-                await self._exited.wait()
-        elif self._context is not None and not self._disconnected.is_set():
-            on_unresolved()
-            await self._disconnected.wait()
-        if self._handle is not None:
-            if self._loop is not None:
-                with suppress(Exception):
-                    self._loop.remove_reader(self._handle)
-            os.close(self._handle)
-            self._handle = None
-        if self._pw:
-            await self._pw.stop()
-            self._pw = None
-        return self._exited.is_set()
 
 
 class _Guard(ExitStack):
@@ -247,8 +117,7 @@ class Owner:
         self._context: BrowserContext | None = None
         self._live: LivePage | None = None
         self._prior: Counter[str] = Counter()
-        self._login_required = self._verified_reset = False
-        self._reset_required = False
+        self._login_required = self._verified_reset = self._reset_required = False
         self._profile: Path
         self._profile_info: os.stat_result
 
@@ -266,8 +135,7 @@ class Owner:
         if self._verified_reset or self._reset_required or self._live is None:
             return RESET
         reason = self._live.health_error()
-        if reason == RESET:
-            self._reset_required = True
+        self._reset_required |= reason == RESET
         return reason
 
     async def start_page(self, login: bool, notice: Callable[[str], None]) -> None:
@@ -281,13 +149,12 @@ class Owner:
             self._chrome.launch(self.cfg, self._profile, on_pinned=self._pinned, on_stop=self.stop.set)
         )
         try:
-            context = await asyncio.shield(opening)
+            self._context = await asyncio.shield(opening)
         except asyncio.CancelledError:
             self.stop.set()
             await opening
             raise
-        self._context = context
-        page = await auth.initial_page(context, login, notice)
+        page = await auth.initial_page(self._context, login, notice)
         self._live = LivePage(self.cfg, self._conn, page, self._generations, self._options)
 
     async def swap(self, cfg: WorkspaceConfig) -> None:
@@ -315,8 +182,7 @@ class Owner:
                     self.cfg = cfg
                     self._live = LivePage(cfg, self._conn, new, self._generations, self._options)
                     guard.check(new, [new])
-        self._reset_required = False
-        self._verified_reset = False
+        self._reset_required = self._verified_reset = False
 
     async def _personal_login(self, guard: _Guard, notice: Callable[[str], None]) -> None:
         context, live = self._context, self._live
@@ -380,15 +246,12 @@ class Owner:
         elif request.action == "snapshot" or (request.action == "act" and request.act is not None):
             cmd: Snapshot | Act = request.act if request.act is not None else (request.snapshot or Snapshot())
             outcome = await self._live.execute(cmd)
-            if (outcome.error or (outcome.result and outcome.result.error)) == RESET:
+            result = outcome.result
+            if (outcome.error or (result and result.error)) == RESET:
                 self._reset_required = True
             if outcome.error:
                 return Reply(error=outcome.error, detach=self._live.expired)
-            reply = (
-                Reply(result=outcome.result, detach=self._live.expired)
-                if outcome.result is not None
-                else Reply(outcome.text)
-            )
+            reply = Reply(outcome.text) if result is None else Reply(result=result, detach=self._live.expired)
         else:
             raise ValueError(RESET)
         if self._prior:
@@ -411,6 +274,14 @@ class Owner:
         self._env.check_host(cfg)
         return cfg
 
+    async def _ensure_live(self, login: bool, notice: Callable[[str], None]) -> None:
+        if not self._live:
+            await self.start_page(login, notice)
+        if not self._live or self.stop.is_set():
+            raise ValueError(LOST)
+        if not os.path.samestat(self._profile_info, self._profile.lstat()):
+            raise ValueError(registry.BLOCKED)
+
     async def perform(self, request: Request, writer: asyncio.StreamWriter) -> Reply:
         def notice(text: str) -> None:
             send(writer, Reply(text, notice=True))
@@ -419,12 +290,7 @@ class Owner:
         try:
             cfg = self.settings(request, self.attached is writer)
             async with asyncio.timeout(auth.LOGIN_TIMEOUT if login else auth.LOGIN_TIMEOUT + 30):
-                if not self._live:
-                    await self.start_page(login, notice)
-                if not self._live or self.stop.is_set():
-                    raise ValueError(LOST)
-                if not os.path.samestat(self._profile_info, self._profile.lstat()):
-                    raise ValueError(registry.BLOCKED)
+                await self._ensure_live(login, notice)
                 if control:
                     notice("Shared Browser. The current page stays open.")
                     return Reply(await self.verify(login, notice))
@@ -486,8 +352,7 @@ class Owner:
                     self._boundary()
                 return False
             reply = operation.result()
-            if self.attached is not writer:
-                reply.detach = True
+            reply.detach |= self.attached is not writer
             send(writer, reply)
             async with asyncio.timeout(STARTUP):
                 await writer.drain()
@@ -499,6 +364,16 @@ class Owner:
             stopping.cancel()
             await asyncio.gather(eof, stopping, return_exceptions=True)
             self.idle.set()
+
+    def _check_request(self, request: Request, hello: Hello, first: bool) -> None:
+        if (
+            (request.action == "release") != (hello.identity is None)
+            or (request.act is not None) != (request.action == "act")
+            or (request.snapshot is not None and request.action != "snapshot")
+        ):
+            raise ValueError(registry.BLOCKED)
+        if not self._live and not first:
+            raise ValueError(registry.BUSY)
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         first = False
@@ -514,14 +389,7 @@ class Owner:
                 send(writer, Reply("ready"))
                 request = await receive(reader, Request)
             while True:
-                if (
-                    (request.action == "release") != (hello.identity is None)
-                    or (request.act is not None) != (request.action == "act")
-                    or (request.snapshot is not None and request.action != "snapshot")
-                ):
-                    raise ValueError(registry.BLOCKED)
-                if not self._live and not first:
-                    raise ValueError(registry.BUSY)
+                self._check_request(request, hello, first)
                 first = False
                 if not await self.dispatch(reader, writer, request):
                     break
@@ -536,8 +404,7 @@ class Owner:
                 self.stop.set()
             if writer is self.attached:
                 self.attached = None
-                if self._live:
-                    self._boundary()
+                self._boundary()
             if writer is not self.releasing:
                 writer.close()
 

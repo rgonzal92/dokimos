@@ -1,16 +1,4 @@
 {
- "lib/dokimos/browser/shared/owner.py": {
-  "lines": 617
- },
- "lib/dokimos/browser/shared/owner.py::Owner.handle": {
-  "complexity": 12
- },
- "lib/dokimos/browser/shared/owner.py::Owner.perform": {
-  "complexity": 12
- },
- "lib/dokimos/browser/shared/protocol.py::Client.call": {
-  "complexity": 15
- },
  "lib/dokimos/codemap/trace/__init__.py::explain": {
   "params": 7
  }
