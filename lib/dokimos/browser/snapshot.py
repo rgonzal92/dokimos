@@ -11,7 +11,7 @@ from playwright.async_api import ElementHandle, Error, Frame, JSHandle, Locator,
 from dokimos.browser._act import validate_find
 from dokimos.browser._discovery import Discovery, panel
 from dokimos.browser._field_state import FILL_PROBE, FieldPin
-from dokimos.browser._refs import FIELDS, Identities, absence, ref_hint
+from dokimos.browser._refs import FIELDS, PASSIVE, Identities, absence, ref_hint
 from dokimos.core.config import FieldRule
 from dokimos.core.models import (
     REF_TOKEN,
@@ -25,9 +25,6 @@ from dokimos.core.models import (
 )
 from dokimos.core.models import Snapshot as SnapshotRequest
 from dokimos.core.sanitize import PRIVATE, evidence_text, fence, mask, private
-
-_PASSIVE = ("wait", "check", "field_state")
-_ENTRY = {*_PASSIVE, "fill", "select"}
 
 
 class _Token(NamedTuple):
@@ -122,11 +119,11 @@ class Snapshot:
         if run_id == "local" or run_id != self._fill_run:
             self._clear_fills()
         self._fill_run = run_id
-        if any(step.op not in _PASSIVE for step in steps):
+        if any(step.op not in PASSIVE for step in steps):
             self._cancel_cursors()
 
     def note_steps(self, steps: list[MacroStep]) -> None:
-        self._discovery.dirty |= any(step.op not in _PASSIVE for step in steps)
+        self._discovery.dirty |= any(step.op not in PASSIVE for step in steps)
 
     async def fill(self, target: Locator, value: str) -> None:
         element = await target.element_handle(timeout=4000)
@@ -272,19 +269,18 @@ class Snapshot:
             if step.op not in ("goto", "eval", "field_state") and self.resolve_ref(target, sub):
                 (optional if absence(step) else required).add(target)
         if required or optional:
-            acting = {ref for step in steps if step.op not in _ENTRY for ref in (step.target, step.scope)}
-            await self._verify(required, optional, acting)
+            self._identity.check_entries(steps, self._refs)
+            await self._verify(required, optional)
 
-    async def _verify(self, required: set[str], optional: set[str], acting: set[Any]) -> None:
+    async def _verify(self, required: set[str], optional: set[str]) -> None:
         live = Identities(await self.page.aria_snapshot_json(mode="ai"))
         await self.check_documents()
         for ref in required | optional:
             raw = self._frames.get(ref, split_ref(ref)[1])
             if ref not in self._frames and ref not in self._refs:
                 raise self._invalid(ref)
-            wanted = raw in live or ref in required
-            if wanted and (reason := self._identity.stale(raw, live, acting=ref in acting)):
-                raise self._invalid("", reason=reason)
+            if (raw in live or ref in required) and not self._identity.same(raw, live):
+                raise self._invalid("", reason="changed")
 
     def main_ref(self, target: str) -> bool:
         return target in self._refs and split_ref(target)[1].startswith("e")

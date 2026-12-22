@@ -1,8 +1,7 @@
 """Compare accessible identities within a document."""
 
 import re
-from collections import Counter
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Container, Iterator
 from contextlib import suppress
 from typing import Any
 
@@ -15,6 +14,7 @@ def absence(step: MacroStep) -> bool:
     return step.op == "check" and bool(re.fullmatch(r"hidden|count=0+", opt_str(step.value) or ""))
 
 
+PASSIVE = ("wait", "check", "field_state")
 FIELDS = frozenset({"textbox", "searchbox", "combobox", "spinbutton"})
 
 
@@ -33,7 +33,8 @@ def ref_hint(labels: dict[str, str], name: str) -> str:
     )
 
 
-_AUTHOR_NAMED = "el => ['aria-label','aria-labelledby','title'].some(name => el.hasAttribute(name))"
+def _refs(step: MacroStep) -> tuple[str, str]:
+    return step.target or "", opt_str(step.scope) or ""
 
 
 def _path(nodes: list[Any], raw: str) -> list[dict[str, Any]]:
@@ -55,108 +56,103 @@ def _options(node: Any) -> Iterator[dict[str, Any]]:
             yield from _options(child)
 
 
-def _enter(control: dict[str, Any], value: str) -> str:
-    """Put an entered value into a tree and return the value it replaces."""
-    old = str(control.get("text", ""))
+def _enter(control: dict[str, Any], value: str) -> None:
+    """Put an entered value into a tree."""
     options = list(_options(control))
     for option in options:
-        if option.pop("selected", False):
-            old = option.get("name", "")
+        option.pop("selected", None)
     if match := next((option for option in options if option.get("name", "") == value), None):
         match["selected"] = True
     elif value:
         control["text"] = value
     else:
         control.pop("text", None)
-    return old
-
-
-def _explained(before: str, old: str, value: str, now: str) -> bool:
-    return any(
-        " ".join(f"{before[:i]} {value} {before[i + len(old) :]}".split()) == now
-        for i in range(len(before) + 1)
-        if before.startswith(old, i)
-    )
 
 
 class Identities:
-    """Keep only fingerprints of accessible labels and the row containing each control."""
+    """Keep only fingerprints of accessible labels and the row containing each control.
+
+    A field outside any row counts as a row of its own.
+    """
 
     def __init__(self, tree: list[Any]) -> None:
-        self._controls: dict[str, tuple[int, int]] = {}
-        self._rows: Counter[int] = Counter()
-        self._entered: set[int] = set()
+        self._rows: dict[str, tuple[int, ...]] = {}
+        self._labels: dict[str, int] = {}
+        self._contents: dict[int, int] = {}
         self._remaining = 20000
+        self._written: set[tuple[int, ...]] = set()
         for node in tree:
-            self._visit(node, None, 0)
+            self._visit(node, (), 0)
+        self._known = {raw: self._fingerprint(raw) for raw in self._labels}
 
-    def _visit(self, node: Any, row: list[str] | None, depth: int) -> int:
+    def _visit(self, node: Any, rows: tuple[int, ...], depth: int) -> int:
         self._remaining -= 1
         if depth > 128 or self._remaining < 0:
             raise ValueError("Accessible tree too large to verify references. Narrow the page.")
         if isinstance(node, str):
             return hash(node)
-        raw, role = node.get("ref", ""), node["role"]
+        raw, role, position = node.get("ref", ""), node["role"], self._remaining
         label = hash((role, node.get("name"), node.get("text")))
-        own = role in ("row", "listitem")
-        members: list[str] | None = [] if own else row
+        if role in ("row", "listitem") or role in FIELDS and not rows:
+            rows = (*rows, position)
         chosen = [o.get("name") for o in _options(node) if o.get("selected")] if role == "combobox" else []
-        parts = [self._visit(child, members, depth + 1) for child in node.get("children", ())]
+        parts = [self._visit(child, rows, depth + 1) for child in node.get("children", ())]
         content = hash((label, tuple(chosen), tuple(parts)))
+        if role in ("row", "listitem"):
+            self._contents[position] = content
         if raw:
-            alone = members is None and role in FIELDS
-            self._controls[raw] = label, label if alone else 0
-            self._rows[label] += alone
-            if members is not None:
-                members.append(raw)
-        if own and members is not None:
-            self._rows[content] += 1
-            for member in members:
-                self._controls[member] = self._controls[member][0], content
+            self._labels[raw], self._rows[raw] = label, rows
         return content
 
+    def _fingerprint(self, raw: str) -> tuple[int, int]:
+        rows = self._rows[raw]
+        return self._labels[raw], self._contents.get(rows[-1], 0) if rows else 0
+
     def __contains__(self, raw: str) -> bool:
-        return raw in self._controls
+        return raw in self._known
 
-    def stale(self, raw: str, live: "Identities", *, acting: bool = False) -> str:
-        """Say why a ref no longer counts, or nothing.
+    def same(self, raw: str, live: "Identities") -> bool:
+        return raw in self and live._known.get(raw) == self._known[raw]
 
-        No page data proves that a row Dokimos wrote in still holds the same record
-        (test_a_row_re_sorted_by_its_own_entry_never_sends_another_record). It can be
-        read or filled further while it is the only one like it, but not acted on.
+    def check_entries(self, steps: list[MacroStep], listed: Container[str]) -> None:
+        """Refuse a later action in a row that a fill or select may have re-sorted.
+
+        Rows inside one another count as one. No page data proves that the row still holds the
+        same record (test_a_row_re_sorted_by_its_own_entry_never_sends_another_record).
         """
-        known = self._controls.get(raw)
-        if not known or live._controls.get(raw) != known:
-            return "changed"
-        if known[1] in self._entered and (acting or live._rows[known[1]] != 1):
-            return "its row was just filled"
-        return ""
+        written = set(self._written)
+        for step in steps:
+            rows = {self._rows.get(split_ref(ref)[1], ()) for ref in _refs(step) if ref in listed} - {()}
+            if step.op not in PASSIVE and any(a[-1] in b or b[-1] in a for a in rows for b in written):
+                raise ValueError(
+                    "An entry comes first in this row, which may then hold another record. "
+                    "Send one action per batch for that row, with a fresh Snapshot between them."
+                )
+            if step.op in ("fill", "select"):
+                written |= rows
 
     async def enter(
         self, page: Page, raw: str, value: str, write: Callable[[], Awaitable[str | None]]
     ) -> None:
-        """Write into one control, then expect exactly that value. Any other change stays stale."""
+        """Write into one control, then let its row be read while it holds exactly that value."""
         tree: list[Any] = []
-        with suppress(Error):
-            tree = await page.aria_snapshot_json(mode="ai") if raw in self else []
+        if raw in self:
+            self._written |= {self._rows[raw]} - {()}
+            with suppress(Error):
+                tree = await page.aria_snapshot_json(mode="ai")
         chosen = await write()
-        with suppress(Error, LookupError, ValueError):
-            if tree and not self.stale(raw, Identities(tree)):
+        with suppress(Error, ValueError):
+            if tree:
                 await self._expect(page, raw, " ".join((value if chosen is None else chosen).split()), tree)
 
     async def _expect(self, page: Page, raw: str, value: str, tree: list[Any]) -> None:
         before, now = Identities(tree), await page.aria_snapshot_json(mode="ai")
         *containers, control = _path(tree, raw)
-        old = _enter(control, value)
+        _enter(control, value)
         for was, seen in zip(containers, _path(now, raw), strict=False):
-            name = seen.get("name", "")
-            if was.get("name", "") != name and _explained(was.get("name", ""), old, value, name):
-                if not await page.get_by_ref(seen["ref"]).evaluate(_AUTHOR_NAMED, timeout=500):
-                    was["name"] = name
+            if was["role"] not in ("row", "listitem"):
+                was["name"] = seen.get("name")
         wanted, live = Identities(tree), Identities(now)
-        for ref, known in self._controls.items():
-            new = wanted._controls.get(ref)
-            if new and new != known == before._controls.get(ref) and live._controls.get(ref) == new:
-                if live._rows[new[1]] == 1:
-                    self._controls[ref] = new
-                    self._entered.add(new[1])
+        for ref in self._known.keys() & wanted._known.keys():
+            if self.same(ref, before) and wanted.same(ref, live):
+                self._known[ref] = wanted._known[ref]

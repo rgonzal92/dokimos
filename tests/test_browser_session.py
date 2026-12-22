@@ -3890,21 +3890,50 @@ async def entry_form(app: Harness, form: str, start: str = "") -> dict[str, str]
     return {name: ref(tree, label) for name, label in labels.items()}
 
 
-@pytest.mark.parametrize("form", ENTRY_FORMS)
-@pytest.mark.parametrize("start", ["", "8"])
-async def test_own_entries_keep_the_refs_of_their_row(app: Harness, form: str, start: str) -> None:
-    refs = await entry_form(app, form, start)
-    first = await app.act([Step("fill", refs["Start"], "9"), Step("wait", refs["Start"])])
-    assert first.ok, first
-    steps = [Step("fill", refs["End"], "17"), Step("select", refs["Kind"], "Early")]
-    result = await app.act([*steps, Step("wait", refs["Start"]), Step("wait", refs["Save"])])
+async def test_several_entries_in_a_plain_form_run_in_one_batch(app: Harness) -> None:
+    refs = await entry_form(app, "plain", "8")
+    entries = [Step("fill", refs["Start"], "9"), Step("fill", refs["End"], "17")]
+    choice = Step("select", refs["Kind"], "Early")
+    result = await app.act([*entries, Step("wait", refs["Start"]), choice, Step("click", refs["Save"])])
     assert result.ok, result
+    assert await app.page.frames[-1].evaluate("hits") == 1
+
+
+@pytest.mark.parametrize("form", [form for form in ENTRY_FORMS if form != "plain"])
+@pytest.mark.parametrize("start", ["", "8"])
+async def test_a_row_takes_one_entry_for_each_snapshot(app: Harness, form: str, start: str) -> None:
+    refs = await entry_form(app, form, start)
     frame = app.page.frames[-1]
-    assert await frame.get_by_label("Start").input_value() == "9"
-    old = await app.act([Step("click", refs["Save"])]) if form != "plain" else None
-    assert not old or "row was just filled" in str(old.error)
+    fill, choose = Step("fill", refs["Start"], "9"), Step("select", refs["Kind"], "Early")
+    actions = [Step(op, refs["Save"]) for op in ("click", "hover")]
+    actions += [Step("fill", refs["End"], "17"), choose, Step("press", refs["Start"], "Enter")]
+    for action in actions:
+        whole = await app.act([fill, action])
+        assert whole.steps_completed == 0 and "one action per batch" in str(whole.error)
+    assert await frame.get_by_label("Start").input_value() == start
+    written = await app.act([fill, Step("wait", refs["Start"]), Step("check", refs["Save"], "visible")])
+    assert written.ok, written
+    for action in actions:
+        later = await app.act([action])
+        assert later.steps_completed == 0 and "one action per batch" in str(later.error)
+    choose = Step("select", ref(await app.snapshot(), "combobox Kind"), "Early")
+    chosen = await app.act([choose, Step("wait", str(choose.target))])
+    assert chosen.ok, chosen
     assert (await app.act([Step("click", ref(await app.snapshot(), "button Save"))])).ok
-    assert await frame.evaluate("hits") == 1
+    assert await frame.evaluate("hits") == 1 and await frame.get_by_label("End").input_value() == ""
+
+
+async def test_an_entry_covers_the_rows_around_and_inside_its_own(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""<ul><li><input aria-label="Order"><button>Send</button>
+        <ul><li><input aria-label="Item"></li><li><button>Other</button></li></ul></li></ul>""")
+    tree = await app.snapshot()
+    order, item = ref(tree, "textbox Order"), ref(tree, "textbox Item")
+    send, other = ref(tree, "button Send"), ref(tree, "button Other")
+    for entry, target in ((item, send), (order, other)):
+        refused = await app.act([Step("fill", entry, "x"), Step("click", target)])
+        assert refused.steps_completed == 0 and "one action per batch" in str(refused.error)
+    assert (await app.act([Step("fill", item, "x"), Step("click", other)])).ok
 
 
 async def test_an_entry_through_a_selector_leaves_its_row_stale(app: Harness) -> None:
@@ -3935,7 +3964,7 @@ async def test_a_recycled_row_is_refused_even_when_only_a_field_differs(
     frame = app.page.frames[-1]
     await frame.evaluate(RECYCLED[change])
     for target in dict(filled=("Save", "Start"), replaced=("Start",)).get(change, ("Save",)):
-        for op in ("click", "wait"):
+        for op in ("wait",) if own_fill else ("click", "wait"):
             stale = await app.act([msgspec.convert(dict(op=op, target=refs[target]), Step)])
             assert "Stale reference (changed)" in str(stale.error) and stale.steps_completed == 0
     assert await frame.evaluate("hits") == 0
@@ -4006,6 +4035,7 @@ NAME_SELECT = """<select aria-label="Name"><option>Alpha</option><option>Bravo</
     <option>Zulu</option></select>""".replace("\n", "")
 NOW = "show => { order.reverse(); show(); }"
 LATER = "show => setTimeout(() => { order.reverse(); show(); }, 150)"
+SOON = "show => setTimeout(() => {{ order.reverse(); show(); }}, {})"
 HIDDEN = [dict(id=n, name=n, hidden="Hidden " + n) for n in ("Alpha", "Bravo")]
 PLAIN = [dict(id=n, name=n) for n in ("Alpha", "Bravo")]
 LABELS = [dict(id=n, name=n, label="Record " + n) for n in ("Alpha", "Bravo")]
@@ -4019,6 +4049,7 @@ LABELS = [dict(id=n, name=n, label="Record " + n) for n in ("Alpha", "Bravo")]
         pytest.param([dict(r, name="Same") for r in LABELS], NOW, "Zulu", {}, id="labelled-rows"),
         pytest.param(PLAIN, LATER, "Zulu", dict(search=True), id="later-then-search"),
         pytest.param(PLAIN, LATER, "Zulu", {}, id="later"),
+        *(pytest.param(PLAIN, SOON.format(ms), "Zulu", {}, id=f"after-{ms}-ms") for ms in (10, 20, 40)),
         pytest.param(PLAIN, NOW, "Bravo", {}, id="equal-values"),
         pytest.param(PLAIN, LATER, "Bravo", {}, id="equal-values-later"),
         pytest.param(LABELS, NOW, "Bravo", {}, id="label-repeats-the-value"),
@@ -4055,17 +4086,17 @@ async def test_a_row_re_sorted_by_its_own_entry_never_sends_another_record(
         steps.append(Step("eval", value="new Promise(done => setTimeout(() => done(0), 300))"))
     if "search" in options:
         steps.append(Step("fill", ref(tree, "searchbox Search"), "x"))
-    click = Step("click", sends[0])
-    if one_batch:
-        result = await app.act([*steps, click])
-    else:
+    again = msgspec.structs.replace(steps[0], value="Alpha")
+    if not one_batch:
         assert (await app.act(steps)).ok
-        if "typed" not in options:
-            again = await app.act([Step("wait", names[0])])
-            assert "Stale reference" in str(again.error)
-        result = await app.act([click])
+        steps = []
+    for last in (Step("click", sends[0]), again):
+        result = await app.act([*steps, last])
+        assert result.steps_completed == 0 and "one action per batch" in str(result.error)
     assert await app.page.evaluate("sent") == []
-    assert "Stale reference" in str(result.error)
+    original = {record["id"]: record["name"] for record in records}
+    stored = {record["id"]: record["name"] for record in await app.page.evaluate("order")}
+    assert stored == (original if one_batch else original | dict(Alpha=value))
 
 
 async def test_recycled_nested_row_cannot_reuse_an_unscoped_intent(app: Harness) -> None:
@@ -4668,6 +4699,7 @@ CUSTOM_SELECT = """<p>Other</p><button>Go</button><input aria-label="Name">
         this.setAttribute('aria-expanded', true); list.hidden = false">No Change</button>
     <ul id="list" role="listbox" hidden><li role="option">P-A</li></ul>
     <select aria-label="Region"><option value="n">North</option></select>
+    <table><tr><td><input aria-label="Quantity"></td><td><button>Add</button></td></tr></table>
     <script>let events = 0;
         for (const kind of ['input', 'change', 'click']) addEventListener(kind, () => events++);
     </script>"""
@@ -4681,6 +4713,7 @@ CUSTOM_SELECT = """<p>Other</p><button>Go</button><input aria-label="Name">
         ("invalid-later", [Step("click", "text:Go"), Step("check", "text:Go", "unpressed")], "pressed"),
         ("unlisted-later", [Step("click", "text:Go"), Step("click", "s1:e999")], "Stale reference"),
         ("custom-select", [Step("select", "{Pattern}", "Private"), Step("wait", "text:Go")], "option's ref"),
+        ("filled-row", [Step("fill", "{Quantity}", "2"), Step("click", "{Add}")], "one action per batch"),
         ("missing-option", [Step("select", "{Region}", "Private")], "no such option"),
     ],
 )
@@ -4695,6 +4728,7 @@ async def test_refused_write_allows_a_read_only_attempt(
     await app.page.set_content(CUSTOM_SELECT)
     tree = await app.snapshot()
     names = dict(Name="textbox Name", Pattern="combobox Pattern", Region="combobox Region")
+    names |= dict(Quantity="textbox Quantity", Add="button Add")
     refs = {f"{{{key}}}": ref(tree, label) for key, label in names.items()}
     sent = [
         msgspec.structs.replace(
