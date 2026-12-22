@@ -366,7 +366,15 @@ imported page object, or `computed navigation URL in goto=1` for a direct
 counts once. A direct `goto` counts only on a page: `page`, a name ending in
 `.page`, or a name the test also uses to select controls or has already opened a
 route with. Quoted addresses, constants set to one and templates such as
-`${base}/items` are not computed. An object property such as `urls.items` is.
+`${base}/items` are not computed. An object property such as `urls.items` is. So
+is a constant imported from another file, even when it holds a fixed address.
+
+For a page object, Dokimos follows `new ItemsPage(page)`, or a name that every
+assignment in the file sets to the same imported class. If a name could mean
+another class or value, sync prints nothing. It also misses page objects from
+Playwright fixtures, such as `async ({itemsPage}) =>`, classes imported through
+a file that only re-exports them, object properties and awaited factory
+functions. No Gap for a test therefore does not prove that its routes are linked.
 
 Sync also prints `conditionally skipped tests=1` and
 `unbound locators in ItemsPage=2`, which counts selectors in a page class. Each
