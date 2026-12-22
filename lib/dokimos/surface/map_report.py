@@ -181,7 +181,7 @@ def _excluded(stats: store.SyncResult, key: str, index: int) -> list[str]:
 def _excluded_targets(targets: Counter[str], index: int) -> list[str]:
     ranked = sorted(targets.items(), key=lambda item: (-item[1], item[0]))
     lines = [
-        f"Note: Source {index} excluded target {label} ({n} import{'s' if n > 1 else ''}, Git-ignored)."
+        f"Note: Source {index} excluded target {label} ({n} import{'s' if n > 1 else ''}, not indexed)."
         for label, n in ranked[:5]
     ]
     if (more := len(ranked) - 5) > 0:

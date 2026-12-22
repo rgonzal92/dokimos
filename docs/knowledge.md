@@ -240,7 +240,9 @@ A context packet includes the same breakdown when there are warnings.
 Imports of assets and of `target excluded` files are not in these totals.
 Sync prints them as Notes instead. Each excluded target gets one Note with its
 import count, such as
-`Note: Source 1 excluded target @gen-a/client (3 imports, Git-ignored).`
+`Note: Source 1 excluded target @gen-a/client (3 imports, not indexed).`
+The Note proves only that the file exists outside the index. Git may ignore it,
+or it may be in a skipped build folder or an embedded Git repository.
 Two names imported by one file count as two imports. A source shows its
 five most imported targets, then the number omitted. Private or unsafe target
 names show together as `[withheld]`. To list every importer, run
@@ -293,7 +295,7 @@ and colons can hide a name. Unsafe paths or damaged records stop the lookup.
 | --- | --- |
 | `unknown` | Dokimos could not classify the link, or the saved reason is missing or unrecognized. |
 | `no local target` | No eligible file matched. Check the mapping and whether Git ignores an untracked target. |
-| `target excluded` | An explicit alias target exists outside the index. Check whether Git ignores it. Sync shows a Note for each target instead of a warning. |
+| `target excluded` | An explicit alias target exists outside the index. Check whether Git ignores it, or whether it is in a build folder or an embedded Git repository. Sync shows a Note for each target instead of a warning. |
 | `asset import` | An eligible JSON, SVG or PNG file matched by name. The warning remains because the map indexes code. |
 | `constructed default export unsupported` | The instance cannot be linked to a single local class. |
 | `external re-export` | Following a local export led outside the locally resolved modules. |
@@ -467,8 +469,9 @@ the file exists. A generated folder name alone does not exclude a file.
 Check the active config, the path within that root and the file's tracking
 status before changing anything. An indexed file can also lack an indexed
 definition. Dokimos checks explicit JS and TS alias filenames for exclusion
-without reading the excluded content. An extensionless mapping may still
-show `no local target`.
+without reading the excluded content. A mapping without a file extension, such
+as `./generated/*`, still reports `no local target` for an excluded file. It
+counts as a warning and gets no Note. Map `./generated/*.ts` to get the Note.
 
 Exported abstract classes and constants initialized by an array, object, call,
 class expression or constructor can supply import links. This includes
