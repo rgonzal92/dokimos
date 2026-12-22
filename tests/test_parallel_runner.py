@@ -73,16 +73,17 @@ def test_selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     tests = tmp_path / "tests"
     tests.mkdir()
     extra = tuple(path for files in runner.GROUPS.values() for path in files)
-    for name in (runner.BROWSER, runner.MCP, *extra, "tests/test_new.py"):
+    for name in (runner.BROWSER, runner.MCP, *runner.TIMED, *extra, "tests/test_new.py"):
         (tmp_path / name).touch()
     parallel, serial = runner.selections(tmp_path)
+    files = (runner.BROWSER, runner.MCP, *runner.TIMED, *extra)
     assert parallel == {
         **{name: (runner.BROWSER, f"--dokimos-browser-group={name}") for name in runner.BROWSER_GROUPS},
         "M": (runner.MCP,),
         **runner.GROUPS,
+        "U": tuple(f"--ignore={p}" for p in files),
     }
-    files = (runner.BROWSER, runner.MCP, *extra)
-    assert serial == {"C": tuple(f"--ignore={p}" for p in files)}
+    assert serial == {"C": runner.TIMED}
     hosted = runner.selections(tmp_path, hosted=True)
     assert runner.batches_for(tmp_path, None) == (parallel, serial)
     assert runner.batches_for(tmp_path, "coverage") == hosted
@@ -90,7 +91,7 @@ def test_selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     mcp = runner.batches_for(tmp_path, "mcp")
     remaining = runner.batches_for(tmp_path, "remaining")
     assert set(browser[0]) == {"B", "A1"} and set(browser[1]) == {"A2", "A3"}
-    assert set(mcp[0]) == {"D", "A4"} and mcp[-1] == {"M": (runner.MCP,)}
+    assert set(mcp[0]) == {"D", "A4"} and set(mcp[1]) == {"F", "U"} and mcp[-1] == {"M": (runner.MCP,)}
     assert set(remaining[0]) == {"E", "A5"} and remaining[-1] == serial
     assert sorted(item for batch in browser + mcp + remaining for item in batch.items()) == sorted(
         item for batch in hosted for item in batch.items()
@@ -111,9 +112,11 @@ def test_selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         ({"B": ()}, no_groups),
         ({"C": runner.GROUPS["B"]}, no_groups),
         ({"M": runner.GROUPS["B"]}, no_groups),
+        ({"U": runner.GROUPS["B"]}, no_groups),
         ({"A9": runner.GROUPS["B"]}, no_groups),
         ({"B": (runner.BROWSER,)}, overlap),
         ({"B": (runner.MCP,)}, overlap),
+        ({"B": (runner.TIMED[0],)}, overlap),
         ({"B": runner.GROUPS["B"] * 2}, overlap),
         ({"B": runner.GROUPS["B"], "D": (runner.GROUPS["B"][0],)}, overlap),
         ({"B": ("tests/missing.py",)}, bad_path),
@@ -123,7 +126,9 @@ def test_selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     for bad, message in bad_groups:
         with pytest.raises(ValueError, match=message):
             runner.selections(tmp_path, bad)
-    with pytest.raises(ValueError, match="No files left for C"):
+    with pytest.raises(ValueError, match="Expected nonempty timed file list"):
+        runner.selections(tmp_path, timed=())
+    with pytest.raises(ValueError, match="No files left for U"):
         runner.selections(tmp_path, {**runner.GROUPS, "Z": ("tests/test_new.py",)})
     for invalid in ((), ("B",), ("../outside",), ("A1", "A1")):
         monkeypatch.setattr(runner, "BROWSER_GROUPS", invalid)
@@ -236,7 +241,7 @@ def test_browser_interrupt(monkeypatch: pytest.MonkeyPatch) -> None:
     install.assert_called_with(signal.SIGINT, signal.default_int_handler)
 
 
-PARALLEL = (*runner.BROWSER_GROUPS, "M", *runner.GROUPS)
+PARALLEL = (*runner.BROWSER_GROUPS, "M", *runner.GROUPS, "U")
 LAST = PARALLEL[-1]
 
 WORKER = r"""
@@ -269,8 +274,11 @@ def ready(file):
 if name == "C":
     for other in workers:
         assert not (Path("/proc") / Path("done-" + other).read_text()).exists()
-    assert "--ignore=tests/test_browser_session.py" in sys.argv
+    assert "tests/test_auth.py" in sys.argv
     sys.exit(4 if mode == "usage" else 0)
+if name == "U":
+    assert "--ignore=tests/test_browser_session.py" in sys.argv
+    assert "--ignore=tests/test_auth.py" in sys.argv
 for other in workers:
     ready(other)
 if mode == "signal" and name == workers[-1]:
@@ -349,7 +357,7 @@ sys.exit(r.main())
 
 def exercise(root: Path, mode: str) -> str:
     extra = tuple(path for files in runner.GROUPS.values() for path in files)
-    for name in (runner.BROWSER, runner.MCP, *extra, "tests/test_new.py"):
+    for name in (runner.BROWSER, runner.MCP, *runner.TIMED, *extra, "tests/test_new.py"):
         file = root / name
         file.parent.mkdir(exist_ok=True)
         file.touch()

@@ -26,37 +26,45 @@ Args = tuple[str, ...]
 BROWSER = "tests/test_browser_session.py"
 BROWSER_GROUPS = ("A1", "A2", "A3", "A4", "A5")
 MCP = "tests/test_mcp_server.py"
+TIMED: Args = (
+    "tests/test_auth.py",
+    "tests/test_guard.py",
+    "tests/test_pdf_check.py",
+    "tests/test_shared_browser.py",
+    "tests/test_store_and_cli.py",
+)
 GROUPS: dict[str, Args] = {
     "B": (
-        "tests/test_release.py",
-        "tests/test_setup.py",
         "tests/test_context_packet.py",
-        "tests/test_core_and_budgets.py",
-        "tests/test_codemap_sync.py",
-        "tests/test_finding_history.py",
-        "tests/test_prerequisites.py",
         "tests/test_map_lookup.py",
-        "tests/test_csharp.py",
+        "tests/test_prerequisites.py",
+        "tests/test_core_and_budgets.py",
+        "tests/test_setup.py",
     ),
     "D": (
-        "tests/test_map_accuracy.py",
-        "tests/test_offline_planning.py",
-        "tests/test_parallel_runner.py",
-        "tests/test_finding_status.py",
-        "tests/test_preparation.py",
-        "tests/test_verified.py",
-        "tests/test_invoices.py",
         "tests/test_general_qa.py",
+        "tests/test_invoices.py",
+        "tests/test_map_accuracy.py",
+        "tests/test_verified.py",
+        "tests/test_offline_planning.py",
+        "tests/test_release.py",
     ),
     "E": (
+        "tests/test_intermittent.py",
         "tests/test_knowledge.py",
         "tests/test_source_tracing.py",
         "tests/test_shared_settings.py",
+        "tests/test_csharp.py",
         "tests/test_deployment.py",
-        "tests/test_intermittent.py",
+    ),
+    "F": (
+        "tests/test_finding_status.py",
+        "tests/test_codemap_sync.py",
+        "tests/test_finding_history.py",
+        "tests/test_preparation.py",
     ),
 }
-HOSTED_ORDER = ("B", "A1", "A2", "A3", "D", "A4", "E", "A5")
+HOSTED_ORDER = ("B", "A1", "A2", "A3", "D", "A4", "F", "U", "E", "A5")
 TIMEOUT = 180.0
 GRACE = (10.0, 5.0)
 CLEANUP_TIMEOUT = 1.0
@@ -65,7 +73,7 @@ TEMP = Path("/tmp")  # noqa: S108 - checked before creating a private directory
 
 
 def selections(
-    root: Path, groups: Mapping[str, Args] = GROUPS, *, hosted: bool = False
+    root: Path, groups: Mapping[str, Args] = GROUPS, timed: Args = TIMED, *, hosted: bool = False
 ) -> tuple[dict[str, Args], ...]:
     if (
         not BROWSER_GROUPS
@@ -73,13 +81,15 @@ def selections(
         or any(not name.startswith("A") or not name[1:].isdecimal() for name in BROWSER_GROUPS)
     ):
         raise ValueError("Expected browser worker names like A1")
+    if not timed:
+        raise ValueError("Expected nonempty timed file list")
     if not groups or any(
-        not files or not name.isalpha() or name in {"C", "M"} or name.startswith("A")
+        not files or not name.isalpha() or name in {"C", "M", "U"} or name.startswith("A")
         for name, files in groups.items()
     ):
         raise ValueError("Expected nonempty worker groups")
     extra = tuple(path for files in groups.values() for path in files)
-    files = (BROWSER, MCP, *extra)
+    files = (BROWSER, MCP, *timed, *extra)
     if len(set(files)) != len(files):
         raise ValueError("Expected disjoint, nonempty file lists")
     tests = root / "tests"
@@ -96,17 +106,18 @@ def selections(
         for pattern in ("test_*.py", "*_test.py")
         for p in tests.rglob(pattern)
     ):
-        raise ValueError("No files left for C")
+        raise ValueError("No files left for U")
     browsers = {name: (BROWSER, f"--dokimos-browser-group={name}") for name in BROWSER_GROUPS}
-    last = {"C": tuple(f"--ignore={name}" for name in files)}
+    unlisted = {"U": tuple(f"--ignore={name}" for name in files)}
+    last = {"C": timed}
     if hosted:
         # Each CI runner warms Chrome before the timed checks in M or C.
-        pool = {**browsers, **groups}
+        pool = {**browsers, **groups, **unlisted}
         ordered = [name for name in HOSTED_ORDER if name in pool]
         ordered.extend(name for name in pool if name not in ordered)
         pairs = batched(((name, pool[name]) for name in ordered), 2)
         return *(dict(pair) for pair in pairs), {"M": (MCP,)}, last
-    return {**browsers, "M": (MCP,), **groups}, last
+    return {**browsers, "M": (MCP,), **groups, **unlisted}, last
 
 
 def status(pid: int) -> os.waitid_result | None:
@@ -172,9 +183,9 @@ def batches_for(root: Path, hosted: str | None) -> tuple[dict[str, Args], ...]:
     if hosted == "browser":
         return batches[:2]
     if hosted == "mcp":
-        return (batches[2], batches[-2])
+        return (batches[2], batches[3], batches[-2])
     if hosted == "remaining":
-        return (*batches[3:-2], batches[-1])
+        return (*batches[4:-2], batches[-1])
     return batches
 
 
