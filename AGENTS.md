@@ -22,9 +22,6 @@ For roadmap creation or review, implementation approval and releases, read
 
 ## Testing
 
-Use this policy for new roadmaps. It supersedes older instructions to run the
-full suite serially.
-
 - During development, run the affected tests and `scripts/check` for the lock,
   production line budget, lint, formatting and types. The working count includes
   new, non-ignored Python files.
@@ -40,6 +37,7 @@ When a correction could recur, add a check first: a test in
 `tests/test_core_and_budgets.py`, a ruff rule or a hook in
 `.claude/settings.json`. Add prose to `CODING_STANDARDS.md` only for judgement
 calls. Lower a `*_LIMIT` when the count falls. Raising one asks the user first.
+`LINE_LIMIT` is the exception: follow `docs/agents/roadmaps-and-releases.md`.
 Split code the size check flags. Delete dead code vulture finds;
 `tests/vulture_whitelist.py` holds only false positives, and adding one asks the
 user first. Add a test only for behavior that could break, never to raise
