@@ -356,9 +356,10 @@ Both sync modes skip source files in folders named `dist`, `build`, `bin`,
 `obj` or `.venv`. When there are any, sync prints
 `Note: Source 1 skipped in build folders=4.` The count covers only files the map
 could otherwise index. To map one of these files, move it to another folder.
-In a Git repository, untracked ignored files do not count. Outside Git, the
-count checks at most 10,000 files and folders per source. The Note adds
-`(partial count)` if the count stops there or Dokimos cannot read a folder.
+In a Git repository, untracked ignored files do not count. The count checks at
+most 10,000 source files per source in a Git repository, or 10,000 files and
+folders outside Git. The Note adds `(partial count)` if the count stops there or
+Dokimos cannot read a folder.
 
 When a Playwright test opens an address computed at run time, the map cannot
 link that test to a route. Sync then prints

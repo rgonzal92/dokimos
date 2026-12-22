@@ -870,14 +870,17 @@ def test_build_folder_note(tmp_path: Path, use_git: bool) -> None:
     assert "Note: Source 1 skipped in build folders=3." in command(tmp_path, "map", "sync")
 
 
-def test_build_folder_count_is_bounded(tmp_path: Path) -> None:
-    from sample_code import command
+@pytest.mark.parametrize("use_git", [False, True])
+def test_build_folder_count_is_bounded(tmp_path: Path, use_git: bool) -> None:
+    from sample_code import command, fixture_git
 
     workspace(tmp_path)
     folder = tmp_path / "web/dist"
     folder.mkdir()
     for index in range(10_001):
         (folder / f"{index}.ts").touch()
+    if use_git:
+        fixture_git(tmp_path / "web", "status", "--short")
     assert "Note: Source 1 skipped in build folders=10000 (partial count)." in command(
         tmp_path, "map", "sync"
     )

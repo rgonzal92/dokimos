@@ -155,11 +155,12 @@ def _scan_repo(
         count, partial = _files.count_sources(folders, lambda path: _source(path, repo.role))
     else:
         yield from _scan(root, raw, include)
-        names = {
-            path for path in raw.split("\0") if _files.in_build_folder(path) and _source(path, repo.role)
-        }
+        names = sorted(
+            {path for path in raw.split("\0") if _files.in_build_folder(path) and _source(path, repo.role)}
+        )
+        partial = len(names) > _files.BUILD_ENTRIES
         try:
-            for _ in _files.listed(str(root), names):
+            for _ in _files.listed(str(root), names[: _files.BUILD_ENTRIES]):
                 count += 1
         except OSError:
             partial = True
