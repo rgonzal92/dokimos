@@ -36,7 +36,7 @@ from dokimos.store.codemap_store._sources import csharp_index as csharp_index
 from dokimos.store.codemap_store._sources import source_gaps as source_gaps
 
 type CSharpIndex = dict[str, list[tuple[str, str, bool]]]
-type SpecStats = tuple[int, dict[str, str], dict[str, int]]
+type SpecStats = tuple[int, dict[str, str], Mapping[str, Counter[str]]]
 type TsCache = dict[str, tuple[str, int, dict[str, bool]]]
 type FileStat = tuple[int, int, int, int]
 type RepoStatCache = tuple[int, dict[str, FileStat]]
@@ -185,7 +185,7 @@ class SyncResult(msgspec.Struct, frozen=True):
     withheld_tests: int = 0
     publication: _evidence.Publication | None = None
     unsupported: dict[tuple[str, str], int] = {}
-    test_gaps: dict[str, dict[str, int]] = {}
+    test_gaps: dict[str, dict[str, Counter[str]]] = {}
 
 
 class HistoryStatus(msgspec.Struct, frozen=True):

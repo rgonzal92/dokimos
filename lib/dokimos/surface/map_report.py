@@ -189,6 +189,15 @@ def _excluded_targets(targets: Counter[str], index: int) -> list[str]:
     return lines
 
 
+def _test_gaps(kind: str, names: Counter[str], index: int) -> list[str]:
+    ranked = sorted(names.items())
+    lines = [f"Gap: Source {index} {kind}{' in ' * bool(name)}{name}={n}." for name, n in ranked[:12]]
+    if rest := ranked[12:]:
+        total = sum(n for _, n in rest)
+        lines.append(f"Gap: Source {index} {kind} in {len(rest)} other places not listed={total}.")
+    return lines
+
+
 def _coverage(
     cfg: WorkspaceConfig, stats: store.SyncResult, summary: store.SyncSummary, gaps: dict[int, str]
 ) -> list[str]:
@@ -200,10 +209,8 @@ def _coverage(
             key = cfg.repos[index - 1].id
             lines.append(f"Source {index} files={files} nodes={nodes} ({shown(key)})")
             lines.extend(_excluded(stats, key, index))
-            details = sorted(stats.test_gaps.get(key, {}).items())
-            lines.extend(f"Gap: Source {index} {what}={n}." for what, n in details[:12])
-            if len(details) > 12:
-                lines.append(f"Gap: Source {index} {len(details) - 12} other classes with unbound locators.")
+            for kind, names in sorted(stats.test_gaps.get(key, {}).items()):
+                lines.extend(_test_gaps(kind, names, index))
             if assets := sum(
                 w.count for w in summary.warnings if w.source == index and w.reason == "asset import"
             ):

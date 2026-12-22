@@ -2,7 +2,7 @@
 
 import os
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterator
 from functools import cache
 from pathlib import Path
@@ -11,70 +11,29 @@ from urllib.parse import urlsplit
 from ast_grep_py import SgNode, SgRoot
 
 from dokimos.codemap import ts
+from dokimos.codemap._addresses import Constants, Methods
+from dokimos.codemap._addresses import args as _args
+from dokimos.codemap._addresses import computed as _computed
+from dokimos.codemap._addresses import declared as _constants
+from dokimos.codemap._addresses import destination as _destination
+from dokimos.codemap._addresses import methods as _methods
+from dokimos.codemap._addresses import nodes as _nodes
+from dokimos.codemap._addresses import quoted as _quoted
+from dokimos.codemap._addresses import scope as _scope
 from dokimos.core.files import regular_file
 from dokimos.core.models import Locator
 from dokimos.core.sanitize import NUMBER, mask, private, source_locator
 from dokimos.store import codemap_store as store
 
 _SELECTORS = ("getByTestId", "getByRole", "getByLabel", "getByText", "locator")
+_NAVIGATORS = ("start", "visit", "open", "navigate")
 
-type Methods = dict[str, dict[str, str]]
-type Constants = dict[tuple[SgNode | None, str], SgNode | None]
-
-
-def _scope(node: SgNode) -> SgNode | None:
-    boundaries = (
-        "statement_block",
-        "arrow_function",
-        "if_statement",
-        "ternary_expression",
-        "binary_expression",
-        "for_statement",
-        "for_in_statement",
-        "while_statement",
-        "switch_case",
-    )
-    return next((a for a in node.ancestors() if a.kind() in boundaries), None)
+type Issues = defaultdict[str, Counter[str]]
 
 
-def _args(node: SgNode) -> list[str]:
-    args = node.field("arguments")
-    return [n.text() for n in args.children() if n.is_named() and n.kind() != "comment"] if args else []
-
-
-def _quoted(text: str) -> str:
-    quoted = re.fullmatch(r"""(['"\x60])((?:(?!\1)[^\\\n])+)\1""", text)
-    return text[1:-1] if quoted and "${" not in text else ""
-
-
-def _destination(text: str) -> str:
-    ident = r"[A-Za-z_$][\w$]*"
-    match = re.fullmatch(rf"`\$\{{{ident}(?:\.{ident})*\}}(/(?!/)[^$`\\\s]*)`", text)
-    return match[1] if match else _quoted(text)
-
-
-def _methods(root: SgNode, module: ts.Module) -> Methods:
-    local: Methods = {}
-    for method in root.find_all(kind="method_definition"):
-        name = method.field("name")
-        owner = next(
-            (
-                a
-                for a in method.ancestors()
-                if a.kind() in ("class_declaration", "function_declaration", "variable_declarator")
-            ),
-            None,
-        )
-        if not name or not owner or not (key := owner.field("name")):
-            continue
-        calls = [
-            c
-            for c in method.find_all(kind="call_expression")
-            if (fn := c.field("function")) and fn.text() in ("page.goto", "this.page.goto")
-        ]
-        if len(calls) == 1 and _scope(calls[0]) == method.field("body") and (args := _args(calls[0])):
-            local.setdefault(key.text(), {})[name.text()] = _destination(args[0])
-    return {alias: local[name] for alias, (src, name) in module.exports.items() if not src and name in local}
+def _safe(name: str) -> str:
+    safe = re.fullmatch(r"[a-zA-Z_$][a-zA-Z0-9_$]{0,63}", name) and not private(name) and mask(name) == name
+    return name if safe else "[withheld]"
 
 
 def analyze(
@@ -112,37 +71,26 @@ def analyze(
             dest = resolve(module)
             deps[module] = digests.get(dest, "")
             if dest:
-                imports[alias] = methods(dest).get(name, {})
-        gaps: Counter[str] = Counter()
+                imports[alias] = methods(dest).get(name, ("", {}))
+        gaps: Issues = defaultdict(Counter)
         seeds, skipped = extract(root, imports, gaps)
         yield (
             path,
-            (skipped, deps, dict(gaps)),
+            (skipped, deps, gaps),
             seeds,
             projects.owner(path).error,
             bool(root.find(kind="ERROR")),
         )
 
 
-def _constants(root: SgNode) -> Constants:
-    constants: Constants = {}
-    for decl in root.find_all(any=[{"kind": "variable_declarator"}, {"kind": "assignment_expression"}]):
-        if ident := decl.field("name") or decl.field("left"):
-            key = _scope(decl), ident.text()
-            parent = decl.parent()
-            constants[key] = (
-                decl if key not in constants and parent and parent.text().startswith("const ") else None
-            )
-    return constants
-
-
 class _Test:
-    def __init__(self, title: str, constants: Constants, imports: Methods, line: int):
+    def __init__(self, title: str, constants: Constants, imports: Methods, places: dict[int, str], line: int):
         path = re.search(r"(?:^|[\s=(\"'])(?:~|[A-Za-z]:|\.\.?)?/[^/\s]+/", title)
         self.title = "[withheld]" if path or private(title) else mask(" ".join(title.split()))
         self.line = line
         self.constants = constants
         self.imports = imports
+        self.places = places
         self.routes: dict[str, str] = {}
         self.bound: dict[str, tuple[str, Locator]] = {}
         self.seeds: store.Seeds = []
@@ -185,19 +133,40 @@ class _Test:
         else:
             self.navigate(page, url)
 
+    def is_page(self, receiver: str) -> bool:
+        named = re.fullmatch(r"(?:[\w$]+\.)*page", receiver)
+        return bool(named) or receiver in self.direct or receiver in self.routes
+
+    def record(self, call: SgNode) -> None:
+        receiver, method = _callee(call)
+        name, methods = self.imports.get(self.origin(receiver)[0], ("", {}))
+        goto = method == "goto" and self.is_page(receiver)
+        label = ""
+        if method in methods:
+            args = _args(call)
+            if args and (args[0] == "page" or args[0] in self.routes):
+                args.pop(0)
+            url = self.literal(args[0], call, destination=True) if args else ""
+            bound = (goto or method in _NAVIGATORS) and re.match(r"/|https?://", url)
+            if not methods[method] and not bound:
+                label = f"{_safe(name)}.{_safe(method)}"
+        elif goto and _computed(call, self.constants):
+            label = "goto"
+        if label:
+            self.places[call.range().start.index] = label
+
     def helper(self, receiver: str, method: str, args: list[str], call: SgNode) -> None:
         origin, page = self.origin(receiver)
-        if fixed := self.imports.get(origin, {}).get(method):
+        if fixed := self.imports.get(origin, ("", {}))[1].get(method):
             self.navigate(page, fixed)
         elif method == "goto":
             first = self.literal(args[0], call, destination=True) if args else ""
-            known = re.fullmatch(r"(?:[\w$]+\.)*page", receiver) or receiver in self.direct
-            if not known and receiver not in self.routes:
+            if not self.is_page(receiver):
                 self.routes.clear()
                 self.bound.clear()
             else:
                 self.navigate(receiver, first)
-        elif method in ("start", "visit", "open", "navigate"):
+        elif method in _NAVIGATORS:
             self.named_navigation(page, args, call)
         elif receiver in self.routes:
             self.navigate(receiver)
@@ -234,8 +203,7 @@ class _Test:
         return source_locator(test_id, role, name, selector, " >> ".join(chain))
 
     def role_name(self, call: SgNode) -> str:
-        if args := call.field("arguments"):
-            arguments = [n for n in args.children() if n.is_named() and n.kind() != "comment"]
+        if arguments := _nodes(call):
             if (
                 len(arguments) != 2
                 or arguments[1].kind() != "object"
@@ -284,6 +252,7 @@ class _Test:
         }
         scopes = {block, callback}
         for call in calls:
+            self.record(call)
             if _scope(call) not in scopes:
                 self.routes.clear()
                 self.bound.clear()
@@ -293,7 +262,7 @@ class _Test:
             if fn.text() == "test.step" and (step := _simple_step(call)):
                 scopes.add(step)
                 continue
-            receiver, _, method = re.sub(r"\s*\n\s*(?=\.)", "", fn.text()).rpartition(".")
+            receiver, method = _callee(call)
             args = _args(call)
             if (
                 fn.text() in ("test.skip", "test.fixme")
@@ -310,6 +279,12 @@ class _Test:
                 self.selector(call, receiver, method, args)
             elif not (parent := call.parent()) or parent.kind() != "member_expression":
                 self.helper(receiver, method, args, call)
+
+
+def _callee(call: SgNode) -> tuple[str, str]:
+    fn = call.field("function")
+    receiver, _, method = re.sub(r"\s*\n\s*(?=\.)", "", fn.text() if fn else "").rpartition(".")
+    return receiver, method
 
 
 def _body(call: SgNode) -> SgNode | None:
@@ -352,7 +327,7 @@ def _disabled(call: SgNode) -> bool:
     )
 
 
-def _cases(calls: list[SgNode], issues: Counter[str]) -> Iterator[tuple[SgNode, SgNode, list[SgNode]]]:
+def _cases(calls: list[SgNode], issues: Issues) -> Iterator[tuple[SgNode, SgNode, list[SgNode]]]:
     hooks = [
         (_scope(c), block)
         for c in calls
@@ -371,56 +346,52 @@ def _cases(calls: list[SgNode], issues: Counter[str]) -> Iterator[tuple[SgNode, 
             if not disabled:
                 yield call, block, setups
             elif "always" not in disabled:
-                issues["conditionally skipped tests"] += 1
+                issues["conditionally skipped tests"][""] += 1
 
 
-def _class_locators(calls: list[SgNode], issues: Counter[str]) -> None:
+def _class_locators(calls: list[SgNode], issues: Issues) -> None:
     for call in calls:
         fn = call.field("function")
         if not fn or fn.text().rpartition(".")[2] not in _SELECTORS:
             continue
         cls = next((a for a in call.ancestors() if a.kind() == "class_declaration"), None)
         if cls and (key := cls.field("name")):
-            name = key.text()
-            if (
-                private(name)
-                or mask(name) != name
-                or not re.fullmatch(r"[a-zA-Z_$][a-zA-Z0-9_$]{0,63}", name)
-            ):
-                name = "[withheld]"
-            issues["unbound locators in " + name] += 1
+            issues["unbound locators"][_safe(key.text())] += 1
 
 
-def extract(root: SgNode, imports: Methods, issues: Counter[str] | None = None) -> tuple[store.Seeds, int]:
+def extract(root: SgNode, imports: Methods, issues: Issues | None = None) -> tuple[store.Seeds, int]:
     seeds: store.Seeds = []
     skipped = 0
     constants = _constants(root)
     calls = root.find_all(kind="call_expression")
     if issues is None:
-        issues = Counter()
+        issues = defaultdict(Counter)
     _class_locators(calls, issues)
+    places: dict[int, str] = {}
     for call, block, setups in _cases(calls, issues):
         args = _args(call)
         if args:
-            test = _Test(
-                _quoted(args[0]) or "[dynamic title]", constants, imports, call.range().start.line + 1
-            )
+            title = _quoted(args[0]) or "[dynamic title]"
+            test = _Test(title, constants, imports, places, call.range().start.line + 1)
             for setup in setups:
                 test.run(setup)
             test.run(block)
             seeds.extend(test.seeds)
             skipped += test.skipped
+    if places:
+        issues["computed navigation URL"].update(places.values())
     return seeds, skipped
 
 
-def gaps(batch: store.SyncBatch) -> dict[str, dict[str, int]]:
-    found = {}
+def gaps(batch: store.SyncBatch) -> dict[str, dict[str, Counter[str]]]:
+    found: dict[str, dict[str, Counter[str]]] = {}
     for repo, files in batch.test_files.items():
-        counts: Counter[str] = Counter()
+        counts: Issues = defaultdict(Counter)
         for _, _, issues in files.values():
-            counts.update(issues)
+            for kind, names in issues.items():
+                counts[kind].update(names)
         if counts:
-            found[repo] = dict(counts)
+            found[repo] = counts
     return found
 
 
@@ -428,7 +399,7 @@ def assertions(source: str) -> set[tuple[int, int, str]]:
     """Only direct, single-line matcher calls within a test can be cited."""
     result = set()
     root = SgRoot(source, "tsx").root()
-    for test, block, _ in _cases(root.find_all(kind="call_expression"), Counter()):
+    for test, block, _ in _cases(root.find_all(kind="call_expression"), defaultdict(Counter)):
         for call in block.find_all(kind="call_expression"):
             fn = call.field("function")
             if (
