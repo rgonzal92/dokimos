@@ -119,18 +119,26 @@ _UNCLEAR = re.compile(
 )
 
 
+def jira_allowlist() -> set[str]:
+    try:
+        return read_allowlist("jira.allow")
+    except (ValueError, OSError):
+        return set()
+
+
+def has_grant(grants: set[str], site: str, project: str, label: str) -> bool:
+    return hashlib.sha256(f"jira {site} {project} {label}".encode()).hexdigest() in grants
+
+
 def _claims(site: str, key: str, sources: dict[str, tuple[str, bool]]) -> tuple[Criterion, ...]:
     if not site:
         return ()
-    try:
-        grants = read_allowlist("jira.allow")
-    except (ValueError, OSError):
-        grants = set()
+    grants = jira_allowlist()
+    project = key.partition("-")[0]
     rules: dict[tuple[bool, str], tuple[str, list[str]]] = {}
     reviewed = []
     for label, (text, valid) in sources.items():
-        grant = f"jira {site} {key.partition('-')[0]} {label}"
-        trusted = valid and hashlib.sha256(grant.encode()).hexdigest() in grants
+        trusted = valid and has_grant(grants, site, project, label)
         if trusted:
             reviewed.append((label, mask(text)))
         for line in text.splitlines():

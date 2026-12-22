@@ -176,7 +176,7 @@ class SourceGraph:
             if methods:
                 item.effects = msgspec.json.decode(methods, type=list[Effect])
         else:
-            item = msgspec.json.decode(data, type=Symbol)
+            item = _base.SYM_DECODER.decode(data)
             if (item.name, item.kind) != (name, kind):
                 raise ValueError("Invalid node")
         return Node(idx, repo, path, item)
@@ -259,9 +259,8 @@ class SourceGraph:
                 self.wrapped[src].add((_base.wrapper(wrapper_name), loc))
         if facts.resolvers:
             saved = links.get("resolver", set())
-            accepted, leads, rejected, unverified = _base.selected(facts, self.unavailable.keys())
+            accepted, rejected, unverified = _base.selected(facts, self.unavailable.keys())
             chosen.update(("resolver", i) for i in accepted & saved)
-            self.tentative.update((src, "resolver", i) for i in leads)
             if unverified:
                 self.unmatched[src].add(_base.UNVERIFIED)
                 self.alternatives[src].update(rejected & saved)

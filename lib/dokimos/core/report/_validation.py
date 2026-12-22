@@ -2,7 +2,7 @@
 
 from dokimos.core import SettingsError
 from dokimos.core.report import _checks, _deployment, _intermittent, _resolutions
-from dokimos.core.report._env import ReportEnv
+from dokimos.core.report._env import ReportEnv, printable
 from dokimos.core.report._events import (
     ID,
     Assessment,
@@ -22,7 +22,7 @@ from dokimos.core.report._render import READ_RECOVERY, RECOVERABLE, gaps, same_a
 
 
 def unique(items: list[str], field: str) -> set[str]:
-    if len(set(items)) != len(items) or any(not s.strip() or not s.isprintable() for s in items):
+    if len(set(items)) != len(items) or not all(map(printable, items)):
         raise SettingsError(f"Use distinct, nonblank, printable entries in {field}.")
     return set(items)
 
@@ -198,7 +198,7 @@ def check_stop(start: Start, events: list[Event], event: Event) -> None:
         if not active or not same_attempt(active, event):
             raise SettingsError("Fault case and attempt must match the active decision.")
         check_id(event.cause, "fault.cause")
-        if not event.basis.strip() or not event.basis.isprintable():
+        if not printable(event.basis):
             raise SettingsError("Fault basis needs printable evidence.")
         if isinstance(last, Assessment):
             raise SettingsError("Record a fault before assessment. This attempt is assessed.")
@@ -310,7 +310,7 @@ def validate(events: list[Event], event: Event) -> None:
         _intermittent.validate(events[0], events, event)
         attempts = (e.attempt for e in events if isinstance(e, Decision) and e.case == event.case)
         previous = max(attempts, default=0)
-        if not event.note.strip() or not event.note.isprintable():
+        if not printable(event.note):
             raise SettingsError("Provide a nonblank, printable decision.note.")
         if event.attempt <= previous:
             raise SettingsError(
@@ -355,6 +355,6 @@ def check_deployment(events: list[Event], event: Batch | Began, env: ReportEnv) 
 def require_proof(fault: Fault) -> None:
     proof = fault.independent_evidence.strip()
     if fault.category in ("automation", "environment") and (
-        not proof or not proof.isprintable() or proof.casefold() == fault.basis.strip().casefold()
+        not printable(proof) or proof.casefold() == fault.basis.strip().casefold()
     ):
         raise SettingsError("Provide separate fault.independent_evidence or use category unknown.")

@@ -35,6 +35,7 @@ _DECL_NAME_RE = re.compile(r"(?:[A-Z]|use[A-Z]).*|\w+(?:Schema|Store)")
 _FORWARD_RE = re.compile(r"\{\s*return\s+\w+\([\w,\s]*\)\s*;?\s*\}")
 _STORE_MEM_RE = re.compile(r"(\w*[Ss]tore)\.")
 _ZOD_CALL_RE = re.compile(r"z\.\w+\(")
+_EVENT_ATTR = re.compile(r"on[A-Z]\w*")
 _ROLE_CHECK = re.compile(r"\broles?\s*[!=]==?|[!=]==?\s*[\w.]*\broles?\b", re.I)
 _CONTROL_STATES = frozenset({"disabled", "readOnly", "hidden"})
 # UI Text: visible labels, and string messages passed to calls that show them.
@@ -282,9 +283,6 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
                     labels.add(" ".join(x.text() for x in args[0].find_all(kind="string_fragment")), node)
                 if called.rpartition(".")[2] == "register":
                     _fields.register_rules(owner, behavior.arguments(node))
-                if not has_owner and (called == "fetch" or called.startswith("axios.")):
-                    if request := behavior.called(node, owner, imports, declared, "", scopes, bindings.bases):
-                        owner.effects.append(request)
                 doc_arg = client_argument(node)
                 if doc_arg == "?":
                     owner.issues.append("computed operation document")
@@ -313,7 +311,11 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
                             owner.refs.append((key, reference))
                             if key != "store":
                                 result.append(Symbol(key, match[1], line))
-            if has_owner or called in behavior.STORAGE_READ or called in behavior.STORAGE_WRITE:
+            if (
+                has_owner
+                or called in behavior.STORAGE_READ | behavior.STORAGE_WRITE | {"fetch"}
+                or called.startswith("axios.")
+            ):
                 fact = behavior.called(
                     node, owner, imports, declared, lambda: format_when(cond_parts), scopes, bindings.bases
                 )
@@ -366,37 +368,22 @@ def extract_root(root: SgNode, bindings: Bindings | None = None) -> list[Symbol]
             if ch[0].text() in _TEXT_ATTRS and ch[-1].kind() == "string":
                 labels.add(ch[-1].text()[1:-1], node)
             if has_owner:
-                attr = ch[0].text()
-                if attr in _CONTROL_STATES and (element := node.parent()):
+                attr, element = ch[0].text(), node.parent()
+                if attr in _CONTROL_STATES and element:
                     state = " ".join(behavior.unwrap(ch[-1]).text().split()) if len(ch) > 1 else "true"
                     add_condition(owner, node, f"{_controls.describe(element)} {attr} if {state}", attr)
-                if len(ch) >= 2 and attr.startswith("on") and behavior._EVENT_ATTR.match(attr + "="):
-                    child_event_attr = attr
-                    val = ch[-1]
-                    handler = (
-                        val.children()[1]
-                        if val.kind() == "jsx_expression" and len(val.children()) == 3
-                        else None
-                    )
-                    target = scoped_fast(_controls.handler(handler), scope_blocks)
+                if len(ch) >= 2 and _EVENT_ATTR.fullmatch(attr):
+                    child_event_attr, val = attr, ch[-1]
+                    kids = val.children() if val.kind() == "jsx_expression" else ()
+                    target = scoped_fast(_controls.handler(kids[1] if len(kids) == 3 else None), scope_blocks)
                     if target in declared or target in imports and not package_import(imports[target]):
                         owner.refs.append(("event", imports.get(target, target)))
                         target = behavior.identifier(imports.get(target, target).rpartition("#")[-1])
-                    element = node.parent()
                     tag = element.field("name") if element else None
                     control = behavior.identifier(tag.text()) if tag else "?"
-                    line = node.range().start.line + 1
-                    emit(
-                        owner,
-                        Effect(
-                            line,
-                            "event",
-                            control + "." + behavior.identifier(attr),
-                            target,
-                            format_when(cond_parts),
-                        ),
-                        cond_members,
-                    )
+                    name = control + "." + behavior.identifier(attr)
+                    eff = Effect(node.range().start.line + 1, "event", name, target, format_when(cond_parts))
+                    emit(owner, eff, cond_members)
                 else:
                     child_event_attr = ""
 

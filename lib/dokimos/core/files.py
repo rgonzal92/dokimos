@@ -91,7 +91,7 @@ def require_approval(identity: tuple[object, ...], description: str) -> None:
         grants = read_allowlist("counted.allow", create_dir=True)
     except FileNotFoundError:
         grants = set()
-    except (PermissionError, OSError) as exc:
+    except OSError as exc:
         raise ValueError("Use an owner-only regular counted.allow file (chmod 0600).") from exc
     if key not in grants:
         raise ValueError(f"Personal approval required for {description}: {key}")

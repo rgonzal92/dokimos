@@ -9,7 +9,7 @@ from dokimos.core.models import Finding
 from dokimos.core.report import BATCH_ID, DEFAULT_ENV, CaseEvidence, ReportEnv, load_run
 from dokimos.core.sanitize import mask
 from dokimos.store import db
-from dokimos.store.findings._records import SavedFinding, add_finding, finding_fields, get_finding, prepare
+from dokimos.store.findings._records import SavedFinding, finding_fields, get_finding, insert_finding, prepare
 from dokimos.store.findings._routes import link_page
 
 
@@ -171,8 +171,9 @@ def record_failure(
     if key:
         _associate(conn, key, link, evidence)
     else:
-        finding = msgspec.structs.replace(normalized, screenshot_path=last.screenshot)
-        key = add_finding(conn, finding, batch=batch)
+        screenshot = mask(last.screenshot).strip() if last.screenshot else last.screenshot
+        finding = msgspec.structs.replace(normalized, screenshot_path=screenshot)
+        key = insert_finding(conn, route, fingerprint, finding, batch=batch)
     if not possible:
         db.put(conn, candidate, key)
     save(conn, key, link, last.began.at if evidence.assessment.finding else 0, delivery)

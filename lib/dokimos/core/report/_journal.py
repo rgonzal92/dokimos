@@ -151,8 +151,6 @@ def _append(fd: int, run: str, events: list[Event], env: ReportEnv, event: Event
         _deployment.stamp(events, event, env)
     if isinstance(event, Review) and isinstance(events[0], Start):
         _resolutions.validate(run, events[0], events, event, env)
-        if event.counts or event.reset_id:
-            _resolutions.validate_reset(event, events)
     if isinstance(event, Assessment):
         event = msgspec.structs.replace(event, require_same_record=True)
     data = _encode(run, event)

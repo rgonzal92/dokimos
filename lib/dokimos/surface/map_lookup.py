@@ -6,6 +6,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Literal, NamedTuple
 
+import msgspec
+
 from dokimos.core.config import WorkspaceConfig, load_config
 from dokimos.core.models import MapQuery
 
@@ -52,9 +54,9 @@ def _unresolved_error(q: MapQuery, repo_count: int) -> str | None:
         return "Use details, reason and after only with files."
     if q.reason is not None and q.reason not in REASONS:
         return "Use an exact reason label from the saved warning counts."
-    if q.top != 10 or any(
-        v is not None for v in (q.target, q.focus, q.gaps, q.setting, q.criterion, q.cite, q.page)
-    ):
+    if msgspec.structs.replace(
+        q, source=None, files=False, details=False, reason=None, after=None
+    ) != MapQuery("unresolved"):
         return "Unresolved takes only source, files, details, reason and after."
     return None
 

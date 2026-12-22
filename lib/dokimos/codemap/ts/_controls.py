@@ -48,14 +48,7 @@ def public_text(text: str) -> str:
 def describe(element: SgNode) -> str:
     """A control's tag and its id, name, label or own text, such as `button (Save changes)`."""
     props = behavior.properties(element)
-    label = next(
-        (
-            v.text()[1:-1]
-            for k in ("id", "name", "aria-label")
-            if (v := props.get(k)) and v.kind() == "string"
-        ),
-        "",
-    )
+    label = next((val for k in ("id", "name", "aria-label") if (val := _literal(props, k))), "")
     if not label and (parent := element.parent()) and parent.kind() == "jsx_element":
         label = " ".join(c.text() for c in parent.children() if c.kind() == "jsx_text")
     label = public_text(label)[:40]

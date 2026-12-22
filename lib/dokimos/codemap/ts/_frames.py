@@ -25,7 +25,7 @@ def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return obj
 
 
-def _routes(data: bytes, issues: list[str] | None = None) -> tuple[str, ...]:
+def _routes(data: bytes, issues: list[str]) -> tuple[str, ...]:
     try:
         configs = msgspec.convert(json.loads(data, object_pairs_hook=_unique), type=dict[str, _Frame])
     except (ValueError, RecursionError):
@@ -33,11 +33,10 @@ def _routes(data: bytes, issues: list[str] | None = None) -> tuple[str, ...]:
     origins = {c.origin for c in configs.values()}
     paths = [path for c in configs.values() for path in c.paths]
     if len(paths) > 128 or any(len(p) > 121 for p in paths):
-        if issues is not None:
-            if len(paths) > 128:
-                issues.append("limit: frame routes exceed 128")
-            if any(len(p) > 121 for p in paths):
-                issues.append("limit: frame path exceeds 120 after slash")
+        if len(paths) > 128:
+            issues.append("limit: frame routes exceed 128")
+        if any(len(p) > 121 for p in paths):
+            issues.append("limit: frame path exceeds 120 after slash")
         return ()
     if (
         len(origins) != len(configs)

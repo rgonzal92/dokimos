@@ -277,10 +277,10 @@ def record_hit(conn: sqlite3.Connection, page_id: int, intent: str) -> bool:
     return hit.rowcount == 1
 
 
-def list_route_samples(conn: sqlite3.Connection, route: str, limit: int = 2) -> list[str]:
+def list_route_samples(conn: sqlite3.Connection, route: str) -> list[str]:
     sql = """SELECT sample_path FROM route_samples WHERE route_pattern=?
-             ORDER BY updated_ms DESC,sample_path LIMIT ?"""
-    return [r[0] for r in conn.execute(sql, (route, limit))]
+             ORDER BY updated_ms DESC,sample_path LIMIT 2"""
+    return [r[0] for r in conn.execute(sql, (route,))]
 
 
 def page_memories(conn: sqlite3.Connection, route: str) -> tuple[list[str], bool]:

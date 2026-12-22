@@ -10,7 +10,7 @@ from dokimos.codemap.ts import _frames
 from dokimos.codemap.ts._extract import extract_root
 from dokimos.codemap.ts._modules import Bindings, Module, Resolver, describe_root
 from dokimos.codemap.ts._projects import Projects, config_file
-from dokimos.core.models import AliasOrigin, Symbol
+from dokimos.core.models import Symbol
 
 __all__ = [
     "Module",
@@ -27,8 +27,6 @@ class RepoExtraction(msgspec.Struct):
     symbols: dict[str, list[Symbol]]
     reused: set[str]
     interfaces: dict[str, Module]
-    aliases: dict[str, dict[str, list[AliasOrigin]]]
-    errors: dict[str, dict[str, str]]
     updated: set[str] = set()
     limitations: dict[str, tuple[str, bool]] = {}
 
@@ -127,11 +125,9 @@ def analyze_repo(
 
     symbols: dict[str, list[Symbol]] = {}
     reused: set[str] = set()
-    aliases: dict[str, dict[str, list[AliasOrigin]]] = {}
-    errors: dict[str, dict[str, str]] = {}
     updated: set[str] = set()
 
-    result = RepoExtraction(symbols, reused, changed_mods, aliases, errors, updated)
+    result = RepoExtraction(symbols, reused, changed_mods, updated)
     modules = changed_mods
     view: Mapping[str, Module]
     if skip_unchanged_bind:
@@ -151,8 +147,7 @@ def analyze_repo(
         is_changed = path in changed_paths
         prev_aliases, prev_errors, prev_sig = mod.aliases, mod.errors, mod.signature
         binding = resolver.bind(path)
-        aliases[path] = mod.aliases = binding.aliases
-        errors[path] = mod.errors = binding.errors
+        mod.aliases, mod.errors = binding.aliases, binding.errors
         digest = _binding_signature(binding)
         if not is_changed and digest == prev_sig:
             reused.add(path)

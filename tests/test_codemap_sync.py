@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import pytest
 
-from dokimos.codemap import sync
+from dokimos.codemap import csharp, sync, ts
 from dokimos.codemap.trace import Budget
 from dokimos.core import SettingsError
 from dokimos.core.config import App, Repo, WorkspaceConfig
@@ -27,7 +27,7 @@ def test_route_aliases_and_spacing() -> None:
     const routes = [{ path :   '/items', Component :    View }]
     const Page = () => <Route path = {  "/other" } element = {   <View /> } />
     """
-    symbols, _, _ = sync.parse_file("routes.tsx", "frontend", source)
+    symbols = ts.extract_source(source)
     routes = {item.name: item.refs for item in symbols if item.kind == "route"}
     assert routes == {path: [("render", "./detail#Details")] for path in ("/items", "/other")}
     assert "formSchema" in {item.name for item in symbols}
@@ -251,14 +251,14 @@ def test_scan_rechecks_replaced_parent(tmp_path: Path) -> None:
     folder.mkdir()
     for name in ("a.ts", "b.ts", "c.ts"):
         (folder / name).touch()
-    with patch.object(sync, "git", return_value="src/a.ts\0src/b.ts\0src/c.ts\0gone/x.ts\0"):
-        scan = sync._inputs(tmp_path)
-        assert next(scan) == "src/a.ts"
-        assert next(scan) == "src/b.ts"
-        folder.rename(tmp_path / "moved")
-        folder.symlink_to(tmp_path / "moved")
-        assert not list(scan)
-        assert not list(sync._inputs(tmp_path))
+    raw = "src/a.ts\0src/b.ts\0src/c.ts\0gone/x.ts\0"
+    scan = (p for p, _, _ in sync._scan(tmp_path, raw))
+    assert next(scan) == "src/a.ts"
+    assert next(scan) == "src/b.ts"
+    folder.rename(tmp_path / "moved")
+    folder.symlink_to(tmp_path / "moved")
+    assert not list(scan)
+    assert not list(sync._scan(tmp_path, raw))
 
 
 def test_removal_and_exclusions(tmp_path: Path) -> None:
@@ -896,7 +896,7 @@ def test_excluded_target_checks_are_bounded_and_skip_the_catch_all() -> None:
         return False
 
     result = ts.analyze_repo(files, (), {"tsconfig.json": config}, set(), {}, files.__getitem__, absent)
-    assert all(list(errors.values()) == ["no local target"] for errors in result.errors.values())
+    assert all(list(mod.errors.values()) == ["no local target"] for mod in result.interfaces.values())
     # One set of checks serves every importing folder, in the order indexed names are listed.
     assert checked == [
         "generated/client.ts",
@@ -1015,7 +1015,7 @@ def test_ts_analyze_repo_single_parse_and_warm_invalidation() -> None:
         assert not cold.reused and set(cold.symbols) == set(files)
         app = next(s for s in cold.symbols["src/app.tsx"] if s.name == "App")
         assert ("render", "./panel.tsx#Panel") in app.refs
-        assert cold.errors["src/app.tsx"].get("./a#loop") == "export cycle"
+        assert cold.interfaces["src/app.tsx"].errors.get("./a#loop") == "export cycle"
 
         # Warm call with zero changed files reuses every file without reparsing.
         parse.reset_mock()
@@ -1138,7 +1138,7 @@ def test_barrel_resolution_cache_and_sqlite_indexes(tmp_path: Path) -> None:
     sources = {p.relative_to(web).as_posix(): p.read_text() for p in web.rglob("*.ts*")}
     configs = {"tsconfig.json": (web / "tsconfig.json").read_bytes()}
     extracted = ts.analyze_repo(sources, (), configs, set(), {}, sources.__getitem__)
-    assert not any(extracted.errors.values())
+    assert not any(mod.errors for mod in extracted.interfaces.values())
 
     with closing(db.connect(tmp_path / "state.db")) as conn:
         sync.sync_repos(conn, (Repo("web", str(web), "frontend"),))
@@ -1375,7 +1375,7 @@ def test_warm_reuse_body_edit_and_compiled_globs(tmp_path: Path) -> None:
         configs = {"tsconfig.json": json.dumps(config).encode()}
         extracted = ts.analyze_repo(files, (), configs, set(), {}, files.__getitem__)
         for p in paths:
-            assert bool(extracted.aliases[p]) == nfa_matches(pat, p), (pat, p)
+            assert bool(extracted.interfaces[p].aliases) == nfa_matches(pat, p), (pat, p)
 
 
 def test_stat_gated_sync_racy_window_and_scandir(tmp_path: Path) -> None:
@@ -1430,14 +1430,13 @@ def test_stat_gated_sync_racy_window_and_scandir(tmp_path: Path) -> None:
     sub = web / "sub"
     sub.mkdir()
     (sub / "Z.ts").write_text("export const Z = 1;\n")
-    with patch.object(sync, "git", return_value=None):
-        it = sync._inputs(web)
-        first_seen = next(it)
-        assert first_seen == "src/A.tsx"
-        sub.rename(tmp_path / "moved_sub")
-        sub.symlink_to(tmp_path / "moved_sub")
-        rest = list(it)
-        assert "sub/Z.ts" not in rest and "linked_dir/Outside.ts" not in rest
+    it = (p for p, _, _ in sync._scan(web, None))
+    first_seen = next(it)
+    assert first_seen == "src/A.tsx"
+    sub.rename(tmp_path / "moved_sub")
+    sub.symlink_to(tmp_path / "moved_sub")
+    rest = list(it)
+    assert "sub/Z.ts" not in rest and "linked_dir/Outside.ts" not in rest
 
 
 def test_map_saved_by_another_sync_after_prepare_is_kept(tmp_path: Path) -> None:
@@ -1713,7 +1712,7 @@ def test_delta_sync_matches_full_for_link_facts(
 
 def _rules(path: str, source: str) -> tuple[set[tuple[str, str, str]], set[tuple[str, int]]]:
     """Field Constraints and conditions extracted from one source file."""
-    symbols, _, _ = sync.parse_file(path, "frontend", source)
+    symbols = csharp.extract(source) if path.endswith(".cs") else ts.extract_source(source)
     rules = {rule for item in symbols for rule in item.rules}
     return rules, {(item.name, item.line) for item in symbols if item.kind == "guard"}
 
@@ -1750,22 +1749,18 @@ def test_control_states_become_conditions_on_the_control() -> None:
 
 
 def test_saved_conditions_keep_compared_values_but_not_secret_ones() -> None:
-    symbols, _, _ = sync.parse_file(
-        "Panel.tsx",
-        "frontend",
+    symbols = ts.extract_source(
         """import {Admin} from './Admin'
 export function Panel() {
   return <>{user.role !== "admin" && <Admin/>}{user.plan === 'a1b2c3d4e5f6a7b8c9d0' && <Admin/>}</>
-}""",
+}"""
     )
     whens = {e.when for item in symbols for e in item.effects if e.action == "renders"}
     assert whens == {'(user.role !== "admin")', "(user.plan === ?)"}
 
 
 def test_visible_labels_and_messages_become_ui_text() -> None:
-    symbols, _, _ = sync.parse_file(
-        "Admin.tsx",
-        "frontend",
+    symbols = ts.extract_source(
         """export function Admin() {
   const save = () => { if (!ok) return setError('Could not save. Try again.'); toast("Saved " + n + " min") }
   console.error("Debug only text")
@@ -1775,7 +1770,7 @@ def test_visible_labels_and_messages_become_ui_text() -> None:
     <button disabled={saving}>Save   changes</button>
     <span>{count}</span> <i> 42 </i>
   </form>
-}""",
+}"""
     )
     texts = {(item.name, item.line) for item in symbols if item.kind == "ui_text"}
     assert texts == {
@@ -1787,7 +1782,7 @@ def test_visible_labels_and_messages_become_ui_text() -> None:
         ("Save changes", 7),
     }
     many = "".join(f"<p>Label number {'x' * 200 if i == 0 else i}</p>" for i in range(200))
-    symbols, _, _ = sync.parse_file("Big.tsx", "frontend", f"export const Big = () => <>{many}</>")
+    symbols = ts.extract_source(f"export const Big = () => <>{many}</>")
     names = [item.name for item in symbols if item.kind == "ui_text"]
     assert 0 < len(names) <= 60 and max(map(len, names)) <= 80
 
@@ -1805,9 +1800,7 @@ export function label(user) { return user.name }""",
         ("(role === 'Administrator' || role === 'Dispatcher')", 2),
         ("(user.role === 'Admin')", 4),
     }
-    symbols, _, _ = sync.parse_file(
-        "App.tsx",
-        "frontend",
+    symbols = ts.extract_source(
         """import {canManageAlarms} from './accounts'
 export function App() {
   const allowed = usePermission('alarms.manage')
@@ -1816,7 +1809,7 @@ export function App() {
   return <Routes>
     <Route path="/alarms" element={<Alarms canManage={canManageAlarms(page.role)}/>} />
   </Routes>
-}""",
+}"""
     )
     guards = {(item.name, item.line) for item in symbols if item.kind == "guard"}
     assert guards == {
@@ -1876,18 +1869,14 @@ export function zoomFor(width) { return {zoom: Math.max(1, width / 10), scale: M
 
 
 def test_flag_calls_on_objects() -> None:
-    symbols, _, _ = sync.parse_file(
-        "Map.tsx",
-        "frontend",
-        'export function Map() { const live = flags.isEnabled("live-map"); return null }',
+    symbols = ts.extract_source(
+        'export function Map() { const live = flags.isEnabled("live-map"); return null }'
     )
     assert ("flag", "live-map") in {(item.kind, item.name) for item in symbols}
 
 
 def test_csharp_data_annotations() -> None:
-    symbols, _, _ = sync.parse_file(
-        "Orders.cs",
-        "backend",
+    symbols = csharp.extract(
         """public class CreateOrder {
   [Required]
   [StringLength(50, MinimumLength = 3)]
@@ -1895,7 +1884,7 @@ def test_csharp_data_annotations() -> None:
   [Range(1, 10)] public int Qty { get; set; }
   [MaxLength(200)] public string Note { get; set; }
   public string Plain { get; set; }
-}""",
+}"""
     )
     assert [(item.kind, item.name, item.line) for item in symbols] == [("input", "CreateOrder", 1)]
     assert set(symbols[0].rules) == {
@@ -1909,9 +1898,7 @@ def test_csharp_data_annotations() -> None:
 
 
 def test_csharp_conditional_validators_and_refusals() -> None:
-    symbols, _, _ = sync.parse_file(
-        "Orders.cs",
-        "backend",
+    symbols = csharp.extract(
         """class OrderValidator : AbstractValidator<CreateOrder> {
   public OrderValidator() {
     RuleFor(x => x.Name).NotEmpty().Must(n => IsValid(n, 2)).When(x => x.Kind == "Retail");

@@ -12,6 +12,7 @@ import msgspec
 from dokimos.core import SettingsError
 from dokimos.core.config import WorkspaceConfig
 from dokimos.core.report._checks import Checks
+from dokimos.core.report._env import printable
 from dokimos.core.report._events import (
     Assessment,
     Batch,
@@ -43,18 +44,19 @@ def fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
     for i, (key, value) in enumerate(pairs, 1):
         if key in result:
             raise SettingsError(f"Duplicate JSON field #{i} in its object. Supply each field once.")
-        if not key.strip() or not key.isprintable():
+        if not printable(key):
             raise SettingsError(f"Invalid JSON field #{i} in its object. Use a printable field name.")
         result[key] = value
     return result
 
 
 def _expected(annotation: object) -> str:
-    if get_origin(annotation) is Literal:
+    origin = get_origin(annotation)
+    if origin is Literal:
         return "one of " + ", ".join(str(v) for v in get_args(annotation) if v)
-    if get_origin(annotation) in (list, tuple):
+    if origin in (list, tuple):
         size = len(get_args(annotation))
-        if get_origin(annotation) is tuple and Ellipsis not in get_args(annotation):
+        if origin is tuple and Ellipsis not in get_args(annotation):
             return f"an array of length {size}"
         return "an array"
     names: dict[object, str] = {int: "an integer", str: "a string", bool: "true or false"}

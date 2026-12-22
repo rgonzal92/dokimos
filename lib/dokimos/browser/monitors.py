@@ -249,12 +249,11 @@ class Monitor:
     def _page_error(self, error: pw.Error) -> None:
         self._report("page", "pageerror")
         if self._collect(self._page.url):
-            self._details.add(
+            self._details.page_error(
                 "page" if self._executing else "unassigned_page",
                 int(self._clock() * 1000),
                 self._label(),
-                name=diag.label(error.name or "Error"),
-                message=diag.message(error.message),
+                error,
             )
 
     def _network(self, request: pw.Request, state: diag.RequestState, reason: str, detail: str = "") -> None:
@@ -270,13 +269,11 @@ class Monitor:
         if message.type == "error" and not message.text.startswith("Failed to load resource:"):
             self._report("console", "console.error")
             if self._collect(self._page.url):
-                self._details.add(
+                self._details.console(
                     "console" if self._executing else "unassigned_console",
                     int(message.timestamp),
                     self._label(),
-                    type=message.type,
-                    message=diag.message(message.text),
-                    file=diag.filename(message.location.get("url", "")),
+                    message,
                 )
 
     def _child_document(self, request: pw.Request) -> bool:
@@ -410,26 +407,26 @@ class Monitor:
             self._changed.set()
         if counts is not self._counts:
             return
-        errors = diag.graphql_errors(body)
-        self._graph_detail(request, state, body, errors, owned)
+        outcome = diag.graphql_outcome(body)
+        self._graph_detail(request, state, outcome, owned)
         if not owned:
             return
-        if errors is None:
+        if outcome is None:
             self._reasons["unexpected_shape"] += 1
             return
         counts["graphql_incomplete"] -= 1
         counts["graphql_checked"] += 1
-        if errors:
+        if errors := outcome[0]:
             signal = f"GraphQL HTTP {response.status} {diag.endpoint(request)} ({errors} errors)"
             self._report("graphql_errors", signal, errors)
 
     def _graph_detail(
-        self, request: pw.Request, state: diag.RequestState, body: object, errors: int | None, owned: bool
+        self, request: pw.Request, state: diag.RequestState, outcome: tuple[int, str] | None, owned: bool
     ) -> None:
-        if errors is None:
+        if outcome is None:
             self._network(request, state, "unexpected_shape")
-        elif errors or not owned or state.status >= 400:
-            self._network(request, state, "errors" if errors else "response", " | ".join(diag.errors(body)))
+        elif outcome[0] or not owned or state.status >= 400:
+            self._network(request, state, "errors" if outcome[0] else "response", outcome[1])
 
     async def settle(self) -> None:
         start = self._now()
@@ -484,10 +481,9 @@ class Monitor:
             self._counts["incomplete_requests"] = pending
         self._reasons["reading"] = len(self._reading.keys() & self._owned)
         for request in self._pending | self._reading.keys():
-            unfinished = self._active.get(request) or self._reading.get(request)
-            if unfinished:
-                stage = "reading" if request in self._reading else "pending"
-                self._network(request, unfinished, f"{stage} at cutoff")
+            reading = request in self._reading
+            state = self._reading[request] if reading else self._active[request]
+            self._network(request, state, "reading at cutoff" if reading else "pending at cutoff")
         self._owned.clear()
         self._reasons["unknown"] = self._counts["graphql_incomplete"] - self._reasons.total()
         self._counts.update({f"incomplete_{key}": n for key, n in self._reasons.items() if n > 0})

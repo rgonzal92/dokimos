@@ -1,7 +1,7 @@
 {
  "lib/dokimos/bootstrap.py::select": {
-  "complexity": 17,
-  "lines": 70
+  "complexity": 15,
+  "lines": 66
  },
  "lib/dokimos/browser/shared/owner.py": {
   "lines": 617
@@ -15,30 +15,23 @@
  "lib/dokimos/browser/shared/protocol.py::Client.call": {
   "complexity": 15
  },
- "lib/dokimos/codemap/graphql.py::extract": {
-  "complexity": 12,
-  "lines": 52
- },
  "lib/dokimos/codemap/trace/__init__.py::explain": {
   "params": 7
  },
  "lib/dokimos/codemap/trace/_format.py::format_reply": {
-  "complexity": 20,
-  "lines": 75,
+  "complexity": 18,
+  "lines": 71,
   "params": 7
  },
  "lib/dokimos/codemap/ts/__init__.py::analyze_repo": {
   "complexity": 12,
-  "lines": 62,
+  "lines": 59,
   "params": 8
  },
  "lib/dokimos/codemap/ts/_behavior.py::called": {
   "complexity": 14,
   "lines": 53,
   "params": 7
- },
- "lib/dokimos/codemap/ts/_behavior.py::conditions": {
-  "complexity": 11
  },
  "lib/dokimos/codemap/ts/_behavior.py::expression": {
   "complexity": 12
@@ -48,19 +41,19 @@
   "lines": 43
  },
  "lib/dokimos/codemap/ts/_extract.py": {
-  "lines": 555
+  "lines": 542
  },
  "lib/dokimos/codemap/ts/_extract.py::extract_root": {
   "complexity": 25,
   "lines": 92
  },
  "lib/dokimos/codemap/ts/_extract.py::extract_root.walk": {
-  "complexity": 83,
-  "lines": 323,
+  "complexity": 81,
+  "lines": 309,
   "params": 13
  },
  "lib/dokimos/codemap/ts/_modules.py": {
-  "lines": 555
+  "lines": 541
  },
  "lib/dokimos/codemap/ts/_modules.py::Resolver.bind.resolve": {
   "complexity": 17,

@@ -7,6 +7,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
+import msgspec
 import pytest
 from blake3 import blake3
 
@@ -279,17 +280,36 @@ def test_untrusted_and_stale(tmp_path: Path) -> None:
 
 
 def test_conditions() -> None:
-    c = store.Condition
-    guard = c(
-        "all",
-        terms=(
-            c("min", "interval", 5),
-            c("max", "interval", 60),
-            c("any", terms=(c("eq", "local", True), c("present", "mapping"))),
-        ),
+    record = msgspec.convert(
+        {
+            "subject": "Polling",
+            "relation": "requires",
+            "target": "Interval",
+            "scope": "global",
+            "reason": "configured",
+            "source": "a.ts",
+            "line": 1,
+            "digest": "0" * 64,
+            "when": {
+                "op": "all",
+                "terms": [
+                    {"op": "min", "key": "interval", "value": 5},
+                    {"op": "max", "key": "interval", "value": 60},
+                    {
+                        "op": "any",
+                        "terms": [
+                            {"op": "eq", "key": "local", "value": True},
+                            {"op": "present", "key": "mapping"},
+                        ],
+                    },
+                ],
+            },
+        },
+        type=store.Record,
     )
-    assert guard.keys() == {"interval", "local", "mapping"}
-    assert guard.render() == "all(interval min 5, interval max 60, any(local eq True, mapping present))"
+    assert record.when is not None
+    assert record.when.keys() == {"interval", "local", "mapping"}
+    assert record.when.render() == "all(interval min 5, interval max 60, any(local eq True, mapping present))"
 
 
 def test_trace_route_with_many_samples(tmp_path: Path) -> None:

@@ -336,26 +336,6 @@ def _planning_commands(commands: argparse._SubParsersAction[argparse.ArgumentPar
     )
 
 
-def _ticket(args: argparse.Namespace, cfg: WorkspaceConfig) -> int:
-    from dokimos.jira.client import ticket_key
-    from dokimos.surface._ticket import show
-
-    if args.attachment is not None or args.site is not None:
-        from dokimos.jira.attachments import attachment_gap
-
-        if args.paste is not None or args.page is not None or args.after is not None or args.done:
-            print("Gap. Use attachment mode alone. No Jira access. Continue independent checks.")
-        else:
-            print(attachment_gap(cfg.jira, args.key, args.site, args.attachment, args.question))
-        return 0
-    if args.page is None:
-        args.page = 1
-    key = ticket_key(args.key, cfg.jira)
-    if not key or args.page < 1:
-        raise SettingsError("Supply a ticket key and a positive page number.")
-    return show(key, cfg.jira, args)
-
-
 def _diff_base(text: str) -> str:
     # Git receives the base as one argument; refuse option-like or unprintable values first.
     if text[:1] in ("", "-") or len(text) > 200 or not text.isprintable() or " " in text:
@@ -390,7 +370,9 @@ def _handle_error(args: argparse.Namespace, exc: Exception) -> int:
 
 def _planning(args: argparse.Namespace, cfg: WorkspaceConfig) -> int:
     if args.command == "ticket":
-        return _ticket(args, cfg)
+        from dokimos.surface import _ticket
+
+        return _ticket.run(args, cfg.jira)
     from dokimos.surface.context_packet import PacketRequest, packet
 
     with nullcontext(DATABASE) if args.no_sync else closing(db.connect(DATABASE)) as source:

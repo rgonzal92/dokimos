@@ -13,10 +13,20 @@ import msgspec
 from dokimos.core.build import running_build
 from dokimos.core.config import WorkspaceConfig, load_config
 from dokimos.core.files import read_allowlist, safe_file
+from dokimos.core.sanitize import private
 
 BATCH_PREFIX = "b."
 BATCH_ID = re.compile(r"b\.[0-9a-f]{12}\.(.+)")
+HEX16 = re.compile("[0-9a-f]{16}")
 _RUNS = Path(".dokimos/runs")
+
+
+def printable(text: str) -> bool:
+    return bool(text.strip()) and text.isprintable()
+
+
+def short_label(value: str, pattern: str = r"[\w ./-]{1,80}") -> bool:
+    return bool(re.fullmatch(pattern, value)) and not private(value) and value == " ".join(value.split())
 
 
 def run_of(ref: str) -> str:

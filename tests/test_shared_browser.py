@@ -25,7 +25,7 @@ from playwright.async_api import BrowserContext, Route, async_playwright
 
 from diagnostics import check_offline_status
 from dokimos.browser import auth
-from dokimos.browser.shared import Client, Request, owner, registry, require_native
+from dokimos.browser.shared import Client, Request, owner, registry
 from dokimos.browser.shared import protocol as shared
 from dokimos.browser.shared.owner import LOGIN, PRIOR, RESET
 from dokimos.browser.shared.protocol import Hello
@@ -121,26 +121,28 @@ async def test_unsupported_host(monkeypatch: pytest.MonkeyPatch) -> None:
         assert not (personal_storage(create=True) / "profiles").exists() and not Registry().lock.exists()
         monkeypatch.delenv("WSL_INTEROP")
         no_root = shared.HostPort(
-            start_owner=start, check_host=lambda c: require_native(c, read_proc=lambda _: "no root info")
+            start_owner=start, check_host=lambda c: auth.require_native(c, read_proc=lambda _: "no root info")
         )
         with pytest.raises(ValueError, match=auth.UNAVAILABLE):
             await Client(cfg, host=no_root).call(Request("login"))
         wsl_proc = shared.HostPort(
             start_owner=start,
-            check_host=lambda c: require_native(c, read_proc=lambda _: "Linux Microsoft WSL2 root=UUID=test"),
+            check_host=lambda c: auth.require_native(
+                c, read_proc=lambda _: "Linux Microsoft WSL2 root=UUID=test"
+            ),
         )
         with pytest.raises(ValueError, match=auth.WSL):
             await Client(cfg, host=wsl_proc).call(Request("login"))
         start.assert_not_called()
         attach.assert_not_called()
     ok_proc = MagicMock(return_value="root=UUID=test")
-    require_native(cfg, read_proc=ok_proc)
+    auth.require_native(cfg, read_proc=ok_proc)
     with pytest.raises(ValueError, match="headless=false"):
-        require_native(WorkspaceConfig(cfg.app, Browser(shared=True)), read_proc=ok_proc)
+        auth.require_native(WorkspaceConfig(cfg.app, Browser(shared=True)), read_proc=ok_proc)
     monkeypatch.delenv("DISPLAY")
     monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
     with pytest.raises(ValueError, match="display"):
-        require_native(cfg, read_proc=ok_proc)
+        auth.require_native(cfg, read_proc=ok_proc)
     assert ok_proc.call_count == 3
 
 
@@ -1183,7 +1185,7 @@ async def test_visible_shared_browser_on_hosted_linux(monkeypatch: pytest.Monkey
     async with serve() as origin:
         SETTINGS.write_text(CONFIG.format(origin + "/owner-login"))
         cfg = load_config()
-        require_native(cfg)
+        auth.require_native(cfg)
         try:
 
             class _CapturingChrome(owner.PlaywrightChrome):

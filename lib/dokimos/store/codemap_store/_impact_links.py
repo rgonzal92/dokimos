@@ -47,8 +47,7 @@ class LinkFacts:
         self.note_aliases(facts)
         for key, fact in facts.items():
             if fact.resolvers:
-                self.selected[key], leads, removed, unverified = _base.selected(fact, self.found.unavailable)
-                fact.tentative.update(leads)
+                self.selected[key], removed, unverified = _base.selected(fact, self.found.unavailable)
                 self.rejected.update(removed & self.found.start)
                 if unverified:
                     self.warnings[key].add(_base.UNVERIFIED)

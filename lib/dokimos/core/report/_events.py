@@ -5,11 +5,16 @@ import msgspec
 
 from dokimos.core import SettingsError
 from dokimos.core.models import BoundCheck
+from dokimos.core.report._env import HEX16, printable, short_label
 from dokimos.core.sanitize import private
 
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 UNKNOWN_REVISIONS = {"unknown", "pending", "unverified"}
 Intent = Literal["REPRODUCE", "VERIFY FIX", "CHECK BEHAVIOR"]
+
+
+class _Event(msgspec.Struct, tag_field="kind", forbid_unknown_fields=True, omit_defaults=True):
+    pass
 
 
 class Case(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_defaults=True):
@@ -34,7 +39,7 @@ class Case(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_default
             raise SettingsError("Use distinct fix_components from the case dependencies.")
 
 
-class Start(msgspec.Struct, tag="start", tag_field="kind", forbid_unknown_fields=True, omit_defaults=True):
+class Start(_Event, tag="start"):
     command: Literal["run", "test", "bug-hunt"]
     ticket: str
     criteria: list[str]
@@ -149,7 +154,7 @@ class Preparation(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_
         if not ID.fullmatch(self.record) or private(self.record):
             raise SettingsError("Use a non-sensitive record ID in prepare.record.")
         for name in (self.button, self.after):
-            if not re.fullmatch(r"[\w ./-]{1,80}", name) or private(name) or name != " ".join(name.split()):
+            if not short_label(name):
                 raise SettingsError("Use short, safe prepare.button and prepare.after labels.")
 
 
@@ -223,9 +228,8 @@ class Live(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_default
         for pair in pairs:
             if (
                 not re.fullmatch(r"[#.]?[a-zA-Z_][\w-]{0,79}", pair[0])
-                or not re.fullmatch(r"[\w .:/-]{1,80}", pair[1])
-                or pair[1] != " ".join(pair[1].split())
-                or any(map(private, pair))
+                or private(pair[0])
+                or not short_label(pair[1], r"[\w .:/-]{1,80}")
             ):
                 raise SettingsError("Use safe, distinct live marker names and short non-sensitive values.")
 
@@ -237,9 +241,7 @@ class Recheck(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_defa
     live: Live | None = None
 
 
-class Rollout(
-    msgspec.Struct, tag="deployment", tag_field="kind", forbid_unknown_fields=True, omit_defaults=True
-):
+class Rollout(_Event, tag="deployment"):
     reason: Literal["start", "resume", "change"]
     components: tuple[Deployment, ...]
     checked: dict[str, Recheck] = {}
@@ -280,7 +282,7 @@ class Intermittent(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit
 
     def __post_init__(self) -> None:
         details = (self.frequency, self.trigger, self.impact, self.independence, self.rationale)
-        if not all(s.strip() and s.isprintable() for s in details) or not 2 <= self.threshold <= 100:
+        if not all(map(printable, details)) or not 2 <= self.threshold <= 100:
             raise SettingsError("Complete intermittent details and use a threshold of 2 to 100.")
         if not re.fullmatch(r"[1-9][0-9]{0,5}", self.generation[1]) or not self.target or not self.value:
             raise SettingsError("Use a 1–6 digit positive intermittent generation, target and value.")
@@ -386,9 +388,9 @@ class Assessment(_AttemptEvent, tag="assessment", frozen=True):
         return not contradiction or (len(images) == 2 and bool(self.explanation.strip()))
 
     def __post_init__(self) -> None:
-        if any(not item.strip() or not item.isprintable() for item in self.incidentals):
+        if not all(map(printable, self.incidentals)):
             raise SettingsError("Use nonblank printable entries in assessment.incidentals.")
-        if self.finding and not re.fullmatch("[0-9a-f]{16}", self.finding):
+        if self.finding and not HEX16.fullmatch(self.finding):
             raise SettingsError("Use 16 lowercase hex digits for assessment.finding.")
         if self.finding and not self.match_basis.strip():
             raise SettingsError("Explain the finding match in assessment.match_basis.")
@@ -407,7 +409,7 @@ class Visit(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_defaul
     generation: int = 0
 
 
-class Batch(msgspec.Struct, tag="batch", tag_field="kind", forbid_unknown_fields=True, omit_defaults=True):
+class Batch(_Event, tag="batch"):
     case: str
     attempt: int
     revision: str
@@ -435,15 +437,13 @@ class Batch(msgspec.Struct, tag="batch", tag_field="kind", forbid_unknown_fields
         )
 
 
-class Began(msgspec.Struct, tag="began", tag_field="kind", forbid_unknown_fields=True, omit_defaults=True):
+class Began(_Event, tag="began"):
     binding: Batch
     at: int
     ops: list[str]
 
 
-class Observation(
-    msgspec.Struct, tag="observation", tag_field="kind", forbid_unknown_fields=True, omit_defaults=True
-):
+class Observation(_Event, tag="observation"):
     began: Began
     duration_ms: int
     completed: int
@@ -482,7 +482,7 @@ class Fault(_AttemptEvent, tag="fault", frozen=True):
     independent_evidence: str = ""
 
 
-class Review(msgspec.Struct, tag="review", tag_field="kind", forbid_unknown_fields=True, omit_defaults=True):
+class Review(_Event, tag="review"):
     resolved: list[str] = []
     acknowledged: list[str] = []
     evidence: str = ""

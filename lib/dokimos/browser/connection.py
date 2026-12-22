@@ -281,8 +281,6 @@ class Browser:
                 await self._close_live(keep_unassigned=True)
             return Outcome(error=auth.SETUP)
         try:
-            if self._blocked and self._blocked.cause == "reset":
-                self._blocked = None
             if isinstance(command, Act) and self._live is None:
                 blocked = self._blocked if self._shared is None else None
                 reason = (blocked.reason if blocked else None) or validate_act(command)
