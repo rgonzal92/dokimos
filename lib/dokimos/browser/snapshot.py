@@ -167,17 +167,19 @@ class Snapshot:
                 await element.dispose()
         raise ValueError("UI check unavailable. Fill this control in the current run first.")
 
+    def _schedule_dispose(self, handle: JSHandle | FieldPin) -> None:
+        async def dispose() -> None:
+            with suppress(Error):
+                await handle.dispose()
+
+        task = asyncio.create_task(dispose())
+        self._cleanup.add(task)
+        task.add_done_callback(self._cleanup.discard)
+
     def _clear_fills(self) -> None:
         for probe in self._fills:
-            task = asyncio.create_task(self._dispose_fill(probe))
-            self._cleanup.add(task)
-            task.add_done_callback(self._cleanup.discard)
+            self._schedule_dispose(probe)
         self._fills.clear()
-
-    @staticmethod
-    async def _dispose_fill(probe: JSHandle) -> None:
-        with suppress(Error):
-            await probe.dispose()
 
     def describe_root(self, scope: str | None, target: str | None = None) -> str:
         if (target or "") in self._refs or ":" not in (target or ""):
@@ -213,9 +215,7 @@ class Snapshot:
 
     def _release_pin(self) -> None:
         if self._pin:
-            task = asyncio.create_task(self._pin.dispose())
-            self._cleanup.add(task)
-            task.add_done_callback(self._cleanup.discard)
+            self._schedule_dispose(self._pin)
             self._pin = None
 
     async def close(self) -> None:
@@ -333,7 +333,7 @@ class Snapshot:
     async def search_root(self, scope: str | None, *, allow_iframe_owner: bool = False) -> Page | Locator:
         """Return the scope to search. A Ref that opens a panel stands for that panel."""
         root = self.root(scope, allow_iframe_owner=allow_iframe_owner)
-        return await panel(root) if scope in self._refs else root
+        return await panel(root) if isinstance(root, Locator) and scope in self._refs else root
 
     async def observe_field(
         self,

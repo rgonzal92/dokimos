@@ -42,9 +42,7 @@ _REGIONS = r"""() => {
 }"""
 
 
-async def panel(root: Locator | Page) -> Locator | Page:
-    if isinstance(root, Page):
-        return root
+async def panel(root: Locator) -> Locator:
     links = await root.evaluate(
         """e=>['aria-controls','aria-owns'].filter(a=>e.hasAttribute(a)).map(a=>e.getAttribute(a))""",
         timeout=1000,

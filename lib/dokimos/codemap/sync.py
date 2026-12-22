@@ -79,10 +79,6 @@ def _scan(
     return _files.listed(str(root), (p for p in names if not SKIP.intersection(p.split("/")) and include(p)))
 
 
-def _inputs(root: Path, run_git: GitRunner | None = None) -> Iterator[str]:
-    return (path for path, _, _ in _scan(root, _git.inputs(root, run_git or git)))
-
-
 def _test(path: str, role: str) -> bool:
     return not path.endswith((".cs", ".graphql", ".gql")) and (role == "tests" or ".spec." in path)
 
@@ -101,20 +97,6 @@ def _source(path: str, role: str) -> bool:
 
 def untracked_sources(root: Path, role: str, raw: str) -> Iterator[str]:
     return (path for path, _, _ in _scan(root.resolve(), raw) if _source(path, role))
-
-
-def parse_file(path: str, role: str, source: str) -> tuple[list[Symbol], store.Seeds, int]:
-    from ast_grep_py import SgRoot
-
-    from dokimos.codemap import graphql
-
-    if path.endswith(".cs"):
-        return csharp.extract(source), [], 0
-    if path.endswith((".graphql", ".gql")):
-        return graphql.extract(source), [], 0
-    if _test(path, role):
-        return [], *pwtest.extract(SgRoot(source, "tsx").root(), {})
-    return ts.extract_source(source), [], 0
 
 
 def _inclusion(unsupported: Counter[str]) -> Callable[[str], bool]:
@@ -230,8 +212,9 @@ class _Source:
                 fits = self.held <= _MAX_HELD_TEXT_BYTES
                 self.texts[path] = data.decode("utf-8-sig", errors="replace") if fits else None
         elif not same:
-            symbols, _, _ = parse_file(path, self.repo.role, data.decode("utf-8-sig", errors="replace"))
-            self._change(path, symbols)
+            from dokimos.codemap import graphql
+
+            self._change(path, graphql.extract(data.decode("utf-8-sig", errors="replace")))
 
     def _tests(self) -> None:
         digests = {p: d for p, d in self.scan.files.items() if p.endswith(_TS_SUFFIXES)}

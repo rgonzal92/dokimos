@@ -31,7 +31,7 @@ def unresolved_report(conn: sqlite3.Connection, cfg: WorkspaceConfig, query: Map
     entries = store.warnings(conn, repos, source, include_targets=query.details)
     if not query.files:
         rows = _breakdown(entries, source)
-        return fence("\n".join(rows), max_lines=len(rows), max_chars=30000)
+        return fence("\n".join(rows), max_lines=len(rows), max_chars=_REPORT_BYTES)
     rows, assets = _file_rows(entries, query)
     heading = f"Source {source} · warnings by file"
     command = f"map unresolved --source {source} --files"
@@ -180,7 +180,7 @@ def sync_report(conn: sqlite3.Connection, cfg: WorkspaceConfig, stats: store.Syn
     lines.append("Top routes by 30-day File Changes")
     lines.append(_history_line(summary.history, refreshed))
     lines.extend(f"{route} {count}" for route, count in summary.top_churn_routes)
-    return fence("\n".join(lines), max_lines=max(1, len(lines)), max_chars=30000)
+    return fence("\n".join(lines), max_lines=max(1, len(lines)), max_chars=_REPORT_BYTES)
 
 
 def _excluded(stats: store.SyncResult, key: str, index: int) -> list[str]:

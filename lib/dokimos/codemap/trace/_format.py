@@ -162,6 +162,11 @@ def _notice_room(cap: int, entries: list[str], *, proof: bool) -> int:
     return cap - reserve - sum(len(x.encode()) + 1 for x in entries)
 
 
+def _clean_line(text: str, fallback: str) -> str:
+    cleaned = evidence_text(text.replace("\n", " ").replace("\r", " "))
+    return fallback if PRIVATE.search(cleaned) else cleaned
+
+
 def format_reply(
     lines: list[str],
     gaps: Iterable[Gap],
@@ -195,9 +200,7 @@ def format_reply(
     if flags:
         entries.append("Status " + ", ".join(flags))
     for index, notice in enumerate(notices):
-        safe_notice = evidence_text(notice.replace("\n", " ").replace("\r", " "))
-        if PRIVATE.search(safe_notice):
-            safe_notice = "Gap: Sensitive detail withheld. Check source."
+        safe_notice = _clean_line(notice, "Gap: Sensitive detail withheld. Check source.")
         if len(safe_notice.encode()) > 400:
             safe_notice = safe_notice.encode()[:390].decode(errors="ignore") + "..."
         notices[index] = safe_notice
@@ -239,9 +242,7 @@ def format_reply(
         entries += lines
     size = 0
     for line in entries:
-        line = evidence_text(line.replace("\n", " ").replace("\r", " "))
-        if PRIVATE.search(line):
-            line = "Sensitive detail withheld. Check source."
+        line = _clean_line(line, "Sensitive detail withheld. Check source.")
         if len(body) >= 53 or size + len(line.encode()) > cap - 180:
             body.append(f"partial: {len(entries) - len(body)} lines omitted. Narrow or expand a citation.")
             break

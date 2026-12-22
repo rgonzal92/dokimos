@@ -11,19 +11,9 @@ from urllib.parse import urlsplit
 
 from ast_grep_py import SgNode, SgRoot
 
+from dokimos.codemap import _addresses as _addr
 from dokimos.codemap import ts
 from dokimos.codemap._addresses import Bindings, Constants, Methods
-from dokimos.codemap._addresses import args as _args
-from dokimos.codemap._addresses import bindings as _bindings
-from dokimos.codemap._addresses import computed as _computed
-from dokimos.codemap._addresses import declared as _constants
-from dokimos.codemap._addresses import destination as _destination
-from dokimos.codemap._addresses import methods as _methods
-from dokimos.codemap._addresses import nested as _nested
-from dokimos.codemap._addresses import nodes as _nodes
-from dokimos.codemap._addresses import page_class as _page_class
-from dokimos.codemap._addresses import quoted as _quoted
-from dokimos.codemap._addresses import scope as _scope
 from dokimos.core.config import load_config
 from dokimos.core.files import regular_file
 from dokimos.core.models import Locator
@@ -59,7 +49,7 @@ def analyze(
 
     @cache
     def methods(path: str) -> Methods:
-        return _methods(*parse(path))
+        return _addr.methods(*parse(path))
 
     for path, prior in specs.items():
 
@@ -119,7 +109,7 @@ class _Test:
         decl = self.constants.get(key, self.constants.get((None, text)))
         if decl and decl.range().end.index < node.range().start.index and (value := decl.field("value")):
             text = value.text()
-        return _destination(text) if destination else _quoted(text)
+        return _addr.destination(text) if destination else _addr.quoted(text)
 
     def navigate(self, page: str, url: str = "") -> None:
         self.bound = {k: v for k, v in self.bound.items() if v[0] != page}
@@ -136,7 +126,7 @@ class _Test:
         decl = self.constants.get((self.block, receiver))
         if decl and (value := decl.field("value")):
             if ctor := value.field("constructor") or value.field("function"):
-                return ctor.text(), (_args(value) or ["page"])[0]
+                return ctor.text(), (_addr.args(value) or ["page"])[0]
         return receiver.removesuffix("(page)"), "page"
 
     def named_navigation(self, page: str, args: list[str], call: SgNode) -> None:
@@ -156,21 +146,21 @@ class _Test:
     def record(self, call: SgNode) -> None:
         receiver, method = _callee(call)
         fn = call.field("function")
-        maker = _page_class(fn.field("object"), self.bindings) if fn else ""
+        maker = _addr.page_class(fn.field("object"), self.bindings) if fn else ""
         name, methods = self.imports.get(maker, ("", {}))
         goto = method == "goto" and self.is_page(receiver)
         label = ""
         if method in methods:
-            args = _nodes(call)
+            args = _addr.nodes(call)
             if args and (args[0].text() == "page" or args[0].text() in self.routes):
                 args.pop(0)
             url = self.literal(args[0].text(), call, destination=True) if args else ""
             if args and not url:
-                url = _nested(args[0], self.block, self.bindings)
+                url = _addr.nested(args[0], self.block, self.bindings)
             bound = (goto or method in _NAVIGATORS) and re.match(r"/|https?://", url)
             if not methods[method] and not bound:
                 label = f"{_safe(name)}.{_safe(method)}"
-        elif goto and _computed(call, self.constants):
+        elif goto and _addr.computed(call, self.constants):
             label = "goto"
         if label:
             self.places[call.range().start.index] = label
@@ -223,7 +213,7 @@ class _Test:
         return source_locator(test_id, role, name, selector, " >> ".join(chain))
 
     def role_name(self, call: SgNode) -> str:
-        if arguments := _nodes(call):
+        if arguments := _addr.nodes(call):
             if (
                 len(arguments) != 2
                 or arguments[1].kind() != "object"
@@ -273,7 +263,7 @@ class _Test:
         scopes = {block, callback}
         for call in calls:
             self.record(call)
-            if _scope(call) not in scopes:
+            if _addr.scope(call) not in scopes:
                 self.routes.clear()
                 self.bound.clear()
                 continue
@@ -283,7 +273,7 @@ class _Test:
                 scopes.add(step)
                 continue
             receiver, method = _callee(call)
-            args = _args(call)
+            args = _addr.args(call)
             if (
                 fn.text() in ("test.skip", "test.fixme")
                 or method == "frameLocator"
@@ -330,7 +320,7 @@ def _skip(block: SgNode) -> str:
     for step in block.find_all(kind="call_expression"):
         fn = step.field("function")
         if fn and fn.text() in ("test.skip", "test.fixme"):
-            arg = (_args(step) or ["true"])[0]
+            arg = (_addr.args(step) or ["true"])[0]
             if arg == "true":
                 return "always"
             if arg != "false":
@@ -349,7 +339,7 @@ def _disabled(call: SgNode) -> bool:
 
 def _cases(calls: list[SgNode], issues: Issues) -> Iterator[tuple[SgNode, SgNode, list[SgNode]]]:
     hooks = [
-        (_scope(c), block)
+        (_addr.scope(c), block)
         for c in calls
         if (fn := c.field("function"))
         and fn.text() in ("test.beforeEach", "beforeEach", "test.beforeAll", "beforeAll")
@@ -379,20 +369,18 @@ def _class_locators(calls: list[SgNode], issues: Issues) -> None:
             issues["unbound locators"][_safe(key.text())] += 1
 
 
-def extract(root: SgNode, imports: Methods, issues: Issues | None = None) -> tuple[store.Seeds, int]:
+def extract(root: SgNode, imports: Methods, issues: Issues) -> tuple[store.Seeds, int]:
     seeds: store.Seeds = []
     skipped = 0
-    constants = _constants(root)
-    bindings = _bindings(root)
+    constants = _addr.declared(root)
+    bindings = _addr.bindings(root)
     calls = root.find_all(kind="call_expression")
-    if issues is None:
-        issues = defaultdict(Counter)
     _class_locators(calls, issues)
     places: dict[int, str] = {}
     for call, block, setups in _cases(calls, issues):
-        args = _args(call)
+        args = _addr.args(call)
         if args:
-            title = _quoted(args[0]) or "[dynamic title]"
+            title = _addr.quoted(args[0]) or "[dynamic title]"
             test = _Test(title, constants, imports, places, call.range().start.line + 1, bindings)
             for setup in setups:
                 test.run(setup)
@@ -413,7 +401,7 @@ def assertions(source: str) -> set[tuple[int, int, str]]:
             fn = call.field("function")
             if (
                 not fn
-                or _scope(call) != block
+                or _addr.scope(call) != block
                 or not re.fullmatch(r"expect\(.+\)\.(?:not\.)?to[A-Z]\w*", fn.text())
             ):
                 continue

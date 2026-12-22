@@ -57,10 +57,15 @@ def prepare(conn: sqlite3.Connection, finding: Finding) -> tuple[str | None, str
     return route, _fingerprint(conn, route, values), msgspec.structs.replace(finding, **values)
 
 
-def add_finding(
-    conn: sqlite3.Connection, finding: Finding, *, batch: str = "", env: ReportEnv = DEFAULT_ENV
+def insert_finding(
+    conn: sqlite3.Connection,
+    route: str | None,
+    fingerprint: str,
+    normalized: Finding,
+    *,
+    batch: str = "",
+    env: ReportEnv = DEFAULT_ENV,
 ) -> str:
-    route, fingerprint, normalized = prepare(conn, finding)
     if batch:
         fingerprint = digest(fingerprint, batch) + ":" + fingerprint
     row = conn.execute(
@@ -87,6 +92,11 @@ def add_finding(
     if row is None:
         raise SettingsError("Finding conflict. Keep this observation separate in the Run Report.")
     return str(row[0])
+
+
+def add_finding(conn: sqlite3.Connection, finding: Finding, *, env: ReportEnv = DEFAULT_ENV) -> str:
+    route, fingerprint, normalized = prepare(conn, finding)
+    return insert_finding(conn, route, fingerprint, normalized, env=env)
 
 
 _FINDINGS = """SELECT f.*, coalesce(p.route_pattern, 'Page unknown') AS route

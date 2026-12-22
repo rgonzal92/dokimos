@@ -78,36 +78,39 @@ class Identities:
 
     def __init__(self, tree: list[Any]) -> None:
         self._rows: dict[str, tuple[int, ...]] = {}
-        self._labels: dict[str, int] = {}
-        self._contents: dict[int, int] = {}
-        self._remaining = 20000
         self._written: set[tuple[int, ...]] = set()
+        labels: dict[str, int] = {}
+        contents: dict[int, int] = {}
+        remaining = 20000
+
+        def visit(node: Any, rows: tuple[int, ...], depth: int) -> int:
+            nonlocal remaining
+            remaining -= 1
+            if depth > 128 or remaining < 0:
+                raise ValueError("Accessible tree too large to verify references. Narrow the page.")
+            if isinstance(node, str):
+                return hash(node)
+            raw, role, position = node.get("ref", ""), node["role"], remaining
+            label = hash((role, node.get("name"), node.get("text")))
+            if role in ("row", "listitem") or role in FIELDS and not rows:
+                rows = (*rows, position)
+            chosen = (
+                [o.get("name") for o in _options(node) if o.get("selected")] if role == "combobox" else []
+            )
+            parts = [visit(child, rows, depth + 1) for child in node.get("children", ())]
+            content = hash((label, tuple(chosen), tuple(parts)))
+            if role in ("row", "listitem"):
+                contents[position] = content
+            if raw:
+                labels[raw], self._rows[raw] = label, rows
+            return content
+
         for node in tree:
-            self._visit(node, (), 0)
-        self._known = {raw: self._fingerprint(raw) for raw in self._labels}
-
-    def _visit(self, node: Any, rows: tuple[int, ...], depth: int) -> int:
-        self._remaining -= 1
-        if depth > 128 or self._remaining < 0:
-            raise ValueError("Accessible tree too large to verify references. Narrow the page.")
-        if isinstance(node, str):
-            return hash(node)
-        raw, role, position = node.get("ref", ""), node["role"], self._remaining
-        label = hash((role, node.get("name"), node.get("text")))
-        if role in ("row", "listitem") or role in FIELDS and not rows:
-            rows = (*rows, position)
-        chosen = [o.get("name") for o in _options(node) if o.get("selected")] if role == "combobox" else []
-        parts = [self._visit(child, rows, depth + 1) for child in node.get("children", ())]
-        content = hash((label, tuple(chosen), tuple(parts)))
-        if role in ("row", "listitem"):
-            self._contents[position] = content
-        if raw:
-            self._labels[raw], self._rows[raw] = label, rows
-        return content
-
-    def _fingerprint(self, raw: str) -> tuple[int, int]:
-        rows = self._rows[raw]
-        return self._labels[raw], self._contents.get(rows[-1], 0) if rows else 0
+            visit(node, (), 0)
+        self._known = {
+            raw: (label, contents.get(self._rows[raw][-1], 0) if self._rows[raw] else 0)
+            for raw, label in labels.items()
+        }
 
     def __contains__(self, raw: str) -> bool:
         return raw in self._known

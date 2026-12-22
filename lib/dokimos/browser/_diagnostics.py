@@ -4,11 +4,11 @@ import re
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, NamedTuple
+from typing import NamedTuple
 from urllib.parse import urlsplit
 
 import msgspec
-from playwright.async_api import Error, Request
+from playwright.async_api import ConsoleMessage, Error, Request
 
 from dokimos.core.sanitize import mask, private
 from dokimos.store.db import fingerprint
@@ -36,7 +36,7 @@ def endpoint(request: Request) -> str:
     return "endpoint " + fingerprint(request.method, url.scheme, url.hostname, url.port, url.path)[:12]
 
 
-def message(text: str) -> str:
+def _message(text: str) -> str:
     if (
         len(text) > 2048
         or re.search(r"\b[A-Z0-9_]{6,}\b", text)
@@ -48,7 +48,7 @@ def message(text: str) -> str:
     return _UNSAFE.sub("[withheld]", " ".join(text.split()))[:200]
 
 
-def label(value: str) -> str:
+def _label(value: str) -> str:
     return (
         value
         if re.fullmatch("[a-zA-Z-]{1,32}", value)
@@ -58,17 +58,17 @@ def label(value: str) -> str:
     )
 
 
-def transport(value: str) -> str:
+def _transport(value: str) -> str:
     return value if re.fullmatch("net::ERR_[A-Z_]{1,60}", value) else "transport failure"
 
 
-def filename(url: str) -> str:
+def _filename(url: str) -> str:
     name = url.split("?")[0].split("#")[0].split("/")[-1]
     stem, _, ext = name.rpartition(".")
-    return label(stem) + "." + ext if ext in ("js", "ts", "jsx", "tsx", "mjs") else ""
+    return _label(stem) + "." + ext if ext in ("js", "ts", "jsx", "tsx", "mjs") else ""
 
 
-def operation(request: Request) -> tuple[str, str]:
+def _operation(request: Request) -> tuple[str, str]:
     from graphql import GraphQLError, OperationDefinitionNode, parse
 
     try:
@@ -85,24 +85,29 @@ def operation(request: Request) -> tuple[str, str]:
             ]
             if len(nodes) == 1:
                 node = nodes[0]
-                return label(node.name.value) if node.name else "anonymous", node.operation.value
-        return label(name) if isinstance(name, str) else "", "unknown"
+                return _label(node.name.value) if node.name else "anonymous", node.operation.value
+        return _label(name) if isinstance(name, str) else "", "unknown"
     except (Error, GraphQLError, ValueError, RecursionError, AttributeError):
         return "", "unknown"
 
 
-def errors(body: Any) -> list[str]:
+def graphql_outcome(body: object) -> tuple[int, str] | None:
     items = body if isinstance(body, list) else [body]
-    result = []
+    count = 0
+    messages: list[str] = []
     for item in items:
-        if not isinstance(item, dict) or not isinstance(item.get("errors"), list):
-            continue
-        for error in item["errors"]:
-            if isinstance(error, dict) and isinstance(error.get("message"), str):
-                result.append(message(error["message"]))
-            if len(result) == 4:
-                return result
-    return result
+        if (
+            not isinstance(item, dict)
+            or (item.get("data") is None and not item.get("errors"))
+            or (item.get("data") is not None and not isinstance(item["data"], dict))
+            or not isinstance(errs := item.get("errors", []), list)
+        ):
+            return None
+        count += len(errs)
+        for error in errs:
+            if len(messages) < 4 and isinstance(error, dict) and isinstance(error.get("message"), str):
+                messages.append(_message(error["message"]))
+    return (count, " | ".join(messages)) if items else None
 
 
 @dataclass
@@ -120,11 +125,24 @@ class Diagnostics:
         self.rows: list[Detail] = []
         self.dropped = self.size = 0
 
-    def add(self, kind: str, at: int, phase: str, **fields: str | int) -> None:
+    def _add(self, kind: str, at: int, phase: str, **fields: str | int) -> None:
         row: Detail = dict(kind=kind, at_ms=at, phase=phase, **fields)
         if kind.startswith("unassigned_"):
             row["window_start_ms"] = self.since
         self._keep(row)
+
+    def page_error(self, kind: str, at: int, phase: str, error: Error) -> None:
+        self._add(kind, at, phase, name=_label(error.name or "Error"), message=_message(error.message))
+
+    def console(self, kind: str, at: int, phase: str, msg: ConsoleMessage) -> None:
+        self._add(
+            kind,
+            at,
+            phase,
+            type=msg.type,
+            message=_message(msg.text),
+            file=_filename(msg.location.get("url", "")),
+        )
 
     def _keep(self, row: Detail) -> None:
         kind = str(row["kind"])
@@ -154,37 +172,23 @@ class Diagnostics:
     def network(
         self, request: Request, at: int, state: RequestState, kind: str, reason: str, detail: str
     ) -> None:
-        path = "/".join(label(s) if s else "" for s in urlsplit(request.url).path.split("/")[:10])
+        path = "/".join(_label(s) if s else "" for s in urlsplit(request.url).path.split("/")[:10])
         row: Detail = dict(
-            method=label(request.method),
-            resource=label(request.resource_type),
+            method=_label(request.method),
+            resource=_label(request.resource_type),
             path=path,
             status=state.status,
             duration_ms=max(0, at - state.started),
             reason=reason,
-            failure=transport(request.failure) if request.failure else "",
+            failure=_transport(request.failure) if request.failure else "",
         )
         if state.graph:
-            row["operation"], row["operation_kind"] = operation(request)
+            row["operation"], row["operation_kind"] = _operation(request)
             row["message"] = detail[:200]
-        self.add(kind, at, state.phase, started_ms=state.started, **row)
+        self._add(kind, at, state.phase, started_ms=state.started, **row)
 
 
 class Drained(NamedTuple):
     errors: tuple[str, ...]
     counts: dict[str, int]
     diagnostics: Diagnostics
-
-
-def graphql_errors(body: object) -> int | None:
-    items = body if isinstance(body, list) else [body]
-    errors = 0
-    for item in items:
-        if not isinstance(item, dict) or (item.get("data") is None and not item.get("errors")):
-            return None
-        if item.get("data") is not None and not isinstance(item["data"], dict):
-            return None
-        if not isinstance(item.get("errors", []), list):
-            return None
-        errors += len(item.get("errors", []))
-    return errors if items else None

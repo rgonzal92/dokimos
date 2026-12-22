@@ -24,7 +24,7 @@ def _at(state: _lookup.LinkState, src: int, line: int) -> str:
     return shown(f"{repo}:{path}:{line}")
 
 
-def reader(state: _lookup.LinkState, route_id: int, item: Input, stops: list[str] | None = None) -> str:
+def _reader(state: _lookup.LinkState, route_id: int, item: Input) -> tuple[str, str]:
     parts = []
     src = route_id
     for _ in range(6):
@@ -44,14 +44,12 @@ def reader(state: _lookup.LinkState, route_id: int, item: Input, stops: list[str
         parts.append(f"{shown(child.name)}.{shown(item.prop)} ({_at(state, src, item.line)})")
         parts.append(readable(use.binding) or "[withheld]")
         if not use.target:
-            return " → ".join(parts) + f" ({_at(state, dst, use.line)})"
+            return " → ".join(parts) + f" ({_at(state, dst, use.line)})", ""
         item, src = use, dst
     else:
         reason = "stopped after 6 components"
-    if stops is not None:
-        target = shown(item.target.rpartition("#")[2] + "." + item.prop)
-        stops.append(f"{reason} for {target} ({_at(state, src, item.line)})")
-    return ""
+    target = shown(item.target.rpartition("#")[2] + "." + item.prop)
+    return "", f"{reason} for {target} ({_at(state, src, item.line)})"
 
 
 def _message(
@@ -127,9 +125,9 @@ def link(state: _lookup.LinkState) -> Iterator[tuple[int, int, str]]:
             continue
         for item in route.inputs:
             for producer, start in _sources(state, idx, item, servers.get(state.files[idx][0])).items():
-                stops: list[str] = []
-                if not (proof := reader(state, idx, item, stops)):
-                    message = f"unresolved input at {_at(state, idx, item.line)} — {stops[0]}"
+                proof, stop = _reader(state, idx, item)
+                if not proof:
+                    message = f"unresolved input at {_at(state, idx, item.line)} — {stop}"
                     state.links[idx].issues.append(message)
                     gaps.setdefault(producer, []).append(message)
                     continue

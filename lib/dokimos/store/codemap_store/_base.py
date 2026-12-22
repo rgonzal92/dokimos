@@ -85,12 +85,13 @@ def write_meta_json(conn: sqlite3.Connection, key: str, value: object) -> None:
 
 
 def load_links(conn: sqlite3.Connection, keys: set[int]) -> dict[int, Links]:
+    wanted = ids(keys)
     sql = "SELECT key,value FROM meta WHERE key IN (SELECT 'source:links:'||value FROM json_each(?))"
     links = {
-        int(k.split(":")[-1]): msgspec.json.decode(v, type=Links) for k, v in conn.execute(sql, (ids(keys),))
+        int(k.split(":")[-1]): msgspec.json.decode(v, type=Links) for k, v in conn.execute(sql, (wanted,))
     }
     sql = "SELECT value FROM meta WHERE key IN (SELECT 'source:ambiguous:'||value FROM json_each(?))"
-    for (idx,) in conn.execute(sql, (ids(keys),)):
+    for (idx,) in conn.execute(sql, (wanted,)):
         links.setdefault(int(idx), Links()).issues.append("ambiguous control")
     return links
 
@@ -132,24 +133,20 @@ def api_callers(
     return lines
 
 
-def selected(groups: Links, unavailable: Set[int]) -> tuple[set[int], set[int], set[int], bool]:
+def selected(groups: Links, unavailable: Set[int]) -> tuple[set[int], set[int], bool]:
     accepted: set[int] = set()
-    leads: set[int] = set()
     rejected: set[int] = set()
     for group in groups.resolvers.values():
-        marked = {k for k, v in group.items() if v == "marked"}
-        possible = marked or {k for k, v in group.items() if v == "fallback"}
+        possible = {k for k, v in group.items() if v == "marked"}
         if len(possible) != 1 or not unavailable.isdisjoint(group):
             possible = set()
         accepted.update(possible)
-        if not marked:
-            leads.update(possible)
         rejected.update(group.keys() - possible)
     removed = rejected - accepted
     unverified = bool(
         removed and any(not accepted.intersection(group) for group in groups.resolvers.values())
     )
-    return accepted, leads, removed, unverified
+    return accepted, removed, unverified
 
 
 def target_label(path: str, ref: str) -> str:

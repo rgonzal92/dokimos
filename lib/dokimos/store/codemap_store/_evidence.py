@@ -420,13 +420,7 @@ def read_entries(
         except (OSError, ValueError):
             gaps[_STALE_GAP] = None
             continue
-        if (
-            source
-            and not conn.execute(
-                "SELECT 1 FROM indexed_files WHERE repo_id=? AND rel_path=? AND blake3_hash=?",
-                (spec.source_repo, entry.fact.source, entry.fact.digest),
-            ).fetchone()
-        ):
+        if source and db.source_digest(conn, spec.source_repo, entry.fact.source) != entry.fact.digest:
             gaps[_STALE_GAP] = None
             continue
         if identity(spec, entry.fact, roots[spec.repo], source, env) != entry.grant:

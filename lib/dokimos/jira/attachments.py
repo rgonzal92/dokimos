@@ -1,15 +1,13 @@
 """Keep unanswered attachment questions visible when only Jira metadata is available."""
 
-import hashlib
 import re
 
 import msgspec
 
 from dokimos.core.config import Jira
-from dokimos.core.files import read_allowlist
 from dokimos.core.sanitize import fence
 
-from ._criteria import origin
+from ._criteria import has_grant, jira_allowlist, origin
 from .client import Runner, _call, ticket_key
 
 _MANUAL = "still, excerpt or timestamped description"
@@ -44,21 +42,16 @@ def attachment_gap(
         reason = "Supply a numeric attachment ID."
     elif not site or not re.fullmatch(r"https://[a-z0-9.-]+", site):
         reason = "Supply the approved HTTPS Jira site."
-    elif 0 < len(key) <= 100 and key.partition("-")[0] == project and _enabled(site, project):
+    elif (
+        0 < len(key) <= 100
+        and key.partition("-")[0] == project
+        and has_grant(jira_allowlist(), site, project, "attachments")
+    ):
         reason, follow_up = _lookup(jira, key, site, ident, run)
     return (
         f"Gap. {reason} The Guard limits this check to metadata only. Continue independent checks. "
         f"At the end ask for the smallest relevant {follow_up}.\n{fence(question)}"
     )
-
-
-def _enabled(site: str, project: str) -> bool:
-    try:
-        grants = read_allowlist("jira.allow")
-    except (ValueError, OSError):
-        return False
-    grant = f"jira {site} {project} attachments"
-    return hashlib.sha256(grant.encode()).hexdigest() in grants
 
 
 def _lookup(jira: Jira, key: str, site: str, ident: str, run: Runner | None) -> tuple[str, str]:

@@ -112,7 +112,7 @@ def warnings(
     counts: Counter[tuple[int, str, str, str, str]] = Counter()
     targets: dict[tuple[int, str, str, str, str], list[str]] = {}
 
-    def add(repo: str, path: str, kind: str, reason: str, target: str = "") -> None:
+    def add(repo: str, path: str, kind: str, reason: str, target: str) -> None:
         if repo not in order:
             raise ValueError("Unknown warning source")
         if source is not None and source != order[repo]:

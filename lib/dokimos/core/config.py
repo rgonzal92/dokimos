@@ -13,6 +13,7 @@ from dokimos.core import SettingsError
 from dokimos.core.files import regular_file, safe_file
 
 _SIGN_IN_PATH = re.compile(r"/(?:log[-_]?out|sign[-_]?out|login|sign[-_]?in)(?:/|$)", re.I)
+_ROUTE_PATH = re.compile(r"/[^?#\s]*")
 _HOST_CONFLICT = "Keep auth_hosts separate from base_url and allowed_hosts"
 
 
@@ -29,7 +30,7 @@ class App(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     graphql_paths: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        if any(not re.fullmatch(r"/[^?#\s]*", path) for path in self.graphql_paths):
+        if any(not _ROUTE_PATH.fullmatch(path) for path in self.graphql_paths):
             raise ValueError("Expected a GraphQL path")
         for address in (self.base_url, *self.allowed_hosts, *self.auth_hosts):
             if re.search(r"[\s\\@?#]", address):
@@ -103,7 +104,7 @@ class CountedControl(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     intent: str
 
     def __post_init__(self) -> None:
-        if not re.fullmatch(r"/[^?#\s]*", self.route) or not self.intent.strip():
+        if not _ROUTE_PATH.fullmatch(self.route) or not self.intent.strip():
             raise ValueError("Expected a route and intent")
 
 
@@ -122,7 +123,7 @@ class FieldRule(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
         if self.error_slot is not None:
             ids.append(self.error_slot)
         if (
-            not re.fullmatch(r"/[^?#\s]*", self.route)
+            not _ROUTE_PATH.fullmatch(self.route)
             or self.frame_origin != f"{origin.scheme}://{origin.netloc}"
             or not origin.hostname
             or self.position < 1
@@ -171,13 +172,12 @@ class MapSettings(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
 
     def changed_limits(self) -> str:
         """List the discovery limits that differ from their defaults, for planning skills to follow."""
-        limits = {
-            "discovery_lookups": self.discovery_lookups,
-            "discovery_excerpts": self.discovery_excerpts,
-            "discovery_excerpt_lines": self.discovery_excerpt_lines,
-        }
-        defaults = {f.name: f.default for f in msgspec.structs.fields(self)}
-        return "".join(f" {name}={n}" for name, n in limits.items() if n != defaults[name])
+        limits = (
+            ("discovery_lookups", self.discovery_lookups, 5),
+            ("discovery_excerpts", self.discovery_excerpts, 3),
+            ("discovery_excerpt_lines", self.discovery_excerpt_lines, 40),
+        )
+        return "".join(f" {name}={value}" for name, value, default in limits if value != default)
 
 
 class WorkspaceConfig(msgspec.Struct, frozen=True, forbid_unknown_fields=True):

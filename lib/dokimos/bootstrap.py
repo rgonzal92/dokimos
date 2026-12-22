@@ -217,10 +217,6 @@ def select(data: Path, project: Path, mode: str, lock: str) -> str:
             continue
     unsafe = False
     for folder in dict.fromkeys(candidates):
-        if folder.is_symlink():
-            raise ValueError("Linked runtime")
-        if not folder.exists():
-            continue
         try:
             abi = verify(folder, project, record["packages"])
         except PermissionError:

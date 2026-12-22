@@ -7,7 +7,7 @@ import os
 import secrets
 import stat
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -59,7 +59,7 @@ class _Investigation(msgspec.Struct):
     seen: dict[str, tuple[int, str]] = {}
 
 
-def _read(state: _Investigation, key: str, jira: Jira, clock: Callable[[], float] = time.monotonic) -> str:
+def _read(state: _Investigation, key: str, jira: Jira) -> str:
     if key in state.seen:
         raise SettingsError("Gap. Already checked this ticket. Reuse the earlier evidence.")
     depth = state.eligible.get(key, 3)
@@ -70,10 +70,10 @@ def _read(state: _Investigation, key: str, jira: Jira, clock: Callable[[], float
         raise SettingsError("Gap. No time left for a ticket and its older comments.")
     state.seen[key] = (0, "")
     state.remaining -= 1
-    start = clock()
+    start = time.monotonic()
     bounded = msgspec.structs.replace(jira, ticket_timeout_seconds=timeout)
     ticket = read_ticket(key, bounded, full=True, site=state.site)
-    state.seconds -= clock() - start
+    state.seconds -= time.monotonic() - start
     if ticket.failed:
         raise SettingsError("Gap. Jira read failed or access denied. Leave this ticket unresolved.")
     if not ticket.site or len(ticket.site) > 261 or state.site and ticket.site != state.site:
@@ -129,15 +129,13 @@ def _sessions(now: float) -> Iterator[dict[str, _Investigation]]:
             file.truncate()
 
 
-def _investigate(
-    key: str, jira: Jira, args: argparse.Namespace, clock: Callable[[], float] = time.time
-) -> int:
+def _investigate(key: str, jira: Jira, args: argparse.Namespace) -> int:
     if args.paste is not None or not (args.question or "").strip() or len(key) > 80:
         raise SettingsError("Gap. Supply one live issue and a question.")
     if args.after is None and (args.done or args.page != 1):
         raise SettingsError("Gap. Use --after to continue or finish a question.")
     question = hashlib.sha256(msgspec.json.encode((args.question, jira))).hexdigest()
-    now = clock()
+    now = time.time()
     with _sessions(now) as active:
         if args.after is None:
             if len(active) >= 4:
@@ -161,7 +159,22 @@ def _investigate(
     return 0
 
 
-def show(key: str, jira: Jira, args: argparse.Namespace) -> int:
+def run(args: argparse.Namespace, jira: Jira) -> int:
+    from dokimos.jira.client import ticket_key
+
+    if args.attachment is not None or args.site is not None:
+        from dokimos.jira.attachments import attachment_gap
+
+        if args.paste is not None or args.page is not None or args.after is not None or args.done:
+            print("Gap. Use attachment mode alone. No Jira access. Continue independent checks.")
+        else:
+            print(attachment_gap(jira, args.key, args.site, args.attachment, args.question))
+        return 0
+    if args.page is None:
+        args.page = 1
+    key = ticket_key(args.key, jira)
+    if not key or args.page < 1:
+        raise SettingsError("Supply a ticket key and a positive page number.")
     if args.question is not None or args.after is not None or args.done:
         return _investigate(key, jira, args)
     ticket = read_ticket(key, jira, args.paste, full=True)

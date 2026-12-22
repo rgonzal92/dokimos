@@ -16,6 +16,7 @@ from dokimos.core.sanitize import mask
 from ._criteria import Criterion, _subject, extract, flatten, origin
 
 type Runner = Callable[[list[str], int], subprocess.CompletedProcess[str]]
+TICKET_KEY = re.compile(r"[A-Z][A-Z0-9_]*-[0-9]+")
 
 
 class Ticket(NamedTuple):
@@ -43,7 +44,8 @@ def ticket_key(target: str, jira: Jira) -> str:
         if not jira.project_key:
             raise ValueError("Set jira.project_key or supply the full key.")
         target = f"{jira.project_key}-{target}"
-    return target.upper() if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*-\d+", target) else ""
+    upper = target.upper()
+    return upper if TICKET_KEY.fullmatch(upper) else ""
 
 
 def _links(links: object) -> dict[str, str]:
@@ -53,7 +55,7 @@ def _links(links: object) -> dict[str, str]:
         if isinstance(issue, dict) and isinstance(key := issue.get("key"), str):
             fields = issue.get("fields", issue)
             title = flatten(fields.get("summary")) if isinstance(fields, dict) else ""
-            if re.fullmatch(r"[A-Z][A-Z0-9_]*-[0-9]+", key):
+            if TICKET_KEY.fullmatch(key):
                 titles[key] = mask(f"{key} {title}".strip())
     return titles
 
@@ -195,7 +197,7 @@ def read_ticket(
     if paste is not None:
         data = read_regular(Path(paste.removeprefix("@")), private=False, limit=8 * 1024 * 1024)
         return _parse(data.decode(), jira, full=full)[0]
-    if re.fullmatch(r"[A-Z][A-Z0-9_]*-\d+", key):
+    if TICKET_KEY.fullmatch(key):
         extra = "," + jira.acceptance_criteria_field if jira.acceptance_criteria_field else ""
         if full:
             extra += ",issuelinks"

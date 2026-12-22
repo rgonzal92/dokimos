@@ -9,7 +9,7 @@ import msgspec
 
 from dokimos.core.config import WorkspaceConfig
 from dokimos.core.sanitize import evidence_text, mask
-from dokimos.jira.client import Ticket
+from dokimos.jira.client import TICKET_KEY, Ticket
 from dokimos.store import codemap_store as store
 from dokimos.store.findings import finding_route, open_findings_for_page
 from dokimos.store.navigation import TEST_PREVIEW, Spec, existing_tests, page_hints
@@ -136,7 +136,7 @@ def _rank_tests(
     indexed: list[tuple[int, list[Spec]]], summary: str, details: str, impact: store.Impact
 ) -> list[tuple[int, Spec]]:
     ignored = STOPWORDS | {"show", "change", "check", "find"}
-    terms = store.words(re.sub(r"\b[A-Z][A-Z0-9_]*-\d+\b", "", summary)) - ignored
+    terms = store.words(re.sub(rf"\b{TICKET_KEY.pattern}\b", "", summary)) - ignored
     context = store.words(details) - ignored - terms
     candidates = [
         (i, spec, store.words(spec.title))

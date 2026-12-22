@@ -48,24 +48,10 @@ class Module(msgspec.Struct, omit_defaults=True):
 
     def same_interface(self, other: "Module") -> bool:
         return (
-            self.imports == other.imports
-            and self.exports == other.exports
-            and self.stars == other.stars
-            and self.wrapped == other.wrapped
-            and self.wrapper == other.wrapper
-            and self.unknown_default == other.unknown_default
-            and self.unsupported_instance == other.unsupported_instance
-            and self.fields == other.fields
-            and self.types == other.types
-            and self.uncertain == other.uncertain
-            and self.declarations == other.declarations
-            and self.incomplete == other.incomplete
-            and self.hooks == other.hooks
-            and self.bases == other.bases
-            and self.routes == other.routes
-            and self.documents == other.documents
-            and self.lazy == other.lazy
-            and self.dynamic == other.dynamic
+            msgspec.structs.replace(
+                self, signature=other.signature, aliases=other.aliases, errors=other.errors
+            )
+            == other
         )
 
 

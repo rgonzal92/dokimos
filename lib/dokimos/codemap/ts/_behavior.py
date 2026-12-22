@@ -12,7 +12,6 @@ IDENT = re.compile(r"[A-Za-z_][\w.]{0,79}")
 _MEMBER = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+", re.ASCII)
 _SMALL_NUM = re.compile(r"\d{1,4}")
 _SETTER = re.compile(r"set[A-Z]\w*")
-_EVENT_ATTR = re.compile(r"on[A-Z]\w*=")
 _STOP_KINDS = frozenset(
     "arrow_function function_expression function_declaration method_definition "
     "generator_function generator_function_declaration class_declaration".split()
@@ -27,7 +26,6 @@ _OPAQUE_KINDS = frozenset(
     "switch_case switch_default for_statement for_in_statement "
     "do_statement while_statement catch_clause".split()
 )
-_OWNER_KINDS = frozenset({"function_declaration", "class_declaration", "variable_declarator"})
 _STORAGE = {prefix + name for prefix in ("", "window.") for name in WEB_STORAGE}
 STORAGE_READ = {f"{name}.getItem" for name in _STORAGE}
 STORAGE_WRITE = {f"{name}.setItem" for name in _STORAGE}
@@ -42,8 +40,6 @@ READ = STORAGE_READ | {
 WRITE = STORAGE_WRITE | {"writeSetting", "setSetting", "settings.set"}
 _EQUALITY = {"==", "===", "!=", "!=="}
 OPS = {"&&", "||", "??", "==", "===", "!=", "!==", ">", "<", "<=", ">="}
-
-type _BlockCache = dict[int, dict[tuple[int, int], tuple[tuple[str, ...], frozenset[str]]]]
 
 
 def identifier(text: str) -> str:
@@ -187,45 +183,32 @@ def block_exit_step(sibling: SgNode, acc_parts: list[str], acc_members: set[str]
         acc_parts.append("?" if all(exits) else f"!({cond})" if exits[0] else cond)
 
 
-def _block_prefixes(block: SgNode) -> dict[tuple[int, int], tuple[tuple[str, ...], frozenset[str]]]:
-    prefixes: dict[tuple[int, int], tuple[tuple[str, ...], frozenset[str]]] = {}
-    acc_parts: list[str] = []
-    acc_members: set[str] = set()
+def _prior_exits(block: SgNode, target: SgNode) -> list[str]:
+    prior: list[str] = []
     for sibling in block.children():
-        span = sibling.range()
-        prefixes[span.start.index, span.end.index] = (tuple(acc_parts), frozenset(acc_members))
-        block_exit_step(sibling, acc_parts, acc_members)
-    return prefixes
+        if sibling == target:
+            break
+        block_exit_step(sibling, prior, set())
+    return prior
 
 
-def conditions(
-    node: SgNode, owner: SgNode | None, members: set[str], blocks: _BlockCache | None = None
-) -> str:
-    parts = []
+def conditions(node: SgNode, owner: SgNode | None) -> str:
+    parts: list[str] = []
     for parent in node.ancestors():
         if parent == owner:
             break
         kind = parent.kind()
         if kind in {"ternary_expression", "if_statement"}:
             if node in (parent.field("consequence"), parent.field("alternative")):
-                cond = expression(parent.field("condition"), members=members)
+                cond = expression(parent.field("condition"))
                 parts.append(cond if node == parent.field("consequence") else f"!({cond})")
         elif kind == "binary_expression" and node == parent.field("right"):
             operator = parent.field("operator")
             if operator and operator.text() in {"&&", "||", "??"}:
-                left = expression(parent.field("left"), members=members)
+                left = expression(parent.field("left"))
                 parts.append({"&&": left, "||": f"!({left})", "??": f"nullish({left})"}[operator.text()])
         elif kind == "statement_block":
-            key_idx = parent.range().start.index
-            prefixes = blocks.get(key_idx) if blocks is not None else None
-            if prefixes is None:
-                prefixes = _block_prefixes(parent)
-                if blocks is not None:
-                    blocks[key_idx] = prefixes
-            span = node.range()
-            prior_parts, prior_members = prefixes[span.start.index, span.end.index]
-            parts.extend(prior_parts)
-            members.update(prior_members)
+            parts.extend(_prior_exits(parent, node))
         elif kind in _OPAQUE_KINDS:
             parts.append("?")
         node = parent
@@ -414,7 +397,7 @@ def forwarding_route(fn: SgNode) -> tuple[str, str] | None:
                 and not PRIVATE.search(target.text())
             ):
                 redirect = target.text()[1:-1]
-    return conditions(targets[0], render, set()), redirect
+    return conditions(targets[0], render), redirect
 
 
 def _route_path(node: SgNode, path: str, wrappers: dict[str, tuple[str, str]]) -> str:
@@ -461,7 +444,7 @@ def route_info(
         ),
         None,
     )
-    when = conditions(node, scope, set())
+    when = conditions(node, scope)
     note = ""
     if wrapper:
         when = " && ".join(filter(None, (when, wrapper[0])))

@@ -5,7 +5,6 @@ When a name moves, change its path here. When vulture stops reporting it, delete
 msgspec fields, sqlite3 row_factory, the GraphQL visitor and signal handler arguments are false positives.
 """
 
-_.enter_fragment_spread  # unused method (lib/dokimos/codemap/graphql.py)
 editable  # unused variable (lib/dokimos/core/models.py)
 min_present  # unused variable (lib/dokimos/core/models.py)
 max_present  # unused variable (lib/dokimos/core/models.py)
