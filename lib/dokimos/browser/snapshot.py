@@ -11,7 +11,7 @@ from playwright.async_api import ElementHandle, Error, Frame, JSHandle, Locator,
 from dokimos.browser._act import validate_find
 from dokimos.browser._discovery import Discovery, panel
 from dokimos.browser._field_state import FILL_PROBE, FieldPin
-from dokimos.browser._refs import FIELDS, Identities, absence, listed
+from dokimos.browser._refs import FIELDS, Identities, absence, ref_hint
 from dokimos.core.config import FieldRule
 from dokimos.core.models import (
     REF_TOKEN,
@@ -27,6 +27,7 @@ from dokimos.core.models import Snapshot as SnapshotRequest
 from dokimos.core.sanitize import PRIVATE, evidence_text, fence, mask, private
 
 _PASSIVE = ("wait", "check", "field_state")
+_ENTRY = {*_PASSIVE, "fill", "select"}
 
 
 class _Token(NamedTuple):
@@ -57,7 +58,7 @@ class Snapshot:
         self._frames: dict[str, str] = {}
         self._rows: list[str] = []
         self._cursors: dict[str, int] = {}
-        self._cancelled: dict[str, int] = {}
+        self._cancelled: set[str] = set()
         self._generation, self._previous, self._reason = "", "", "unknown"
         self._navigated_since_snapshot = False
         self._documents: dict[Frame, JSHandle] = {}
@@ -150,8 +151,9 @@ class Snapshot:
         finally:
             await element.dispose()
 
-    async def accept_entry(self, target: Locator) -> None:
-        await self._identity.accept(self.page, target)
+    async def enter(self, target: str, value: str, write: Callable[[], Awaitable[str | None]]) -> None:
+        raw = split_ref(target)[1] if target in self._refs else ""
+        await self._identity.enter(self.page, raw, value, write)
 
     async def check_fill(self, target: Locator, check: str) -> bool:
         with suppress(Error):
@@ -187,8 +189,8 @@ class Snapshot:
             return "frame"
         return "subtree" if scope else "main page"
 
-    def listed(self, role: str, name: str) -> str:
-        return listed({ref: t.label for ref, t in self._refs.items() if t.role == role}, name)
+    def ref_hint(self, role: str, name: str) -> str:
+        return ref_hint({ref: t.label for ref, t in self._refs.items() if t.role == role}, name)
 
     def _cancel_cursors(self) -> None:
         self._cancelled.update(self._cursors)
@@ -208,9 +210,8 @@ class Snapshot:
         if self._generation:
             self._previous, self._reason = self._generation, reason
             self._generation = ""
-        for box in (self._delivered, self._tokens, self._rows, self._refs, self._frames):
+        for box in (self._delivered, self._tokens, self._rows, self._refs, self._frames, self._cursors):
             box.clear()
-        self._cursors.clear()
         self._cancelled.clear()
 
     def _release_pin(self) -> None:
@@ -232,10 +233,11 @@ class Snapshot:
         if self._cleanup:
             await asyncio.gather(*self._cleanup)
 
-    def _invalid(self, token: str, *, cursor: bool = False) -> ValueError:
+    def _invalid(self, token: str, *, cursor: bool = False, reason: str = "") -> ValueError:
         generation = split_ref(token)[0]
         current = generation == self._generation and bool(generation)
-        reason = self._reason if generation and generation == self._previous else "unknown"
+        known = bool(generation) and generation == self._previous
+        reason = reason or (self._reason if known else "unknown")
         if cursor:
             if current:
                 reason = "cancelled by action" if token in self._cancelled else "never issued"
@@ -255,8 +257,7 @@ class Snapshot:
         return cmd
 
     async def validate(self, steps: list[MacroStep], scope: str | None = None) -> None:
-        required = set()
-        optional: set[str] = set()
+        required, optional = set[str](), set[str]()
         if scope is not None:
             self.root(scope)
             required.add(scope)
@@ -271,20 +272,19 @@ class Snapshot:
             if step.op not in ("goto", "eval", "field_state") and self.resolve_ref(target, sub):
                 (optional if absence(step) else required).add(target)
         if required or optional:
-            await self._verify(required, optional)
+            acting = {ref for step in steps if step.op not in _ENTRY for ref in (step.target, step.scope)}
+            await self._verify(required, optional, acting)
 
-    async def _verify(self, required: set[str], optional: set[str]) -> None:
+    async def _verify(self, required: set[str], optional: set[str], acting: set[Any]) -> None:
         live = Identities(await self.page.aria_snapshot_json(mode="ai"))
         await self.check_documents()
         for ref in required | optional:
             raw = self._frames.get(ref, split_ref(ref)[1])
             if ref not in self._frames and ref not in self._refs:
                 raise self._invalid(ref)
-            seen = live.get(raw)
-            if (seen or ref in required) and (not seen or seen != self._identity.get(raw)):
-                raise ValueError(
-                    f"Stale reference (changed). Current snapshot={self._generation}. Take a new snapshot."
-                )
+            wanted = raw in live or ref in required
+            if wanted and (reason := self._identity.stale(raw, live, acting=ref in acting)):
+                raise self._invalid("", reason=reason)
 
     def main_ref(self, target: str) -> bool:
         return target in self._refs and split_ref(target)[1].startswith("e")

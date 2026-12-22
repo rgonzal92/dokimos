@@ -3867,7 +3867,7 @@ async def test_batch_rejects_stale_and_recycled_refs_before_click(app: Harness) 
     assert await app.page.evaluate("hits") == 0
 
 
-ENTRY = """<input aria-label="Start" value="{start}" onblur="this.value = this.value.replace(/^9$/, '09')">
+ENTRY = """<input aria-label="Start" value="{start}">
     <input aria-label="End"><select aria-label="Kind"><option>Late</option><option>Early</option></select>
     <button onclick="hits++">Save</button>"""
 ENTRY_FORMS = dict(
@@ -3897,18 +3897,22 @@ async def test_own_entries_keep_the_refs_of_their_row(app: Harness, form: str, s
     first = await app.act([Step("fill", refs["Start"], "9"), Step("wait", refs["Start"])])
     assert first.ok, first
     steps = [Step("fill", refs["End"], "17"), Step("select", refs["Kind"], "Early")]
-    result = await app.act([*steps, Step("wait", refs["Start"]), Step("click", refs["Save"])])
+    result = await app.act([*steps, Step("wait", refs["Start"]), Step("wait", refs["Save"])])
     assert result.ok, result
     frame = app.page.frames[-1]
-    assert await frame.evaluate("hits") == 1 and await frame.get_by_label("Start").input_value() == "09"
+    assert await frame.get_by_label("Start").input_value() == "9"
+    old = await app.act([Step("click", refs["Save"])]) if form != "plain" else None
+    assert not old or "row was just filled" in str(old.error)
+    assert (await app.act([Step("click", ref(await app.snapshot(), "button Save"))])).ok
+    assert await frame.evaluate("hits") == 1
 
 
-async def test_an_entry_through_a_selector_keeps_the_refs_of_its_row(app: Harness) -> None:
+async def test_an_entry_through_a_selector_leaves_its_row_stale(app: Harness) -> None:
     await entry_form(app, "cells")
     tree = await app.snapshot()
     fill = Step("fill", "role:textbox:Start", "9", scope=frame_scopes(tree)[0])
     result = await app.act([fill, Step("click", ref(tree, "button Save"))])
-    assert result.ok, result
+    assert result.steps_completed == 1 and "Stale reference" in str(result.error)
 
 
 RECYCLED = dict(
@@ -3931,9 +3935,38 @@ async def test_a_recycled_row_is_refused_even_when_only_a_field_differs(
     frame = app.page.frames[-1]
     await frame.evaluate(RECYCLED[change])
     for target in dict(filled=("Save", "Start"), replaced=("Start",)).get(change, ("Save",)):
-        stale = await app.act([Step("click", refs[target])])
-        assert "Stale reference" in str(stale.error) and stale.steps_completed == 0
+        for op in ("click", "wait"):
+            stale = await app.act([msgspec.convert(dict(op=op, target=refs[target]), Step)])
+            assert "Stale reference (changed)" in str(stale.error) and stale.steps_completed == 0
     assert await frame.evaluate("hits") == 0
+
+
+async def test_a_cancelled_entry_keeps_the_record_locked(
+    app: Harness, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The page stalls right after the fill, so the read that follows it is still waiting."""
+    from test_report import issue, record, start
+
+    run = "cancelled-entry"
+    assert record(start(), run) == 0
+    refs = await entry_form(app, "cells")
+    entry = app.page.frames[-1].get_by_label("Start")
+    await entry.evaluate("""el => { el.oninput = () => setTimeout(() => {
+        console.info('stalled');
+        for (const end = performance.now() + 1500; performance.now() < end;);
+    }); }""")
+    # Fill checks skip a value over 1,000 characters.
+    value = "9" * 1001
+    async with app.page.expect_console_message(lambda message: message.text == "stalled"):
+        fill = Step("fill", refs["Start"], value)
+        call = asyncio.create_task(app.act([fill], run_id=issue(capsys, run=run)))
+    await asyncio.sleep(0.2)
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    assert await entry.input_value() == value
+    assert record(dict(kind="batch", case="C0", attempt=1, revision="abc", record="item1"), run) == 1
+    assert "Record locked by an uncertain action" in capsys.readouterr().err
 
 
 async def test_a_new_snapshot_ends_the_allowance_for_an_earlier_entry(app: Harness) -> None:
@@ -3947,6 +3980,92 @@ async def test_a_new_snapshot_ends_the_allowance_for_an_earlier_entry(app: Harne
     stale = await app.act([Step("click", save)])
     assert "Stale reference" in str(stale.error) and stale.steps_completed == 0
     assert await frame.evaluate("hits") == 0
+
+
+RECORDS = """<input aria-label="Search" type="search"><table><tbody></tbody></table><script>
+    var sent = [], order = {records}, resort = {resort}, typed = {typed};
+    const body = document.querySelector('tbody');
+    const show = () => order.forEach((record, i) => {{
+        const row = body.rows[i], entry = row.querySelector('input,select');
+        if (record.label) row.setAttribute('aria-label', record.label);
+        row.cells[0].textContent = record.hidden || '';
+        if (!typed) entry.value = record.name;
+    }});
+    order.forEach((_, i) => {{
+        const row = body.insertRow();
+        row.innerHTML = '<td hidden></td><td>{entry}</td><td><button>Send</button></td>';
+        row.querySelector('button').onclick = () => sent.push(order[i].id);
+        const entry = row.querySelector('input,select');
+        entry.value = order[i].name;
+        entry.oninput = () => {{ order[i].name = entry.value; resort(show); }};
+    }});
+    show();
+</script>"""
+NAME_FIELD = '<input aria-label="Name">'
+NAME_SELECT = """<select aria-label="Name"><option>Alpha</option><option>Bravo</option>
+    <option>Zulu</option></select>""".replace("\n", "")
+NOW = "show => { order.reverse(); show(); }"
+LATER = "show => setTimeout(() => { order.reverse(); show(); }, 150)"
+HIDDEN = [dict(id=n, name=n, hidden="Hidden " + n) for n in ("Alpha", "Bravo")]
+PLAIN = [dict(id=n, name=n) for n in ("Alpha", "Bravo")]
+LABELS = [dict(id=n, name=n, label="Record " + n) for n in ("Alpha", "Bravo")]
+
+
+@pytest.mark.parametrize("one_batch", [True, False], ids=["one-batch", "two-calls"])
+@pytest.mark.parametrize(
+    ("records", "resort", "value", "options"),
+    [
+        pytest.param(PLAIN, NOW, "Zulu", {}, id="same-rows"),
+        pytest.param([dict(r, name="Same") for r in LABELS], NOW, "Zulu", {}, id="labelled-rows"),
+        pytest.param(PLAIN, LATER, "Zulu", dict(search=True), id="later-then-search"),
+        pytest.param(PLAIN, LATER, "Zulu", {}, id="later"),
+        pytest.param(PLAIN, NOW, "Bravo", {}, id="equal-values"),
+        pytest.param(PLAIN, LATER, "Bravo", {}, id="equal-values-later"),
+        pytest.param(LABELS, NOW, "Bravo", {}, id="label-repeats-the-value"),
+        pytest.param(PLAIN, NOW, "Zulu", dict(entry=NAME_SELECT), id="select"),
+        pytest.param(PLAIN, NOW, "Bravo", dict(entry=NAME_SELECT), id="select-equal-values"),
+        pytest.param(LABELS, NOW, "Bravo", dict(entry=NAME_SELECT), id="select-label-repeats-the-value"),
+        pytest.param(HIDDEN, NOW, "Zulu", dict(typed=True), id="hidden-text"),
+        pytest.param(HIDDEN, LATER, "Zulu", dict(typed=True), id="hidden-text-later"),
+    ],
+)
+async def test_a_row_re_sorted_by_its_own_entry_never_sends_another_record(
+    app: Harness,
+    records: list[dict[str, str]],
+    resort: str,
+    value: str,
+    options: dict[str, Any],
+    one_batch: bool,
+) -> None:
+    assert (await app.act([HOME])).ok
+    entry = str(options.get("entry", NAME_FIELD))
+    await app.page.set_content(
+        RECORDS.format(
+            records=msgspec.json.encode(records).decode(),
+            resort=resort,
+            typed=str("typed" in options).lower(),
+            entry=" ".join(entry.split()),
+        )
+    )
+    tree = await app.snapshot()
+    names = re.findall(r"(s\d+:e\d+) (?:textbox|combobox) Name", long_refs(tree))
+    sends = re.findall(r"(s\d+:e\d+) button Send", long_refs(tree))
+    steps = [Step("select" if entry == NAME_SELECT else "fill", names[0], value)]
+    if resort == LATER:
+        steps.append(Step("eval", value="new Promise(done => setTimeout(() => done(0), 300))"))
+    if "search" in options:
+        steps.append(Step("fill", ref(tree, "searchbox Search"), "x"))
+    click = Step("click", sends[0])
+    if one_batch:
+        result = await app.act([*steps, click])
+    else:
+        assert (await app.act(steps)).ok
+        if "typed" not in options:
+            again = await app.act([Step("wait", names[0])])
+            assert "Stale reference" in str(again.error)
+        result = await app.act([click])
+    assert await app.page.evaluate("sent") == []
+    assert "Stale reference" in str(result.error)
 
 
 async def test_recycled_nested_row_cannot_reuse_an_unscoped_intent(app: Harness) -> None:
