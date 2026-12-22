@@ -49,7 +49,8 @@ ASK_FIRST = ASK + " Record prerequisites."
 _TYPES = {
     "steps": STEPS,
     "mode": MAP_MODES,
-    **dict.fromkeys(("max_lines", "page", "top", "source"), INT),
+    **dict.fromkeys(("max_lines", "page", "top", "source", "max_nodes"), INT),
+    "timeout": {"type": "number"},
     **dict.fromkeys(
         ("burst", "screenshot", "snapshot", "info_only", "reload_auth", "files", "details"), BOOL
     ),
@@ -71,7 +72,8 @@ TOOLS = [
     tool(
         "map_query",
         ASK_FIRST,
-        "mode target focus gaps setting criterion cite page top source files details reason after",
+        "mode target focus gaps setting criterion cite page top source files details reason after "
+        "timeout max_nodes",
         "mode",
     ),
 ]

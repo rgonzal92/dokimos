@@ -238,6 +238,8 @@ class MapQuery(msgspec.Struct, forbid_unknown_fields=True):
     details: bool = False
     reason: str | None = None
     after: str | None = None
+    timeout: float | None = None
+    max_nodes: int | None = None
 
 
 type Command = Act | Snapshot | Reset

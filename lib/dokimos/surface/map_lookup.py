@@ -31,6 +31,18 @@ _TASKS = {
 }
 
 
+def _limit_error(q: MapQuery) -> str | None:
+    if q.timeout is None and q.max_nodes is None:
+        return None
+    if q.mode not in ("find", "trace"):
+        return "Only find and trace take a timeout or node limit."
+    if q.timeout is not None and not 0.25 <= q.timeout <= 5.0:
+        return "Use a timeout from 0.25 to 5.0 seconds."
+    if q.max_nodes is not None and not 100 <= q.max_nodes <= 50000:
+        return "Use a node limit from 100 to 50000."
+    return None
+
+
 def _unresolved_error(q: MapQuery, repo_count: int) -> str | None:
     from dokimos.store.codemap_store import REASONS
 
@@ -80,8 +92,9 @@ def _invalid(q: MapQuery, repo_count: int) -> str | None:
         ):
             return "Select one trace target. Use focus with a route or page with cite."
         return None
-    if not q.target or q != MapQuery("find", target=q.target, gaps=q.gaps):
-        return "Find needs a target and takes only gaps."
+    allowed = MapQuery("find", target=q.target, gaps=q.gaps, timeout=q.timeout, max_nodes=q.max_nodes)
+    if not q.target or q != allowed:
+        return "Find needs a target and takes only gaps, a timeout and a node limit."
     return None
 
 
@@ -107,13 +120,14 @@ def lookup(
         cfg = load_config(config_path)
         if not cfg.repos:
             return Answer("Configure source repositories before using the map.", "failed")
-        if invalid := _invalid(query, len(cfg.repos)):
+        if invalid := _limit_error(query) or _invalid(query, len(cfg.repos)):
             return Answer(invalid, "invalid")
         if not database.is_file():
             return Answer("No saved map. Run /dokimos:map first.", "failed")
         seconds = 1.0 if query.mode in ("context", "impact") or query.gaps else 0.25
+        seconds = max(seconds, query.timeout or 0)
         with db.snapshot(database, seconds=seconds, clock=clock) as conn:
-            return Answer(_read(conn, cfg, query, started, clock), "ok")
+            return Answer(_read(conn, cfg, query, seconds, started, clock), "ok")
     except SettingsError as exc:
         return Answer(str(exc), "failed")
     except MapRefreshRequired:
@@ -127,7 +141,12 @@ def lookup(
 
 
 def _read(
-    conn: sqlite3.Connection, cfg: WorkspaceConfig, q: MapQuery, started: float, clock: Callable[[], float]
+    conn: sqlite3.Connection,
+    cfg: WorkspaceConfig,
+    q: MapQuery,
+    seconds: float,
+    started: float,
+    clock: Callable[[], float],
 ) -> str:
     from dokimos.surface.map_report import impact_report, unresolved_report
 
@@ -145,9 +164,16 @@ def _read(
         gap = source_gaps(conn, cfg).get(q.source or 1)
         return fence("Gap: " + gap) if gap else report
 
-    from dokimos.codemap.trace import Budget, explain, proof
+    from dokimos.codemap.trace import DEFAULT_BUDGET, Budget, explain, proof
 
-    budget = Budget(started=started, clock=clock)
+    nodes = q.max_nodes or DEFAULT_BUDGET.max_nodes
+    budget = Budget(
+        timeout=seconds if q.timeout else None,
+        max_nodes=nodes,
+        max_links=max(DEFAULT_BUDGET.max_links, nodes * 4),
+        started=started,
+        clock=clock,
+    )
     if q.cite:
         return proof(conn, cfg, q.cite, page=q.page or 1, budget=budget)
     if q.mode == "find" or not q.target:

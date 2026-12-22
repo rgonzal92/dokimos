@@ -38,6 +38,13 @@ class Budget(msgspec.Struct, frozen=True):
         ):
             raise ValueError("Budget limits must be non-negative")
 
+    def options(self) -> str:
+        """The chosen limits, to repeat in a printed continuation."""
+        chosen = f" --timeout {self.timeout}" if self.timeout is not None else ""
+        if self.max_nodes != DEFAULT_BUDGET.max_nodes:
+            chosen += f" --max-nodes {self.max_nodes}"
+        return chosen
+
 
 DEFAULT_BUDGET = Budget()
 
@@ -46,6 +53,14 @@ class Gap(msgspec.Struct, frozen=True):
     text: str
     tier: GapTier = 2
     flag: StatusFlag | None = None
+
+
+class Stop(msgspec.Struct, frozen=True):
+    """Why a lookup stopped. Progress varies between runs, so it stays out of the gap-list cursor."""
+
+    reason: str = ""
+    progress: str = ""
+    timed_out: bool = False
 
 
 class Fact(msgspec.Struct, frozen=True):
@@ -113,7 +128,7 @@ def choices(controls: list[str], reasons: list[tuple[int, str]], grouped: dict[s
     return lines + list(dict.fromkeys(leads))[:5]
 
 
-def proof_page(lines: list[str], page: int) -> list[str]:
+def proof_page(lines: list[str], page: int, options: str) -> list[str]:
     """Fit at most ten complete proof lines, independently of changes to the gap list."""
     pages: list[list[str]] = [[]]
     room = _PROOF_BYTES
@@ -130,7 +145,7 @@ def proof_page(lines: list[str], page: int) -> list[str]:
     if page > len(pages):
         raise ValueError("Invalid page")
     left = sum(map(len, pages[page:]))
-    next_page = f" · {left} lines remaining. Repeat with --page {page + 1}" if left else ""
+    next_page = f" · {left} lines remaining. Repeat with --page {page + 1}{options}" if left else ""
     return [f"Proof {page}/{len(pages)}{next_page}", *pages[page - 1]]
 
 
@@ -143,11 +158,10 @@ def format_reply(
     lines: list[str],
     gaps: Iterable[Gap],
     short: bool,
-    stop: str = "",
-    scope: str = "",
-    cursor: str | None = None,
-    *,
-    timed_out: bool = False,
+    stop: Stop,
+    scope: str,
+    cursor: str | None,
+    options: str,
 ) -> str:
     """Pure bounded reply renderer over typed gaps."""
     cap = (1200 if short else 3000) - _MAP_METADATA_BYTES
@@ -166,7 +180,7 @@ def format_reply(
     limit = 2 if short else 6
     present = {gap.flag for gap in gap_list if gap.flag is not None}
     flags = [flag for flag in STATUS_ORDER if flag in present]
-    entries = [stop] if stop else []
+    entries = [stop.reason + stop.progress] if stop.reason else []
     if cursor is None and lines and lines[0].startswith("Saved "):
         entries.append(lines[0])
         lines = lines[1:]
@@ -180,14 +194,14 @@ def format_reply(
             safe_notice = safe_notice.encode()[:390].decode(errors="ignore") + "..."
         notices[index] = safe_notice
     scope_id = fingerprint(scope)[:12] + "."
-    prefix = scope_id + fingerprint(scope, notices, stop, flags)[:16] + "."
+    prefix = scope_id + fingerprint(scope, notices, stop.reason, flags)[:16] + "."
     offset = 0
     # A timed walk can discover new groups before the old offset on its next run.
     restart = scope_id + "restart"
-    if timed_out and cursor and (not scope or cursor.startswith(scope_id)):
-        return fence(stop + " Retry the same --gaps lookup. The full gap list could not be checked.")
-    if scope and timed_out and cursor is None:
-        entries.append(f"Restart the gap list with --gaps {restart}")
+    if stop.timed_out and cursor and (not scope or cursor.startswith(scope_id)):
+        return fence(entries[0] + " Retry the same --gaps lookup. The full gap list could not be checked.")
+    if scope and stop.timed_out and cursor is None:
+        entries.append(f"Restart the gap list with --gaps {restart}{options}")
     elif scope and cursor == restart:
         entries.append(
             "Gap list restarted after a timeout." if notices else "Gap list restarted. No gaps found."
@@ -197,7 +211,7 @@ def format_reply(
         if suffix == cursor or not re.fullmatch(r"[1-9][0-9]{0,7}", suffix) or int(suffix) >= len(notices):
             return fence("Saved gaps changed or continuation invalid. Restart the original query.")
         offset = int(suffix)
-    available = _notice_room(cap, entries, proof=not (scope or stop))
+    available = _notice_room(cap - len(options), entries, proof=not (scope or stop.reason))
     end = offset
     for safe_notice in notices[offset : offset + limit]:
         cost = len(safe_notice.encode()) + 1
@@ -208,8 +222,8 @@ def format_reply(
         end += 1
     if end < len(notices):
         hint = (
-            f"Repeat with --gaps {prefix}{end}"
-            if scope and not timed_out and end > offset
+            f"Repeat with --gaps {prefix}{end}{options}"
+            if scope and not stop.timed_out and end > offset
             else "Narrow the scope."
         )
         entries.append(f"partial: {len(notices) - end} gap groups omitted. {hint}")

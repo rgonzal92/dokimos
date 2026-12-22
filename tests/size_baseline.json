@@ -35,7 +35,6 @@
   "params": 7
  },
  "lib/dokimos/codemap/trace/__init__.py::_execute": {
-  "lines": 43,
   "params": 7
  },
  "lib/dokimos/codemap/trace/__init__.py::explain": {
@@ -219,7 +218,7 @@
   "lines": 54
  },
  "lib/dokimos/surface/cli.py::_parser": {
-  "lines": 66
+  "lines": 65
  },
  "lib/dokimos/surface/cli.py::main": {
   "complexity": 20,

@@ -6,13 +6,35 @@ from typing import Literal
 
 from dokimos.codemap import map_metadata
 from dokimos.codemap.trace._explain import Run, lookup, proof_lines, subject
-from dokimos.codemap.trace._format import DEFAULT_BUDGET, Budget, format_reply
+from dokimos.codemap.trace._format import DEFAULT_BUDGET, Budget, Stop, format_reply
 from dokimos.core.config import WorkspaceConfig
 from dokimos.store import codemap_store as store
 from dokimos.store import db
 from dokimos.store.codemap_store import Partial, SourceGraph
 
 __all__ = ["DEFAULT_BUDGET", "Budget", "explain", "proof"]
+
+
+def _elapsed(run: Run) -> int:
+    return max(0, int((run.clock() - run.started) * 1000))
+
+
+def _stopped(run: Run, g: SourceGraph | None, limit: str) -> Stop:
+    """Say which limit ended the lookup and how far it got."""
+    visited = 0
+    if g:
+        loaded = set(g.nodes) - g.headers
+        visited = max(g.reached, len(loaded))
+        run.note_unavailable(g, loaded)
+        if g.contested or any(g.alternatives.values()):
+            run.add_gap("ambiguous bindings", flag="ambiguous")
+    stage = run.stage if g else "workspace checks (state unknown)"
+    return Stop(
+        f"Gap: partial: {stage} stopped ({limit}). Paths remaining unknown and conflict checks incomplete. "
+        "Check a cited location or specify a definition.",
+        f" Nodes visited: {visited}. Elapsed: {_elapsed(run)} ms.",
+        limit.endswith(("ms deadline", "database time limit")),
+    )
 
 
 def _execute(
@@ -27,22 +49,13 @@ def _execute(
 ) -> str:
     run = Run(budget, continuing=bool(cursor), helpers=cfg.map.permission_helpers)
     g: SourceGraph | None = None
-    stop = ""
+    stop = Stop()
     scope = ""
     saved = None
 
-    def reply(lines: list[str], short: bool, warning: str = "") -> str:
-        body = format_reply(
-            lines,
-            run.gaps.values(),
-            short,
-            warning,
-            scope,
-            cursor,
-            timed_out=stop.endswith(("ms deadline", "database time limit")),
-        )
-        elapsed = max(0, int((run.clock() - run.started) * 1000))
-        usage = f"bytes={len(body.encode())} ms={elapsed}"
+    def reply(lines: list[str], short: bool) -> str:
+        body = format_reply(lines, run.gaps.values(), short, stop, scope, cursor, budget.options())
+        usage = f"bytes={len(body.encode())} ms={_elapsed(run)}"
         return f"{body}\nmap saved freshness=unchecked {usage} {map_metadata(saved)}"
 
     try:
@@ -66,23 +79,14 @@ def _execute(
         run.check()
         return reply(lines, short)
     except Partial as exc:
-        stop = str(exc)
+        limit = str(exc)
     except sqlite3.OperationalError as exc:
         if exc.sqlite_errorcode == sqlite3.SQLITE_INTERRUPT:
-            stop = "database time limit"
+            limit = "database time limit"
         else:
             raise
-    if g:
-        run.note_unavailable(g, set(g.nodes) - g.headers)
-        if g.contested or any(g.alternatives.values()):
-            run.add_gap("ambiguous bindings", flag="ambiguous")
-    stage = run.stage if g else "workspace checks (state unknown)"
-    return reply(
-        run.kept if g else [],
-        not g or len(run.kept) <= 1,
-        f"Gap: partial: {stage} stopped ({stop}). Paths remaining unknown and conflict checks incomplete. "
-        "Check a cited location or specify a definition.",
-    )
+    stop = _stopped(run, g, limit)
+    return reply(run.kept if g else [], not g or len(run.kept) <= 1)
 
 
 def explain(

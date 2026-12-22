@@ -1,9 +1,10 @@
 """Each Map Lookup is answered by one module, for the CLI and the MCP map_query tool alike."""
 
+import math
 import re
 from collections.abc import Callable
 from contextlib import closing
-from itertools import chain, repeat
+from itertools import chain, count, repeat
 from pathlib import Path
 
 import msgspec
@@ -16,7 +17,7 @@ from dokimos.core.models import MapQuery
 from dokimos.store import db
 from dokimos.surface import build_info, cli
 from dokimos.surface.map_lookup import Answer
-from sample_code import command, launch, lookup, still, workspace
+from sample_code import command, grow_chain, launch, lookup, still, workspace
 
 
 @pytest.fixture
@@ -83,6 +84,15 @@ def test_each_lookup_answers_from_the_saved_map(mapped: Path, query: MapQuery, e
         (MapQuery("unresolved", source=1, details=True), "only with files"),
         (MapQuery("unresolved", source=1, files=True, reason="secret"), "exact reason label"),
         (MapQuery("unresolved", source=1, target="secret"), "Unresolved takes only source"),
+        (MapQuery("find", target="x", timeout=0.249), "Use a timeout from 0.25 to 5.0 seconds."),
+        (MapQuery("trace", target="/orders", timeout=5.001), "Use a timeout from 0.25 to 5.0 seconds."),
+        (MapQuery("trace", target="/orders", timeout=math.nan), "Use a timeout from 0.25 to 5.0 seconds."),
+        (MapQuery("trace", target="/orders", timeout=math.inf), "Use a timeout from 0.25 to 5.0 seconds."),
+        (MapQuery("find", target="x", max_nodes=99), "Use a node limit from 100 to 50000."),
+        (MapQuery("trace", cite="secret", max_nodes=50001), "Use a node limit from 100 to 50000."),
+        (MapQuery("context", target="/orders", timeout=1.0), "Only find and trace take"),
+        (MapQuery("impact", target="x", max_nodes=9000), "Only find and trace take"),
+        (MapQuery("unresolved", source=1, timeout=1.0), "Only find and trace take"),
     ],
 )
 def test_invalid_options_are_named_without_echoing_input(
@@ -161,6 +171,97 @@ def test_each_lookup_reads_within_its_time_limit(
     assert stopped.outcome == outcome and expected in stopped.text
 
 
+@pytest.mark.parametrize(
+    ("query", "seconds"),
+    [
+        (MapQuery("find", target="StatusBadge", timeout=2.5), 2.5),
+        (MapQuery("trace", target="/orders", timeout=5.0), 5.0),
+        (MapQuery("trace", setting="preview", timeout=2.5), 2.5),
+        (MapQuery("find", target="StatusBadge", gaps="g1", timeout=2.5), 2.5),
+        # A gap list keeps the second it needs to rebuild, even when the first lookup asked for less.
+        (MapQuery("find", target="StatusBadge", gaps="g1", timeout=0.5), 1.0),
+    ],
+)
+def test_a_chosen_timeout_moves_both_deadlines(crowded: Path, query: MapQuery, seconds: float) -> None:
+    """A crowded map stops inside SQLite and a small one between reads, so check each deadline."""
+    finished = lookup(crowded, query, clock=_elapsed(seconds))
+    assert "deadline" not in finished.text and "time limit" not in finished.text
+    stopped = lookup(crowded, query, clock=_elapsed(seconds + 0.001))
+    assert "stopped (database time limit)" in stopped.text
+    small = crowded.parents[1] / "small"
+    cfg = workspace(small)
+    with closing(db.connect(small / ".dokimos/state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+    if query.gaps:
+        first = lookup(small / ".dokimos/state.db", MapQuery("find", target="StatusBadge"), clock=_elapsed(9))
+        query = msgspec.structs.replace(query, gaps=first.text.split("--gaps ")[1].split()[0])
+    stopped = lookup(small / ".dokimos/state.db", query, clock=_elapsed(seconds + 0.001))
+    assert f"stopped ({seconds * 1000:.0f} ms deadline)" in stopped.text
+
+
+@pytest.fixture
+def long_chain(mapped: Path) -> Path:
+    """Put 9,000 components behind one Page, each linked to the next few, so links outnumber 32,000."""
+    grow_chain(mapped, links=4)
+    return mapped
+
+
+def test_higher_limits_complete_a_large_graph(long_chain: Path) -> None:
+    root = long_chain.parents[1]
+    small = lookup(long_chain, MapQuery("trace", target="/other")).text
+    assert "(nodes 8001 > 8000)" in small and "Nodes visited: 8001. Elapsed: 0 ms." in small, small
+    options = ("--timeout", "5", "--max-nodes", "12000")
+    query = MapQuery("trace", target="/other", timeout=5.0, max_nodes=12000)
+    for full in (lookup(long_chain, query).text, command(root, "trace", *options, "--", "/other")):
+        assert "Indexed evidence, 9002 definitions" in full and "stopped (" not in full, full
+    capped = lookup(long_chain, msgspec.structs.replace(query, max_nodes=100)).text
+    assert "(nodes 101 > 100)" in capped and "Nodes visited: 101." in capped, capped
+
+
+@pytest.mark.parametrize(
+    "query",
+    [MapQuery("find", target="Link 8999"), MapQuery("trace", target="/other", focus="Link8999")],
+)
+def test_higher_limits_leave_time_to_finish(long_chain: Path, query: MapQuery) -> None:
+    """Charge each clock read 50 microseconds, because SQLite reads it once per 1,000 steps."""
+    ticks = count()
+    query = msgspec.structs.replace(query, timeout=5.0, max_nodes=12000)
+    full = lookup(long_chain, query, clock=lambda: next(ticks) * 0.00005).text
+    assert "Indexed evidence, 9002 definitions" in full and "stopped (" not in full, full
+
+
+def test_printed_continuations_keep_the_chosen_limits(long_chain: Path) -> None:
+    root = long_chain.parents[1]
+    for name in ("web", "api", "specs"):
+        (root / name).rename(root / f"{name}-away")
+    query = MapQuery("find", target="Link 8999", timeout=2.0, max_nodes=8500)
+    first = lookup(long_chain, query, clock=_elapsed(0.1)).text
+    assert "Elapsed: 100 ms." in first and "Source 3" not in first, first
+    options = first.split("Repeat with ")[1].splitlines()[0].split()
+    assert options[2:] == ["--timeout", "2.0", "--max-nodes", "8500"]
+    # The second run takes a different time, which must not look like a changed gap list.
+    again = lookup(long_chain, msgspec.structs.replace(query, gaps=options[1]), clock=_elapsed(0.2)).text
+    assert "Source 3" in again and "Elapsed: 200 ms." in again, again
+    assert "Source 3" in command(root, "find", *options, "--", "Link 8999")
+    late = lookup(long_chain, query, clock=_elapsed(3)).text
+    restart = late.split("Restart the gap list with ")[1].splitlines()[0].split()
+    assert restart[2:] == options[2:]
+    assert "Gap list restarted" in command(root, "find", *restart, "--", "Link 8999")
+    plain = lookup(long_chain, MapQuery("find", target="Link 8999")).text
+    assert "Repeat with --gaps" in plain and "--timeout" not in plain and "--max-nodes" not in plain
+
+
+def test_proof_pages_keep_the_chosen_limits(long_chain: Path) -> None:
+    root = long_chain.parents[1]
+    options = ["--timeout", "2.0", "--max-nodes", "12000"]
+    trace = command(root, "trace", *options, "--", "/other")
+    cite = ("trace", "--cite", trace.split("Proof --cite ")[1].split()[0])
+    first = command(root, *cite, *options)
+    page = first.split("Repeat with ")[1].split(" · ")[0].split()
+    assert page == ["--page", "2", *options], first
+    assert "Proof 2/" in command(root, *cite, *page)
+
+
 def test_find_and_trace_stop_between_short_reads(mapped: Path) -> None:
     """Each read of a small map ends before SQLite checks its deadline, so the lookup checks its own."""
     trace = MapQuery("trace", target="/orders")
@@ -237,6 +338,29 @@ def test_cli_passes_its_options_to_the_lookup(
     monkeypatch.chdir(mapped.parents[1])
     assert cli.main(argv=argv, clock=still) == 0
     assert _strip_ms(capsys.readouterr().out) == _strip_ms(lookup(mapped, query).text)
+
+
+@pytest.mark.parametrize(
+    ("option", "value", "expected"),
+    [
+        *(("--timeout", v, "Use a timeout from 0.25 to 5.0") for v in ("9.87", "nan", "inf", "-9", "secret")),
+        *(("--max-nodes", v, "Use a node limit from 100 to 50000") for v in ("98765", "9e3", "-9", "secret")),
+    ],
+)
+def test_cli_rejects_unusable_limits_without_repeating_them(
+    mapped: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    option: str,
+    value: str,
+    expected: str,
+) -> None:
+    monkeypatch.chdir(mapped.parents[1])
+    for argv in (("find", option, value, "--", "Badge"), ("trace", option, value, "--", "/orders")):
+        with pytest.raises(SystemExit) as invalid:
+            cli.main(argv=argv, clock=still)
+        error = capsys.readouterr().err
+        assert invalid.value.code == 2 and expected in error and value not in error
 
 
 def test_cli_keeps_its_exit_codes(
