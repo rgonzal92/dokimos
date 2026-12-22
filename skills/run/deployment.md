@@ -35,4 +35,5 @@
    Recheck only with fresh read-only proof. Never replay a Live Effect for
    coverage. A failure stands on its revision. To supersede it, link the
    changed component to the correction and check the original expectation,
-   record, conditions and checkpoint again. Keep both results and every Gap.
+   rule source, record, conditions and checkpoint again. Repeat any original
+   sampling plan with at least its threshold. Keep both results and every Gap.
