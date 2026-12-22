@@ -100,9 +100,13 @@ def learn_route_sample(conn: sqlite3.Connection, route: str, sample: str, source
         )
 
 
-def stored_pages(conn: sqlite3.Connection) -> int:
-    """Count every saved Page, including ones no current route declares."""
-    return int(conn.execute("SELECT count(*) FROM pages").fetchone()[0])
+def stored_totals(conn: sqlite3.Connection) -> tuple[int, int]:
+    """Count every saved Page, declared or not, and the locators a browser run has used or repaired."""
+    row = conn.execute(
+        """SELECT (SELECT count(*) FROM pages),
+                  (SELECT count(*) FROM locator_cache WHERE hit_count>0 OR heal_count>0)"""
+    ).fetchone()
+    return row[0], row[1]
 
 
 def page_frame(conn: sqlite3.Connection, page_id: int) -> str:
