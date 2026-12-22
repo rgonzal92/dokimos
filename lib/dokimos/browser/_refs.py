@@ -125,8 +125,8 @@ class Identities:
             rows = {self._rows.get(split_ref(ref)[1], ()) for ref in _refs(step) if ref in listed} - {()}
             if step.op not in PASSIVE and any(a[-1] in b or b[-1] in a for a in rows for b in written):
                 raise ValueError(
-                    "An entry comes first in this row, which may then hold another record. "
-                    "Send one action per batch for that row, with a fresh Snapshot between them."
+                    "An entry comes first in this field or row, which may then belong to another record. "
+                    "Send one action per batch there, with a fresh Snapshot between them."
                 )
             if step.op in ("fill", "select"):
                 written |= rows

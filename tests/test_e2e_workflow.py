@@ -684,8 +684,9 @@ def test_research_before_browser_use(skill: str) -> None:
         "Actions and fresh Snapshots cancel Cursors. `wait` and `check` keep them",
         "Any Cursor already issued can be read again",
         "In a table row or list item, send one action per batch by Ref",
+        "take a fresh Snapshot after any entry before a click or key, and give every key a target",
         "confirm the row before the next entry, click or key",
-        "Fields outside rows may share a batch",
+        "Different fields outside rows may share a batch",
         "For a batch recorded as `preflight`, wait timeout or cropped checkpoint, follow Read-only recovery",
         "`preflight` means that nothing ran, for writes too",
         "Before judging access, `wait` for the expected Agency name, then `check` it in the same batch",
@@ -841,7 +842,7 @@ def test_approved_goal_rules() -> None:
         "strictly later than `now=`",
         "5 minutes after the start unless the task requires longer",
         "Read `now=` again just before the final action",
-        "If the start has passed, refill both times without asking",
+        "take a fresh Snapshot and refill both times without asking",
         "Ask only when the page's time zone conflicts with the offset in `now=` or cannot be established",
     ):
         assert phrase in times
