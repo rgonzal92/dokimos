@@ -12,6 +12,8 @@ from dokimos.codemap.ts._projects import Projects
 from dokimos.core.models import AliasOrigin
 from dokimos.core.sanitize import PRIVATE
 
+_TYPE_ONLY = re.compile(r"(?:import\s+type|export\s+(?:type|interface))\b")
+_EXPORT_EQUALS = re.compile(r"export\s*=")
 LITERAL_IMPORT = re.compile(r"""import\(\s*['"]([^'"]+)['"]\s*\)""")
 
 
@@ -199,14 +201,14 @@ def describe_root(root: SgNode, source: str) -> Module:
             info.incomplete = True
         if stmt.kind() == "import_statement":
             src = stmt.field("source")
-            if not src or re.match(r"import\s+type\b", stmt.text()):
+            kids = stmt.children()
+            if not src or _TYPE_ONLY.match(source, kids[0].range().start.index):
                 continue
             module = src.text()[1:-1]
             for spec in stmt.find_all(kind="import_specifier"):
-                key = spec.field("name")
-                if key and not spec.text().startswith("type "):
+                if (key := spec.field("name")) and not spec.text().startswith("type "):
                     info.imports[(spec.field("alias") or key).text()] = (module, key.text())
-            for clause in stmt.children():
+            for clause in kids:
                 if clause.kind() != "import_clause":
                     continue
                 for child in clause.children():
@@ -218,29 +220,27 @@ def describe_root(root: SgNode, source: str) -> Module:
         exported = stmt.kind() == "export_statement"
         default = False
         if exported:
+            kids = stmt.children()
+            start = kids[0].range().start.index
             # A TSX parse error inside a function body does not invalidate sibling exports.
-            if any(
-                child.kind() == "ERROR" or child.kind() == "export_clause" and child.find(kind="ERROR")
-                for child in stmt.children()
-            ):
+            if any(c.kind() == "ERROR" or c.kind() == "export_clause" and c.find(kind="ERROR") for c in kids):
                 info.incomplete = True
-            if re.match(r"export\s+(?:type|interface)\b", stmt.text()):
-                if declaration := stmt.field("declaration"):
-                    if type_name := declaration.field("name"):
-                        info.types.add(type_name.text())
+            if _TYPE_ONLY.match(source, start):
+                if (declaration := stmt.field("declaration")) and (type_name := declaration.field("name")):
+                    info.types.add(type_name.text())
                 for spec in stmt.find_all(kind="export_specifier"):
                     if type_name := spec.field("alias") or spec.field("name"):
                         info.types.add(type_name.text())
                 continue
-            default = any(c.kind() == "default" for c in stmt.children())
-            if re.match(r"export\s*=", stmt.text()):
+            default = any(c.kind() == "default" for c in kids)
+            if _EXPORT_EQUALS.match(source, start):
                 info.incomplete = True
             defaults += int(default)
             src = stmt.field("source")
             if ns := stmt.find(kind="namespace_export"):
                 info.uncertain.add(ns.children()[-1].text())
                 continue
-            if src and any(c.kind() == "*" for c in stmt.children()):
+            if src and any(c.kind() == "*" for c in kids):
                 info.stars.append(src.text()[1:-1])
             for spec in stmt.find_all(kind="export_specifier"):
                 key = spec.field("name")

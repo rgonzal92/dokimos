@@ -5,6 +5,7 @@ import time
 from collections import defaultdict
 from collections.abc import Callable, Iterable
 from fnmatch import fnmatchcase
+from functools import lru_cache
 from typing import Literal
 
 import msgspec
@@ -88,8 +89,9 @@ def format_rules(item: Symbol) -> list[str]:
     return [describe_rule(field, kind, value) for field, kind, value in item.rules]
 
 
+@lru_cache(maxsize=512)
 def _permission_calls(guard: str, helpers: tuple[str, ...]) -> int:
-    if not helpers or not guard.startswith("(") or len(guard) > 240:
+    if not guard.startswith("(") or ("(" not in guard[1:] and "`" not in guard):
         return 0
     from ast_grep_py import SgRoot
 
@@ -110,7 +112,7 @@ def guard_facts(
     for kind, ref in item.refs:
         if kind == "guard":
             rule = describe_rule("", "guard", ref)
-            count = _permission_calls(ref, helpers)
+            count = _permission_calls(ref, helpers) if helpers and len(ref) <= 240 else 0
             if count:
                 rule += f" [permission unverified, calls={count}]"
             lead = bool(count) or item.kind == "route" or not ref.startswith("(")

@@ -80,7 +80,14 @@ def _binding_signature(binding: Bindings) -> str:
 def extract_source(source: str) -> list[Symbol]:
     """Parse and extract one standalone JS/TS file in a single AST pass."""
     root = SgRoot(source, "tsx").root()
-    return extract_root(root)
+    info = describe_root(root, source)
+    bindings = Bindings(
+        imports={key: mod + "#" + name for key, (mod, name) in info.imports.items()},
+        exports=info.local_exports(),
+        documents=info.documents,
+        routes=info.routes,
+    )
+    return extract_root(root, bindings)
 
 
 _MAX_AST_CACHE_BYTES = 256 * 1024

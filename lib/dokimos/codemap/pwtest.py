@@ -140,8 +140,7 @@ class _Test:
         named = re.fullmatch(r"(?:[\w$]+\.)*page", receiver)
         return bool(named) or receiver in self.direct or receiver in self.routes
 
-    def record(self, call: SgNode) -> None:
-        receiver, method = _callee(call)
+    def record(self, call: SgNode, receiver: str, method: str) -> None:
         fn = call.field("function")
         maker = _addr.page_class(fn.field("object"), self.bindings) if fn else ""
         name, methods = self.imports.get(maker, ("", {}))
@@ -259,7 +258,8 @@ class _Test:
         }
         scopes = {block, callback}
         for call in calls:
-            self.record(call)
+            receiver, method = _callee(call)
+            self.record(call, receiver, method)
             if _addr.scope(call) not in scopes:
                 self.routes.clear()
                 self.bound.clear()
@@ -269,7 +269,6 @@ class _Test:
             if fn.text() == "test.step" and (step := _simple_step(call)):
                 scopes.add(step)
                 continue
-            receiver, method = _callee(call)
             args = _addr.args(call)
             if (
                 fn.text() in ("test.skip", "test.fixme")
@@ -325,18 +324,18 @@ def _skip(block: SgNode) -> str:
     return status
 
 
-def _disabled(call: SgNode) -> bool:
+def _disabled(ancestors: list[SgNode]) -> bool:
     return any(
         a.kind() == "call_expression"
         and (outer := a.field("function"))
         and outer.text() in ("test.describe.skip", "describe.skip", "test.describe.fixme")
-        for a in call.ancestors()
+        for a in ancestors
     )
 
 
 def _cases(calls: list[SgNode], issues: Issues) -> Iterator[tuple[SgNode, SgNode, list[SgNode]]]:
     hooks = [
-        (_addr.scope(c), block)
+        (_addr.scope(c), block, _skip(block))
         for c in calls
         if (fn := c.field("function"))
         and fn.text() in ("test.beforeEach", "beforeEach", "test.beforeAll", "beforeAll")
@@ -344,14 +343,17 @@ def _cases(calls: list[SgNode], issues: Issues) -> Iterator[tuple[SgNode, SgNode
     ]
     for call in calls:
         fn = call.field("function")
-        if not fn or fn.text() not in {"test", "it", "test.only", "it.only"} or _disabled(call):
+        if not fn or fn.text() not in {"test", "it", "test.only", "it.only"}:
+            continue
+        ancestors = call.ancestors()
+        if _disabled(ancestors):
             continue
         block = _body(call)
         if block:
-            setups = [setup for scope, setup in hooks if not scope or scope in call.ancestors()]
-            disabled = {_skip(b) for b in [*setups, block]} - {""}
+            setups = [(setup, status) for scope, setup, status in hooks if not scope or scope in ancestors]
+            disabled = {_skip(block), *(status for _, status in setups)} - {""}
             if not disabled:
-                yield call, block, setups
+                yield call, block, [setup for setup, _ in setups]
             elif "always" not in disabled:
                 issues["conditionally skipped tests"][""] += 1
 

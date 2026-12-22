@@ -11,7 +11,8 @@ from ast_grep_py import SgNode, SgRoot
 from dokimos.codemap import _files
 from dokimos.core.models import Effect, Symbol
 
-type Declarations = dict[str, list[tuple[str, str, bool]]]
+type _Facts = list[tuple[str, str, bool]]
+type Declarations = dict[str, _Facts]
 
 _REFUSAL = re.compile(
     r"\breturn\s+(?:(?:Typed)?Results\.)?(?:Forbid|Unauthorized|Challenge|BadRequest|ValidationProblem|"
@@ -119,15 +120,6 @@ def _registrations(root: SgNode) -> Iterator[tuple[str, int]]:
                 yield match[1], call.range().start.line + 1
 
 
-def _declarations(root: SgNode) -> list[tuple[str, str, bool]]:
-    facts = [(name, "registration", False) for name, _ in _registrations(root)]
-    for cls, key in _types(root):
-        partial = "partial" in _modifiers(cls)
-        for marker in _MARKER.findall(_attributes(cls)) or [""]:
-            facts.append((key, marker.lower(), partial))
-    return facts
-
-
 def _roots(files: Declarations) -> dict[str, str]:
     markers: dict[str, set[str]] = defaultdict(set)
     owners: dict[str, set[str]] = defaultdict(set)
@@ -197,20 +189,16 @@ def _service(cls: SgNode, name: str, line: int) -> Symbol | None:
     return item
 
 
-def _endpoint(attrs: str, name: str, method: SgNode, action: str, endpoint: re.Match[str]) -> Symbol:
-    controller = name.removesuffix("Controller")
-    prefix = template(attrs).replace("[controller]", controller).strip("/")
-    suffix = endpoint[2] or template(_attributes(method))
+def _endpoint(controller: str, prefix: str, action: str, line: int, verb: str, suffix: str) -> Symbol:
     if suffix.startswith(("/", "~/")):
         path = suffix.removeprefix("~").strip("/")
     else:
         path = "/".join(filter(None, (prefix, suffix.strip("/"))))
     path = path.replace("[controller]", controller).replace("[action]", action)
-    verb = endpoint[1].upper()
     node = Symbol(
         "api",
         "/" + path,
-        method.range().start.line + 1,
+        line,
         aliases=[action],
         owner="/" + prefix if prefix else "",
         category=verb,
@@ -219,15 +207,21 @@ def _endpoint(attrs: str, name: str, method: SgNode, action: str, endpoint: re.M
     return node
 
 
-def _actions(cls: SgNode, method: SgNode, name: str, category: str) -> list[Symbol]:
-    attrs = _attributes(method)
+def _actions(class_attrs: str, method: SgNode, attrs: str, name: str, category: str) -> list[Symbol]:
     if "public" not in _modifiers(method) or re.search(
         r"\b(?:NonAction|GraphQLIgnore|GraphQLNonAction)(?:Attribute)?\b", attrs
     ):
         return []
     action = (method.field("name") or method).text().removesuffix("Async")
+    line = method.range().start.line + 1
     if endpoints := list(_HTTP.finditer(attrs)):
-        return [_endpoint(_attributes(cls), name, method, action, endpoint) for endpoint in endpoints]
+        controller = name.removesuffix("Controller")
+        prefix = template(class_attrs).replace("[controller]", controller).strip("/")
+        fallback = template(attrs)
+        return [
+            _endpoint(controller, prefix, action, line, endpoint[1].upper(), endpoint[2] or fallback)
+            for endpoint in endpoints
+        ]
     if category and category != "conflict":
         alias = re.search(r'GraphQLName\("(\w+)"', attrs)
         if re.search(r"\bSubscribe\b", attrs):
@@ -238,7 +232,7 @@ def _actions(cls: SgNode, method: SgNode, name: str, category: str) -> list[Symb
             Symbol(
                 "resolver",
                 action,
-                method.range().start.line + 1,
+                line,
                 owner=name,
                 category=category,
                 aliases=[alias[1] if alias else action.removeprefix("Get")],
@@ -262,14 +256,13 @@ def _guards(method: SgNode) -> Iterator[Symbol]:
                 yield Symbol("guard", "tentative authorization call " + name, awaited.range().start.line + 1)
 
 
-def _references(method: SgNode, node: Symbol, attrs: str) -> Iterator[Symbol]:
+def _references(method: SgNode, nodes: list[Symbol], attrs: str) -> list[Symbol]:
     if "Authorize" in attrs and "AllowAnonymous" not in attrs:
-        node.rules.append(
-            ("access", "authorize", next(iter(re.findall(r"Authorize\((.*?)\)", attrs)), "required"))
-        )
-    for guard in _guards(method):
-        node.refs.append(("guard", guard.name))
-        yield guard
+        access = next(iter(re.findall(r"Authorize\((.*?)\)", attrs)), "required")
+        for node in nodes:
+            node.rules.append(("access", "authorize", access))
+    guards = list(_guards(method))
+    refs = [("guard", guard.name) for guard in guards]
     args = (
         ",".join(
             p.text()
@@ -279,7 +272,10 @@ def _references(method: SgNode, node: Symbol, attrs: str) -> Iterator[Symbol]:
         + ","
     )
     for ref in re.findall(r"\b(\w+)\s+\w+[,)= ]", args) + re.findall(r"\bnew\s+(\w+)", method.text()):
-        node.refs.extend([("handler", ref), ("consumer", ref), ("validator", ref), ("input", ref)])
+        refs.extend([("handler", ref), ("consumer", ref), ("validator", ref), ("input", ref)])
+    for node in nodes:
+        node.refs.extend(refs)
+    return guards
 
 
 def _members(cls: SgNode, kind: str) -> list[SgNode]:
@@ -287,7 +283,7 @@ def _members(cls: SgNode, kind: str) -> list[SgNode]:
     return [c for c in body.children() if c.kind() == kind] if body else []
 
 
-def _type_symbols(cls: SgNode, category: str) -> Iterator[Symbol]:
+def _type_symbols(cls: SgNode, category: str, attrs: str) -> Iterator[Symbol]:
     name = (cls.field("name") or cls).text()
     line = cls.range().start.line + 1
     if category == "conflict":
@@ -311,34 +307,41 @@ def _type_symbols(cls: SgNode, category: str) -> Iterator[Symbol]:
         if not item:
             yield data
     for method in _members(cls, "method_declaration"):
-        nodes = _actions(cls, method, name, category)
+        method_attrs = _attributes(method)
+        nodes = _actions(attrs, method, method_attrs, name, category)
         yield from nodes
-        guards: list[Symbol] = []
-        for node in nodes or ([item] if item else []):
-            guards = list(_references(method, node, _attributes(cls) + " " + _attributes(method)))
-        yield from guards
+        if targets := nodes or ([item] if item else []):
+            yield from _references(method, targets, attrs + " " + method_attrs)
 
 
-def _symbols(root: SgNode, roots: dict[str, str]) -> list[Symbol]:
-    symbols = [Symbol("registration", key.split(".")[-1], line) for key, line in _registrations(root)]
-    for cls, key in _types(root):
-        symbols.extend(_type_symbols(cls, roots.get(key, "")))
+def _scan(root: SgNode, roots: dict[str, str] | None = None) -> tuple[_Facts, dict[str, str], list[Symbol]]:
+    registrations = list(_registrations(root))
+    types = [(cls, key, _attributes(cls)) for cls, key in _types(root)]
+    facts = [(name, "registration", False) for name, _ in registrations]
+    if roots is None:
+        for cls, key, attrs in types:
+            partial = "partial" in _modifiers(cls)
+            for marker in _MARKER.findall(attrs) or [""]:
+                facts.append((key, marker.lower(), partial))
+        roots = _roots({"": facts})
+    symbols = [Symbol("registration", key.split(".")[-1], line) for key, line in registrations]
+    for cls, key, attrs in types:
+        symbols.extend(_type_symbols(cls, roots.get(key, ""), attrs))
     paths = Counter(s.name for s in symbols if s.kind == "api")
     for node in symbols:
         if node.kind == "api" and paths[node.name] > 1:
             node.aliases.append(node.name)
             node.name += " " + node.category
-    return symbols
+    return facts, roots, symbols
 
 
 def extract(source: str) -> list[Symbol]:
-    root = SgRoot(source, "csharp").root()
-    return _symbols(root, _roots({"": _declarations(root)}))
+    return _scan(SgRoot(source, "csharp").root())[2]
 
 
 class _File(NamedTuple):
     digest: str
-    declarations: list[tuple[str, str, bool]]
+    declarations: _Facts
     roots: dict[str, str]
     symbols: list[Symbol] | None
 
@@ -359,9 +362,7 @@ class Sources:
             self._files[path] = _File(digest, self._prior[path], {}, None)
             return
         root = self._parse(path, digest) if data is None else _root(data)
-        declarations = _declarations(root)
-        roots = _roots({path: declarations})
-        self._files[path] = _File(digest, declarations, roots, _symbols(root, roots))
+        self._files[path] = _File(digest, *_scan(root))
 
     def finish(self) -> tuple[Declarations, dict[str, list[Symbol]]]:
         """Return every declaration and the changed files' symbols, reading again only split roots."""
@@ -371,7 +372,7 @@ class Sources:
         for path, (digest, declarations, alone, symbols) in self._files.items():
             assumed = before if symbols is None else alone
             if any(assumed.get(k) != roots.get(k) for k, _, _ in declarations):
-                symbols = _symbols(self._parse(path, digest), roots)
+                symbols = _scan(self._parse(path, digest), roots)[2]
             if symbols is not None:
                 changed[path] = symbols
         return current, changed

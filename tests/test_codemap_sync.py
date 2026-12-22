@@ -33,6 +33,23 @@ def test_route_aliases_and_spacing() -> None:
     assert "formSchema" in {item.name for item in symbols}
 
 
+def test_module_prefixes_after_unicode_and_inline_comments() -> None:
+    files = {
+        "ice.ts": """
+        // 🧊
+        import type from './floe'
+        import /* local */ type { Tide } from './tide'
+        export default interface Shore {}
+        export /* local */ type Snow = number
+        export type Ice = string
+        """
+    }
+    module = ts.analyze_repo(files, (), {}, set(), {}, files.__getitem__).interfaces["ice.ts"]
+    assert module.imports == {"Tide": ("./tide", "Tide")}
+    assert module.types == {"Ice"}
+    assert module.unknown_default and module.incomplete
+
+
 def test_multilanguage_sync(tmp_path: Path) -> None:
     cfg = workspace(tmp_path)
     history(tmp_path / "web")
