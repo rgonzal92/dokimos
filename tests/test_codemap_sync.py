@@ -1598,6 +1598,26 @@ def test_delta_sync_differential_parity_and_no_monolithic_interfaces(tmp_path: P
     ("before", "after", "expect_delta"),
     [
         pytest.param(
+            "import {num} from './Far'\nexport function A(){ num(); return <i/>}\n",
+            "// note\n\nimport {num} from './Far'\nexport function A(){ num(); return <i/>}\n",
+            False,
+            id="unresolved-link-line",
+        ),
+        pytest.param(
+            "export function A(){ fetch('/api/status'); return <i/>}\n",
+            "export function A(){ fetch('/api/status', {method: 'POST'}); return <i/>}\n",
+            False,
+            id="request-verb",
+        ),
+        pytest.param(
+            "function B(){return <i/>}\nfunction B({x}){return x ? <Far/> : null}\n"
+            "export function A(){ return <B/>}\n",
+            "function B(){return <i/>}\nfunction B({x}){return x ? <Far/> : null}\n"
+            "export function A(){ return <><B/><Far/></>}\n",
+            False,
+            id="repeated-declaration-effects",
+        ),
+        pytest.param(
             "import {memo} from 'react'\nimport {Far} from './Far'\nimport {Peer} from 'pkg/Peer'\n"
             "const W = memo(Far)\nexport function A({on}){ return <>{on && <W/>}<Peer/><Orders/></>}\n",
             "import {memo} from 'react'\nimport {Far} from './Far'\nimport {Peer} from 'pkg/Peer'\n\n"
