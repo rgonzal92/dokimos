@@ -13,6 +13,7 @@ from dokimos.core.config import load_config
 from dokimos.store import codemap_store as store
 from dokimos.store import db
 from dokimos.store.codemap_store import SyncResult, check_workspace, compute_impact
+from dokimos.surface.map_report import chain_lines
 from sample_code import command, explain, sync_peak, workspace
 
 
@@ -707,7 +708,7 @@ const r=<Route path='/orders' element={<Main/>}/>""",
                 for full in (False, True):
                     sync_repos(conn, cfg.repos, full)
                     impact = compute_impact(conn, cfg, "Leaf")
-                    assert not impact.pages and impact.chain[0].startswith(warning)
+                    assert not impact.pages and chain_lines(impact)[0].startswith(warning)
                     assert warning in command(tmp_path, "context", "Leaf")
                     assert warning not in command(tmp_path, "context", "Decoy")
             else:

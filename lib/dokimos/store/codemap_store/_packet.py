@@ -1,15 +1,15 @@
-"""Read Impact and Context Packet evidence from a validated Workspace."""
+"""Read ranked Pages, keyword matches and reviewed evidence from a validated Workspace."""
 
 import sqlite3
-from collections.abc import Sequence
 
 import msgspec
 
 from dokimos.core.config import WorkspaceConfig
 from dokimos.core.sanitize import shown
 from dokimos.store import db, navigation
-from dokimos.store.codemap_store import _base, _batch, _graph, _impact, _queries
+from dokimos.store.codemap_store import _base, _batch, _queries
 from dokimos.store.codemap_store._evidence import GENERATION, Entry, read_entries
+from dokimos.store.codemap_store._impact import RankedPages
 from dokimos.store.codemap_store._pages import Impact, Window
 from dokimos.store.codemap_store._sources import source_notice
 
@@ -18,17 +18,7 @@ class IncompatibleMap(ValueError):
     """The saved map cannot be read with this Workspace."""
 
 
-class PacketMap(msgspec.Struct, frozen=True):
-    targets: list[str]
-    entries: list[tuple[Entry, str]]
-    impact: Impact
-    notice: str
-    saved_ms: int | None
-    more_matches: bool = False
-    keyword: bool = False
-
-
-def _keyword_matches(conn: sqlite3.Connection, query: str, limit: int = 12) -> tuple[list[str], bool]:
+def keyword_matches(conn: sqlite3.Connection, query: str, limit: int = 12) -> tuple[list[str], bool]:
     """Files with the best-ranked matching name or UI Text first."""
     sql = """SELECT repo_id||':'||rel_path FROM code_fts JOIN code_nodes ON node_id=code_fts.rowid
              WHERE code_fts MATCH ? AND kind!='unresolved'
@@ -37,8 +27,11 @@ def _keyword_matches(conn: sqlite3.Connection, query: str, limit: int = 12) -> t
     return files[:limit], len(files) > limit
 
 
-def _named_pages(conn: sqlite3.Connection, names: tuple[str, ...]) -> tuple[dict[str, str], str]:
-    """Match an entire route, rendered component or distinctive UI phrase, never its router file."""
+def named_pages(conn: sqlite3.Connection, names: tuple[str, ...]) -> tuple[dict[str, str], int]:
+    """Match an entire route, rendered component or distinctive UI phrase, never its router file.
+
+    Return where each Page's phrase was found, or "" for a name, and how many routes matched no Page.
+    """
     paths = {name: navigation.mapped_route(conn, name) for name in names if name.startswith("/")}
     keys = {name.casefold() for name in names if name not in paths}
     keys.update(path.casefold() for path in paths.values() if path)
@@ -54,32 +47,16 @@ def _named_pages(conn: sqlite3.Connection, names: tuple[str, ...]) -> tuple[dict
         ORDER BY p.route_pattern, t.line"""
     result: dict[str, str] = {}
     for route, line, repo, path in conn.execute(sql, (msgspec.json.encode(sorted(keys)),)):
-        label = f"phrase lead ({shown(f'{repo}:{path}:{line}')})" if line else "ticket name"
-        result.setdefault(route, label)
-    missing = sum(path not in result for path in paths.values())
-    gap = f"Gap: {missing} ticket route{'s' if missing > 1 else ''} unresolved. Run trace."
-    return result, gap if missing else ""
+        result.setdefault(route, shown(f"{repo}:{path}:{line}") if line else "")
+    return result, sum(path not in result for path in paths.values())
 
 
-def _reconcile(
-    conn: sqlite3.Connection,
-    targets: list[str],
-    entries: list[tuple[Entry, str]],
-    prior: Impact,
-    named: dict[str, str],
-    keyword: bool,
-) -> Impact:
-    evidence = {}
-    if not keyword:
-        for page in prior.pages:
-            reason = f" {page.reason}" if page.route_pattern in named else ""
-            evidence[page.route_pattern] = f"Git lead{reason} · "
-    for route, label in named.items():
-        evidence[route] = f"{label} · " + evidence.get(route, "")
-    seeds = list(named)
-    if not keyword or prior.pages or prior.more:
-        seeds.extend(targets)
-    return _impact.compute_impact(conn, seeds, Window(10), entries, ranked=keyword, packet=evidence)
+def rank_pages(conn: sqlite3.Connection, targets: list[str], *, by_order: bool = False) -> RankedPages:
+    """Rank up to 10 Pages under the caller's validated snapshot.
+
+    `by_order` targets list the most relevant first, and Pages reached from them rank higher.
+    """
+    return RankedPages(conn, targets, Window(10), by_order)
 
 
 def compute_impact(
@@ -87,33 +64,26 @@ def compute_impact(
     cfg: WorkspaceConfig,
     target: str | list[str],
     top: int = 10,
-    declared: Sequence[tuple[Entry, str]] | None = (),
     *,
     after: str | None = None,
 ) -> Impact:
-    """Pass declared=None to omit packet-only details."""
     if top < 1:
         raise ValueError("Expected a positive page limit")
     generation, _ = _queries.check_workspace(conn, cfg)
     database = conn.execute("PRAGMA database_list").fetchone()[2]
     scope = db.fingerprint(database, cfg.app.base_url, cfg.repos, target, top)
     window = Window(top, scope, generation[:24], after)
-    impact = _impact.compute_impact(conn, target, window, declared)
-    if notice := source_notice(conn, cfg):
-        impact = msgspec.structs.replace(impact, chain=(notice, *impact.chain))
-    return window.preview(impact) if declared is None else impact
+    targets = [target] if isinstance(target, str) else target
+    impact = RankedPages(conn, targets, window, by_order=False).scope().impact()
+    gaps = tuple(filter(None, (source_notice(conn, cfg), *impact.gaps)))
+    cursors = tuple(window.after(shown) for shown in range(1, len(impact.pages) + 1))
+    return msgspec.structs.replace(impact, gaps=gaps, restarted=window.restarted, cursors=cursors)
 
 
-def read_packet(
-    conn: sqlite3.Connection,
-    cfg: WorkspaceConfig,
-    targets: list[str],
-    *,
-    query: str = "",
-    names: tuple[str, ...] = (),
-    synced: _batch.SyncResult | None = None,
-) -> PacketMap:
-    """Read together under the caller's snapshot, including any ranked keyword lookup."""
+def read_evidence(
+    conn: sqlite3.Connection, cfg: WorkspaceConfig, synced: _batch.SyncResult | None = None
+) -> tuple[list[tuple[Entry, str]], str]:
+    """Validate the map under the caller's snapshot, then return its declarations and any notice."""
     publication = synced.publication if synced else None
     published = None
     try:
@@ -132,21 +102,7 @@ def read_packet(
         notice = "Gap: Workspace evidence incomplete. Run trace." if gaps else ""
     except (ValueError, OSError):
         entries, notice = [], "Gap: Workspace evidence unavailable. Declarations unreadable. Run trace."
-    named, missing = _named_pages(conn, names) if names else ({}, "")
-    notice = "\n".join(filter(None, (source_notice(conn, cfg), notice, missing)))
-    impact = _impact.compute_impact(conn, targets, Window(10), entries, packet={}) if targets else Impact()
-    keyword = more_matches = False
-    if query and not (impact.pages or impact.more):
-        matches, more_matches = _keyword_matches(conn, query)
-        if matches:
-            targets, keyword = matches, True
-            if not named or _graph.words(query) - {"or"} - _graph.words(" ".join(named)):
-                impact = _impact.compute_impact(conn, targets, Window(10), entries, ranked=True, packet={})
-                named = {k: v for k, v in named.items() if k not in {p.route_pattern for p in impact.pages}}
-
-    if named:
-        impact = _reconcile(conn, targets, entries, impact, named, keyword)
-    return PacketMap(targets, entries, impact, notice, saved_ms(conn), more_matches, keyword)
+    return entries, "\n".join(filter(None, (source_notice(conn, cfg), notice)))
 
 
 def saved_ms(conn: sqlite3.Connection) -> int | None:

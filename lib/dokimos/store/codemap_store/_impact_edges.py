@@ -2,7 +2,7 @@
 
 import sqlite3
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Set
 
 from dokimos.core.sanitize import shown
 from dokimos.store.codemap_store import _base
@@ -140,7 +140,7 @@ class Walk:
 def shared_paths(
     pages: list[sqlite3.Row],
     business: dict[int, list[int]],
-    rev_forward_keys: set[int],
+    rev_forward_keys: Set[int],
     forward: dict[int, tuple[int, ...]],
     overflow: set[int],
 ) -> tuple[dict[int, dict[int, tuple[int, ...]]], set[int]]:

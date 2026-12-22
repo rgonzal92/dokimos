@@ -12,7 +12,7 @@ from blake3 import blake3
 from dokimos.codemap.sync import sync_repos
 from dokimos.store import codemap_store as store
 from dokimos.store import db
-from dokimos.surface.context_packet import packet
+from dokimos.surface.context_packet import PacketRequest, packet
 from sample_code import workspace
 
 
@@ -36,8 +36,8 @@ def test_existing_tests_follow_literal_routes_and_hide_private_details(tmp_path:
         sync_repos(conn, cfg.repos)
         saved = "\n".join(conn.iterdump())
         assert all(word not in saved for word in ("privatevalue", "payroll", "inactive"))
-    orders = packet(path, cfg, "/orders")
-    invoices = packet(path, cfg, "/invoices")
+    orders = packet(path, cfg, PacketRequest("/orders"))
+    invoices = packet(path, cfg, PacketRequest("/invoices"))
     assert "Existing Tests" in orders and "main.spec.ts" in orders and "save order" in orders
     assert re.search(r"^/orders .*\n  Existing Tests .*save order", orders, re.M)
     assert re.search(r"^/invoices .*\n  Existing Tests .*check invoice", invoices, re.M)
@@ -79,7 +79,7 @@ def test_page_object_change_refreshes_tests_and_controls_together(tmp_path: Path
                 WHERE intent IN ('discount','stale')""")
             assert [r[0] for r in controls] == ([route] if route else [])
             assert sync_repos(conn, cfg.repos).parsed == 0
-            summary = packet(path, cfg, "/orders")
+            summary = packet(path, cfg, PacketRequest("/orders"))
             links = re.findall(r"^(/\w+) .*\n  Existing Tests .*apply discount", summary, re.M)
             assert links == ([route] if route else [])
 
@@ -108,7 +108,7 @@ def test_setup_is_scoped_and_only_current_controls_are_seeded(tmp_path: Path) ->
     test('outside',async({page})=>{await page.getByTestId('outside').click()})
     """)
     with closing(db.connect(tmp_path / "state.db")) as conn:
-        result = packet(conn, cfg, "/orders")
+        result = packet(conn, cfg, PacketRequest("/orders"))
         assert re.search(r"^/orders .*\n  Existing Tests .*open list.*open report", result, re.M)
         sql = "SELECT route_pattern,intent FROM locator_cache JOIN pages USING(page_id)"
         assert set(map(tuple, conn.execute(sql))) == {
@@ -177,7 +177,7 @@ def test_expression_callbacks_and_long_titles_stay_within_shared_budget(tmp_path
         )
     )
     with closing(db.connect(tmp_path / "state.db")) as conn:
-        result = packet(conn, cfg, "/orders")
+        result = packet(conn, cfg, PacketRequest("/orders"))
         summaries = re.findall(r"^  Existing Tests .*", result, re.M)
         assert len(summaries) == 2 and sum(map(len, summaries)) <= 450
         assert all("show " in line and " …" in line for line in summaries)
@@ -190,7 +190,7 @@ def test_many_linked_specs_have_a_count_and_bounded_saved_preview(tmp_path: Path
         "".join(f"test('order {i}', async ({{page}}) => page.goto('/orders'))\n" for i in range(300))
     )
     with closing(db.connect(tmp_path / "state.db")) as conn:
-        result = packet(conn, cfg, "/orders")
+        result = packet(conn, cfg, PacketRequest("/orders"))
         assert "Existing Tests (300) main.spec.ts — order 0" in result
         assert (
             conn.execute("SELECT max(length(value)) FROM meta WHERE key GLOB 'spec_tests:*'").fetchone()[0]
@@ -217,7 +217,7 @@ def test_sync_counts_excluded_specs_and_indexes_safe_spaces(tmp_path: Path) -> N
     (tests / "buy [id].spec.ts").write_text("test('buy now',async()=>page.goto('/orders'))")
     (tests / "token=privatevalue.spec.ts").write_text("test('leaked',async()=>page.goto('/orders'))")
     with closing(db.connect(tmp_path / "state.db")) as conn:
-        result = packet(conn, cfg, "/orders")
+        result = packet(conn, cfg, PacketRequest("/orders"))
         assert "buy now" in result and "withheld_tests=1" in result
         assert "privatevalue" not in "\n".join(conn.iterdump()) and "leaked" not in result
 
@@ -240,7 +240,7 @@ def test_ticket_prefers_whole_cross_screen_title_with_legacy_counts(tmp_path: Pa
         result = packet(
             tmp_path / "state.db",
             cfg,
-            "PROJ-9",
+            PacketRequest("PROJ-9"),
             run_git=lambda *_: "Badge.tsx\0",
             fetch_ticket=lambda *_: Ticket("Threshold changes", "", "", ""),
         )
@@ -260,7 +260,7 @@ def test_distinct_specs_get_room_before_repeating_titles(tmp_path: Path) -> None
             )
         )
     with closing(db.connect(tmp_path / "state.db")) as conn:
-        result = packet(conn, cfg, "/orders")
+        result = packet(conn, cfg, PacketRequest("/orders"))
     assert "a.spec.ts — order a" in result and "z.spec.ts — order e" in result
     assert "order b" not in result and " …" in result
 
@@ -333,10 +333,10 @@ def test_template_navigation(tmp_path: Path, origin: str) -> None:
         sync_repos(conn, cfg.repos)
         rows = conn.execute("SELECT route_pattern,aria_name FROM locator_cache JOIN pages USING(page_id)")
         assert [tuple(r) for r in rows] == [("/orders", "Seal")]
-        assert "frost" in packet(conn, cfg, "/orders")
-        assert re.findall(r"^(/\w+) .*\n  Existing Tests .*frost", packet(conn, cfg, "/invoices"), re.M) == [
-            "/orders"
-        ]
+        assert "frost" in packet(conn, cfg, PacketRequest("/orders"))
+        assert re.findall(
+            r"^(/\w+) .*\n  Existing Tests .*frost", packet(conn, cfg, PacketRequest("/invoices")), re.M
+        ) == ["/orders"]
 
 
 @pytest.mark.parametrize("page", ["page", "root.page", "this.page", "helpers.frost.page"])
@@ -362,7 +362,7 @@ def test_ice_receivers(tmp_path: Path, page: str) -> None:
         )
         assert [tuple(r) for r in rows] == [("/orders", "shard", "#ice")]
         assert stats.skipped_unbound == 1
-        assert "flurry" in packet(conn, cfg, "/orders")
+        assert "flurry" in packet(conn, cfg, PacketRequest("/orders"))
 
 
 @pytest.mark.parametrize(
@@ -391,7 +391,7 @@ def test_ice_skipped(tmp_path: Path, modifier: str) -> None:
         sync_repos(conn, cfg.repos)
         rows = conn.execute("SELECT intent FROM locator_cache")
         assert [r[0] for r in rows] == ["icicle"]
-        text = packet(conn, cfg, "/orders")
+        text = packet(conn, cfg, PacketRequest("/orders"))
         assert "glow" in text and "frost" not in text
     (match,) = assertions(spec.read_text())
     assert "icicle" in match[2]
@@ -448,7 +448,7 @@ def test_ice_locator_diagnostics(tmp_path: Path) -> None:
             assert "conditionally skipped tests=1" in out
             assert "unbound locators in Floe=2" in out
             assert stats.skipped_unbound == 1 and stats.seeded_controls == 0
-            assert "[dynamic title]" in packet(conn, cfg, "/orders")
+            assert "[dynamic title]" in packet(conn, cfg, PacketRequest("/orders"))
         layer.write_text("class Floe {}")
         spec.write_text("")
         out = sync_report(conn, cfg, sync_repos(conn, cfg.repos))

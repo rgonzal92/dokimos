@@ -18,7 +18,7 @@ from dokimos.core.files import read_regular
 from dokimos.jira.client import Ticket
 from dokimos.store import db
 from dokimos.surface import build_info
-from dokimos.surface.context_packet import packet
+from dokimos.surface.context_packet import PacketRequest, packet
 from sample_code import workspace
 
 
@@ -77,7 +77,11 @@ def synthetic() -> dict[str, Any]:
                     return None
 
                 body = packet(
-                    conn, cfg, "PROJ-9", fetch_ticket=lambda *_, s=title: Ticket(s, "", "", ""), run_git=git
+                    conn,
+                    cfg,
+                    PacketRequest("PROJ-9"),
+                    fetch_ticket=lambda *_, s=title: Ticket(s, "", "", ""),
+                    run_git=git,
                 )
                 results[name] = dict(
                     score=score(
