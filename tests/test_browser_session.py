@@ -3795,6 +3795,88 @@ async def test_batch_rejects_stale_and_recycled_refs_before_click(app: Harness) 
     assert await app.page.evaluate("hits") == 0
 
 
+ENTRY = """<input aria-label="Start" value="{start}" onblur="this.value = this.value.replace(/^9$/, '09')">
+    <input aria-label="End"><select aria-label="Kind"><option>Late</option><option>Early</option></select>
+    <button onclick="hits++">Save</button>"""
+ENTRY_FORMS = dict(
+    plain="<div>{}</div>",
+    listitem="<ul><li>Order {}</li></ul>",
+    row="<table><tr><td>Order {}</td></tr></table>",
+    cells="<table><tr><td>Order</td><td>{}</td></tr></table>",
+    nested="<table><tr><td><ul><li>{}</li></ul></td></tr></table>",
+)
+
+
+async def entry_form(app: Harness, form: str, start: str = "") -> dict[str, str]:
+    """Show one entry form in a frame and return the Refs of its controls by name."""
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("<iframe srcdoc='<p>Form</p>'></iframe>")
+    html = ENTRY_FORMS[form].format(ENTRY.format(start=start))
+    await app.page.frames[-1].set_content("<script>var hits = 0</script>" + html)
+    tree = await app.snapshot()
+    labels = dict(Start="textbox Start", End="textbox End", Kind="combobox Kind", Save="button Save")
+    return {name: ref(tree, label) for name, label in labels.items()}
+
+
+@pytest.mark.parametrize("form", ENTRY_FORMS)
+@pytest.mark.parametrize("start", ["", "8"])
+async def test_own_entries_keep_the_refs_of_their_row(app: Harness, form: str, start: str) -> None:
+    refs = await entry_form(app, form, start)
+    first = await app.act([Step("fill", refs["Start"], "9"), Step("wait", refs["Start"])])
+    assert first.ok, first
+    steps = [Step("fill", refs["End"], "17"), Step("select", refs["Kind"], "Early")]
+    result = await app.act([*steps, Step("wait", refs["Start"]), Step("click", refs["Save"])])
+    assert result.ok, result
+    frame = app.page.frames[-1]
+    assert await frame.evaluate("hits") == 1 and await frame.get_by_label("Start").input_value() == "09"
+
+
+async def test_an_entry_through_a_selector_keeps_the_refs_of_its_row(app: Harness) -> None:
+    await entry_form(app, "cells")
+    tree = await app.snapshot()
+    fill = Step("fill", "role:textbox:Start", "9", scope=frame_scopes(tree)[0])
+    result = await app.act([fill, Step("click", ref(tree, "button Save"))])
+    assert result.ok, result
+
+
+RECYCLED = dict(
+    unfilled="document.querySelector('[aria-label=End]').value = 'Other'",
+    selected="document.querySelector('select').value = 'Early'",
+    filled="document.querySelector('[aria-label=Start]').value = 'Other'",
+    text="document.querySelector('td').textContent = 'Other'",
+    replaced="const old = document.querySelector('[aria-label=Start]'); old.replaceWith(old.cloneNode())",
+)
+
+
+@pytest.mark.parametrize("own_fill", [False, True])
+@pytest.mark.parametrize("change", RECYCLED)
+async def test_a_recycled_row_is_refused_even_when_only_a_field_differs(
+    app: Harness, change: str, own_fill: bool
+) -> None:
+    refs = await entry_form(app, "cells", "8")
+    if own_fill:
+        assert (await app.act([Step("fill", refs["Start"], "9")])).ok
+    frame = app.page.frames[-1]
+    await frame.evaluate(RECYCLED[change])
+    for target in dict(filled=("Save", "Start"), replaced=("Start",)).get(change, ("Save",)):
+        stale = await app.act([Step("click", refs[target])])
+        assert "Stale reference" in str(stale.error) and stale.steps_completed == 0
+    assert await frame.evaluate("hits") == 0
+
+
+async def test_a_new_snapshot_ends_the_allowance_for_an_earlier_entry(app: Harness) -> None:
+    refs = await entry_form(app, "cells")
+    assert (await app.act([Step("fill", refs["Start"], "9")])).ok
+    tree = await app.snapshot()
+    save, scope = ref(tree, "button Save"), frame_scopes(tree)[0]
+    frame = app.page.frames[-1]
+    await frame.evaluate(RECYCLED["filled"])
+    assert (await app.act([Step("fill", "role:textbox:End", "17", scope=scope)])).ok
+    stale = await app.act([Step("click", save)])
+    assert "Stale reference" in str(stale.error) and stale.steps_completed == 0
+    assert await frame.evaluate("hits") == 0
+
+
 async def test_recycled_nested_row_cannot_reuse_an_unscoped_intent(app: Harness) -> None:
     await home_snapshot(app)
     frame = app.page.frames[-1]

@@ -237,10 +237,9 @@ class LivePage:
             await getattr(target.element, step.op)()
         elif val is None:
             raise ValueError("This step requires a value.")
-        elif step.op == "fill":
-            await self._view.fill(target.element, val)
-        elif step.op == "select":
-            await select(target.element, val)
+        elif step.op in ("fill", "select"):
+            await (self._view.fill if step.op == "fill" else select)(target.element, val)
+            await self._view.accept_entry(target.element)
         elif step.op == "press":
             await target.element.press(val)
         else:
