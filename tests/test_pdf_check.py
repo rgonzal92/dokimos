@@ -153,17 +153,21 @@ def _drain(master: int) -> bytes:
     return b"".join(chunks)
 
 
-def test_hidden_prompts(sample: Path) -> None:
+@pytest.mark.parametrize(
+    ("pages", "limit", "code", "shown"),
+    [(2, "", 0, b"pages=2 MATCH"), (25, "30", 0, b"pages=25 MATCH"), (25, "200", 1, b"BLOCKED")],
+)
+def test_hidden_prompts(sample: Path, pages: int, limit: str, code: int, shown: bytes) -> None:
     def worker(_data: bytes, page: int | None, _limit: int, _deadline: float) -> bytes:
-        return b"Pages: 2\nEncrypted: no" if page is None else b"Code: PRIVATE"
+        return f"Pages: {pages}\nEncrypted: no".encode() if page is None else b"Code: PRIVATE"
 
     with terminal() as (master, slave), ThreadPoolExecutor(1) as pool:
         before = termios.tcgetattr(slave)
-        future = pool.submit(_reply, master, str(sample), "", "2", "yes", "Code:", "PRIVATE")
-        assert pdf.pdf_check(worker=worker) == 0
+        future = pool.submit(_reply, master, str(sample), limit, "2", "yes", "Code:", "PRIVATE")
+        assert pdf.pdf_check(worker=worker) == code
         sys.stdout.flush()
         output = future.result() + _drain(master)
-        assert b"pages=2 MATCH" in output
+        assert shown in output and (b"MATCH" in output) == (code == 0)
         assert not any(x in output for x in (b"PRIVATE", b"Code:", os.fsencode(sample)))
         assert before == termios.tcgetattr(slave)
 

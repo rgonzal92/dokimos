@@ -44,6 +44,7 @@ subscription Watch { changed }
 input StatusInput { code: State! note: String }
 enum State { OPEN CLOSED }
 """,
+    # The query goes through a mediator, so only the request type links it to its handler and rules.
     "api/Status.cs": """[Authorize][ExtendObjectType(OperationTypeNames.Query)]
 class Queries {
   public Task GetStatusAsync(StatusInput filter) {

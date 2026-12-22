@@ -1067,6 +1067,18 @@ def test_mixed_limits(tmp_path: Path) -> None:
     assert "Gap: Source 1" not in report and "dynamic expressions" not in report
 
 
+def test_dynamic_test_id_needs_a_fixed_name() -> None:
+    from dokimos.codemap.ts import extract_source
+
+    pane = "export function Pane({id, label}){ return <button data-testid={id}>%s</button> }"
+    [named] = [s for s in extract_source(pane % "Archive") if s.kind == "component"]
+    [(control, _)] = named.controls
+    assert (control.test_id, control.aria_role, control.aria_name) == (None, "button", "Archive")
+    assert "dynamic control or unsafe identity" not in named.issues
+    [unnamed] = [s for s in extract_source(pane % "{label}") if s.kind == "component"]
+    assert not unnamed.controls and "dynamic control or unsafe identity" in unnamed.issues
+
+
 def test_nested_page_paths(tmp_path: Path) -> None:
     from dokimos.codemap.ts import extract_source
 

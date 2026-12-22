@@ -353,6 +353,24 @@ def test_concurrent_receipt_verification(tmp_path: Path, monkeypatch: pytest.Mon
         assert "/orders" in _launch(root, data, app, "find", "orders").stdout
 
 
+def test_check_needs_tomllib_for_the_guard(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    app, tools = tmp_path / "app", tmp_path / "tools"
+    app.mkdir()
+    tools.mkdir()
+    # Only tomllib is missing. uv still finds a newer Python, so nothing else can stop the check.
+    stubs = {
+        "uv": f"echo {shlex.quote(str(Path(sys.executable).resolve()))}",
+        "python3": f'case "$*" in *tomllib*) exit 1 ;; esac\nexec {shlex.quote(sys.executable)} "$@"',
+    }
+    for name, body in stubs.items():
+        (tools / name).write_text(f"#!/bin/sh\n{body}\n")
+        (tools / name).chmod(0o700)
+    monkeypatch.setenv("PATH", str(tools) + os.pathsep + os.defpath)
+    result = _launch(Path(__file__).resolve().parents[1], tmp_path / "data", app, "--check")
+    assert result.returncode == 1 and not result.stdout
+    assert "Python 3.11 or newer with tomllib available as python3" in result.stderr
+
+
 def test_damaged_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import json
 
