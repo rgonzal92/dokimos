@@ -452,7 +452,7 @@ async def test_panel_after_two_pages(tmp_path: Path) -> None:
         second = check_usage(await client.tool("browser_snapshot", cursor=cursor))
         assert "Side result" not in first + second and "next=" in second
         saved = client.received
-        assert "consumed" in await client.tool("browser_snapshot", cursor=cursor, error=True)
+        assert check_usage(await client.tool("browser_snapshot", cursor=cursor)) == second
         before += client.received - saved
         third = check_usage(await client.tool("browser_snapshot", cursor=second.split("next=")[1].split()[0]))
         assert "Side result" in third and "next=" not in third and "Painted only" not in third

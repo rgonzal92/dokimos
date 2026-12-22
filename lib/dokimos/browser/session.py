@@ -322,7 +322,7 @@ class LivePage:
 
     async def _execute(self, request: AttemptRequest, *, requested: bool) -> AttemptOutcome:
         cmd, batch, live, sampling = request.cmd, request.batch, request.live, request.sampling
-        self._view.begin_batch(cmd.run_id)
+        self._view.begin_batch(cmd.run_id, cmd.steps)
         scrolling = cmd.steps[0].op == "scroll"
         completed, cache = 0, []
         values: list[str] = []

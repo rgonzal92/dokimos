@@ -2381,7 +2381,7 @@ async def test_grid_continuation(app: Harness) -> None:
     assert len(first.splitlines()) == 4
     with pytest.raises(ValueError, match="Invalid cursor combination"):
         await app.snapshot("bad", cursor=cursor)
-    with pytest.raises(ValueError, match=r"Invalid cursor \(consumed or unlisted\)"):
+    with pytest.raises(ValueError, match=rf"Invalid cursor \(never issued\)\. Newest cursor={cursor}\."):
         await app.snapshot(cursor=cursor + "0")
     items: list[int] = []
     cache_rows = 0
@@ -2401,7 +2401,7 @@ async def test_grid_continuation(app: Harness) -> None:
     assert await app.page.evaluate("[primary,menus]") == [1, 0]
     current = await app.snapshot()
     cursor = current.split("next=")[1].split()[0]
-    await app.act([Step("wait", ref(current, "button Choice 0"))])
+    await app.act([Step("wait", ref(current, "button Choice 0")), Step("hover", "text:Choice 0")])
     with pytest.raises(ValueError, match="cancelled by action"):
         await app.snapshot(cursor=cursor)
     cursor = (await app.snapshot()).split("next=")[1].split()[0]
@@ -2412,6 +2412,72 @@ async def test_grid_continuation(app: Harness) -> None:
     await app.page.reload()
     with pytest.raises(ValueError, match="frame navigated"):
         await app.snapshot(cursor=cursor)
+
+
+def next_cursor(page: str) -> str:
+    return page.split("next=")[1].split()[0]
+
+
+async def test_issued_cursors_can_be_read_again(app: Harness) -> None:
+    assert (await app.act([Step("goto", "/long")])).ok
+    first = await app.snapshot()
+    start = next_cursor(first)
+    second = await app.snapshot(cursor=start)
+    assert await app.snapshot(cursor=start) == second
+    choice = ref(second, "button Choice")
+    read = [Step("wait", "text:Choice 3"), Step("check", choice, "visible")]
+    assert (await app.act(read, screenshot=True)).ok
+    assert await app.snapshot(cursor=start) == second
+    short = await app.snapshot(cursor=start, max_lines=2)
+    resumed = await app.snapshot(cursor=next_cursor(short), max_lines=200)
+    assert second.splitlines()[3] == resumed.splitlines()[2]
+    rest = next_cursor(second)
+    guess = rest.split(":")[0] + ":9999"
+    with pytest.raises(ValueError, match=f"never issued.*Newest cursor={next_cursor(resumed)}"):
+        await app.snapshot(cursor=guess)
+    last = resumed
+    while "next=" in last:
+        assert "Scan complete" not in last
+        final = next_cursor(last)
+        last = await app.snapshot(cursor=final, max_lines=200)
+    assert "Scan complete" in last
+    assert "Scan complete" not in await app.snapshot(cursor=start)
+    assert await app.snapshot(cursor=final, max_lines=200) == last
+    assert (await app.act([Step("click", choice)])).ok
+    for cancelled in (start, rest):
+        with pytest.raises(ValueError, match="cancelled by action"):
+            await app.snapshot(cursor=cancelled)
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        Step("fill", "role:textbox:Note", "draft"),
+        Step("select", "role:combobox:Size", "Large"),
+        Step("press", "role:textbox:Note", "a"),
+        Step("hover", "role:textbox:Note"),
+        Step("eval", value="1"),
+        Step("scroll", scope="LIST"),
+        Step("back"),
+        Step("reload"),
+    ],
+    ids=lambda step: step.op,
+)
+async def test_other_steps_cancel_cursors(app: Harness, step: Step) -> None:
+    for _ in range(2):
+        assert (await app.act([HOME])).ok
+    await app.page.set_content(
+        "<input aria-label=Note><select aria-label=Size><option>Small<option>Large</select>"
+        "<ul aria-label=List style='height:60px;overflow-y:auto'>" + "<li>Row</li>" * 90 + "</ul>"
+    )
+    first = await app.snapshot()
+    if step.scope == "LIST":
+        step = msgspec.structs.replace(step, scope=ref(first, "list List"))
+    await app.act([step])
+    with pytest.raises(
+        ValueError, match=r"Invalid cursor \((cancelled by action|scrolled|frame navigated)\)"
+    ):
+        await app.snapshot(cursor=next_cursor(first))
 
 
 async def test_filtered_view_registry(app: Harness) -> None:
