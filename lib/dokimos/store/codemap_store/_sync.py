@@ -8,7 +8,7 @@ from pathlib import Path
 from dokimos.core.config import KnowledgeInput, Repo
 from dokimos.store import db, findings
 from dokimos.store import navigation as nav
-from dokimos.store.codemap_store import _base, _evidence, _sources
+from dokimos.store.codemap_store import _base, _evidence, _packet, _sources
 from dokimos.store.codemap_store._batch import GitHistory, SyncResult
 from dokimos.store.codemap_store._cursor import RepoScan, SyncCursor, SyncPlan
 from dokimos.store.codemap_store._seeds import seed_navigation
@@ -126,7 +126,7 @@ def _save(conn: sqlite3.Connection, plan: SyncPlan, history: GitHistory | None, 
     _save_limitations(conn, plan)
     legacy = findings.legacy_routes(conn)
     save_files(conn, plan, saved, history, prior)
-    seeded = seed_navigation(conn, saved)
+    seeded = seed_navigation(conn, _packet.saved_ms(conn) or saved)
     tests = {s.repo: s.test_files for s in plan.scans if s.test_files}
     meta = dict(revision=cursor.extraction_revision, files=tests, seeded_controls=seeded)
     _base.write_meta_json(conn, "test_extraction", meta)

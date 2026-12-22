@@ -110,6 +110,18 @@ def _deployed_change(old: CaseEvidence, new: CaseEvidence) -> bool:
     )
 
 
+def _same_live(old: CaseEvidence, new: CaseEvidence) -> bool:
+    before, now = old.decision.live, new.decision.live
+    if not before or not before.release:
+        return before == now
+    return (
+        before.release[1] == old.proof[-1].began.binding.revision
+        and now is not None
+        and now.release == (before.release[0], new.proof[0].began.binding.revision)
+        and msgspec.structs.replace(before, release=now.release) == now
+    )
+
+
 def verifies_fix(old: CaseEvidence, new: CaseEvidence) -> bool:
     """Require the original failure's conditions on a changed deployed revision, within or across runs."""
     failed, d = old.decision, new.decision
@@ -121,7 +133,7 @@ def verifies_fix(old: CaseEvidence, new: CaseEvidence) -> bool:
         and failed.conditions.strip()
         and failed.checkpoint.strip()
         and old.identity() == new.identity()
-        and failed.live == d.live
+        and _same_live(old, new)
         and _sufficient(failed.intermittent, d.intermittent)
         and (before.record, before.environment) == (now.record, now.environment)
         and old.case.dependencies == new.case.dependencies

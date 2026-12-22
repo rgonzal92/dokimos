@@ -2104,3 +2104,36 @@ def test_link_substituted_after_listing_stops_source_read(tmp_path: Path) -> Non
         with pytest.raises(sync.MapChanged, match="Map inputs changed"):
             sync.sync_repos(conn, (Repo("web", str(root), "frontend"),), run_git=lambda *_: None)
         assert not conn.execute("SELECT 1 FROM indexed_files").fetchall()
+
+
+def test_unrelated_deletion_preserves_verified_route_sample(tmp_path: Path) -> None:
+    from dokimos.core.report import Live, Visit
+
+    cfg = workspace(tmp_path)
+    web = tmp_path / "web"
+    history(web)
+    (web / "routes.tsx").write_text('const page = <Route path="/orders/:id" element={<Orders/>}/>')
+    (tmp_path / "specs/main.spec.ts").write_text('test("order", async () => {await page.goto("/orders/42")})')
+    live = Live("/orders/:id", ("#user", "QA"), ("#agency", "North"), ("#role", "Viewer"), ("h1", "Order"))
+    visit = Visit(live, 51, "#order", 42)
+    stamp = 1
+    env = store.WorkspaceEnv(now_ns=lambda: stamp * 1_000_000)
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        initial = sync.sync_repos(conn, cfg.repos, env=env)
+        assert navigation.verify_route(conn, visit, cfg.app.base_url) == 1
+        stamp = 2
+        (web / "Invoices.tsx").unlink()
+        refreshed = sync.sync_repos(conn, cfg.repos, env=env)
+        assert refreshed.files == initial.files - 1 and not refreshed.history_refreshed
+        assert navigation.verify_route(conn, visit, cfg.app.base_url) == 1
+
+
+def test_render_walk_stays_within_selected_components(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync.sync_repos(conn, cfg.repos)
+        generation, _ = store.check_workspace(conn, cfg)
+        graph = store.SourceGraph(conn, generation, max_nodes=100, max_links=100, check=lambda: None)
+        nodes = dict(conn.execute("SELECT name,node_id FROM code_nodes WHERE kind='component'"))
+        within = {nodes["StatusBadge"], nodes["Orders"]}
+        assert graph.raw("render", {nodes["StatusBadge"]}, within=within) == within

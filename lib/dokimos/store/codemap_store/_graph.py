@@ -389,7 +389,7 @@ class SourceGraph:
             params.append(_base.ids(self.loaded - self.jumps.keys()))
         if within is not None:
             sql = sql.replace(" LIMIT ?", " AND +e.dst IN (SELECT value FROM json_each(?)) LIMIT ?")
-            if direction == "backward":
+            if direction in {"backward", "render"}:
                 sql = sql.replace("+e.dst", "+e.src")
             params.append(_base.ids(within))
         cap = self.max_nodes + 1 if limit is None else limit
