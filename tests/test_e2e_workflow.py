@@ -584,6 +584,7 @@ def test_research_before_browser_use(skill: str) -> None:
         assert "Copy every unresolved plan Gap into `start.gaps` verbatim" in before
         assert "unknown Existing Test coverage" in before
         assert "Put `Note:` and `Notice:` lines in the decision note, never in `start.gaps`" in before
+        assert "If a `Note:` or `Notice:` line could affect a requested check, trace it" in before
         assert "BLOCKED while an open question, unclassified Gap or required Gap remains" in before
         assert "Only after the end question" in before and "Never add or delete rows" in before
         assert "only the original UNCONFIRMED row" in before and "No other plan edits" in before
