@@ -81,7 +81,9 @@ A required freshness check before grading remains separate.
 - A stopped traversal leaves unknown paths even with an empty preview.
   At a depth cutoff try Find on the exact name and Trace the resulting
   route with the named focus. At a caller cutoff target that helper directly.
-  At a node or time limit stop the affected branch. Use Unresolved for
+  At a time, node or link limit repeat that lookup once with `timeout` 5 and
+  `max_nodes` 50000, charged as one lookup. If it is still partial, stop the
+  affected branch. Use Unresolved for
   saved warning counts. A warning page cannot finish a graph walk.
 - For a clipped trace use its citation and next proof page or narrow to
   a definition. For clipped ticket text use the same ticket reader and key
