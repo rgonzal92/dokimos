@@ -416,9 +416,6 @@ def main(
     reading_warnings = args.command == "map" and args.action == "unresolved"
     if args.command in ("pdf-check", "debrief-check"):
         return _private(args.command)
-    if args.command == "finding" and args.action == "add":
-        if args.http_status is not None and not 100 <= args.http_status <= 599:
-            parser.error("--http-status must be between 100 and 599")
 
     try:
         notice = partial(print, flush=True)

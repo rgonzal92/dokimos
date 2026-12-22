@@ -5,7 +5,7 @@ import re
 import tomllib
 from pathlib import Path
 from typing import Annotated, Literal
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 import msgspec
 
@@ -17,9 +17,29 @@ _ROUTE_PATH = re.compile(r"/[^?#\s]*")
 _HOST_CONFLICT = "Keep auth_hosts separate from base_url and allowed_hosts"
 
 
-def _matches(url: str, hosts: tuple[str, ...]) -> bool:
-    parsed = urlsplit(url)
-    return any(host.lower() in (parsed.hostname, parsed.netloc.lower()) for host in hosts)
+def _target(url: str) -> SplitResult | None:
+    if "\\" in url or any(ord(ch) <= 32 for ch in url):
+        return None
+    try:
+        target = urlsplit(url)
+        if target.scheme not in ("http", "https") or not target.hostname or "@" in target.netloc:
+            return None
+        return None if target.netloc.endswith(":") or target.port == 0 else target
+    except ValueError:
+        return None
+
+
+def _port(url: SplitResult) -> int | None:
+    return url.port or {"http": 80, "https": 443}.get(url.scheme)
+
+
+def _matches(target: SplitResult, hosts: tuple[str, ...]) -> bool:
+    port = _port(target)
+    for host in hosts:
+        rule = urlsplit("//" + host)
+        if rule.hostname == target.hostname and (port is None or rule.port in (None, port)):
+            return True
+    return False
 
 
 class App(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -35,42 +55,41 @@ class App(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
         for address in (self.base_url, *self.allowed_hosts, *self.auth_hosts):
             if re.search(r"[\s\\@?#]", address):
                 raise ValueError("Invalid application address")
-        url = urlsplit(self.base_url)
-        if url.scheme not in ("http", "https") or not url.hostname or url.port == 0:
+        if _target(self.base_url) is None:
             raise ValueError("Expected an HTTP or HTTPS base URL")
         for host in (*self.allowed_hosts, *self.auth_hosts):
             parts = urlsplit("//" + host)
-            if not parts.hostname or parts.path or parts.port == 0:
+            if not parts.hostname or parts.path or parts.port == 0 or host.endswith(":"):
                 raise ValueError("Expected a hostname with an optional port")
 
-        base = url.netloc if url.port else url.netloc + (":443" if url.scheme == "https" else ":80")
-        if any(_matches("//" + host, self.auth_hosts) for host in (base, *self.allowed_hosts)) or any(
-            _matches("//" + host, self.allowed_hosts) for host in self.auth_hosts
+        if self.signing_in(self.base_url) or any(
+            _matches(urlsplit("//" + host), self.auth_hosts) for host in self.allowed_hosts
         ):
             raise ValueError(_HOST_CONFLICT)
 
     def signing_in(self, url: str) -> bool:
-        return _matches(url, self.auth_hosts)
+        target = _target(url)
+        return target is not None and _matches(target, self.auth_hosts)
+
+    def _allowed(self, target: SplitResult, base_only: bool) -> bool:
+        base = urlsplit(self.base_url)
+        same = (
+            target.scheme == base.scheme and target.hostname == base.hostname and _port(target) == _port(base)
+        )
+        return not _matches(target, self.auth_hosts) and (
+            same or not base_only and _matches(target, self.allowed_hosts)
+        )
 
     def allowed(self, url: str, *, base_only: bool = False) -> bool:
-        if "\\" in url or any(ord(ch) <= 32 for ch in url):
-            return False
-        try:
-            target, base = urlsplit(url), urlsplit(self.base_url)
-            if target.scheme not in ("http", "https") or not target.hostname or "@" in target.netloc:
-                return False
-            default = 443 if target.scheme == "https" else 80
-            same = (
-                target.scheme == base.scheme
-                and target.hostname == base.hostname
-                and (target.port if target.port is not None else default) == (base.port or default)
-            )
-            return not self.signing_in(url) and (same or not base_only and _matches(url, self.allowed_hosts))
-        except ValueError:
-            return False
+        target = _target(url)
+        return target is not None and self._allowed(target, base_only)
 
     def sign_in_url(self, url: str) -> bool:
-        return self.signing_in(url) or (self.allowed(url) and bool(_SIGN_IN_PATH.search(urlsplit(url).path)))
+        target = _target(url)
+        return target is not None and (
+            _matches(target, self.auth_hosts)
+            or bool(_SIGN_IN_PATH.search(target.path) and self._allowed(target, False))
+        )
 
 
 class Viewport(msgspec.Struct, frozen=True, forbid_unknown_fields=True):

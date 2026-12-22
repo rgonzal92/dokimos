@@ -184,15 +184,10 @@ def _test_previews(
         " ".join((ticket.criteria, ticket.description)) if ticket else "",
         impact,
     )
-    reserve = (
-        [
-            len(evidence_text(f"; {spec.label(True)} [title omitted]").encode())
-            for i, spec in ranked[:3]
-            if i == 0
-        ]
-        if focused
-        else []
-    )
+    reserve = [
+        len(evidence_text(f"; {spec.label(True)} [title omitted]").encode()) if focused and i == 0 else 0
+        for i, spec in ranked[:3]
+    ]
     for n, (i, spec) in enumerate(ranked):
         separator = " " if omitted[i] == indexed[i][0] else "; "
         entry = evidence_text(f"{separator}{spec.label(focused)} — {spec.title}")

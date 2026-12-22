@@ -38,6 +38,8 @@ def _text(ticket: Ticket, *, cite: bool = False) -> str:
 
 
 def _page(text: str, page: int, *, bounded: bool = False) -> tuple[str, str]:
+    if not text and page == 1:
+        return fence(""), ""
     start = 0
     for _ in range(page):
         if start == len(text):

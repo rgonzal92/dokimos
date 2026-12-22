@@ -301,6 +301,21 @@ def test_legacy_locations_need_refresh_and_keep_count(tmp_path: Path) -> None:
         assert "specs:main.spec.ts:1" in saved_context(conn, cfg, "/orders")
 
 
+def test_focused_lookup_keeps_room_for_a_second_test_after_a_related_page(tmp_path: Path) -> None:
+    from dokimos.surface.context_packet import saved_context
+
+    cfg = workspace(tmp_path)
+    (tmp_path / "specs/main.spec.ts").write_text(
+        "test('orders',async()=>page.goto('/orders'))\ntest('repeat',async()=>page.goto('/orders'))"
+    )
+    (tmp_path / "specs/other.spec.ts").write_text(f"test('{'界' * 95}',async()=>page.goto('/invoices'))")
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        result = saved_context(conn, cfg, "/orders")
+    assert "specs:main.spec.ts:2 @" in result and "specs:other.spec.ts:1 @" in result
+    assert "[title omitted]" in result and "界" not in result
+
+
 def test_focused_lookup_can_omit_long_titles_without_losing_locations(tmp_path: Path) -> None:
     from dokimos.surface.context_packet import saved_context
 

@@ -384,9 +384,15 @@ def _brief(ticket: Ticket, key: str, wording: bool, room: int) -> str:
         return text
     lead = "\n".join(filter(None, (warning, header, cap_lines(summary, 3, 240), criteria)))
     if details and recent:
-        left = max(2, limit - len(evidence_text(lead)) - 2)
-        reserve = min(len(recent), 200, left // 2)
-        details = cap_lines(details, max_chars=left - reserve)
+        lead = evidence_text(lead)
+        chars = max(2, limit - len(lead) - 2)
+        available = max(6, room - len(lead.encode()) - 2)
+        reserve = evidence_text(recent)[: min(200, chars // 2)]
+        details = cap_lines(
+            evidence_text(details),
+            max_chars=chars - len(reserve),
+            max_bytes=available - min(available // 2, len(reserve.encode())),
+        )
     return "\n".join(filter(None, (lead, details, recent)))
 
 

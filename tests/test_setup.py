@@ -573,6 +573,11 @@ if [ "$CHANGE" = yes ]; then echo >> uv.lock; fi
     folder, saved = receipt.read_text().splitlines()
     assert saved == bootstrap.stamp(data / folder)
     assert launch("run") == folder
+    (data / f"verified-blocked-{bootstrap.PLATFORM}-cp312").mkdir()
+    before = set(data.iterdir())
+    with pytest.raises(IsADirectoryError):
+        bootstrap.publish(data / folder, "blocked", "cp312")
+    assert set(data.iterdir()) == before
     (data / folder / ".ready").unlink()
     before = set(data.iterdir())
     with pytest.raises(subprocess.CalledProcessError):
