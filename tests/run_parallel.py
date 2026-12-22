@@ -35,6 +35,8 @@ GROUPS: dict[str, Args] = {
         "tests/test_codemap_sync.py",
         "tests/test_finding_history.py",
         "tests/test_prerequisites.py",
+        "tests/test_map_lookup.py",
+        "tests/test_csharp.py",
     ),
     "D": (
         "tests/test_map_accuracy.py",
@@ -44,6 +46,7 @@ GROUPS: dict[str, Args] = {
         "tests/test_preparation.py",
         "tests/test_verified.py",
         "tests/test_invoices.py",
+        "tests/test_general_qa.py",
     ),
     "E": (
         "tests/test_knowledge.py",
