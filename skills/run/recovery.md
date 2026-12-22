@@ -11,8 +11,8 @@ nothing. Apply all stop rules first, including Execution faults in the report gu
 - `auth_navigation` or `auth_read` interrupted a read. Stop for sign-in,
   verify the renewed session and record before a fresh read. Never repeat a
   navigation automatically. A safety fault still ends the run.
-- `preflight` confirms rejection before any step, including a single stale
-  target rejected before dispatch outside a protected flow. Start recovery with a fresh read only. On a blank tab start with goto alone only when no
+- `preflight` confirms rejection before any step ran, for reads and writes
+  outside a protected flow. The record stays unlocked. Start recovery with a fresh read only. On a blank tab start with goto alone only when no
   navigation began. If a check-only batch reports several matches, verify
   `preflight` in the report before trying a fresh Ref. A partial batch
   with an execution error stays locked.
@@ -33,7 +33,8 @@ page. Recheck sign-in, Agency, route, record and frame. Keep the same case
 and record alias, increase `attempt` in a new decision and request a new
 single-use batch ID. For targeting errors, correct the scope or Snapshot ID
 once. Keep the assertion unchanged. Use only permitted read-only steps until
-successful. **End that Attempt before acting.** For example, after a
+successful. A write there is refused with `read-only Attempt`. The same
+batch still accepts a permitted read. **End that Attempt before acting.** For example, after a
 rejected read in Attempt 1 and a successful correction in Attempt 2,
 verify Prerequisites and record a new authorized decision for Attempt 3.
 For a transition, capture the starting state again in Attempt 3 using

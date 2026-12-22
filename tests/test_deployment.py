@@ -138,8 +138,11 @@ async def test_backend_changes_after_twelve_of_twenty(
     baseline = [release(browser, part, "A") for part in ("web", "api", "auth")]
     assert record(dict(kind="deployment", reason="start", components=baseline), run) == 0
     click = Step("click", "role:button:Open")
+    refused = await browser.act([Step("click", "e1")], issue(capsys, run, "C9", "A"))
+    assert not refused.ok and refused.steps_completed == 0
     for i in range(12):
-        await check(browser, capsys, (run, f"C{i}", 1), "A", steps=[click, READ] if i == 10 else None)
+        steps = [click, READ] if i == 10 else None
+        await check(browser, capsys, (run, f"C{i}", 2 if i == 9 else 1), "A", steps=steps)
     assert "PASS 12 · FAIL 0 · BLOCKED 8" in report(capsys, run)
     after = [release(browser, "web", "A"), release(browser, "api", "B", source="history")]
     confirmed = {
@@ -154,7 +157,7 @@ async def test_backend_changes_after_twelve_of_twenty(
     assert re.findall(r"Deployment (C\d+) · recheck", changed) == repeat
     assert re.findall(r"Deployment (C\d+) · blocked", changed) == ["C10", "C11"]
     for case in repeat:
-        await check(browser, capsys, (run, case, 2), "A" if dependencies[case][0] == "web" else "B")
+        await check(browser, capsys, (run, case, 3), "A" if dependencies[case][0] == "web" else "B")
     done = report(capsys, run)
     assert re.findall(r"Deployment (C\d+) · repeated", done) == repeat
     assert "PASS 10 · FAIL 0 · BLOCKED 10" in done

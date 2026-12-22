@@ -47,6 +47,7 @@ def prevent_replay(events: list[Event], event: Began) -> None:
     if not set(event.ops) - READ_ONLY:
         return
     batch, changed = event.binding, False
+    refused = {e.began.binding.batch for e in events if isinstance(e, Observation) and e.error == "preflight"}
     assessed = {e.batch for e in events if isinstance(e, Assessment)}
     for e in reversed(events):
         if isinstance(e, Rollout):
@@ -54,7 +55,8 @@ def prevent_replay(events: list[Event], event: Began) -> None:
         if isinstance(e, Began) and (changed or e.binding.revision != batch.revision):
             if e.binding.case == batch.case and e.binding.batch in assessed:
                 raise ValueError
-            if (e.binding.case == batch.case or e.binding.record == batch.record) and set(e.ops) - READ_ONLY:
+            related = e.binding.case == batch.case or e.binding.record == batch.record
+            if related and set(e.ops) - READ_ONLY and e.binding.batch not in refused:
                 raise ValueError
 
 
@@ -155,7 +157,8 @@ def disposition(
     if last.epoch < len(rollouts):
         reason = retained(case, last, rollouts[last.epoch :], versions)
         if reason:
-            if any(set(o.began.ops) - READ_ONLY for a in attempts for o in a.proof):
+            proof = (o for a in attempts for o in a.proof if o.error != "preflight")
+            if any(set(o.began.ops) - READ_ONLY for o in proof):
                 return "BLOCKED", "blocked · never repeat a write"
             return "BLOCKED", "recheck · " + reason
         return verdict, "retained · unchanged components and conditions"

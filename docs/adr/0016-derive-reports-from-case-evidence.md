@@ -201,3 +201,12 @@ commits its observation before the next decision. A digest confers no
 authority. A stopped request cannot resume. This preserves independent
 evidence, ordinary assessments, original images and the four-tool interface
 without a new store or a saved action sequence.
+
+## Amendment on refused batches
+
+Outside a protected (`live`) Attempt, `preflight` now also covers batches
+with writes. The browser records it only when it refused the request before
+any step was sent, so nothing can have run and the record stays unlocked.
+The next Attempt must still be read-only. A refused write is not counted as
+a write when a later revision is checked. Protected Attempts, partly
+completed batches and any step that may have been sent still lock the record.

@@ -17,7 +17,6 @@ from dokimos.browser._act import query_keys, rejection, validate_act
 from dokimos.browser._checkpoint import Checkpoint
 from dokimos.browser._health import SAVED_EXPIRY, TAB_STOP, PageHealth
 from dokimos.browser.monitors import Monitor
-from dokimos.browser.snapshot import RejectedReference
 from dokimos.browser.snapshot import Snapshot as View
 from dokimos.core.config import FieldRule, WorkspaceConfig, load_config
 from dokimos.core.models import Act, MacroStep, Outcome, Snapshot, StepResult, opt_str
@@ -178,11 +177,8 @@ class LivePage:
             except _prerequisites.UnsafeSession as exc:
                 return rejection(str(exc), AttemptFailure.SAFETY)
             except ValueError as exc:
-                if not live and isinstance(exc, RejectedReference) and len(cmd.steps) == 1:
-                    failure = AttemptFailure.STALE_PREFLIGHT
                 reason = self.health_error() or str(exc)
             except Error:
-                failure = None
                 reason = self.health_error() or "Cannot verify references. Take a fresh snapshot."
         if reason:
             counts = self._monitor.take_documents() or None

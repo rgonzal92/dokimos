@@ -4251,9 +4251,11 @@ async def test_rejected_read_can_start_a_fresh_attempt(
     assert fresh != token
     assert (await app.act([HOME], run_id=fresh, screenshot=True)).ok
     assert record(dict(kind="batch", case="C0", attempt=2, revision="abc", record="item1"), run) == 0
-    with pytest.raises(ValueError, match="evidence"):
-        await app.act([Step("click", "text:Open")], run_id=capsys.readouterr().out.strip())
+    recovery = capsys.readouterr().out.strip()
+    with pytest.raises(ValueError, match="read-only Attempt"):
+        await app.act([Step("click", "text:Open")], run_id=recovery)
     assert not await app.page.locator("dialog").is_visible()
+    assert (await app.act([Step("wait", "text:Open")], run_id=recovery)).ok
     assert main(argv=["report", run]) == 0
     report = capsys.readouterr().out
     assert '"error":"preflight"' in report and "Uncertain action" not in report
@@ -4290,8 +4292,6 @@ async def test_fresh_scoped_wait_after_wrong_frame_timeout(
 @pytest.mark.parametrize(
     ("run", "steps"),
     [
-        ("rejected-write", [Step("click", "e1")]),
-        ("invalid-after-write", [Step("click", "text:Open"), Step("check", "text:Open", "unpressed")]),
         ("skipped-write", [Step("wait", "text:Missing"), Step("click", "text:Open")]),
         ("check-before-write", [Step("check", "text:Missing", "visible"), Step("click", "text:Open")]),
         ("completed-write", [Step("click", "text:Open"), Step("wait", "text:Missing")]),
@@ -4312,6 +4312,54 @@ async def test_unsafe_batch_stays_locked(
     assert not failed.ok
     assert record(dict(kind="batch", case="C0", attempt=1, revision="abc", record="item1"), run) == 1
     assert "Record locked by an uncertain action. Never replay." in capsys.readouterr().err
+
+
+CUSTOM_SELECT = """<p>Other</p><button>Go</button><input aria-label="Name">
+    <button role="combobox" aria-label="Pattern" aria-expanded="false" onclick="
+        this.setAttribute('aria-expanded', true); list.hidden = false">No Change</button>
+    <ul id="list" role="listbox" hidden><li role="option">P-A</li></ul>
+    <select aria-label="Region"><option value="n">North</option></select>
+    <script>let events = 0;
+        for (const kind of ['input', 'change', 'click']) addEventListener(kind, () => events++);
+    </script>"""
+
+
+@pytest.mark.parametrize(
+    ("run", "steps", "reason"),
+    [
+        ("unnamed-snapshot", [Step("click", "e1")], "snapshot_id"),
+        ("scoped-ref", [Step("fill", "{Name}", "v", scope="{Name}"), Step("wait", "text:Other")], "alone"),
+        ("invalid-later", [Step("click", "text:Go"), Step("check", "text:Go", "unpressed")], "pressed"),
+        ("unlisted-later", [Step("click", "text:Go"), Step("click", "s1:e999")], "Stale reference"),
+    ],
+)
+async def test_refused_write_allows_a_read_only_attempt(
+    app: Harness, capsys: pytest.CaptureFixture[str], run: str, steps: list[Step], reason: str
+) -> None:
+    from dokimos.surface.cli import main
+    from test_report import issue, record, start
+
+    assert record(start(), run) == 0
+    assert (await app.act([Step("goto", "/shell")])).ok
+    await app.page.set_content(CUSTOM_SELECT)
+    tree = await app.snapshot()
+    names = dict(Name="textbox Name", Pattern="combobox Pattern", Region="combobox Region")
+    refs = {f"{{{key}}}": ref(tree, label) for key, label in names.items()}
+    sent = [
+        msgspec.structs.replace(
+            step, target=refs.get(step.target or "", step.target), scope=refs.get(str(step.scope), step.scope)
+        )
+        for step in steps
+    ]
+    refused = await app.act(sent, run_id=issue(capsys, run=run))
+    assert not refused.ok and refused.steps_completed == 0
+    assert reason in str(refused.error) and "Private" not in str(refused.error)
+    assert await app.page.evaluate("events") == 0
+    assert main(argv=["report", run]) == 0
+    report = capsys.readouterr().out
+    assert '"error":"preflight"' in report and "Uncertain action" not in report
+    fresh = issue(capsys, attempt=2, run=run)
+    assert (await app.act([Step("wait", "text:Other")], run_id=fresh)).ok
 
 
 async def test_partial_table_check_needs_new_read_only_proof(
@@ -4336,7 +4384,7 @@ async def test_partial_table_check_needs_new_read_only_proof(
     report = capsys.readouterr().out
     assert "partial_check_failed" in report and "## C0 BLOCKED" in report
     fresh = issue(capsys, attempt=2, run=run, expected="North 11")
-    with pytest.raises(ValueError, match="evidence"):
+    with pytest.raises(ValueError, match="read-only Attempt"):
         await app.act([Step("click", "css:tr")], run_id=fresh)
     assert (await app.act([cell, row], run_id=fresh, screenshot=True)).ok
     claim = dict(kind="assessment", case="C0", attempt=2, batch=fresh, actual="North 11")
@@ -4689,7 +4737,7 @@ async def test_later_confirmation(app: Harness, capsys: pytest.CaptureFixture[st
     capsys.readouterr()
     assert record(dict(kind="batch", **key, revision="abc", record="item"), run) == 0
     token = capsys.readouterr().out.strip()
-    with pytest.raises(ValueError, match="evidence"):
+    with pytest.raises(ValueError, match="read-only Attempt"):
         await app.act([Step("eval", value="() => window.saved=true")], run_id=token)
     assert (await app.act([HOME], run_id=token, screenshot=True)).ok
     assert record(dict(kind="decision", case="C1", attempt=1, note="Waiting"), run) == 0
@@ -4831,7 +4879,7 @@ async def test_read_only_prerequisite(app: Harness, capsys: pytest.CaptureFixtur
     capsys.readouterr()
     assert record(batch | dict(attempt=2), run) == 0
     token = capsys.readouterr().out.strip()
-    with pytest.raises(ValueError, match="evidence"):
+    with pytest.raises(ValueError, match="read-only Attempt"):
         await app.act([Step("click", "role:button:Open")], run_id=token)
     assert (await app.act([HOME], run_id=token, screenshot=True)).ok
     assert (

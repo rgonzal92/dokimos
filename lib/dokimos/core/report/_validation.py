@@ -35,6 +35,16 @@ def check_id(value: str, field: str) -> None:
         )
 
 
+class ReadOnlyAttempt(ValueError):
+    """A refused write in an Attempt that may only read. Nothing is recorded, so its batch stays usable."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Write refused in a read-only Attempt (recovery, Suggestion or Prerequisite). Nothing ran. "
+            "Use this batch only for goto, wait, check, scroll or field_state."
+        )
+
+
 def pending_recovery(events: list[Event], batch: Batch) -> Batch | None:
     for e in reversed(events):
         if isinstance(e, Observation) and (prior := e.began.binding).record == batch.record:
@@ -176,7 +186,7 @@ def validate_browser(events: list[Event], event: Began | Observation) -> None:
         if decision.general and decision.expected == "Persist":
             _check_save(events, event)
         if decision.rule in ("Suggestion", "Prerequisite") or pending_recovery(events, event.binding):
-            raise ValueError
+            raise ReadOnlyAttempt
 
 
 def validate_review(events: list[Event], event: Review | Rollout) -> None:
