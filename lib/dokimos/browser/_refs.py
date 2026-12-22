@@ -5,7 +5,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Container, Itera
 from contextlib import asynccontextmanager, suppress
 from typing import Any
 
-from playwright.async_api import ElementHandle, Error, Page
+from playwright.async_api import ElementHandle, Error, Locator, Page
 
 from dokimos.core.models import MacroStep, opt_str, split_ref
 from dokimos.core.report import AttemptFailure
@@ -18,6 +18,13 @@ async def disposed(handle: ElementHandle) -> AsyncIterator[ElementHandle]:
     finally:
         with suppress(Error):
             await handle.dispose()
+
+
+async def control_snapshot(page: Page, element: Locator) -> list[Any]:
+    """Restore Playwright's page-wide references after reading one control."""
+    tree: list[Any] = await element.aria_snapshot_json(mode="ai", timeout=500)
+    await page.aria_snapshot_json(mode="ai")
+    return tree
 
 
 def absence(step: MacroStep) -> bool:

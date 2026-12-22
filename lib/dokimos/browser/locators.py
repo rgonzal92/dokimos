@@ -15,7 +15,7 @@ from playwright.async_api import Locator as Element
 
 from dokimos.browser._act import check_value, named_role, parse_selector, safe_identity
 from dokimos.browser._checkpoint import FIELDS, Checkpoint
-from dokimos.browser._refs import absence, disposed
+from dokimos.browser._refs import absence, control_snapshot, disposed
 from dokimos.browser.snapshot import Snapshot
 from dokimos.core.config import WorkspaceConfig, load_config
 from dokimos.core.files import require_approval
@@ -251,8 +251,7 @@ async def _verified(
 ) -> tuple[Element, Locator]:
     if (saved.aria_role and saved.aria_name) or not (chain or nav.is_source(conn, saved)):
         return element, saved
-    tree = await element.aria_snapshot_json(mode="ai", timeout=500)
-    await page.aria_snapshot_json(mode="ai")
+    tree = await control_snapshot(page, element)
     item = tree[0] if len(tree) == 1 and isinstance(tree[0], dict) else {}
     role, name = item.get("role"), item.get("name")
     if not role or not name or not safe_identity(name) or private(name):

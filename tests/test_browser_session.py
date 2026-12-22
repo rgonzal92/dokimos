@@ -5643,12 +5643,13 @@ async def test_dropped_and_replaced_diagnostics_free_space(app: Harness) -> None
         assert seen.rows[-1]["message"] == "last" and seen.dropped == 2
         network, console = seen.rows
         earlier = network | {"phase": ""}
-        padding = "x" * (16384 - len(msgspec.json.encode([earlier, network])))
+        padding = "x" * (16383 - len(msgspec.json.encode([earlier, network])))
         earlier["phase"] = padding
-        kept, _ = seen.after((earlier, console), 0)
-        assert kept == (earlier, network) and len(msgspec.json.encode(kept)) == 16384
-        overflow, _ = seen.after((earlier | {"phase": padding + "x"}, console), 0)
-        assert network not in overflow
+        for prior in ((), (console,)):
+            kept, _ = seen.after((earlier, *prior), 0)
+            assert kept == (earlier, network) and len(msgspec.json.encode(kept)) == 16383
+            overflow, _ = seen.after((earlier | {"phase": padding + "x"}, *prior), 0)
+            assert network not in overflow
     finally:
         monitor.close()
 
