@@ -7,11 +7,10 @@ import msgspec
 import pytest
 
 from dokimos.codemap.sync import sync_repos
-from dokimos.codemap.trace import explain
 from dokimos.core.models import Locator
 from dokimos.store import db
 from dokimos.store import navigation as nav
-from sample_code import workspace
+from sample_code import explain, workspace
 
 
 def test_browser_save_of_identical_identity_survives_source_removal(tmp_path: Path) -> None:

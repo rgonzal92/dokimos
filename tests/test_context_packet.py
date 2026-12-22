@@ -19,7 +19,7 @@ from dokimos.store import codemap_store as store
 from dokimos.store import db, findings, navigation
 from dokimos.surface import build_info, cli
 from dokimos.surface.context_packet import SECTIONS
-from sample_code import command, history, workspace
+from sample_code import command, history, still, workspace
 
 
 def test_route_only_cached_effects(tmp_path: Path) -> None:
@@ -1300,7 +1300,7 @@ def test_missing_workspace_evidence_gap_reaches_fresh_and_saved_context(
         packet = capsys.readouterr().out
         assert _prerequisites(packet).count("Gap: Workspace evidence") == 1
         assert "LatestStatus" not in packet and "R1" not in packet
-    assert cli.main(argv=["trace", "/signals"]) == 0
+    assert cli.main(argv=["trace", "/signals"], clock=still) == 0
     assert "stale" in capsys.readouterr().out
     missing.rename(file)
     assert cli.main(argv=["context", "/signals"]) == 0

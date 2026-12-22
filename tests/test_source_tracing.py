@@ -8,13 +8,12 @@ from typing import Literal
 import pytest
 
 from dokimos.codemap.sync import sync_repos
-from dokimos.codemap.trace import explain
 from dokimos.codemap.ts import Projects
 from dokimos.core.config import load_config
 from dokimos.store import codemap_store as store
 from dokimos.store import db
 from dokimos.store.codemap_store import SyncResult, check_workspace, compute_impact
-from sample_code import command, workspace
+from sample_code import command, explain, workspace
 
 
 def write(root: Path, path: str, text: str) -> Path:

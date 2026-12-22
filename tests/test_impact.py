@@ -9,10 +9,9 @@ import msgspec
 import pytest
 
 from dokimos.codemap.sync import sync_repos
-from dokimos.codemap.trace import explain
 from dokimos.store import codemap_store, db
 from dokimos.store.codemap_store import compute_impact
-from sample_code import command, history, noisy_workspace, workspace
+from sample_code import command, explain, history, noisy_workspace, workspace
 
 
 def test_shared_rule_resolved_helpers_and_intermediate_limit(tmp_path: Path) -> None:

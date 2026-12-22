@@ -7,7 +7,7 @@ import pytest
 
 from dokimos.surface import cli
 from sample_code import command as launch
-from sample_code import workspace
+from sample_code import still, workspace
 
 
 @pytest.fixture(params=["fresh", "same-process"])
@@ -16,13 +16,13 @@ def command(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> Callable[..., str]:
-    """Check both isolated CLI launches and repeated lookups by a long-lived client."""
+    """Check syncs by isolated CLI launches and by the long-lived client that answers the lookups."""
     if request.param == "fresh":
         return launch
 
     def invoke(root: Path, *args: str) -> str:
         monkeypatch.chdir(root)
-        status = cli.main(argv=args)
+        status = cli.main(argv=args, clock=still)
         captured = capsys.readouterr()
         assert status == 0, captured.err
         return captured.out
@@ -374,8 +374,9 @@ def test_route_label_and_deadline_continuation(tmp_path: Path, command: Callable
     from contextlib import closing
 
     from dokimos.codemap.sync import sync_repos
-    from dokimos.codemap.trace import Budget, explain
+    from dokimos.codemap.trace import Budget
     from dokimos.store import db
+    from sample_code import explain
 
     cfg = workspace(tmp_path)
     route = "/edit/:kind(red|blue)/:id"
@@ -502,8 +503,9 @@ def test_deadline_restarts_gap_list_without_losing_earlier_groups(tmp_path: Path
     from contextlib import closing
 
     from dokimos.codemap.sync import sync_repos
-    from dokimos.codemap.trace import Budget, explain
+    from dokimos.codemap.trace import Budget
     from dokimos.store import db
+    from sample_code import explain
 
     cfg = workspace(tmp_path)
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
