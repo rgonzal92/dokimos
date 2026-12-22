@@ -35,6 +35,8 @@ def named_pages(conn: sqlite3.Connection, names: tuple[str, ...]) -> tuple[dict[
     paths = {name: navigation.mapped_route(conn, name) for name in names if name.startswith("/")}
     keys = {name.casefold() for name in names if name not in paths}
     keys.update(path.casefold() for path in paths.values() if path)
+    if not keys:
+        return {}, len(paths)
     sql = """WITH terms AS (SELECT value FROM json_each(?))
         SELECT DISTINCT p.route_pattern, t.line, t.repo_id, t.rel_path
         FROM pages p JOIN page_nodes pn USING(page_id)

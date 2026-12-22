@@ -14,6 +14,7 @@ from dokimos.codemap.trace._run import Run
 from dokimos.core.endpoints import declared_page_route
 from dokimos.core.sanitize import shown as safe
 from dokimos.store import codemap_store as store
+from dokimos.store import db
 
 _FILLER = frozenset("a an the for to in on of when and with click open view select".split())
 _ACTIONS = {"save", "submit", "export", "delete", "cancel"}
@@ -24,8 +25,7 @@ _STR_LIST_DECODER = msgspec.json.Decoder(list[str])
 
 
 def _rows(run: Run, sql: str, params: tuple[object, ...]) -> Iterator[Any]:
-    cur = run.conn.cursor()
-    cur.row_factory = None
+    cur = db.tuple_cursor(run.conn)
     for idx, row in enumerate(cur.execute(sql, params)):
         if idx & 127 == 0:
             run.check()

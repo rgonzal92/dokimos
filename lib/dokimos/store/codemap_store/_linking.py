@@ -23,6 +23,8 @@ def _bind_fragments(state: LinkState) -> dict[int, set[int]]:
     nodes, files, links = state.nodes, state.files, state.links
     fragments: dict[int, set[int]] = defaultdict(set)
     for idx, item in nodes.items():
+        if not (item.fragments or item.spreads):
+            continue
         file = files[idx]
         interpolated = set()
         for ref in item.fragments:
@@ -270,6 +272,24 @@ def _load_module_aliases_and_errors(
     return aliases, errors
 
 
+def _update_churn(
+    conn: sqlite3.Connection,
+    churn: Mapping[tuple[str, str], int],
+    state: LinkState,
+    outgoing: dict[int, set[int]],
+) -> None:
+    conn.execute("UPDATE pages SET churn_30d=0")
+    if not churn:
+        return
+    counts: dict[int, int] = {}
+    for page, start in conn.execute("SELECT page_id,node_id FROM page_nodes"):
+        reached = {state.files[n] for n in _base.reachable(outgoing, {start})}
+        count = sum(churn.get(file, 0) for file in reached)
+        if count > counts.get(page, 0):
+            counts[page] = count
+    conn.executemany("UPDATE pages SET churn_30d=? WHERE page_id=?", ((n, p) for p, n in counts.items()))
+
+
 def link(
     conn: sqlite3.Connection,
     churn: Mapping[tuple[str, str], int],
@@ -299,15 +319,11 @@ def link(
     _base.write_meta_json(conn, "source:aliases", alias_rows)
     targets = [f"{origin.module}#{origin.key}:{origin.handle}" for _, origin in failures]
     _base.write_meta_json(conn, "source:alias-targets", (db.fingerprint(alias_rows), targets))
-    existing = {(i, j, k) for i, j, k in conn.execute("SELECT src,dst,kind FROM code_edges")}
+    existing = set(db.tuple_cursor(conn).execute("SELECT src,dst,kind FROM code_edges"))
     conn.executemany("DELETE FROM code_edges WHERE src=? AND dst=? AND kind=?", existing - edges)
     conn.executemany("INSERT INTO code_edges VALUES(?,?,?)", sorted(edges - existing))
     outgoing: dict[int, set[int]] = defaultdict(set)
     for src, dst, _ in edges:
         outgoing[src].add(dst)
     _forwarding(conn, state.nodes, outgoing)
-    conn.execute("UPDATE pages SET churn_30d=0")
-    for page, start in conn.execute("SELECT page_id,node_id FROM page_nodes"):
-        reached = {state.files[n] for n in _base.paths_from(outgoing, {start})}
-        count = sum(churn.get(file, 0) for file in reached)
-        conn.execute("UPDATE pages SET churn_30d=max(churn_30d,?) WHERE page_id=?", (count, page))
+    _update_churn(conn, churn, state, outgoing)

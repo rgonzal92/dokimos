@@ -194,7 +194,7 @@ def commit_locator(
 
 def _save_locator(conn: sqlite3.Connection, locator: Locator, *, healed: bool, regressed: bool) -> None:
     if (old := get_locator(conn, locator.page_id, locator.intent)) and old != locator:
-        _, handlers = control_sources(conn, locator.page_id)
+        handlers = _handlers(conn, locator.page_id)
         if handlers.pop(locator.intent, None):
             put(conn, f"source:handlers:{locator.page_id}", msgspec.json.encode(handlers).decode())
     conn.execute(
@@ -333,8 +333,13 @@ def existing_tests(conn: sqlite3.Connection, page_id: int) -> tuple[int, list[Sp
     return count, [] if isinstance(pairs, str) else pairs
 
 
-def control_sources(conn: sqlite3.Connection, page_id: int) -> tuple[set[str], dict[str, str]]:
+def _handlers(conn: sqlite3.Connection, page_id: int) -> dict[str, str]:
     raw = meta(conn, f"source:handlers:{page_id}")
-    sql = "SELECT json_extract(value, '$.intent') FROM meta WHERE key GLOB ?"
-    seeds = {row[0] for row in conn.execute(sql, (f"source:locator:{page_id}:*",))}
-    return seeds, msgspec.json.decode(raw, type=dict[str, str]) if raw else {}
+    return msgspec.json.decode(raw, type=dict[str, str]) if raw else {}
+
+
+def control_sources(conn: sqlite3.Connection, page_id: int) -> tuple[set[str], dict[str, str]]:
+    prefix = f"source:locator:{page_id}:"
+    sql = "SELECT substr(key, ?) FROM meta WHERE key GLOB ?"
+    seeds = {row[0] for row in conn.execute(sql, (len(prefix) + 1, prefix + "*"))}
+    return seeds, _handlers(conn, page_id)

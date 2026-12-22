@@ -8,7 +8,7 @@ import msgspec
 from dokimos.core.endpoints import declared_page_route
 from dokimos.core.endpoints import matches as endpoint_matches
 from dokimos.core.sanitize import describe_rule, shown
-from dokimos.store import navigation
+from dokimos.store import db, navigation
 from dokimos.store.codemap_store import _base
 from dokimos.store.codemap_store import _impact_edges as edges
 
@@ -44,8 +44,7 @@ class Matches:
         routes = {navigation.mapped_route(conn, x) if x.startswith("/") else x for x in targets}
         self.targets = targets
         self.names = {x for x in routes if x is not None}
-        self.cur = conn.cursor()
-        self.cur.row_factory = None
+        self.cur = db.tuple_cursor(conn)
         self.lower = {s.lower() for s in self.names}
         self.labels, self.anchors = (dict[int, str]() for _ in range(2))
         # Each start node's earliest target, for ranked targets.

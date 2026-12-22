@@ -25,14 +25,7 @@ def _link_sources(rows: Iterable[edges.Edge], roots: set[int]) -> set[int]:
     graph: _Graph = defaultdict(list)
     for src, dst, _ in rows:
         graph[src].append(dst)
-    sources: set[int] = set()
-    pending = roots
-    for _ in range(_DIRECT_MAX_HOPS + 1):
-        if not pending:
-            break
-        sources.update(pending)
-        pending = {dst for src in pending for dst in graph.get(src, ())} - sources
-    return sources
+    return set(_base.reachable(graph, roots, max_hops=_DIRECT_MAX_HOPS))
 
 
 class RankedPages:
@@ -106,7 +99,7 @@ class RankedPages:
         for src, dst, kind in walk.edges:
             if kind in edges.BUSINESS:
                 business[src].append(dst)
-        shared = set(_base.paths_from(business, start)) - start
+        shared = {n for n in _base.reachable(business, start) if n not in start}
         if walk.fetch(start, _WIDE_LIMIT, reverse=True, hops=_DIRECT_MAX_HOPS + 1) is None:
             return False
         return not shared or walk.fetch(shared, _WIDE_LIMIT, reverse=True, business=True) is not None
@@ -158,16 +151,14 @@ class RankedPages:
         start, overflow = self.found.start, self._overflow
         self._forward = _base.paths_from(self._business, start, overflow=overflow)
         self.primary = _base.paths_from(self._renders, set(self.roots), overflow=overflow)
-        self._callers = _base.paths_from(
+        self._callers = _base.reachable(
             self._rev_graph,
             start,
             overflow=self._direct_overflow,
             max_hops=_DIRECT_MAX_HOPS,
             node_limit=_DIRECT_NODE_LIMIT,
-        ).keys()
-        self._sharers = _base.paths_from(
-            self._rev_business, self._forward.keys() - start, overflow=overflow
-        ).keys()
+        )
+        self._sharers = _base.reachable(self._rev_business, self._forward.keys() - start, overflow=overflow)
         self._shared, self.capped = edges.shared_paths(
             self._rows, self._business, self._sharers, self._forward, overflow
         )
@@ -199,8 +190,10 @@ class RankedPages:
                 continue
             tier, length, steps, via = min(choices)
             # A Page reaching more of the leading ranked targets comes first.
-            hits = {order[hit] for kind, _, _, hit in choices if kind == 1 and hit in order}
-            score = -sum(1 / (1 + place) for place in hits) if by_order else 0
+            score: float = 0
+            if by_order:
+                hits = {order[hit] for kind, _, _, hit in choices if kind == 1 and hit in order}
+                score = -sum(1 / (1 + place) for place in hits)
             shared = page["node_id"] in self._shared
             priority = length, not (shared and edges.reader_path(self.links.facts, steps, tier))
             ranked.append((tier, score, priority, -page["churn_30d"], page["route_pattern"], i, steps, via))

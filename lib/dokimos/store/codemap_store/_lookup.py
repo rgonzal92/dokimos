@@ -9,6 +9,7 @@ from typing import Any
 import msgspec
 
 from dokimos.core.models import Symbol, package_import
+from dokimos.store import db
 from dokimos.store.codemap_store import _base, _sources
 
 _MOD_KINDS = frozenset("component store symbol operation fragment function ts_enum value".split())
@@ -97,8 +98,7 @@ def load_symbols(
     state, conditions = LinkState(errors), _Conditions()
     previous: tuple[str, str] | None = None
     names: dict[str, list[int]] = {}
-    cur = conn.cursor()
-    cur.row_factory = None
+    cur = db.tuple_cursor(conn)
     decode = _base.SYM_DECODER.decode
     for idx, repo, path, data in cur.execute(
         """SELECT node_id,repo_id,rel_path,attrs FROM code_nodes

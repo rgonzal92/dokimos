@@ -19,6 +19,16 @@ def now_ms() -> int:
     return time.time_ns() // 1_000_000
 
 
+def _set_factory(obj: sqlite3.Connection | sqlite3.Cursor, factory: type[sqlite3.Row] | None) -> None:
+    obj.row_factory = factory
+
+
+def tuple_cursor(conn: sqlite3.Connection) -> sqlite3.Cursor:
+    cur = conn.cursor()
+    _set_factory(cur, None)
+    return cur
+
+
 def meta(conn: sqlite3.Connection, key: str) -> str:
     row = conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
     return row[0] if row else ""
@@ -73,7 +83,7 @@ def snapshot(
             raise PermissionError
     uri = path.absolute().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True, timeout=0.05)) as conn:
-        conn.row_factory = sqlite3.Row
+        _set_factory(conn, sqlite3.Row)
         deadline = clock() + seconds
         conn.set_progress_handler(lambda: int(clock() > deadline), 1000)
         conn.execute("PRAGMA trusted_schema = OFF")
@@ -161,7 +171,7 @@ def _enable_wal(conn: sqlite3.Connection) -> None:
 
 def connect(db_path: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(db_path, autocommit=True)
-    conn.row_factory = sqlite3.Row
+    _set_factory(conn, sqlite3.Row)
     try:
         conn.execute("PRAGMA busy_timeout = 5000")
         conn.execute("PRAGMA foreign_keys = ON")

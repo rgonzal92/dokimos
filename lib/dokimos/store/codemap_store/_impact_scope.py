@@ -52,12 +52,14 @@ class Summaries:
 
     def load(self, nodes: Iterable[int], *, every_kind: bool = False) -> None:
         known = self.symbols if every_kind else self.nodes
+        if not (missing := set(nodes) - known.keys()):
+            return
         for node, kind, name, repo, path, line, attrs in self._cur.execute(
             """SELECT node_id,kind,name,repo_id,rel_path,line,
                       CASE WHEN (? OR kind IN (SELECT value FROM json_each(?)))
                            AND length(attrs) BETWEEN 1 AND ? THEN attrs END FROM code_nodes
             WHERE node_id IN (SELECT value FROM json_each(?)) ORDER BY node_id""",
-            (every_kind, _SUMMARIES, _base.MAX_SUMMARY, _base.ids(set(nodes) - known.keys())),
+            (every_kind, _SUMMARIES, _base.MAX_SUMMARY, _base.ids(missing)),
         ):
             self.nodes[node] = _Node(kind, name, f"{repo}:{path}", line)
             if attrs:
@@ -142,7 +144,7 @@ class Scope:
 
     def prerequisites(self, declared: Sequence[tuple[Entry, str]]) -> tuple[str, ...]:
         """Claims, access checks, settings, requests and conditional actions behind the Pages."""
-        self._ranked.summaries.load(self._nodes, every_kind=True)
+        self._ranked.summaries.load(self._reachable, every_kind=True)
         keys = {f"{item.source}#{item.name}" for _, item, _ in self._code()}
         keys.update(key for _, _, effects in self._code() for e in effects if (key := e.setting_key))
         claims = _claims(keys, set(self._pages.values()), declared)
@@ -274,7 +276,7 @@ class Scope:
                 flags.add(item.name)
                 reads[node].add(item.name)
         for page, route in self._pages.items():
-            seen = _base.paths_from(self._graph, {page})
+            seen = _base.reachable(self._graph, {page})
             if names := sorted({x for n in seen for x in reads.get(n, ())}):
                 listed = (("flag " if x in flags else "") + shown(x) for x in names)
                 yield f"{route} reads " + ", ".join(listed)

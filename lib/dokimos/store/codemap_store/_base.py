@@ -175,8 +175,33 @@ def paths_from(
     max_hops: int = 6,
     node_limit: int | None = None,
 ) -> dict[int, tuple[int, ...]]:
-    paths: dict[int, tuple[int, ...]] = {n: (n,) for n in sorted(start)}
-    frontier = list(paths)
+    return _walk(graph, start, allowed, overflow, (max_hops, node_limit), keep_paths=True)
+
+
+def reachable(
+    graph: Mapping[int, Iterable[int]],
+    start: set[int],
+    *,
+    overflow: set[int] | None = None,
+    max_hops: int = 6,
+    node_limit: int | None = None,
+) -> Set[int]:
+    """Visit in breadth-first order, using one empty tuple instead of constructing paths."""
+    return _walk(graph, start, None, overflow, (max_hops, node_limit), keep_paths=False).keys()
+
+
+def _walk(
+    graph: Mapping[int, Iterable[int]],
+    start: set[int],
+    allowed: Set[int] | None,
+    overflow: set[int] | None,
+    limits: tuple[int, int | None],
+    *,
+    keep_paths: bool,
+) -> dict[int, tuple[int, ...]]:
+    max_hops, node_limit = limits
+    frontier = sorted(start)
+    paths: dict[int, tuple[int, ...]] = {n: (n,) if keep_paths else () for n in frontier}
     for _ in range(max_hops):
         following = []
         for src in frontier:
@@ -186,7 +211,7 @@ def paths_from(
                         if overflow is not None:
                             overflow.add(-1)
                         return paths
-                    paths[dst] = (*paths[src], dst)
+                    paths[dst] = (*paths[src], dst) if keep_paths else ()
                     following.append(dst)
         frontier = following
         if not frontier:
