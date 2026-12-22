@@ -469,10 +469,10 @@ files it excludes ignored, untracked files even if the alias matches and
 the file exists. A generated folder name alone does not exclude a file.
 Check the active config, the path within that root and the file's tracking
 status before changing anything. An indexed file can also lack an indexed
-definition. Dokimos checks explicit JS and TS alias filenames for exclusion
-without reading the excluded content. A mapping without a file extension, such
-as `./generated/*`, still reports `no local target` for an excluded file. It
-counts as a warning and gets no Note. Map `./generated/*.ts` to get the Note.
+definition. For an explicit alias, Dokimos checks whether a JS or TS file or a
+folder's index file exists outside the index, without reading the excluded
+content. The mapping needs no file extension, so `./generated/*` and
+`./generated/*.ts` give the same Note.
 
 Exported abstract classes and constants initialized by an array, object, call,
 class expression or constructor can supply import links. This includes
