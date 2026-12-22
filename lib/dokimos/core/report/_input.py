@@ -12,11 +12,28 @@ import msgspec
 from dokimos.core import SettingsError
 from dokimos.core.config import WorkspaceConfig
 from dokimos.core.report._checks import Checks
-from dokimos.core.report._events import Batch, Decision, Input
+from dokimos.core.report._events import (
+    Batch,
+    Confirmation,
+    Decision,
+    Input,
+    Rollout,
+    Start,
+    Visit,
+)
 from dokimos.core.report._plan import Plan
 from dokimos.core.report._render import LIMIT
 
 _RECORDS = {model.__struct_config__.tag: model for model in get_args(Input | Plan | Checks)}
+BATCH_SUPPLIED = ("batch", "build", "environment", "components", "grants")
+_SUPPLIED: dict[object, tuple[str, ...]] = {
+    Batch: (*BATCH_SUPPLIED, "checks"),
+    Confirmation: ("build",),
+    Decision: ("offset",),
+    Rollout: ("environment", "build", "since", "at"),
+    Start: ("started_ms", "scoped"),
+    Visit: ("generation",),
+}
 
 
 def fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -67,6 +84,8 @@ def _names(model: type[msgspec.Struct], prefix: str) -> Iterator[str]:
             yield f"{prefix}.{field.name}"
         for suffix, child in _children(field.type):
             for start in {f"{prefix}.{field.name}" if prefix else field.name, field.name}:
+                if suffix:
+                    yield start + suffix
                 yield from _names(child, start + suffix)
 
 
@@ -102,6 +121,19 @@ def _location(model: object, data: object, path: str) -> tuple[str, object, obje
     return label, model, data
 
 
+def _unknown(label: str, model: object, obj: object, *, root: bool) -> SettingsError:
+    """Give the unknown field's position and the fields a caller may supply. Never repeat its name."""
+    names = ["kind"] if root else []
+    if isinstance(model, type) and issubclass(model, msgspec.Struct):
+        names += [f.name for f in _fields(model) if f.name not in _SUPPLIED.get(model, ())]
+    use = f"Use only {', '.join(names) or 'documented fields'}."
+    if isinstance(obj, dict):
+        for index, key in enumerate(obj, 1):
+            if (not root or key != "kind") and _field(model, key) is None:
+                return SettingsError(f"Remove unknown field #{index} from {label}. {use}")
+    return SettingsError(f"Remove the unknown field from {label}. {use}")
+
+
 def _invalid(data: object, error: msgspec.ValidationError) -> SettingsError:
     if isinstance(error.__cause__, SettingsError):
         return error.__cause__
@@ -116,11 +148,7 @@ def _invalid(data: object, error: msgspec.ValidationError) -> SettingsError:
     suffix, model, obj = _location(_RECORDS[kind], data, path)
     label = kind + suffix
     if message.startswith("Object contains unknown field"):
-        if isinstance(obj, dict):
-            for index, key in enumerate(obj, 1):
-                if (suffix or key != "kind") and _field(model, key) is None:
-                    return SettingsError(f"Remove unknown field #{index} from {label}. Use the report guide.")
-        return SettingsError(f"Remove the unknown field from {label}. Use only documented fields.")
+        return _unknown(label, model, obj, root=not suffix)
     missing = re.fullmatch(r"Object missing required field `(\w+)`", message)
     if missing and (field := _field(model, missing[1])) is not None:
         return SettingsError(f"{label}.{missing[1]} is required. Supply {_expected(field)}.")
