@@ -1,0 +1,57 @@
+"""Record finished browser checks through `execute_batch`, without a browser."""
+
+import asyncio
+from itertools import count
+
+import msgspec
+
+from dokimos.core.models import Act, MacroStep, StepResult
+from dokimos.core.report import (
+    AttemptFailure,
+    AttemptOutcome,
+    AttemptRequest,
+    Observation,
+    ReportEnv,
+    ScreenshotCapture,
+    execute_batch,
+    load_run,
+)
+
+PNG = b"\x89PNG\r\n\x1a\n"
+COUNTS = dict(console=0, page=0, http=0, graphql_checked=0, graphql_errors=0, graphql_incomplete=0)
+
+
+def clock(at: int, first: int = 1) -> ReportEnv:
+    """Hold the time at `at` milliseconds and number the batches from `first`."""
+    numbers = count(first)
+    return ReportEnv(
+        now_ns=lambda: at * 1_000_000, build=lambda: "tool", token=lambda: f"{next(numbers):012d}"
+    )
+
+
+def run_check(
+    batch: str, case: str, route: str, env: ReportEnv, *, error: str | None = None, late: bool = False
+) -> Observation:
+    """Check `css:#tax` and return the last result. A late first sample reaches the deadline."""
+    elapsed = 0
+
+    async def attempt(request: AttemptRequest) -> AttemptOutcome:
+        nonlocal elapsed
+        assert request.batch
+        elapsed += 30_000_000_000 * late
+        result = StepResult(
+            not error,
+            int(error != "check_failed"),
+            "https://app.example.test" + route,
+            matched_route=route,
+            evidence=COUNTS,
+            error=error,
+            check_failed=error == "check_failed" or msgspec.UNSET,
+        )
+        failure = AttemptFailure(error) if error and error != "check_failed" else None
+        return AttemptOutcome(result, failure, ScreenshotCapture(PNG + request.batch.batch.encode()))
+
+    act = Act([MacroStep("check", "css:#tax", "visible")], batch)
+    timed = msgspec.structs.replace(env, monotonic_ns=lambda: elapsed)
+    asyncio.run(execute_batch(act, attempt, env=timed))
+    return load_run(batch, env=env).observations(case)[-1]
