@@ -210,10 +210,17 @@ def _active(run: str, env: ReportEnv) -> Iterator[None]:
         try:
             with marker.open("xb") as stream:
                 os.fchmod(stream.fileno(), 0o600)
+            created = True
         except FileExistsError:
             if marker.is_symlink() or not marker.is_file():
                 raise PermissionError from None
-        yield
+            created = False
+        try:
+            yield
+        except SettingsError:
+            if created:
+                marker.unlink()
+            raise
 
 
 def record_event(

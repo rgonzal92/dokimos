@@ -89,6 +89,7 @@ def verify(start: Start, events: list[Event], d: Decision, batch: Batch) -> None
     cases = {c.id: c for c in start.cases if c.id in start.selected}
     for b in batch.checks:
         c = cases.get(b.case)
+        prior = [e for e in events if isinstance(e, Decision) and e.case == b.case and e != d]
         if (
             not c
             or c.intent != "CHECK BEHAVIOR"
@@ -100,11 +101,8 @@ def verify(start: Start, events: list[Event], d: Decision, batch: Batch) -> None
             or c.pages != [d.live.route]
             or not c.prerequisites
             or c.prerequisites != cases[d.case].prerequisites
-            or b.attempt != 1 + sum(isinstance(e, Decision) and e.case == b.case for e in events if e != d)
-            or any(
-                isinstance(e, Decision) and e != d and e.case == b.case and e.rule != "Prerequisite"
-                for e in events
-            )
+            or b.attempt != 1 + max((e.attempt for e in prior), default=0)
+            or any(e.rule != "Prerequisite" for e in prior)
         ):
             raise SettingsError("Match checks.items to selected cases with common prerequisites.")
     if any(isinstance(e, Observation) and (e.error or e.activity() or e.errors_observed) for e in events):

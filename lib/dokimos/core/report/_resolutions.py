@@ -171,6 +171,8 @@ def validate(run: str, start: Start, events: list[Event], event: Review, env: Re
         activity_review(run, events, event, env)
         if event.counts or event.reset_id:
             validate_reset(event, events)
+        elif not (event.resolved or event.acknowledged or event.source == "correction"):
+            raise SettingsError("Identify a review.item, activity, reset or correction.")
         return
     if event.item not in opening:
         raise SettingsError("Copy review.item from a blocking gap or question ID in this report.")

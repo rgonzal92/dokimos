@@ -424,6 +424,8 @@ even if another star export offers a local match. Installing the package does no
 clear that warning. `reused` counts files hashed without another parse. A new local file or
 changed project settings can still update links. Use `map sync --full` to
 reparse all eligible inputs, rebuild missing indexes or retry Git history.
+If a Playwright route example became stale after deleting an unrelated file,
+run `dokimos map sync --full` once to refresh the saved examples.
 
 Sync and impact show **30-day File Changes**. A commit touching two reachable
 files contributes two changes. Each starting point counts distinct files within
