@@ -23,8 +23,8 @@ For roadmap creation or review, implementation approval and releases, read
 ## Testing
 
 - During development, run the affected tests and `scripts/check` for the lock,
-  production line budget, lint, formatting and types. The working count includes
-  new, non-ignored Python files.
+  production line budget, lint, formatting, types and duplicate code. The
+  working count includes new, non-ignored Python files.
 - Before merging, run the full suite once on the final revision with
   `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 uv run --no-sync python tests/run_parallel.py`.
 - Run the full suite serially only to investigate a failure or verify changes to

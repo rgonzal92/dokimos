@@ -40,6 +40,7 @@ GROUPS: dict[str, Args] = {
         "tests/test_prerequisites.py",
         "tests/test_core_and_budgets.py",
         "tests/test_setup.py",
+        "tests/test_jira_criteria.py",
     ),
     "D": (
         "tests/test_general_qa.py",
@@ -62,9 +63,11 @@ GROUPS: dict[str, Args] = {
         "tests/test_codemap_sync.py",
         "tests/test_finding_history.py",
         "tests/test_preparation.py",
+        "tests/test_qa.py",
+        "tests/test_e2e_workflow.py",
     ),
 }
-HOSTED_ORDER = ("B", "A1", "A2", "A3", "D", "A4", "F", "U", "E", "A5")
+HOSTED_ORDER = ("B", "A1", "A2", "A3", "D", "A4", "E", "A5", "F", "U")
 TIMEOUT = 180.0
 GRACE = (10.0, 5.0)
 CLEANUP_TIMEOUT = 1.0
@@ -183,9 +186,9 @@ def batches_for(root: Path, hosted: str | None) -> tuple[dict[str, Args], ...]:
     if hosted == "browser":
         return batches[:2]
     if hosted == "mcp":
-        return (batches[2], batches[3], batches[-2])
+        return (batches[2], batches[-2])
     if hosted == "remaining":
-        return (*batches[4:-2], batches[-1])
+        return (*batches[3:-2], batches[-1])
     return batches
 
 

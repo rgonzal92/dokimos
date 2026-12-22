@@ -91,8 +91,8 @@ def test_selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     mcp = runner.batches_for(tmp_path, "mcp")
     remaining = runner.batches_for(tmp_path, "remaining")
     assert set(browser[0]) == {"B", "A1"} and set(browser[1]) == {"A2", "A3"}
-    assert set(mcp[0]) == {"D", "A4"} and set(mcp[1]) == {"F", "U"} and mcp[-1] == {"M": (runner.MCP,)}
-    assert set(remaining[0]) == {"E", "A5"} and remaining[-1] == serial
+    assert set(mcp[0]) == {"D", "A4"} and mcp[-1] == {"M": (runner.MCP,)}
+    assert set(remaining[0]) == {"E", "A5"} and set(remaining[1]) == {"F", "U"} and remaining[-1] == serial
     assert sorted(item for batch in browser + mcp + remaining for item in batch.items()) == sorted(
         item for batch in hosted for item in batch.items()
     )

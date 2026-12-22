@@ -2,7 +2,6 @@
 
 import ast
 import errno
-import json
 import re
 import shutil
 import subprocess
@@ -221,16 +220,6 @@ def test_no_dead_code() -> None:
     dead, stale = sorted((reported - allowed).elements()), sorted((allowed - reported).elements())
     assert not dead, "Delete the unused code vulture found:\n" + "\n".join(dead)
     assert not stale, "Fix or delete these outdated whitelist lines:\n" + "\n".join(stale)
-
-
-def test_duplicate_code_does_not_grow() -> None:
-    command = [sys.executable, "-m", "pylint", "--disable=all", "--enable=duplicate-code"]
-    command += ["--min-similarity-lines=8", "--output-format=json", "lib", "hooks"]
-    result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=120)  # noqa: S603 - fixed pylint run
-    found = [
-        " + ".join(re.findall(r"^==(.+)$", m["message"], re.MULTILINE)) for m in json.loads(result.stdout)
-    ]
-    assert not found, f"Define each rule once (CODING_STANDARDS 2). Copied blocks: {found}"
 
 
 def test_tests_check_behavior() -> None:
