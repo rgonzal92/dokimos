@@ -2033,3 +2033,29 @@ def test_build_scripts_are_noted_and_unread_languages_stay_gaps(tmp_path: Path) 
         out = sync_report(conn, cfg, sync.sync_repos(conn, cfg.repos))
     assert "Note: Source 1 not indexed cjs=1 cts=1 mjs=1 mts=1 sh=1.\n" in out
     assert "Gap: Source 1 not indexed py=1 vue=1.\n" in out
+
+
+def test_symbols_saved_twice_by_an_earlier_build_are_rebuilt(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+
+    def effects(conn: sqlite3.Connection) -> str:
+        sql = "SELECT attrs FROM code_nodes WHERE name='StatusBadge' AND kind='component'"
+        return str(conn.execute(sql).fetchone()[0])
+
+    (tmp_path / "web/Badge.tsx").write_text("export function StatusBadge({x}){return x ? <Far/> : null}\n")
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync.sync_repos(conn, cfg.repos)
+        expected = effects(conn)
+        doubled = json.loads(expected)
+        assert doubled["effects"]
+        doubled["effects"] *= 2
+        conn.execute(
+            "UPDATE code_nodes SET attrs=? WHERE name='StatusBadge' AND kind='component'",
+            (json.dumps(doubled),),
+        )
+        # The revisions that 0.1.84 saved.
+        db.put(conn, "knowledge:revision", "16")
+        tests = json.loads(db.meta(conn, "test_extraction"))
+        db.put(conn, "test_extraction", json.dumps(dict(tests, revision=17)))
+        sync.sync_repos(conn, cfg.repos)
+        assert effects(conn) == expected
