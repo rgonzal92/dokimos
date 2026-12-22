@@ -18,8 +18,9 @@ import msgspec
 from playwright.async_api import BrowserContext, CDPSession, Error, Page, Playwright, async_playwright
 
 from dokimos.browser import auth
-from dokimos.browser.monitors import activity_summary
-from dokimos.browser.session import SAVED_EXPIRY, TAB_STOP, LivePage
+from dokimos.browser._diagnostics import activity_summary
+from dokimos.browser._health import SAVED_EXPIRY, TAB_STOP
+from dokimos.browser.session import LivePage, PageOptions
 from dokimos.browser.shared import registry
 from dokimos.browser.shared.protocol import LIMIT, LOST, STARTUP, Hello, Reply, Request, receive, send
 from dokimos.core.config import App, WorkspaceConfig, load_config
@@ -233,7 +234,7 @@ class Owner:
             raise ValueError(registry.BLOCKED)
         self.reg, self.cfg, self.challenge, self.starter = reg, cfg, hello.challenge, starter
         self.record = registry.Record(hello.identity, registry.Process.read(os.getpid()))
-        self._env = env
+        self._env, self._options = env, PageOptions(reset_hint=RESET, load_cfg=env.load_cfg)
         self._generations = count(secrets.randbits(40) + 1)
         self.attached: asyncio.StreamWriter | None = None
         self.releasing: asyncio.StreamWriter | None = None
@@ -287,9 +288,7 @@ class Owner:
             raise
         self._context = context
         page = await auth.initial_page(context, login, notice)
-        self._live = LivePage(
-            self.cfg, self._conn, page, self._generations, reset_hint=RESET, load_cfg=self._env.load_cfg
-        )
+        self._live = LivePage(self.cfg, self._conn, page, self._generations, self._options)
 
     async def swap(self, cfg: WorkspaceConfig) -> None:
         assert self._context is not None and self._live is not None and self._conn is not None  # noqa: S101 - set when the owner starts
@@ -314,9 +313,7 @@ class Owner:
                     if new.url != "about:blank" or not await new.evaluate("!opener && history.length === 1"):
                         raise ValueError(RESET)
                     self.cfg = cfg
-                    self._live = LivePage(
-                        cfg, self._conn, new, self._generations, reset_hint=RESET, load_cfg=self._env.load_cfg
-                    )
+                    self._live = LivePage(cfg, self._conn, new, self._generations, self._options)
                     guard.check(new, [new])
         self._reset_required = False
         self._verified_reset = False

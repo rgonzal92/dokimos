@@ -45,7 +45,6 @@ DISPLAY = "Shared Browser requires a display and headless=false. Check /dokimos:
 SAVED_WRITE_QUIET = 0.1
 SAVED_WRITE_DRAIN = 8.0
 SAVED_WRITE_GRACE = 0.3
-_SIGN_IN_PATH = re.compile(r"/(?:log[-_]?out|sign[-_]?out|login|sign[-_]?in)(?:/|$)", re.I)
 
 
 class _ProfileBlocked(ValueError):
@@ -290,12 +289,8 @@ async def browser_page(
         raise ValueError("Browser unavailable or timed out.") from exc
 
 
-def sign_in_url(url: str, app: App) -> bool:
-    return app.signing_in(url) or (app.allowed(url) and bool(_SIGN_IN_PATH.search(urlsplit(url).path)))
-
-
 def _eligible(url: str, app: App) -> bool:
-    return app.allowed(url, base_only=True) and not sign_in_url(url, app)
+    return app.allowed(url, base_only=True) and not app.sign_in_url(url)
 
 
 async def verify_page(page: Page, app: App) -> str:

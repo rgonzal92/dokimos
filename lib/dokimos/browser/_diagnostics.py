@@ -2,14 +2,16 @@
 
 import re
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
 import msgspec
 from playwright.async_api import Error, Request
 
 from dokimos.core.sanitize import mask, private
+from dokimos.store.db import fingerprint
 
 type Detail = dict[str, str | int]
 _UNSAFE = re.compile(r"""(?ix)
@@ -18,6 +20,20 @@ _UNSAFE = re.compile(r"""(?ix)
 |\S*[=?:%/\\@]\S*|[\w-]{24,}|\b\w*\d\w*\b
 |"[^"]*"|'[^']*'|\x60[^\x60]*\x60
 """)
+
+
+def activity_summary(counts: Mapping[str, int]) -> str:
+    """Name each count of background activity in a stable order, as both browser hosts report it."""
+    return " ".join(f"{kind}={n}" for kind, n in sorted(counts.items()))
+
+
+def empty_counts() -> dict[str, int]:
+    return dict(console=0, page=0, http=0, graphql_checked=0, graphql_errors=0, graphql_incomplete=0)
+
+
+def endpoint(request: Request) -> str:
+    url = urlsplit(request.url)
+    return "endpoint " + fingerprint(request.method, url.scheme, url.hostname, url.port, url.path)[:12]
 
 
 def message(text: str) -> str:
@@ -108,6 +124,10 @@ class Diagnostics:
         row: Detail = dict(kind=kind, at_ms=at, phase=phase, **fields)
         if kind.startswith("unassigned_"):
             row["window_start_ms"] = self.since
+        self._keep(row)
+
+    def _keep(self, row: Detail) -> None:
+        kind = str(row["kind"])
         self.size += len(msgspec.json.encode(row)) + 1
         if self.size > 16382 or len(self.rows) >= 24:
             self.dropped += 1
@@ -121,6 +141,15 @@ class Diagnostics:
                         break
         else:
             self.rows.append(row)
+
+    def after(self, rows: tuple[Detail, ...], dropped: int) -> tuple[tuple[Detail, ...], int]:
+        """Add these rows to an attempt's earlier ones, inside the limit for one attempt."""
+        if not self.rows:
+            return rows, dropped + self.dropped
+        joined = Diagnostics()
+        for row in (*rows, *self.rows):
+            joined._keep(row)
+        return tuple(joined.rows), joined.dropped + dropped + self.dropped
 
     def network(
         self, request: Request, at: int, state: RequestState, kind: str, reason: str, detail: str
@@ -139,6 +168,12 @@ class Diagnostics:
             row["operation"], row["operation_kind"] = operation(request)
             row["message"] = detail[:200]
         self.add(kind, at, state.phase, started_ms=state.started, **row)
+
+
+class Drained(NamedTuple):
+    errors: tuple[str, ...]
+    counts: dict[str, int]
+    diagnostics: Diagnostics
 
 
 def graphql_errors(body: object) -> int | None:
