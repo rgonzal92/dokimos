@@ -6,6 +6,7 @@ import asyncio
 import sqlite3
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import AbstractContextManager, suppress
+from functools import partial
 from urllib.parse import urlsplit
 
 import msgspec
@@ -239,8 +240,8 @@ class LivePage:
         elif val is None:
             raise ValueError("This step requires a value.")
         elif step.op in ("fill", "select"):
-            await (self._view.fill if step.op == "fill" else select)(target.element, val)
-            await self._view.accept_entry(target.element)
+            write = self._view.fill if step.op == "fill" else select
+            await self._view.enter(step.target or "", val, partial(write, target.element, val))
         elif step.op == "press":
             await target.element.press(val)
         else:

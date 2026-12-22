@@ -7,15 +7,15 @@ from dokimos.core.report import AttemptFailure
 
 _READY = r"""async (el, wanted) => {
     const select = el.matches('select') ? el : el.closest('label')?.control;
-    if (!select?.matches('select')) return 'custom';
+    if (!select?.matches('select')) return {problem: 'custom'};
     const clean = text => text.replace(/[\u200b\u00ad]/g, '').trim().replace(/\s+/g, ' ');
-    const found = () => [...select.options].some(
+    const found = () => [...select.options].find(
         option => [option.value, option.label].includes(wanted) || clean(option.label) === clean(wanted));
     for (const end = performance.now() + 4000; !found();) {
-        if (performance.now() > end) return 'missing';
+        if (performance.now() > end) return {problem: 'missing'};
         await new Promise(done => setTimeout(done, 50));
     }
-    return '';
+    return {label: found().label};
 }"""
 _REFUSALS = {
     "custom": "Not a native select. Click it to open it, take a snapshot, then click the option's ref.",
@@ -29,8 +29,10 @@ class Refused(AttemptStop):
     failure = AttemptFailure.PREFLIGHT
 
 
-async def select(target: Locator, value: str) -> None:
-    """Match labels the way Playwright does and give late options its usual wait."""
-    if problem := await target.evaluate(_READY, value):
+async def select(target: Locator, value: str) -> str:
+    """Return the chosen label. Match as Playwright does and give late options its usual wait."""
+    found = await target.evaluate(_READY, value)
+    if problem := found.get("problem"):
         raise Refused(_REFUSALS[problem])
     await target.select_option(value)
+    return str(found["label"])

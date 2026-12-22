@@ -356,7 +356,7 @@ async def explain_wait(view: Snapshot, conn: sqlite3.Connection, step: MacroStep
             concealed = _role(root, *role, include_hidden=True).filter(visible=True)
             if not exposed and await concealed.count():
                 hint = " The control is visible but hidden from role selectors."
-    return hint + view.listed(*role)
+    return hint + view.ref_hint(*role)
 
 
 async def _matches(view: Snapshot, element: Element, value: str) -> bool:
