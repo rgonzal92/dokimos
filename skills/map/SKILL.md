@@ -21,6 +21,7 @@ Without arguments refresh the map.
    Report the Generation, rejected declarations and counts by source in configuration order. List unsupported inputs and offline sources as Gaps. Explain omitted sources and show unresolved counts by extension and reason.
    The first 20 sources get summaries. Up to 21 warning groups fit. Beyond that, report the first 20
    and the visible and omitted totals for each kind. The header adds `unresolved` and `alias` into `warnings`.
+   Report each `excluded target` Note with its import count. These Git-ignored imports are not in the totals.
    Both modes skip node_modules. Treat same-name package matches as tentative until a local mapping confirms them.
    External re-exports can warn. A full sync rebuilds eligible inputs and refreshes history.
    `trace --setting` looks up application settings. Check tsconfig.json or jsconfig.json for aliases.

@@ -767,8 +767,8 @@ def test_generated_enum_alias_counts(tmp_path: Path) -> None:
     ignore.write_text("generated/\n")
     fixture_git(web, "status", "--short")
     for args in ((), ("--full",)):
-        assert "unresolved=0 alias=1 warnings=1" in command(tmp_path, "map", "sync", *args)
-        assert "unresolved=0 alias=1 warnings=1" in command(tmp_path, "context", "/view")
+        assert "unresolved=0 alias=0 warnings=0" in command(tmp_path, "map", "sync", *args)
+        assert "alias=" not in command(tmp_path, "context", "/view")
         files = command(
             tmp_path, "map", "unresolved", "--source", "1", "--files", "--reason", "target excluded"
         )
@@ -780,9 +780,10 @@ def test_generated_enum_alias_counts(tmp_path: Path) -> None:
     assert "alias=1 (no local target)" in command(tmp_path, "map", "sync")
     generated.unlink()
     moved.rename(generated)
-    assert "alias=1 (target excluded)" in command(tmp_path, "map", "sync")
+    note = "Note: Source 1 excluded target @app/types (1 import, Git-ignored)."
+    assert note in command(tmp_path, "map", "sync")
     (web / "missing.ts").write_text("import {f} from './absent'; function run(){return f()}")
-    assert "unresolved=1 alias=1 warnings=2" in command(tmp_path, "map", "sync")
+    assert "unresolved=1 alias=0 warnings=1" in command(tmp_path, "map", "sync")
     ignore.write_text("")
     for args in ((), ("--full",)):
         assert "unresolved=1 alias=0 warnings=1" in command(tmp_path, "map", "sync", *args)
@@ -793,6 +794,48 @@ def test_generated_enum_alias_counts(tmp_path: Path) -> None:
                 JOIN code_nodes a ON a.node_id=e.src JOIN code_nodes b ON b.node_id=e.dst
                 WHERE a.name='View'""")
             ] == [("import", "ts_enum", "generated/types.ts")]
+
+
+def test_excluded_target_notes(tmp_path: Path) -> None:
+    from sample_code import command, fixture_git
+
+    workspace(tmp_path)
+    web = tmp_path / "web"
+    (web / "routes.tsx").write_text("")
+    (web / "tsconfig.json").write_text('{"compilerOptions":{"paths":{"@gen-a/*":["./generated/*.ts"]}}}')
+    (web / "generated").mkdir()
+    (web / ".gitignore").write_text("generated/\n")
+    fixture_git(web, "status", "--short")
+
+    def importer(name: str, module: str, imported: str) -> None:
+        (web / "generated" / f"{module}.ts").write_text("export const value = 1")
+        (web / name).write_text(
+            f"import {{{imported}}} from '@gen-a/{module}'; export function use(){{return {imported}()}}"
+        )
+
+    # A private imported name must not hide its safe module.
+    for name, imported in (("a.ts", "load"), ("b.ts", "save"), ("c.ts", "row123456")):
+        importer(name, "client", imported)
+    for args in ((), ("--full",)):
+        out = command(tmp_path, "map", "sync", *args)
+        assert "unresolved=0 alias=0 warnings=0" in out and "(target excluded)" not in out
+        assert "Note: Source 1 excluded target @gen-a/client (3 imports, Git-ignored)." in out
+    lookup = ("map", "unresolved", "--source", "1", "--files", "--details", "--reason", "target excluded")
+    details = command(tmp_path, *lookup)
+    assert "a.ts -> @gen-a/client#load" in details and "b.ts -> @gen-a/client#save" in details
+    assert "c.ts -> [withheld]" in details
+
+    for name in ("m1", "m2", "m3"):
+        importer(f"{name}.ts", name, "load")
+    importer("p.ts", "row123456", "load")
+    out = command(tmp_path, "map", "sync")
+    assert out.count("excluded target ") == 5 and "more excluded" not in out
+    assert "excluded target [withheld] (1 import, Git-ignored)" in out and "row123456" not in out
+    for name in ("m4", "m5"):
+        importer(f"{name}.ts", name, "load")
+    out = command(tmp_path, "map", "sync")
+    assert out.count("excluded target ") == 5 and "@gen-a/client (3 imports" in out
+    assert "Note: Source 1 has 2 more excluded targets." in out
 
 
 def test_ts_analyze_repo_single_parse_and_warm_invalidation() -> None:
@@ -1119,7 +1162,8 @@ def test_warm_reuse_body_edit_and_compiled_globs(tmp_path: Path) -> None:
         (web / "generated/x.ts").write_text("export const X = 1;\n")
         with patch.object(ts, "analyze_repo", wraps=ts.analyze_repo) as analyze:
             invalidated = sync.sync_repos(conn, repos)
-        assert analyze.call_count == 1 and invalidated.alias == 1
+        assert analyze.call_count == 1 and invalidated.alias == 0
+        assert [w.reason for w in store.warnings(conn, ["web"])] == ["target excluded"]
 
         # Body-only edit parses only the edited file.
         (web / "src/B.tsx").write_text("export function B() { return 42; }\n")

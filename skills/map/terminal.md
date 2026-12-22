@@ -45,5 +45,5 @@ The function lasts for this shell session unless you save it yourself.
   route.
 - An `asset import` warning means Dokimos found a JSON, SVG or PNG asset by
   filename. A `target excluded` warning means a mapped source file exists
-  outside the index. Check whether Git ignores it. Both kinds count toward the
-  warning total.
+  outside the index. Check whether Git ignores it. Neither kind counts toward
+  the warning total. `map sync` prints Notes for them instead.
