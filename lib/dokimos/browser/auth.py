@@ -109,7 +109,10 @@ def profile(cfg: WorkspaceConfig, create: bool = False) -> Iterator[Path]:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
-            raise _ProfileBlocked("BUSY. Dokimos profile is in use. Ask its owner to release it.") from exc
+            raise _ProfileBlocked(
+                "BUSY. Dokimos profile is in use. If this session's Info-only Check shows profile=owned, "
+                "this session holds it. Otherwise ask its owner to release it."
+            ) from exc
         if os.path.lexists(path / "SingletonLock"):
             raise _ProfileBlocked("LOCK_PRESENT. Owner unknown. Stop and use /dokimos:setup.")
         yield path
