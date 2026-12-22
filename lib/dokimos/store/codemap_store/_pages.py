@@ -11,8 +11,8 @@ from dokimos.core import SettingsError
 from dokimos.core.endpoints import matches
 from dokimos.core.models import Effect, Symbol
 from dokimos.core.sanitize import describe_effect, describe_rule, evidence_text, readable, shown
-from dokimos.store import codemap_store as store
 from dokimos.store import db
+from dokimos.store.codemap_store import _base, _graph
 from dokimos.store.codemap_store._evidence import CODE_LEAD, OBSERVED, Entry, format_claim
 
 type Rank = tuple[int, float, tuple[int, bool], int, str, int, tuple[int, ...], int]
@@ -168,7 +168,7 @@ def _components(conn: sqlite3.Connection, chosen: list[sqlite3.Row]) -> dict[int
             """SELECT pn.page_id, min(n.repo_id || ':' || n.rel_path || ':' || n.line) FROM page_nodes pn
                JOIN code_edges e ON e.src=pn.node_id AND e.kind='render' JOIN code_nodes n ON n.node_id=e.dst
                WHERE pn.page_id IN (SELECT value FROM json_each(?)) GROUP BY pn.page_id""",
-            (store._ids(p["page_id"] for p in chosen),),
+            (_base.ids(p["page_id"] for p in chosen),),
         )
     )
 
@@ -214,7 +214,7 @@ def constraints_for(
         """SELECT node_id,repo_id,rel_path,line,field,rule,value
         FROM schema_constraints JOIN code_nodes USING(node_id)
         WHERE node_id IN (SELECT value FROM json_each(?)) ORDER BY repo_id,rel_path,line,field,rule""",
-        (store._ids(included),),
+        (_base.ids(included),),
     ):
         anchor = shown(f"{repo}:{path}:{line}")
         detail = f"{describe_rule(field, rule, value)} ({anchor})"
@@ -243,7 +243,7 @@ def matched_claims(keys: set[str], pages: set[str], declared: Sequence[tuple[Ent
 
 
 def setting_writers(conn: sqlite3.Connection, keys: set[str]) -> list[str]:
-    graph = store.SourceGraph(conn, "", max_nodes=8000, max_links=32000, check=lambda: None)
+    graph = _graph.SourceGraph(conn, "", max_nodes=8000, max_links=32000, check=lambda: None)
     writers = {node for key in keys if "#" not in key for node, op in graph.setting(key) if op == "writes"}
     lines = []
     try:
@@ -255,7 +255,7 @@ def setting_writers(conn: sqlite3.Connection, keys: set[str]) -> list[str]:
                 if effect.action == "writes" and effect.setting_key in keys:
                     source = shown(f"{owner.repo}:{owner.path}:{effect.line}")
                     lines.append(f"Possible editor {editor} {describe_effect(effect)[0]} ({source})")
-    except store.Partial:
+    except _graph.Partial:
         lines.append("Additional setting writers unverified. Run trace.")
     return lines
 

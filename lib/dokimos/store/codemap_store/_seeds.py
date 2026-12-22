@@ -8,18 +8,17 @@ import msgspec
 
 from dokimos.core.models import Locator, Symbol
 from dokimos.core.sanitize import evidence_text, shown
-from dokimos.store import codemap_store as store
 from dokimos.store import db
 from dokimos.store import navigation as nav
-
-type Seeds = list[tuple[str, Locator | str | tuple[str, int]]]
+from dokimos.store.codemap_store import _base, _graph
+from dokimos.store.codemap_store._batch import Seeds
 
 
 def _retire(conn: sqlite3.Connection) -> None:
     conn.execute("""UPDATE pages SET frame_chain='' WHERE frame_chain<>'' AND
                  frame_chain=(SELECT value FROM meta WHERE key='source:frame:'||page_id)""")
     conn.execute("DELETE FROM meta WHERE key GLOB 'source:frame:*'")
-    seeds = store._read_meta_json(conn, "spec_seeds", [], schema=list[Locator])
+    seeds = _base.read_meta_json(conn, "spec_seeds", [], schema=list[Locator])
     rows = conn.execute("SELECT value FROM meta WHERE key GLOB 'source:locator:*'")
     seeds.extend(msgspec.json.decode(raw, type=Locator) for (raw,) in rows)
     conn.execute("DELETE FROM meta WHERE key='spec_seeds' OR key GLOB 'source:locator:*'")
@@ -68,7 +67,7 @@ def _specs(conn: sqlite3.Connection, stamp: int, candidates: Candidates) -> None
             if size <= room and len(link.title.encode()) <= nav.TEST_PREVIEW:
                 pairs.append(link)
                 room -= size
-        store._write_meta_json(conn, f"spec_tests:{page_id}", (len(links), pairs))
+        _base.write_meta_json(conn, f"spec_tests:{page_id}", (len(links), pairs))
 
 
 def _pages(conn: sqlite3.Connection) -> Iterator[tuple[int, list[Symbol]]]:
@@ -77,7 +76,7 @@ def _pages(conn: sqlite3.Connection) -> Iterator[tuple[int, list[Symbol]]]:
     owners = {i for (i,) in conn.execute(sql)}
     if not owners:
         return
-    graph = store.SourceGraph(
+    graph = _graph.SourceGraph(
         conn,
         "",
         max_nodes=conn.execute("SELECT count(*) FROM code_nodes").fetchone()[0],
@@ -94,7 +93,7 @@ def _pages(conn: sqlite3.Connection) -> Iterator[tuple[int, list[Symbol]]]:
         yield page, _rendered(graph, root, reach, owners)
 
 
-def _rendered(graph: "store.SourceGraph", root: int, reach: set[int], owners: set[int]) -> list[Symbol]:
+def _rendered(graph: _graph.SourceGraph, root: int, reach: set[int], owners: set[int]) -> list[Symbol]:
     # A second path makes every descendant ambiguous. Two visits suffice even for cycles.
     queue = [root]
     visits = Counter(queue)
@@ -154,7 +153,7 @@ def _components(conn: sqlite3.Connection, candidates: Candidates) -> None:
             else:
                 options.clear()
         if handlers:
-            store._write_meta_json(conn, f"source:handlers:{page}", handlers)
+            _base.write_meta_json(conn, f"source:handlers:{page}", handlers)
 
 
 def seed_navigation(conn: sqlite3.Connection, stamp: int) -> int:

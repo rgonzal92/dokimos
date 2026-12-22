@@ -178,29 +178,30 @@ def _config(file: str, info: os.stat_result) -> bytes:
 
 def _history(
     plan: store.SyncPlan, resolved: list[tuple[Repo, Path]], git_fn: GitRunner
-) -> tuple[Counter[tuple[str, str]], dict[str, str], bool]:
+) -> store.GitHistory | None:
+    """Read recent changes, or return None to keep the saved ones."""
     cursor, batch = plan.cursor, plan.batch
     churn: Counter[tuple[str, str]] = Counter()
-    history = dict.fromkeys(batch.updated_repos.keys() - batch.file_stats.keys(), "unavailable")
-    refresh_history = (
+    states = dict.fromkeys(batch.updated_repos.keys() - batch.file_stats.keys(), "unavailable")
+    if not plan.refresh or not (
         batch.full
         or cursor.upgrade
         or not cursor.test_revision_ok
         or batch.updated_repos != cursor.previous_repos
         or cursor.history_state == "unrecorded"
         or not cursor.has_churn
-    )
-    if plan.refresh and refresh_history:
-        logs = _parallel_map(resolved, lambda item: git_fn(item[1], *_HISTORY))
-        for (repo, _), log in zip(resolved, logs, strict=True):
-            key = repo.id
-            if log is None:
-                history[key] = "unavailable"
-                continue
-            paths = [p for p in log.split("\0") if p]
-            history[key] = "available" if paths else "empty"
-            churn.update((key, p) for p in paths if p in batch.file_stats[key][1])
-    return churn, history, refresh_history
+    ):
+        return None
+    logs = _parallel_map(resolved, lambda item: git_fn(item[1], *_HISTORY))
+    for (repo, _), log in zip(resolved, logs, strict=True):
+        key = repo.id
+        if log is None:
+            states[key] = "unavailable"
+            continue
+        paths = [p for p in log.split("\0") if p]
+        states[key] = "available" if paths else "empty"
+        churn.update((key, p) for p in paths if p in batch.file_stats[key][1])
+    return store.GitHistory(churn, states)
 
 
 def _queue_modules(
@@ -456,7 +457,7 @@ def sync_repos(
     batch.probes = sorted(str(file) for file, present in probes.items() if present)
     batch.deleted_files = tuple(old)
     plan = store.prepare_sync(conn, cursor, batch, env=env)
-    churn, history, refresh_history = _history(plan, resolved, git_fn)
+    history = _history(plan, resolved, git_fn)
     if plan.refresh:
         for repo_id in legacy_backfill:
             for path, mod in get_legacy_interfaces().get(repo_id, {}).items():
@@ -478,9 +479,7 @@ def sync_repos(
             raise MapChanged("Map inputs changed")
     if roots != _git.roots(repos):
         raise MapChanged("Map inputs changed")
-    result = store.commit_sync(
-        conn, plan, churn=churn, history=history, refresh_history=refresh_history, now=now, env=env
-    )
+    result = store.commit_sync(conn, plan, history, now=now, env=env)
     return msgspec.structs.replace(
         result, withheld_tests=withheld_tests, unsupported=dict(unsupported), test_gaps=pwtest.gaps(batch)
     )

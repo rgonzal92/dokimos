@@ -5,7 +5,7 @@ from collections import defaultdict
 from collections.abc import Iterable
 
 from dokimos.core.sanitize import shown
-from dokimos.store import codemap_store as store
+from dokimos.store.codemap_store import _base
 
 _SHARED_CONSUMERS = 5
 SHARED_GAP = (
@@ -48,7 +48,7 @@ _FIRST_INPUT = _INPUT + _RESOLVED + " ORDER BY p.repo_id,p.rel_path,p.line,f.key
 def possible_inputs(cur: sqlite3.Cursor, helpers: set[int]) -> set[str]:
     if not helpers:
         return set()
-    rows = cur.execute(_FIRST_INPUT, (store._ids(helpers), store._MAX_SUMMARY)).fetchall()
+    rows = cur.execute(_FIRST_INPUT, (_base.ids(helpers), _base.MAX_SUMMARY)).fetchall()
     if not rows:
         return set()
     parent, repo, path, helper, binding, line = rows[0]
@@ -59,7 +59,7 @@ def possible_inputs(cur: sqlite3.Cursor, helpers: set[int]) -> set[str]:
     return notes
 
 
-def reader_path(links: dict[int, store._Links], steps: tuple[int, ...], tier: int) -> str:
+def reader_path(links: dict[int, _base.Links], steps: tuple[int, ...], tier: int) -> str:
     if tier == 1 and len(steps) >= 2 and (facts := links.get(steps[0])):
         return facts.readers.get(steps[1], "")
     return ""
@@ -79,7 +79,7 @@ class Walk:
     def check(self, nodes: set[int]) -> None:
         if unknown := nodes - self.checked:
             self.checked.update(unknown)
-            rows = self.cur.execute(_COMMON, (store._ids(unknown), _LIMIT))
+            rows = self.cur.execute(_COMMON, (_base.ids(unknown), _LIMIT))
             self.blocked.update(node for (node,) in rows)
 
     def fetch(
@@ -102,7 +102,7 @@ class Walk:
             if not reverse:
                 self.sources.update(active)
             frontier = set()
-            for edge in self.cur.execute(sql, (store._ids(active),)):
+            for edge in self.cur.execute(sql, (_base.ids(active),)):
                 if edge not in self.edges:
                     self.edges.add(edge)
                     added.append(edge)
@@ -149,7 +149,7 @@ def shared_paths(
         root = page["node_id"]
         if root not in rev_forward_keys:
             continue
-        paths = store._paths_from(business, {root}, allowed=rev_forward_keys, overflow=overflow)
+        paths = _base.paths_from(business, {root}, allowed=rev_forward_keys, overflow=overflow)
         for hit, path in paths.items():
             if hit in forward:
                 candidates[hit].append((root, page["page_id"], path))

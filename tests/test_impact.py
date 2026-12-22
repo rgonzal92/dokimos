@@ -204,7 +204,7 @@ def test_impact_skips_unrelated_links(tmp_path: Path) -> None:
     with closing(db.connect(tmp_path / "index.db")) as conn:
         sync_repos(conn, cfg.repos)
         unused = conn.execute("SELECT node_id FROM code_nodes WHERE name='Unused'").fetchone()[0]
-        with patch.object(codemap_store, "_load_links", wraps=codemap_store._load_links) as load:
+        with patch.object(codemap_store._base, "load_links", wraps=codemap_store._base.load_links) as load:
             assert compute_impact(conn, cfg, "absent") == codemap_store.Impact()
             assert all(not call.args[1] for call in load.call_args_list)
             assert compute_impact(conn, cfg, "/orders").pages
@@ -437,7 +437,7 @@ def test_impact_skips_unrelated_page_walks(tmp_path: Path) -> None:
         )
     with closing(db.connect(tmp_path / "state.db")) as conn:
         sync_repos(conn, cfg.repos)
-        with patch.object(codemap_store, "_paths_from", wraps=codemap_store._paths_from) as walk:
+        with patch.object(codemap_store._base, "paths_from", wraps=codemap_store._base.paths_from) as walk:
             result = compute_impact(conn, cfg, "OnlyOne")
         assert [p.route_pattern for p in result.pages] == ["/p/0"]
         # Reverse-graph pruning walks only the 1 matching page instead of all 12+ pages.

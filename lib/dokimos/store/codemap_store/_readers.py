@@ -4,14 +4,14 @@ from collections.abc import Iterator
 
 from dokimos.core.models import FrameMessage, Input
 from dokimos.core.sanitize import readable, shown
-from dokimos.store import codemap_store as store
+from dokimos.store.codemap_store import _lookup
 
 
-def _resolve(state: "store._LinkState", src: int, ref: str, kind: str) -> int | None:
+def _resolve(state: _lookup.LinkState, src: int, ref: str, kind: str) -> int | None:
     file = state.files[src]
     if "#" in ref and not ref.startswith("."):
         return None
-    hits = store._candidates(state, file, ref, kind)
+    hits = _lookup.candidates(state, file, ref, kind)
     if len(hits) == 1:
         dst = hits.pop()
         if not state.nodes[dst].ambiguous and (ref.startswith(".") or state.files[dst] == file):
@@ -19,12 +19,12 @@ def _resolve(state: "store._LinkState", src: int, ref: str, kind: str) -> int | 
     return None
 
 
-def _at(state: "store._LinkState", src: int, line: int) -> str:
+def _at(state: _lookup.LinkState, src: int, line: int) -> str:
     repo, path = state.files[src]
     return shown(f"{repo}:{path}:{line}")
 
 
-def reader(state: "store._LinkState", route_id: int, item: Input, stops: list[str] | None = None) -> str:
+def reader(state: _lookup.LinkState, route_id: int, item: Input, stops: list[str] | None = None) -> str:
     parts = []
     src = route_id
     for _ in range(6):
@@ -55,7 +55,7 @@ def reader(state: "store._LinkState", route_id: int, item: Input, stops: list[st
 
 
 def _message(
-    state: "store._LinkState", idx: int, item: Input, recv: FrameMessage, server: FrameMessage | None
+    state: _lookup.LinkState, idx: int, item: Input, recv: FrameMessage, server: FrameMessage | None
 ) -> tuple[int | None, str]:
     if recv.issue:
         return None, recv.issue
@@ -91,7 +91,7 @@ def _message(
     )
 
 
-def _sources(state: "store._LinkState", idx: int, item: Input, server: FrameMessage | None) -> dict[int, str]:
+def _sources(state: _lookup.LinkState, idx: int, item: Input, server: FrameMessage | None) -> dict[int, str]:
     starts: dict[int, str] = {}
     issues = state.links[idx].issues
     if (
@@ -119,7 +119,7 @@ def _sources(state: "store._LinkState", idx: int, item: Input, server: FrameMess
     return starts
 
 
-def link(state: "store._LinkState") -> Iterator[tuple[int, int, str]]:
+def link(state: _lookup.LinkState) -> Iterator[tuple[int, int, str]]:
     gaps: dict[int, list[str]] = {}
     servers = {state.files[i][0]: state.nodes[i].frame for i in state.lookup["frame", "origin"]}
     for idx, route in state.nodes.items():
