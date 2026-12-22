@@ -286,7 +286,7 @@ class LivePage:
             await getattr(target.element, "select_option" if step.op == "select" else step.op)(val)
         else:
             raise ValueError("Unknown operation.")
-        return target.commit(self.conn)
+        return nav.commit_locator(self.conn, target.anchor, target.cached, target.frame)
 
     async def _observe(self, step: MacroStep) -> StepResult:
         reason = await self._resolve_401()

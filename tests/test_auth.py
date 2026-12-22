@@ -3,6 +3,7 @@
 import stat
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -12,9 +13,10 @@ import pytest
 from playwright.async_api import BrowserContext, Error
 
 from diagnostics import check_offline_status
-from dokimos.browser import auth, locators
+from dokimos.browser import auth
 from dokimos.core.config import App, Browser, WorkspaceConfig
-from dokimos.core.files import personal_storage
+from dokimos.core.files import personal_storage, require_approval
+from dokimos.core.models import Locator
 from profile_lock import simulated_lock
 
 APP = App("https://app.example.test", auth_hosts=("login.example.test",))
@@ -322,7 +324,7 @@ def test_private_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
             personal_storage()
     (root / "counted.allow").symlink_to(tmp_path / "unrelated")
     with pytest.raises(ValueError, match="0600"):
-        locators.require_approval(("button",), "sample")
+        require_approval(("button",), "sample")
     (root / "counted.allow").unlink()
     allow = root / "counted.allow"
     allow.write_text("a" * 64 + "\n")
@@ -330,11 +332,34 @@ def test_private_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     hard = tmp_path / "hard-allow"
     hard.hardlink_to(allow)
     with pytest.raises(ValueError, match="0600"):
-        locators.require_approval(("button",), "sample")
+        require_approval(("button",), "sample")
     hard.unlink()
     allow.write_text(("a" * 64 + "\n") * 1100)
     with pytest.raises(ValueError, match="0600"):
-        locators.require_approval(("button",), "sample")
+        require_approval(("button",), "sample")
+
+
+def test_counted_approval_covers_one_control_in_one_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    saved = Locator(0, "new", test_id="tab")
+    text = f'["{Path.cwd()}",[["https","app.example.test"],"/counts",' + (
+        '{"page_id":0,"intent":"new","frame_chain":"","test_id":"tab",'
+        '"aria_role":null,"aria_name":null,"stable_selector":null}]]'
+    )
+    key = sha256(text.encode()).hexdigest()
+    identity = (("https", "app.example.test"), "/counts", saved)
+    with pytest.raises(ValueError, match=f"Personal approval required for sample: {key}"):
+        require_approval(identity, "sample")
+    allow = personal_storage() / "counted.allow"
+    allow.write_text(key)
+    allow.chmod(0o600)
+    require_approval(identity, "sample")
+    with pytest.raises(ValueError, match="Personal approval required"):
+        require_approval((identity[0], "/else", saved), "sample")
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(ValueError, match="Personal approval required"):
+        require_approval(identity, "sample")
 
 
 @pytest.mark.parametrize("extra", ["gate.invalid", "GATE.invalid:8443"])

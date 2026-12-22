@@ -3,10 +3,6 @@
   "complexity": 17,
   "lines": 70
  },
- "lib/dokimos/browser/locators.py::control": {
-  "complexity": 13,
-  "lines": 48
- },
  "lib/dokimos/browser/session.py::LivePage.__init__": {
   "params": 7
  },

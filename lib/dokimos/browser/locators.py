@@ -1,11 +1,9 @@
-"""Resolve, approve and persist a live reference, explicit selector or Intent Locator."""
+"""Resolve and approve a live reference, explicit selector or Intent Locator."""
 
 import re
 import sqlite3
 from collections.abc import Callable
 from functools import reduce
-from hashlib import sha256
-from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -18,24 +16,11 @@ from dokimos.browser._checkpoint import FIELDS, Checkpoint, disposed
 from dokimos.browser._refs import absence
 from dokimos.browser.snapshot import Snapshot
 from dokimos.core.config import WorkspaceConfig, load_config
-from dokimos.core.files import read_allowlist
+from dokimos.core.files import require_approval
 from dokimos.core.models import Locator, MacroStep, opt_str
 from dokimos.core.report import SHARED_CONTROL
 from dokimos.core.sanitize import NUMBER, fence, intent_name, private
-from dokimos.store import db
 from dokimos.store import navigation as nav
-
-
-def require_approval(identity: tuple[object, ...], description: str) -> None:
-    key = sha256(msgspec.json.encode((str(Path.cwd()), identity))).hexdigest()
-    try:
-        grants = read_allowlist("counted.allow", create_dir=True)
-    except FileNotFoundError:
-        grants = set()
-    except (PermissionError, OSError) as exc:
-        raise ValueError("Use an owner-only regular counted.allow file (chmod 0600).") from exc
-    if key not in grants:
-        raise ValueError(f"Personal approval required for {description}: {key}")
 
 
 class Control(msgspec.Struct, frozen=True):
@@ -43,33 +28,6 @@ class Control(msgspec.Struct, frozen=True):
     anchor: Locator | None = None
     cached: Locator | None = None
     frame: tuple[int, str] | None = None
-
-    def commit(self, conn: sqlite3.Connection) -> tuple[str | None, str | None]:
-        """Persist hit, heal or new anchor after a control action; return (outcome, intent)."""
-        cached = self.cached
-        if not (self.anchor or self.frame):
-            return None, None
-        try:
-            with db.write(conn, busy_ms=100):
-                # A different connection may have changed the identity during the browser action.
-                if cached and nav.get_locator(conn, cached.page_id, cached.intent) != cached:
-                    return "unknown", cached.intent
-                if self.frame:
-                    nav.learn_frame(conn, *self.frame)
-                if not self.anchor:
-                    return None, None
-                if not cached or nav.is_source(conn, cached):
-                    nav.upsert_locator(conn, self.anchor)
-                    return "stored", self.anchor.intent
-                nav.record_hit(conn, cached.page_id, cached.intent)
-                if self.anchor != cached:
-                    nav.record_heal(conn, self.anchor)
-                    return "healed", self.anchor.intent
-                return "reused", cached.intent
-        except sqlite3.Error as exc:
-            if not db.busy(exc):
-                raise
-            return None, None
 
 
 def _role(root: Page | FrameLocator | Element, role: Any, name: str | None = None) -> Element:
@@ -298,6 +256,28 @@ async def _verified(
     return element.and_(named), msgspec.structs.replace(saved, aria_role=role, aria_name=name)
 
 
+def _configured(
+    step: MacroStep, route: str | None, intent: str | None, load_cfg: Callable[[], WorkspaceConfig]
+) -> bool:
+    try:
+        configured = any(c.route == route and c.intent == intent for c in load_cfg().counted_controls)
+    except (OSError, ValueError) as exc:
+        raise ValueError("Check counted controls in local settings.") from exc
+    if configured and step.op != "click":
+        raise ValueError("Counted reuse requires a click.")
+    return configured
+
+
+async def _counted_name(element: Element, name: str | None) -> str:
+    label = await element.evaluate("""el=>el.getAttribute('aria-label') ||
+        el.getAttribute('aria-labelledby')?.split(/ +/).map(id=>el.ownerDocument.getElementById(id)
+            ?.textContent).join(' ') || el.innerText || ''""")
+    live = " ".join(label.split())
+    if not NUMBER.match(live) or (name and NUMBER.sub("", name) != NUMBER.sub("", live)):
+        raise ValueError("Cannot verify button name.")
+    return live
+
+
 async def control(
     view: Snapshot,
     conn: sqlite3.Connection,
@@ -323,12 +303,7 @@ async def control(
     if chain is None or not page_id or not (cached or save_as or learning):
         return finish(element, None)
     intent = cached.intent if cached else save_as
-    try:
-        configured = any(c.route == route and c.intent == intent for c in load_cfg().counted_controls)
-    except (OSError, ValueError) as exc:
-        raise ValueError("Check counted controls in local settings.") from exc
-    if configured and step.op != "click":
-        raise ValueError("Counted reuse requires a click.")
+    configured = _configured(step, route, intent, load_cfg)
     attributes = await element.evaluate(
         "(el,rows) => el.closest(rows) ? null : [el.getAttribute('data-testid'), el.id]", _ROWS
     )
@@ -351,13 +326,7 @@ async def control(
     if counted:
         if not configured or not (test_id or selector) or not numbered:
             raise ValueError("Counted reuse requires a configured button and stable ID.")
-        label = await element.evaluate("""el=>el.getAttribute('aria-label') ||
-            el.getAttribute('aria-labelledby')?.split(/ +/).map(id=>el.ownerDocument.getElementById(id)
-                ?.textContent).join(' ') || el.innerText || ''""")
-        live = " ".join(label.split())
-        if not NUMBER.match(live) or (name and NUMBER.sub("", name) != NUMBER.sub("", live)):
-            raise ValueError("Cannot verify button name.")
-        role, name = "button", live
+        role, name = "button", await _counted_name(element, name)
     if not intent or not (test_id or selector or (role and name)):
         return finish(element, None)
     if not all(safe_identity(s) for s in (intent, chain, test_id, selector, name) if s):

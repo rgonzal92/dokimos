@@ -3230,7 +3230,7 @@ async def test_main_frame_ref_shortcuts(app: Harness) -> None:
     control = await locators.control(view, app.conn, Step("fill", search, "van"), "/counts", page)
     textbox.element_handle.assert_not_called()
     browser.get_by_role.assert_not_called()
-    control.commit(app.conn)
+    nav.commit_locator(app.conn, control.anchor, control.cached, control.frame)
     assert nav.get_locator(app.conn, page, "textbox_search") == SavedLocator(
         page, "textbox_search", aria_role="textbox", aria_name="Search"
     )
