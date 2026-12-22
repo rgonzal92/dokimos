@@ -159,53 +159,70 @@ def proof_page(lines: list[str], page: int, options: str) -> list[str]:
     return [f"Proof {page}/{len(pages)}{next_page}", *pages[page - 1]]
 
 
-def _notice_room(cap: int, entries: list[str], *, proof: bool) -> int:
-    reserve = 420 + _PROOF_BYTES if proof else 300
-    return cap - reserve - sum(len(x.encode()) + 1 for x in entries)
-
-
 def _clean_line(text: str, fallback: str) -> str:
     cleaned = evidence_text(text.replace("\n", " ").replace("\r", " "))
     return fallback if PRIVATE.search(cleaned) else cleaned
 
 
+def _gap_notices(gaps: Iterable[Gap]) -> tuple[list[str], list[StatusFlag]]:
+    grouped: dict[str, list[Gap]] = defaultdict(list)
+    present = set()
+    for gap in sorted(gaps, key=lambda g: g.text):
+        grouped[gap.text.partition(" at ")[0]].append(gap)
+        present.add(gap.flag)
+    notices = []
+    for group in sorted(grouped.values(), key=lambda items: min(item.tier for item in items)):
+        label = "Gap: " + group[0].text + (f" (+{len(group) - 1} more)" if len(group) > 1 else "")
+        notice = _clean_line(label, "Gap: Sensitive detail withheld. Check source.")
+        if len(notice.encode()) > 400:
+            notice = notice.encode()[:390].decode(errors="ignore") + "..."
+        notices.append(notice)
+    return notices, [flag for flag in STATUS_ORDER if flag in present]
+
+
+def _append_notices(entries: list[str], notices: list[str], offset: int, room: int, *, short: bool) -> int:
+    room -= sum(len(x.encode()) + 1 for x in entries)
+    limit = 2 if short else 6
+    for notice in notices[offset : offset + limit]:
+        room -= len(notice.encode()) + 1
+        if room < 0:
+            break
+        entries.append(notice)
+        offset += 1
+    return offset
+
+
+def _bounded_reply(entries: list[str], cap: int) -> str:
+    body: list[str] = []
+    size = 0
+    for line in entries:
+        line = _clean_line(line, "Sensitive detail withheld. Check source.")
+        if len(body) >= 53 or size + len(line.encode()) > cap - 180:
+            body.append(f"partial: {len(entries) - len(body)} lines omitted. Narrow or expand a citation.")
+            break
+        body.append(line)
+        size += len(line.encode()) + 1
+    return fence("\n".join(body))
+
+
 def format_reply(
-    lines: list[str],
+    result: tuple[list[str], bool],
     gaps: Iterable[Gap],
-    short: bool,
     stop: Stop,
     scope: str,
     cursor: str | None,
     options: str,
 ) -> str:
     """Pure bounded reply renderer over typed gaps."""
+    lines, short = result
     cap = (1200 if short else 3000) - _MAP_METADATA_BYTES
-    body: list[str] = []
-    gap_list = sorted(gaps, key=lambda g: g.text)
-    grouped: dict[str, list[Gap]] = defaultdict(list)
-    for gap in gap_list:
-        grouped[gap.text.partition(" at ")[0]].append(gap)
-    ranked_notices: list[tuple[int, str]] = []
-    for group in grouped.values():
-        tier = min(item.tier for item in group)
-        label = "Gap: " + group[0].text + (f" (+{len(group) - 1} more)" if len(group) > 1 else "")
-        ranked_notices.append((tier, label))
-    ranked_notices.sort(key=lambda pair: pair[0])
-    notices = [label for _, label in ranked_notices]
-    limit = 2 if short else 6
-    present = {gap.flag for gap in gap_list if gap.flag is not None}
-    flags = [flag for flag in STATUS_ORDER if flag in present]
+    notices, flags = _gap_notices(gaps)
     entries = [stop.reason + stop.progress] if stop.reason else []
     if cursor is None and lines and lines[0].startswith("Saved "):
         entries.append(lines[0])
         lines = lines[1:]
     if flags:
         entries.append("Status " + ", ".join(flags))
-    for index, notice in enumerate(notices):
-        safe_notice = _clean_line(notice, "Gap: Sensitive detail withheld. Check source.")
-        if len(safe_notice.encode()) > 400:
-            safe_notice = safe_notice.encode()[:390].decode(errors="ignore") + "..."
-        notices[index] = safe_notice
     scope_id = fingerprint(scope)[:12] + "."
     prefix = scope_id + fingerprint(scope, notices, stop.reason, flags)[:16] + "."
     offset = 0
@@ -224,15 +241,8 @@ def format_reply(
         if suffix == cursor or not re.fullmatch(r"[1-9][0-9]{0,7}", suffix) or int(suffix) >= len(notices):
             return fence("Saved gaps changed or continuation invalid. Restart the original query.")
         offset = int(suffix)
-    available = _notice_room(cap - len(options), entries, proof=not (scope or stop.reason))
-    end = offset
-    for safe_notice in notices[offset : offset + limit]:
-        cost = len(safe_notice.encode()) + 1
-        if cost > available:
-            break
-        entries.append(safe_notice)
-        available -= cost
-        end += 1
+    reserve = 300 if scope or stop.reason else 420 + _PROOF_BYTES
+    end = _append_notices(entries, notices, offset, cap - len(options) - reserve, short=short)
     if end < len(notices):
         hint = (
             f"Repeat with --gaps {prefix}{end}{options}"
@@ -242,12 +252,4 @@ def format_reply(
         entries.append(f"partial: {len(notices) - end} gap groups omitted. {hint}")
     if cursor is None:
         entries += lines
-    size = 0
-    for line in entries:
-        line = _clean_line(line, "Sensitive detail withheld. Check source.")
-        if len(body) >= 53 or size + len(line.encode()) > cap - 180:
-            body.append(f"partial: {len(entries) - len(body)} lines omitted. Narrow or expand a citation.")
-            break
-        body.append(line)
-        size += len(line.encode()) + 1
-    return fence("\n".join(body))
+    return _bounded_reply(entries, cap)

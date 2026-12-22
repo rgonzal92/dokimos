@@ -45,8 +45,8 @@ def _execute(
     stop = Stop()
     scope = ""
 
-    def reply(lines: list[str], short: bool) -> str:
-        body = format_reply(lines, run.gaps.values(), short, stop, scope, cursor, run.budget.options())
+    def reply(result: tuple[list[str], bool]) -> str:
+        body = format_reply(result, run.gaps.values(), stop, scope, cursor, run.budget.options())
         usage = f"bytes={len(body.encode())} ms={run.elapsed_ms()}"
         return f"{body}\nmap saved freshness=unchecked {usage} {map_metadata(run.saved)}"
 
@@ -56,9 +56,9 @@ def _execute(
             helpers = run.cfg.map.permission_helpers
             scope = g.generation[:12] + db.fingerprint(g.generation, *scope_parts, helpers)
         run.check()
-        lines, short = action(g)
+        result = action(g)
         run.check()
-        return reply(lines, short)
+        return reply(result)
     except Partial as exc:
         limit = str(exc)
     except sqlite3.OperationalError as exc:
@@ -67,7 +67,7 @@ def _execute(
         else:
             raise
     stop = _stopped(run, g, limit)
-    return reply(run.kept if g else [], not g or len(run.kept) <= 1)
+    return reply((run.kept if g else [], not g or len(run.kept) <= 1))
 
 
 def explain(

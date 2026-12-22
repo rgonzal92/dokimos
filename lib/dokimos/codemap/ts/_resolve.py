@@ -1,7 +1,7 @@
 """Resolve JS/TS exports and bind each import to its definition."""
 
 import posixpath as pp
-from collections.abc import Mapping
+from collections.abc import Callable
 
 from dokimos.codemap.ts._modules import Bindings, Module, dynamic_name
 from dokimos.codemap.ts._projects import Projects
@@ -13,9 +13,9 @@ type _Seen = dict[tuple[str, str], set[_Target] | None]
 
 
 class Resolver:
-    def __init__(self, projects: Projects, modules: Mapping[str, Module]):
+    def __init__(self, projects: Projects, module: Callable[[str], Module]):
         self.projects = projects
-        self.modules = modules
+        self.module = module
         self._follow_cache: dict[tuple[str, str], _FollowResult | ValueError] = {}
 
     def _follow_top(self, dest: str, key: str) -> _FollowResult:
@@ -33,10 +33,13 @@ class Resolver:
         return result
 
     def _exporting_module(self, path: str, name: str) -> Module:
-        info = self.modules.get(path)
-        if info and name == "default" and info.unsupported_instance:
+        try:
+            info = self.module(path)
+        except KeyError as exc:
+            raise ValueError("unknown") from exc
+        if name == "default" and info.unsupported_instance:
             raise ValueError("constructed default export unsupported")
-        if not info or name in info.uncertain or info.incomplete and name not in info.exports:
+        if name in info.uncertain or info.incomplete and name not in info.exports:
             raise ValueError("unknown")
         if name == "default" and info.unknown_default:
             raise ValueError("unknown")
@@ -91,7 +94,7 @@ class Resolver:
         return results
 
     def definition(self, path: str, name: str) -> tuple[str, str] | None:
-        owner = self.modules[path]
+        owner = self.module(path)
         if name not in owner.imports:
             return path, name
         spec, key = owner.imports[name]
@@ -108,10 +111,10 @@ class Resolver:
         return file, var
 
     def hook_document(self, path: str, name: str) -> tuple[str, str] | None:
-        doc = self.modules[path].hooks.get(name)
+        doc = self.module(path).hooks.get(name)
         if doc and (target := self.definition(path, doc)):
             file, var = target
-            if var in self.modules[file].documents:
+            if var in self.module(file).documents:
                 return target
         return None
 
@@ -120,11 +123,11 @@ class Resolver:
             return name
         if target := self.definition(path, name):
             file, var = target
-            return self.modules[file].bases.get(var, "")
+            return self.module(file).bases.get(var, "")
         return ""
 
     def bind(self, path: str) -> Bindings:
-        info = self.modules[path]
+        info = self.module(path)
         opts = self.projects.owner(path)
         result = Bindings(
             exports=info.local_exports(),
@@ -141,7 +144,7 @@ class Resolver:
         def bind_target(origin: AliasOrigin, alias: bool, raw: str, dest: str, target: _Target) -> str:
             file, actual, line = target
             handle, module = origin.handle, origin.module
-            owner = self.modules[file]
+            owner = self.module(file)
             if (
                 file == dest
                 and actual == origin.key
@@ -185,7 +188,7 @@ class Resolver:
                 else:
                     if len(targets) == 1:
                         return bind_target(origin, alias, raw, dest, next(iter(targets)))
-                    target = self.modules[dest]
+                    target = self.module(dest)
                     if origins:
                         result.aliases.setdefault(raw, []).extend(origins)
                         alias = False

@@ -92,7 +92,7 @@ def test_module_prefixes_after_unicode_and_inline_comments() -> None:
         export type Ice = string
         """
     }
-    module = ts.analyze_repo(files, (), {}, set(), {}, files.__getitem__).interfaces["ice.ts"]
+    module = ts.analyze_repo(files, (), {}, ts.RepoInputs(files.__getitem__)).interfaces["ice.ts"]
     assert module.imports == {"Tide": ("./tide", "Tide")}
     assert module.types == {"Ice"}
     assert module.unknown_default and module.incomplete
@@ -960,7 +960,8 @@ def test_excluded_target_checks_are_bounded_and_skip_the_catch_all() -> None:
         checked.append(path)
         return False
 
-    result = ts.analyze_repo(files, (), {"tsconfig.json": config}, set(), {}, files.__getitem__, absent)
+    inputs = ts.RepoInputs(files.__getitem__, {"tsconfig.json": config}, excluded=absent)
+    result = ts.analyze_repo(files, (), {}, inputs)
     assert all(list(mod.errors.values()) == ["no local target"] for mod in result.interfaces.values())
     # One set of checks serves every importing folder, in the order indexed names are listed.
     assert checked == [
@@ -1075,7 +1076,8 @@ def test_ts_analyze_repo_single_parse_and_warm_invalidation() -> None:
     }
     configs = {"tsconfig.json": b'{"compilerOptions":{"paths":{"@ui/*":["./src/*"]}}}'}
     with patch("dokimos.codemap.ts.SgRoot", wraps=SgRoot) as parse:
-        cold = ts.analyze_repo(files, (), configs, set(), {}, files.__getitem__)
+        inputs = ts.RepoInputs(files.__getitem__, configs)
+        cold = ts.analyze_repo(files, (), {}, inputs)
         assert parse.call_count == len(files)
         assert not cold.reused and set(cold.symbols) == set(files)
         app = next(s for s in cold.symbols["src/app.tsx"] if s.name == "App")
@@ -1084,7 +1086,7 @@ def test_ts_analyze_repo_single_parse_and_warm_invalidation() -> None:
 
         # Warm call with zero changed files reuses every file without reparsing.
         parse.reset_mock()
-        warm = ts.analyze_repo({}, list(files), configs, set(), cold.interfaces, files.__getitem__)
+        warm = ts.analyze_repo((), files, cold.interfaces, inputs)
         assert parse.call_count == 0 and warm.reused == set(files) and not warm.symbols
 
         # Breaking an imported use* hook re-extracts unchanged src/app.tsx via its binding signature.
@@ -1094,10 +1096,8 @@ def test_ts_analyze_repo_single_parse_and_warm_invalidation() -> None:
         changed = ts.analyze_repo(
             {"src/hooks.ts": updated["src/hooks.ts"]},
             [p for p in files if p != "src/hooks.ts"],
-            configs,
-            set(),
             warm.interfaces,
-            updated.__getitem__,
+            ts.RepoInputs(updated.__getitem__, configs),
         )
         assert "src/app.tsx" in changed.symbols and "src/panel.tsx" in changed.reused
         assert parse.call_count == 2  # src/hooks.ts (changed) + src/app.tsx (binding invalidated)
@@ -1202,7 +1202,7 @@ def test_barrel_resolution_cache_and_sqlite_indexes(tmp_path: Path) -> None:
 
     sources = {p.relative_to(web).as_posix(): p.read_text() for p in web.rglob("*.ts*")}
     configs = {"tsconfig.json": (web / "tsconfig.json").read_bytes()}
-    extracted = ts.analyze_repo(sources, (), configs, set(), {}, sources.__getitem__)
+    extracted = ts.analyze_repo(sources, (), {}, ts.RepoInputs(sources.__getitem__, configs))
     assert not any(mod.errors for mod in extracted.interfaces.values())
 
     with closing(db.connect(tmp_path / "state.db")) as conn:
@@ -1342,10 +1342,11 @@ def test_single_pass_jsx_expr_binding_and_ast_cache_cap(monkeypatch: pytest.Monk
         "src/a.tsx": "import { B } from './b';\nexport function A() { return <B />; }\n",
         "src/b.tsx": "export function B() { return <span />; }\n",
     }
-    full_cached = ts.analyze_repo(files, (), {}, set(), {}, files.__getitem__)
+    inputs = ts.RepoInputs(files.__getitem__)
+    full_cached = ts.analyze_repo(files, (), {}, inputs)
     monkeypatch.setattr(ts, "_MAX_AST_CACHE_BYTES", 1)
     with patch("dokimos.codemap.ts.SgRoot", wraps=SgRoot) as parse:
-        capped = ts.analyze_repo(files, (), {}, set(), {}, files.__getitem__)
+        capped = ts.analyze_repo(files, (), {}, inputs)
     assert parse.call_count == len(files) * 2
     assert capped == full_cached
 
@@ -1438,7 +1439,7 @@ def test_warm_reuse_body_edit_and_compiled_globs(tmp_path: Path) -> None:
     for pat in patterns:
         config = {"include": [pat, "zz/t.tsx"], "compilerOptions": {"paths": {"@t": ["./zz/t.tsx"]}}}
         configs = {"tsconfig.json": json.dumps(config).encode()}
-        extracted = ts.analyze_repo(files, (), configs, set(), {}, files.__getitem__)
+        extracted = ts.analyze_repo(files, (), {}, ts.RepoInputs(files.__getitem__, configs))
         for p in paths:
             assert bool(extracted.interfaces[p].aliases) == nfa_matches(pat, p), (pat, p)
 

@@ -258,11 +258,8 @@ class _Source:
         extracted = ts.analyze_repo(
             self.texts,
             [path for path in self.unchanged if path in cached],
-            self.settings,
-            self.assets,
             cached,
-            self._text,
-            self._present,
+            ts.RepoInputs(self._text, self.settings, self.assets, self._present),
             same_env=same_env and not missing,
         )
         for path in extracted.reused & extracted.updated:
