@@ -201,12 +201,17 @@ def test_an_archived_run_is_graded_in_place_and_stays_read_only(env: ReportEnv, 
         load_run("trial", env=ReportEnv(runs_dir=archive))
     saved = ReportEnv(runs_dir=archive, private=False)
     assert load_run("trial", env=saved).verdict("C1") == "PASS"
+    assert "## C1 PASS" in read_report("trial", env=saved).text
     unfinished = load_run("open", env=saved)
     assert unfinished.observations("C1") and unfinished.proof("C1", 1) == []
     with pytest.raises(SettingsError, match="read-only"):
         record_event("trial", decision(2), env=saved)
     next(archive.glob("trial/*.png")).unlink()
     assert load_run("trial", env=saved).verdict("C1") == "BLOCKED"
+    report = read_report("trial", env=saved).text
+    assert (
+        "## C1 BLOCKED" in report and "Screenshot unavailable" in report and "1 captures · 0 bytes" in report
+    )
 
 
 def fixed(env: ReportEnv, run: str, revision: str, *, attempt: int = 1) -> str:

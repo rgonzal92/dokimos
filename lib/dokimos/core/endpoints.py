@@ -6,6 +6,9 @@ from urllib.parse import urlsplit
 OPTIONAL_PARAMETER = re.compile(r"(/:\w+)\?(?=/|$)")
 _NAMED = re.compile(r":[a-z_]\w*", re.I)
 _ID = re.compile(rf"\d+|[0-9a-f]{{8}}(?:-[0-9a-f]{{4}}){{3}}-[0-9a-f]{{12}}|{_NAMED.pattern}", re.I)
+_PARAM = re.compile(r"\{\w+\}")
+_VERSION_PARAM = re.compile(r"v\{\w+:apiversion\}")
+_VERSION = re.compile(r"v\d+(?:\.\d+)?")
 
 
 def _page_path(path: str, ids: re.Pattern[str]) -> str:
@@ -34,9 +37,9 @@ def matches(template: str, path: str) -> bool:
     if len(parts) != len(values):
         return False
     for part, value in zip(parts, values, strict=True):
-        if part == value or value and re.fullmatch(r"\{\w+\}", part):
+        if part == value or value and _PARAM.fullmatch(part):
             continue
-        if re.fullmatch(r"v\{\w+:apiversion\}", part) and re.fullmatch(r"v\d+(?:\.\d+)?", value):
+        if _VERSION_PARAM.fullmatch(part) and _VERSION.fullmatch(value):
             continue
         return False
     return True

@@ -10,8 +10,10 @@ and changed lines get the usual checks.
 
 import re
 from contextlib import suppress
+from functools import lru_cache
+from pathlib import Path
 
-from dokimos.core.build import PLUGIN_ROOT
+from dokimos.core.build import PLUGIN_ROOT, source_walk
 from dokimos.core.files import regular_file
 from dokimos.core.report import REPORT_FIELDS
 from dokimos.core.sanitize import mask
@@ -58,12 +60,30 @@ _PRIVATE = {
 }
 
 
-def _shipped_source() -> tuple[set[str], set[str]]:
+type Inventory = tuple[tuple[Path, int, int, int, int], ...]
+
+
+def _inventory() -> Inventory:
+    files = []
+    for folder in _SOURCE_FOLDERS:
+        root = PLUGIN_ROOT / folder
+        if root.is_symlink():
+            continue
+        for directory, names in source_walk(root):
+            for name in names:
+                path = directory / name
+                if path.suffix in _SOURCE_TYPES:
+                    with suppress(OSError):
+                        info = path.lstat()
+                        files.append((path, info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns))
+    return tuple(files)
+
+
+@lru_cache(maxsize=1)
+def _shipped_source(inventory: Inventory) -> tuple[set[str], set[str]]:
     """Return shipped file names and their stripped lines. Skip links and unreadable files."""
     files, lines = set[str](), set[str]()
-    for path in (path for folder in _SOURCE_FOLDERS for path in (PLUGIN_ROOT / folder).rglob("*")):
-        if path.suffix not in _SOURCE_TYPES:
-            continue
+    for path, *_ in inventory:
         with suppress(OSError, ValueError), regular_file(path) as fd:
             with open(fd, encoding="utf-8", closefd=False) as stream:
                 text = stream.read(_SOURCE_LIMIT + 1)
@@ -81,14 +101,16 @@ def _known_names(names: frozenset[str]) -> frozenset[str]:
     }
 
 
+_KNOWN = _known_names(REPORT_FIELDS)
+
+
 def private_details(draft: str) -> list[tuple[int, list[str]]]:
     """Return each line number to review with the categories found there."""
-    known = _known_names(REPORT_FIELDS)
-    files, source = _shipped_source()
+    files, source = _shipped_source(_inventory())
 
     def drop_known(match: re.Match[str]) -> str:
         name = re.sub(r"\[[^]]+\]", "[]", match[0])
-        return " " if name in known or name.partition(":")[0] in files else match[0]
+        return " " if name in _KNOWN or name.partition(":")[0] in files else match[0]
 
     def drop_field(match: re.Match[str]) -> str:
         return " " if match[0] in REPORT_FIELDS else match[0]

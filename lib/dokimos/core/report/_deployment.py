@@ -139,30 +139,32 @@ class Attempt:
     assessment: Assessment | None = None
 
 
-def timeline(start: Start, events: list[Event], case: Case) -> tuple[list[Rollout], list[Attempt]]:
+def timelines(start: Start, events: list[Event]) -> tuple[list[Rollout], dict[str, list[Attempt]]]:
     deployments: list[Rollout] = []
-    attempts: list[Attempt] = []
-    active = None
+    attempts: dict[str, list[Attempt]] = {}
+    active: dict[str, Attempt] = {}
     for e in events:
         if isinstance(e, Rollout):
             deployments.append(e)
-            active = None
-        elif isinstance(e, Decision) and e.case == case.id:
-            if active and e.offset:
-                active.decision = e
-                continue
-            active = None
-            if not start.started_ms or e.rule not in ("Prerequisite", "Preparation"):
-                active = Attempt(e, len(deployments))
-                attempts.append(active)
-        elif active and isinstance(e, Batch) and e.case == case.id:
-            active.issued += 1
-        elif active and isinstance(e, Observation) and e.began.binding.case == case.id:
-            active.proof.append(e)
+            active.clear()
+        elif isinstance(e, Decision):
+            if e.case in active and e.offset:
+                active[e.case].decision = e
+            elif not start.started_ms or e.rule not in ("Prerequisite", "Preparation"):
+                active[e.case] = Attempt(e, len(deployments))
+                attempts.setdefault(e.case, []).append(active[e.case])
+            else:
+                active.pop(e.case, None)
+        elif isinstance(e, Batch) and e.case in active:
+            active[e.case].issued += 1
+        elif isinstance(e, Observation) and (attempt := active.get(e.began.binding.case)):
+            attempt.proof.append(e)
         elif (
-            active and isinstance(e, Assessment) and e.case == case.id and len(active.proof) == active.issued
+            isinstance(e, Assessment)
+            and (attempt := active.get(e.case))
+            and len(attempt.proof) == attempt.issued
         ):
-            active.assessment = e
+            attempt.assessment = e
     return deployments, attempts
 
 

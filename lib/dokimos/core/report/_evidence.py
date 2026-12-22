@@ -6,7 +6,7 @@ import msgspec
 
 from dokimos.core import SettingsError
 from dokimos.core.report._correction import CaseEvidence
-from dokimos.core.report._deployment import timeline
+from dokimos.core.report._deployment import timelines
 from dokimos.core.report._env import DEFAULT_ENV, ReportEnv, run_of
 from dokimos.core.report._events import (
     Assessment,
@@ -16,7 +16,7 @@ from dokimos.core.report._events import (
     Rollout,
     Start,
 )
-from dokimos.core.report._grading import case_evidence, outcome
+from dokimos.core.report._grading import Grading, case_evidence, outcome
 from dokimos.core.report._journal import read_events
 
 
@@ -32,7 +32,7 @@ class RunEvidence(msgspec.Struct, frozen=True):
 
     def verdict(self, case_id: str) -> str:
         (case,) = [c for c in self.start.cases if c.id == case_id]
-        return outcome(self.start, case, self._events, self._env).verdict
+        return outcome(case, Grading(self.start, self._events, self._env)).verdict
 
     def observations(self, case_id: str) -> list[Observation]:
         return [e for e in self._events if isinstance(e, Observation) and e.began.binding.case == case_id]
@@ -53,11 +53,11 @@ class RunEvidence(msgspec.Struct, frozen=True):
         (a,) = [e for e in events if isinstance(e, Assessment) and e.batch == batch]
         (case,) = [c for c in start.cases if c.id == a.case]
         position = events.index(a) + 1
-        releases, attempts = timeline(start, events[:position], case)
-        (attempt,) = [entry for entry in attempts if entry.assessment == a]
+        releases, attempts = timelines(start, events[:position])
+        (attempt,) = [entry for entry in attempts.get(case.id, []) if entry.assessment == a]
         if not attempt.proof or attempt.proof[-1].began.binding.batch != batch:
             raise ValueError
-        found = case_evidence(start, case, attempt, a, releases, self._env)
+        found = case_evidence(start, case, attempt, a, releases, self._env.image_bytes)
         if current and found.verdict == "PASS":
             if self.verdict(case.id) != "PASS" or any(
                 isinstance(e, Decision)

@@ -10,6 +10,8 @@ from pathlib import Path
 
 import msgspec
 
+_GRANT = re.compile("[0-9a-f]{64}")
+
 
 def personal_storage(*, create: bool = False) -> Path:
     home = Path.home()
@@ -79,7 +81,7 @@ def read_allowlist(name: str, *, create_dir: bool = False) -> set[str]:
     """Read an owner-only 0600 SHA-256 allowlist under personal_storage()."""
     data = read_regular(personal_storage(create=create_dir) / name, limit=65536)
     lines = data.decode("ascii").splitlines() if data.isascii() else None
-    if lines is None or any(not re.fullmatch("[0-9a-f]{64}", line) for line in lines):
+    if lines is None or any(not _GRANT.fullmatch(line) for line in lines):
         raise ValueError(f"Invalid {name}. Use one SHA-256 per line.")
     return set(lines)
 
