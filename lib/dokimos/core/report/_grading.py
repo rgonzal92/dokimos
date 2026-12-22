@@ -43,11 +43,16 @@ def for_case(events: list[Event], case: str) -> list[Event]:
     ]
 
 
+def refused(events: list[Event]) -> set[str]:
+    """Return the batches stopped before any step. Their writes never ran."""
+    return {e.began.binding.batch for e in events if isinstance(e, Observation) and e.error == "preflight"}
+
+
 def prevent_replay(events: list[Event], event: Began) -> None:
     if not set(event.ops) - READ_ONLY:
         return
     batch, changed = event.binding, False
-    refused = {e.began.binding.batch for e in events if isinstance(e, Observation) and e.error == "preflight"}
+    unsent = refused(events)
     assessed = {e.batch for e in events if isinstance(e, Assessment)}
     for e in reversed(events):
         if isinstance(e, Rollout):
@@ -56,7 +61,7 @@ def prevent_replay(events: list[Event], event: Began) -> None:
             if e.binding.case == batch.case and e.binding.batch in assessed:
                 raise ValueError
             related = e.binding.case == batch.case or e.binding.record == batch.record
-            if related and set(e.ops) - READ_ONLY and e.binding.batch not in refused:
+            if related and set(e.ops) - READ_ONLY and e.binding.batch not in unsent:
                 raise ValueError
 
 
@@ -157,8 +162,9 @@ def disposition(
     if last.epoch < len(rollouts):
         reason = retained(case, last, rollouts[last.epoch :], versions)
         if reason:
-            proof = (o for a in attempts for o in a.proof if o.error != "preflight")
-            if any(set(o.began.ops) - READ_ONLY for o in proof):
+            proof = [o for a in attempts for o in a.proof]
+            unsent = refused([*proof])
+            if any(set(o.began.ops) - READ_ONLY and o.began.binding.batch not in unsent for o in proof):
                 return "BLOCKED", "blocked · never repeat a write"
             return "BLOCKED", "recheck · " + reason
         return verdict, "retained · unchanged components and conditions"

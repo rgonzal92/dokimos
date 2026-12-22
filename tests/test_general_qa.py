@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 from blake3 import blake3
@@ -260,8 +261,13 @@ async def test_general_evidence(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("target", "reopen", "verdict"),
-    [("Persist", True, "PASS"), ("Persist", False, "BLOCKED"), ("Interact", False, "PASS")],
+    ("target", "reopen", "refused", "verdict"),
+    [
+        ("Persist", True, False, "PASS"),
+        ("Persist", True, True, "PASS"),
+        ("Persist", False, False, "BLOCKED"),
+        ("Interact", False, False, "PASS"),
+    ],
 )
 async def test_single_authorized_change(
     tmp_path: Path,
@@ -269,6 +275,7 @@ async def test_single_authorized_change(
     capsys: pytest.CaptureFixture[str],
     target: str,
     reopen: bool,
+    refused: bool,
     verdict: str,
 ) -> None:
     monkeypatch.chdir(tmp_path)
@@ -290,16 +297,27 @@ async def test_single_authorized_change(
             note="Authorized one change to sample preference"
         )
         assert record(event) == 0
-        key = dict(case="C1", attempt=1)
+        key: dict[str, Any] = dict(case="C1", attempt=1)
         capsys.readouterr()
 
-        async def act(step: dict[str, str], *, image: bool = False) -> str:
+        async def act(step: dict[str, str], *, image: bool = False, ok: bool = True) -> str:
             assert record(dict(kind="batch", **key, revision="v1", record="sample")) == 0
             batch = capsys.readouterr().out.strip()
-            result = await client.tool("browser_act", run_id=batch, steps=[step], screenshot=image)
-            assert json.loads(result)["ok"], result
+            result = await client.tool(
+                "browser_act", run_id=batch, steps=[step], screenshot=image, error=not ok
+            )
+            assert ('"ok":true' in result) is ok, result
             return batch
 
+        if refused:
+            await act(dict(op="click", target="e1"), ok=False)
+            key["attempt"] = 2
+            assert record(event | key) == 0
+            capsys.readouterr()
+            await act(dict(op="check", target="css:p", value="text=Blue"))
+            key["attempt"] = 3
+            assert record(event | key) == 0
+            capsys.readouterr()
         await act(dict(op="check", target="css:p", value="text=Blue"), image=True)
         await act(dict(op="click", target="role:button:Green"))
         confirmation = dict(op="check", target="css:p", value="text=Green")
@@ -324,8 +342,9 @@ async def test_single_authorized_change(
         )
         assert f"## C1 {verdict}" in command(tmp_path, "report", "trial")
         if target == "Persist":
-            assert record(event | dict(attempt=2)) == 0
-            assert record(dict(kind="batch", case="C1", attempt=2, revision="v1", record="sample")) == 0
+            key["attempt"] += 1
+            assert record(event | key) == 0
+            assert record(dict(kind="batch", **key, revision="v1", record="sample")) == 0
             replay = await client.tool(
                 "browser_act",
                 run_id=capsys.readouterr().out.strip(),

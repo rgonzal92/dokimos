@@ -16,7 +16,7 @@ from dokimos.core.report._events import (
     Rollout,
     Start,
 )
-from dokimos.core.report._grading import READ_ONLY, for_case
+from dokimos.core.report._grading import READ_ONLY, for_case, refused
 from dokimos.core.report._preparation import authorize, check_history, settings_current
 from dokimos.core.report._render import RECOVERABLE, gaps, same_attempt, uncertain
 
@@ -164,8 +164,13 @@ def check_stop(events: list[Event], event: Event) -> None:
 
 
 def _check_save(events: list[Event], event: Began) -> None:
+    unsent = refused(events)
     if event.ops != ["click"] or any(
-        isinstance(e, Began) and e.binding.case == event.binding.case and "click" in e.ops for e in events
+        isinstance(e, Began)
+        and e.binding.case == event.binding.case
+        and "click" in e.ops
+        and e.binding.batch not in unsent
+        for e in events
     ):
         raise ValueError
 
