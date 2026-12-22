@@ -27,15 +27,6 @@ type _SavedStats = tuple[int, dict[str, FileStat]]
 _RACY_WINDOW_NS = 2_000_000_000
 
 
-def legacy_modules(conn: sqlite3.Connection) -> dict[str, dict[str, msgspec.Raw]]:
-    """Read the modules an earlier build saved as one value, by source and path."""
-    schema = dict[str, dict[str, msgspec.Raw]]
-    saved: dict[str, dict[str, msgspec.Raw]] = _base.read_meta_json(
-        conn, "source:interfaces", {}, schema=schema
-    )
-    return saved
-
-
 class ModuleCache[T](Mapping[str, T]):
     """One source's saved modules, each decoded on first use."""
 
@@ -44,10 +35,6 @@ class ModuleCache[T](Mapping[str, T]):
         self._decoder = msgspec.json.Decoder(schema)
         self._cache: dict[str, T] = {}
         self._paths = cursor.module_paths.get(repo, set())
-        if not self._paths and cursor.legacy_interfaces:
-            for path, raw in legacy_modules(cursor.conn).get(repo, {}).items():
-                self._cache[path] = self._decoder.decode(raw)
-            self._paths = set(self._cache)
 
     def _load(self, where: str, *params: str) -> None:
         sql = "SELECT rel_path,module_json FROM indexed_files WHERE repo_id=? AND module_json LIKE '{%'"
@@ -144,7 +131,6 @@ class SyncCursor(msgspec.Struct, frozen=True):
     seeded_controls: int
     ts_cache: dict[str, TsEnv]
     file_stats: dict[str, _SavedStats]
-    legacy_interfaces: bool
     configs_fp: str
     has_history: bool
     module_paths: dict[str, set[str]]
@@ -218,7 +204,6 @@ def open_sync(
         seeded_controls=int(meta.get("seeded_controls", 0)),
         ts_cache=_base.read_meta_json(conn, "source:ts-cache", {}, schema=dict[str, TsEnv]) if reuse else {},
         file_stats={} if full else _saved_stats(conn),
-        legacy_interfaces=reuse and bool(db.meta(conn, "source:interfaces")),
         configs_fp=db.meta(conn, "source:configs-fp"),
         has_history=history_status(conn).state != "unrecorded" and bool(db.meta(conn, "source:churn")),
         module_paths=module_paths,

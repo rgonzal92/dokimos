@@ -1484,41 +1484,24 @@ def test_map_saved_by_another_sync_while_this_one_opens_is_kept(tmp_path: Path) 
         assert conn.execute("SELECT 1 FROM code_nodes WHERE name='Newer'").fetchone()
 
 
-@pytest.mark.parametrize("edit", ["none", "body", "export"])
-def test_map_with_modules_saved_as_one_value_is_upgraded_without_reparsing(tmp_path: Path, edit: str) -> None:
+def test_map_with_modules_saved_as_one_value_is_read_again(tmp_path: Path) -> None:
     cfg = workspace(tmp_path)
-    web = tmp_path / "web"
-    (web / "Leaf.tsx").write_text("export function Leaf(){ return <i>1</i> }\n")
-    (web / "Use.tsx").write_text("import {Leaf} from './Leaf'\nexport function Use(){ return <Leaf/> }\n")
-
-    def modules(conn: sqlite3.Connection) -> dict[tuple[str, str], str]:
-        sql = "SELECT repo_id,rel_path,module_json FROM indexed_files WHERE module_json LIKE '{%'"
-        return {(repo, path): raw for repo, path, raw in conn.execute(sql)}
-
-    with closing(db.connect(tmp_path / "state.db")) as conn:
+    with (
+        closing(db.connect(tmp_path / "state.db")) as conn,
+        closing(db.connect(tmp_path / "fresh.db")) as fresh,
+    ):
         sync.sync_repos(conn, cfg.repos)
-        current = modules(conn)
-        # Rewrite the map as an earlier build saved it.
-        saved = {
-            repo.id: {p: json.loads(m) for (r, p), m in current.items() if r == repo.id} for repo in cfg.repos
-        }
-        db.put(conn, "source:interfaces", json.dumps(saved))
+        # Rewrite the map as builds up to evidence revision 6 saved it.
+        db.put(conn, "knowledge:revision", "6")
+        db.put(conn, "source:interfaces", json.dumps({"web": {"Badge.tsx": {"exports": {}}}}))
         conn.execute("UPDATE indexed_files SET module_json=NULL WHERE module_json LIKE '{%'")
-        if edit == "none":
-            # Any other source change saves the map while every script is reused.
-            (tmp_path / "api/Extra.cs").write_text("public class Extra {}")
-        elif edit == "body":
-            (web / "Leaf.tsx").write_text("export function Leaf(){ return <i>2</i> }\n")
-        else:
-            (web / "Leaf.tsx").write_text("export function Leaf(){ return <i/> }\nexport const More = 1\n")
-        result = sync.sync_repos(conn, cfg.repos)
-        assert result.parsed == 1
+        upgraded = sync.sync_repos(conn, cfg.repos)
+        assert (upgraded.parsed, upgraded.reused) == (7, 1)  # Only the test file is reused.
         assert not db.meta(conn, "source:interfaces")
-        upgraded = modules(conn)
-        assert upgraded.keys() == current.keys()
-        assert {k: json.loads(v) for k, v in upgraded.items() if k[1] != "Leaf.tsx"} == {
-            k: json.loads(v) for k, v in current.items() if k[1] != "Leaf.tsx"
-        }
+        sync.sync_repos(fresh, cfg.repos)
+        modules = "SELECT repo_id,rel_path,module_json FROM indexed_files ORDER BY repo_id,rel_path"
+        assert conn.execute(modules).fetchall() == fresh.execute(modules).fetchall()
+        assert _saved_graph(conn, cfg, "/orders") == _saved_graph(fresh, cfg, "/orders")
         assert sync.sync_repos(conn, cfg.repos).parsed == 0
 
 
