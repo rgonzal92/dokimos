@@ -12,7 +12,7 @@ from dokimos import __version__
 from dokimos.surface.mcp_server import TOOLS
 from mcp_client import launch
 from sample_code import command, workspace
-from skill_guides import guide_text
+from skill_guides import broken_step_references, guide_text
 from synthetic_app import snapshot_id_of
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 LAUNCHER = '"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}"'
 PLANNERS = ("generate-smoke", "generate-regression")
+GUIDE = "`${CLAUDE_PLUGIN_ROOT}/skills/run/report.md`"
 
 
 def skill_text(name: str) -> str:
@@ -33,11 +34,13 @@ def skill_text(name: str) -> str:
         text = text.replace(reference, research.strip())
     if name in ("run", "bug-hunt"):
         reference = (
-            "   Before browser access, read and follow **Browser safety and evidence** in "
-            "`${CLAUDE_PLUGIN_ROOT}/skills/run/report.md` to finish step 3. "
-            "That section defines steps 4 and 5. "
-            "Return here for step 6. Use the launcher paths from this command."
+            "   Before browser access, read and follow the opening rules of "
+            f"**Browser safety and evidence** in {GUIDE}. They finish step 3. "
+            "Use the launcher paths from this command.\n"
+            f"4. For browser work, follow step 4 of **Browser safety and evidence** in {GUIDE}.\n"
+            f"5. For evidence, follow step 5 of **Browser safety and evidence** in {GUIDE}."
         )
+        assert re.findall(r"^(\d+)\. ", text, re.MULTILINE) == list("123456")
         assert text.count(reference) == 1
         assert text.index("\n3. Use staging only.") < text.index(reference) < text.index("\n6. ")
         guide = guide_text(skills / "run/report.md")
@@ -48,6 +51,42 @@ def skill_text(name: str) -> str:
         assert steps == set("123456")
         assert set(re.findall(r"\bstep (\d+)\b", text, re.I)) <= steps
     return text
+
+
+@pytest.mark.parametrize(
+    "path", sorted((ROOT / "skills").glob("*/SKILL.md")), ids=lambda path: path.parent.name
+)
+def test_skill_step_references_resolve(path: Path) -> None:
+    assert broken_step_references(path) == []
+
+
+@pytest.mark.parametrize(
+    ("sentence", "broken"),
+    [
+        ("Return to step 2.", []),
+        ("Return to step 3.", ["step 3"]),
+        ("Files read in steps 1, 2 and 9 stay.", ["steps 1, 2 and 9"]),
+        # A named guide owns the step, whether or not this skill has the same number.
+        (f"Follow step 7 of {GUIDE}.", []),
+        (f"Follow step 2 in {GUIDE}.", [f"step 2 in {GUIDE}"]),
+        (f"Follow step 5 of **Safety** in {GUIDE}.", []),
+        (f"Follow step 7 of **Safety** in {GUIDE}.", [f"step 7 of **Safety** in {GUIDE}"]),
+        (f"Follow step 5 of **Renamed** in {GUIDE}.", [f"step 5 of **Renamed** in {GUIDE}"]),
+        ("Follow step 1 of /dokimos:demo.", []),
+        ("Follow step 1 of /dokimos:gone.", ["step 1 of /dokimos:gone"]),
+        # The owner is unclear, so the number alone proves nothing.
+        (f"Read {GUIDE} and follow step 1.", ["step 1"]),
+        ("Follow step 1 of the report guide.", ["step 1"]),
+        ("For /dokimos:demo only, apply step 1.", []),
+    ],
+)
+def test_step_reference_check_finds_dead_ends(tmp_path: Path, sentence: str, broken: list[str]) -> None:
+    skill, guide = tmp_path / "demo/SKILL.md", tmp_path / "run/report.md"
+    for path in (skill, guide):
+        path.parent.mkdir()
+    skill.write_text(f"# Demo\n\n## 1. Start\n\nBegin.\n2. Then stop.\n   {sentence}\n")
+    guide.write_text("# Report\n\n7. Record.\n\n## Safety\n\n5. Look.\n\n## Other\n\n1. End.\n")
+    assert broken_step_references(skill) == broken
 
 
 def test_plugin_contract(tmp_path: Path) -> None:
