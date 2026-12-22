@@ -9,7 +9,7 @@ from blake3 import blake3
 
 from dokimos.core import SettingsError
 from dokimos.core.endpoints import normalize_route
-from dokimos.core.models import Finding
+from dokimos.core.models import HTTP_STATUSES, Finding
 from dokimos.core.report import DEFAULT_ENV, ReportEnv
 from dokimos.core.sanitize import mask
 from dokimos.store.db import fingerprint as digest
@@ -49,7 +49,7 @@ def prepare(conn: sqlite3.Connection, finding: Finding) -> tuple[str | None, str
     }
     if not all(values[k] for k in ("route", "title", "symptom", "severity")):
         raise ValueError("A route, title, symptom and severity are required")
-    if finding.http_status is not None and not 100 <= finding.http_status <= 599:
+    if finding.http_status is not None and finding.http_status not in HTTP_STATUSES:
         raise ValueError("Expected an HTTP status between 100 and 599")
     route = finding_route(conn, values["route"])
     if values["endpoint"]:
