@@ -683,6 +683,8 @@ def test_research_before_browser_use(skill: str) -> None:
         "never the iframe owner",
         "Actions and fresh trees cancel cursors. `wait` and `check` keep them",
         "Any cursor already issued can be read again",
+        "Before judging access, `wait` for the expected Agency name, then `check` it in the same batch",
+        'A label such as "No Access" can show briefly while the page loads',
         "known subtree",
         "use find for a literal role or label",
         "role:button:Details, role:searchbox:Search, testid:search, text:Details or css:#search",

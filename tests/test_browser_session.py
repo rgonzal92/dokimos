@@ -4443,6 +4443,22 @@ async def test_fresh_scoped_wait_after_wrong_frame_timeout(
     assert (await app.act([Step("fill", "css:#note", "new")], run_id=independent)).ok
 
 
+async def test_wait_for_the_agency_name_outlasts_a_temporary_no_access_label(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""<p data-testid=agency>No Access</p><script>
+        window.load = () => setTimeout(() => {
+            document.querySelector('p').textContent = 'Sample Agency'
+        }, 400)</script>""")
+    assert "No Access" in await app.snapshot()
+    named = Step("check", "testid:agency", "text=Sample Agency")
+    assert (await app.act([named])).check_failed is True
+    await app.page.evaluate("load()")
+    ready = await app.act(
+        [Step("wait", "text:Sample Agency"), named, Step("check", "text:No Access", "count=0")]
+    )
+    assert ready.ok and ready.steps_completed == 3
+
+
 HEADING = "<div role=dialog aria-label=Panel><h2>Edit private item</h2></div>"
 
 
