@@ -153,6 +153,16 @@ decision.
     - Check the observable result, not that a call happened.
     - Merge near-copies into one `parametrize` with a case per input.
 
+18. **Interrupt code that saves results.**
+    - When a change adds or moves an `await`, thread, read or write in code that
+      saves results or the Source Map, test an interruption at that point.
+    - Cancel between the work and its save: the result and any safety stop must
+      still be recorded.
+    - Commit from a second connection between related reads: the save must
+      notice the change and stop.
+    - Examples: the cancellation cases in `tests/test_execute_batch.py` and the
+      two-connection case in `tests/test_codemap_sync.py`.
+
 ## Known drift
 
 Code written before these standards that breaks them, to fix in later work:
