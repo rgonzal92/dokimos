@@ -2,11 +2,15 @@
 
 import re
 from collections.abc import Callable, Iterator
+from typing import TYPE_CHECKING
 
 from ast_grep_py import SgNode
 
 from dokimos.core.models import WEB_STORAGE, Effect, Symbol, package_import
 from dokimos.core.sanitize import LONG_NUM, PRIVATE, literal, private
+
+if TYPE_CHECKING:
+    from dokimos.codemap.ts._modules import Bindings
 
 IDENT = re.compile(r"[A-Za-z_][\w.]{0,79}")
 _MEMBER = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+", re.ASCII)
@@ -79,6 +83,20 @@ def expression(
     if not node or depth >= 12:
         return "?"
     kind = node.kind()
+    if kind == "parenthesized_expression" and len(node.children()) == 3:
+        return expression(node.children()[1], depth + 1, members, issues)
+    if kind == "binary_expression" and (op := node.field("operator")) and op.text() in OPS:
+        return _binary(node, op.text(), depth + 1, members, issues)
+    if kind == "unary_expression" and (arg := node.field("argument")):
+        operator = node.children()[0].text()
+        if operator == "!":
+            return "!" + expression(arg, depth + 1, members, issues)
+        if operator == "-" and arg.kind() == "number" and _SMALL_NUM.fullmatch(arg.text()):
+            return "-" + arg.text()
+    return _leaf(node, kind, members)
+
+
+def _leaf(node: SgNode, kind: str, members: set[str] | None) -> str:
     if kind in {"identifier", "member_expression", "true", "false", "null", "undefined"}:
         text = identifier(node.text())
         if members is not None and kind == "member_expression" and _member(text):
@@ -88,33 +106,27 @@ def expression(
         return node.text()
     if kind == "call_expression" and (fn := node.field("function")) and fn.text() in READ:
         return f"{fn.text()}({key(node)})"
-    if kind == "parenthesized_expression" and len(node.children()) == 3:
-        return expression(node.children()[1], depth + 1, members, issues)
-    if kind == "binary_expression" and (op := node.field("operator")) and op.text() in OPS:
-        sides = [node.field("left"), node.field("right")]
-        values = [side.text()[1:-1] if side and side.kind() == "string" else None for side in sides]
-        texts = [
-            "" if value is not None else expression(side, depth + 1, members, issues)
-            for side, value in zip(sides, values, strict=True)
-        ]
-        # A compared value shows only beside a role- or state-like field that shows, so
-        # `authToken === "abc"` and `user.name === "alice"` stay hidden.
-        if op.text() in _EQUALITY and "?" not in "".join(texts):
-            field = "".join(texts)
-            texts = [text or literal(value or "", field) for text, value in zip(texts, values, strict=True)]
-        left, right = (text or "?" for text in texts)
-        return (
-            f"({left} {op.text()} {right})"
-            if len(left) + len(right) < 160
-            else limited(issues, "expression truncated at 160")
-        )
-    if kind == "unary_expression" and (arg := node.field("argument")):
-        operator = node.children()[0].text()
-        if operator == "!":
-            return "!" + expression(arg, depth + 1, members, issues)
-        if operator == "-" and arg.kind() == "number" and _SMALL_NUM.fullmatch(arg.text()):
-            return "-" + arg.text()
     return "?"
+
+
+def _binary(node: SgNode, op: str, depth: int, members: set[str] | None, issues: list[str] | None) -> str:
+    sides = [node.field("left"), node.field("right")]
+    values = [side.text()[1:-1] if side and side.kind() == "string" else None for side in sides]
+    texts = [
+        "" if value is not None else expression(side, depth, members, issues)
+        for side, value in zip(sides, values, strict=True)
+    ]
+    # A compared value shows only beside a role- or state-like field that shows, so
+    # `authToken === "abc"` and `user.name === "alice"` stay hidden.
+    if op in _EQUALITY and "?" not in "".join(texts):
+        field = "".join(texts)
+        texts = [text or literal(value or "", field) for text, value in zip(texts, values, strict=True)]
+    left, right = (text or "?" for text in texts)
+    return (
+        f"({left} {op} {right})"
+        if len(left) + len(right) < 160
+        else limited(issues, "expression truncated at 160")
+    )
 
 
 def guard_parts(node: SgNode, issues: list[str]) -> tuple[dict[SgNode | None, str], set[str]]:
@@ -232,20 +244,37 @@ def _setting(node: SgNode, name: str, guard: str) -> Effect | None:
     return Effect(node.range().start.line + 1, action, key(node), value, guard, storage=area)
 
 
+def _verb(name: str, args: list[SgNode]) -> str:
+    verb = "GET" if len(args) == 1 else "?"
+    if name.startswith("axios."):
+        verb = name[6:].upper()
+    elif len(args) > 1 and args[1].kind() == "object":
+        options = args[1].children()
+        if any(c.kind() == "spread_element" for c in options):
+            return "?"
+        methods = [
+            c
+            for c in options
+            if c.kind() == "pair" and (k := c.field("key")) and k.text().strip("'\"") == "method"
+        ]
+        if len(methods) == 1 and (method := methods[0].field("value")) and method.kind() == "string":
+            verb = method.text()[1:-1].upper()
+    return verb if verb in {"GET", "POST", "PUT", "PATCH", "DELETE"} else "?"
+
+
 def called(
     node: SgNode,
     item: Symbol,
-    imports: dict[str, str],
+    bindings: "Bindings",
     local: set[str],
-    when: str | Callable[[], str],
+    when: Callable[[], str],
     scoped: Callable[[str], str],
-    bases: dict[str, str],
 ) -> Effect | None:
     fn = node.field("function")
     name = scoped(fn.text()) if fn else ""
     line = node.range().start.line + 1
     if name in READ | WRITE:
-        return _setting(node, name, when() if callable(when) else when)
+        return _setting(node, name, when())
     if name == "fetch" or name.startswith("axios."):
         args = arguments(node)
         path = ""
@@ -254,46 +283,29 @@ def called(
             if (
                 args[0].kind() == "template_string"
                 and (prefix := re.fullmatch(r"\$\{(\w+\.\w+)\}(/.+)", path))
-                and prefix[1] in bases
+                and prefix[1] in bindings.bases
                 and scoped(prefix[1].split(".")[0])
             ):
-                path = bases[prefix[1]] + prefix[2]
+                path = bindings.bases[prefix[1]] + prefix[2]
                 item.issues.append("Request path inferred from store field, base URL unverified")
-        verb = "GET" if len(args) == 1 else "?"
-        if name.startswith("axios."):
-            verb = name[6:].upper()
-        elif len(args) > 1 and args[1].kind() == "object":
-            methods = [
-                c
-                for c in args[1].children()
-                if c.kind() == "pair" and (k := c.field("key")) and k.text().strip("'\"") == "method"
-            ]
-            if len(methods) == 1 and (method := methods[0].field("value")) and method.kind() == "string":
-                verb = method.text()[1:-1].upper()
-            if any(c.kind() == "spread_element" for c in args[1].children()):
-                verb = "?"
-        if verb not in {"GET", "POST", "PUT", "PATCH", "DELETE"}:
-            verb = "?"
         if not re.fullmatch(r"/[A-Za-z][\w./-]{0,96}", path) or PRIVATE.search(path):
             path = "?"
         item.refs.append(("api", path))
-        guard = when() if callable(when) else when
-        return Effect(line, "requests", path, verb, guard)
+        return Effect(line, "requests", path, _verb(name, args), when())
     base, dot, member = name.partition(".")
-    imported = imports.get(base, "")
+    imported = bindings.imports.get(base, "")
     if package_import(imported):
         return None
     if name in local or imported:
         args = arguments(node)
-        ref = "member#" + identifier(member) if dot else imports.get(name, name)
+        ref = "member#" + identifier(member) if dot else bindings.imports.get(name, name)
         item.refs.append(("call", ref))
         values = ", ".join(expression(a, issues=item.issues) for a in args[:6])
-        guard = when() if callable(when) else when
         # Retain the actual arguments and guard on each individual call site.
-        return Effect(line, "calls", identifier(ref.rpartition("#")[-1]), values, guard)
+        return Effect(line, "calls", identifier(ref.rpartition("#")[-1]), values, when())
     if _SETTER.fullmatch(name) and name not in {"setTimeout", "setInterval", "setImmediate"}:
         value = expression(next(iter(arguments(node)), None), issues=item.issues)
-        return Effect(line, "sets", identifier(name), value, when() if callable(when) else when)
+        return Effect(line, "sets", identifier(name), value, when())
     return None
 
 
@@ -346,15 +358,7 @@ def destinations(node: SgNode, condition: str = "") -> Iterator[tuple[str, str]]
         yield node.text(), condition
 
 
-def forwarding_route(fn: SgNode) -> tuple[str, str] | None:
-    """Recognize only wrappers forwarding both the path and the supplied component."""
-    params = fn.field("parameters")
-    body = fn.field("body")
-    if not params or not body:
-        return None
-    match = re.fullmatch(r"\(\s*\{\s*component\s*:\s*([A-Z]\w*)\s*,\s*\.\.\.(\w+)\s*}\s*\)", params.text())
-    if not match:
-        return None
+def _forwarded_render(body: SgNode, rest: str) -> SgNode | None:
     tags = body.find_all(kind="jsx_self_closing_element")
     routes = [n for n in tags if (tag := n.field("name")) and tag.text() == "Route"]
     if len(routes) != 1:
@@ -367,14 +371,20 @@ def forwarding_route(fn: SgNode) -> tuple[str, str] | None:
         return None
     spreads = [c for c in inner.children() if c.kind() == "jsx_expression"]
     props = properties(inner)
-    if (
-        len(spreads) != 1
-        or re.sub(r"\s+", "", spreads[0].text()) != "{..." + match[2] + "}"
-        or "path" in props
-    ):
+    if len(spreads) != 1 or re.sub(r"\s+", "", spreads[0].text()) != "{..." + rest + "}" or "path" in props:
         return None
     render = props.get("render")
-    if not render or render.kind() != "arrow_function":
+    return render if render and render.kind() == "arrow_function" else None
+
+
+def forwarding_route(fn: SgNode) -> tuple[str, str] | None:
+    """Recognize only wrappers forwarding both the path and the supplied component."""
+    params = fn.field("parameters")
+    body = fn.field("body")
+    if not params or not body:
+        return None
+    match = re.fullmatch(r"\(\s*\{\s*component\s*:\s*([A-Z]\w*)\s*,\s*\.\.\.(\w+)\s*}\s*\)", params.text())
+    if not match or not (render := _forwarded_render(body, match[2])):
         return None
     children = render.find_all(kind="jsx_self_closing_element")
     targets = [n for n in children if (tag := n.field("name")) and tag.text() == match[1]]

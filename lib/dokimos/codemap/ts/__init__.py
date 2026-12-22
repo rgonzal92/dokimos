@@ -8,8 +8,9 @@ from ast_grep_py import SgNode, SgRoot
 
 from dokimos.codemap.ts import _frames
 from dokimos.codemap.ts._extract import extract_root
-from dokimos.codemap.ts._modules import Bindings, Module, Resolver, describe_root
+from dokimos.codemap.ts._modules import Bindings, Module, describe_root
 from dokimos.codemap.ts._projects import Projects, config_file
+from dokimos.codemap.ts._resolve import Resolver
 from dokimos.core.models import Symbol
 
 __all__ = [

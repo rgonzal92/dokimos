@@ -28,58 +28,6 @@
   "lines": 59,
   "params": 8
  },
- "lib/dokimos/codemap/ts/_behavior.py::called": {
-  "complexity": 14,
-  "lines": 53,
-  "params": 7
- },
- "lib/dokimos/codemap/ts/_behavior.py::expression": {
-  "complexity": 12
- },
- "lib/dokimos/codemap/ts/_behavior.py::forwarding_route": {
-  "complexity": 12,
-  "lines": 43
- },
- "lib/dokimos/codemap/ts/_extract.py": {
-  "lines": 531
- },
- "lib/dokimos/codemap/ts/_extract.py::extract_root": {
-  "complexity": 24,
-  "lines": 84
- },
- "lib/dokimos/codemap/ts/_extract.py::extract_root.walk": {
-  "complexity": 77,
-  "lines": 306,
-  "params": 13
- },
- "lib/dokimos/codemap/ts/_modules.py": {
-  "lines": 541
- },
- "lib/dokimos/codemap/ts/_modules.py::Resolver.bind.resolve": {
-  "complexity": 17,
-  "lines": 56
- },
- "lib/dokimos/codemap/ts/_modules.py::Resolver.follow": {
-  "complexity": 17,
-  "lines": 51
- },
- "lib/dokimos/codemap/ts/_modules.py::describe_root": {
-  "complexity": 55,
-  "lines": 154
- },
- "lib/dokimos/codemap/ts/_projects.py::Projects._find_owner": {
-  "complexity": 12
- },
- "lib/dokimos/codemap/ts/_projects.py::Projects._resolve_uncached": {
-  "complexity": 14,
-  "lines": 43
- },
- "lib/dokimos/codemap/ts/_projects.py::Projects.options": {
-  "complexity": 13
- },
- "lib/dokimos/codemap/ts/_projects.py::_seg_regex": {
-  "complexity": 11
- },
  "lib/dokimos/surface/cli.py::_doctor": {
   "complexity": 12,
   "lines": 54

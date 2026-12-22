@@ -2,6 +2,8 @@
 
 import re
 from collections import Counter
+from collections.abc import Iterator
+from typing import NamedTuple
 
 from ast_grep_py import SgNode
 
@@ -18,6 +20,7 @@ from dokimos.codemap.ts._modules import (
 from dokimos.core.models import Effect, Symbol, package_import
 from dokimos.core.sanitize import PERMISSION_CALL
 
+_POSSIBLE_READ = re.compile(r"import|(?:\w+\.)?(?:use|is|has)|(?:urlsearch|search)?params|query", re.I)
 READS = {
     "flag": re.compile(
         r"""(?:\w+\.)?(?:use(?:Feature)?Flag|isEnabled|hasFeature|isFeatureEnabled)\(['"]([\w.-]+)""", re.I
@@ -47,485 +50,431 @@ _DECL_KINDS = (
 ).split()
 
 
-def extract_root(root: SgNode, bindings: Bindings) -> list[Symbol]:
-    result: list[Symbol] = []
-    owners: dict[int, Symbol] = {}
-    imports = bindings.imports
+class _Ctx(NamedTuple):
+    owner: Symbol
+    module: Symbol
+    blocks: tuple[int, ...] = ()
+    in_route: bool = False
+    in_pair: bool = False
+    in_jsx: bool = False
+    computed: bool = False
+    parts: tuple[str, ...] = ()
+    members: frozenset[str] = frozenset()
+    binding: str = ""
+    event: str = ""
 
-    def reference_to(owner: Symbol, handle: str, ref: str, kind: str = "render") -> None:
+    @property
+    def has_owner(self) -> bool:
+        return self.owner is not self.module
+
+    def when(self) -> str:
+        joined = " && ".join(self.parts)
+        return joined if len(joined) <= 240 else behavior.limited(self.module.issues, "condition exceeds 240")
+
+    def emit(self, fact: Effect) -> None:
+        if self.members and fact.when and "?" not in fact.when.replace("??", ""):
+            fact.guards = tuple(sorted(self.members))
+        self.owner.effects.append(fact)
+
+    def effect(self, node: SgNode, action: str, subject: str, value: str = "", binding: str = "") -> None:
+        self.emit(Effect(node.range().start.line + 1, action, subject, value, self.when(), binding))
+
+
+def _exported_value(decl: SgNode, fn: SgNode) -> bool:
+    parent = decl.parent()
+    if not parent or parent.children()[0].kind() != "const":
+        return False
+    stmt = parent.parent()
+    return bool(
+        stmt
+        and stmt.kind() in {"program", "export_statement"}
+        and expression_value(fn).kind() in {"array", "object", "new_expression", "call_expression", "class"}
+    )
+
+
+class _Extractor:
+    def __init__(self, bindings: Bindings) -> None:
+        self.bindings = bindings
+        self.imports = bindings.imports
+        self.module = Symbol("module", "module", 1)
+        self.result: list[Symbol] = []
+        self.owners: dict[int, Symbol] = {}
+        self.scopes: dict[str, dict[int, str]] = {}
+        self.route_objects: set[int] = set()
+        self.computed: set[int] = set()
+        self.labels = _controls.Labels(self.module.issues)
+        self.controls = _controls.Controls()
+        self.inputs = _inputs.RouteInputs(self.imports)
+
+    def reference(self, owner: Symbol, handle: str, kind: str = "render", *, lazy: bool = False) -> str:
+        b = self.bindings
+        ref = b.lazy[handle] if lazy else self.imports.get(handle, handle)
         owner.refs.append((kind, ref))
-        if handle in bindings.wrapped and ref == bindings.lazy.get(handle, imports.get(handle)):
-            owner.wrapped[ref] = bindings.wrapped[handle]
+        if handle in b.wrapped and ref == b.lazy.get(handle, self.imports.get(handle)):
+            owner.wrapped[ref] = b.wrapped[handle]
+        return ref
 
-    declarations = root.find_all(any=[{"kind": k} for k in _DECL_KINDS])
-    counts = Counter(ident.text() for d in declarations if (ident := d.field("name")))
-    scopes: dict[str, dict[int, str]] = {}
-    for decl in declarations:
-        if not (ident := decl.field("name")) or ident.kind() not in {"identifier", "type_identifier"}:
-            continue
-        if decl.kind() in {"enum_declaration", "abstract_class_declaration"}:
-            if ident.text() in bindings.exports and not decl.inside(kind="statement_block"):
-                kind = "ts_enum" if decl.kind() == "enum_declaration" else "value"
-                result.append(Symbol(kind, ident.text(), ident.range().start.line + 1))
-            continue
+    def declarations(self, root: SgNode) -> None:
+        declarations = root.find_all(any=[{"kind": k} for k in _DECL_KINDS])
+        counts = Counter(ident.text() for d in declarations if (ident := d.field("name")))
+        for decl in declarations:
+            if not (ident := decl.field("name")) or ident.kind() not in {"identifier", "type_identifier"}:
+                continue
+            name, line = ident.text(), ident.range().start.line + 1
+            if decl.kind() in {"enum_declaration", "abstract_class_declaration"}:
+                if name in self.bindings.exports and not decl.inside(kind="statement_block"):
+                    kind = "ts_enum" if decl.kind() == "enum_declaration" else "value"
+                    self.result.append(Symbol(kind, name, line))
+            else:
+                self._declaration(decl, name, line, counts[name])
+        self.declared = {item.name for item in self.owners.values()}
+
+    def _declaration(self, decl: SgNode, name: str, line: int, count: int) -> None:
         fn = decl.field("value") or decl
-        name = ident.text()
-        block: SgNode | None = None
-        outer_owner: Symbol | None = None
-        for p in decl.ancestors():
-            pk = p.kind()
-            if block is None and pk == "statement_block":
-                block = p
-            if outer_owner is None and pk in _OWNER_KINDS:
-                outer_owner = owners.get(p.range().start.index)
-            if block is not None and outer_owner is not None:
-                break
+        parents = decl.ancestors()
+        block = next((p for p in parents if p.kind() == "statement_block"), None)
         if block and name.endswith("Store") and decl.kind() == "variable_declarator":
-            scopes.setdefault(name, {})[block.range().start.index] = ""
-            continue
+            self.scopes.setdefault(name, {})[block.range().start.index] = ""
+            return
+        if name in self.bindings.documents:
+            return
         if fn.kind() not in _FN_KINDS and not _DECL_NAME_RE.fullmatch(name):
-            if (
-                name in bindings.exports
-                and name not in bindings.documents
-                and (parent := decl.parent())
-                and parent.children()[0].kind() == "const"
-                and (stmt := parent.parent())
-                and stmt.kind() in {"program", "export_statement"}
-                and expression_value(fn).kind()
-                in {"array", "object", "new_expression", "call_expression", "class"}
-            ):
-                result.append(Symbol("value", name, ident.range().start.line + 1))
-            continue
-        if name in bindings.documents or (block and fn.kind() in {"string", "template_string"}):
-            continue
+            if name in self.bindings.exports and _exported_value(decl, fn):
+                self.result.append(Symbol("value", name, line))
+            return
+        if block and fn.kind() in {"string", "template_string"}:
+            return
         kind = "store" if name.endswith("Store") else "component" if name[0].isupper() else "symbol"
         if kind == "symbol" and not name.startswith("use") and not name.endswith("Schema"):
             kind = "function"
-        if block and counts[name] > 1 and kind == "function":
-            pos = block.range().start
-            name = scopes.setdefault(name, {}).setdefault(
-                pos.index, f"{name}_L{pos.line + 1}_C{pos.column + 1}"
-            )
-        item = Symbol(
-            kind, name, ident.range().start.line + 1, exported=not block and name in bindings.exports
-        )
-        if name in bindings.lazy:
-            reference_to(item, name, bindings.lazy[name])
-            item.effects.append(Effect(item.line, "renders", bindings.lazy[name].rpartition("#")[2]))
-        _inputs.parameters(item, fn, imports)
+            name = self._function_name(name, count, block, parents)
+        item = Symbol(kind, name, line, exported=not block and name in self.bindings.exports)
+        if name in self.bindings.lazy:
+            ref = self.reference(item, name, lazy=True)
+            item.effects.append(Effect(line, "renders", ref.rpartition("#")[2]))
+        _inputs.parameters(item, fn, self.imports)
         if body := fn.field("body"):
-            btext = body.text()
-            if btext.startswith("{") and "return" in btext and _FORWARD_RE.fullmatch(btext):
-                item.forwards = True
+            item.forwards = bool(_FORWARD_RE.fullmatch(body.text()))
         if name.startswith("use"):
             item.aliases.append(name[3:])
-        if kind == "function" and outer_owner is not None:
-            # Preserve nested declaration ownership for legacy impact, even before a call is known.
-            outer_owner.refs.append(("inner", name))
-        owners[decl.range().start.index] = item
-        result.append(item)
-    declared = {item.name for item in owners.values()}
-    module_symbol, has_imports = Symbol("module", "module", 1), bool(imports)
-    route_objects: set[int] = set()
-    computed: set[int] = set()
+        self.owners[decl.range().start.index] = item
+        self.result.append(item)
 
-    def scoped_fast(name: str, scope_blocks: tuple[int, ...]) -> str:
-        if name not in scopes:
-            return name
-        table = scopes[name]
-        for bidx in reversed(scope_blocks):
-            if bidx in table:
-                return table[bidx]
+    def _function_name(self, name: str, count: int, block: SgNode | None, parents: list[SgNode]) -> str:
+        if block and count > 1:
+            pos = block.range().start
+            name = self.scopes.setdefault(name, {}).setdefault(
+                pos.index, f"{name}_L{pos.line + 1}_C{pos.column + 1}"
+            )
+        # Preserve nested declaration ownership for legacy impact, even before a call is known.
+        for parent in parents:
+            if parent.kind() in _OWNER_KINDS and (outer := self.owners.get(parent.range().start.index)):
+                outer.refs.append(("inner", name))
+                break
         return name
 
-    def format_when(parts: tuple[str, ...]) -> str:
-        if not parts:
-            return ""
-        joined = " && ".join(parts)
-        return (
-            joined if len(joined) <= 240 else behavior.limited(module_symbol.issues, "condition exceeds 240")
-        )
+    def scoped(self, name: str, ctx: _Ctx) -> str:
+        if table := self.scopes.get(name):
+            for index in reversed(ctx.blocks):
+                if index in table:
+                    return table[index]
+        return name
 
-    def emit(item: Symbol, fact: Effect | None, members: frozenset[str]) -> None:
-        if fact:
-            if members and fact.when and "?" not in fact.when.replace("??", ""):
-                fact.guards = tuple(sorted(members))
-            item.effects.append(fact)
-
-    labels, controls = _controls.Labels(module_symbol.issues), _controls.Controls()
-    inputs = _inputs.RouteInputs(imports)
-
-    def add_condition(item: Symbol, found: SgNode, text: str = "", category: str = "") -> None:
+    def condition(self, item: Symbol, found: SgNode, text: str = "", category: str = "") -> None:
         text = text or "(" + " ".join(found.text().split()) + ")"
         item.refs.append(("guard", text))
-        result.append(Symbol("guard", text, found.range().start.line + 1, category=category))
+        self.result.append(Symbol("guard", text, found.range().start.line + 1, category=category))
 
-    def route_symbol(line: int, info: tuple[str, list[tuple[str, str]], str]) -> Symbol:
+    def route(self, node: SgNode, info: tuple[str, list[tuple[str, str]], str]) -> Symbol:
         path, branches, note = info
+        line = node.range().start.line + 1
         if not path:
             return Symbol("route_gap", "unknown path", line, issues=[note])
         route = Symbol("route", path, line, issues=[note] if note else [])
         for handle, when in branches:
-            ref = imports.get(handle, handle)
-            reference_to(route, handle, ref)
+            ref = self.reference(route, handle)
             if when:
                 route.effects.append(Effect(line, "renders", ref.rpartition("#")[2], when=when))
         return route
 
-    def walk(
-        node: SgNode,
-        owner: Symbol,
-        has_owner: bool,
-        in_route: bool,
-        in_pair_route: bool,
-        in_jsx_expr: bool,
-        in_computed: bool,
-        cond_parts: tuple[str, ...],
-        cond_members: frozenset[str],
-        scope_blocks: tuple[int, ...],
-        parent_kind: str,
-        call_binding: str,
-        event_attr: str,
-    ) -> None:
+    def _jsx_opening(self, node: SgNode, ctx: _Ctx) -> _Ctx:
+        tag = node.field("name")
+        name = tag.text() if tag else ""
+        if not ctx.in_route:
+            wrappers = self.bindings.routes
+            info = behavior.route_info(node, wrappers) if name == "Route" or name in wrappers else None
+            if info:
+                route = self.route(node, info)
+                self.inputs.render(node, route, ctx.owner)
+                for call in node.find_all(kind="call_expression"):
+                    if (fn := call.field("function")) and PERMISSION_CALL.fullmatch(fn.text()):
+                        self.condition(route, call)
+                        self.reference(route, fn.text(), "call")
+                self.result.append(route)
+                ctx = ctx._replace(in_route=True)
+            else:
+                if match := _JSX_TAG_NAME.match(name):
+                    self.reference(ctx.owner, match[0])
+                _fields.jsx_rules(ctx.owner, node, name)
+                self.controls.add(ctx.owner, node, name)
+        target = self.imports.get(name, name)
+        if name:
+            ctx = ctx._replace(binding=behavior.identifier(target.rpartition("#")[-1]))
+        if ctx.has_owner and not ctx.in_pair and name[:1].isupper() and not package_import(target):
+            ctx.effect(node, "renders", ctx.binding, binding=behavior.render_binding(node, name, ctx.in_jsx))
+        return ctx
+
+    def _jsx_attr(self, node: SgNode, ctx: _Ctx) -> _Ctx:
+        children = node.children()
+        attr, value = children[0].text(), children[-1]
+        if attr in _TEXT_ATTRS and value.kind() == "string":
+            self.labels.add(value.text()[1:-1], node)
+        if not ctx.has_owner:
+            return ctx
+        element = node.parent()
+        if attr in _CONTROL_STATES and element:
+            state = " ".join(behavior.unwrap(value).text().split()) if len(children) > 1 else "true"
+            self.condition(ctx.owner, node, f"{_controls.describe(element)} {attr} if {state}", attr)
+        if len(children) < 2 or not _EVENT_ATTR.fullmatch(attr):
+            return ctx._replace(event="") if ctx.event else ctx
+        kids = value.children() if value.kind() == "jsx_expression" else ()
+        target = self.scoped(_controls.handler(kids[1] if len(kids) == 3 else None), ctx)
+        if target in self.declared or target in self.imports and not package_import(self.imports[target]):
+            ref = self.imports.get(target, target)
+            ctx.owner.refs.append(("event", ref))
+            target = behavior.identifier(ref.rpartition("#")[-1])
+        tag = element.field("name") if element else None
+        control = behavior.identifier(tag.text()) if tag else "?"
+        ctx.effect(node, "event", control + "." + behavior.identifier(attr), target)
+        return ctx._replace(event=attr)
+
+    def _jsx(self, node: SgNode, kind: str, parent: str, ctx: _Ctx) -> _Ctx:
+        if kind in {"jsx_opening_element", "jsx_self_closing_element"}:
+            return self._jsx_opening(node, ctx)
+        if kind == "jsx_attribute":
+            return self._jsx_attr(node, ctx)
+        if kind == "jsx_text":
+            self.labels.add(node.text(), node)
+        elif kind == "jsx_expression":
+            if ctx.has_owner and parent == "jsx_element":
+                ch = node.children()
+                if len(ch) == 3 and ch[1].kind() in {"identifier", "member_expression"}:
+                    ctx.effect(node, "displays", behavior.expression(ch[1]))
+            return ctx if ctx.in_jsx else ctx._replace(in_jsx=True)
+        return ctx
+
+    def _reads(self, owner: Symbol, text: str, line: int) -> None:
+        if text.startswith("import("):
+            if target := LITERAL_IMPORT.fullmatch(text):
+                if owner.name not in self.bindings.lazy:
+                    ref = self.bindings.dynamic.get(target[1], target[1] + "#" + dynamic_name(target[1]))
+                    owner.refs.append(("import", ref))
+            else:
+                self.result.append(
+                    Symbol("unresolved", f"dynamic import L{line}", line, reason="nonliteral import")
+                )
+        for key, pattern in READS.items():
+            if match := pattern.match(text):
+                reference = self.imports.get("use" + match[1], match[1]) if key == "store" else match[1]
+                owner.refs.append((key, reference))
+                if key != "store":
+                    self.result.append(Symbol(key, match[1], line))
+
+    def _client(self, node: SgNode, ctx: _Ctx, called: str, line: int) -> None:
+        if literal := gql_literal(node):
+            self.result.extend(_documents.tagged(node, literal, self.imports))
+            return
+        if ctx.has_owner and not ctx.in_route and PERMISSION_CALL.fullmatch(called):
+            self.condition(ctx.owner, node)
+        if _MESSAGE_SINK.fullmatch(called) and (args := behavior.arguments(node)):
+            self.labels.add(" ".join(x.text() for x in args[0].find_all(kind="string_fragment")), node)
+        if called.rpartition(".")[2] == "register":
+            _fields.register_rules(ctx.owner, behavior.arguments(node))
+        doc = client_argument(node)
+        if doc == "?":
+            ctx.owner.issues.append("computed operation document")
+            self.computed.add(behavior.arguments(node)[0].range().start.index)
+        else:
+            _documents.client(ctx.owner, line, called, doc, self.bindings, self.declared)
+            if not called or _POSSIBLE_READ.match(called):
+                self._reads(ctx.owner, node.text(), line)
+
+    def _call(self, node: SgNode, ctx: _Ctx) -> None:
+        line = node.range().start.line + 1
+        fn = node.field("function")
+        called = fn.text() if fn else ""
+        self._client(node, ctx, called, line)
+        if (
+            not ctx.has_owner
+            and called not in behavior.STORAGE_READ | behavior.STORAGE_WRITE | {"fetch"}
+            and not called.startswith("axios.")
+        ):
+            return
+        fact = behavior.called(
+            node, ctx.owner, self.bindings, self.declared, ctx.when, lambda name: self.scoped(name, ctx)
+        )
+        if not fact:
+            return
+        if called in behavior.STORAGE_READ and fact.subject != "?":
+            ctx.owner.refs.append(("storage_key", fact.subject))
+            self.result.append(Symbol("storage_key", fact.subject, line))
+        if fact.action in {"calls", "requests"} and ctx.binding:
+            fact.binding = ctx.binding
+            self.inputs.remember(ctx.owner, node, fact)
+        ctx.emit(fact)
+        if fact.action == "sets" and ctx.event:
+            ctx.owner.effects.append(
+                Effect(line, "transition", ctx.event, f"{fact.subject}({fact.value})", fact.when)
+            )
+
+    def _pair(self, node: SgNode, ctx: _Ctx) -> _Ctx:
+        if (key := node.field("key")) and (value := node.field("value")):
+            name = key.text().strip("'\"")
+            _fields.pair_rules(ctx.owner, name, value)
+            if (
+                name in behavior.ROUTE_KEYS
+                and (parent := node.parent())
+                and parent.range().start.index in self.route_objects
+            ):
+                return ctx._replace(in_route=True, in_pair=True)
+        return ctx
+
+    def _role(self, owner: Symbol, node: SgNode | None, *, returned: bool = False) -> None:
+        if node:
+            expr = behavior.unwrap(node) if returned else node
+            if expr.kind() == "binary_expression" and _ROLE_CHECK.search(node.text()):
+                self.condition(owner, expr)
+
+    def _assignment(self, node: SgNode, ctx: _Ctx) -> _Ctx:
+        name = node.field("name")
+        if ctx.has_owner:
+            lhs = name or node.field("left")
+            rhs = node.field("value") or node.field("right")
+            if node.kind() == "variable_declarator":
+                self._role(ctx.owner, rhs)
+            if lhs and rhs and rhs.kind() in {"binary_expression", "unary_expression", "member_expression"}:
+                value = behavior.expression(rhs, issues=ctx.owner.issues)
+                ctx.effect(node, "binds", behavior.identifier(lhs.text()), value)
+        return ctx._replace(binding=behavior.identifier(name.text())) if name else ctx
+
+    def _visit(self, node: SgNode, kind: str, ctx: _Ctx) -> _Ctx:
+        owner = ctx.owner
+        if kind == "object":
+            if info := behavior.route_info(node, self.bindings.routes):
+                self.route_objects.add(node.range().start.index)
+                self.result.append(self.route(node, info))
+        elif kind in {"string", "template_string"}:
+            self.result.extend(_documents.inline(node, owner))
+        elif kind == "call_expression":
+            self._call(node, ctx)
+        elif kind == "member_expression":
+            if (
+                (store := _STORE_MEM_RE.match(node.text()))
+                and store[1] not in self.imports
+                and self.scoped(store[1], ctx)
+            ):
+                owner.refs.append(("store", store[1]))
+        elif kind == "pair":
+            return self._pair(node, ctx)
+        elif kind in {"variable_declarator", "assignment_expression"}:
+            return self._assignment(node, ctx)
+        elif ctx.has_owner:
+            return self._statement(node, kind, ctx)
+        return ctx
+
+    def _statement(self, node: SgNode, kind: str, ctx: _Ctx) -> _Ctx:
+        if kind == "return_statement" and len(ch := node.children()) > 1:
+            self._role(ctx.owner, ch[1], returned=True)
+            value = behavior.expression(ch[1], issues=ctx.owner.issues)
+            if value != "?":
+                ctx.effect(node, "returns", value)
+        elif kind == "arrow_function":
+            self._role(ctx.owner, node.field("body"))
+        elif kind == "throw_statement":
+            ctx.effect(node, "throws", "error")
+        elif kind in behavior._OPAQUE_KINDS:
+            return ctx._replace(parts=(*ctx.parts, "?"))
+        return ctx
+
+    def _block(self, node: SgNode, ctx: _Ctx) -> Iterator[tuple[SgNode, _Ctx]]:
+        if self.scopes:
+            ctx = ctx._replace(blocks=(*ctx.blocks, node.range().start.index))
+        prior: list[str] = []
+        members = set(ctx.members)
+        for child in node.children():
+            if not child.is_named():
+                continue
+            current = ctx
+            if prior:
+                current = ctx._replace(parts=(*ctx.parts, *reversed(prior)), members=frozenset(members))
+            yield child, current
+            if ctx.has_owner:
+                behavior.block_exit_step(child, prior, members)
+
+    def _branches(self, node: SgNode, ctx: _Ctx) -> Iterator[tuple[SgNode, _Ctx]]:
+        owner = ctx.owner
+        if node.kind() == "if_statement" and (condition := node.field("condition")):
+            text, line = condition.text(), node.range().start.line + 1
+            owner.refs.append(("guard", text))
+            self.result.append(Symbol("guard", text, line))
+        parts, keys = behavior.guard_parts(node, owner.issues) if ctx.has_owner else ({}, set())
+        first = len(owner.effects)
+        for child in node.children():
+            if not child.is_named():
+                continue
+            current = ctx
+            if child in parts:
+                current = ctx._replace(parts=(*ctx.parts, parts[child]), members=ctx.members.union(keys))
+            yield child, current
+        for key in sorted(keys.difference(k for e in owner.effects[first:] for k in e.guards)):
+            self.result.append(
+                Symbol(
+                    "guard_site",
+                    key,
+                    node.range().start.line + 1,
+                    issues=["limit: guard with no effect found"],
+                )
+            )
+
+    def walk(self, node: SgNode, ctx: _Ctx, parent: str = "") -> None:
         kind = node.kind()
         if kind == "import_statement":
             return
-        if computed and not in_computed and node.range().start.index in computed:
-            in_computed = True
-
-        child_owner, child_has_owner = owner, has_owner
-        child_cond_parts, child_cond_members = cond_parts, cond_members
-        child_call_binding, child_event_attr = call_binding, event_attr
-        if kind in _OWNER_KINDS and (found_owner := owners.get(node.range().start.index)):
-            child_owner, child_has_owner = found_owner, True
-            child_cond_parts, child_cond_members = (), frozenset()
-            child_call_binding, child_event_attr = "", ""
-
-        skip_route = in_route or in_pair_route
-        route_matched = False
-
+        if self.computed and not ctx.computed and node.range().start.index in self.computed:
+            ctx = ctx._replace(computed=True)
         if kind == "identifier":
-            if has_imports and not skip_route and not in_computed:
-                text = node.text()
-                if text in imports and scoped_fast(text, scope_blocks) == text:
-                    reference_to(owner, text, imports[text], "import")
-            return
-
-        if kind in ("jsx_opening_element", "jsx_self_closing_element"):
-            tag = node.field("name")
-            tname = tag.text() if tag else ""
-            if not skip_route:
-                found_route = (
-                    behavior.route_info(node, bindings.routes)
-                    if tname == "Route" or tname in bindings.routes
-                    else None
-                )
-                if found_route:
-                    route_matched = True
-                    line = node.range().start.line + 1
-                    route = route_symbol(line, found_route)
-                    inputs.render(node, route, owner)
-                    for call in node.find_all(kind="call_expression"):
-                        if (fn := call.field("function")) and PERMISSION_CALL.fullmatch(fn.text()):
-                            add_condition(route, call)
-                            reference_to(route, fn.text(), imports.get(fn.text(), fn.text()), "call")
-                    result.append(route)
-                else:
-                    if tag_match := _JSX_TAG_NAME.match(tname):
-                        reference_to(owner, tag_match[0], imports.get(tag_match[0], tag_match[0]))
-                    _fields.jsx_rules(owner, node, tname)
-                    controls.add(owner, node, tname)
-            target = imports.get(tname, tname)
-            if tname:
-                child_call_binding = behavior.identifier(target.rpartition("#")[-1])
-            if has_owner and not in_pair_route and tname[:1].isupper() and not package_import(target):
-                line = node.range().start.line + 1
-                emit(
-                    owner,
-                    Effect(
-                        line,
-                        "renders",
-                        child_call_binding,
-                        when=format_when(cond_parts),
-                        binding=behavior.render_binding(node, tname, in_jsx_expr),
-                    ),
-                    cond_members,
-                )
-
-        elif kind == "object":
-            if found_route := behavior.route_info(node, bindings.routes):
-                route_objects.add(node.range().start.index)
-                result.append(route_symbol(node.range().start.line + 1, found_route))
-
-        elif kind in {"string", "template_string"}:
-            result.extend(_documents.inline(node, owner))
-
-        elif kind == "call_expression":
-            line = node.range().start.line + 1
-            fn_node = node.field("function")
-            called = fn_node.text() if fn_node else ""
-            if literal := gql_literal(node):
-                result.extend(_documents.tagged(node, literal, imports))
-            else:
-                if has_owner and not skip_route and PERMISSION_CALL.fullmatch(called):
-                    add_condition(owner, node)
-                if _MESSAGE_SINK.fullmatch(called) and (args := behavior.arguments(node)):
-                    labels.add(" ".join(x.text() for x in args[0].find_all(kind="string_fragment")), node)
-                if called.rpartition(".")[2] == "register":
-                    _fields.register_rules(owner, behavior.arguments(node))
-                doc_arg = client_argument(node)
-                if doc_arg == "?":
-                    owner.issues.append("computed operation document")
-                    computed.add(behavior.arguments(node)[0].range().start.index)
-                else:
-                    _documents.client(owner, line, called, doc_arg, bindings, declared)
-                    ntext = node.text()
-                    if ntext.startswith("import("):
-                        if dyn_target := LITERAL_IMPORT.fullmatch(ntext):
-                            if owner.name not in bindings.lazy:
-                                ref = bindings.dynamic.get(
-                                    dyn_target[1], dyn_target[1] + "#" + dynamic_name(dyn_target[1])
-                                )
-                                owner.refs.append(("import", ref))
-                        else:
-                            result.append(
-                                Symbol(
-                                    "unresolved", f"dynamic import L{line}", line, reason="nonliteral import"
-                                )
-                            )
-                    for key, pattern in READS.items():
-                        if match := pattern.match(ntext):
-                            reference = (
-                                imports.get("use" + match[1], match[1]) if key == "store" else match[1]
-                            )
-                            owner.refs.append((key, reference))
-                            if key != "store":
-                                result.append(Symbol(key, match[1], line))
             if (
-                has_owner
-                or called in behavior.STORAGE_READ | behavior.STORAGE_WRITE | {"fetch"}
-                or called.startswith("axios.")
+                self.imports
+                and not ctx.in_route
+                and not ctx.computed
+                and (text := node.text()) in self.imports
+                and self.scoped(text, ctx) == text
             ):
-
-                def scoped(name: str) -> str:
-                    return scoped_fast(name, scope_blocks)
-
-                fact = behavior.called(
-                    node, owner, imports, declared, lambda: format_when(cond_parts), scoped, bindings.bases
-                )
-                if fact and called in behavior.STORAGE_READ and fact.subject != "?":
-                    owner.refs.append(("storage_key", fact.subject))
-                    result.append(Symbol("storage_key", fact.subject, line))
-                if fact and fact.action in {"calls", "requests"} and call_binding:
-                    fact.binding = call_binding
-                    inputs.remember(owner, node, fact)
-                emit(owner, fact, cond_members)
-                if fact and fact.action == "sets" and event_attr:
-                    owner.effects.append(
-                        Effect(line, "transition", event_attr, f"{fact.subject}({fact.value})", fact.when)
-                    )
-
-        elif kind == "member_expression":
-            if (store_m := _STORE_MEM_RE.match(node.text())) and (
-                store_m[1] not in imports and scoped_fast(store_m[1], scope_blocks)
-            ):
-                owner.refs.append(("store", store_m[1]))
-
-        elif kind == "if_statement":
-            if condition := node.field("condition"):
-                line = node.range().start.line + 1
-                ctext = condition.text()
-                owner.refs.append(("guard", ctext))
-                result.append(Symbol("guard", ctext, line))
-
-        elif kind == "pair":
-            if (field_node := node.field("key")) and (value := node.field("value")):
-                field_name = field_node.text().strip("'\"")
-                _fields.pair_rules(owner, field_name, value)
-                if (
-                    field_name in behavior.ROUTE_KEYS
-                    and (parent := node.parent())
-                    and parent.range().start.index in route_objects
-                ):
-                    in_pair_route = True
-
-        elif kind == "jsx_text":
-            labels.add(node.text(), node)
-
-        elif kind == "jsx_attribute":
-            ch = node.children()
-            if ch[0].text() in _TEXT_ATTRS and ch[-1].kind() == "string":
-                labels.add(ch[-1].text()[1:-1], node)
-            if has_owner:
-                attr, element = ch[0].text(), node.parent()
-                if attr in _CONTROL_STATES and element:
-                    state = " ".join(behavior.unwrap(ch[-1]).text().split()) if len(ch) > 1 else "true"
-                    add_condition(owner, node, f"{_controls.describe(element)} {attr} if {state}", attr)
-                if len(ch) >= 2 and _EVENT_ATTR.fullmatch(attr):
-                    child_event_attr, val = attr, ch[-1]
-                    kids = val.children() if val.kind() == "jsx_expression" else ()
-                    target = scoped_fast(_controls.handler(kids[1] if len(kids) == 3 else None), scope_blocks)
-                    if target in declared or target in imports and not package_import(imports[target]):
-                        owner.refs.append(("event", imports.get(target, target)))
-                        target = behavior.identifier(imports.get(target, target).rpartition("#")[-1])
-                    tag = element.field("name") if element else None
-                    control = behavior.identifier(tag.text()) if tag else "?"
-                    name = control + "." + behavior.identifier(attr)
-                    eff = Effect(node.range().start.line + 1, "event", name, target, format_when(cond_parts))
-                    emit(owner, eff, cond_members)
-                else:
-                    child_event_attr = ""
-
-        elif kind == "jsx_expression":
-            if has_owner and parent_kind == "jsx_element":
-                ch = node.children()
-                if len(ch) == 3 and ch[1].kind() in {"identifier", "member_expression"}:
-                    line = node.range().start.line + 1
-                    emit(
-                        owner,
-                        Effect(line, "displays", behavior.expression(ch[1]), when=format_when(cond_parts)),
-                        cond_members,
-                    )
-
-        elif kind == "return_statement":
-            if has_owner and len(ch := node.children()) > 1:
-                if behavior.unwrap(ch[1]).kind() == "binary_expression" and _ROLE_CHECK.search(ch[1].text()):
-                    add_condition(owner, behavior.unwrap(ch[1]))
-                res_expr = behavior.expression(ch[1], issues=owner.issues)
-                if res_expr != "?":
-                    line = node.range().start.line + 1
-                    emit(owner, Effect(line, "returns", res_expr, when=format_when(cond_parts)), cond_members)
-
-        elif kind == "arrow_function":
-            body = node.field("body")
-            if has_owner and body and body.kind() == "binary_expression" and _ROLE_CHECK.search(body.text()):
-                add_condition(owner, body)
-
-        elif kind == "throw_statement":
-            if has_owner:
-                line = node.range().start.line + 1
-                emit(owner, Effect(line, "throws", "error", when=format_when(cond_parts)), cond_members)
-
-        elif kind in {"variable_declarator", "assignment_expression"}:
-            if has_owner:
-                lhs = node.field("name") or node.field("left")
-                rhs = node.field("value") or node.field("right")
-                if kind == "variable_declarator" and rhs and rhs.kind() == "binary_expression":
-                    if _ROLE_CHECK.search(rhs.text()):
-                        add_condition(owner, rhs)
-                if (
-                    lhs
-                    and rhs
-                    and rhs.kind() in {"binary_expression", "unary_expression", "member_expression"}
-                ):
-                    line = node.range().start.line + 1
-                    emit(
-                        owner,
-                        Effect(
-                            line,
-                            "binds",
-                            behavior.identifier(lhs.text()),
-                            behavior.expression(rhs, issues=owner.issues),
-                            format_when(cond_parts),
-                        ),
-                        cond_members,
-                    )
-            if kind == "variable_declarator" and child_owner is owner and (decl_name := node.field("name")):
-                child_call_binding = behavior.identifier(decl_name.text())
-
-        next_in_route = in_route or route_matched
-        next_in_jsx_expr = in_jsx_expr or kind == "jsx_expression"
-
-        if kind == "statement_block":
-            next_blocks = (*scope_blocks, node.range().start.index) if scopes else scope_blocks
-            block_parts: list[str] = []
-            acc_members = set(child_cond_members)
-            for child in node.children():
-                if not child.is_named():
-                    continue
-                cur_parts = (*child_cond_parts, *reversed(block_parts)) if block_parts else child_cond_parts
-                walk(
-                    child,
-                    child_owner,
-                    child_has_owner,
-                    next_in_route,
-                    in_pair_route,
-                    next_in_jsx_expr,
-                    in_computed,
-                    cur_parts,
-                    frozenset(acc_members),
-                    next_blocks,
-                    kind,
-                    child_call_binding,
-                    child_event_attr,
-                )
-                if child_has_owner:
-                    behavior.block_exit_step(child, block_parts, acc_members)
+                self.reference(ctx.owner, text, "import")
             return
-
-        if kind in {"if_statement", "ternary_expression", "binary_expression"}:
-            parts, keys = behavior.guard_parts(node, owner.issues) if child_has_owner else ({}, set())
-            first = len(owner.effects)
-            for child in node.children():
-                if not child.is_named():
-                    continue
-                cparts, cmem = child_cond_parts, child_cond_members
-                if child in parts:
-                    cparts = (*cparts, parts[child])
-                    cmem = cmem.union(keys)
-                walk(
-                    child,
-                    child_owner,
-                    child_has_owner,
-                    next_in_route,
-                    in_pair_route,
-                    next_in_jsx_expr,
-                    in_computed,
-                    cparts,
-                    cmem,
-                    scope_blocks,
-                    kind,
-                    child_call_binding,
-                    child_event_attr,
-                )
-            for key in sorted(keys.difference(k for e in owner.effects[first:] for k in e.guards)):
-                result.append(
-                    Symbol(
-                        "guard_site",
-                        key,
-                        node.range().start.line + 1,
-                        issues=["limit: guard with no effect found"],
-                    )
-                )
+        if kind in {"statement_block", "if_statement", "ternary_expression", "binary_expression"}:
+            children = self._block(node, ctx) if kind == "statement_block" else self._branches(node, ctx)
+            for child, current in children:
+                self.walk(child, current, kind)
             return
-
-        if child_has_owner and kind in behavior._OPAQUE_KINDS:
-            child_cond_parts = (*child_cond_parts, "?")
-
+        ctx = self._jsx(node, kind, parent, ctx) if kind.startswith("jsx_") else self._visit(node, kind, ctx)
+        if kind in _OWNER_KINDS and (owner := self.owners.get(node.range().start.index)):
+            ctx = ctx._replace(owner=owner, parts=(), members=frozenset(), binding="", event="")
         for child in node.children():
             if child.is_named():
-                walk(
-                    child,
-                    child_owner,
-                    child_has_owner,
-                    next_in_route,
-                    in_pair_route,
-                    next_in_jsx_expr,
-                    in_computed,
-                    child_cond_parts,
-                    child_cond_members,
-                    scope_blocks,
-                    kind,
-                    child_call_binding,
-                    child_event_attr,
-                )
+                self.walk(child, ctx, kind)
 
-    walk(root, module_symbol, False, False, False, False, False, (), frozenset(), (), "", "", "")
-    if module_symbol.issues or module_symbol.refs or module_symbol.rules or module_symbol.effects:
-        result.append(module_symbol)
+
+def extract_root(root: SgNode, bindings: Bindings) -> list[Symbol]:
+    extract = _Extractor(bindings)
+    extract.declarations(root)
+    module = extract.module
+    extract.walk(root, _Ctx(module, module))
+    if module.issues or module.refs or module.rules or module.effects:
+        extract.result.append(module)
     if bindings.project_error:
-        for symbol in result:
+        for symbol in extract.result:
             if symbol.kind != "unresolved":
                 symbol.issues.append(bindings.project_error)
-    controls.finish()
-    return behavior.single_guards(result) + labels.texts
+    extract.controls.finish()
+    return behavior.single_guards(extract.result) + extract.labels.texts
