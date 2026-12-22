@@ -5235,6 +5235,26 @@ async def test_cut_emoji_keeps_the_server_running(app: Harness) -> None:
         assert reply and msgspec.json.encode(reply)
 
 
+async def test_info_only_keeps_the_page_refs_and_cursor(app: Harness) -> None:
+    from dokimos.surface.mcp_server import Server
+
+    assert (await app.act([HOME])).ok
+    rows = "".join(f"<button onclick=\"document.title='{n}'\">Row {n}</button>" for n in range(9))
+    await app.page.set_content(rows)
+    tree = await app.snapshot(max_lines=4)
+    before = await app.page.content()
+    server = Server(app.browser.database, browser=app.browser)
+    params = {"name": "browser_snapshot", "arguments": {"info_only": True}}
+    request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
+    for _ in range(2):
+        reply = await server.reply(msgspec.json.encode(request))
+        assert reply and "\nnow=" in reply["result"]["content"][0]["text"]
+    assert await app.page.content() == before
+    assert "Row 8" in await app.snapshot(max_lines=55, cursor=tree.split("next=")[1].split()[0])
+    assert (await app.act([Step("click", ref(tree, "button Row 0"))])).ok
+    assert await app.page.title() == "0"
+
+
 async def test_frost_read_redirect(app: Harness, capsys: pytest.CaptureFixture[str]) -> None:
     from dokimos.surface.cli import main
     from test_report import issue, record, start
