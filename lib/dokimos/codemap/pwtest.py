@@ -1,6 +1,5 @@
 """Resolve Playwright tests and selectors within the lifetime of a page navigation."""
 
-import os
 import re
 import sqlite3
 from collections import Counter, defaultdict
@@ -12,10 +11,9 @@ from urllib.parse import urlsplit
 from ast_grep_py import SgNode, SgRoot
 
 from dokimos.codemap import _addresses as _addr
-from dokimos.codemap import ts
+from dokimos.codemap import _files, ts
 from dokimos.codemap._addresses import Bindings, Constants, Methods
 from dokimos.core.config import load_config
-from dokimos.core.files import regular_file
 from dokimos.core.models import Locator
 from dokimos.core.report import Plan
 from dokimos.core.sanitize import NUMBER, mask, private, source_locator
@@ -42,8 +40,7 @@ def analyze(
     projects = ts.Projects(settings, digests, set())
 
     def parse(path: str) -> tuple[SgNode, ts.Module]:
-        with regular_file(base / path) as fd, os.fdopen(fd, "rb", closefd=False) as stream:
-            source = stream.read(os.fstat(fd).st_size).decode("utf-8-sig", errors="replace")
+        source = _files.read_again(base / path, digests[path]).decode("utf-8-sig", errors="replace")
         root = SgRoot(source, "tsx").root()
         return root, ts.describe_root(root, source)
 

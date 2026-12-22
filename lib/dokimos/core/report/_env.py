@@ -1,8 +1,8 @@
 """Everything a report reads outside its journal, with real defaults."""
 
+import os
 import re
 import secrets
-import stat
 import time
 from collections.abc import Callable
 from functools import partial
@@ -12,7 +12,7 @@ import msgspec
 
 from dokimos.core.build import running_build
 from dokimos.core.config import WorkspaceConfig, load_config
-from dokimos.core.files import read_allowlist, safe_file
+from dokimos.core.files import read_allowlist, regular_file, safe_file
 from dokimos.core.sanitize import private
 
 BATCH_PREFIX = "b."
@@ -66,19 +66,18 @@ class ReportEnv(msgspec.Struct, frozen=True):
 
     def image(self, filename: str) -> Path:
         """Locate a recorded screenshot, which an archive keeps beside its journal."""
-        if self.runs_dir is None:
-            return self.workspace / filename
         saved = Path(filename).relative_to(_RUNS)
         if ".." in saved.parts:
             raise ValueError
-        return self.runs_dir / saved
+        return self.runs / saved
 
     def image_bytes(self, filename: str) -> int:
         try:
-            info = self.image(filename).lstat()
+            with regular_file(self.image(filename)) as fd:
+                info = os.fstat(fd)
         except (OSError, ValueError):
             return 0
-        return info.st_size if stat.S_ISREG(info.st_mode) and safe_file(info, private=self.private) else 0
+        return info.st_size if safe_file(info, private=self.private) else 0
 
 
 DEFAULT_ENV = ReportEnv()

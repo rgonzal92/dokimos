@@ -261,3 +261,16 @@ def test_field_names_cover_records_settings_and_list_items() -> None:
         "app.base_url",
         "plan.cases[].risk",
     } <= REPORT_FIELDS
+
+
+def test_screenshot_sizes_stay_within_real_run_folders(env: ReportEnv) -> None:
+    other = env.workspace / "other"
+    other.mkdir()
+    image = other / "test.png"
+    image.touch(mode=0o600)
+    image.write_bytes(PNG)
+    env.runs.mkdir()
+    (env.runs / "linked").symlink_to(other)
+    for filename in (str(image), "other/test.png", ".dokimos/runs/../../other/test.png"):
+        assert env.image_bytes(filename) == 0
+    assert env.image_bytes(".dokimos/runs/linked/test.png") == 0
