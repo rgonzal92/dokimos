@@ -1,8 +1,10 @@
 """Resolve and approve a live reference, explicit selector or Intent Locator."""
 
+import asyncio
 import re
 import sqlite3
 from collections.abc import Callable
+from contextlib import suppress
 from functools import reduce
 from typing import Any
 from urllib.parse import urlsplit
@@ -30,8 +32,10 @@ class Control(msgspec.Struct, frozen=True):
     frame: tuple[int, str] | None = None
 
 
-def _role(root: Page | FrameLocator | Element, role: Any, name: str | None = None) -> Element:
-    return root.get_by_role(role, name=name, exact=True)
+def _role(
+    root: Page | FrameLocator | Element, role: Any, name: str | None = None, *, include_hidden: bool = False
+) -> Element:
+    return root.get_by_role(role, name=name, exact=True, include_hidden=include_hidden)
 
 
 def _frame(page: Page, chain: str) -> Page | FrameLocator:
@@ -335,6 +339,24 @@ async def control(
     if counted and name:
         element = await _approved_button(view.page, route, element, anchor, name)
     return finish(element, anchor)
+
+
+async def explain_wait(view: Snapshot, conn: sqlite3.Connection, step: MacroStep, page_id: int) -> str:
+    """Say why a `role:` wait failed and which delivered Refs fit it. Never changes what matches."""
+    if not (role := named_role(step.target or "")):
+        return ""
+    hint, scope = "", opt_str(step.scope)
+    with suppress(Error, TimeoutError, ValueError):
+        async with asyncio.timeout(1):
+            chain = "" if scope else await _default_chain(view.page, conn, page_id, step)
+            root = await view.search_root(scope) if scope else _frame(view.page, chain)
+            exposed = await _role(root, *role).count()
+            if exposed == 1:
+                return ""
+            concealed = _role(root, *role, include_hidden=True).filter(visible=True)
+            if not exposed and await concealed.count():
+                hint = " The control is visible but hidden from role selectors."
+    return hint + view.listed(*role)
 
 
 async def _matches(view: Snapshot, element: Element, value: str) -> bool:

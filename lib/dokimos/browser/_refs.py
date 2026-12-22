@@ -7,7 +7,7 @@ from typing import Any
 
 from playwright.async_api import Error, Locator, Page
 
-from dokimos.core.models import MacroStep, opt_str
+from dokimos.core.models import MacroStep, opt_str, split_ref
 
 
 def absence(step: MacroStep) -> bool:
@@ -27,6 +27,21 @@ class _Row:
 
     content: int = 0
     values: dict[tuple[str, ...], int] = field(default_factory=dict)
+
+
+def listed(labels: dict[str, str], name: str) -> str:
+    """Name up to three delivered Refs that fit a selector, without repeating any page text."""
+    wanted = " ".join(name.split())
+    exact = [ref for ref, label in labels.items() if label == wanted]
+    found = (exact or [ref for ref, label in labels.items() if wanted in label])[:3]
+    if not found:
+        return ""
+    kind, (snapshot_id, _) = "a match" if exact else "a longer name", split_ref(found[0])
+    names = ", ".join(split_ref(ref)[1] for ref in found)
+    return (
+        f" The last Snapshot listed {kind} as {names}. Check it and use that Ref with "
+        f"snapshot_id={snapshot_id}."
+    )
 
 
 class Identities:

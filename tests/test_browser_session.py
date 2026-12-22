@@ -4437,6 +4437,65 @@ async def test_fresh_scoped_wait_after_wrong_frame_timeout(
     assert (await app.act([Step("fill", "css:#note", "new")], run_id=independent)).ok
 
 
+HEADING = "<div role=dialog aria-label=Panel><h2>Edit private item</h2></div>"
+
+
+@pytest.mark.parametrize(
+    ("html", "scoped", "expected", "suggested"),
+    [
+        (f"<div aria-hidden=true>{HEADING}</div>", False, "hidden from role selectors", "e"),
+        (f"<iframe srcdoc='{HEADING}'></iframe>", False, "last Snapshot listed a match", "fe"),
+        (f"<iframe srcdoc='<p>Ready</p>'></iframe>{HEADING}", True, "last Snapshot listed a match", "e"),
+        (HEADING.replace("item", "item 5 of 9"), False, "listed a longer name", "e"),
+        ("<h2 hidden>Edit private item</h2>", False, "Check frame, readiness", ""),
+        ("<button>Edit private item</button>", False, "Check frame, readiness", ""),
+        (HEADING * 2, False, "Several elements match", "e e"),
+    ],
+    ids=["hidden", "in-frame", "on-main-page", "longer", "not-shown", "other-role", "duplicate"],
+)
+async def test_failed_role_wait_explains_the_mismatch(
+    app: Harness, html: str, scoped: bool, expected: str, suggested: str
+) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content(html)
+    if "iframe" in html:
+        await app.page.frame_locator("iframe").locator("h2,p").wait_for()
+    tree = await app.snapshot()
+    scope = frame_scopes(tree)[0] if scoped else None
+    app.page.set_default_timeout(400)
+    try:
+        result = await app.act([Step("wait", "role:heading:Edit private item", scope=scope)])
+    finally:
+        app.page.set_default_timeout(4000)
+    error = str(result.error)
+    assert not result.ok and expected in error and "private" not in error
+    listed = re.findall(r"\b((?:f\d+)?e\d+)\b", error)
+    assert " ".join(re.sub(r"\d+", "", name) for name in listed) == suggested
+    if not listed:
+        return
+    assert re.search(rf"\b{listed[0]} heading Edit", tree) and snapshot_id_of(tree) in error
+    assert (await app.act([Step("wait", listed[0])], snapshot_id=snapshot_id_of(tree))).ok
+
+
+async def test_duplicate_match_on_a_wait_allows_a_corrected_read(
+    app: Harness, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from dokimos.surface.cli import main
+    from test_report import issue, record, start
+
+    assert record(start(), "twice") == 0
+    token = issue(capsys, run="twice")
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("<h2>Panel</h2><h2>Panel</h2><button>Save</button>")
+    failed = await app.act([Step("wait", "role:button:Save"), Step("wait", "role:heading:Panel")], token)
+    assert failed.error and failed.steps_completed == 1 and failed.screenshot_path
+    fresh = issue(capsys, attempt=2, run="twice")
+    assert (await app.act([Step("wait", "role:button:Save")], run_id=fresh, screenshot=True)).ok
+    assert main(argv=["report", "twice"]) == 0
+    report = capsys.readouterr().out
+    assert '"error":"wait_timeout"' in report and "Uncertain action" not in report
+
+
 @pytest.mark.parametrize(
     ("run", "steps"),
     [

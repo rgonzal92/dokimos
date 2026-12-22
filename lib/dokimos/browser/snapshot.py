@@ -11,7 +11,7 @@ from playwright.async_api import ElementHandle, Error, Frame, JSHandle, Locator,
 from dokimos.browser._act import validate_find
 from dokimos.browser._discovery import Discovery, panel
 from dokimos.browser._field_state import FILL_PROBE, FieldPin
-from dokimos.browser._refs import FIELDS, Identities, absence
+from dokimos.browser._refs import FIELDS, Identities, absence, listed
 from dokimos.core.config import FieldRule
 from dokimos.core.models import (
     REF_TOKEN,
@@ -34,6 +34,7 @@ class _Token(NamedTuple):
     role: str
     name: str
     frame: str
+    label: str
 
 
 def _matches(query: str, label: str) -> bool:
@@ -51,7 +52,7 @@ class Snapshot:
         self._delivered: set[str] = set()
         self._cleanup: set[asyncio.Task[None]] = set()
         self._tokens: dict[int, _Token] = {}
-        self._refs: dict[str, tuple[str, str]] = {}
+        self._refs: dict[str, _Token] = {}
         self._identity = Identities([])
         self._frames: dict[str, str] = {}
         self._rows: list[str] = []
@@ -186,6 +187,9 @@ class Snapshot:
             return "frame"
         return "subtree" if scope else "main page"
 
+    def listed(self, role: str, name: str) -> str:
+        return listed({ref: t.label for ref, t in self._refs.items() if t.role == role}, name)
+
     def _cancel_cursors(self) -> None:
         self._cancelled.update(self._cursors)
         self._cursors.clear()
@@ -305,8 +309,8 @@ class Snapshot:
         if target in self._refs:
             if scope is not None:
                 raise ValueError("Use the reference alone. It already includes its scope.")
-            role, name = self._refs[target]
-            return self.page.get_by_ref(split_ref(target)[1]), role, name
+            token = self._refs[target]
+            return self.page.get_by_ref(split_ref(target)[1]), token.role, token.name
         if REF_TOKEN.fullmatch(target):
             if target in self._frames:
                 raise ValueError("Put the frame in steps[i].scope and use an explicit selector.")
@@ -326,7 +330,7 @@ class Snapshot:
                     "Unsupported scope. Use a frame or subtree ref with snapshot_id, or omit scope."
                 )
             raise self._invalid(scope)
-        if not allow_iframe_owner and self._refs[scope][0] == "iframe":
+        if not allow_iframe_owner and self._refs[scope].role == "iframe":
             raise ValueError("Iframe owner. Use the separate frame scope beside iframe.")
         return self.page.get_by_ref(split_ref(scope)[1])
 
@@ -415,7 +419,7 @@ class Snapshot:
         numbers = []
         for index in rows:
             if token := self._tokens.pop(index, None):
-                self._refs[token.ref] = token.role, token.name
+                self._refs[token.ref] = token
                 if token.frame:
                     self._frames[token.frame] = split_ref(token.ref)[1]
                 if token.role == "spinbutton":
@@ -493,4 +497,4 @@ class Snapshot:
         if len(self._rows) == index + 1 and query not in role.casefold() and not _matches(query, label):
             self._rows.pop()
         elif ref:
-            self._tokens[index] = _Token(ref, role, name if mask(name) == name else "", frame)
+            self._tokens[index] = _Token(ref, role, name if mask(name) == name else "", frame, label)

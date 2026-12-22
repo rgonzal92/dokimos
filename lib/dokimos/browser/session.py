@@ -291,6 +291,23 @@ class LivePage:
         invalid = "selector" in str(exc).lower()
         return "Invalid selector." if invalid else "Browser step failed. Take a new snapshot.", None
 
+    async def _wait(
+        self, step: MacroStep, route: str | None, page_id: int, *, proof: bool
+    ) -> tuple[str | None, str | None]:
+        """Run a wait. It changes nothing, so a timeout or a duplicate match allows a corrected read."""
+        cause: Exception
+        try:
+            async with asyncio.timeout(4):
+                return await self._control(step, route, page_id, proof=proof)
+        except (BrowserTimeout, TimeoutError) as exc:
+            cause, reason = exc, self._timeout_hint(step)
+        except Error as exc:
+            if "strict mode violation" not in str(exc):
+                raise
+            cause, reason = exc, "Several elements match. Use a unique target."
+        reason += await locators.explain_wait(self._view, self.conn, step, page_id)
+        raise _prerequisites.WaitTimeout(reason) from cause
+
     async def _run_step(
         self, step: MacroStep, route: str | None, page_id: int, values: list[str], proof: bool, visit: bool
     ) -> tuple[str | None, str | None]:
@@ -311,11 +328,7 @@ class LivePage:
         elif step.op == "press" and not step.target and val:
             await self.page.keyboard.press(val)
         elif step.op == "wait":
-            try:
-                async with asyncio.timeout(4):
-                    return await self._control(step, route, page_id, proof=proof)
-            except (BrowserTimeout, TimeoutError) as exc:
-                raise _prerequisites.WaitTimeout(self._timeout_hint(step)) from exc
+            return await self._wait(step, route, page_id, proof=proof)
         else:
             return await self._control(step, route, page_id, proof=proof)
         return None, None

@@ -76,8 +76,9 @@ A failed read can leave the result unknown even when no Live Effect was
 possible. For read-only batches, the browser records `preflight` when it
 rejects the request before starting any step, including before browser
 launch. With a healthy browser and a saved screenshot, it records
-`wait_timeout` for a readiness timeout or `cropped` when a completed
-check or wait cannot show the whole target. None can establish a verdict.
+`wait_timeout` for a readiness timeout or a wait that matches several
+elements, or `cropped` when a completed check or wait cannot show the
+whole target. None can establish a verdict.
 A cropped comparison can use separate read-only checkpoints in the new
 Attempt without repeating its trigger.
 
