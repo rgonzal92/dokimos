@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import os
-import re
 import shutil
 import sqlite3
 import sys
@@ -380,24 +379,18 @@ def _private(command: str) -> int:
         from dokimos.surface.pdf_check import pdf_check
 
         return pdf_check()
-    from dokimos.core.sanitize import mask
+    from dokimos.surface._debrief import private_details
 
     draft = sys.stdin.read(65537)
     if not draft.strip() or len(draft) > 65536:
         print("Review a nonempty draft of at most 65536 characters.")
         return 1
-    pattern = re.compile(
-        r"(?i)://|@[\w.-]+|(?:/home/|/users/|~/|\\users\\)|\b[\w-]{20,}\b"
-        r"|\b\d{8,}\b|\b(?:\d{1,3}\.){3}\d{1,3}\b|\b[\w-]{1,63}\.[a-z]{2,63}\b"
-    )
-    flagged = False
-    for i, line in enumerate(draft.splitlines(), 1):
-        if pattern.search(line) or mask(line) != line:
-            print(f"Review line {i} for addresses, identifiers or secrets.")
-            flagged = True
+    flagged = private_details(draft)
+    for number, kinds in flagged:
+        print(f"Review line {number} for private details. Found {', '.join(kinds)}.")
     if not flagged:
         print("No pattern matched. Complete a manual review before sharing.")
-    return int(flagged)
+    return int(bool(flagged))
 
 
 def main(prog: str = "dokimos", argv: Sequence[str] | None = None) -> int:

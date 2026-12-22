@@ -190,7 +190,9 @@ Review results.
 - `/dokimos:audit` reviews tool use, cache reuse and avoidable work in your
   latest run.
 - `/dokimos:debrief` prepares a redacted summary of Dokimos issues for you to
-  review and copy.
+  review and copy. Run `debrief-check` on the draft first. It names each line
+  that may hold an address, path, identifier or secret. It accepts Dokimos's
+  own names, but it cannot find every private detail.
 
 You can also [check an exported PDF privately](skills/setup/pdf-check.md) in a
 separate terminal.

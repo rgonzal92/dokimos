@@ -123,7 +123,7 @@ class SharedSetting(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
         if self.protection != "staging-display-cas" or not re.fullmatch(
             r"v(?:0|[1-9][0-9]{0,4})", self.version[1]
         ):
-            raise SettingsError("Use shared.protection staging-display-cas and shared.version like v1.")
+            raise SettingsError("Use prepare.shared.protection staging-display-cas and version like v1.")
         if not ID.fullmatch(self.operation) or self.operation == self.receipt[1] or private(self.operation):
             raise SettingsError("Use a non-sensitive shared.operation ID distinct from the receipt.")
 

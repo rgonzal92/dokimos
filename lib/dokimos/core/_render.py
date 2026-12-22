@@ -122,7 +122,7 @@ def block_reason(related: list[Event]) -> str:
         return "Conflicting record aliases in batches " + ", ".join(o.began.binding.batch for o in proof)
     for o in proof:
         if o.error:
-            return f"Batch {o.began.binding.batch} stopped ({o.error}). See recovery.md."
+            return f"Batch {o.began.binding.batch} stopped ({o.error}). See skills/run/recovery.md."
         if o.screenshot and not image_bytes(o.screenshot):
             return "Screenshot unavailable for " + o.began.binding.batch
     if not proof or not proof[-1].screenshot:
