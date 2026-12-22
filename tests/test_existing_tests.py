@@ -1,5 +1,6 @@
 """Existing Playwright coverage in the Source Map and planning packet."""
 
+import json
 import re
 from contextlib import closing
 from pathlib import Path
@@ -484,3 +485,115 @@ def test_floe_navigation_invalidates_dotted_pages(tmp_path: Path) -> None:
         stats = sync_repos(conn, cfg.repos)
         assert stats.skipped_unbound == 1
         assert [r[0] for r in conn.execute("SELECT intent FROM locator_cache")] == ["bright"]
+
+
+ITEMS = """
+    const FIXED = '/fixed'
+    export class ItemsPage {
+        constructor(readonly page: Page) {}
+        async open() { await this.page.goto('/orders') }
+        async openComputed() { await this.page.goto(computeUrl()) }
+        async openFixed() { await this.page.goto(FIXED) }
+        async visit(path: string) { await this.page.goto(path) }
+        async goto(id: string) { await this.page.goto(`/items/${id}`) }
+        async open_token_12345678() { await this.page.goto(computeUrl()) }
+    }
+"""
+
+
+def navigation_gaps(root: Path, body: str, helper: str = ITEMS) -> list[str]:
+    from dokimos.surface.map_report import sync_report
+
+    cfg = workspace(root)
+    (root / "web/items.spec.ts").write_text(body)
+    (root / "web/ItemsPage.ts").write_text(helper)
+    with closing(db.connect(root / "state.db")) as conn:
+        out = sync_report(conn, cfg, sync_repos(conn, cfg.repos))
+        assert sync_repos(conn, cfg.repos).parsed == 0
+    return [line for line in out.splitlines() if "navigation" in line or "skipped tests" in line]
+
+
+@pytest.mark.parametrize(
+    ("steps", "expected"),
+    [
+        ("await items.openComputed()", ["ItemsPage.openComputed=1"]),
+        ("await items.openComputed(); await items.openComputed()", ["ItemsPage.openComputed=2"]),
+        ("await page.goto(computeUrl())", ["goto=1"]),
+        ("await page.goto(computeUrl()).catch(ignore)", ["goto=1"]),
+        ("if (late) { await page.goto(computeUrl()) }", ["goto=1"]),
+        ("await items.goto('a1')", ["ItemsPage.goto=1"]),
+        ("await items.visit(computeUrl())", ["ItemsPage.visit=1"]),
+        ("await items.open_token_12345678()", ["ItemsPage.[withheld]=1"]),
+        ("await items.visit('/orders'); await items.open(); await items.openFixed()", []),
+        ("await router.goto(computeUrl()); await page.goto()", []),
+        ("await admin.goto(computeUrl()); await admin.getByTestId('x').click()", ["goto=1"]),
+        ("await page.goto('/orders'); await page.goto(`${base}/items`); await page.goto(LINK)", []),
+        ("await page.goto('https://app.example.test/x'); await page.goto('')", []),
+        ("if (late) { const url = '/orders'; await page.goto(url) }", []),
+        ("let url = '/orders'; url = next(); await page.goto(url)", ["goto=1"]),
+    ],
+)
+def test_computed_navigation_is_a_gap(tmp_path: Path, steps: str, expected: list[str]) -> None:
+    spec = f"""
+    import {{ItemsPage as Screen}} from './ItemsPage'
+    const LINK = '/orders'
+    test('items', async ({{page}}) => {{
+        const items = new Screen(page)
+        {steps}
+    }})
+    """
+    assert navigation_gaps(tmp_path, spec) == [
+        f"Gap: Source 1 computed navigation URL in {gap}." for gap in expected
+    ]
+
+
+def test_shared_setup_navigation_counts_once(tmp_path: Path) -> None:
+    spec = """
+    import Private_12345678 from './ItemsPage'
+    test.beforeEach(async ({page}) => {
+        const items = new Private_12345678(page)
+        await page.goto(computeUrl())
+        await items.show()
+    })
+    test('one', async ({page}) => { await page.getByTestId('a').click() })
+    test('two', async ({page}) => { await page.goto(computeUrl()) })
+    """
+    helper = "export default class Private_12345678 { async show() { await this.page.goto(computeUrl()) } }"
+    assert navigation_gaps(tmp_path, spec, helper) == [
+        "Gap: Source 1 computed navigation URL in [withheld].show=1.",
+        "Gap: Source 1 computed navigation URL in goto=2.",
+    ]
+
+
+def test_locator_classes_cannot_hide_navigation_gaps(tmp_path: Path) -> None:
+    methods = [f"open{n:02}" for n in range(15)]
+    layers = "".join(f"class A{n:02} {{ x() {{ return this.f.getByTestId('x') }} }}\n" for n in range(14))
+    bodies = "".join(f"async {m}() {{ await this.page.goto(computeUrl()) }}\n" for m in methods)
+    helper = f"export class ItemsPage {{ {bodies} }}"
+    spec = f"""
+    import {{ItemsPage}} from './ItemsPage'
+    {layers}
+    test('later', async ({{page}}) => {{ test.skip(slow) }})
+    test('items', async ({{page}}) => {{
+        const items = new ItemsPage(page)
+        {";".join(f"await items.{m}()" for m in methods)}
+    }})
+    """
+    gaps = navigation_gaps(tmp_path, spec, helper)
+    assert "Gap: Source 1 conditionally skipped tests=1." in gaps
+    assert "Gap: Source 1 computed navigation URL in ItemsPage.open11=1." in gaps
+    assert "Gap: Source 1 computed navigation URL in 3 other places not listed=3." in gaps
+    assert len(gaps) == 14
+
+
+def test_saved_tests_from_an_earlier_build_are_rebuilt(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    (tmp_path / "specs/main.spec.ts").write_text("test('x',async({page})=>{await page.goto(next())})")
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        saved = json.loads(db.meta(conn, "test_extraction"))
+        saved["revision"] = 14
+        saved["files"]["specs"]["main.spec.ts"][2] = {}
+        with conn:
+            db.put(conn, "test_extraction", json.dumps(saved))
+        assert sync_repos(conn, cfg.repos).test_gaps["specs"]

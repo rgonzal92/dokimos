@@ -358,6 +358,21 @@ In a Git repository, untracked ignored files do not count. Outside Git, the
 count checks at most 10,000 files and folders per source. The Note adds
 `(partial count)` if the count stops there or Dokimos cannot read a folder.
 
+When a Playwright test opens an address computed at run time, the map cannot
+link that test to a route. Sync then prints
+`Gap: Source 1 computed navigation URL in ItemsPage.openComputed=1.` for an
+imported page object, or `computed navigation URL in goto=1` for a direct
+`page.goto()`. The number counts places in the test files, so a shared setup hook
+counts once. A direct `goto` counts only on a page: `page`, a name ending in
+`.page`, or a name the test also uses to select controls or has already opened a
+route with. Quoted addresses, constants set to one and templates such as
+`${base}/items` are not computed. An object property such as `urls.items` is.
+
+Sync also prints `conditionally skipped tests=1` and
+`unbound locators in ItemsPage=2`, which counts selectors in a page class. Each
+kind lists up to 12 names per source, then a `not listed` line with the total
+for the rest. Unsafe or private names show as `[withheld]`.
+
 Both sync modes skip `node_modules` without a count. Direct package imports
 without a local mapping do not by themselves create missing local link warnings.
 A local file that forwards a package export can produce `external re-export`,
