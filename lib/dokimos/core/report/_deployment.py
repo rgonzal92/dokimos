@@ -138,35 +138,6 @@ class Attempt:
     proof: list[Observation] = field(default_factory=list)
     assessment: Assessment | None = None
 
-    def corrected(self, start: Start, case: Case, old: "Attempt", rollout: Rollout | None) -> bool:
-        d, failed = self.decision, old.decision
-        if not start.started_ms:
-            return bool(d.deployment_fix.strip())
-        first, prior = self.proof[0].began, old.proof[-1].began
-        batch = first.binding
-        if not (
-            failed.conditions.strip()
-            and failed.checkpoint.strip()
-            and (failed.expected, failed.conditions, failed.checkpoint, failed.live)
-            == (d.expected, d.conditions, d.checkpoint, d.live)
-            and (prior.binding.record, prior.binding.environment) == (batch.record, batch.environment)
-            and (not failed.deployment_fix or d.deployment_fix == failed.deployment_fix)
-        ):
-            return False
-        if rollout:
-            fixed = case.fix_components or case.dependencies
-            return (
-                rollout.since >= prior.at
-                and rollout.linked(case, d.deployment_fix)
-                and any(prior.binding.components.get(k) != batch.components.get(k) for k in fixed)
-            )
-        return bool(
-            d.deployment
-            and (not failed.deployment or failed.deployment.component == d.deployment.component)
-            and d.deployment.observed_ms >= prior.at
-            and d.deployed(start, batch, first.at)
-        )
-
 
 def timeline(start: Start, events: list[Event], case: Case) -> tuple[list[Rollout], list[Attempt]]:
     deployments: list[Rollout] = []

@@ -1,0 +1,131 @@
+"""Hold one assessed Attempt, and decide whether a later one proves its fix."""
+
+from hashlib import sha256
+
+import msgspec
+
+from dokimos.core.files import read_regular
+from dokimos.core.report._env import DEFAULT_ENV, ReportEnv
+from dokimos.core.report._events import Assessment, Case, Decision, Intermittent, Observation, Rollout, Start
+
+
+class CaseEvidence(msgspec.Struct, frozen=True):
+    """One assessed Attempt. Saved Findings hash these fields in this order (ADR-0016)."""
+
+    start: Start
+    case: Case
+    decision: Decision
+    proof: list[Observation]
+    assessment: Assessment
+    verdict: str
+    deployment: Rollout | None
+
+    @property
+    def run(self) -> str:
+        return self.assessment.batch.split(".", 2)[-1]
+
+    def finished(self) -> int:
+        last = self.proof[-1]
+        return last.began.at + last.duration_ms
+
+    def digest(self, env: ReportEnv = DEFAULT_ENV) -> str:
+        remaining = 64 * 1024 * 1024
+        images = []
+        for item in self.proof:
+            for filename in (item.screenshot, item.last_clean and item.last_clean[1]):
+                if not filename:
+                    continue
+                path = env.image(filename)
+                if path.parent != env.runs / self.run or path.suffix != ".png":
+                    raise ValueError
+                data = read_regular(path, limit=remaining, private=env.private)
+                if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+                    raise ValueError
+                remaining -= len(data)
+                images.append(sha256(data).hexdigest())
+        return sha256(msgspec.json.encode((self, images))).hexdigest()
+
+    def identity(self) -> tuple[object, ...]:
+        d = self.decision
+        live = d.live
+        return (
+            d.expected,
+            d.source,
+            d.conditions,
+            d.checkpoint,
+            self.case.transition,
+            self.case.protected,
+            sorted(self.case.shared),
+            sorted(self.case.prerequisites),
+            d.general and (d.general.application, d.general.role, d.general.prerequisites),
+            live
+            and (
+                live.account,
+                live.agency,
+                live.role,
+                live.state,
+                live.flags,
+                live.settings,
+                live.comparison,
+            ),
+        )
+
+
+def _sufficient(old: Intermittent | None, new: Intermittent | None) -> bool:
+    if not old:
+        return True
+    return bool(
+        new
+        and new.threshold >= old.threshold
+        and new
+        == msgspec.structs.replace(
+            old,
+            generation=(old.generation[0], new.generation[1]),
+            threshold=new.threshold,
+            rationale=new.rationale,
+        )
+    )
+
+
+def _deployed_change(old: CaseEvidence, new: CaseEvidence) -> bool:
+    """Require the linked correction's parts to run a new revision since the failure."""
+    failed, first = old.proof[-1].began, new.proof[0].began
+    before, now, d = failed.binding, first.binding, new.decision
+    if new.deployment:
+        return (
+            new.deployment.since >= failed.at
+            and new.deployment.linked(new.case, d.deployment_fix)
+            and any(
+                before.components.get(k) != now.components.get(k)
+                for k in new.case.fix_components or new.case.dependencies
+            )
+        )
+    old_part, part = old.decision.deployment, d.deployment
+    return bool(
+        part
+        and (not old_part or part.component == old_part.component)
+        and part.observed_ms >= failed.at
+        and d.deployed(new.start, now, first.at)
+        and before.revision != now.revision
+    )
+
+
+def verifies_fix(old: CaseEvidence, new: CaseEvidence) -> bool:
+    """Require the original failure's conditions on a changed deployed revision, within or across runs."""
+    failed, d = old.decision, new.decision
+    if not new.start.started_ms:
+        return bool(d.deployment_fix.strip())
+    before, now = old.proof[-1].began.binding, new.proof[0].began.binding
+    return bool(
+        old.verdict == "FAIL"
+        and failed.conditions.strip()
+        and failed.checkpoint.strip()
+        and old.identity() == new.identity()
+        and failed.live == d.live
+        and _sufficient(failed.intermittent, d.intermittent)
+        and (before.record, before.environment) == (now.record, now.environment)
+        and old.case.dependencies == new.case.dependencies
+        and set(old.case.fix_components) <= set(new.case.fix_components or new.case.dependencies)
+        and (old.run != new.run or failed.deployment_fix in ("", d.deployment_fix))
+        and _deployed_change(old, new)
+    )

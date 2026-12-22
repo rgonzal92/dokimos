@@ -10,6 +10,8 @@ from dokimos.core.report._authority import ExpectationAuthority as ExpectationAu
 from dokimos.core.report._authority import JiraCriterion as JiraCriterion
 from dokimos.core.report._authority import JiraTicketCriteria as JiraTicketCriteria
 from dokimos.core.report._checks import fingerprint as fingerprint
+from dokimos.core.report._correction import CaseEvidence as CaseEvidence
+from dokimos.core.report._correction import verifies_fix as verifies_fix
 from dokimos.core.report._env import BATCH_PREFIX as BATCH_PREFIX
 from dokimos.core.report._env import DEFAULT_ENV as DEFAULT_ENV
 from dokimos.core.report._env import ReportEnv as ReportEnv
@@ -32,10 +34,8 @@ from dokimos.core.report._events import Review as Review
 from dokimos.core.report._events import Rollout as Rollout
 from dokimos.core.report._events import Start as Start
 from dokimos.core.report._events import Visit as Visit
-from dokimos.core.report._evidence import CaseEvidence as CaseEvidence
 from dokimos.core.report._evidence import RunEvidence as RunEvidence
 from dokimos.core.report._evidence import load_run as load_run
-from dokimos.core.report._evidence import verifies_fix as verifies_fix
 from dokimos.core.report._grading import READ_ONLY as READ_ONLY
 from dokimos.core.report._input import REPORT_FIELDS as REPORT_FIELDS
 from dokimos.core.report._input import decode_record as decode_record

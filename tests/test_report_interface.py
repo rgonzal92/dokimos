@@ -13,8 +13,10 @@ from dokimos.core.report import (
     Batch,
     Began,
     Case,
+    CaseEvidence,
     Decision,
     Deployment,
+    Intermittent,
     Observation,
     Plan,
     ReportEnv,
@@ -78,22 +80,24 @@ def check(
     revision: str = "A",
     deployment: Deployment | None = None,
     assess: bool = True,
+    attempt: int = 1,
 ) -> str:
     """Record one complete check and return its batch ID."""
-    record_event(run, start("VERIFY FIX" if deployment else "CHECK BEHAVIOR"), env=env)
-    record_event(run, decision(deployment=deployment), env=env)
-    batch = record_event(run, Batch("C1", 1, revision, "item1"), env=env).batch
-    image = Path(".dokimos/runs") / run / "tax.png"
+    if attempt == 1:
+        record_event(run, start("VERIFY FIX" if deployment else "CHECK BEHAVIOR"), env=env)
+    record_event(run, decision(attempt, deployment=deployment), env=env)
+    batch = record_event(run, Batch("C1", attempt, revision, "item1"), env=env).batch
+    image = Path(".dokimos/runs") / run / ("tax.png" if attempt == 1 else f"tax{attempt}.png")
     with journal(run, env) as (events, append):
         saved = events[-1]
         assert isinstance(saved, Batch)
-        began = Began(saved, NOW + 1, ["check"])
+        began = Began(saved, env.now_ms() + 1, ["check"])
         append(began)
         (env.workspace / image).touch(mode=0o600)
         (env.workspace / image).write_bytes(b"\x89PNG\r\n\x1a\n" + run.encode())
         append(Observation(began, 5, 1, "/orders", COUNTS, str(image), None))
     if assess:
-        claim = dict(kind="assessment", case="C1", attempt=1, batch=batch, actual="Blank")
+        claim = dict(kind="assessment", case="C1", attempt=attempt, batch=batch, actual="Blank")
         claim |= dict(conclusion=conclusion, decisive=True)
         record_event(run, msgspec.convert(claim, Assessment), env=env)
     return batch
@@ -191,21 +195,49 @@ def test_an_archived_run_is_graded_in_place_and_stays_read_only(env: ReportEnv, 
     assert load_run("trial", env=saved).verdict("C1") == "BLOCKED"
 
 
-def test_a_fix_needs_the_original_conditions_on_a_changed_revision(env: ReportEnv) -> None:
-    def proof(revision: str) -> Deployment:
-        return Deployment("visible", NOW, SITE, "web", revision, "fix-1")
+def fixed(env: ReportEnv, run: str, revision: str, *, attempt: int = 1) -> str:
+    """Record a passing check whose Deployment Evidence is newer than the failure's."""
+    later = msgspec.structs.replace(env, now_ns=lambda: (NOW + 9) * 1_000_000, token=lambda: "0" * 12)
+    proof = Deployment("visible", NOW + 9, SITE, "web", revision, "fix-1")
+    return check(later, run, "match", revision=revision, deployment=proof, attempt=attempt)
 
-    runs = {
-        "old": check(env, "old", "contradiction", deployment=proof("A")),
-        "same": check(env, "same", "match", deployment=proof("A")),
-        "new": check(env, "new", "match", revision="B", deployment=proof("B")),
-    }
-    old, same, new = (load_run(batch, env=env).assessed(batch) for batch in runs.values())
+
+def failed(env: ReportEnv, run: str) -> str:
+    return check(env, run, "contradiction", deployment=Deployment("visible", NOW, SITE, "web", "A", "fix-1"))
+
+
+def test_a_fix_needs_the_original_conditions_on_a_changed_revision(env: ReportEnv) -> None:
+    batches = failed(env, "old"), fixed(env, "same", "A"), fixed(env, "new", "B")
+    old, same, new = (load_run(batch, env=env).assessed(batch) for batch in batches)
     assert (old.verdict, same.verdict, new.verdict) == ("FAIL", "PASS", "PASS")
     assert verifies_fix(old, new)
     assert not verifies_fix(old, same) and not verifies_fix(new, old)
     moved = msgspec.structs.replace(new.decision, checkpoint="Total")
     assert not verifies_fix(old, msgspec.structs.replace(new, decision=moved))
+
+
+@pytest.mark.parametrize(("revision", "verdict"), [("A", "BLOCKED"), ("B", "PASS")])
+def test_a_fix_checked_within_one_run_needs_a_changed_revision(
+    env: ReportEnv, revision: str, verdict: str
+) -> None:
+    failed(env, "trial")
+    fixed(env, "trial", revision, attempt=2)
+    later = msgspec.structs.replace(env, now_ns=lambda: (NOW + 99) * 1_000_000)
+    assert f"C1 Attempt 2 · {revision} · {verdict}" in read_report("trial", env=later).text
+
+
+def test_a_fix_keeps_the_original_sampling_threshold(env: ReportEnv) -> None:
+    plan = Intermittent("Rare", "Save", "Blank", "Next row", 3, "Fresh rows", ("#n", "1"), "#v", "#t", "on")
+
+    def sampled(batch: str, threshold: int) -> CaseEvidence:
+        saved = load_run(batch, env=env).assessed(batch)
+        sampling = msgspec.structs.replace(plan, threshold=threshold)
+        changed = msgspec.structs.replace(saved.decision, intermittent=sampling)
+        return msgspec.structs.replace(saved, decision=changed)
+
+    old, new = sampled(failed(env, "old"), 3), fixed(env, "new", "B")
+    assert verifies_fix(old, sampled(new, 3)) and verifies_fix(old, sampled(new, 4))
+    assert not verifies_fix(old, sampled(new, 2))
 
 
 def test_field_names_cover_records_settings_and_list_items() -> None:
