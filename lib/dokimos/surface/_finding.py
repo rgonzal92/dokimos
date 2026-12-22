@@ -26,11 +26,13 @@ def _page_number(text: str) -> int:
 
 
 def _http_status(text: str) -> int:
+    from dokimos.core.models import HTTP_STATUSES
+
     try:
         status = int(text)
     except ValueError:
         status = 0
-    if not 100 <= status <= 599:
+    if status not in HTTP_STATUSES:
         raise argparse.ArgumentTypeError("must be between 100 and 599")
     return status
 

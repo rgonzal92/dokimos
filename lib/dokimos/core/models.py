@@ -142,6 +142,9 @@ class Symbol(msgspec.Struct, omit_defaults=True):
     fragments: list[str] = []
 
 
+HTTP_STATUSES = range(100, 600)
+
+
 class Finding(msgspec.Struct, frozen=True):
     route: str
     title: str
