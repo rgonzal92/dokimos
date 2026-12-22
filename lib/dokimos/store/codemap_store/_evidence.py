@@ -324,6 +324,8 @@ def prepare(
     manifest: list[tuple[str, str, str]],
     env: WorkspaceEnv = DEFAULT_ENV,
 ) -> Prepared:
+    if not specs:
+        return Prepared([], [], [], "[]")
     configured = {repo.id: Path(repo.root).expanduser() for repo in repos}
     offline = configured.keys() - roots.keys()
     hashes = {(repo, path): digest for repo, path, digest in manifest}

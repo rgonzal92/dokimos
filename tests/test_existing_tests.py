@@ -716,8 +716,13 @@ def test_cited_tests_are_read_only_while_current_and_within_the_file_cap(tmp_pat
     }
     with closing(db.connect(tmp_path / "state.db")) as conn:
         sync_repos(conn, cfg.repos)
+        statements: list[str] = []
+        conn.set_trace_callback(statements.append)
         fresh = store.read_fresh_specs(conn, cfg, cited.values())
+        conn.set_trace_callback(None)
         assert fresh == {cited[name]: files[name].read_text() for name in names[:3]}
+        for key in ("test_extraction", "spec_tests:"):
+            assert sum(key in sql for sql in statements) == 1
         files["alpha"].write_text("changed")
         # A stale file still counts, so one plan never opens more than the cap.
         fresh = store.read_fresh_specs(conn, cfg, [cited["alpha"], *cited.values()], max_files=2)

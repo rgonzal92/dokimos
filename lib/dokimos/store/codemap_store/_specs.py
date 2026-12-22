@@ -2,8 +2,10 @@
 
 import os
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from functools import cache
 from pathlib import Path
+from typing import Any
 
 import msgspec
 from blake3 import blake3
@@ -26,13 +28,17 @@ class SpecCitation(msgspec.Struct, frozen=True):
     revision: str
 
 
-def _site(conn: sqlite3.Connection, roots: dict[str, Path], cited: SpecCitation) -> Spec | None:
+def _site(
+    conn: sqlite3.Connection, roots: dict[str, Path], cited: SpecCitation, pages: dict[int, list[Spec]]
+) -> Spec | None:
     """Find the cited test on its Page in the saved map."""
     app, _, route = cited.page.partition(":")
     page = conn.execute("SELECT page_id FROM pages WHERE route_pattern=?", (route,)).fetchone()
     if not page or app not in roots or len(cited.revision) != 16:
         return None
-    for site in existing_tests(conn, page[0])[1]:
+    if page[0] not in pages:
+        pages[page[0]] = existing_tests(conn, page[0])[1]
+    for site in pages[page[0]]:
         if site.title != "[withheld]" and (cited.file, cited.line, cited.revision) == (
             f"{site.repo}:{site.file}",
             site.line,
@@ -42,13 +48,13 @@ def _site(conn: sqlite3.Connection, roots: dict[str, Path], cited: SpecCitation)
     return None
 
 
-def _check_dependencies(conn: sqlite3.Connection, root: Path, site: Spec) -> None:
-    deps = _base.read_meta_json(conn, "test_extraction")["files"][site.repo][site.file][1]
+def _check_dependencies(conn: sqlite3.Connection, root: Path, site: Spec, read: Callable[..., Any]) -> None:
+    deps = read(conn, "test_extraction")["files"][site.repo][site.file][1]
     if not isinstance(deps, dict) or len(deps) > 5:
         raise ValueError
     if not deps:
         return
-    _, stats = _base.read_meta_json(conn, "source:stat:" + site.repo, schema=tuple[int, dict[str, FileStat]])
+    _, stats = read(conn, "source:stat:" + site.repo, schema=tuple[int, dict[str, FileStat]])
     sql = "SELECT rel_path FROM indexed_files WHERE repo_id=? AND blake3_hash=? LIMIT 2"
     for name, digest in deps.items():
         if not isinstance(name, str) or not isinstance(digest, str):
@@ -63,13 +69,13 @@ def _check_dependencies(conn: sqlite3.Connection, root: Path, site: Spec) -> Non
                 raise ValueError
 
 
-def _read(conn: sqlite3.Connection, root: Path, site: Spec) -> str:
+def _read(conn: sqlite3.Connection, root: Path, site: Spec, read: Callable[..., Any]) -> str:
     sql = """SELECT blake3_hash FROM indexed_files JOIN repos USING(repo_id)
         WHERE repo_id=? AND rel_path=? AND repos.last_synced_ms IS NOT NULL"""
     (digest,) = conn.execute(sql, (site.repo, site.file)).fetchone()
     if Path(site.file).is_absolute() or shown(site.file) != site.file or not site.line:
         raise ValueError
-    _check_dependencies(conn, root, site)
+    _check_dependencies(conn, root, site, read)
     data = read_regular(root / site.file, limit=1024 * 1024, private=False)
     if digest != blake3(data).hexdigest() or site.revision != digest[:16]:
         raise ValueError
@@ -84,14 +90,16 @@ def read_fresh_specs(
     Opens at most `max_files` files. Citations that are unknown, stale or over that cap are left out.
     """
     _, roots = check_workspace(conn, cfg)
+    metadata = cache(_base.read_meta_json)
+    pages: dict[int, list[Spec]] = {}
     texts: dict[str, str | None] = {}
     fresh: dict[SpecCitation, str] = {}
     for cited in citations:
-        if not (site := _site(conn, roots, cited)):
+        if not (site := _site(conn, roots, cited, pages)):
             continue
         if cited.file not in texts and len(texts) < max_files:
             try:
-                texts[cited.file] = _read(conn, roots[site.repo], site)
+                texts[cited.file] = _read(conn, roots[site.repo], site, metadata)
             except (OSError, ValueError, KeyError, TypeError, IndexError):
                 texts[cited.file] = None
         if (text := texts.get(cited.file)) is not None:

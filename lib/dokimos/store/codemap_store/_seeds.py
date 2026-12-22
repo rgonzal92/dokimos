@@ -22,12 +22,12 @@ def _retire(conn: sqlite3.Connection) -> None:
     rows = conn.execute("SELECT value FROM meta WHERE key GLOB 'source:locator:*'")
     seeds.extend(msgspec.json.decode(raw, type=Locator) for (raw,) in rows)
     conn.execute("DELETE FROM meta WHERE key='spec_seeds' OR key GLOB 'source:locator:*'")
-    for seed in seeds:
-        if nav.get_locator(conn, seed.page_id, seed.intent) == seed:
-            conn.execute(
-                "DELETE FROM locator_cache WHERE page_id=? AND intent=? AND hit_count=0 AND heal_count=0",
-                (seed.page_id, seed.intent),
-            )
+    conn.executemany(
+        """DELETE FROM locator_cache WHERE page_id=? AND intent=? AND frame_chain=?
+           AND test_id IS ? AND aria_role IS ? AND aria_name IS ? AND stable_selector IS ?
+           AND hit_count=0 AND heal_count=0""",
+        map(msgspec.structs.astuple, seeds),
+    )
     conn.execute("DELETE FROM route_samples WHERE source='playwright'")
 
 
@@ -120,11 +120,11 @@ def _frame(conn: sqlite3.Connection, page: int, symbols: list[Symbol]) -> None:
             db.put(conn, f"source:frame:{page}", frames[0])
 
 
-def _components(conn: sqlite3.Connection, candidates: Candidates) -> None:
+def _components(conn: sqlite3.Connection, candidates: Candidates) -> dict[int, dict[str, str]]:
     conn.execute("DELETE FROM meta WHERE key GLOB 'source:handlers:*' OR key GLOB 'source:ambiguous:*'")
+    handlers: dict[int, dict[str, str]] = defaultdict(dict)
     for page, symbols in _pages(conn):
         _frame(conn, page, symbols)
-        handlers = {}
         grouped: dict[str, list[tuple[Locator, str]]] = defaultdict(list)
         for symbol in symbols:
             for item, handler in symbol.controls:
@@ -148,29 +148,44 @@ def _components(conn: sqlite3.Connection, candidates: Candidates) -> None:
                 for o in options
             ):
                 candidates[page, intent] = {control}
-                if handler and nav.get_locator(conn, page, intent) in (None, control):
-                    handlers[intent] = handler
+                if handler:
+                    handlers[page][intent] = handler
             else:
                 options.clear()
-        if handlers:
-            _base.write_meta_json(conn, f"source:handlers:{page}", handlers)
+    return handlers
 
 
 def seed_navigation(conn: sqlite3.Connection, stamp: int) -> int:
     _retire(conn)
     candidates: Candidates = defaultdict(set)
     _specs(conn, stamp, candidates)
-    _components(conn, candidates)
-    seeded = 0
-    for (page_id, intent), options in candidates.items():
-        if len(options) != 1:
-            conn.execute(
-                """INSERT OR IGNORE INTO meta SELECT 'source:ambiguous:'||node_id,node_id
-                FROM page_nodes WHERE page_id=?""",
-                (page_id,),
-            )
-        if len(options) == 1 and not nav.get_locator(conn, page_id, intent):
-            saved = options.pop()
-            nav.upsert_locator(conn, saved, source=True)
-            seeded += 1
-    return seeded
+    handlers = _components(conn, candidates)
+    ambiguous = {(page,) for (page, _), options in candidates.items() if len(options) != 1}
+    conn.executemany(
+        """INSERT OR IGNORE INTO meta SELECT 'source:ambiguous:'||node_id,node_id
+           FROM page_nodes WHERE page_id=?""",
+        ambiguous,
+    )
+    seeds = {key: items.pop() for key, items in candidates.items() if len(items) == 1}
+    if not seeds:
+        return 0
+    sql = """SELECT page_id,intent,frame_chain,test_id,aria_role,aria_name,stable_selector
+             FROM json_each(?) JOIN locator_cache
+             ON page_id=json_extract(value,'$[0]') AND intent=json_extract(value,'$[1]')"""
+    for row in db.tuple_cursor(conn).execute(sql, (msgspec.json.encode(list(seeds)).decode(),)):
+        saved = Locator(*row)
+        if seeds.pop((saved.page_id, saved.intent)) != saved:
+            handlers[saved.page_id].pop(saved.intent, None)
+    for page, mapping in handlers.items():
+        if mapping:
+            _base.write_meta_json(conn, f"source:handlers:{page}", mapping)
+    conn.executemany(
+        """INSERT INTO locator_cache(page_id,intent,frame_chain,test_id,aria_role,aria_name,
+           stable_selector,updated_ms) VALUES(?,?,?,?,?,?,?,?)""",
+        ((*msgspec.structs.astuple(seed), db.now_ms()) for seed in seeds.values()),
+    )
+    conn.executemany(
+        "INSERT INTO meta VALUES(?,?)",
+        ((f"source:locator:{s.page_id}:{s.intent}", msgspec.json.encode(s).decode()) for s in seeds.values()),
+    )
+    return len(seeds)

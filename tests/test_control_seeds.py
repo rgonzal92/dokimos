@@ -32,13 +32,16 @@ def test_first_sync_keeps_only_browser_saved_legacy_spec_locators(tmp_path: Path
         page = nav.ensure_page(conn, "/other")
         saved = Locator(page, "search", test_id="search")
         untouched = Locator(page, "clear", test_id="clear")
+        renamed = Locator(page, "send", aria_name="Send")
         nav.upsert_locator(conn, saved)
         nav.upsert_locator(conn, untouched)
-        db.put(conn, "spec_seeds", msgspec.json.encode([saved, untouched]).decode())
+        nav.upsert_locator(conn, renamed)
+        legacy = [saved, untouched, Locator(page, "send")]
+        db.put(conn, "spec_seeds", msgspec.json.encode(legacy).decode())
 
         nav.upsert_locator(conn, saved)
         sync_repos(conn, cfg.repos)
-        assert nav.list_locators(conn, page) == [saved]
+        assert nav.list_locators(conn, page) == [saved, renamed]
 
 
 def test_static_controls_follow_render_links_and_refresh_without_relinking(tmp_path: Path) -> None:
@@ -68,8 +71,13 @@ def test_static_controls_follow_render_links_and_refresh_without_relinking(tmp_p
     with closing(db.connect(tmp_path / "state.db")) as conn:
         for action in ("add-item", "add-row"):
             controls.write_text(controls.read_text().replace("add-item", action))
+            statements: list[str] = []
+            conn.set_trace_callback(statements.append)
             result = sync_repos(conn, cfg.repos)
+            conn.set_trace_callback(None)
             assert result.seeded_controls == 22
+            reads = [s for s in statements if s.lstrip().startswith("SELECT") and "locator_cache" in s]
+            assert len(reads) < result.seeded_controls
             for route in ("/orders", "/invoices"):
                 page = nav.ensure_page(conn, route)
                 items = {item.intent: item for item in nav.list_locators(conn, page)}
@@ -273,6 +281,9 @@ def test_repeated_component_and_conflicting_spec_do_not_pick_a_winner(tmp_path: 
         assert preview and preview.aria_name == "Review" and preview.test_id == "preview"
         assert nav.control_sources(conn, invoices)[1] == {"preview": "StatusBadge.onClick → show"}
 
+        nav.upsert_locator(conn, preview)
+        sync_repos(conn, cfg.repos, full=True)
+        assert nav.control_sources(conn, invoices) == (set(), {"preview": "StatusBadge.onClick → show"})
         nav.upsert_locator(conn, Locator(invoices, "preview", test_id="another"))
         assert not nav.control_sources(conn, invoices)[1]
         sync_repos(conn, cfg.repos, full=True)

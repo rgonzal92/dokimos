@@ -58,6 +58,8 @@ class Applications:
                 wild = self.templates.get((len(segs), None), ())
                 pool = {i for i in (*cand, *wild) if matches(self.state.nodes[i].name, target)}
                 self.cache[folded] = pool
+        if not pool:
+            return targets
         nodes = self.state.nodes
         for verb in {e.value for e in nodes[idx].effects if e.action == "requests" and e.subject == target}:
             actions = self._scope(idx, {i for i in pool if nodes[i].category == verb}, "endpoint")
