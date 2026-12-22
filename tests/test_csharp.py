@@ -77,6 +77,38 @@ def test_frost_public_root_only() -> None:
     assert {("guard", g) for g in guards} <= set(next(s for s in data if s.name == "GetIce").refs)
 
 
+def test_public_action_in_a_restricted_controller() -> None:
+    data = csharp.extract("""
+    [Authorize(Policy="Admin")][Route("floe")] class IceController {
+        [AllowAnonymous][HttpGet("open")] public string Open()=>"";
+        [HttpGet("shut")] public string Shut()=>"";
+    }
+    [AllowAnonymous][Route("tide")] class TideController {
+        [Authorize][HttpGet] public string Read()=>"";
+    }""")
+    assert {s.name: s.rules for s in data if s.kind == "api"} == {
+        "/floe/open": [],
+        "/floe/shut": [("access", "authorize", 'Policy="Admin"')],
+        "/tide": [],
+    }
+
+
+def test_action_with_several_addresses() -> None:
+    data = csharp.extract("""
+    [Route("floe")] class IceController {
+        [HttpGet("a")] [HttpGet("b"), HttpPost("b")]
+        public string Read(){ if (empty) return NotFound(); return ""; }
+    }""")
+    found = [s for s in data if s.kind == "api"]
+    assert {(s.name, s.category) for s in found} == {
+        ("/floe/a", "GET"),
+        ("/floe/b GET", "GET"),
+        ("/floe/b POST", "POST"),
+    }
+    assert all(("guard", "blocks if empty") in s.refs for s in found)
+    assert len([s for s in data if s.kind == "guard"]) == 1
+
+
 @pytest.mark.parametrize(
     "refusal", ["Problem()", "Results.Problem()", "NotFound()", "StatusCode(402)", "Results.NotFound()"]
 )

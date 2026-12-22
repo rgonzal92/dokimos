@@ -20,7 +20,7 @@ from dokimos.store import db
 from dokimos.store.codemap_store._general import CHECKPOINTS, Scope
 
 LABEL = re.compile(r"[a-zA-Z_][a-zA-Z0-9_.-]{0,63}")
-REVISION = 15
+REVISION = 16
 PUBLISHED = "knowledge:published"
 GENERATION = "knowledge:generation"
 CODE_LEAD = "Code Lead"
