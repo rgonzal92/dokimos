@@ -242,7 +242,8 @@ Sync prints them as Notes instead. Each excluded target gets one Note with its
 import count, such as
 `Note: Source 1 excluded target @gen-a/client (3 imports, not indexed).`
 The Note proves only that the file exists outside the index. Git may ignore it,
-or it may be in a skipped build folder or an embedded Git repository.
+or it may be in an embedded Git repository. A target in a skipped build
+folder still counts as `no local target`.
 Two names imported by one file count as two imports. A source shows its
 five most imported targets, then the number omitted. Private or unsafe target
 names show together as `[withheld]`. To list every importer, run
@@ -295,7 +296,7 @@ and colons can hide a name. Unsafe paths or damaged records stop the lookup.
 | --- | --- |
 | `unknown` | Dokimos could not classify the link, or the saved reason is missing or unrecognized. |
 | `no local target` | No eligible file matched. Check the mapping and whether Git ignores an untracked target. |
-| `target excluded` | An explicit alias target exists outside the index. Check whether Git ignores it, or whether it is in a build folder or an embedded Git repository. Sync shows a Note for each target instead of a warning. |
+| `target excluded` | An explicit alias target exists outside the index. Check whether Git ignores it, or whether it is in an embedded Git repository. Sync shows a Note for each target instead of a warning. |
 | `asset import` | An eligible JSON, SVG or PNG file matched by name. The warning remains because the map indexes code. |
 | `constructed default export unsupported` | The instance cannot be linked to a single local class. |
 | `external re-export` | Following a local export led outside the locally resolved modules. |
