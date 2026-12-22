@@ -1,5 +1,6 @@
 """TEST-010. Source-to-navigation integration without real application code."""
 
+import json
 import sqlite3
 import tempfile
 from contextlib import closing
@@ -622,12 +623,12 @@ def test_history_reuse_and_failures(tmp_path: Path) -> None:
         return None
 
     calls = MagicMock(side_effect=git)
-    fixed_now = lambda: 1700000000123  # noqa: E731 - one-line fake
+    env = store.WorkspaceEnv(now_ns=lambda: 1700000000123_000_000)
 
     with closing(db.connect(tmp_path / "state.db")) as conn:
 
         def run_sync(repos: object = cfg.repos, full: bool = False) -> store.SyncResult:
-            return sync.sync_repos(conn, repos, full, run_git=calls, now=fixed_now)  # type: ignore[arg-type]  # MagicMock stands in for the Git runner
+            return sync.sync_repos(conn, repos, full, run_git=calls, env=env)  # type: ignore[arg-type]  # MagicMock stands in for the Git runner
 
         def line() -> str:
             return _history_line(store.history_status(conn))
@@ -1157,12 +1158,16 @@ def test_workspace_env_and_sync_summary_seams(tmp_path: Path) -> None:
     record = declaration(tmp_path)
     cfg = load_config(tmp_path / ".dokimos/config.toml")
     approved: set[str] = set()
-    env = store.WorkspaceEnv(workspace_dir=tmp_path / "virtual-root", read_grants=lambda: set(approved))
+    env = store.WorkspaceEnv(
+        workspace_dir=tmp_path / "virtual-root",
+        read_grants=lambda: set(approved),
+        now_ns=lambda: 1700000000123_000_000,
+    )
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
-        sync.sync_repos(conn, cfg.repos, knowledge=cfg.knowledge, env=env, now=lambda: 1700000000123)
+        sync.sync_repos(conn, cfg.repos, knowledge=cfg.knowledge, env=env)
         digest = store.propose_evidence(conn, cfg, record, env=env)
         approved.add(digest)
-        sync.sync_repos(conn, cfg.repos, knowledge=cfg.knowledge, env=env, now=lambda: 1700000000123)
+        sync.sync_repos(conn, cfg.repos, knowledge=cfg.knowledge, env=env)
         view = store.open_workspace(conn, cfg, max_nodes=200, max_links=400, check=lambda: None, env=env)
         assert len(view.entries) == 1 and view.entries[0][1] == "expected"
         assert not any(flag == "withheld" for _, _, flag in view.gaps)
@@ -1375,7 +1380,7 @@ def test_warm_reuse_body_edit_and_compiled_globs(tmp_path: Path) -> None:
             assert bool(extracted.aliases[p]) == nfa_matches(pat, p), (pat, p)
 
 
-def test_stat_gated_sync_racy_window_and_scandir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_stat_gated_sync_racy_window_and_scandir(tmp_path: Path) -> None:
     import os
     import time
 
@@ -1409,11 +1414,11 @@ def test_stat_gated_sync_racy_window_and_scandir(tmp_path: Path, monkeypatch: py
 
         # 2. Files strictly older than the 2s racy window skip blake3 hashing and DB writes on reuse.
         future_ns = time.time_ns() + 10_000_000_000
-        monkeypatch.setattr(time, "time_ns", lambda: future_ns)
-        sync.sync_repos(conn, repos, full=True, run_git=lambda *_: None)
+        env = store.WorkspaceEnv(now_ns=lambda: future_ns)
+        sync.sync_repos(conn, repos, full=True, run_git=lambda *_: None, env=env)
         before_changes = conn.total_changes
         with patch("dokimos.codemap.sync.blake3", wraps=blake3) as hasher:
-            warm = sync.sync_repos(conn, repos, run_git=lambda *_: None)
+            warm = sync.sync_repos(conn, repos, run_git=lambda *_: None, env=env)
         assert warm.parsed == 0 and warm.reused == 2
         assert hasher.call_count == 0
         assert conn.total_changes == before_changes
@@ -1435,6 +1440,60 @@ def test_stat_gated_sync_racy_window_and_scandir(tmp_path: Path, monkeypatch: py
         sub.symlink_to(tmp_path / "moved_sub")
         rest = list(it)
         assert "sub/Z.ts" not in rest and "linked_dir/Outside.ts" not in rest
+
+
+def test_map_saved_by_another_sync_after_prepare_is_kept(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    database = tmp_path / "state.db"
+    with closing(db.connect(database)) as conn, closing(db.connect(database)) as other:
+        sync.sync_repos(conn, cfg.repos)
+        cursor = store.open_sync(conn, extraction_revision=sync.EXTRACTION_REVISION)
+        scans = [store.RepoScan(r.id, store.RepoState(r.root, r.role, None, offline=True)) for r in cfg.repos]
+        plan = store.prepare_sync(cursor, cfg.repos, scans)
+        (tmp_path / "web/New.tsx").write_text("export function Newer(){return null}")
+        winner = sync.sync_repos(other, cfg.repos)
+        with pytest.raises(store.MapChanged, match="Concurrent map update"):
+            store.commit_sync(plan)
+        assert winner.publication and store.check_workspace(conn, cfg)[0] == winner.publication.generation
+        assert conn.execute("SELECT 1 FROM code_nodes WHERE name='Newer'").fetchone()
+
+
+@pytest.mark.parametrize("edit", ["none", "body", "export"])
+def test_map_with_modules_saved_as_one_value_is_upgraded_without_reparsing(tmp_path: Path, edit: str) -> None:
+    cfg = workspace(tmp_path)
+    web = tmp_path / "web"
+    (web / "Leaf.tsx").write_text("export function Leaf(){ return <i>1</i> }\n")
+    (web / "Use.tsx").write_text("import {Leaf} from './Leaf'\nexport function Use(){ return <Leaf/> }\n")
+
+    def modules(conn: sqlite3.Connection) -> dict[tuple[str, str], str]:
+        sql = "SELECT repo_id,rel_path,module_json FROM indexed_files WHERE module_json LIKE '{%'"
+        return {(repo, path): raw for repo, path, raw in conn.execute(sql)}
+
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync.sync_repos(conn, cfg.repos)
+        current = modules(conn)
+        # Rewrite the map as an earlier build saved it.
+        saved = {
+            repo.id: {p: json.loads(m) for (r, p), m in current.items() if r == repo.id} for repo in cfg.repos
+        }
+        db.put(conn, "source:interfaces", json.dumps(saved))
+        conn.execute("UPDATE indexed_files SET module_json=NULL WHERE module_json LIKE '{%'")
+        if edit == "none":
+            # Any other source change saves the map while every script is reused.
+            (tmp_path / "api/Extra.cs").write_text("public class Extra {}")
+        elif edit == "body":
+            (web / "Leaf.tsx").write_text("export function Leaf(){ return <i>2</i> }\n")
+        else:
+            (web / "Leaf.tsx").write_text("export function Leaf(){ return <i/> }\nexport const More = 1\n")
+        result = sync.sync_repos(conn, cfg.repos)
+        assert result.parsed == 1
+        assert not db.meta(conn, "source:interfaces")
+        upgraded = modules(conn)
+        assert upgraded.keys() == current.keys()
+        assert {k: json.loads(v) for k, v in upgraded.items() if k[1] != "Leaf.tsx"} == {
+            k: json.loads(v) for k, v in current.items() if k[1] != "Leaf.tsx"
+        }
+        assert sync.sync_repos(conn, cfg.repos).parsed == 0
 
 
 def test_parallel_multi_repo_git_in_sync(tmp_path: Path) -> None:

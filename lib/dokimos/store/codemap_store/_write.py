@@ -10,7 +10,8 @@ from dokimos.core.models import Symbol
 from dokimos.store import db
 from dokimos.store import navigation as nav
 from dokimos.store.codemap_store import _base, _sources
-from dokimos.store.codemap_store._batch import FileExtract, GitHistory, SyncPlan
+from dokimos.store.codemap_store._batch import FileExtract, GitHistory
+from dokimos.store.codemap_store._cursor import SyncPlan, legacy_modules
 from dokimos.store.codemap_store._linking import link
 
 _TERMS = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[A-Za-z])(?=\d)|[_/.-]")
@@ -125,23 +126,34 @@ def _link_facts(item: Symbol) -> tuple[object, ...]:
 
 def _small_edit(plan: SyncPlan, prior: tuple[str, str]) -> bool:
     """Whether only a few known files changed, with the same sources, settings and evidence."""
-    cursor, batch = plan.cursor, plan.batch
-    changed = {(c.repo, c.path) for c in batch.changes}
-    tests = {(r, p) for r, files in batch.test_files.items() for p in files}
+    cursor = plan.cursor
+    changed = {(c.repo, c.path) for c in plan.changes()}
+    tests = {(s.repo, path) for s in plan.scans for path in s.test_files}
     return bool(
-        not batch.full
+        not cursor.full
         and not cursor.upgrade
         and not cursor.legacy_interfaces
         and cursor.test_revision_ok
         and changed
-        and not batch.module_updates
-        and batch.updated_repos == cursor.previous_repos
-        and len(batch.changes) <= max(20, len(cursor.old_files) // 20)
-        and cursor.configs_fp == db.fingerprint(batch.configs)
-        and prior == (db.fingerprint(batch.knowledge), plan.prepared.published)
-        and set(batch.deleted_files) == changed
+        and not any(s.module_updates for s in plan.scans)
+        and plan.states == cursor.previous_repos
+        and len(changed) <= max(20, len(cursor.old_files) // 20)
+        and cursor.configs_fp == plan.configs_fp
+        and prior == (db.fingerprint(plan.knowledge), plan.prepared.published)
+        and set(plan.deleted_files) == changed
         and not changed & tests
-        and batch.delta_alias_clean
+    )
+
+
+def _clean_imports(conn: sqlite3.Connection, entry: FileExtract) -> bool:
+    """Whether neither the saved nor the new module has aliases or failed imports to relink."""
+    (saved,) = conn.execute(
+        "SELECT module_json FROM indexed_files WHERE repo_id=? AND rel_path=?", (entry.repo, entry.path)
+    ).fetchone()
+    return not any(
+        set(msgspec.json.decode(raw, type=dict[str, msgspec.Raw])) & {"aliases", "errors"}
+        for raw in (saved, entry.module_json)
+        if raw
     )
 
 
@@ -177,8 +189,8 @@ def _update_in_place(conn: sqlite3.Connection, plan: SyncPlan, saved: int, prior
     if not _small_edit(plan, prior):
         return False
     matched = []
-    for entry in plan.batch.changes:
-        if (symbols := _matched_symbols(conn, entry)) is None:
+    for entry in plan.changes():
+        if not _clean_imports(conn, entry) or (symbols := _matched_symbols(conn, entry)) is None:
             return False
         matched.append((entry, symbols))
     for entry, symbols in matched:
@@ -217,7 +229,7 @@ def _save_repos(conn: sqlite3.Connection, plan: SyncPlan, saved: int) -> None:
         "INSERT INTO repos VALUES(?,?,?,?,?) ON CONFLICT(repo_id) DO UPDATE SET "
         "root=excluded.root,role=excluded.role,head_sha=excluded.head_sha,"
         "last_synced_ms=excluded.last_synced_ms",
-        [v.row(k, saved) for k, v in plan.batch.updated_repos.items()],
+        [v.row(k, saved) for k, v in plan.states.items()],
     )
 
 
@@ -228,26 +240,28 @@ def _saved_churn(conn: sqlite3.Connection) -> dict[tuple[str, str], int]:
 
 def _rebuild(conn: sqlite3.Connection, plan: SyncPlan, saved: int, history: GitHistory | None) -> None:
     """Replace the changed files, or every file on a full sync, then relink the whole graph."""
-    batch = plan.batch
-    triggers = _clear(conn) if batch.full else []
-    stale = plan.cursor.previous_repos.keys() - batch.updated_repos.keys()
+    full = plan.cursor.full
+    triggers = _clear(conn) if full else []
+    stale = plan.cursor.previous_repos.keys() - plan.states.keys()
     conn.executemany("DELETE FROM repos WHERE repo_id=?", [(r,) for r in stale])
     if history:
         _save_repos(conn, plan, saved)
-    if not batch.full:
-        conn.executemany("DELETE FROM indexed_files WHERE repo_id=? AND rel_path=?", batch.deleted_files)
-    for change in batch.changes:
-        _index_file(conn, change, saved)
-    conn.executemany(
-        "UPDATE indexed_files SET module_json=? WHERE repo_id=? AND rel_path=?",
-        ((raw, r, p) for (r, p), raw in batch.module_updates.items()),
-    )
-    # Free parsed symbol trees before full linking to bound peak RSS.
-    batch.changes.clear()
+    if not full:
+        conn.executemany("DELETE FROM indexed_files WHERE repo_id=? AND rel_path=?", plan.deleted_files)
+    update = "UPDATE indexed_files SET module_json=? WHERE repo_id=? AND rel_path=?"
+    if plan.cursor.legacy_interfaces:
+        for repo, modules in legacy_modules(conn).items():
+            conn.executemany(update, ((bytes(raw).decode(), repo, path) for path, raw in modules.items()))
+    for scan in plan.scans:
+        for change in scan.changes:
+            _index_file(conn, change, saved)
+        # Free parsed symbol trees before full linking to bound peak RSS.
+        scan.changes.clear()
+        conn.executemany(update, ((raw, scan.repo, path) for path, raw in scan.module_updates.items()))
     conn.execute("DELETE FROM meta WHERE key='source:interfaces'")
     churn = history.churn if history else _saved_churn(conn)
     link(conn, churn, {e.fact.subject for e in plan.prepared.entries})
-    if batch.full:
+    if full:
         conn.execute("INSERT INTO code_fts(code_fts) VALUES('rebuild')")
     for sql in triggers:
         conn.execute(sql)
@@ -257,7 +271,7 @@ def save_files(
     conn: sqlite3.Connection, plan: SyncPlan, saved: int, history: GitHistory | None, prior: tuple[str, str]
 ) -> None:
     """Save the changed files and their links. `prior` is the saved declarations and evidence."""
-    for change in plan.batch.changes:
+    for change in plan.changes():
         _prepare_symbols(change.symbols)
     if history or not _update_in_place(conn, plan, saved, prior):
         _rebuild(conn, plan, saved, history)

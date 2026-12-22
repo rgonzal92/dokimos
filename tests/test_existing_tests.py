@@ -5,9 +5,12 @@ import re
 from contextlib import closing
 from pathlib import Path
 
+import msgspec
 import pytest
+from blake3 import blake3
 
 from dokimos.codemap.sync import sync_repos
+from dokimos.store import codemap_store as store
 from dokimos.store import db
 from dokimos.surface.context_packet import packet
 from sample_code import workspace
@@ -682,3 +685,27 @@ def test_saved_tests_from_an_earlier_build_are_rebuilt(tmp_path: Path) -> None:
         with conn:
             db.put(conn, "test_extraction", json.dumps(saved))
         assert sync_repos(conn, cfg.repos).test_gaps["specs"]
+
+
+def test_cited_tests_are_read_only_while_current_and_within_the_file_cap(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    names = ["alpha", "beta", "delta", "gamma"]
+    files = {name: tmp_path / f"specs/{name}.spec.ts" for name in names}
+    for name, file in files.items():
+        file.write_text(f"test('{name}', async ({{page}}) => page.goto('/orders'))")
+    cited = {
+        name: store.SpecCitation(
+            "specs:/orders", f"specs:{name}.spec.ts", 1, blake3(file.read_bytes()).hexdigest()[:16]
+        )
+        for name, file in files.items()
+    }
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        fresh = store.read_fresh_specs(conn, cfg, cited.values())
+        assert fresh == {cited[name]: files[name].read_text() for name in names[:3]}
+        files["alpha"].write_text("changed")
+        # A stale file still counts, so one plan never opens more than the cap.
+        fresh = store.read_fresh_specs(conn, cfg, [cited["alpha"], *cited.values()], max_files=2)
+        assert list(fresh) == [cited["beta"]]
+        moved = msgspec.structs.replace(cited["beta"], page="specs:/invoices")
+        assert not store.read_fresh_specs(conn, cfg, [moved])

@@ -1,12 +1,12 @@
 """Values passed between source extraction and the Source Map store during one sync."""
 
+import os
 from collections import Counter
 from collections.abc import Mapping
 from pathlib import Path
 
 import msgspec
 
-from dokimos.core.config import KnowledgeInput, Repo
 from dokimos.core.models import Locator, Symbol
 from dokimos.store.codemap_store import _evidence
 
@@ -14,9 +14,12 @@ type Seeds = list[tuple[str, Locator | str | tuple[str, int]]]
 
 type CSharpIndex = dict[str, list[tuple[str, str, bool]]]
 type SpecStats = tuple[int, dict[str, str], Mapping[str, Counter[str]]]
-type TsCache = dict[str, tuple[str, int, dict[str, bool]]]
+type TsEnv = tuple[str, int, dict[str, bool]]
 type FileStat = tuple[int, int, int, int]
-type RepoStatCache = tuple[int, dict[str, FileStat]]
+
+
+def file_stat(info: os.stat_result) -> FileStat:
+    return info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
 class RepoState(msgspec.Struct, frozen=True):
@@ -47,52 +50,6 @@ class FileExtract(msgspec.Struct, frozen=True):
         if self.module_json is not None:
             return self.module_json
         return msgspec.json.encode(self.seeds).decode() if self.seeds else None
-
-
-class SyncBatch(msgspec.Struct):
-    repos: tuple[Repo, ...]
-    knowledge: tuple[KnowledgeInput, ...] = ()
-    full: bool = False
-    updated_repos: dict[str, RepoState] = {}
-    manifest: list[tuple[str, str, str]] = []
-    configs: list[tuple[str, str, str]] = []
-    probes: list[str] = []
-    deleted_files: tuple[tuple[str, str], ...] = ()
-    changes: list[FileExtract] = []
-    module_updates: dict[tuple[str, str], str] = {}
-    ts_cache: TsCache = {}
-    file_stats: dict[str, RepoStatCache] = {}
-    test_files: dict[str, dict[str, SpecStats]] = {}
-    csharp: dict[str, CSharpIndex] = {}
-    reused: int = 0
-    delta_alias_clean: bool = True
-    limitations: dict[tuple[str, str], tuple[str, bool]] = {}
-
-
-class SyncCursor(msgspec.Struct, frozen=True):
-    generation: str
-    upgrade: bool
-    old_files: dict[tuple[str, str], str]
-    previous_repos: dict[str, RepoState]
-    test_files: dict[str, dict[str, SpecStats]]
-    test_revision_ok: bool
-    extraction_revision: int
-    seeded_controls: int
-    ts_cache: TsCache
-    file_stats: dict[str, RepoStatCache] = {}
-    legacy_interfaces: bool = False
-    configs_fp: str = ""
-    history_state: str = "unrecorded"
-    has_churn: bool = False
-    ts_module_paths: dict[str, set[str]] = {}
-
-
-class SyncPlan(msgspec.Struct, frozen=True):
-    cursor: SyncCursor
-    batch: SyncBatch
-    prepared: _evidence.Prepared
-    publication: _evidence.Publication
-    refresh: bool
 
 
 class SyncResult(msgspec.Struct, frozen=True):

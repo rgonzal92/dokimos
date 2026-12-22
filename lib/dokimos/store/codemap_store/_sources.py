@@ -10,7 +10,7 @@ from dokimos.core.config import WorkspaceConfig
 from dokimos.core.models import Symbol
 from dokimos.core.sanitize import shown
 from dokimos.store import db
-from dokimos.store.codemap_store import _base, _batch
+from dokimos.store.codemap_store import _base
 
 NOTED_REASONS = frozenset({"asset import", "target excluded"})
 
@@ -48,44 +48,6 @@ def excluded_targets(conn: sqlite3.Connection) -> dict[str, Counter[str]]:
 def limitations(conn: sqlite3.Connection) -> dict[tuple[str, str], int]:
     rows = _base.read_meta_json(conn, "source:limitations", [], schema=list[tuple[str, str, str]])
     return Counter((r, k) for r, _, k in rows)
-
-
-def csharp_index(conn: sqlite3.Connection, repo: str) -> _batch.CSharpIndex:
-    result: _batch.CSharpIndex = _base.read_meta_json(
-        conn, "source:csharp:" + repo, {}, schema=_batch.CSharpIndex
-    )
-    return result
-
-
-def save_inputs(conn: sqlite3.Connection, batch: _batch.SyncBatch, stale: list[tuple[str]]) -> None:
-    _base.write_meta_json(conn, "source:ts-cache", batch.ts_cache)
-    conn.executemany("DELETE FROM meta WHERE key=?", (("source:stat:" + r,) for (r,) in stale))
-    conn.executemany("DELETE FROM meta WHERE key=?", (("source:csharp:" + r,) for (r,) in stale))
-    for repo, declarations in batch.csharp.items():
-        _base.write_meta_json(conn, "source:csharp:" + repo, declarations)
-    for repo_id, stat_cache in batch.file_stats.items():
-        _base.write_meta_json(conn, "source:stat:" + repo_id, stat_cache)
-    previous = _base.read_meta_json(conn, "source:limitations", [], schema=list[tuple[str, str, str]])
-    deleted = set(batch.deleted_files)
-    labels = {
-        "ambiguous project": "overlapping project configurations",
-        "unsupported project config": "unsupported project configuration",
-    }
-    files = {
-        (r, p, k)
-        for r, p, k in previous
-        if (r, p) not in deleted and not ((r, p) in batch.limitations and k in labels.values())
-    }
-    files.update((r, p, labels[k]) for (r, p), (k, _) in batch.limitations.items() if k in labels)
-    files.update((r, p, "parse errors") for (r, p), (_, broken) in batch.limitations.items() if broken)
-    for file in batch.changes:
-        if any(effect.has_unknown for s in file.symbols for effect in s.effects):
-            files.add((file.repo, file.path, "dynamic expressions not summarized"))
-        issues = {k for s in file.symbols for k in s.issues if k not in labels}
-        files.update((file.repo, file.path, k[7:]) for k in issues if k.startswith("limit: "))
-        if any(not k.startswith("limit: ") for k in issues):
-            files.add((file.repo, file.path, "unsupported analysis"))
-    _base.write_meta_json(conn, "source:limitations", sorted(files))
 
 
 def source_gaps(conn: sqlite3.Connection, cfg: WorkspaceConfig) -> dict[int, str]:

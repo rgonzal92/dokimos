@@ -2,6 +2,7 @@
 
 import os
 import re
+import sqlite3
 from collections import Counter, defaultdict
 from collections.abc import Iterator
 from functools import cache
@@ -23,10 +24,13 @@ from dokimos.codemap._addresses import nodes as _nodes
 from dokimos.codemap._addresses import page_class as _page_class
 from dokimos.codemap._addresses import quoted as _quoted
 from dokimos.codemap._addresses import scope as _scope
+from dokimos.core.config import load_config
 from dokimos.core.files import regular_file
 from dokimos.core.models import Locator
+from dokimos.core.report import Plan
 from dokimos.core.sanitize import NUMBER, mask, private, source_locator
 from dokimos.store import codemap_store as store
+from dokimos.store import db
 
 _SELECTORS = ("getByTestId", "getByRole", "getByLabel", "getByText", "locator")
 _NAVIGATORS = ("start", "visit", "open", "navigate")
@@ -400,18 +404,6 @@ def extract(root: SgNode, imports: Methods, issues: Issues | None = None) -> tup
     return seeds, skipped
 
 
-def gaps(batch: store.SyncBatch) -> dict[str, dict[str, Counter[str]]]:
-    found: dict[str, dict[str, Counter[str]]] = {}
-    for repo, files in batch.test_files.items():
-        counts: Issues = defaultdict(Counter)
-        for _, _, issues in files.values():
-            for kind, names in issues.items():
-                counts[kind].update(names)
-        if counts:
-            found[repo] = counts
-    return found
-
-
 def assertions(source: str) -> set[tuple[int, int, str]]:
     """Only direct, single-line matcher calls within a test can be cited."""
     result = set()
@@ -431,22 +423,28 @@ def assertions(source: str) -> set[tuple[int, int, str]]:
     return result
 
 
-def sync(
-    batch: store.SyncBatch,
-    repo: str,
-    specs: dict[str, store.SpecStats | None],
-    ts_digests: dict[str, str],
-    settings: dict[str, bytes],
-    root: Path,
-) -> set[str]:
-    reused = set()
-    for path, stats, seeds, problem, broken in analyze(specs, ts_digests, settings, root):
-        batch.limitations[repo, path] = problem, broken
-        batch.test_files.setdefault(repo, {})[path] = stats
-        digest = ts_digests.pop(path)
-        if seeds is None:
-            reused.add(path)
-            batch.reused += 1
-        else:
-            batch.changes.append(store.FileExtract(repo, path, digest, Path(path).suffix[1:], [], seeds))
-    return reused
+def verify(database: Path, plan: Plan) -> dict[str, bool]:
+    """Report each planned case whose cited test is current: whether its assertion is there or omitted."""
+    cited = {
+        c.id: (a, store.SpecCitation(a.page, a.file, a.declaration, a.revision))
+        for c in plan.cases
+        if (a := c.assertion) and a.declaration
+    }
+    if not cited:
+        return {}
+    try:
+        with db.snapshot(database) as conn:
+            sources = store.read_fresh_specs(conn, load_config(), [cite for _, cite in cited.values()])
+    except (OSError, ValueError, sqlite3.Error, KeyError, TypeError, IndexError):
+        return {}
+    calls = {text: assertions(text) for text in sources.values()}
+    verified = {}
+    for case, (proof, cite) in cited.items():
+        if cite not in sources:
+            continue
+        found = calls[sources[cite]]
+        if (proof.declaration, proof.line, proof.check) in found:
+            verified[case] = True
+        elif not proof.line and not proof.check and all(test != proof.declaration for test, _, _ in found):
+            verified[case] = False
+    return verified

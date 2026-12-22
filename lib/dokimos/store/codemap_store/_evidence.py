@@ -3,6 +3,7 @@
 import json
 import re
 import sqlite3
+import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, Literal
@@ -201,6 +202,10 @@ class WorkspaceEnv(msgspec.Struct, frozen=True):
     workspace_dir: Path | None = None
     read_grants: Callable[[], set[str]] | None = None
     preview: Callable[[str], None] | None = None
+    now_ns: Callable[[], int] = time.time_ns
+
+    def now_ms(self) -> int:
+        return self.now_ns() // 1_000_000
 
     def cwd(self) -> str:
         return str(self.workspace_dir if self.workspace_dir is not None else Path.cwd())

@@ -10,7 +10,8 @@ from ast_grep_py import SgNode, SgRoot
 
 from dokimos.codemap import _files
 from dokimos.core.models import Effect, Symbol
-from dokimos.store import codemap_store as store
+
+type Declarations = dict[str, list[tuple[str, str, bool]]]
 
 _REFUSAL = re.compile(
     r"\breturn\s+(?:(?:Typed)?Results\.)?(?:Forbid|Unauthorized|Challenge|BadRequest|ValidationProblem|"
@@ -127,7 +128,7 @@ def _declarations(root: SgNode) -> list[tuple[str, str, bool]]:
     return facts
 
 
-def _roots(files: store.CSharpIndex) -> dict[str, str]:
+def _roots(files: Declarations) -> dict[str, str]:
     markers: dict[str, set[str]] = defaultdict(set)
     owners: dict[str, set[str]] = defaultdict(set)
     partials: dict[str, list[bool]] = defaultdict(list)
@@ -345,7 +346,7 @@ class _File(NamedTuple):
 class Sources:
     """Reduce each changed file to its facts at once, so no text or syntax tree is held for a whole source."""
 
-    def __init__(self, base: Path, prior: store.CSharpIndex) -> None:
+    def __init__(self, base: Path, prior: Declarations) -> None:
         self._base, self._prior = base, prior
         self._files: dict[str, _File] = {}
 
@@ -362,19 +363,18 @@ class Sources:
         roots = _roots({path: declarations})
         self._files[path] = _File(digest, declarations, roots, _symbols(root, roots))
 
-    def finish(self, batch: store.SyncBatch, repo: str, old: dict[tuple[str, str], str]) -> None:
-        """Queue changed files, reading again only those whose root depends on another file."""
-        current = batch.csharp[repo] = {path: file.declarations for path, file in self._files.items()}
+    def finish(self) -> tuple[Declarations, dict[str, list[Symbol]]]:
+        """Return every declaration and the changed files' symbols, reading again only split roots."""
+        current = {path: file.declarations for path, file in self._files.items()}
+        changed: dict[str, list[Symbol]] = {}
         roots, before = _roots(current), _roots(self._prior)
         for path, (digest, declarations, alone, symbols) in self._files.items():
             assumed = before if symbols is None else alone
             if any(assumed.get(k) != roots.get(k) for k, _, _ in declarations):
                 symbols = _symbols(self._parse(path, digest), roots)
-            if symbols is None:
-                del old[repo, path]
-                batch.reused += 1
-            else:
-                batch.changes.append(store.FileExtract(repo, path, digest, "cs", symbols))
+            if symbols is not None:
+                changed[path] = symbols
+        return current, changed
 
 
 def _root(data: bytes) -> SgNode:
