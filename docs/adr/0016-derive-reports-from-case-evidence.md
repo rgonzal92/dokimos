@@ -75,7 +75,8 @@ Status. Existing reports remain readable without regrading them.
 A failed read can leave the result unknown even when no Live Effect was
 possible. For read-only batches, the browser records `preflight` when it
 rejects the request before starting any step, including before browser
-launch. With a healthy browser and a saved screenshot, it records
+launch. The amendment on refused batches extends this to writes.
+With a healthy browser and a saved screenshot, it records
 `wait_timeout` for a readiness timeout or a wait that matches several
 elements, or `cropped` when a completed check or wait cannot show the
 whole target. None can establish a verdict.
@@ -85,7 +86,8 @@ Attempt without repeating its trigger.
 Keep the same record alias. Start a new read-only Attempt with a fresh
 batch ID and collect new Case Evidence. A successful read permits a later
 Attempt to proceed under its own authorization. A missing observation,
-an uncertain action or a skipped write still locks the record. Older
+an uncertain action or a skipped write still locks the record, unless the
+whole batch was refused (see the amendment on refused batches). Older
 execution errors lack this distinction and stay locked.
 
 An assertion mismatch partway through ordinary checks and waits can
