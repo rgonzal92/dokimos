@@ -21,7 +21,7 @@ from dokimos.browser.snapshot import RejectedReference
 from dokimos.browser.snapshot import Snapshot as View
 from dokimos.core.config import FieldRule, WorkspaceConfig, load_config
 from dokimos.core.models import Act, MacroStep, Outcome, Snapshot, StepResult, opt_str
-from dokimos.core.run_events import Batch, Live
+from dokimos.core.report import Batch, Live
 from dokimos.core.sanitize import fence, mask
 from dokimos.store import navigation as nav
 

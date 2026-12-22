@@ -1,14 +1,16 @@
 """Read-only risk selection before writing a Test Plan or starting a run."""
 
+from collections.abc import Callable
 from typing import Literal
 
 import msgspec
 
 from dokimos.core import SettingsError
-from dokimos.core.build import running_build
-from dokimos.core.config import load_config
-from dokimos.core.run_events import ID, UNKNOWN_REVISIONS, Deployment, Intent
-from dokimos.core.sanitize import shown
+from dokimos.core.report._env import DEFAULT_ENV, ReportEnv
+from dokimos.core.report._events import ID, UNKNOWN_REVISIONS, Deployment, Intent
+from dokimos.core.report._render import LIMIT
+from dokimos.core.report._validation import check_id, unique
+from dokimos.core.sanitize import fence, shown
 
 _INTENT = {
     "rule": "CHECK BEHAVIOR",
@@ -98,8 +100,9 @@ class Plan(msgspec.Struct, forbid_unknown_fields=True, tag="plan", tag_field="ki
             slots[key] = "expanded"
         return slots[key]
 
-    def select(self, at: int, verified: dict[str, bool]) -> str:
-        target = load_config().app.base_url if any(c.deployment for c in self.cases) else ""
+    def select(self, env: ReportEnv, verified: dict[str, bool]) -> str:
+        at = env.now_ms()
+        target = env.target() if any(c.deployment for c in self.cases) else ""
         lines = []
         slots: dict[str, str] = {}
         progress = False
@@ -113,7 +116,7 @@ class Plan(msgspec.Struct, forbid_unknown_fields=True, tag="plan", tag_field="ki
                 raise SettingsError(
                     "Supply page, risk, conditions, checkpoint and source for each plan.cases entry."
                 )
-            deployed = c.deployment and c.deployment.matches(target, c.deployment_fix, running_build(), at)
+            deployed = c.deployment and c.deployment.matches(target, c.deployment_fix, env.build(), at)
             intent = c.goal or ("VERIFY FIX" if deployed else _INTENT[c.basis])
             blocked = intent == "VERIFY FIX" and not deployed
             key = intent, *c.key(), c.outside or ""
@@ -131,3 +134,16 @@ class Plan(msgspec.Struct, forbid_unknown_fields=True, tag="plan", tag_field="ki
         if self.mode == "smoke" and len(slots) < 3:
             lines.append("Gap fewer than 3 distinct smoke checks")
         return "\n".join(lines)
+
+
+def preview_plan(
+    run: str,
+    plan: Plan,
+    *,
+    verify: Callable[[Plan], dict[str, bool]] | None = None,
+    env: ReportEnv = DEFAULT_ENV,
+) -> str:
+    """Rank the proposed cases without a journal. `verify` confirms their cited assertions."""
+    check_id(run, "run")
+    unique([c.id for c in plan.cases], "plan.cases[].id")
+    return fence(plan.select(env, verify(plan) if verify else {}), LIMIT, LIMIT)

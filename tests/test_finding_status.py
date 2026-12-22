@@ -4,8 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from dokimos.core.build import running_build
-from dokimos.core.report import journal
-from dokimos.core.run_events import (
+from dokimos.core.report import (
     Assessment,
     Batch,
     Began,
@@ -17,6 +16,7 @@ from dokimos.core.run_events import (
     Observation,
     Rollout,
     Start,
+    journal,
 )
 from dokimos.store.db import now_ms
 from dokimos.surface.cli import main

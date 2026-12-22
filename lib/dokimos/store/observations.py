@@ -2,105 +2,14 @@
 
 import re
 import sqlite3
-from hashlib import sha256
-from pathlib import Path
 
 import msgspec
 
-from dokimos.core import SettingsError, grading, report
-from dokimos.core.files import read_regular
+from dokimos.core import SettingsError
 from dokimos.core.models import Finding
-from dokimos.core.run_events import Assessment, Case, Decision, Event, Observation, Rollout, Start
+from dokimos.core.report import CaseEvidence, load_run
 from dokimos.core.sanitize import mask
 from dokimos.store import db, findings, navigation
-
-
-class Evidence(msgspec.Struct):
-    start: Start
-    case: Case
-    decision: Decision
-    proof: list[Observation]
-    assessment: Assessment
-    verdict: str
-    deployment: Rollout | None
-
-    def finished(self) -> int:
-        last = self.proof[-1]
-        return last.began.at + last.duration_ms
-
-    def digest(self) -> str:
-        folder = report.path(self.assessment.batch.split(".", 2)[2], False).parent
-        remaining = 64 * 1024 * 1024
-        images = []
-        for item in self.proof:
-            for filename in (item.screenshot, item.last_clean and item.last_clean[1]):
-                if not filename:
-                    continue
-                path = Path(filename)
-                if path.parent != folder or path.suffix != ".png":
-                    raise ValueError
-                data = read_regular(path, limit=remaining)
-                if not data.startswith(b"\x89PNG\r\n\x1a\n"):
-                    raise ValueError
-                remaining -= len(data)
-                images.append(sha256(data).hexdigest())
-        return db.fingerprint(self, images)
-
-    def identity(self) -> tuple[object, ...]:
-        d = self.decision
-        live = d.live
-        return (
-            d.expected,
-            d.source,
-            d.conditions,
-            d.checkpoint,
-            self.case.transition,
-            self.case.protected,
-            sorted(self.case.shared),
-            sorted(self.case.prerequisites),
-            d.general and (d.general.application, d.general.role, d.general.prerequisites),
-            live
-            and (
-                live.account,
-                live.agency,
-                live.role,
-                live.state,
-                live.flags,
-                live.settings,
-                live.comparison,
-            ),
-        )
-
-
-def load(batch: str, *, current: bool = True) -> Evidence:
-    if not re.fullmatch(r"b\.[0-9a-f]{12}\..+", batch):
-        raise ValueError
-    with report.journal(batch.split(".", 2)[2], write=False, display_interruption=False) as (events, _):
-        return assessed(events, batch, current=current)
-
-
-def assessed(events: list[Event], batch: str, *, current: bool = True) -> Evidence:
-    start = events[0]
-    if not isinstance(start, Start) or not start.started_ms:
-        raise ValueError
-    (a,) = [e for e in events if isinstance(e, Assessment) and e.batch == batch]
-    (case,) = [c for c in start.cases if c.id == a.case]
-    history = events[: events.index(a) + 1]
-    releases, attempts = grading.timeline(start, history, case)
-    (attempt,) = [entry for entry in attempts if entry.assessment == a]
-    release = releases[attempt.epoch - 1] if attempt.epoch else None
-    decision, proof = attempt.decision, attempt.proof
-    if not proof or proof[-1].began.binding.batch != batch:
-        raise ValueError
-    verdict = grading.grade(start, case, decision, proof, a, release)
-    if current and verdict == "PASS":
-        result = grading.outcome(start, case, events, {}, grading.current_revision(start, events), [])
-        if result != "PASS" or any(
-            isinstance(e, Decision) and e.case == case.id and e.rule not in ("Prerequisite", "Preparation")
-            for e in events[len(history) :]
-        ):
-            verdict = "BLOCKED"
-    return Evidence(start, case, decision, proof, a, verdict, release)
 
 
 class Link(msgspec.Struct, omit_defaults=True):
@@ -111,13 +20,13 @@ class Link(msgspec.Struct, omit_defaults=True):
     digest: str
     verified: bool = False
 
-    def evidence(self) -> Evidence:
-        saved = load(self.batch, current=False)
+    def evidence(self) -> CaseEvidence:
+        saved = load_run(self.batch).assessed(self.batch, current=False)
         if saved.digest() != self.digest:
             raise SettingsError("Original Case Evidence changed. Keep this observation separate.")
         return saved
 
-    def matches(self, original: "Link", evidence: Evidence) -> bool:
+    def matches(self, original: "Link", evidence: CaseEvidence) -> bool:
         if self.route != original.route and not self.dependency:
             return False
         prior = original.evidence()
@@ -147,7 +56,7 @@ def statuses(conn: sqlite3.Connection, key: str) -> list[tuple[int, str]]:
     return [(0, "OPEN"), *((int(k.split(":")[3]), state) for k, state in rows)]
 
 
-def transition(conn: sqlite3.Connection, row: sqlite3.Row, state: str, evidence: Evidence) -> None:
+def transition(conn: sqlite3.Connection, row: sqlite3.Row, state: str, evidence: CaseEvidence) -> None:
     key, before = row["finding_id"], row["status"]
     last, recorded = statuses(conn, key)[-1]
     at = evidence.finished()
@@ -165,7 +74,7 @@ def save(conn: sqlite3.Connection, key: str, link: Link, order: int, delivery: s
     db.put(conn, f"finding:history:{key}:{order:020d}:{link.batch}", msgspec.json.encode(link).decode())
 
 
-def _validate(finding: Finding, link: Link, evidence: Evidence) -> None:
+def _validate(finding: Finding, link: Link, evidence: CaseEvidence) -> None:
     d = evidence.decision
     required = [d.conditions, d.checkpoint, link.trigger]
     if link.dependency:
@@ -187,7 +96,7 @@ def _validate(finding: Finding, link: Link, evidence: Evidence) -> None:
         raise SettingsError("Use the confirmed failure, trigger, conditions and original Case Evidence.")
 
 
-def _associate(conn: sqlite3.Connection, key: str, link: Link, evidence: Evidence) -> None:
+def _associate(conn: sqlite3.Connection, key: str, link: Link, evidence: CaseEvidence) -> None:
     row = findings.get_finding(conn, key)
     original = history(conn, key, 1)
     if (
@@ -211,7 +120,7 @@ def _associate(conn: sqlite3.Connection, key: str, link: Link, evidence: Evidenc
 def record(
     conn: sqlite3.Connection, finding: Finding, batch: str, trigger: str, dependency: str
 ) -> tuple[str, str]:
-    evidence = load(batch)
+    evidence = load_run(batch).assessed(batch)
     last = evidence.proof[-1]
     route, fingerprint, normalized = findings.prepare(conn, finding)
     if not route or route != last.route or route not in evidence.case.pages:

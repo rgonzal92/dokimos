@@ -1,10 +1,8 @@
-import time
 from dataclasses import dataclass, field
 
 from dokimos.core import SettingsError
-from dokimos.core.build import running_build
-from dokimos.core.config import load_config
-from dokimos.core.run_events import (
+from dokimos.core.report._env import ReportEnv
+from dokimos.core.report._events import (
     UNKNOWN_REVISIONS,
     Assessment,
     Batch,
@@ -18,7 +16,7 @@ from dokimos.core.run_events import (
 )
 
 
-def stamp(events: list[Event], rollout: Rollout, at: int) -> None:
+def stamp(events: list[Event], rollout: Rollout, env: ReportEnv) -> None:
     start = events[0]
     if not isinstance(start, Start) or not start.started_ms:
         raise SettingsError(
@@ -28,13 +26,13 @@ def stamp(events: list[Event], rollout: Rollout, at: int) -> None:
         (e.at for e in reversed(events) if isinstance(e, (Began, Rollout))), start.started_ms
     )
     first = next((e for e in events if isinstance(e, Rollout)), None)
-    target = load_config().app.base_url
+    target = env.target()
     rollout.environment = target if not first or first.environment == target else ""
-    rollout.at, rollout.build = at, running_build()
+    rollout.at, rollout.build = env.now_ms(), env.build()
 
 
-def bind(event: Batch | Began, case: Case, rollout: Rollout | None) -> None:
-    target = load_config().app.base_url
+def bind(event: Batch | Began, case: Case, rollout: Rollout | None, env: ReportEnv) -> None:
+    target = env.target()
     if isinstance(event, Batch):
         event.environment = target
         if rollout:
@@ -43,7 +41,7 @@ def bind(event: Batch | Began, case: Case, rollout: Rollout | None) -> None:
         raise SettingsError("Target environment changed. Recheck Deployment Evidence.")
 
 
-def provenance(batch: Batch, active: Decision, case: Case, roll: Rollout | None) -> None:
+def provenance(batch: Batch, active: Decision, case: Case, roll: Rollout | None, env: ReportEnv) -> None:
     if batch.revision.lower() in UNKNOWN_REVISIONS or batch.revision_source == "unknown":
         batch.revision_source = "unknown"
         return
@@ -51,11 +49,7 @@ def provenance(batch: Batch, active: Decision, case: Case, roll: Rollout | None)
     if roll and case.dependencies:
         proof = next((c for c in roll.components if c.component == case.dependencies[0]), None)
     live = batch.visit.live if batch.visit else active.live
-    if (
-        proof
-        and proof.revision == batch.revision
-        and proof.current(load_config().app.base_url, batch.build, time.time_ns() // 1_000_000)
-    ):
+    if proof and proof.revision == batch.revision and proof.current(env.target(), batch.build, env.now_ms()):
         batch.revision_source = "observed" if proof.source == "visible" else proof.source
     elif live and live.release and live.release[1] == batch.revision:
         batch.revision_source = "observed"
@@ -67,24 +61,26 @@ def provenance(batch: Batch, active: Decision, case: Case, roll: Rollout | None)
         batch.revision_source = "declared"
 
 
-def check(events: list[Event], event: Batch | Began, active: Decision, case: Case, start: Start) -> None:
+def check(
+    events: list[Event], event: Batch | Began, active: Decision, case: Case, start: Start, env: ReportEnv
+) -> None:
     batch = event.binding if isinstance(event, Began) else event
     rollout = next((e for e in reversed(events) if isinstance(e, Rollout)), None)
     if isinstance(event, Batch):
-        provenance(batch, active, case, rollout)
+        provenance(batch, active, case, rollout, env)
     if batch.visit:
-        arrival(events, event, active, case)
+        arrival(events, event, active, case, env)
     if active.rule == "Prerequisite":
         return
     if batch.checks or rollout or active.deployment or active.conditions and active.checkpoint:
-        bind(event, case, rollout)
-    if not permits(start, case, active, batch, time.time_ns() // 1_000_000, rollout):
+        bind(event, case, rollout, env)
+    if not permits(start, case, active, batch, env.now_ms(), rollout):
         raise SettingsError(
             "Check current Deployment Evidence and conditions. VERIFY FIX needs a linked correction."
         )
 
 
-def arrival(events: list[Event], event: Batch | Began, d: Decision, case: Case) -> None:
+def arrival(events: list[Event], event: Batch | Began, d: Decision, case: Case, env: ReportEnv) -> None:
     batch = event.binding if isinstance(event, Began) else event
     visit = batch.visit
     if (
@@ -111,7 +107,7 @@ def arrival(events: list[Event], event: Batch | Began, d: Decision, case: Case) 
         raise SettingsError(
             "Check batch.visit against the approved prerequisite, route and release. Stop if they differ."
         )
-    bind(event, case, None)
+    bind(event, case, None, env)
 
 
 def permits(

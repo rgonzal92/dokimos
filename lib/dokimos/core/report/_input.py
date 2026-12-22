@@ -3,33 +3,20 @@
 import json
 import re
 from collections.abc import Iterator
+from functools import cache
 from types import UnionType
 from typing import Literal, get_args, get_origin
 
 import msgspec
 
 from dokimos.core import SettingsError
-from dokimos.core._checks import Checks
-from dokimos.core._plan import Plan
-from dokimos.core._render import LIMIT
 from dokimos.core.config import WorkspaceConfig
-from dokimos.core.run_events import ID, Batch, Decision, Input
+from dokimos.core.report._checks import Checks
+from dokimos.core.report._events import Batch, Decision, Input
+from dokimos.core.report._plan import Plan
+from dokimos.core.report._render import LIMIT
 
 _RECORDS = {model.__struct_config__.tag: model for model in get_args(Input | Plan | Checks)}
-
-
-def unique(items: list[str], field: str) -> set[str]:
-    if len(set(items)) != len(items) or any(not s.strip() or not s.isprintable() for s in items):
-        raise SettingsError(f"Use distinct, nonblank, printable entries in {field}.")
-    return set(items)
-
-
-def check_id(value: str, field: str) -> None:
-    if not ID.fullmatch(value):
-        raise SettingsError(
-            f"Invalid {field}. Start with a letter or digit. "
-            "Use 1–64 ASCII letters, digits, dots, underscores or hyphens."
-        )
 
 
 def fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -57,7 +44,7 @@ def _expected(annotation: object) -> str:
 
 def _field(model: object, name: str) -> object:
     if isinstance(model, type) and issubclass(model, msgspec.Struct):
-        for field in msgspec.structs.fields(model):
+        for field in _fields(model):
             if field.name == name:
                 return get_args(field.type)[0] if get_origin(field.type) is UnionType else field.type
     return None
@@ -71,8 +58,11 @@ def _children(annotation: object, suffix: str = "") -> Iterator[tuple[str, type[
         yield from _children(part, inner)
 
 
+_fields = cache(msgspec.structs.fields)
+
+
 def _names(model: type[msgspec.Struct], prefix: str) -> Iterator[str]:
-    for field in msgspec.structs.fields(model):
+    for field in _fields(model):
         if prefix:
             yield f"{prefix}.{field.name}"
         for suffix, child in _children(field.type):
@@ -80,10 +70,13 @@ def _names(model: type[msgspec.Struct], prefix: str) -> Iterator[str]:
                 yield from _names(child, start + suffix)
 
 
-def field_names() -> frozenset[str]:
+def _field_names() -> frozenset[str]:
     """Every `<record>.<field>` name in the report records and settings, with `[]` for list items."""
     records = {name for tag, model in _RECORDS.items() for name in _names(model, str(tag))}
     return frozenset(records.union(_names(WorkspaceConfig, "")))
+
+
+REPORT_FIELDS = _field_names()
 
 
 def _location(model: object, data: object, path: str) -> tuple[str, object, object]:

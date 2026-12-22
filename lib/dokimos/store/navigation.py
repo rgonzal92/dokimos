@@ -9,7 +9,7 @@ import msgspec
 from dokimos.core import SettingsError
 from dokimos.core.endpoints import declared_page_route, normalize_route
 from dokimos.core.models import Locator
-from dokimos.core.run_events import Visit
+from dokimos.core.report import Visit
 from dokimos.core.sanitize import evidence_text, mask, private, shown
 from dokimos.store.db import meta, now_ms, put, write
 

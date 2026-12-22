@@ -15,10 +15,22 @@ from dokimos.browser._checkpoint import Checkpoint
 from dokimos.browser._refs import REF_TOKEN, qualify
 from dokimos.core.build import running_build
 from dokimos.core.config import WorkspaceConfig
-from dokimos.core.grading import image_bytes
 from dokimos.core.models import Act, CheckResult, MacroStep, Outcome, StepResult, opt_str
-from dokimos.core.report import BATCH_PREFIX, READ_ONLY, batch_id, fingerprint, journal, run_lock
-from dokimos.core.run_events import Batch, Began, Decision, Event, Fault, Live, Observation
+from dokimos.core.report import (
+    BATCH_PREFIX,
+    DEFAULT_ENV,
+    READ_ONLY,
+    Batch,
+    Began,
+    Decision,
+    Event,
+    Fault,
+    Live,
+    Observation,
+    fingerprint,
+    journal,
+    run_lock,
+)
 from dokimos.core.sanitize import mask, private
 from dokimos.store import db
 
@@ -302,7 +314,7 @@ async def _run(
         previous, png = (batch.batch, checkpoint.pending) if checkpoint.pending else ("", b"")
         checkpoint.pending = None
         d = msgspec.structs.replace(d, attempt=d.attempt + 1, offset=d.offset + 1)
-        batch = msgspec.structs.replace(batch, batch=batch_id(run), attempt=d.attempt)
+        batch = msgspec.structs.replace(batch, batch=DEFAULT_ENV.batch_id(run), attempt=d.attempt)
         append(d)
         append(batch)
 
@@ -365,7 +377,7 @@ def _case_result(batch: Batch, events: list[Event]) -> CheckResult:
             not obs.live_checked
             or not obs.has_counts()
             or not obs.screenshot
-            or not image_bytes(obs.screenshot)
+            or not DEFAULT_ENV.image_bytes(obs.screenshot)
         ):
             error = "missing evidence"
         elif obs.errors_observed or obs.activity():
@@ -407,7 +419,9 @@ async def _group(
             d = msgspec.structs.replace(
                 d, case=b.case, attempt=b.attempt, expected=b.expected, checkpoint=b.expected
             )
-            batch = msgspec.structs.replace(batch, case=b.case, attempt=b.attempt, batch=batch_id(run))
+            batch = msgspec.structs.replace(
+                batch, case=b.case, attempt=b.attempt, batch=DEFAULT_ENV.batch_id(run)
+            )
             append(d)
             append(batch)
         single = msgspec.structs.replace(cmd, steps=[step], run_id=batch.batch)

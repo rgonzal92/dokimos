@@ -8,7 +8,7 @@ are domain endings to `_DOMAIN_ENDINGS`.
 import re
 
 from dokimos.core.build import PLUGIN_ROOT
-from dokimos.core.report import field_names
+from dokimos.core.report import REPORT_FIELDS
 from dokimos.core.sanitize import mask
 
 _DOMAIN_ENDINGS = frozenset("agency at build case channel group id live page protection target".split())
@@ -57,14 +57,13 @@ def _known_names(names: frozenset[str]) -> frozenset[str]:
 
 def private_details(draft: str) -> list[tuple[int, list[str]]]:
     """Return each line number to review with the categories found there."""
-    names = field_names()
-    known = _known_names(names)
+    known = _known_names(REPORT_FIELDS)
 
     def drop_known(match: re.Match[str]) -> str:
         return " " if re.sub(r"\[[^]]+\]", "[]", match[0]) in known else match[0]
 
     def drop_field(match: re.Match[str]) -> str:
-        return " " if match[0] in names else match[0]
+        return " " if match[0] in REPORT_FIELDS else match[0]
 
     found = []
     for number, line in enumerate(draft.splitlines(), 1):

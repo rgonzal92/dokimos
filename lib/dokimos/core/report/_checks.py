@@ -6,7 +6,7 @@ import msgspec
 
 from dokimos.core import SettingsError
 from dokimos.core.models import BoundCheck, MacroStep
-from dokimos.core.run_events import (
+from dokimos.core.report._events import (
     UNKNOWN_REVISIONS,
     Batch,
     Decision,

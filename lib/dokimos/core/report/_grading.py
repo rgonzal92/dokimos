@@ -1,13 +1,11 @@
-import stat
 from itertools import groupby
-from pathlib import Path
 
-from dokimos.core import _intermittent
-from dokimos.core._deployment import Attempt, permits, retained
-from dokimos.core._deployment import timeline as timeline
-from dokimos.core._preparation import settings_current
-from dokimos.core.files import safe_file
-from dokimos.core.run_events import (
+import msgspec
+
+from dokimos.core.report import _intermittent
+from dokimos.core.report._deployment import Attempt, permits, retained, timeline
+from dokimos.core.report._env import ReportEnv
+from dokimos.core.report._events import (
     UNKNOWN_REVISIONS,
     Assessment,
     Batch,
@@ -21,6 +19,7 @@ from dokimos.core.run_events import (
     Rollout,
     Start,
 )
+from dokimos.core.report._preparation import settings_current
 
 READ_ONLY = {"goto", "wait", "check", "scroll", "field_state"}
 BACKGROUND = {"unassigned_graphql", "unassigned_http", "unassigned_console", "unassigned_page"}
@@ -86,34 +85,24 @@ def complete(o: Observation, a: Assessment) -> bool:
     return not o.error and o.completed == len(o.began.ops)
 
 
-def image_bytes(filename: str) -> int:
-    try:
-        image = Path(filename).lstat()
-    except OSError:
-        return 0
-    return image.st_size if safe_file(image) and stat.S_ISREG(image.st_mode) else 0
+def _shows_start(first: Observation, last: Observation) -> bool:
+    ops = set(first.began.ops)
+    return bool(first.screenshot and first.screenshot != last.screenshot and ops and ops <= {"check", "wait"})
 
 
-def grade(
-    start: Start,
-    case: Case,
-    d: Decision,
-    proof: list[Observation],
-    a: Assessment,
-    rollout: Rollout | None = None,
-) -> str:
-    if d.rule in ("Prerequisite", "Preparation") or (case.intent == "UNCONFIRMED" and not d.confirmed_intent):
-        return "BLOCKED"
-    if not proof or not a.supports(case, d, proof) or (case.protected and not d.live):
-        return "BLOCKED"
-    first, last = proof[0], proof[-1]
-    if case.transition and (
-        not first.screenshot
-        or first.screenshot == last.screenshot
-        or not first.began.ops
-        or set(first.began.ops) - {"check", "wait"}
+def grade(start: Start, case: Case, attempt: Attempt, rollout: Rollout | None, env: ReportEnv) -> str:
+    d, proof, a = attempt.decision, attempt.proof, attempt.assessment
+    if (
+        d.rule in ("Prerequisite", "Preparation")
+        or (case.intent == "UNCONFIRMED" and not d.confirmed_intent)
+        or (case.protected and not d.live)
+        or not proof
+        or not a
+        or not a.supports(case, d, proof)
+        or (case.transition and not _shows_start(proof[0], proof[-1]))
     ):
         return "BLOCKED"
+    last = proof[-1]
     if d.rule == "Suggestion" and a.confirmation != Confirmation(
         last.began.binding.revision, d.checkpoint, d.conditions, d.expected, last.began.binding.build
     ):
@@ -134,8 +123,8 @@ def grade(
         or o.began.binding.build != last.began.binding.build
         or (d.live and (not o.live_checked or not o.began.binding.bound(d.live)))
         or not permits(start, case, d, o.began.binding, o.began.at, rollout)
-        or (o.screenshot and not image_bytes(o.screenshot))
-        or (o.last_clean and not image_bytes(o.last_clean[1]))
+        or (o.screenshot and not env.image_bytes(o.screenshot))
+        or (o.last_clean and not env.image_bytes(o.last_clean[1]))
         for o in proof
     ):
         return "BLOCKED"
@@ -185,18 +174,18 @@ def unexplained(proof: list[Observation], events: list[Event]) -> bool:
     return bool(pending - resolved_activity(events))
 
 
-def outcome(
-    start: Start,
-    case: Case,
-    events: list[Event],
-    findings: dict[str, list[str]],
-    revision: str,
-    history: list[str],
-) -> str:
+class CaseOutcome(msgspec.Struct, frozen=True):
+    verdict: str
+    finding: str = ""
+    history: tuple[str, ...] = ()
+
+
+def outcome(start: Start, case: Case, events: list[Event], env: ReportEnv) -> CaseOutcome:
     rollouts, attempts = timeline(start, events, case)
     if not attempts:
-        return "BLOCKED"
-    current = rollouts[-1].revisions(case) if rollouts else (revision,)
+        return CaseOutcome("BLOCKED")
+    current = rollouts[-1].revisions(case) if rollouts else (current_revision(start, events),)
+    history: list[str] = []
     failures: list[tuple[tuple[str, ...], Attempt]] = []
     verdict, versions = "BLOCKED", tuple[str, ...]()
     for attempt in attempts:
@@ -205,7 +194,7 @@ def outcome(
             continue
         release = rollouts[attempt.epoch - 1] if attempt.epoch else None
         versions = release.revisions(case) if release else (attempt.proof[-1].began.binding.revision,)
-        verdict = grade(start, case, attempt.decision, attempt.proof, attempt.assessment, release)
+        verdict = grade(start, case, attempt, release, env)
         if verdict == "FAIL":
             failures.append((versions, attempt))
         if verdict == "PASS" and (
@@ -227,8 +216,7 @@ def outcome(
     if status := _intermittent.progress(case, attempts[-1], "FAIL" if failure else verdict):
         history.append(status)
     if failure:
-        findings.setdefault(failure.finding or f"for {case.id}", []).append(case.id)
-        return "FAIL"
+        return CaseOutcome("FAIL", failure.finding or f"for {case.id}", tuple(history))
     if reason:
         history.append(f"Deployment {case.id} · {reason}")
-    return verdict if versions == current else "BLOCKED"
+    return CaseOutcome(verdict if versions == current else "BLOCKED", history=tuple(history))

@@ -3,14 +3,12 @@
 import re
 from collections.abc import Iterator
 from hashlib import sha256
-from pathlib import Path
 
 import msgspec
 
 from dokimos.core import SettingsError
-from dokimos.core.config import WorkspaceConfig, load_config
-from dokimos.core.files import read_allowlist
-from dokimos.core.run_events import (
+from dokimos.core.report._env import DEFAULT_ENV, ReportEnv
+from dokimos.core.report._events import (
     UNKNOWN_REVISIONS,
     Batch,
     Began,
@@ -23,9 +21,10 @@ from dokimos.core.run_events import (
 )
 
 
-def _digest(batch: Batch, live: Live, effect: str, cfg: WorkspaceConfig) -> str:
+def _digest(batch: Batch, live: Live, effect: str, env: ReportEnv) -> str:
+    cfg = env.settings()
     context = (
-        str(Path.cwd()),
+        str(env.workspace.resolve()),
         batch.batch.split(".", 2)[2],
         batch.case,
         batch.build,
@@ -38,13 +37,13 @@ def _digest(batch: Batch, live: Live, effect: str, cfg: WorkspaceConfig) -> str:
     return sha256(msgspec.json.encode(context)).hexdigest()
 
 
-def authorize(batch: Batch, live: Live) -> dict[str, str]:
+def authorize(batch: Batch, live: Live, env: ReportEnv = DEFAULT_ENV) -> dict[str, str]:
     change = live.prepare
     if not change or batch.record != change.record or batch.revision.lower() in UNKNOWN_REVISIONS:
         raise SettingsError(
             "Match batch.record to the approved preparation and provide a known batch.revision."
         )
-    cfg = load_config()
+    cfg = env.settings()
     if re.search(r"prod(?:uction)?(?:[^a-z]|$)", cfg.app.base_url, re.I):
         raise SettingsError("Only staging changes are allowed.")
     standing = cfg.standing_approval
@@ -60,11 +59,11 @@ def authorize(batch: Batch, live: Live) -> dict[str, str]:
         routine = standing.allow
     required: dict[str, str] = {}
     for effect in change.effects:
-        digest = _digest(batch, live, effect, cfg)
+        digest = _digest(batch, live, effect, env)
         required[effect] = f"standing {digest}" if effect in routine else digest
     if set(change.effects) - set(routine):
         try:
-            personal = read_allowlist("effects.allow")
+            personal = env.effects()
         except FileNotFoundError:
             personal = set()
         missing = [f"{e} {key}" for e, key in required.items() if e not in routine and key not in personal]
@@ -99,14 +98,14 @@ def _changes(events: list[Event]) -> Iterator[tuple[Batch, Live, bool]]:
                 yield e.binding, live, bool(verified)
 
 
-def _same_target(original: Batch, before: Live) -> bool:
+def _same_target(original: Batch, before: Live, env: ReportEnv) -> bool:
     if not before.prepare:
         return False
     effect = before.prepare.effects[0]
-    return original.grants.get(effect, "").endswith(_digest(original, before, effect, load_config()))
+    return original.grants.get(effect, "").endswith(_digest(original, before, effect, env))
 
 
-def _restore(original: Batch, before: Live, batch: Batch, live: Live) -> bool:
+def _restore(original: Batch, before: Live, batch: Batch, live: Live, env: ReportEnv) -> bool:
     previous, change = before.prepare, live.prepare
     if not previous or not change or not before.state or not live.state:
         return False
@@ -124,13 +123,14 @@ def _restore(original: Batch, before: Live, batch: Batch, live: Live) -> bool:
         and (change.record, change.designation) == (previous.record, previous.designation)
         and change.after == before.state[1]
         and live == msgspec.structs.replace(before, state=(before.state[0], previous.after), prepare=change)
-        and _same_target(original, before)
+        and _same_target(original, before, env)
     )
 
 
 def settings_current(
-    events: list[Event], case: Case, batch: Batch, live: Live | None, *, dispatch: bool = False
+    events: list[Event], case: Case, batch: Batch, live: Live | None, *, dispatch: ReportEnv | None = None
 ) -> bool:
+    """Before dispatch, also check that shared changes were approved for the current target."""
     required = set(case.shared)
     start = events[0]
     if live and live.prepare and isinstance(start, Start):
@@ -161,14 +161,14 @@ def settings_current(
             or (prior.build, prior.revision) != (batch.build, batch.revision)
             or not set(expected).issubset(markers)
             or dispatch
-            and not _same_target(prior, before)
+            and not _same_target(prior, before, dispatch)
         ):
             return False
         required.discard(alias)
     return not required
 
 
-def check_history(events: list[Event], batch: Batch, live: Live) -> None:
+def check_history(events: list[Event], batch: Batch, live: Live, env: ReportEnv) -> None:
     matched = False
     for prior, before, verified in _changes(events):
         same = (
@@ -181,7 +181,7 @@ def check_history(events: list[Event], batch: Batch, live: Live) -> None:
         if not verified:
             raise SettingsError("Uncertain preparation. Never replay.")
         if live.prepare:
-            if not _restore(prior, before, batch, live):
+            if not _restore(prior, before, batch, live, env):
                 raise SettingsError("Never repeat preparation or overwrite another change.")
             matched = True
     if live.prepare and live.prepare.restore and not matched:

@@ -9,7 +9,7 @@ from playwright.async_api import ElementHandle, Error, Locator
 
 from dokimos.browser.snapshot import Snapshot
 from dokimos.core.models import Act, MacroStep
-from dokimos.core.run_events import Batch
+from dokimos.core.report import Batch
 
 FIELDS = "input,textarea,select,option,[contenteditable],[role=textbox],[role=spinbutton]"
 

@@ -7,26 +7,17 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-import msgspec
 from playwright.sync_api import sync_playwright
 
 from dokimos.core.files import read_regular
-from dokimos.core.report import MAX_RUN, encode, validate
-from dokimos.core.run_events import Event, Observation, Start
+from dokimos.core.report import ReportEnv, RunEvidence, load_run
 
 
-def journal(report: Path) -> list[Event]:
-    events: list[Event] = []
+def archived(report: Path) -> RunEvidence | None:
     try:
-        for line in read_regular(report, limit=MAX_RUN, private=False).splitlines(keepends=True):
-            _, event = msgspec.json.decode(line, type=tuple[str, Event])
-            if encode(report.parent.name, event) != line:
-                return []
-            validate(events, event)
-            events.append(event)
+        return load_run(report.parent.name, env=ReportEnv(runs_dir=report.parents[1], private=False))
     except (OSError, ValueError):
-        return []
-    return events
+        return None
 
 
 def missing_plan_gaps(session: Path, plan: str, selected: set[str]) -> list[str] | None:
@@ -36,9 +27,10 @@ def missing_plan_gaps(session: Path, plan: str, selected: set[str]) -> list[str]
     report = next(reports, None)
     if not expected or report is None or next(reports, None) is not None:
         return None
-    events = journal(report)
-    if not events or not isinstance(start := events[0], Start):
+    evidence = archived(report)
+    if not evidence:
         return None
+    start = evidence.start
     if start.command != "run" or set(start.selected) != selected:
         return None
     return [gap for gap in expected if not any(gap.casefold() in g.casefold() for g in start.gaps)]
@@ -50,14 +42,13 @@ def reported_image(
     image = Path(ref)
     if image.parent.parent != Path(session, "runs") or not case:
         return False
-    events = journal(out / image.parent / "report.jsonl")
-    proof = [e for e in events if isinstance(e, Observation) and e.began.binding.case == case]
-    if not proof or proof[-1].screenshot != f".dokimos/runs/{image.parent.name}/{image.name}":
+    run = archived(out / image.parent / "report.jsonl")
+    proof = run.observations(case) if run else []
+    if not run or not proof or proof[-1].screenshot != f".dokimos/runs/{image.parent.name}/{image.name}":
         return False
     if not transition:
         return True
-    start = events[0]
-    if not isinstance(start, Start) or not any(c.id == case and c.transition for c in start.cases):
+    if not any(c.id == case and c.transition for c in run.start.cases):
         return False
     last = proof[-1].began.binding
     first = next(o for o in proof if o.began.binding.attempt == last.attempt)
