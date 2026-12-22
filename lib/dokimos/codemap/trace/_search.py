@@ -74,7 +74,7 @@ def _control_leads(run: Run, terms: set[str]) -> list[str]:
     needles = [{t, *_SPELLINGS.get(t, ())} for t in terms]
     sql = """SELECT route_pattern,intent,test_id,aria_name FROM pages p
         CROSS JOIN locator_cache l ON l.page_id=p.page_id ORDER BY route_pattern,intent LIMIT 5001"""
-    rows = run.conn.execute(sql)
+    rows = db.tuple_cursor(run.conn).execute(sql)
     pages: list[str] | None = None
     result: list[str] = []
     for i, (path, intent, test_id, label) in enumerate(rows):
@@ -88,7 +88,7 @@ def _control_leads(run: Run, terms: set[str]) -> list[str]:
             if ":" in path:
                 if pages is None:
                     page_sql = "SELECT route_pattern FROM pages ORDER BY route_pattern LIMIT 2000"
-                    pages = [p for (p,) in run.conn.execute(page_sql)]
+                    pages = [p for (p,) in db.tuple_cursor(run.conn).execute(page_sql)]
                 result.extend(
                     safe(declared_page_route(other)) + " parameter-compatible only"
                     for other in pages
