@@ -1,11 +1,16 @@
 """Small offline application with two shared pages and an unrelated page."""
 
+import contextlib
+import io
 import shutil
 import subprocess
 import sys
+from functools import partial
 from pathlib import Path
 
+from dokimos.codemap import trace
 from dokimos.core.config import WorkspaceConfig, load_config
+from dokimos.surface import cli, map_lookup
 
 SOURCES = {
     "web/routes.tsx": """
@@ -113,14 +118,39 @@ def history(root: Path) -> None:
     fixture_git(root, "commit", "-m", "PROJ-123 change")
 
 
-def command(root: Path, *args: str) -> str:
-    result = subprocess.run(  # noqa: S603 - run the local test entry point
+def still() -> float:
+    """Stop time, so no lookup reaches its time limit however slow the machine is."""
+    return 0.0
+
+
+lookup = partial(map_lookup.lookup, clock=still)
+explain = partial(trace.explain, budget=trace.Budget(clock=still))
+proof = partial(trace.proof, budget=trace.Budget(clock=still))
+
+
+def launch(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    """Run the real command, with its real time limits."""
+    return subprocess.run(  # noqa: S603 - run the local test entry point
         [Path(sys.executable).with_name("dokimos"), *args],
         cwd=root,
         capture_output=True,
         text=True,
         timeout=5,
     )
+
+
+def command(root: Path, *args: str) -> str:
+    """Run a command. Answer Map Lookups in this process with a still clock, and launch the rest."""
+    if args[0] in ("find", "trace", "impact") or args[:2] == ("map", "unresolved"):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.chdir(root), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                status: object = cli.main(argv=args, clock=still)
+            except SystemExit as stop:
+                status = stop.code
+        assert status == 0, err.getvalue()
+        return out.getvalue()
+    result = launch(root, *args)
     assert result.returncode == 0, result.stderr
     return result.stdout
 

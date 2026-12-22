@@ -10,13 +10,14 @@ import pytest
 from blake3 import blake3
 
 from dokimos.codemap.sync import sync_repos
-from dokimos.codemap.trace import DEFAULT_BUDGET, Budget, explain, proof
+from dokimos.codemap.trace import Budget
 from dokimos.core import files
 from dokimos.core.config import load_config
 from dokimos.core.models import Effect, Symbol
 from dokimos.store import codemap_store as store
 from dokimos.store import db
 from dokimos.surface import build_info, cli
+from sample_code import explain, proof, still
 from test_knowledge import QUESTION, declaration, signals
 
 PANEL = "web:Panel.tsx#SidePanel"
@@ -154,12 +155,12 @@ def test_connected_shelf(tmp_path: Path) -> None:
         page = explain(c, cfg, "/signals")
         assert "partial:" in page and "8000" in page and "/signals" in page
         assert Budget().max_nodes == 8000
-        expanded = explain(c, cfg, "/signals", budget=Budget(max_nodes=12000, timeout=3))
+        expanded = explain(c, cfg, "/signals", budget=Budget(max_nodes=12000, timeout=3, clock=still))
         assert "8000" not in expanded and "/signals" in expanded and "deadline" not in expanded
         assert all("lines omitted" in line for line in expanded.splitlines() if line.startswith("partial:"))
         # Exercise exact node-limit boundary through the public Budget seam.
         for cap, expect_stop in ((5, True), (25, False)):
-            res = explain(c, cfg, "/signals", focus=PANEL, budget=Budget(max_nodes=cap))
+            res = explain(c, cfg, "/signals", focus=PANEL, budget=Budget(max_nodes=cap, clock=still))
             assert (f"> {cap}" in res) == expect_stop, (cap, res)
         c.executemany(
             "INSERT INTO code_edges VALUES(?,?,'render')", ((10000 + i, panel) for i in range(9000))
@@ -333,7 +334,7 @@ def test_cross_source(
     record.chmod(0o600)
 
     def invoke(*args: str, status: int = 0) -> str:
-        assert cli.main(argv=args) == status
+        assert cli.main(argv=args, clock=still) == status
         captured = capsys.readouterr()
         return captured.err if status else captured.out
 
@@ -443,8 +444,8 @@ def test_stops_and_retained_facts(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as c:
         sync_repos(c, cfg.repos)
 
-        def ask(budget: Budget = DEFAULT_BUDGET) -> str:
-            return explain(c, cfg, "/signals", focus=PANEL, budget=budget)
+        def ask(**limits: int) -> str:
+            return explain(c, cfg, "/signals", focus=PANEL, budget=Budget(clock=still, **limits))
 
         assert "250 ms deadline" in explain(c, cfg, "/signals", budget=Budget(started=0.0, clock=lambda: 1.0))
         c.set_progress_handler(lambda: 1, 1)
@@ -452,7 +453,7 @@ def test_stops_and_retained_facts(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         assert "database time limit" in a and "state unknown" in a
         c.set_progress_handler(None, 0)
         # Stopping during setting prerequisites after local checkpoint retains focused facts.
-        a = ask(Budget(max_settings=0))
+        a = ask(max_settings=0)
         assert "settings 2 > 0" in a and "conflict checks incomplete" in a
         assert "selected.label" in a and "SignalCard.onClick" in a and "active && !archived" in a, a
         for length in (65535, 65536, 65537, 0):
@@ -537,9 +538,9 @@ def test_setting_and_link_bounds(tmp_path: Path) -> None:
             )
         )
         assert link_total >= 3
-        stopped = explain(c, cfg, "/signals", budget=Budget(max_links=2))
+        stopped = explain(c, cfg, "/signals", budget=Budget(max_links=2, clock=still))
         assert "links 3 > 2" in stopped, stopped
-        ok = explain(c, cfg, "/signals", budget=Budget(max_links=link_total + 10))
+        ok = explain(c, cfg, "/signals", budget=Budget(max_links=link_total + 10, clock=still))
         assert "(links " not in ok and "partial:" not in ok, ok
 
 

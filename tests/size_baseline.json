@@ -223,7 +223,7 @@
  },
  "lib/dokimos/surface/cli.py::main": {
   "complexity": 20,
-  "lines": 67
+  "lines": 66
  },
  "lib/dokimos/surface/context_packet.py::_render": {
   "params": 9

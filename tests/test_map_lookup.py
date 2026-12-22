@@ -1,10 +1,12 @@
 """Each Map Lookup is answered by one module, for the CLI and the MCP map_query tool alike."""
 
 import re
-from collections.abc import Iterator
-from contextlib import closing, contextmanager
+from collections.abc import Callable
+from contextlib import closing
+from itertools import chain, repeat
 from pathlib import Path
 
+import msgspec
 import pytest
 from blake3 import blake3
 
@@ -13,8 +15,8 @@ from dokimos.core.config import load_config
 from dokimos.core.models import MapQuery
 from dokimos.store import db
 from dokimos.surface import build_info, cli
-from dokimos.surface.map_lookup import Answer, lookup
-from sample_code import workspace
+from dokimos.surface.map_lookup import Answer
+from sample_code import command, launch, lookup, still, workspace
 
 
 @pytest.fixture
@@ -128,28 +130,68 @@ LOOKUPS = [
 ]
 
 
+def _elapsed(seconds: float) -> Callable[[], float]:
+    """Read zero while a lookup sets its two deadlines, then the elapsed time on every later read."""
+    return chain((0.0, 0.0), repeat(seconds)).__next__
+
+
+@pytest.fixture
+def crowded(tmp_path: Path) -> Path:
+    """Map enough pages that each lookup reads for longer than SQLite waits before checking its deadline."""
+    cfg = workspace(tmp_path)
+    for i in range(200):
+        (tmp_path / f"web/Extra{i}.tsx").write_text(
+            f'import {{StatusBadge}} from "./Badge"\nexport function Extra{i}(){{return <StatusBadge/>}}\n'
+            f'const r=<Route path="/extra{i}" element={{<Extra{i}/>}}/>; import(a+b)'
+        )
+    database = tmp_path / ".dokimos/state.db"
+    with closing(db.connect(database)) as conn:
+        sync_repos(conn, cfg.repos)
+    return database
+
+
 @pytest.mark.parametrize(("query", "seconds", "outcome", "expected"), LOOKUPS)
 def test_each_lookup_reads_within_its_time_limit(
-    mapped: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    query: MapQuery,
-    seconds: float,
-    outcome: str,
-    expected: str,
+    crowded: Path, query: MapQuery, seconds: float, outcome: str, expected: str
 ) -> None:
-    real, limits = db.snapshot, []
+    finished = lookup(crowded, query, clock=_elapsed(seconds))
+    assert finished.outcome == "ok"
+    assert "deadline" not in finished.text and "time limit" not in finished.text
+    stopped = lookup(crowded, query, clock=_elapsed(seconds + 0.001))
+    assert stopped.outcome == outcome and expected in stopped.text
 
-    @contextmanager
-    def expiring(path: Path, *, seconds: float = 0.25) -> Iterator[object]:
-        limits.append(seconds)
-        with real(path, seconds=seconds) as conn:
-            conn.set_progress_handler(lambda: 1, 1)
-            yield conn
 
-    monkeypatch.setattr(db, "snapshot", expiring)
-    answer = lookup(mapped, query)
-    assert limits == [seconds]
-    assert answer.outcome == outcome and expected in answer.text
+def test_find_and_trace_stop_between_short_reads(mapped: Path) -> None:
+    """Each read of a small map ends before SQLite checks its deadline, so the lookup checks its own."""
+    trace = MapQuery("trace", target="/orders")
+    cursor = lookup(mapped, trace).text.split("--gaps ")[1].split()[0]
+    for query, seconds in (
+        (MapQuery("find", target="StatusBadge"), 0.25),
+        (trace, 0.25),
+        (msgspec.structs.replace(trace, gaps=cursor), 1.0),
+    ):
+        finished = lookup(mapped, query, clock=_elapsed(seconds))
+        assert finished.outcome == "ok" and "deadline" not in finished.text
+        stopped = lookup(mapped, query, clock=_elapsed(seconds + 0.001))
+        assert stopped.outcome == "ok"
+        assert f"stopped ({seconds * 1000:.0f} ms deadline). Paths remaining unknown" in stopped.text
+
+
+def test_real_commands_answer_in_full_or_say_they_stopped(mapped: Path) -> None:
+    """Accept a stopped lookup, because the real commands keep the real time limit."""
+    for argv, stop in (
+        (("find", "StatusBadge"), "stopped ("),
+        (("trace", "/orders"), "stopped ("),
+        (("impact", "StatusBadge"), "Gap: Impact analysis timed out."),
+        (("map", "unresolved", "--source", "1"), "Gap: Warning lookup timed out."),
+    ):
+        root = mapped.parents[1]
+        result = launch(root, *argv)
+        answer = result.stdout + result.stderr
+        if stop not in answer:
+            assert result.returncode == 0 and _strip_ms(answer) == _strip_ms(command(root, *argv))
+        else:
+            assert "emaining unknown" in answer
 
 
 def test_find_and_trace_identify_the_same_map_and_build_as_context(mapped: Path) -> None:
@@ -193,7 +235,7 @@ def test_cli_passes_its_options_to_the_lookup(
     query: MapQuery,
 ) -> None:
     monkeypatch.chdir(mapped.parents[1])
-    assert cli.main(argv=argv) == 0
+    assert cli.main(argv=argv, clock=still) == 0
     assert _strip_ms(capsys.readouterr().out) == _strip_ms(lookup(mapped, query).text)
 
 

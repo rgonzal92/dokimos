@@ -151,7 +151,7 @@ def test_production_line_budget() -> None:
 SUPPRESSION = re.compile(r"#\s*(?:noqa\b|type:\s*ignore\b)(?:\[[^]]*\])?(?::\s*[A-Z0-9, ]+)?(?P<reason>.*)")
 PATCHING = re.compile(r"\bmonkeypatch\.setattr\(|\bmock\.patch(?:\.object)?\(|\bpatch(?:\.object)?\(")
 COMMENT_LIMIT = 107
-PATCH_LIMIT = 65
+PATCH_LIMIT = 64
 
 
 def python_sources() -> Iterator[tuple[Path, str]]:

@@ -8,7 +8,7 @@ import shutil
 import sqlite3
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import closing, nullcontext
 from functools import partial
 from importlib import import_module
@@ -393,8 +393,13 @@ def _private(command: str) -> int:
     return int(bool(flagged))
 
 
-def main(prog: str = "dokimos", argv: Sequence[str] | None = None) -> int:
-    start = time.monotonic()
+def main(
+    prog: str = "dokimos",
+    argv: Sequence[str] | None = None,
+    *,
+    clock: Callable[[], float] = time.monotonic,
+) -> int:
+    start = clock()
     os.environ.setdefault("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1")
     args_list = list(sys.argv[1:] if argv is None else argv)
     parser, warnings = _parser(prog, auth_only=args_list[:1] == ["auth"])
@@ -435,9 +440,8 @@ def main(prog: str = "dokimos", argv: Sequence[str] | None = None) -> int:
             from dokimos.surface.map_lookup import lookup
 
             fields = {k: v for k, v in vars(args).items() if k in MapQuery.__struct_fields__}
-            answer = lookup(
-                DATABASE, MapQuery("unresolved" if reading_warnings else args.command, **fields), start
-            )
+            fields["mode"] = "unresolved" if reading_warnings else args.command
+            answer = lookup(DATABASE, MapQuery(**fields), start, clock)
             if answer.outcome == "invalid":
                 (warnings if reading_warnings else parser).error(answer.text)
             print(answer.text, file=sys.stdout if answer.outcome == "ok" else sys.stderr)

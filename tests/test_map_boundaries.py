@@ -6,11 +6,10 @@ from pathlib import Path
 import pytest
 
 from dokimos.codemap.sync import sync_repos
-from dokimos.codemap.trace import explain
 from dokimos.core.config import Repo, WorkspaceConfig
 from dokimos.store import db
 from dokimos.store.codemap_store import compute_impact
-from sample_code import command, workspace
+from sample_code import command, explain, workspace
 
 HOST = """import frames from './views.config.json'
 import {accepts, load, frame} from './store'

@@ -2,6 +2,7 @@
 
 import sqlite3
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Literal, NamedTuple
 
@@ -84,9 +85,14 @@ def _invalid(q: MapQuery, repo_count: int) -> str | None:
     return None
 
 
-def lookup(database: Path, query: MapQuery, started: float | None = None) -> Answer:
+def lookup(
+    database: Path,
+    query: MapQuery,
+    started: float | None = None,
+    clock: Callable[[], float] = time.monotonic,
+) -> Answer:
     """Check the workspace and options, then answer from the saved map without writing to it."""
-    started = time.monotonic() if started is None else started
+    started = clock() if started is None else started
     config_path = database.parent / "config.toml"
     if database.parent.is_symlink() or database.is_symlink() or config_path.is_symlink():
         return Answer("Use a local workspace without symbolic links.", "failed")
@@ -106,8 +112,8 @@ def lookup(database: Path, query: MapQuery, started: float | None = None) -> Ans
         if not database.is_file():
             return Answer("No saved map. Run /dokimos:map first.", "failed")
         seconds = 1.0 if query.mode in ("context", "impact") or query.gaps else 0.25
-        with db.snapshot(database, seconds=seconds) as conn:
-            return Answer(_read(conn, cfg, query, started), "ok")
+        with db.snapshot(database, seconds=seconds, clock=clock) as conn:
+            return Answer(_read(conn, cfg, query, started, clock), "ok")
     except SettingsError as exc:
         return Answer(str(exc), "failed")
     except MapRefreshRequired:
@@ -120,7 +126,9 @@ def lookup(database: Path, query: MapQuery, started: float | None = None) -> Ans
         return Answer(CHECK_INPUTS, "failed")
 
 
-def _read(conn: sqlite3.Connection, cfg: WorkspaceConfig, q: MapQuery, started: float) -> str:
+def _read(
+    conn: sqlite3.Connection, cfg: WorkspaceConfig, q: MapQuery, started: float, clock: Callable[[], float]
+) -> str:
     from dokimos.surface.map_report import impact_report, unresolved_report
 
     if q.mode == "context":
@@ -139,7 +147,7 @@ def _read(conn: sqlite3.Connection, cfg: WorkspaceConfig, q: MapQuery, started: 
 
     from dokimos.codemap.trace import Budget, explain, proof
 
-    budget = Budget(started=started)
+    budget = Budget(started=started, clock=clock)
     if q.cite:
         return proof(conn, cfg, q.cite, page=q.page or 1, budget=budget)
     if q.mode == "find" or not q.target:

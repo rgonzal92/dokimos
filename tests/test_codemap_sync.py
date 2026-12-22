@@ -284,10 +284,10 @@ def test_removal_and_exclusions(tmp_path: Path) -> None:
 
 
 def test_all_offline_then_recovered_rebuilds_only_source_evidence(tmp_path: Path) -> None:
-    from dokimos.codemap.trace import explain
     from dokimos.core.models import Finding
     from dokimos.store import findings
     from dokimos.surface.map_report import sync_report
+    from sample_code import explain
 
     cfg = workspace(tmp_path)
     with closing(db.connect(tmp_path / "state.db")) as conn:
@@ -1470,8 +1470,8 @@ def test_parallel_multi_repo_git_in_sync(tmp_path: Path) -> None:
 def test_delta_sync_differential_parity_and_no_monolithic_interfaces(tmp_path: Path) -> None:
     import sqlite3
 
-    from dokimos.codemap.trace import explain
     from dokimos.core.config import App, Repo, WorkspaceConfig
+    from sample_code import explain
 
     web = tmp_path / "web"
     web.mkdir()

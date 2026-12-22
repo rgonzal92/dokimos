@@ -11,11 +11,11 @@ import pytest
 from blake3 import blake3
 
 from dokimos.codemap.sync import sync_repos
-from dokimos.codemap.trace import Budget, explain, proof
+from dokimos.codemap.trace import Budget
 from dokimos.core.config import load_config
 from dokimos.store import codemap_store as store
 from dokimos.store import db
-from sample_code import command, workspace
+from sample_code import command, explain, proof, still, workspace
 
 QUESTION = "side panel when clicking on a signal"
 
@@ -114,7 +114,10 @@ def test_trace_follows_code_without_declarations(tmp_path: Path) -> None:
     after = command(tmp_path, "trace", "--focus", "SidePanel", "--", "/signals")
     assert "sets setSelected null" in after and "active || !archived" in after
     cfg = load_config(tmp_path / ".dokimos/config.toml")
-    with db.snapshot(tmp_path / ".dokimos/state.db") as conn, pytest.raises(ValueError, match="Expired"):
+    with (
+        db.snapshot(tmp_path / ".dokimos/state.db", clock=still) as conn,
+        pytest.raises(ValueError, match="Expired"),
+    ):
         proof(conn, cfg, ref)
     command(tmp_path, "map", "sync", "--full")
     assert (
@@ -141,14 +144,14 @@ def test_search_and_read_only(tmp_path: Path) -> None:
         assert "Focus " not in choices
         writer.rollback()
     cfg = load_config(tmp_path / ".dokimos/config.toml")
-    with db.snapshot(saved) as conn:
+    with db.snapshot(saved, clock=still) as conn:
         for text in ("https://example.test", "//example", "/example?x", "/example with space"):
             with pytest.raises(ValueError, match="Expected a local pattern"):
                 explain(conn, cfg, text)
         for phrase in ('" OR * NEAR(', "-1", "é", "unknown phrase"):
             assert len(explain(conn, cfg, phrase, kind="phrase")) <= 1200
         assert "partial" in explain(conn, cfg, "/signals", budget=Budget(started=0.0, clock=lambda: 1.0))
-        limited = explain(conn, cfg, "/settings", budget=Budget(max_settings=0))
+        limited = explain(conn, cfg, "/settings", budget=Budget(max_settings=0, clock=still))
         assert "settings 1 > 0" in limited and "writes site.panels" in limited
         assert not conn.total_changes
     web.rename(tmp_path / "gone")
@@ -675,7 +678,7 @@ function Report{i}Detail(){{step0(row{i});return <div>{{row{i}.label}}</div>}}
 
             scoped.setattr(Path, "open", check)
             for i in range(20):
-                with db.snapshot(path) as reader:
+                with db.snapshot(path, clock=still) as reader:
                     if changed:
                         out = explain(reader, cfg, f"/batch/{i}")
                         assert f"row{i}.enabled" in out and f"row{i}.valid" not in out
@@ -1002,7 +1005,7 @@ def test_workspace_evidence_lifecycle(
     monkeypatch.chdir(app)
 
     def invoke(*args: str, status: int = 0) -> str:
-        assert cli.main(argv=args) == status
+        assert cli.main(argv=args, clock=still) == status
         captured = capsys.readouterr()
         return captured.err if status else captured.out
 
@@ -1255,7 +1258,7 @@ def test_trace_retains_facts_before_only_relevant_declarations(
         cfg = load_config(tmp_path / ".dokimos/config.toml")
         sync_repos(conn, cfg.repos, knowledge=cfg.knowledge)
         assert quiet_ticks() == before
-        reply = explain(conn, cfg, "/panel", budget=Budget(max_settings=0))
+        reply = explain(conn, cfg, "/panel", budget=Budget(max_settings=0, clock=still))
         assert "settings 2 > 0" in reply and "displays selected.label" in reply
 
 

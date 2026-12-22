@@ -4,7 +4,7 @@ import re
 import sqlite3
 import stat
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from functools import lru_cache
 from hashlib import sha256
@@ -58,7 +58,9 @@ def check_search(path: Path) -> None:
 
 
 @contextmanager
-def snapshot(path: Path, *, seconds: float = 0.25) -> Iterator[sqlite3.Connection]:
+def snapshot(
+    path: Path, *, seconds: float = 0.25, clock: Callable[[], float] = time.monotonic
+) -> Iterator[sqlite3.Connection]:
     """Read existing data only. SQLite may manage auxiliary files for a live WAL."""
     for suffix in ("", "-wal", "-shm", "-journal"):
         try:
@@ -72,8 +74,8 @@ def snapshot(path: Path, *, seconds: float = 0.25) -> Iterator[sqlite3.Connectio
     uri = path.absolute().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True, timeout=0.05)) as conn:
         conn.row_factory = sqlite3.Row
-        deadline = time.monotonic() + seconds
-        conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
+        deadline = clock() + seconds
+        conn.set_progress_handler(lambda: int(clock() > deadline), 1000)
         conn.execute("PRAGMA trusted_schema = OFF")
         conn.execute("PRAGMA query_only = ON")
         conn.execute("BEGIN")

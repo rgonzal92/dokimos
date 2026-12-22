@@ -633,6 +633,7 @@ def test_host_conflict_names_settings_only(workspace: Path, hosts: str) -> None:
 def test_upgrade_all_map_readers(
     workspace: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    from sample_code import still
     from sample_code import workspace as populate
 
     populate(workspace)
@@ -644,7 +645,7 @@ def test_upgrade_all_map_readers(
     )
 
     def ask(args: tuple[str, ...], status: int = 0) -> str:
-        assert cli.main(argv=args) == status
+        assert cli.main(argv=args, clock=still) == status
         output = capsys.readouterr()
         return output.err if status else output.out
 
@@ -679,6 +680,7 @@ def test_warning_pages(
     from unittest.mock import patch
 
     from dokimos.codemap.sync import sync_repos
+    from sample_code import still
     from sample_code import workspace as populate
 
     cfg = populate(workspace)
@@ -692,7 +694,7 @@ def test_warning_pages(
         args = ["map", "unresolved", "--source", "1", "--files", "--reason", "no local target"]
 
         def ask(*extra: str, status: int = 0) -> str:
-            assert cli.main(argv=[*args, *extra]) == status
+            assert cli.main(argv=[*args, *extra], clock=still) == status
             out = capsys.readouterr()
             assert "PasswordReset" not in out.out and "map sync --full" not in out.err
             if status:
