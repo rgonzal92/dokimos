@@ -36,7 +36,7 @@ Match by call ID or clear order. Count separate calls even with identical result
     Rank slowest and largest. Give frequency, errors and coverage by kind. Flag applicable deadline breaches. Zero is valid. Sum only same units, sources and boundaries.
     Missing is unknown. Count duplicate volume only after the first call. Never infer tokens, cost, savings or regression from size or time.
 11. Workflow and safety — Check prerequisites, predictions and Affected Views before browser work for tickets or cross-view claims. Check user invocation, identity, approval and write rules by build.
-    Flag retroactive verdicts and overall PASS with gaps. Ticketless observation without a rule stays blocked. A quiet guard proves nothing.
+    Flag retroactive verdicts and overall PASS with an open question, unclassified Gap or required Gap. Ticketless observation without a rule stays blocked. A quiet guard proves nothing.
 12. Evidence — Check expected and actual results, decisive original browser screenshots per case and failure, passive counts and direct same-run field or document proof. Allow automatic failure captures. Flag comparison values cut off in the case’s screenshots, even if a Snapshot lists them.
     Distinguish no GraphQL traffic, incomplete checks and zero errors. Never add incomplete_ reasons twice. Separate unassigned_ counts and popup or download signals from errors. A popup_blob_seen count cannot prove PDF delivery. Older builds may lack these fields. Never change application verdicts.
 

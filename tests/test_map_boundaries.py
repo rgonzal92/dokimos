@@ -233,10 +233,13 @@ def test_missing_guard(tmp_path: Path) -> None:
     cfg = workspace(tmp_path)
     file = tmp_path / "web/Guard.tsx"
     file.write_text("function Glass({row}){if(row.glows){} if(row.password){} }")
-    assert "no effect found" in command(tmp_path, "map", "sync")
+    summary = command(tmp_path, "map", "sync").splitlines()
+    assert [line for line in summary if "no effect found" in line] == [
+        "Note: Source 1 guard with no effect found in 1 file."
+    ]
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
         report = explain(conn, cfg, "row.glows", kind="setting")
-        assert "no effect found" in report and "Guard.tsx" in report
+        assert "Gap: Possible guard, no effect found at web:Guard.tsx" in report
         assert not db.meta(conn, "knowledge:guard:row.password")
         file.write_text("function Glass({row}){if(row.glows)return <Glow/>}")
         sync_repos(conn, cfg.repos)
