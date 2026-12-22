@@ -18,7 +18,17 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 import msgspec
 import pytest
 import pytest_asyncio
-from playwright.async_api import BrowserContext, Error, Locator, Page, Route, async_playwright
+from playwright.async_api import (
+    Browser as PlaywrightBrowser,
+)
+from playwright.async_api import (
+    BrowserContext,
+    Error,
+    Locator,
+    Page,
+    Route,
+    async_playwright,
+)
 
 from diagnostics import record
 from dokimos.browser import auth, locators
@@ -42,7 +52,12 @@ HOME = Step("goto", "/items/1")
 class Harness:
     """Thin test driver over public Browser.execute(Act | Snapshot | Reset)."""
 
-    def __init__(self, database: Path, cfg: WorkspaceConfig) -> None:
+    def __init__(
+        self,
+        database: Path,
+        cfg: WorkspaceConfig,
+        shared_browser: PlaywrightBrowser | None = None,
+    ) -> None:
         self.cfg = cfg
         self.context: BrowserContext | None = None
         self._conn: sqlite3.Connection | None = None
@@ -56,10 +71,24 @@ class Harness:
         ) -> AsyncIterator[BrowserContext]:
             if self.on_launch:
                 self.on_launch(path)
+            opts = auth.launch_options(c, headless=headless)
+            if (
+                shared_browser is not None
+                and not path
+                and headless
+                and c.browser.executable_path == self.cfg.browser.executable_path
+                and c.browser.channel == self.cfg.browser.channel
+            ):
+                async with await shared_browser.new_context(viewport=opts["viewport"]) as ctx:
+                    self.context = ctx
+                    try:
+                        yield ctx
+                    finally:
+                        if self.context is ctx:
+                            self.context = None
+                return
             async with async_playwright() as pw:
-                async with await pw.chromium.launch_persistent_context(
-                    path, **auth.launch_options(c, headless=headless)
-                ) as ctx:
+                async with await pw.chromium.launch_persistent_context(path, **opts) as ctx:
                     self.context = ctx
                     try:
                         yield ctx
@@ -153,11 +182,16 @@ async def browser(tmp_path_factory: pytest.TempPathFactory) -> AsyncIterator[Har
                 f'[browser]\nexecutable_path="{system_browser()}"\n'
             )
             cfg = load_config()
-            harness = Harness(Path(".dokimos/state.db"), cfg)
-            try:
-                yield harness
-            finally:
-                await harness.close()
+            async with async_playwright() as pw:
+                chromium = await pw.chromium.launch(executable_path=system_browser(), headless=True)
+                try:
+                    harness = Harness(Path(".dokimos/state.db"), cfg, chromium)
+                    try:
+                        yield harness
+                    finally:
+                        await harness.close()
+                finally:
+                    await chromium.close()
 
 
 @pytest.fixture(scope="module")

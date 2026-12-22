@@ -41,39 +41,54 @@ def pytest_runtest_logreport(report: pytest.TestReport) -> None:
 
 
 # Approximate setup + call + teardown in tenths of a second from pytest --durations=0.
-# A typical new case takes 0.8s. Keep parametrizations together and charge for each one.
+# A typical new case takes 0.4s. Keep parametrizations together and charge for each one.
+DEFAULT_COST = 4
 COST = {
-    "test_field_fast_change_and_timeout": 56,
-    "test_counted_button": 53,
+    "test_live_session": 65,
+    "test_field_fast_change_and_timeout": 52,
+    "test_counted_button": 50,
     "test_expiration_and_reset": 48,
-    "test_field_group_states": 46,
-    "test_live_session": 39,
-    "test_stale_wait_and_mount": 33,
-    "test_requests_outlive_batch": 29,
-    "test_field_401_before_and_during_observation": 27,
-    "test_report_cannot_capture_field_state": 26,
-    "test_field_observation": 25,
-    "test_pending_popup_stops_export": 25,
-    "test_active_workspace": 24,
-    "test_reset_verified_first": 23,
-    "test_saved_close_cross_site_burst_and_drain_cancel": 23,
-    "test_frame_diagnostics": 21,
+    "test_act_inline_snapshot_and_live_refs": 44,
+    "test_field_group_states": 43,
+    "test_saved_close_cross_site_burst_and_drain_cancel": 33,
+    "test_requests_outlive_batch": 26,
+    "test_stale_wait_and_mount": 25,
+    "test_field_401_before_and_during_observation": 24,
+    "test_active_workspace": 23,
+    "test_report_cannot_capture_field_state": 23,
+    "test_unlisted_field_or_frame_allows_fresh_read": 23,
+    "test_field_observation": 22,
+    "test_pending_popup_stops_export": 22,
+    "test_slow_mount_seed": 20,
     "test_cancel_during_saved_close": 19,
-    "test_popup_reset_saved_profile": 17,
-    "test_approval_in_nested_frame": 15,
-    "test_nested_frame_requires_clear_unique_ancestors": 11,
-    "test_ui_check_requires_the_whole_framed_identity": 11,
-    "test_ambiguous_then_missing_label": 10,
-    "test_role_is_required_even_when_source_only_knows_the_id": 10,
-    "test_changed_during_action": 6,
-    "test_source_without_frame_rejects_conflicting_page": 6,
-    "test_error_details_keep_only_status_and_endpoint_identity": 6,
+    "test_a_cancelled_entry_keeps_the_record_locked": 17,
+    "test_reset_verified_first": 17,
+    "test_popup_reset_saved_profile": 16,
+    "test_pending_reset_summary": 15,
+    "test_frame_diagnostics": 13,
+    "test_fresh_scoped_wait_after_wrong_frame_timeout": 12,
+    "test_graded_scope": 12,
+    "test_saved_reset_rechecks_profile_permissions": 12,
+    "test_readiness_before_dependent_action": 11,
+    "test_saved_reset_keeps_session_sign_in_and_discards_drafts": 11,
+    "test_saved_tab_crash_releases_profile": 11,
+    "test_heal_frame_and_replay": 10,
+    "test_wait_for_the_agency_name_outlasts_a_temporary_no_access_label": 10,
+    "test_approval_in_nested_frame": 9,
+    "test_child_startup_stays_with_navigation": 9,
+    "test_shared_finding": 9,
+    "test_refused_write_allows_a_read_only_attempt": 8,
+    "test_a_recycled_row_is_refused_even_when_only_a_field_differs": 2,
+    "test_a_row_re_sorted_by_its_own_entry_never_sends_another_record": 2,
+    "test_cold_rejection_consumes_batch_without_launch": 1,
     "test_expiry_and_http_counts": 1,
+    "test_generation_limit_and_filter_clipping": 1,
+    "test_observation_batches": 1,
 }
 
 
 def _members(groups: tuple[str, ...], group: str, names: list[str]) -> set[str]:
-    costs = {name: COST.get(name, 8) * n for name, n in Counter(names).items()}
+    costs = {name: COST.get(name, DEFAULT_COST) * n for name, n in Counter(names).items()}
     if group not in groups or len(costs) < len(groups) or COST.keys() - costs.keys():
         raise pytest.UsageError("Unknown browser group, empty worker or stale test timing")
     totals = dict.fromkeys(groups, 0)
