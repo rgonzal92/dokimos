@@ -1,32 +1,22 @@
-"""Private SQLite graph, bounded traversal, and candidate discovery inside the Source Map store."""
+"""Bounded, read-only graph of the saved code links, shared by Trace, navigation seeding and Impact."""
 
-import heapq
 import posixpath
 import re
 import sqlite3
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Iterator
-from collections.abc import Set as AbstractSet
-from typing import Literal
+from collections.abc import Callable, Iterable
+from typing import Any, Literal
 
 import msgspec
 
-from dokimos.core.config import WorkspaceConfig
-from dokimos.core.endpoints import OPTIONAL_PARAMETER, declared_page_route
 from dokimos.core.endpoints import matches as endpoint_matches
 from dokimos.core.models import Effect, Symbol, package_import
-from dokimos.core.sanitize import shown
 from dokimos.store import db
-from dokimos.store import navigation as nav
-from dokimos.store.codemap_store import _base, _evidence, _queries, _sources
+from dokimos.store.codemap_store import _base
 
-type StatusFlag = Literal["offline", "stale", "withheld", "ambiguous", "competing", "conflict"]
-type GapTier = Literal[0, 1, 2]
-type IssueTag = tuple[str, GapTier, StatusFlag | None]
-
-FOCUS = {"fragment", "component", "store", "operation", "symbol", "function"}
 EXCLUDED = {"guard", "query_param", "storage_key", "flag", "unresolved"}
-_UNLINKED_JSON = msgspec.json.encode(sorted(EXCLUDED | _base.SEARCH_ONLY_KINDS)).decode()
+# Bind as `kind NOT IN (SELECT value FROM json_each(?))`.
+UNLINKED_JSON = msgspec.json.encode(sorted(EXCLUDED | _base.SEARCH_ONLY_KINDS)).decode()
 _NON_EDGE = "e.kind NOT IN ('guard','flag','storage_key','query_param','import','inner')"
 _WALK = (
     "WITH RECURSIVE walk(id) AS (SELECT value FROM json_each(?) "
@@ -52,10 +42,6 @@ VARIANTS = {
     "deleting": "delete",
     "submitting": "submit",
 }
-_REV_VARIANTS: dict[str, tuple[str, ...]] = {}
-for _variant, _stem in VARIANTS.items():
-    _REV_VARIANTS[_stem] = (*_REV_VARIANTS.get(_stem, ()), _variant)
-_STR_LIST_DECODER = msgspec.json.Decoder(list[str])
 
 
 class Partial(Exception):
@@ -78,19 +64,8 @@ class Node(msgspec.Struct):
         return f"{self.repo}:{self.path}:{self.item.line}"
 
 
-def classify_saved_issue(message: str, failed_aliases: dict[str, set[str]]) -> IssueTag:
-    if message in failed_aliases or message.startswith("configured alias unresolved"):
-        return message, 1, None
-    if message == "unsupported project config" or message.startswith("wrapped component"):
-        return message, 1, None
-    if message == "ambiguous project":
-        return message, 1, "ambiguous"
-    if message in {"ambiguous document", "endpoint method ambiguous"}:
-        return message, 2, "ambiguous"
-    return message, 2, None
-
-
 _ALIASED_KINDS = frozenset("api resolver handler consumer validator operation fragment".split())
+_METHOD = "endpoint method ambiguous"
 _CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[A-Za-z])(?=\d)")
 _WORDS = re.compile(r"[^\W_]+")
 
@@ -108,20 +83,12 @@ def words(value: str) -> set[str]:
     return {singular(w) for w in _WORDS.findall(value.casefold())}
 
 
-def route_pattern(path: str) -> str:
-    plain = OPTIONAL_PARAMETER.sub(r"\1!", path)
-    if not re.fullmatch(r"/(?!/)[^?\\\s\x00-\x1f\x7f]{0,511}", plain):
-        raise ValueError("Expected a local pattern")
-    return path
+class _Targets(msgspec.Struct):
+    """The saved links of one definition, by link kind and by lowercase target name."""
 
-
-def compatible_route(a: str, b: str) -> bool:
-    left = a.split("/")
-    right = b.split("/")
-    return len(left) == len(right) and all(
-        x == y or x and y and (x.startswith(":") or y.startswith(":"))
-        for x, y in zip(left, right, strict=True)
-    )
+    links: dict[str, set[int]]
+    named: dict[tuple[str, str], set[int]]
+    unknown: dict[str, set[int]]
 
 
 class SourceGraph:
@@ -152,8 +119,7 @@ class SourceGraph:
         self.tentative: set[tuple[int, str, int]] = set()
         self.alternatives: dict[int, set[int]] = defaultdict(set)
         self.wrapped: dict[int, set[tuple[str, str]]] = defaultdict(set)
-        self._guards: dict[int, dict[str, int]] = {}
-        self.unmatched: dict[int, set[IssueTag]] = defaultdict(set)
+        self.unmatched: dict[int, set[str]] = defaultdict(set)
 
     def get(self, keys: Iterable[int], *, headers: bool = False) -> None:
         """Resolve sibling names without decoding their effects. Upgrade headers on demand."""
@@ -167,7 +133,7 @@ class SourceGraph:
         if not headers and total > self.max_nodes:
             raise Partial(f"nodes {total} > {self.max_nodes}")
         self.check()
-        for idx, repo, path, kind, name, line, size, data, methods in self._conn.execute(
+        for row in self._conn.execute(
             """
             SELECT node_id,repo_id,rel_path,kind,name,line,length(attrs),
               CASE WHEN length(attrs)<=? AND attrs<>'' THEN
@@ -180,27 +146,7 @@ class SourceGraph:
             FROM code_nodes WHERE node_id IN (SELECT value FROM json_each(?))""",
             (_base.MAX_SUMMARY, headers, headers, _base.MAX_SUMMARY, _base.ids(missing)),
         ):
-            if kind in EXCLUDED:
-                raise ValueError("Invalid node")
-            if not data:
-                item = Symbol(kind, name, line or 1, ambiguous=True)
-                # These two extractor aliases are determined entirely by the header.
-                if kind in {"symbol", "store"} and name.startswith("use"):
-                    item.aliases.append(name[3:])
-                elif kind == "operation":
-                    item.aliases.append(name + "Document")
-                self.unavailable[idx] = (
-                    f"oversized summary {size} > {_base.MAX_SUMMARY} chars" if size else "missing summary"
-                )
-            elif headers:
-                item = Symbol(kind, name, line or 1, aliases=msgspec.json.decode(data, type=list[str]))
-                if methods:
-                    item.effects = msgspec.json.decode(methods, type=list[Effect])
-            else:
-                item = msgspec.json.decode(data, type=Symbol)
-                if (item.name, item.kind) != (name, kind):
-                    raise ValueError("Invalid node")
-            self.nodes[idx] = Node(idx, repo, path, item)
+            self.nodes[row[0]] = self._decode(row, headers)
             if len(self.nodes) % 128 == 0:
                 self.check()
         if missing - self.nodes.keys():
@@ -210,6 +156,30 @@ class SourceGraph:
         else:
             self.headers.difference_update(missing)
         self.check()
+
+    def _decode(self, row: Iterable[Any], headers: bool) -> Node:
+        idx, repo, path, kind, name, line, size, data, methods = row
+        if kind in EXCLUDED:
+            raise ValueError("Invalid node")
+        if not data:
+            item = Symbol(kind, name, line or 1, ambiguous=True)
+            # These two extractor aliases are determined entirely by the header.
+            if kind in {"symbol", "store"} and name.startswith("use"):
+                item.aliases.append(name[3:])
+            elif kind == "operation":
+                item.aliases.append(name + "Document")
+            self.unavailable[idx] = (
+                f"oversized summary {size} > {_base.MAX_SUMMARY} chars" if size else "missing summary"
+            )
+        elif headers:
+            item = Symbol(kind, name, line or 1, aliases=msgspec.json.decode(data, type=list[str]))
+            if methods:
+                item.effects = msgspec.json.decode(methods, type=list[Effect])
+        else:
+            item = msgspec.json.decode(data, type=Symbol)
+            if (item.name, item.kind) != (name, kind):
+                raise ValueError("Invalid node")
+        return Node(idx, repo, path, item)
 
     def neighbors(self, keys: set[int], fast: bool) -> None:
         sources = keys - self.loaded
@@ -225,6 +195,28 @@ class SourceGraph:
                     (_base.ids(sources),),
                 )
             )
+        raw = self._saved_links(sources)
+        self.get((d for group in raw.values() for dests in group.values() for d in dests), headers=True)
+        metadata = _base.load_links(self._conn, sources)
+        for src in sources:
+            self.check()
+            if src in self.unavailable:
+                # Raw links are leads only. Never propagate a caller guard through this record.
+                self.contested.add(src)
+                links = [(kind, dst) for kind, targets in raw[src].items() for dst in sorted(targets)]
+                self.tentative.update((src, kind, dst) for kind, dst in links)
+            elif src in self.jumps:
+                links = [("call", self.jumps[src])]
+            else:
+                chosen = self._bind(src, raw[src], metadata.get(src) or _base.Links())
+                links = sorted(chosen, key=lambda pair: (self.nodes[pair[1]].key, pair[0]))
+            for kind, dst in links:
+                self.out[src].append((kind, dst))
+                self.parents[dst].append((kind, src))
+        self.loaded.update(sources)
+        self.check()
+
+    def _saved_links(self, sources: set[int]) -> dict[int, dict[str, set[int]]]:
         raw: dict[int, dict[str, set[int]]] = defaultdict(lambda: defaultdict(set))
         remaining = max(0, self.max_links + 1 - self.link_count)
         for src, dst, kind in self._conn.execute(
@@ -238,129 +230,115 @@ class SourceGraph:
             if self.link_count > self.max_links:
                 raise Partial(f"links {self.link_count} > {self.max_links}")
             raw[src][kind].add(self.jumps.get(src, dst))
-        self.get((d for group in raw.values() for dests in group.values() for d in dests), headers=True)
-        metadata = _base.load_links(self._conn, sources)
-        for src in sources:
-            self.check()
-            owner = self.nodes[src]
-            if src in self.jumps and src not in self.unavailable:
-                dest = self.jumps[src]
-                self.out[src].append(("call", dest))
-                self.parents[dest].append(("call", src))
-                continue
-            if src in self.unavailable:
-                # Raw links are leads only. Never propagate a caller guard through this record.
-                self.contested.add(src)
-                for kind, targets in raw[src].items():
-                    for dst in sorted(targets):
-                        self.out[src].append((kind, dst))
-                        self.parents[dst].append((kind, src))
-                        self.tentative.add((src, kind, dst))
-                continue
-            facts = metadata.get(src)
-            chosen: set[tuple[str, int]] = set()
-            if facts:
-                owner.readers = facts.readers
-                chosen.update(("reader", i) for i in raw[src].get("reader", ()))
-                for issue in facts.issues:
-                    self.unmatched[src].add(classify_saved_issue(issue, facts.failed_aliases))
-                for dst, (line, wrapper_name) in facts.wrapped.items():
-                    if dst in raw[src].get("render", ()):
-                        loc = f"{self.nodes[dst].repo}:{self.nodes[dst].path}:{line}"
-                        self.wrapped[src].add((_base.wrapper(wrapper_name), loc))
-                if facts.resolvers:
-                    accepted, leads, rejected, unverified = _base.selected(facts, self.unavailable.keys())
-                    chosen.update(("resolver", i) for i in accepted & raw[src]["resolver"])
-                    self.tentative.update((src, "resolver", i) for i in leads)
-                    if unverified:
-                        self.unmatched[src].add((_base.UNVERIFIED, 1, None))
-                        self.alternatives[src].update(rejected & raw[src]["resolver"])
-                    if any(not group for group in facts.resolvers.values()):
-                        self.unmatched[src].add(("unresolved resolver", 2, None))
-            chosen.update(("fragment", i) for i in raw[src].get("fragment", ()))
-            unknown_aliases: dict[str, set[int]] = defaultdict(set)
-            by_name: dict[tuple[str, str], set[int]] = defaultdict(set)
-            for edge, targets in raw[src].items():
-                for dst in targets:
-                    item = self.nodes[dst].item
-                    if dst in self.unavailable and item.kind in _ALIASED_KINDS:
-                        unknown_aliases[edge].add(dst)
-                    simple = item.kind in {"component", "function", "symbol"}
-                    names = (item.name,) if simple else (item.name, *item.aliases)
-                    for alias in names:
-                        by_name[edge, alias.lower()].add(dst)
-            for kind, target in set(owner.item.refs):
-                if kind == "resolver" and facts and facts.resolvers:
-                    continue
-                if kind in EXCLUDED or kind in {"import", "inner"}:
-                    continue
-                self.check()
-                if kind == "api":
-                    candidates = {
-                        i
-                        for i in raw[src].get("api", ())
-                        if endpoint_matches(self.nodes[i].item.name, target)
-                    }
-                else:
-                    candidates = self.resolve(owner, target, by_name[kind, target.rpartition("#")[2].lower()])
-                # Endpoint aliases are action names and cannot match URL paths.
-                if kind in unknown_aliases and not (kind == "api" and target.startswith("/")):
-                    uncertain = self.scoped(owner, target, unknown_aliases[kind] - candidates)
-                    if uncertain:
-                        self.alternatives[src].update(uncertain | candidates)
-                        continue
-                # Keep legacy workspace imports in the map. Unmatched library tags add no application gap.
-                if kind == "render" and not candidates and package_import(target):
-                    continue
-                if kind == "api":
-                    verbs = {
-                        e.value for e in owner.item.effects if e.action == "requests" and e.subject == target
-                    }
-                    if candidates & self.unavailable.keys():
-                        self.alternatives[src].update(candidates)
-                        self.unmatched[src].add(("endpoint method ambiguous", 2, "ambiguous"))
-                        continue
-                    if "?" in verbs or not verbs:
-                        self.unmatched[src].add(("endpoint method ambiguous", 2, "ambiguous"))
-                    else:
-                        selected = set()
-                        for i in candidates:
-                            endpoints = {e.value for e in self.nodes[i].item.effects if e.action == "handles"}
-                            if len(endpoints) == 1 and endpoints <= verbs:
-                                selected.add(i)
-                            elif len(endpoints) > 1 or not endpoints:
-                                self.unmatched[src].add(("endpoint method ambiguous", 2, "ambiguous"))
-                        candidates = selected
-                if kind in {"render", "event", "call", "operation"} and not target.startswith("."):
-                    if "#" in target:
-                        self.unmatched[src].add(("unverified module or member " + kind, 2, None))
-                    for dst in candidates:
-                        if (
-                            "#" in target
-                            or self.nodes[dst].path != owner.path
-                            or self.nodes[dst].repo != owner.repo
-                        ):
-                            self.tentative.add((src, kind, dst))
-                if len(candidates) > 1 and kind != "api":
-                    if kind == "render":
-                        self.contested.add(src)
-                    self.unmatched[src].add(("ambiguous " + kind, 2, "ambiguous"))
-                    self.alternatives[src].update(candidates)
-                    continue
-                if not candidates and kind in {"render", "api", "operation", "store", "event", "call"}:
-                    self.unmatched[src].add(("unresolved " + kind, 2, None))
-                for dst in candidates:
-                    chosen.add((kind, dst))
-            for kind, dst in sorted(chosen, key=lambda pair: (self.nodes[pair[1]].key, pair[0])):
-                self.out[src].append((kind, dst))
-                self.parents[dst].append((kind, src))
-            if owner.item.ambiguous:
-                self.contested.add(src)
-                self.unmatched[src].add(("merged declarations", 2, None))
-        self.loaded.update(sources)
-        self.check()
+        return raw
 
-    def resolve(self, owner: Node, ref: str, targets: set[int]) -> set[int]:
+    def _bind(self, src: int, links: dict[str, set[int]], facts: _base.Links) -> set[tuple[str, int]]:
+        """Choose the saved links that the definition's own references support."""
+        owner = self.nodes[src]
+        chosen = self._recorded(src, links, facts)
+        chosen.update(("fragment", i) for i in links.get("fragment", ()))
+        targets = self._targets(links)
+        for kind, ref in set(owner.item.refs):
+            if kind in EXCLUDED or kind in {"import", "inner"} or kind == "resolver" and facts.resolvers:
+                continue
+            self.check()
+            chosen.update((kind, dst) for dst in self._referenced(owner, kind, ref, targets))
+        if owner.item.ambiguous:
+            self.contested.add(src)
+            self.unmatched[src].add("merged declarations")
+        return chosen
+
+    def _recorded(self, src: int, links: dict[str, set[int]], facts: _base.Links) -> set[tuple[str, int]]:
+        """Use the bindings and issues that linking saved for this definition."""
+        self.nodes[src].readers = facts.readers
+        chosen = {("reader", i) for i in links.get("reader", ())}
+        self.unmatched[src].update(facts.issues)
+        for dst, (line, wrapper_name) in facts.wrapped.items():
+            if dst in links.get("render", ()):
+                loc = f"{self.nodes[dst].repo}:{self.nodes[dst].path}:{line}"
+                self.wrapped[src].add((_base.wrapper(wrapper_name), loc))
+        if facts.resolvers:
+            saved = links.get("resolver", set())
+            accepted, leads, rejected, unverified = _base.selected(facts, self.unavailable.keys())
+            chosen.update(("resolver", i) for i in accepted & saved)
+            self.tentative.update((src, "resolver", i) for i in leads)
+            if unverified:
+                self.unmatched[src].add(_base.UNVERIFIED)
+                self.alternatives[src].update(rejected & saved)
+            if not all(facts.resolvers.values()):
+                self.unmatched[src].add("unresolved resolver")
+        return chosen
+
+    def _targets(self, links: dict[str, set[int]]) -> _Targets:
+        found = _Targets(links, defaultdict(set), defaultdict(set))
+        for kind, targets in links.items():
+            for dst in targets:
+                item = self.nodes[dst].item
+                if dst in self.unavailable and item.kind in _ALIASED_KINDS:
+                    found.unknown[kind].add(dst)
+                simple = item.kind in {"component", "function", "symbol"}
+                for alias in (item.name,) if simple else (item.name, *item.aliases):
+                    found.named[kind, alias.lower()].add(dst)
+        return found
+
+    def _referenced(self, owner: Node, kind: str, ref: str, targets: _Targets) -> set[int]:
+        """Return the definitions one reference reaches, and note why it reaches none or too many."""
+        if kind == "api":
+            saved = targets.links.get("api", ())
+            candidates = {i for i in saved if endpoint_matches(self.nodes[i].item.name, ref)}
+        else:
+            candidates = self._resolve(owner, ref, targets.named[kind, ref.rpartition("#")[2].lower()])
+        # Endpoint aliases are action names and cannot match URL paths.
+        if kind in targets.unknown and not (kind == "api" and ref.startswith("/")):
+            if uncertain := self._scoped(owner, ref, targets.unknown[kind] - candidates):
+                self.alternatives[owner.id].update(uncertain | candidates)
+                return set()
+        # Keep legacy workspace imports in the map. Unmatched library tags add no application gap.
+        if kind == "render" and not candidates and package_import(ref):
+            return set()
+        if kind == "api":
+            return self._methods(owner, ref, candidates)
+        if kind in {"render", "event", "call", "operation"} and not ref.startswith("."):
+            self._mark_name_only(owner, kind, ref, candidates)
+        if len(candidates) > 1:
+            if kind == "render":
+                self.contested.add(owner.id)
+            self.unmatched[owner.id].add("ambiguous " + kind)
+            self.alternatives[owner.id].update(candidates)
+            return set()
+        if not candidates and kind in {"render", "operation", "store", "event", "call"}:
+            self.unmatched[owner.id].add("unresolved " + kind)
+        return candidates
+
+    def _methods(self, owner: Node, path: str, candidates: set[int]) -> set[int]:
+        """Keep the endpoints whose only HTTP method is one that the request uses."""
+        if candidates & self.unavailable.keys():
+            self.alternatives[owner.id].update(candidates)
+            self.unmatched[owner.id].add(_METHOD)
+            return set()
+        verbs = {e.value for e in owner.item.effects if e.action == "requests" and e.subject == path}
+        if "?" in verbs or not verbs:
+            self.unmatched[owner.id].add(_METHOD)
+        else:
+            handled = {
+                i: {e.value for e in self.nodes[i].item.effects if e.action == "handles"} for i in candidates
+            }
+            if any(len(methods) != 1 for methods in handled.values()):
+                self.unmatched[owner.id].add(_METHOD)
+            candidates = {i for i, methods in handled.items() if len(methods) == 1 and methods <= verbs}
+        if not candidates:
+            self.unmatched[owner.id].add("unresolved api")
+        return candidates
+
+    def _mark_name_only(self, owner: Node, kind: str, ref: str, candidates: set[int]) -> None:
+        if "#" in ref:
+            self.unmatched[owner.id].add("unverified module or member " + kind)
+        for dst in candidates:
+            node = self.nodes[dst]
+            if "#" in ref or (node.repo, node.path) != (owner.repo, owner.path):
+                self.tentative.add((owner.id, kind, dst))
+
+    def _resolve(self, owner: Node, ref: str, targets: set[int]) -> set[int]:
         name = ref.rpartition("#")[2]
         candidates = {
             idx
@@ -374,9 +352,9 @@ class SourceGraph:
                 for alias in (self.nodes[idx].item.name, *self.nodes[idx].item.aliases)
             )
         }
-        return self.scoped(owner, ref, candidates)
+        return self._scoped(owner, ref, candidates)
 
-    def scoped(self, owner: Node, ref: str, candidates: set[int]) -> set[int]:
+    def _scoped(self, owner: Node, ref: str, candidates: set[int]) -> set[int]:
         def same(p: str) -> set[int]:
             return {i for i in candidates if self.nodes[i].repo == owner.repo and self.nodes[i].path == p}
 
@@ -395,14 +373,6 @@ class SourceGraph:
                 and posixpath.splitext(self.nodes[i].path)[0] in {base, base + "/index"}
             }
         return (same(owner.path) or candidates) if not module else candidates
-
-    def guard_lines(self, node_id: int) -> dict[str, int]:
-        """Saved condition text and source line of each `if` inside one definition."""
-        sql = """SELECT n.name, min(n.line) FROM code_edges e JOIN code_nodes n ON n.node_id=e.dst
-            WHERE e.src=? AND e.kind='guard' GROUP BY n.name"""
-        if node_id not in self._guards:
-            self._guards[node_id] = dict(self._conn.execute(sql, (node_id,)))
-        return self._guards[node_id]
 
     def raw(
         self,
@@ -457,117 +427,6 @@ class SourceGraph:
         self.check()
         return result
 
-    def ancestors_in(
-        self, starts: set[int], allowed: set[int], *, stop_kinds: AbstractSet[str] = frozenset()
-    ) -> set[int]:
-        seen = set(starts)
-        pending = list(seen)
-        for node in pending:
-            if stop_kinds and self.nodes[node].item.kind in stop_kinds:
-                continue
-            for _, parent in self.parents[node]:
-                if parent in allowed and parent not in seen:
-                    seen.add(parent)
-                    pending.append(parent)
-        return seen
-
-    def has_independent_route(self, child: int, excluded: int) -> bool:
-        reachable: set[int] = set()
-        todo = [child]
-        for k in todo:
-            if k == excluded or k in reachable:
-                continue
-            reachable.add(k)
-            todo.extend(n for kind, n in self.parents[k] if kind == "render")
-        return bool(self.roots(reachable))
-
-    def focus_paths(self, root: int, candidates: set[int], probe: set[int]) -> set[int]:
-        """Intersect raw routes and ancestors before loading summaries, then verify bindings."""
-        forward = probe if len(probe) <= 64 else None
-        parents = self.raw("backward", candidates, within=forward)
-        if len(parents) > self.max_nodes:
-            forward = self.raw("forward", {root})
-            if len(forward) > self.max_nodes:
-                raise Partial(f"both directions exceed {self.max_nodes} nodes")
-            parents = self.raw("backward", candidates & forward, within=forward)
-        if root not in parents:
-            return set()
-        path = self.raw("forward", {root}, within=parents)
-        self.neighbors(path, False)
-        return self.bound({root}, path)
-
-    def focus_candidates(self, focus: str, probe: set[int]) -> set[int]:
-        if len(probe) <= 64:
-            self.get(probe, headers=True)
-            options = probe
-        elif "#" in focus:
-            kind, _, key = focus.partition(":")
-            options = self.named(key if kind in FOCUS and ":" in key.partition("#")[0] else focus)
-            self.get(options, headers=True)
-        else:
-            if re.fullmatch(r"[A-Za-z0-9]+", focus):
-                sql = (
-                    "SELECT n.node_id FROM code_fts JOIN code_nodes n ON n.node_id=code_fts.rowid "
-                    "WHERE code_fts MATCH ? AND n.name=? AND n.kind IN "
-                    "('component','store','operation','fragment','symbol','function') LIMIT 101"
-                )
-                rows = self._conn.execute(sql, (f'name:"{focus}"', focus))
-            else:
-                # Punctuation and Unicode names may not produce a searchable token.
-                sql = (
-                    "SELECT node_id FROM code_nodes WHERE name=? AND kind IN "
-                    "('component','store','operation','fragment','symbol','function') LIMIT 101"
-                )
-                rows = self._conn.execute(sql, (focus,))
-            options = {row[0] for row in rows}
-            if len(options) > 100:
-                raise Partial("more than 100 names. Qualify the definition")
-            self.get(options, headers=True)
-        return {
-            i
-            for i in options
-            if (n := self.nodes[i]).item.kind in FOCUS
-            and focus in {n.item.name, n.key, f"{n.item.kind}:{n.key}"}
-        }
-
-    def unresolved_files(self, keys: set[int]) -> list[tuple[str, str]]:
-        if not keys:
-            return []
-        sql = """SELECT DISTINCT w.repo_id,w.rel_path FROM code_nodes n
-            JOIN code_nodes w ON w.repo_id=n.repo_id AND w.rel_path=n.rel_path AND w.kind='unresolved'
-            WHERE n.node_id IN (SELECT value FROM json_each(?)) LIMIT 9"""
-        return [(r, p) for r, p in self._conn.execute(sql, (_base.ids(keys),))]
-
-    def page_memories(self, path: str) -> tuple[list[str], bool]:
-        return nav.page_memories(self._conn, declared_page_route(path))
-
-    def endpoint_lines(
-        self,
-        target: str,
-        add_gap: Callable[[str, GapTier, StatusFlag | None], None],
-        note_unavailable: Callable[[set[int]], None],
-    ) -> list[str]:
-        matched: list[int] = []
-        for idx, name in self._conn.execute(
-            "SELECT node_id,name FROM code_nodes WHERE kind='api' ORDER BY name,repo_id,rel_path,line"
-        ):
-            self.check()
-            if endpoint_matches(name, target):
-                matched.append(idx)
-        self.get(matched)
-        lines: list[str] = []
-        for idx in matched:
-            if len(lines) >= 50:
-                add_gap("partial: additional endpoint matches omitted", 0, None)
-                break
-            endpoint = self.nodes[idx]
-            if idx in self.unavailable:
-                note_unavailable({idx})
-                continue
-            lines.append(_base.api_label(endpoint.item, shown(endpoint.site)))
-            lines.extend(_base.api_callers(self._conn, idx, endpoint.item))
-        return lines
-
     def roots(self, keys: set[int]) -> dict[int, str]:
         routes = {i for i in keys if self.nodes[i].item.kind == "route"}
         if not routes:
@@ -584,10 +443,6 @@ class SourceGraph:
         raw = db.meta(self._conn, "knowledge:setting:" + key)
         return msgspec.json.decode(raw, type=list[tuple[int, str]]) if raw else []
 
-    def guard_sites(self, key: str) -> list[tuple[int, int]]:
-        raw = db.meta(self._conn, "knowledge:guard:" + key)
-        return msgspec.json.decode(raw, type=list[tuple[int, int]]) if raw else []
-
     def named(self, key: str) -> set[int]:
         file, _, name = key.partition("#")
         repo, _, path = file.partition(":")
@@ -596,158 +451,6 @@ class SourceGraph:
             for r in self._conn.execute(
                 "SELECT node_id FROM code_nodes WHERE repo_id=? AND rel_path=? AND name=?"
                 " AND kind NOT IN (SELECT value FROM json_each(?))",
-                (repo, path, name, _UNLINKED_JSON),
+                (repo, path, name, UNLINKED_JSON),
             )
         }
-
-    def find_route(
-        self, path: str, add_gap: Callable[[str, GapTier, StatusFlag | None], None]
-    ) -> tuple[set[int], list[str]]:
-        route_pattern(path)
-        notes: list[str] = []
-        roots = "SELECT DISTINCT node_id FROM pages JOIN page_nodes USING(page_id) WHERE route_pattern"
-        found = {r[0] for r in self._conn.execute(roots + "=? LIMIT 101", (path,))}
-        if found:
-            return found, notes
-        if "#" in path:
-            notes.append("Fragment not mapped separately.")
-            path = path.split("#", 1)[0]
-        normalized = nav.mapped_route(self._conn, path)
-        if normalized is None:
-            return set(), [*notes, nav.AMBIGUOUS_PAGE]
-        candidates = """ IN (SELECT route_pattern FROM route_samples WHERE sample_path=?
-                             UNION ALL SELECT ? UNION ALL SELECT ?) LIMIT 101"""
-        found = {r[0] for r in self._conn.execute(roots + candidates, (path, path, normalized))}
-        if found:
-            return found, notes
-        rows = list(self._conn.execute("SELECT route_pattern FROM pages ORDER BY route_pattern LIMIT 2001"))
-        if len(rows) > 2000:
-            add_gap("partial pattern scan", 2, None)
-        for (p,) in rows:
-            if p == normalized:
-                notes.append("Saved Page without a source root. Effects unknown.")
-            elif compatible_route(p, normalized):
-                notes.append("Possible parameter match " + shown(declared_page_route(p)) + " (separate Page)")
-            elif path.endswith(p) and p != "/":
-                notes.append("Parent unknown " + shown(declared_page_route(p)))
-        return set(), notes
-
-    def search_ids(
-        self,
-        terms: set[str],
-        primary: bool,
-        add_gap: Callable[[str, GapTier, StatusFlag | None], None],
-    ) -> set[int]:
-        query = " OR ".join(f'"{term}"' for term in sorted(terms))
-        cur = self._conn.cursor()
-        cur.row_factory = None
-
-        def components() -> Iterator[tuple[str, str, str, int]]:
-            sql = """SELECT n.node_id, n.repo_id, n.rel_path, n.name
-                     FROM code_fts JOIN code_nodes n ON code_fts.rowid=n.node_id
-                     WHERE code_fts MATCH ? AND n.kind='component'"""
-            for idx, (nid, repo, rel, name) in enumerate(cur.execute(sql, (query,))):
-                if idx & 127 == 0:
-                    self.check()
-                if len(words(name) & terms) >= 2:
-                    yield repo, rel, name, nid
-
-        def definitions() -> Iterator[tuple[bool, int, str, str, str, str, int]]:
-            decode_aliases = _STR_LIST_DECODER.decode
-            sql = """SELECT n.node_id, n.repo_id, n.rel_path, n.kind, n.name,
-                            CASE WHEN instr(n.attrs,'"aliases"')>0 AND length(n.attrs) BETWEEN 1 AND ?
-                                 THEN json_extract(n.attrs,'$.aliases') END
-                     FROM code_fts JOIN code_nodes n ON code_fts.rowid=n.node_id
-                     WHERE code_fts MATCH ?
-                       AND n.kind NOT IN (SELECT value FROM json_each(?))"""
-            for idx, (nid, repo, rel, kind, name, aliases_json) in enumerate(
-                cur.execute(sql, (_base.MAX_SUMMARY, query, _UNLINKED_JSON))
-            ):
-                if idx & 127 == 0:
-                    self.check()
-                cov = len(words(name) & terms)
-                match = cov or (aliases_json and any(words(a) & terms for a in decode_aliases(aliases_json)))
-                yield not match, -cov, repo, rel, kind, name, nid
-
-        if primary:
-            found = [row[-1] for row in heapq.nsmallest(101, components())]
-        else:
-            top = heapq.nsmallest(101, definitions())
-            # File paths are indexed too. Use those hits only when no name or alias matched.
-            use_paths = bool(top and top[0][0])
-            found = [row[-1] for row in top if row[0] == use_paths]
-        if len(found) > 100:
-            add_gap("partial: additional search hits omitted", 0, None)
-        return set(found[:100])
-
-    def control_leads(
-        self, terms: set[str], add_gap: Callable[[str, GapTier, StatusFlag | None], None]
-    ) -> list[str]:
-        needles = [tuple({t, *_REV_VARIANTS.get(t, ())}) for t in terms]
-        rows = self._conn.execute("""SELECT route_pattern,intent,test_id,aria_name FROM pages p
-            CROSS JOIN locator_cache l ON l.page_id=p.page_id ORDER BY route_pattern,intent LIMIT 5001""")
-        result = []
-        all_pages: list[str] | None = None
-        for i, (path, intent, test_id, label) in enumerate(rows):
-            if i == 5000:
-                add_gap("partial control scan", 2, None)
-                break
-            raw = f"{intent} {test_id or ''} {label or ''}"
-            hay = raw.casefold()
-            if not all(any(n in hay for n in group) for group in needles):
-                continue
-            if terms <= words(raw):
-                result.append(shown(declared_page_route(path)) + " Intent Locator, effects unknown")
-                if ":" in path:
-                    if all_pages is None:
-                        sql = "SELECT route_pattern FROM pages ORDER BY route_pattern LIMIT 2000"
-                        all_pages = [r[0] for r in self._conn.execute(sql)]
-                    for other in all_pages:
-                        if other != path and compatible_route(path, other):
-                            result.append(shown(declared_page_route(other)) + " parameter-compatible only")
-            if len(result) >= 5:
-                break
-        return result
-
-    def descend_render(self, root: int, allowed: set[int]) -> set[int]:
-        seen = {root}
-        todo = [root]
-        for k in todo:
-            for kind, target in self.out[k]:
-                if kind == "render" and target in allowed and target not in seen:
-                    seen.add(target)
-                    todo.append(target)
-        return seen
-
-
-class WorkspaceView(msgspec.Struct, frozen=True):
-    graph: SourceGraph
-    entries: list[tuple[_evidence.Entry, str]]
-    gaps: tuple[IssueTag, ...]
-
-
-def read_declarations(
-    conn: sqlite3.Connection, cfg: WorkspaceConfig, env: _evidence.WorkspaceEnv = _evidence.DEFAULT_ENV
-) -> list[tuple[_evidence.Entry, str]]:
-    """The published Evidence Declarations Trace would use, each with its label."""
-    return _evidence.read_entries(conn, cfg, _queries.check_workspace(conn, cfg)[1], env)[0]
-
-
-def open_workspace(
-    conn: sqlite3.Connection,
-    cfg: WorkspaceConfig,
-    *,
-    max_nodes: int,
-    max_links: int,
-    check: Callable[[], None],
-    compress: bool = True,
-    env: _evidence.WorkspaceEnv = _evidence.DEFAULT_ENV,
-) -> WorkspaceView:
-    generation, roots = _queries.check_workspace(conn, cfg)
-    gaps: list[IssueTag] = [(message, 1, "offline") for message in _sources.source_gaps(conn, cfg).values()]
-    entries, entry_gaps = _evidence.read_entries(conn, cfg, roots, env)
-    gaps.extend((g.text, 1 if g.flag == "withheld" else 2, g.flag) for g in entry_gaps)
-    graph = SourceGraph(
-        conn, generation, max_nodes=max_nodes, max_links=max_links, check=check, compress=compress
-    )
-    return WorkspaceView(graph, entries, tuple(gaps))

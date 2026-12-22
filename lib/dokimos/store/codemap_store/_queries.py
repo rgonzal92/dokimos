@@ -64,6 +64,13 @@ def check_workspace(conn: sqlite3.Connection, cfg: WorkspaceConfig) -> tuple[str
     return generation, roots
 
 
+def read_declarations(
+    conn: sqlite3.Connection, cfg: WorkspaceConfig, env: WorkspaceEnv = DEFAULT_ENV
+) -> list[tuple[_evidence.Entry, str]]:
+    """The published Evidence Declarations Trace would use, each with its label."""
+    return _evidence.read_entries(conn, cfg, check_workspace(conn, cfg)[1], env)[0]
+
+
 def propose_evidence(
     conn: sqlite3.Connection, cfg: WorkspaceConfig, file: Path, *, env: WorkspaceEnv = DEFAULT_ENV
 ) -> str:

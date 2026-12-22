@@ -921,11 +921,7 @@ def test_mixed_warning_pages(tmp_path: Path) -> None:
     assert "tsx alias=1 (no local target) last.tsx" in second and "--after" not in second
 
 
-def test_endpoint_lines_batched_get(tmp_path: Path) -> None:
-    from unittest.mock import patch
-
-    from dokimos.store.codemap_store import SourceGraph
-
+def test_endpoint_actions_load_in_one_query(tmp_path: Path) -> None:
     cfg = workspace(tmp_path)
     write(
         tmp_path / "api",
@@ -938,10 +934,14 @@ class OrdersController {
     )
     with closing(db.connect(tmp_path / "state.db")) as conn:
         sync_repos(conn, cfg.repos)
-        with patch.object(SourceGraph, "get", wraps=SourceGraph.get, autospec=True) as getter:
+        statements: list[str] = []
+        conn.set_trace_callback(statements.append)
+        try:
             out = explain(conn, cfg, "/api/orders")
+        finally:
+            conn.set_trace_callback(None)
         assert "GET" in out and "POST" in out
-        assert getter.call_count == 1
+        assert sum("FROM code_nodes WHERE node_id IN" in sql for sql in statements) == 1
 
 
 def test_spindle_overlap(tmp_path: Path) -> None:
