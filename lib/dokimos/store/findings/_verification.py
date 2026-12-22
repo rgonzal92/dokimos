@@ -108,6 +108,7 @@ def verify_finding(
     *,
     env: ReportEnv = DEFAULT_ENV,
 ) -> Verification:
+    """Save only a complete fix. The run can still be recording, so read it again before saving."""
     row = get_finding(conn, key)
     links = [link for link in history(conn, key, -1) if not link.verified] if row else []
     if (
@@ -129,5 +130,7 @@ def verify_finding(
     missing = [route for route in failures if route not in covered]
     if not missing and status in ("OPEN", "REOPENED"):
         status = _record(conn, row, checks, links[0], env)
+        if load_run(run, env=env) != evidence:
+            raise SettingsError("Run Report changed during verification. Run finding verify again.")
     exercised = list(dict.fromkeys(item.proof[-1].route or "" for item in checks))
     return Verification(status, exercised, list(covered), missing)

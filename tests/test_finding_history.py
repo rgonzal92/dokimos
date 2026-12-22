@@ -239,3 +239,13 @@ def test_neither_automation_failure_nor_borrowed_evidence_is_a_finding(tmp_path:
     key = command(tmp_path, *actual).strip()
     assert main(argv=[*actual, "--title", "Other"]) == 1
     assert "Other" not in command(tmp_path, "finding", "show", key)
+
+
+@pytest.mark.parametrize("batch", ["run.1", "b.1.run.1", "000000000001.run.1", ""])
+def test_an_incomplete_batch_id_says_what_to_copy(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], batch: str
+) -> None:
+    assert main(argv=[*failure(1, "/orders"), "--batch", batch]) == 1
+    error = capsys.readouterr().err
+    assert "Copy the full batch ID" in error and "journal" not in error
+    assert "No findings." in command(tmp_path, "finding", "list")

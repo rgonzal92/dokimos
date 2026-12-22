@@ -1,5 +1,6 @@
 """Everything a report reads outside its journal, with real defaults."""
 
+import re
 import secrets
 import stat
 import time
@@ -14,6 +15,7 @@ from dokimos.core.config import WorkspaceConfig, load_config
 from dokimos.core.files import read_allowlist, safe_file
 
 BATCH_PREFIX = "b."
+BATCH_ID = re.compile(r"b\.[0-9a-f]{12}\.(.+)")
 _RUNS = Path(".dokimos/runs")
 
 
