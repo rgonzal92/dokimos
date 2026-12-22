@@ -11,13 +11,15 @@ from urllib.parse import urlsplit
 from ast_grep_py import SgNode, SgRoot
 
 from dokimos.codemap import ts
-from dokimos.codemap._addresses import Constants, Methods
+from dokimos.codemap._addresses import Bindings, Constants, Methods
 from dokimos.codemap._addresses import args as _args
+from dokimos.codemap._addresses import bindings as _bindings
 from dokimos.codemap._addresses import computed as _computed
 from dokimos.codemap._addresses import declared as _constants
 from dokimos.codemap._addresses import destination as _destination
 from dokimos.codemap._addresses import methods as _methods
 from dokimos.codemap._addresses import nodes as _nodes
+from dokimos.codemap._addresses import page_class as _page_class
 from dokimos.codemap._addresses import quoted as _quoted
 from dokimos.codemap._addresses import scope as _scope
 from dokimos.core.files import regular_file
@@ -84,13 +86,22 @@ def analyze(
 
 
 class _Test:
-    def __init__(self, title: str, constants: Constants, imports: Methods, places: dict[int, str], line: int):
+    def __init__(
+        self,
+        title: str,
+        constants: Constants,
+        imports: Methods,
+        places: dict[int, str],
+        line: int,
+        bindings: Bindings,
+    ):
         path = re.search(r"(?:^|[\s=(\"'])(?:~|[A-Za-z]:|\.\.?)?/[^/\s]+/", title)
         self.title = "[withheld]" if path or private(title) else mask(" ".join(title.split()))
         self.line = line
         self.constants = constants
         self.imports = imports
         self.places = places
+        self.bindings = bindings
         self.routes: dict[str, str] = {}
         self.bound: dict[str, tuple[str, Locator]] = {}
         self.seeds: store.Seeds = []
@@ -139,7 +150,9 @@ class _Test:
 
     def record(self, call: SgNode) -> None:
         receiver, method = _callee(call)
-        name, methods = self.imports.get(self.origin(receiver)[0], ("", {}))
+        fn = call.field("function")
+        maker = _page_class(fn.field("object"), self.bindings) if fn else ""
+        name, methods = self.imports.get(maker, ("", {}))
         goto = method == "goto" and self.is_page(receiver)
         label = ""
         if method in methods:
@@ -363,6 +376,7 @@ def extract(root: SgNode, imports: Methods, issues: Issues | None = None) -> tup
     seeds: store.Seeds = []
     skipped = 0
     constants = _constants(root)
+    bindings = _bindings(root)
     calls = root.find_all(kind="call_expression")
     if issues is None:
         issues = defaultdict(Counter)
@@ -372,7 +386,7 @@ def extract(root: SgNode, imports: Methods, issues: Issues | None = None) -> tup
         args = _args(call)
         if args:
             title = _quoted(args[0]) or "[dynamic title]"
-            test = _Test(title, constants, imports, places, call.range().start.line + 1)
+            test = _Test(title, constants, imports, places, call.range().start.line + 1, bindings)
             for setup in setups:
                 test.run(setup)
             test.run(block)

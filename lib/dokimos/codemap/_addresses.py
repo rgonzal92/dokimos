@@ -8,6 +8,16 @@ from dokimos.codemap import ts
 
 type Methods = dict[str, tuple[str, dict[str, str]]]
 type Constants = dict[tuple[SgNode | None, str], SgNode | None]
+type Bindings = dict[tuple[SgNode | None, str], list[SgNode | None]]
+
+_DECLARED = (
+    "variable_declarator",
+    "function_declaration",
+    "class_declaration",
+    "for_in_statement",
+    "assignment_expression",
+    "augmented_assignment_expression",
+)
 
 
 def scope(node: SgNode) -> SgNode | None:
@@ -57,11 +67,88 @@ def declared(root: SgNode) -> Constants:
     return constants
 
 
+def _names(node: SgNode) -> list[str]:
+    return re.findall(r"[\w$]+", node.text())
+
+
+def _parameter(block: SgNode, name: str) -> bool:
+    params = block.field("parameters") or block.field("parameter")
+    return params is not None and name in _names(params)
+
+
+def _held(name: str, node: SgNode, found: Bindings) -> list[SgNode | None] | None:
+    """List the values a name can hold at a node. The result is None when no local code declares it."""
+    for block in [*node.ancestors(), None]:
+        if block and _parameter(block, name):
+            return [None]
+        if (block, name) in found:
+            return found[block, name]
+    return None
+
+
+def bindings(root: SgNode) -> Bindings:
+    """Map each name to the values it can hold in its scope. None marks a value that cannot be read."""
+    found: Bindings = {}
+    writes: list[tuple[str, SgNode, list[SgNode | None]]] = []
+    for node in root.find_all(any=[{"kind": kind} for kind in _DECLARED]):
+        target = node.field("name") or node.field("left")
+        if not target or target.kind() == "member_expression":
+            continue
+        loop = node.kind() == "for_in_statement"
+        value = node.field("value") or node.field("right")
+        values = [value if target.kind() == "identifier" and not loop else None]
+        if node.kind() == "variable_declarator" and not value:
+            values = []
+        parent = node.parent()
+        hoisted = parent and parent.kind() == "variable_declaration"
+        blocks = [*node.ancestors(), None] if hoisted else [node if loop else scope(node)]
+        for name in _names(target):
+            if node.field("left") and not node.field("kind"):
+                writes.append((name, node, values))
+            else:
+                for block in blocks:
+                    found.setdefault((block, name), []).extend([None] if hoisted else values)
+    for name, node, values in writes:
+        if (held := _held(name, node, found)) is not None:
+            held.extend(values)
+    return found
+
+
+def _bare(node: SgNode | None) -> SgNode | None:
+    while node and node.kind() in (
+        "as_expression",
+        "satisfies_expression",
+        "non_null_expression",
+        "parenthesized_expression",
+    ):
+        node = node.child(int(node.kind() == "parenthesized_expression"))
+    return node
+
+
+def _created(node: SgNode | None, found: Bindings) -> str:
+    node = _bare(node)
+    maker = node and (node.field("constructor") or node.field("function"))
+    if not maker or maker.kind() != "identifier" or _held(maker.text(), maker, found) is not None:
+        return ""
+    return maker.text()
+
+
+def page_class(receiver: SgNode | None, found: Bindings) -> str:
+    """Name the import that made a page object. The name is empty when there is none or more than one."""
+    node = _bare(receiver)
+    if not node or node.kind() != "identifier":
+        return _created(node, found)
+    values = _held(node.text(), node, found)
+    if values is None:
+        return node.text()
+    names = {_created(value, found) for value in values}
+    return names.pop() if len(names) == 1 else ""
+
+
 def constant(ident: SgNode, constants: Constants) -> SgNode | None:
     name = ident.text()
     for block in [*ident.ancestors(), None]:
-        params = block and (block.field("parameters") or block.field("parameter"))
-        if params and name in re.findall(r"[\w$]+", params.text()):
+        if block and _parameter(block, name):
             return None
         if (block, name) in constants:
             decl = constants[block, name]

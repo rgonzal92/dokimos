@@ -500,6 +500,8 @@ ITEMS = """
     }
 """
 
+OPEN = "await items.openComputed()"
+
 
 def navigation_gaps(root: Path, body: str, helper: str = ITEMS) -> list[str]:
     from dokimos.surface.map_report import sync_report
@@ -545,6 +547,57 @@ def test_computed_navigation_is_a_gap(tmp_path: Path, steps: str, expected: list
     assert navigation_gaps(tmp_path, spec) == [
         f"Gap: Source 1 computed navigation URL in {gap}." for gap in expected
     ]
+
+
+@pytest.mark.parametrize(
+    ("setup", "steps", "count"),
+    [
+        ("", "await new Screen(page).openComputed()", 1),
+        ("", "let items = new Screen(page); await items.openComputed()", 1),
+        (
+            "",
+            "await test.step('s', async () => { const items = new Screen(page); items.openComputed() })",
+            1,
+        ),
+        ("let items: Screen; test.beforeEach(async ({page}) => { items = new Screen(page) })", OPEN, 1),
+        (
+            "let items; test.beforeEach(async ({page}) => { items = new Screen(page); await items.show() })",
+            OPEN,
+            2,
+        ),
+        (
+            "let items; test.beforeEach(({page}) => { items = new Screen(page) })",
+            f"items = new Other(page); {OPEN}",
+            0,
+        ),
+        ("let items; test.beforeEach(({page}) => { [items] = make(page) })", OPEN, 0),
+        ("const items = new Screen(shared)", f"for (const items of all) {{ {OPEN} }}", 0),
+        ("const items = new Screen(shared)", f"const {{items}} = make(page); {OPEN}", 0),
+        ("const items = new Screen(shared)", f"all.forEach((items) => {{ {OPEN} }})", 0),
+        ("const items = new Screen(shared)", f"if (late) {{ var items = make(page) }} {OPEN}", 0),
+        (
+            "const items = new Screen(shared)",
+            f"let items = pick ? new Screen(page) : new Other(page); {OPEN}",
+            0,
+        ),
+        ("const items = new Screen(shared)", f"items ??= new Other(page); {OPEN}", 0),
+        ("const items = new Screen(shared)", f"for (items of all) {{ }} {OPEN}", 0),
+        ("", "class Screen {} await new Screen(page).openComputed()", 0),
+        ("", f"{{ const items = new Screen(page) }} {OPEN}", 0),
+    ],
+)
+def test_page_objects_behind_other_names(tmp_path: Path, setup: str, steps: str, count: int) -> None:
+    spec = f"""
+    import {{ItemsPage as Screen, OtherPage as Other}} from './ItemsPage'
+    {setup}
+    test('one', async ({{page}}) => {{ {steps} }})
+    test('two', async ({{page}}) => {{ await page.getByTestId('a').click() }})
+    """
+    helper = ITEMS.replace(
+        "async open()", "async show() { await this.page.goto(computeUrl()) }\n async open()"
+    )
+    helper += helper.replace("FIXED", "OTHER").replace("ItemsPage", "OtherPage")
+    assert sum(int(gap[-2]) for gap in navigation_gaps(tmp_path, spec, helper)) == count
 
 
 def test_shared_setup_navigation_counts_once(tmp_path: Path) -> None:
