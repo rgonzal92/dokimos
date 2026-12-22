@@ -9,12 +9,14 @@ from pathlib import Path
 from blake3 import blake3
 
 from dokimos.codemap import ts
+from dokimos.core import SettingsError
 from dokimos.core.files import regular_file
 from dokimos.store.codemap_store import MapChanged
 
 ALWAYS_SKIP = frozenset({".git", ".dokimos", "node_modules"})
 BUILD_SKIP = frozenset({"dist", "build", "bin", "obj", ".venv"})
 BUILD_ENTRIES = 10_000
+_SOURCE_BYTES = 32 * 1024 * 1024
 
 
 def read_bytes(file: Path, listed_info: os.stat_result | None = None) -> bytes:
@@ -25,9 +27,11 @@ def read_bytes(file: Path, listed_info: os.stat_result | None = None) -> bytes:
                 info.st_size != listed_info.st_size or not os.path.samestat(info, listed_info)
             ):
                 raise ValueError
-            data = stream.read(info.st_size + 1)
+            data = stream.read(info.st_size + 1) if info.st_size <= _SOURCE_BYTES else None
     except (OSError, ValueError) as exc:
         raise MapChanged("Map inputs changed") from exc
+    if data is None:
+        raise SettingsError("A source file exceeds 32 MiB. Split or exclude it before syncing again.")
     if len(data) != info.st_size:
         raise MapChanged("Map inputs changed")
     return data
