@@ -25,9 +25,9 @@ For clipped proof repeat the same citation with its next page number.
 For omitted Gap groups repeat the same find or trace with the printed
 `--gaps` value before `--`. Keep the original arguments. Never combine it
 with citation paging. Restart if the saved results changed. Report incomplete
-traversal separately. If a partial answer names a time, node or link limit,
-repeat find or trace once with `--timeout 5 --max-nodes 50000` before `--`
-(`timeout` and `max_nodes` in `map_query`). Repeat any limits printed after a
+traversal separately. At a time, node or link limit follow
+that guide's single retry. The launcher takes `--timeout` and `--max-nodes`
+before `--`. Repeat any limits printed after a
 `--gaps` or `--page` value. For saved counts only use the same launcher with
 `map unresolved --source N` where N is the one-based configuration position.
 On explicit request add `--files` and optionally `--reason "no local target"` or another exact label.
