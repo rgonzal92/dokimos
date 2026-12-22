@@ -159,5 +159,3 @@ Code written before these standards that breaks them, to fix in later work:
 
 - Every entry in `tests/size_baseline.json` is over a size limit (rule 6).
   Shrink an entry when you touch it.
-- `store/codemap_store/__init__.py` holds 1,581 lines of logic in a package
-  interface (rule 1).

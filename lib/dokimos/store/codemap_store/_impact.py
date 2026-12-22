@@ -10,16 +10,15 @@ from dokimos.core.endpoints import declared_page_route
 from dokimos.core.endpoints import matches as endpoint_matches
 from dokimos.core.models import Symbol
 from dokimos.core.sanitize import access_check, describe_effect, describe_rule, operation_kind, shown
-from dokimos.store import codemap_store as store
 from dokimos.store import db, navigation
+from dokimos.store.codemap_store import _base, _pages
 from dokimos.store.codemap_store import _impact_edges as edges
-from dokimos.store.codemap_store import _pages
 from dokimos.store.codemap_store._evidence import Entry
 
 _WIDE_LIMIT = 1000
 _DIRECT_MAX_HOPS = 16
 _DIRECT_NODE_LIMIT = 8000
-# Each takes the summary limit and store._SEARCH_ONLY_JSON first.
+# Each takes the summary limit and _base.SEARCH_ONLY_JSON first.
 _MATCH_ALL_SQL = (
     "SELECT node_id,kind,name,repo_id,rel_path,line,"
     "CASE WHEN kind='resolver' THEN coalesce(length(attrs),0) NOT BETWEEN 1 AND ? END "
@@ -76,7 +75,7 @@ class _ImpactRun:
         self.graph, self.renders = (defaultdict[int, list[int]](list) for _ in range(2))
 
     def matching_names(self) -> list[tuple[int, str, str, str, str, int, int | None]]:
-        params = (store._MAX_SUMMARY, store._SEARCH_ONLY_JSON)
+        params = (_base.MAX_SUMMARY, _base.SEARCH_ONLY_JSON)
         if all(s.isascii() for s in self.targets_lower):
             names = msgspec.json.encode(sorted(self.targets_lower)).decode()
             rows = self.cur.execute(_MATCH_NAME_SQL, (*params, names)).fetchall()
@@ -108,21 +107,19 @@ class _ImpactRun:
             matched_rows.extend(
                 self.cur.execute(
                     _MATCH_PATH_SQL,
-                    (store._MAX_SUMMARY, store._SEARCH_ONLY_JSON, msgspec.json.encode(plain_paths).decode()),
+                    (_base.MAX_SUMMARY, _base.SEARCH_ONLY_JSON, msgspec.json.encode(plain_paths).decode()),
                 )
             )
         for repo, rel in repo_paths:
             matched_rows.extend(
-                self.cur.execute(
-                    _MATCH_REPO_PATH_SQL, (store._MAX_SUMMARY, store._SEARCH_ONLY_JSON, repo, rel)
-                )
+                self.cur.execute(_MATCH_REPO_PATH_SQL, (_base.MAX_SUMMARY, _base.SEARCH_ONLY_JSON, repo, rel))
             )
         if slash_targets := [x for x in self.targets if x.startswith("/")]:
             for node, name, prefix in self.cur.execute(
                 """SELECT node_id,name,
                    CASE WHEN length(attrs) BETWEEN 1 AND ? THEN json_extract(attrs,'$.owner') END
                    FROM code_nodes WHERE kind='api'""",
-                (store._MAX_SUMMARY,),
+                (_base.MAX_SUMMARY,),
             ):
                 if any(
                     endpoint_matches(name, x) or prefix and endpoint_matches(prefix, x) for x in slash_targets
@@ -155,14 +152,14 @@ class _ImpactRun:
                 "SELECT node_id,kind,name,"
                 "CASE WHEN kind='resolver' THEN coalesce(length(attrs),0) NOT BETWEEN 1 AND ? END "
                 "FROM code_nodes WHERE kind NOT IN (SELECT value FROM json_each(?))",
-                (store._MAX_SUMMARY, store._SEARCH_ONLY_JSON),
+                (_base.MAX_SUMMARY, _base.SEARCH_ONLY_JSON),
             )
         elif missing := node_ids - self.labels.keys():
             rows = self.cur.execute(
                 """SELECT node_id,kind,name,
                    CASE WHEN kind='resolver' THEN coalesce(length(attrs),0) NOT BETWEEN 1 AND ? END
                    FROM code_nodes WHERE node_id IN (SELECT value FROM json_each(?))""",
-                (store._MAX_SUMMARY, store._ids(missing)),
+                (_base.MAX_SUMMARY, _base.ids(missing)),
             )
         else:
             return
@@ -175,11 +172,11 @@ class _ImpactRun:
                       CASE WHEN (? OR kind IN ('api','route','function')) AND length(attrs) BETWEEN 1 AND ?
                            THEN attrs END FROM code_nodes
             WHERE node_id IN (SELECT value FROM json_each(?)) ORDER BY node_id""",
-            (details, store._MAX_SUMMARY, store._ids(nodes - self.nodes.keys())),
+            (details, _base.MAX_SUMMARY, _base.ids(nodes - self.nodes.keys())),
         ):
             self.nodes[node] = _pages.ImpactNode(kind, name, f"{repo}:{path}", line)
             if attrs:
-                self.symbols[node] = store._SYM_DECODER.decode(attrs)
+                self.symbols[node] = _base.SYM_DECODER.decode(attrs)
 
     def prerequisites(self, pages: dict[int, str], declared: Sequence[tuple[Entry, str]]) -> tuple[str, ...]:
         near = self.near
@@ -223,7 +220,7 @@ class _ImpactRun:
                     actions.append(((*rank, effect.line), f"{detail} ({item.anchor(effect.line)})"))
         lines: list[str] = []
         for page, route in pages.items():
-            seen = store._paths_from(self.graph, {page})
+            seen = _base.paths_from(self.graph, {page})
             names = sorted({x for n in seen for x in reads.get(n, ())})
             if names:
                 lines.append(
@@ -244,7 +241,7 @@ class _ImpactRun:
                 self.exact(node, self.symbols.get(node))
         selected = _pages.select_pages(self.conn, chosen, self.reasons, more, details, packet)
         pages = {p["node_id"]: p["route_pattern"] for p in chosen[: len(selected.pages)] if p["node_id"]}
-        self.near = store._paths_from(self.graph, set(pages))
+        self.near = _base.paths_from(self.graph, set(pages))
         if packet is not None and selected.more:
             self.reachable = {n: path for n, path in self.reachable.items() if n in self.near}
         self.load_summaries(self.reachable.keys() | pages.keys(), details=details)
@@ -301,9 +298,9 @@ class _ImpactRun:
             prefix = "" if item.kind == "guard" else f"{item.kind} "
             label = f"{prefix}{_label(item.kind, item.name)}{operation_kind(symbol)} ({anchor})"
             if item.kind == "api" and symbol:
-                label = store._api_label(symbol, anchor)
+                label = _base.api_label(symbol, anchor)
                 if node in self.endpoints:
-                    chain.extend(store._api_callers(self.conn, node, symbol, self.symbols))
+                    chain.extend(_base.api_callers(self.conn, node, symbol, self.symbols))
             if item.kind in {"guard", "flag", "query_param", "storage_key"}:
                 category = symbol.category if symbol and symbol.category else item.kind
                 name = item.name.partition(f" {category} if ")[0] if category != item.kind else ""
@@ -369,14 +366,14 @@ def compute_impact(
     matched = bool(t.start) or any(p["route_pattern"] in t.names for p in pages)
     has_links = conn.execute("SELECT 1 FROM meta WHERE key GLOB 'source:links:*'").fetchone()
     # Rejected resolvers and failed aliases can warn even outside the matched paths.
-    alias_links: dict[int, store._Links] = {}
+    alias_links: dict[int, _base.Links] = {}
     if has_links and db.meta(conn, "source:aliases") not in ("", "[]"):
         sql = (
             "SELECT key,value FROM meta WHERE key GLOB 'source:links:*' "
             "AND json_type(value,'$.failed_aliases') IS NOT NULL"
         )
         alias_links = {
-            int(k.split(":")[-1]): msgspec.json.decode(v, type=store._Links) for k, v in conn.execute(sql)
+            int(k.split(":")[-1]): msgspec.json.decode(v, type=_base.Links) for k, v in conn.execute(sql)
         }
     if not matched:
         for fact in alias_links.values():
@@ -396,7 +393,7 @@ def compute_impact(
         for s, d, k in walk.edges:
             if k in edges.BUSINESS:
                 biz_adj[s].append(d)
-        fwd_biz = set(store._paths_from(biz_adj, t.start)) - t.start
+        fwd_biz = set(_base.paths_from(biz_adj, t.start)) - t.start
         ok = walk.fetch(t.start, _WIDE_LIMIT, reverse=True, hops=_DIRECT_MAX_HOPS + 1) is not None
         if ok and fwd_biz:
             ok = walk.fetch(fwd_biz, _WIDE_LIMIT, reverse=True, business=True) is not None
@@ -419,7 +416,7 @@ def compute_impact(
                     for r in t.cur.execute(
                         """SELECT DISTINCT src FROM code_edges
                            WHERE dst IN (SELECT value FROM json_each(?)) AND kind='resolver'""",
-                        (store._ids(t.start),),
+                        (_base.ids(t.start),),
                     )
                 }
                 sources.update(op_srcs)
@@ -427,12 +424,12 @@ def compute_impact(
         t.hydrate(touched)
         raw_edges = sorted(walk.allowed(walk.edges))
 
-    links: dict[int, store._Links] = dict(alias_links)
+    links: dict[int, _base.Links] = dict(alias_links)
     selected: dict[int, set[int]] = {}
     rejected: set[int] = set()
     warnings: dict[int, set[str]] = defaultdict(set)
 
-    def apply_links(items: dict[int, store._Links]) -> None:
+    def apply_links(items: dict[int, _base.Links]) -> None:
         if not full_scan:
             res_targets = {dst for fact in items.values() for g in fact.resolvers.values() for dst in g}
             if res_targets:
@@ -442,16 +439,16 @@ def compute_impact(
                 note for note, keys in fact.failed_aliases.items() if not t.targets_lower.isdisjoint(keys)
             )
             if fact.resolvers:
-                selected[key], leads, removed, unverified = store._selected(fact, t.unavailable)
+                selected[key], leads, removed, unverified = _base.selected(fact, t.unavailable)
                 fact.tentative.update(leads)
                 rejected.update(removed & t.start)
                 if unverified:
-                    warnings[key].add(store._UNVERIFIED)
+                    warnings[key].add(_base.UNVERIFIED)
             warnings[key].update(fact.issues)
 
     def load_links() -> bool:
         if has_links and (todo := sources - links.keys()):
-            fetched = store._load_links(conn, todo)
+            fetched = _base.load_links(conn, todo)
             links.update(fetched)
             apply_links(fetched)
         return bool(t.competing or any(f.wrapped or f.tentative for f in links.values()))
@@ -468,10 +465,10 @@ def compute_impact(
             for i, n in enumerate(path):
                 info = links.get(n)
                 if info and i + 1 < len(path) and path[i + 1] in info.wrapped:
-                    label = store._wrapper(info.wrapped[path[i + 1]][1])
+                    label = _base.wrapper(info.wrapped[path[i + 1]][1])
                     tags.add(f"[tentative: {label}]" if "permission" in label else f"[{label}]")
                 if info and i + 1 < len(path) and path[i + 1] in info.tentative:
-                    tags.add(store._TENTATIVE)
+                    tags.add(_base.TENTATIVE)
         prefix = "".join(label + " " for label in sorted(tags))
         if any(not t.competing.isdisjoint(path) for path in paths):
             prefix += "[tentative: multiple matching definitions] "
@@ -503,10 +500,10 @@ def compute_impact(
     index_edges(raw_edges)
     overflow: set[int] = set()
     direct_overflow: set[int] = set()
-    forward = store._paths_from(business, t.start, overflow=overflow)
-    t.primary = store._paths_from(t.renders, set(t.roots), overflow=overflow)
+    forward = _base.paths_from(business, t.start, overflow=overflow)
+    t.primary = _base.paths_from(t.renders, set(t.roots), overflow=overflow)
     t.declarations = Counter(t.roots.values())
-    rev_start = store._paths_from(
+    rev_start = _base.paths_from(
         rev_graph,
         t.start,
         overflow=direct_overflow,
@@ -514,7 +511,7 @@ def compute_impact(
         node_limit=_DIRECT_NODE_LIMIT,
     )
     shared_targets = set(forward) - t.start
-    rev_forward = store._paths_from(rev_business, shared_targets, overflow=overflow) if shared_targets else {}
+    rev_forward = _base.paths_from(rev_business, shared_targets, overflow=overflow) if shared_targets else {}
     rev_start_keys = set(rev_start)
     rev_forward_keys = set(rev_forward)
     shared, capped = edges.shared_paths(pages, business, rev_forward_keys, forward, overflow)
@@ -522,7 +519,7 @@ def compute_impact(
     for i, p in enumerate(pages):
         root = p["node_id"]
         paths = (
-            store._paths_from(
+            _base.paths_from(
                 t.graph,
                 {root},
                 allowed=rev_start_keys,
@@ -582,12 +579,12 @@ def compute_impact(
             t.hydrate({n for s, d, _ in added for n in (s, d)})
             has_markers = load_links()
             index_edges(sorted(walk.allowed(added)), resort=True)
-    t.reachable = store._paths_from(t.graph, related, overflow=overflow)
+    t.reachable = _base.paths_from(t.graph, related, overflow=overflow)
     relevant.update(t.reachable)
     t.notes.update(walk.gaps(t.reachable, rev_start_keys | rev_forward_keys, t.labels))
     t.notes.update(note for n in relevant for note in warnings.get(n, set()))
     if rejected:
-        t.notes.add(store._UNVERIFIED)
+        t.notes.add(_base.UNVERIFIED)
     if -1 in direct_overflow:
         t.notes.add(_pages.stopped(f"reverse search stopped at {_DIRECT_NODE_LIMIT} nodes"))
     elif direct_overflow:

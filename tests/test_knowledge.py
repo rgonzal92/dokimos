@@ -503,9 +503,7 @@ def test_code_leads_do_not_conflict(tmp_path: Path) -> None:
     assert "Code Lead [L1" in answer and "Potential conflict" not in answer, answer
 
 
-def test_rollback_and_reuse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from dokimos.store import codemap_store
-
+def test_rollback_and_reuse(tmp_path: Path) -> None:
     signals(tmp_path, 64)
     cfg = load_config(tmp_path / ".dokimos/config.toml")
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
@@ -515,14 +513,12 @@ def test_rollback_and_reuse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
         path = tmp_path / "web/step32.ts"
         old = path.read_text()
         path.write_text(old.replace("return step", "if(lateVeto) return false; return step"))
-        with monkeypatch.context() as scoped:
-
-            def fail(*_: object) -> int:
-                raise ValueError("rollback")
-
-            scoped.setattr(codemap_store, "_seed_navigation", fail)
-            with pytest.raises(ValueError, match="rollback"):
-                sync_repos(conn, cfg.repos)
+        # Fail on the last value a sync saves, after files, links and seeds are written.
+        conn.execute("""CREATE TEMP TRIGGER fail BEFORE INSERT ON meta WHEN NEW.key='test_extraction'
+                        BEGIN SELECT RAISE(ABORT, 'rollback'); END""")
+        with pytest.raises(sqlite3.IntegrityError, match="rollback"):
+            sync_repos(conn, cfg.repos)
+        conn.execute("DROP TRIGGER temp.fail")
         assert db.meta(conn, "knowledge:generation") == before
         assert "lateVeto" not in explain(conn, cfg, QUESTION, kind="phrase")
         assert sync_repos(conn, cfg.repos).parsed == 1

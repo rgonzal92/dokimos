@@ -16,10 +16,9 @@ from dokimos.core.endpoints import OPTIONAL_PARAMETER, declared_page_route
 from dokimos.core.endpoints import matches as endpoint_matches
 from dokimos.core.models import Effect, Symbol, package_import
 from dokimos.core.sanitize import shown
-from dokimos.store import codemap_store as store
 from dokimos.store import db
 from dokimos.store import navigation as nav
-from dokimos.store.codemap_store import _evidence
+from dokimos.store.codemap_store import _base, _evidence, _queries, _sources
 
 type StatusFlag = Literal["offline", "stale", "withheld", "ambiguous", "competing", "conflict"]
 type GapTier = Literal[0, 1, 2]
@@ -27,7 +26,7 @@ type IssueTag = tuple[str, GapTier, StatusFlag | None]
 
 FOCUS = {"fragment", "component", "store", "operation", "symbol", "function"}
 EXCLUDED = {"guard", "query_param", "storage_key", "flag", "unresolved"}
-_UNLINKED_JSON = msgspec.json.encode(sorted(EXCLUDED | store._SEARCH_ONLY_KINDS)).decode()
+_UNLINKED_JSON = msgspec.json.encode(sorted(EXCLUDED | _base.SEARCH_ONLY_KINDS)).decode()
 _NON_EDGE = "e.kind NOT IN ('guard','flag','storage_key','query_param','import','inner')"
 _WALK = (
     "WITH RECURSIVE walk(id) AS (SELECT value FROM json_each(?) "
@@ -179,7 +178,7 @@ class SourceGraph:
                  WHERE json_extract(value,'$.action')='handles')
               END
             FROM code_nodes WHERE node_id IN (SELECT value FROM json_each(?))""",
-            (store._MAX_SUMMARY, headers, headers, store._MAX_SUMMARY, store._ids(missing)),
+            (_base.MAX_SUMMARY, headers, headers, _base.MAX_SUMMARY, _base.ids(missing)),
         ):
             if kind in EXCLUDED:
                 raise ValueError("Invalid node")
@@ -191,7 +190,7 @@ class SourceGraph:
                 elif kind == "operation":
                     item.aliases.append(name + "Document")
                 self.unavailable[idx] = (
-                    f"oversized summary {size} > {store._MAX_SUMMARY} chars" if size else "missing summary"
+                    f"oversized summary {size} > {_base.MAX_SUMMARY} chars" if size else "missing summary"
                 )
             elif headers:
                 item = Symbol(kind, name, line or 1, aliases=msgspec.json.decode(data, type=list[str]))
@@ -223,7 +222,7 @@ class SourceGraph:
                     """SELECT value.key_id, CAST(m.value AS INTEGER)
                        FROM (SELECT value AS key_id FROM json_each(?)) value
                        JOIN meta m ON m.key='knowledge:jump:' || value.key_id""",
-                    (store._ids(sources),),
+                    (_base.ids(sources),),
                 )
             )
         raw: dict[int, dict[str, set[int]]] = defaultdict(lambda: defaultdict(set))
@@ -231,7 +230,7 @@ class SourceGraph:
         for src, dst, kind in self._conn.execute(
             """SELECT src,dst,kind FROM code_edges WHERE src IN (SELECT value FROM json_each(?))
                AND kind NOT IN ('guard','flag','storage_key','query_param','import','inner') LIMIT ?""",
-            (store._ids(sources), remaining),
+            (_base.ids(sources), remaining),
         ):
             self.link_count += 1
             if self.link_count % 128 == 0:
@@ -240,7 +239,7 @@ class SourceGraph:
                 raise Partial(f"links {self.link_count} > {self.max_links}")
             raw[src][kind].add(self.jumps.get(src, dst))
         self.get((d for group in raw.values() for dests in group.values() for d in dests), headers=True)
-        metadata = store._load_links(self._conn, sources)
+        metadata = _base.load_links(self._conn, sources)
         for src in sources:
             self.check()
             owner = self.nodes[src]
@@ -268,13 +267,13 @@ class SourceGraph:
                 for dst, (line, wrapper_name) in facts.wrapped.items():
                     if dst in raw[src].get("render", ()):
                         loc = f"{self.nodes[dst].repo}:{self.nodes[dst].path}:{line}"
-                        self.wrapped[src].add((store._wrapper(wrapper_name), loc))
+                        self.wrapped[src].add((_base.wrapper(wrapper_name), loc))
                 if facts.resolvers:
-                    accepted, leads, rejected, unverified = store._selected(facts, self.unavailable.keys())
+                    accepted, leads, rejected, unverified = _base.selected(facts, self.unavailable.keys())
                     chosen.update(("resolver", i) for i in accepted & raw[src]["resolver"])
                     self.tentative.update((src, "resolver", i) for i in leads)
                     if unverified:
-                        self.unmatched[src].add((store._UNVERIFIED, 1, None))
+                        self.unmatched[src].add((_base.UNVERIFIED, 1, None))
                         self.alternatives[src].update(rejected & raw[src]["resolver"])
                     if any(not group for group in facts.resolvers.values()):
                         self.unmatched[src].add(("unresolved resolver", 2, None))
@@ -415,15 +414,15 @@ class SourceGraph:
         """Follow saved links. The `+` below stops SQLite rescanning all of `within` at every step."""
         self.check()
         sql = _WALK_SQL[direction]
-        params: list[str | int] = [store._ids(seeds)]
+        params: list[str | int] = [_base.ids(seeds)]
         if direction == "compressed":
             # A previously resolved parent still points at its immediate child.
-            params.append(store._ids(self.loaded - self.jumps.keys()))
+            params.append(_base.ids(self.loaded - self.jumps.keys()))
         if within is not None:
             sql = sql.replace(" LIMIT ?", " AND +e.dst IN (SELECT value FROM json_each(?)) LIMIT ?")
             if direction == "backward":
                 sql = sql.replace("+e.dst", "+e.src")
-            params.append(store._ids(within))
+            params.append(_base.ids(within))
         cap = self.max_nodes + 1 if limit is None else limit
         found = {r[0] for r in self._conn.execute(sql, (*params, cap))}
         self.reached = max(self.reached, len(found))
@@ -537,7 +536,7 @@ class SourceGraph:
         sql = """SELECT DISTINCT w.repo_id,w.rel_path FROM code_nodes n
             JOIN code_nodes w ON w.repo_id=n.repo_id AND w.rel_path=n.rel_path AND w.kind='unresolved'
             WHERE n.node_id IN (SELECT value FROM json_each(?)) LIMIT 9"""
-        return [(r, p) for r, p in self._conn.execute(sql, (store._ids(keys),))]
+        return [(r, p) for r, p in self._conn.execute(sql, (_base.ids(keys),))]
 
     def page_memories(self, path: str) -> tuple[list[str], bool]:
         return nav.page_memories(self._conn, declared_page_route(path))
@@ -565,8 +564,8 @@ class SourceGraph:
             if idx in self.unavailable:
                 note_unavailable({idx})
                 continue
-            lines.append(store._api_label(endpoint.item, shown(endpoint.site)))
-            lines.extend(store._api_callers(self._conn, idx, endpoint.item))
+            lines.append(_base.api_label(endpoint.item, shown(endpoint.site)))
+            lines.extend(_base.api_callers(self._conn, idx, endpoint.item))
         return lines
 
     def roots(self, keys: set[int]) -> dict[int, str]:
@@ -577,7 +576,7 @@ class SourceGraph:
             self._conn.execute(
                 """SELECT pn.node_id,p.route_pattern FROM page_nodes pn JOIN pages p USING(page_id)
                    WHERE pn.node_id IN (SELECT value FROM json_each(?))""",
-                (store._ids(routes),),
+                (_base.ids(routes),),
             )
         )
 
@@ -662,7 +661,7 @@ class SourceGraph:
                      WHERE code_fts MATCH ?
                        AND n.kind NOT IN (SELECT value FROM json_each(?))"""
             for idx, (nid, repo, rel, kind, name, aliases_json) in enumerate(
-                cur.execute(sql, (store._MAX_SUMMARY, query, _UNLINKED_JSON))
+                cur.execute(sql, (_base.MAX_SUMMARY, query, _UNLINKED_JSON))
             ):
                 if idx & 127 == 0:
                     self.check()
@@ -731,7 +730,7 @@ def read_declarations(
     conn: sqlite3.Connection, cfg: WorkspaceConfig, env: _evidence.WorkspaceEnv = _evidence.DEFAULT_ENV
 ) -> list[tuple[_evidence.Entry, str]]:
     """The published Evidence Declarations Trace would use, each with its label."""
-    return _evidence.read_entries(conn, cfg, store.check_workspace(conn, cfg)[1], env)[0]
+    return _evidence.read_entries(conn, cfg, _queries.check_workspace(conn, cfg)[1], env)[0]
 
 
 def open_workspace(
@@ -744,8 +743,8 @@ def open_workspace(
     compress: bool = True,
     env: _evidence.WorkspaceEnv = _evidence.DEFAULT_ENV,
 ) -> WorkspaceView:
-    generation, roots = store.check_workspace(conn, cfg)
-    gaps: list[IssueTag] = [(message, 1, "offline") for message in store.source_gaps(conn, cfg).values()]
+    generation, roots = _queries.check_workspace(conn, cfg)
+    gaps: list[IssueTag] = [(message, 1, "offline") for message in _sources.source_gaps(conn, cfg).values()]
     entries, entry_gaps = _evidence.read_entries(conn, cfg, roots, env)
     gaps.extend((g.text, 1 if g.flag == "withheld" else 2, g.flag) for g in entry_gaps)
     graph = SourceGraph(

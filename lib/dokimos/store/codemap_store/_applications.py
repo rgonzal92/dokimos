@@ -4,11 +4,11 @@ import sqlite3
 from collections import defaultdict
 
 from dokimos.core.endpoints import matches
-from dokimos.store import codemap_store as store
+from dokimos.store.codemap_store import _lookup
 
 
 class Applications:
-    def __init__(self, conn: sqlite3.Connection, state: "store._LinkState") -> None:
+    def __init__(self, conn: sqlite3.Connection, state: _lookup.LinkState) -> None:
         self.state = state
         roles = dict(conn.execute("SELECT repo_id,role FROM repos WHERE role!='tests'"))
         front = [key for key in roles if roles[key] == "frontend"]

@@ -9,25 +9,10 @@ import msgspec
 from dokimos.core.config import WorkspaceConfig
 from dokimos.core.models import Symbol
 from dokimos.core.sanitize import shown
-from dokimos.store import codemap_store as store
 from dokimos.store import db
+from dokimos.store.codemap_store import _base, _batch
 
 NOTED_REASONS = frozenset({"asset import", "target excluded"})
-
-
-class RepoState(msgspec.Struct, frozen=True):
-    root: str
-    role: str
-    head_sha: str | None
-    offline: bool = False
-
-    @classmethod
-    def missing(cls, root: Path, role: str, prior: "RepoState | None") -> "RepoState":
-        head = prior.head_sha if prior and prior.root == str(root) else None
-        return cls(str(root), role, head, offline=True)
-
-    def row(self, key: str, saved: int) -> tuple[str, str, str, str | None, int | None]:
-        return key, self.root, self.role, self.head_sha, None if self.offline else saved
 
 
 def warning_counts(conn: sqlite3.Connection) -> tuple[int, int]:
@@ -40,7 +25,7 @@ def warning_counts(conn: sqlite3.Connection) -> tuple[int, int]:
 
 def aliases(conn: sqlite3.Connection, include_targets: bool = False) -> list[tuple[str, str, str, str]]:
     """Return the source, path, reason and target of each failed alias. Unavailable targets are empty."""
-    rows = store._read_meta_json(conn, "source:aliases", [], schema=list[tuple[str, str, str]])
+    rows = _base.read_meta_json(conn, "source:aliases", [], schema=list[tuple[str, str, str]])
     refs: list[str] = []
     if include_targets and (saved := db.meta(conn, "source:alias-targets")):
         digest, refs = msgspec.json.decode(saved, type=tuple[str, list[str]])
@@ -55,32 +40,32 @@ def excluded_targets(conn: sqlite3.Connection) -> dict[str, Counter[str]]:
     for repo, path, reason, target in aliases(conn, include_targets=True):
         if reason == "target excluded":
             ref = target and target.rpartition("#")[0] + "#all"
-            label = store._target_label(path, ref).removesuffix("#all")
+            label = _base.target_label(path, ref).removesuffix("#all")
             counts.setdefault(repo, Counter())[label] += 1
     return counts
 
 
 def limitations(conn: sqlite3.Connection) -> dict[tuple[str, str], int]:
-    rows = store._read_meta_json(conn, "source:limitations", [], schema=list[tuple[str, str, str]])
+    rows = _base.read_meta_json(conn, "source:limitations", [], schema=list[tuple[str, str, str]])
     return Counter((r, k) for r, _, k in rows)
 
 
-def csharp_index(conn: sqlite3.Connection, repo: str) -> "store.CSharpIndex":
-    result: store.CSharpIndex = store._read_meta_json(
-        conn, "source:csharp:" + repo, {}, schema=store.CSharpIndex
+def csharp_index(conn: sqlite3.Connection, repo: str) -> _batch.CSharpIndex:
+    result: _batch.CSharpIndex = _base.read_meta_json(
+        conn, "source:csharp:" + repo, {}, schema=_batch.CSharpIndex
     )
     return result
 
 
-def save_inputs(conn: sqlite3.Connection, batch: "store.SyncBatch", stale: list[tuple[str]]) -> None:
-    store._write_meta_json(conn, "source:ts-cache", batch.ts_cache)
+def save_inputs(conn: sqlite3.Connection, batch: _batch.SyncBatch, stale: list[tuple[str]]) -> None:
+    _base.write_meta_json(conn, "source:ts-cache", batch.ts_cache)
     conn.executemany("DELETE FROM meta WHERE key=?", (("source:stat:" + r,) for (r,) in stale))
     conn.executemany("DELETE FROM meta WHERE key=?", (("source:csharp:" + r,) for (r,) in stale))
     for repo, declarations in batch.csharp.items():
-        store._write_meta_json(conn, "source:csharp:" + repo, declarations)
+        _base.write_meta_json(conn, "source:csharp:" + repo, declarations)
     for repo_id, stat_cache in batch.file_stats.items():
-        store._write_meta_json(conn, "source:stat:" + repo_id, stat_cache)
-    previous = store._read_meta_json(conn, "source:limitations", [], schema=list[tuple[str, str, str]])
+        _base.write_meta_json(conn, "source:stat:" + repo_id, stat_cache)
+    previous = _base.read_meta_json(conn, "source:limitations", [], schema=list[tuple[str, str, str]])
     deleted = set(batch.deleted_files)
     labels = {
         "ambiguous project": "overlapping project configurations",
@@ -100,7 +85,7 @@ def save_inputs(conn: sqlite3.Connection, batch: "store.SyncBatch", stale: list[
         files.update((file.repo, file.path, k[7:]) for k in issues if k.startswith("limit: "))
         if any(not k.startswith("limit: ") for k in issues):
             files.add((file.repo, file.path, "unsupported analysis"))
-    store._write_meta_json(conn, "source:limitations", sorted(files))
+    _base.write_meta_json(conn, "source:limitations", sorted(files))
 
 
 def source_gaps(conn: sqlite3.Connection, cfg: WorkspaceConfig) -> dict[int, str]:

@@ -7,9 +7,8 @@ import msgspec
 
 from dokimos.core.config import WorkspaceConfig
 from dokimos.core.sanitize import shown
-from dokimos.store import codemap_store as store
 from dokimos.store import db, navigation
-from dokimos.store.codemap_store import _impact
+from dokimos.store.codemap_store import _base, _batch, _graph, _impact, _queries
 from dokimos.store.codemap_store._evidence import GENERATION, Entry, read_entries
 from dokimos.store.codemap_store._pages import Impact, Window
 from dokimos.store.codemap_store._sources import source_notice
@@ -95,7 +94,7 @@ def compute_impact(
     """Pass declared=None to omit packet-only details."""
     if top < 1:
         raise ValueError("Expected a positive page limit")
-    generation, _ = store.check_workspace(conn, cfg)
+    generation, _ = _queries.check_workspace(conn, cfg)
     database = conn.execute("PRAGMA database_list").fetchone()[2]
     scope = db.fingerprint(database, cfg.app.base_url, cfg.repos, target, top)
     window = Window(top, scope, generation[:24], after)
@@ -112,7 +111,7 @@ def read_packet(
     *,
     query: str = "",
     names: tuple[str, ...] = (),
-    synced: store.SyncResult | None = None,
+    synced: _batch.SyncResult | None = None,
 ) -> PacketMap:
     """Read together under the caller's snapshot, including any ranked keyword lookup."""
     publication = synced.publication if synced else None
@@ -121,8 +120,8 @@ def read_packet(
         if publication and publication.generation == db.meta(conn, GENERATION):
             roots, published = publication.roots, publication.active
         else:
-            _, roots = store.check_workspace(conn, cfg)
-    except store.MapRefreshRequired:
+            _, roots = _queries.check_workspace(conn, cfg)
+    except _base.MapRefreshRequired:
         raise
     except (ValueError, OSError, sqlite3.Error) as exc:
         if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT:
@@ -141,7 +140,7 @@ def read_packet(
         matches, more_matches = _keyword_matches(conn, query)
         if matches:
             targets, keyword = matches, True
-            if not named or store.words(query) - {"or"} - store.words(" ".join(named)):
+            if not named or _graph.words(query) - {"or"} - _graph.words(" ".join(named)):
                 impact = _impact.compute_impact(conn, targets, Window(10), entries, ranked=True, packet={})
                 named = {k: v for k, v in named.items() if k not in {p.route_pattern for p in impact.pages}}
 
@@ -155,6 +154,6 @@ def saved_ms(conn: sqlite3.Connection) -> int | None:
         """SELECT max(last_synced_ms) FROM (
                SELECT last_synced_ms FROM indexed_files UNION ALL SELECT last_synced_ms FROM repos
            ) WHERE last_synced_ms BETWEEN 0 AND ?""",
-        (store._MAX_SAVED_MS,),
+        (_base.MAX_SAVED_MS,),
     ).fetchone()[0]
     return stamp

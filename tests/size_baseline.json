@@ -27,7 +27,7 @@
  },
  "lib/dokimos/codemap/sync.py::sync_repos": {
   "complexity": 32,
-  "lines": 174,
+  "lines": 172,
   "params": 7
  },
  "lib/dokimos/codemap/trace/__init__.py::_execute": {
@@ -136,44 +136,8 @@
  "lib/dokimos/codemap/ts/_projects.py::_seg_regex": {
   "complexity": 11
  },
- "lib/dokimos/store/codemap_store/__init__.py": {
-  "lines": 1303
- },
- "lib/dokimos/store/codemap_store/__init__.py::_candidates": {
-  "complexity": 11
- },
- "lib/dokimos/store/codemap_store/__init__.py::_forwarding": {
-  "lines": 43
- },
- "lib/dokimos/store/codemap_store/__init__.py::_link_fragments": {
-  "complexity": 11
- },
- "lib/dokimos/store/codemap_store/__init__.py::_link_references": {
-  "complexity": 28,
-  "lines": 84
- },
- "lib/dokimos/store/codemap_store/__init__.py::_load_symbols": {
-  "complexity": 16,
-  "lines": 62
- },
- "lib/dokimos/store/codemap_store/__init__.py::_prepare_symbols": {
-  "complexity": 11
- },
- "lib/dokimos/store/codemap_store/__init__.py::_try_delta_commit": {
-  "complexity": 12,
-  "lines": 69,
-  "params": 8
- },
- "lib/dokimos/store/codemap_store/__init__.py::commit_sync": {
-  "complexity": 15,
-  "lines": 114,
-  "params": 7
- },
- "lib/dokimos/store/codemap_store/__init__.py::load_sync_cursor": {
-  "lines": 50
- },
  "lib/dokimos/store/codemap_store/_graph.py": {
-  "lines": 754
+  "lines": 753
  },
  "lib/dokimos/store/codemap_store/_graph.py::SourceGraph.get": {
   "complexity": 15,
@@ -187,7 +151,7 @@
   "params": 7
  },
  "lib/dokimos/store/codemap_store/_impact.py": {
-  "lines": 602
+  "lines": 599
  },
  "lib/dokimos/store/codemap_store/_impact.py::_ImpactRun.format_chain": {
   "complexity": 11,
@@ -195,7 +159,7 @@
  },
  "lib/dokimos/store/codemap_store/_impact.py::_ImpactRun.match_targets": {
   "complexity": 11,
-  "lines": 49
+  "lines": 47
  },
  "lib/dokimos/store/codemap_store/_impact.py::_ImpactRun.prerequisites": {
   "complexity": 16,
