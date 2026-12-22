@@ -600,6 +600,32 @@ def test_settings_update_preserves_choices_and_hides_errors(workspace: Path) -> 
         assert cli.CONFIG.read_text() == old + change
 
 
+@pytest.mark.parametrize(
+    "hosts",
+    [
+        'auth_hosts=["app.example.test"]',
+        'allowed_hosts=["private-marker.example.test"]\nauth_hosts=["private-marker.example.test"]',
+    ],
+)
+def test_host_conflict_names_settings_only(workspace: Path, hosts: str) -> None:
+    run("init")
+    base = '[app]\nbase_url="https://app.example.test"\n'
+    message = "Keep auth_hosts separate from base_url and allowed_hosts"
+    cli.CONFIG.write_text(base + hosts)
+    shown = run("trace", "/orders", code=1)
+    assert f"{message} in .dokimos/config.toml. Compare with the example in /dokimos:setup." in shown
+    assert "example.test" not in shown
+    # Settings that quote the fixed message get the general hint, without their other text.
+    for quoted in (
+        f'"{message} private-marker"=true',
+        f'[browser]\nchannel="{message} - at `$.app` private-marker"',
+    ):
+        cli.CONFIG.write_text(base + quoted)
+        shown = run("trace", "/orders", code=1)
+        assert "Check settings in" in shown
+        assert "private-marker" not in shown and message not in shown
+
+
 def test_upgrade_all_map_readers(
     workspace: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
