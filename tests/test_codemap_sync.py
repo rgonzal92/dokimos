@@ -838,6 +838,69 @@ def test_excluded_target_notes(tmp_path: Path) -> None:
     assert "Note: Source 1 has 2 more excluded targets." in out
 
 
+@pytest.mark.parametrize("use_git", [False, True])
+def test_build_folder_note(tmp_path: Path, use_git: bool) -> None:
+    from sample_code import command, fixture_git
+
+    workspace(tmp_path)
+    web = (tmp_path / "web").rename(tmp_path / "unused").with_name("web")
+
+    def add(*names: str) -> None:
+        for name in names:
+            (web / name).parent.mkdir(parents=True, exist_ok=True)
+            (web / name).write_text("export const value = 1")
+
+    def sync_map() -> str:
+        if use_git:
+            fixture_git(web, "add", "--all")
+        out = command(tmp_path, "map", "sync", "--full")
+        assert "Source 1 files=1 " in out and "Gap: Source 1" not in out and "not indexed" not in out
+        return out
+
+    add("src/app.ts", "node_modules/kit/dist/index.js", "src/node_modules/kit.ts")
+    assert "build folders" not in sync_map()
+    add("src/build/a.ts", "src/dist/b.ts", "lib/build/c.ts", "src/bin/d.ts")
+    add("src/build/logo.png", "src/build/data.json", "src/build/a.js.map", "src/bin/Model.g.cs")
+    add("src/dist/node_modules/kit.ts", "src/build/row123456.spec.ts")
+    (web / "src/build/link.ts").symlink_to(web / "src/app.ts")
+    (web / "src/build/loop").symlink_to(web / "src")
+    (web / "obj").symlink_to(web / "src/build")
+    assert "Note: Source 1 skipped in build folders=4." in sync_map().splitlines()
+    (web / "src/bin/d.ts").unlink()
+    assert "Note: Source 1 skipped in build folders=3." in command(tmp_path, "map", "sync")
+
+
+def test_build_folder_count_is_bounded(tmp_path: Path) -> None:
+    from sample_code import command
+
+    workspace(tmp_path)
+    folder = tmp_path / "web/dist"
+    folder.mkdir()
+    for index in range(10_001):
+        (folder / f"{index}.ts").touch()
+    assert "Note: Source 1 skipped in build folders=10000 (partial count)." in command(
+        tmp_path, "map", "sync"
+    )
+
+
+@pytest.mark.parametrize("use_git", [False, True])
+def test_unreadable_build_folder_does_not_stop_sync(tmp_path: Path, use_git: bool) -> None:
+    from sample_code import command, fixture_git
+
+    workspace(tmp_path)
+    folder = tmp_path / "web/build"
+    folder.mkdir()
+    (folder / "a.ts").touch()
+    if use_git:
+        fixture_git(tmp_path / "web", "add", "--all")
+    folder.chmod(0)
+    try:
+        out = command(tmp_path, "map", "sync")
+    finally:
+        folder.chmod(0o700)
+    assert "Note: Source 1 skipped in build folders=0 (partial count)." in out
+
+
 def test_ts_analyze_repo_single_parse_and_warm_invalidation() -> None:
     from ast_grep_py import SgRoot
 

@@ -1,0 +1,100 @@
+"""Find map inputs on disk without following folder links."""
+
+import os
+import stat
+from collections import deque
+from collections.abc import Callable, Iterable, Iterator
+
+from dokimos.codemap import ts
+
+ALWAYS_SKIP = frozenset({".git", ".dokimos", "node_modules"})
+BUILD_SKIP = frozenset({"dist", "build", "bin", "obj", ".venv"})
+_BUILD_ENTRIES = 10_000
+
+
+def in_build_folder(path: str) -> bool:
+    folders = path.split("/")[:-1]
+    return not BUILD_SKIP.isdisjoint(folders) and ALWAYS_SKIP.isdisjoint(folders)
+
+
+def walk(
+    root_str: str, include: Callable[[str], bool], build_folders: list[tuple[str, str]]
+) -> Iterator[tuple[str, str, os.stat_result]]:
+    """Walk a root without following links. Add each skipped build folder to `build_folders`."""
+    root_real = os.path.realpath(root_str)
+    sep = os.sep
+    stack: list[tuple[str, str]] = [(root_str, "")]
+    while stack:
+        folder, prefix = stack.pop()
+        if prefix:
+            rel = prefix[:-1] if sep == "/" else prefix[:-1].replace("/", sep)
+            if os.path.realpath(folder) != root_real + sep + rel:
+                continue
+        with os.scandir(folder) as it:
+            entries = sorted(it, key=lambda e: e.name)
+        dirs: list[tuple[str, str]] = []
+        for entry in entries:
+            name = entry.name
+            if name in ALWAYS_SKIP:
+                continue
+            if entry.is_dir(follow_symlinks=False):
+                (build_folders if name in BUILD_SKIP else dirs).append((entry.path, prefix + name + "/"))
+                continue
+            if name in BUILD_SKIP or not include(prefix + name):
+                continue
+            info = entry.stat(follow_symlinks=False)
+            mode = info.st_mode
+            if stat.S_ISREG(mode) or (stat.S_ISLNK(mode) and ts.config_file(name)):
+                yield prefix + name, entry.path, info
+        for item in reversed(dirs):
+            stack.append(item)
+
+
+def listed(root_str: str, paths: Iterable[str]) -> Iterator[tuple[str, str, os.stat_result]]:
+    # Recheck directories on the pre-commit scan, including replacements during parsing.
+    direct: dict[tuple[str, int, int], bool] = {}
+    sep = os.sep
+    for path in sorted(paths):
+        file = root_str + sep + (path if sep == "/" else path.replace("/", sep))
+        parent = os.path.dirname(file)
+        try:
+            pinfo = os.lstat(parent)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        key = (parent, pinfo.st_dev, pinfo.st_ino)
+        if key not in direct:
+            direct[key] = os.path.realpath(parent) == parent
+        if not direct[key]:
+            continue
+        try:
+            info = os.lstat(file)
+        except FileNotFoundError:
+            continue
+        mode = info.st_mode
+        if stat.S_ISREG(mode) or (stat.S_ISLNK(mode) and ts.config_file(path)):
+            yield path, file, info
+
+
+def count_sources(folders: list[tuple[str, str]], source: Callable[[str], bool]) -> tuple[int, bool]:
+    """Count source files in build folders. The flag marks a count cut short by the bound or a read error."""
+    pending = deque(folders)
+    count = seen = 0
+    partial = False
+    while pending:
+        folder, prefix = pending.popleft()
+        try:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    if seen == _BUILD_ENTRIES:
+                        return count, True
+                    seen += 1
+                    path = prefix + entry.name
+                    if entry.name in ALWAYS_SKIP:
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        pending.append((entry.path, path + "/"))
+                    elif entry.is_file(follow_symlinks=False) and source(path):
+                        count += 1
+        except OSError:
+            partial = True
+    return count, partial
