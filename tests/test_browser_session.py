@@ -4296,6 +4296,7 @@ async def test_fresh_scoped_wait_after_wrong_frame_timeout(
         ("check-before-write", [Step("check", "text:Missing", "visible"), Step("click", "text:Open")]),
         ("completed-write", [Step("click", "text:Open"), Step("wait", "text:Missing")]),
         ("unknown-wait-after-click", [Step("click", "text:Open"), Step("wait", "unknown-intent")]),
+        ("select-after-write", [Step("click", "text:Open"), Step("select", "text:Open", "A")]),
         ("auth-before-write", [Step("goto", "/session"), Step("click", "text:Missing")]),
     ],
 )
@@ -4331,6 +4332,8 @@ CUSTOM_SELECT = """<p>Other</p><button>Go</button><input aria-label="Name">
         ("scoped-ref", [Step("fill", "{Name}", "v", scope="{Name}"), Step("wait", "text:Other")], "alone"),
         ("invalid-later", [Step("click", "text:Go"), Step("check", "text:Go", "unpressed")], "pressed"),
         ("unlisted-later", [Step("click", "text:Go"), Step("click", "s1:e999")], "Stale reference"),
+        ("custom-select", [Step("select", "{Pattern}", "Private"), Step("wait", "text:Go")], "option's ref"),
+        ("missing-option", [Step("select", "{Region}", "Private")], "no such option"),
     ],
 )
 async def test_refused_write_allows_a_read_only_attempt(
@@ -4360,6 +4363,25 @@ async def test_refused_write_allows_a_read_only_attempt(
     assert '"error":"preflight"' in report and "Uncertain action" not in report
     fresh = issue(capsys, attempt=2, run=run)
     assert (await app.act([Step("wait", "text:Other")], run_id=fresh)).ok
+
+
+async def test_an_open_custom_select_is_refused_and_its_option_can_be_clicked(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content(CUSTOM_SELECT)
+    opened = await app.act([Step("click", "role:combobox:Pattern")], snapshot=True)
+    refused = await app.act([Step("select", ref(str(opened.snapshot), "combobox Pattern"), "P-A")])
+    assert refused.steps_completed == 0 and "option's ref" in str(refused.error)
+    assert (await app.act([Step("click", ref(str(opened.snapshot), "option P-A"))])).ok
+
+
+async def test_select_waits_for_a_late_option_through_its_label(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content(
+        """<label id="label">Region <select></select></label><script>setTimeout(() => {
+            document.querySelector('select').innerHTML = '<option value="n">North   East</option>';
+        }, 300)</script>"""
+    )
+    assert (await app.act([Step("select", "css:#label", "North   East")])).ok
 
 
 async def test_partial_table_check_needs_new_read_only_proof(
