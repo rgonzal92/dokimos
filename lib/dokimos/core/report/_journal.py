@@ -30,6 +30,7 @@ from dokimos.core.report._events import (
     Start,
 )
 from dokimos.core.report._grading import prevent_replay
+from dokimos.core.report._input import BATCH_SUPPLIED
 from dokimos.core.report._render import LIMIT, MAX_RUN, render
 from dokimos.core.report._validation import check_deployment, check_id, require_proof, validate
 from dokimos.core.sanitize import mask
@@ -193,7 +194,7 @@ def _supply(run: str, event: Input, env: ReportEnv) -> None:
             raise SettingsError("Omit assessment.confirmation.build. Dokimos records the running build.")
         event.confirmation.build = env.build()
     if isinstance(event, Batch):
-        for field in ("batch", "build", "environment", "components", "grants"):
+        for field in BATCH_SUPPLIED:
             if getattr(event, field):
                 raise SettingsError(f"Omit batch.{field}. Dokimos supplies this field.")
         event.batch, event.build = env.batch_id(run), env.build()

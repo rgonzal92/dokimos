@@ -35,7 +35,7 @@ _BEFORE = r"""(?<![^\s("'`])"""
 _AFTER = r"""(?=[.,;:!?)"'`]*(?:\s|$))"""
 _PHRASE = re.compile(_BEFORE + "(?:" + "|".join(map(re.escape, _PHRASES)) + ")" + _AFTER)
 _NAME = re.compile(
-    _BEFORE + r"[\w./-]+(?:\[(?:[0-9]{1,5}|\.{3})?\][\w.-]+)*(?<!\.)(?::\d{1,5}(?:-\d{1,5})?)?" + _AFTER
+    _BEFORE + r"[\w./-]+(?:\[(?:[0-9]{1,5}|\.{3})?\][\w.-]*)*(?<!\.)(?::\d{1,5}(?:-\d{1,5})?)?" + _AFTER
 )
 _LINE_NUMBER = re.compile(r"\A\d{1,5}(?::|\s)\s*")
 _BUILD = re.compile(
@@ -74,7 +74,7 @@ def _shipped_source() -> tuple[set[str], set[str]]:
 def _known_names(names: frozenset[str]) -> frozenset[str]:
     return _FILES | {
         name
-        for name in names
+        for name in names | {name.rpartition(".")[2] for name in names}
         if "_" in name or name.count(".") > 1 or name.rpartition(".")[2] not in _DOMAIN_ENDINGS
     }
 

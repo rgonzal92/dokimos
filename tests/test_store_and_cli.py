@@ -973,6 +973,14 @@ def test_debrief_accepts_record_errors_about_domain_like_fields(tmp_path: Path) 
         '{"kind":"assessment"}',
         '{"kind":"decision","live":1}',
         '{"kind":"decision","live":{"moss":1}}',
+        '{"kind":"assessment","moss":1}',
+        '{"kind":"batch","moss":1}',
+        '{"kind":"decision","moss":1}',
+        '{"kind":"start","moss":1}',
+        '{"kind":"start","cases":[{"moss":1}]}',
+        '{"kind":"deployment","checked":{"moss":{"moss":1}}}',
+        '{"kind":"batch","visit":{"moss":1}}',
+        '{"kind":"batch","visit":{"live":{"prepare":{"shared":{"moss":1}}}}}',
     ):
         with pytest.raises(SettingsError) as caught:
             decode_record(source)

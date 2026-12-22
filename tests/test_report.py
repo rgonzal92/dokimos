@@ -7,6 +7,7 @@ import pytest
 
 from dokimos.browser.shared.protocol import Reply
 from dokimos.core.models import Act, MacroStep, Outcome, Snapshot
+from dokimos.core.report import REPORT_FIELDS
 from dokimos.surface.cli import main
 
 
@@ -184,6 +185,48 @@ def test_record_schema_error(
     assert field in error and hint in error
     assert "private-frost" not in error and "permissions" not in error
     assert not Path(".dokimos/runs").exists()
+
+
+@pytest.mark.parametrize(
+    ("event", "label", "accepted"),
+    [
+        (
+            {"kind": "fault", "private-frost": 1},
+            "fault",
+            "kind, case, attempt, category, cause, basis, independent_evidence",
+        ),
+        ({"kind": "checks", "private-frost": 1}, "checks", "kind, batch, items"),
+        (
+            {"kind": "batch", "private-frost": 1},
+            "batch",
+            "kind, case, attempt, revision, record, graphql_required, visit, snapshot_id, row, frame, "
+            "revision_source",
+        ),
+        (
+            {"kind": "deployment", "checked": {"private-frost": {"private-frost": 1}}},
+            "deployment.checked[...]",
+            "source, observed_ms, conditions, live",
+        ),
+    ],
+)
+def test_unknown_field_lists_the_accepted_ones(
+    event: dict[str, object], label: str, accepted: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert record(event) == 1
+    error = capsys.readouterr().err
+    assert f"from {label}. Use only {accepted}." in error and "private-frost" not in error
+
+
+def test_guide_lists_every_assessment_field(capsys: pytest.CaptureFixture[str]) -> None:
+    names = {name.split(".")[1] for name in REPORT_FIELDS if re.fullmatch(r"assessment\.\w+", name)}
+    assert record({"kind": "assessment", "private-frost": 1}) == 1
+    guide = (Path(__file__).resolve().parents[1] / "skills/run/report.md").read_text()
+    for text, before in (
+        (capsys.readouterr().err, "from assessment. Use only "),
+        (guide, "An assessment accepts only "),
+    ):
+        listed = text.partition(before)[2].partition(".")[0].replace(" and ", ", ")
+        assert set(re.findall(r"\w+", listed)) == names | {"kind"}
 
 
 def test_reset_counts_once_per_reset(capsys: pytest.CaptureFixture[str]) -> None:

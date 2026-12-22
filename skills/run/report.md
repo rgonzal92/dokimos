@@ -343,6 +343,11 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
 {"kind":"assessment","case":"C1","attempt":2,"batch":"BATCH_ID","actual":"Submit visible","conclusion":"match","decisive":true}
 ```
 
+   An assessment accepts only `kind`, `case`, `attempt`, `batch`, `actual`,
+   `conclusion`, `decisive`, `explanation`, `confirmation`, `finding`,
+   `match_basis`, `relevance`, `incidentals`, `exclusion`, `cause`,
+   `independent_evidence`, `require_same_record` and `general`.
+
    Before assessment of any possible defect, incidental symptom or recheck,
    follow Recording Findings in
    `${CLAUDE_PLUGIN_ROOT}/skills/test/verification.md`. Set `finding` and
