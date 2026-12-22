@@ -780,7 +780,7 @@ def test_generated_enum_alias_counts(tmp_path: Path) -> None:
     assert "alias=1 (no local target)" in command(tmp_path, "map", "sync")
     generated.unlink()
     moved.rename(generated)
-    note = "Note: Source 1 excluded target @app/types (1 import, Git-ignored)."
+    note = "Note: Source 1 excluded target @app/types (1 import, not indexed)."
     assert note in command(tmp_path, "map", "sync")
     (web / "missing.ts").write_text("import {f} from './absent'; function run(){return f()}")
     assert "unresolved=1 alias=0 warnings=1" in command(tmp_path, "map", "sync")
@@ -819,7 +819,7 @@ def test_excluded_target_notes(tmp_path: Path) -> None:
     for args in ((), ("--full",)):
         out = command(tmp_path, "map", "sync", *args)
         assert "unresolved=0 alias=0 warnings=0" in out and "(target excluded)" not in out
-        assert "Note: Source 1 excluded target @gen-a/client (3 imports, Git-ignored)." in out
+        assert "Note: Source 1 excluded target @gen-a/client (3 imports, not indexed)." in out
     lookup = ("map", "unresolved", "--source", "1", "--files", "--details", "--reason", "target excluded")
     details = command(tmp_path, *lookup)
     assert "a.ts -> @gen-a/client#load" in details and "b.ts -> @gen-a/client#save" in details
@@ -830,7 +830,7 @@ def test_excluded_target_notes(tmp_path: Path) -> None:
     importer("p.ts", "row123456", "load")
     out = command(tmp_path, "map", "sync")
     assert out.count("excluded target ") == 5 and "more excluded" not in out
-    assert "excluded target [withheld] (1 import, Git-ignored)" in out and "row123456" not in out
+    assert "excluded target [withheld] (1 import, not indexed)" in out and "row123456" not in out
     for name in ("m4", "m5"):
         importer(f"{name}.ts", name, "load")
     out = command(tmp_path, "map", "sync")
