@@ -2,7 +2,7 @@
 
 import asyncio
 import os
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from contextlib import nullcontext, suppress
 from enum import Enum
 from functools import partial
@@ -86,10 +86,25 @@ def _save_png(env: ReportEnv, run: str, capture: ScreenshotCapture) -> str:
 
 
 async def _saved(env: ReportEnv, run: str, capture: ScreenshotCapture) -> str | None:
+    """Return no path when the disk fails or a shutdown refuses the thread."""
     if capture.png:
-        with suppress(OSError):
+        with suppress(OSError, RuntimeError):
             return await asyncio.to_thread(_save_png, env, run, capture)
     return None
+
+
+async def _finish[T](work: Coroutine[None, None, T]) -> T:
+    """Complete `work` before passing on a cancellation."""
+    task = asyncio.create_task(work)
+    cancelled: asyncio.CancelledError | None = None
+    while not task.done():
+        try:
+            await asyncio.wait({task})
+        except asyncio.CancelledError as exc:
+            cancelled = exc
+    if cancelled:
+        raise cancelled from task.exception()
+    return task.result()
 
 
 async def _keep(
@@ -189,6 +204,16 @@ def _names_control(target: str) -> bool:
     return ":" in target and not REF_TOKEN.fullmatch(target)
 
 
+class _Attempted(msgspec.Struct, frozen=True):
+    """An attempt that returned and still needs its image, Observation and any Fault saved."""
+
+    began: Began
+    outcome: AttemptOutcome
+    duration_ms: int
+    live: bool
+    late: bool
+
+
 class _Execution(msgspec.Struct, frozen=True):
     """One journaled call. The journal stays locked for as long as this value is in use."""
 
@@ -246,22 +271,47 @@ class _Execution(msgspec.Struct, frozen=True):
         self.append(batch)
         return d, batch
 
-    async def _attempt(
-        self, request: AttemptRequest, batch: Batch, d: Decision
-    ) -> tuple[AttemptOutcome, Observation, int]:
+    async def _attempt(self, request: AttemptRequest, batch: Batch, deadline: int) -> _Attempted:
         began = Began(batch, self.env.now_ms(), [step.op for step in request.cmd.steps])
         self.append(began)
         started = self.env.monotonic_ns()
         outcome = await self.run_attempt(request)
         ended = self.env.monotonic_ns()
+        return _Attempted(
+            began, outcome, (ended - started) // 1_000_000, bool(request.live), ended >= deadline
+        )
+
+    async def _observe(self, d: Decision, attempted: _Attempted) -> tuple[AttemptOutcome, Observation]:
+        began, outcome = attempted.began, attempted.outcome
         if outcome.capture and outcome.capture.required:
             outcome = await _keep(self.env, self.run, outcome, outcome.capture)
-        obs = _observation(began, d, outcome, (ended - started) // 1_000_000)
-        if batch.visit and not obs.error and (obs.activity() or obs.errors_observed or not obs.has_counts()):
+        obs = _observation(began, d, outcome, attempted.duration_ms)
+        arrived = not (obs.activity() or obs.errors_observed) and obs.has_counts()
+        if began.binding.visit and not obs.error and not arrived:
             obs.error = "execution"
             result = msgspec.structs.replace(outcome.result, ok=False, error="Check arrival activity. Stop.")
             outcome = msgspec.structs.replace(outcome, result=result)
-        return outcome, obs, ended
+        return outcome, obs
+
+    async def _record(
+        self, d: Decision, attempted: _Attempted, previous: tuple[str, ScreenshotCapture] | None
+    ) -> tuple[StepResult, Observation, bool]:
+        """Save a returned attempt and any Fault. Return true when no attempt may follow it."""
+        outcome, obs = await self._observe(d, attempted)
+        spare = outcome.capture if outcome.capture and not outcome.capture.required else None
+        stopped = bool(obs.error or obs.activity() or obs.errors_observed)
+        plan = d.intermittent
+        done = stopped or not plan or d.offset + 1 >= plan.threshold or attempted.late
+        if done and spare and obs.error not in _UNSAFE:
+            outcome = await _keep(self.env, self.run, outcome, spare)
+            obs = _observation(obs.began, d, outcome, obs.duration_ms)
+        if previous and stopped and (path := await _saved(self.env, self.run, previous[1])):
+            obs.last_clean = previous[0], path
+        self.append(obs)
+        if attempted.live and obs.error and obs.error in _UNSAFE:
+            basis = "Session or identity unverified"
+            self.append(Fault(d.case, d.attempt, "safety", obs.error, basis))
+        return outcome.result, obs, done
 
     async def attempts(self, cmd: Act) -> tuple[StepResult, Observation]:
         """Repeat an intermittent check until it stops, meets its threshold or runs out of time."""
@@ -275,23 +325,12 @@ class _Execution(msgspec.Struct, frozen=True):
         previous: tuple[str, ScreenshotCapture] | None = None
         while True:
             request = self._request(cmd, batch, d)
-            outcome, obs, ended = await self._attempt(request, batch, d)
-            spare = outcome.capture if outcome.capture and not outcome.capture.required else None
-            stopped = bool(obs.error or obs.activity() or obs.errors_observed)
-            plan = d.intermittent
-            done = stopped or not plan or d.offset + 1 >= plan.threshold or ended >= deadline
-            if done and spare and obs.error not in _UNSAFE:
-                outcome = await _keep(self.env, self.run, outcome, spare)
-                obs = _observation(obs.began, d, outcome, obs.duration_ms)
-            if previous and stopped and (path := await _saved(self.env, self.run, previous[1])):
-                obs.last_clean = previous[0], path
-            self.append(obs)
-            if request.live and obs.error and obs.error in _UNSAFE:
-                basis = "Session or identity unverified"
-                self.append(Fault(batch.case, batch.attempt, "safety", obs.error, basis))
+            attempted = await self._attempt(request, batch, deadline)
+            result, obs, done = await _finish(self._record(d, attempted, previous))
             if done:
-                return outcome.result, obs
-            previous = (batch.batch, spare) if spare else None
+                return result, obs
+            spare = attempted.outcome.capture
+            previous = (batch.batch, spare) if spare and not spare.required else None
             d, batch = self._next(
                 msgspec.structs.replace(d, attempt=d.attempt + 1, offset=d.offset + 1), batch
             )

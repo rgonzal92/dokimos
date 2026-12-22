@@ -1,7 +1,9 @@
 """Run browser batches through an in-process attempt runner, without a browser."""
 
+import asyncio
 import threading
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from itertools import count
 from pathlib import Path
 
@@ -63,6 +65,8 @@ class Workspace:
         self.clock = 0
         self.config = WorkspaceConfig(App(SITE))
         self.off_loop: list[bool] = []
+        self.saving, self.release = threading.Event(), threading.Event()
+        self.release.set()
         tokens = count(1)
         self.env = ReportEnv(
             workspace=root,
@@ -76,6 +80,9 @@ class Workspace:
 
     def now(self) -> int:
         self.off_loop.append(threading.current_thread() is not threading.main_thread())
+        if self.off_loop[-1]:
+            self.saving.set()
+            self.release.wait(10)
         return 1_700_000_000_000_000_000
 
     def record(self, **event: object) -> str:
@@ -103,6 +110,20 @@ class Workspace:
         self.start(intent="REPRODUCE")
         self.decide(live=LIVE, intermittent=PLAN | plan)
         return self.issue(snapshot_id="s1")
+
+    async def cancel_while_saving(self, cmd: Act, *replies: Reply) -> None:
+        """Cancel the call twice while its image is being written, then let the write finish."""
+        self.release.clear()
+        call = asyncio.create_task(self.act(cmd, *replies))
+        try:
+            assert await asyncio.to_thread(self.saving.wait, 10)
+            for _ in range(2):
+                call.cancel()
+                await asyncio.sleep(0.01)
+        finally:
+            self.release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await call
 
     async def act(self, cmd: Act, *replies: Reply) -> tuple[Outcome, list[AttemptRequest]]:
         requests: list[AttemptRequest] = []
@@ -276,6 +297,45 @@ async def test_a_live_safety_failure_stops_the_run(work: Workspace) -> None:
     assert len(requests) == 2 and work.errors() == [None, "safety"]
     last = load_run(RUN, env=work.env).observations("C0")[-1]
     assert not last.screenshot and not last.live_checked and last.last_clean
+    with pytest.raises(SettingsError, match="requires a stop"):
+        work.decide(attempt=3)
+
+
+async def test_cancelling_while_an_image_saves_keeps_the_safety_stop(work: Workspace) -> None:
+    token = work.sampled()
+    unsafe = reply("Unsafe", done=0, failure=AttemptFailure.SAFETY, needed=False)
+    await work.cancel_while_saving(Act([CHECK], token), CLEAN, unsafe)
+    assert work.errors() == [None, "safety"]
+    last = load_run(RUN, env=work.env).observations("C0")[-1]
+    assert last.last_clean and {last.last_clean[1]} == work.images
+    assert work.env.image_bytes(last.last_clean[1]) == len(b"\x89PNG")
+    with pytest.raises(SettingsError, match="requires a stop"):
+        work.record(kind="batch", case="C0", attempt=2, revision="abc", record="item2")
+
+
+@pytest.mark.parametrize("needed", [True, False], ids=["immediate", "deferred"])
+async def test_cancelling_while_an_image_saves_keeps_the_observation(work: Workspace, needed: bool) -> None:
+    token = work.sampled(threshold=2)
+    replies = [reply()] if needed else [CLEAN, CLEAN]
+    await work.cancel_while_saving(Act([CHECK], token), *replies)
+    assert work.errors() == [None] * len(replies)
+    assert {load_run(RUN, env=work.env).observations("C0")[-1].screenshot} == work.images
+    assert "Uncertain action" not in read_report(RUN, env=work.env).text
+
+
+async def test_an_image_that_cannot_be_scheduled_keeps_the_safety_stop(work: Workspace) -> None:
+    token = work.sampled()
+
+    def unsafe(_: AttemptRequest) -> AttemptOutcome:
+        loop = asyncio.get_running_loop()
+        stopped = ThreadPoolExecutor()
+        stopped.shutdown()
+        loop.set_default_executor(stopped)
+        return reply("Unsafe", done=0, failure=AttemptFailure.SAFETY)
+
+    outcome, _ = await work.act(Act([CHECK], token), CLEAN, unsafe)
+    assert outcome.result and outcome.result.error == "Unsafe"
+    assert work.errors() == [None, "safety"] and not work.images
     with pytest.raises(SettingsError, match="requires a stop"):
         work.decide(attempt=3)
 
