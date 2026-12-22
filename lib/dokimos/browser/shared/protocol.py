@@ -6,6 +6,7 @@ import secrets
 import socket
 import sys
 from collections.abc import Awaitable, Callable
+from contextlib import closing
 from pathlib import Path
 from typing import Literal
 
@@ -158,6 +159,25 @@ class Client:
                 raise ValueError(ack.error or registry.BLOCKED)
         return True
 
+    async def _wait_released(self, reg: registry.Registry) -> None:
+        async with asyncio.timeout(self._host.startup_timeout):
+            while True:
+                with reg.gate() as fd:
+                    if fd is not None:
+                        return
+                await asyncio.sleep(0.03)
+
+    async def _read_reply(self, reg: registry.Registry, request: Request) -> Reply:
+        async with asyncio.timeout(auth.LOGIN_TIMEOUT + 45):
+            while (reply := await receive(self.reader, Reply)).notice:
+                if self._host.on_notice:
+                    self._host.on_notice(reply.text)
+        if reply.detach or request.action in ("login", "status", "release"):
+            self.close()
+        if request.action == "release" and not reply.error:
+            await self._wait_released(reg)
+        return reply
+
     async def call(self, request: Request) -> Reply:
         if self.lost:
             raise ValueError(LOST)
@@ -174,20 +194,7 @@ class Client:
             if self.writer is None:
                 raise ValueError(LOST)
             send(self.writer, request)
-            async with asyncio.timeout(auth.LOGIN_TIMEOUT + 45):
-                while (reply := await receive(self.reader, Reply)).notice:
-                    if self._host.on_notice:
-                        self._host.on_notice(reply.text)
-            if reply.detach or request.action in ("login", "status", "release"):
-                self.close()
-            if request.action == "release" and not reply.error:
-                async with asyncio.timeout(self._host.startup_timeout):
-                    while True:
-                        with reg.gate() as fd:
-                            if fd is not None:
-                                break
-                        await asyncio.sleep(0.03)
-            return reply
+            return await self._read_reply(reg, request)
         except (OSError, EOFError, asyncio.LimitOverrunError, msgspec.DecodeError) as exc:
             self.lost = True
             self.close()
@@ -205,11 +212,8 @@ def control(
     on_notice: Callable[[str], None] | None = None,
 ) -> auth.ControlResult:
     async def run() -> Reply:
-        client = Client(cfg, build, host=HostPort(on_notice=on_notice))
-        try:
+        with closing(Client(cfg, build, host=HostPort(on_notice=on_notice))) as client:
             return await client.call(msgspec.convert({"action": action}, type=Request))
-        finally:
-            client.close()
 
     try:
         reply = asyncio.run(run())

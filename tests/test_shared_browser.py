@@ -87,7 +87,9 @@ def test_profile_and_offline_status() -> None:
         "assert main(argv=['auth', 'status']) == 1; "
         "assert 'subprocess' not in sys.modules; "
         "main(argv=['doctor']); "
-        "assert not {'asyncio', 'playwright', 'dokimos.browser.shared'} & sys.modules.keys()"
+        "assert not {'asyncio', 'playwright', 'dokimos.browser.shared'} & sys.modules.keys(); "
+        "import dokimos.browser.shared.protocol; "
+        "assert 'playwright' not in sys.modules"
     )
     subprocess.run(  # noqa: S603 - this interpreter and checkout, fixed probe
         [sys.executable, "-IB", "-c", probe, Path(auth.__file__).parents[2]], check=True, capture_output=True
@@ -991,7 +993,9 @@ async def test_control_lease_and_mcp_usage() -> None:
     async with attached_owner() as session:
         host, context = session.host, session.context
         server = mcp_server.Server(owner.DATABASE)
-        client = Client(host.cfg, build_info(), host=_NO_START)
+        notices: list[str] = []
+        port = shared.HostPort(start_owner=_unexpected_start, on_notice=notices.append)
+        client = Client(host.cfg, build_info(), host=port)
         before = session.page
         try:
             await before.evaluate("console.error('not current')")
@@ -1010,6 +1014,10 @@ async def test_control_lease_and_mcp_usage() -> None:
                 assert host.attached is not None and before == session.page
                 await tab.close()
                 assert (await login).text == "VALID"
+                assert notices == [
+                    "Shared Browser. The current page stays open.",
+                    "Sign in personally in the new tab, then close that tab when ready. Do not close Chrome.",
+                ]
             assert not (await server.call(Reset()))["isError"]
             result = await server.call(Act([MacroStep("goto", "/items/1")]))
             data = msgspec.json.decode(result["content"][0]["text"])
