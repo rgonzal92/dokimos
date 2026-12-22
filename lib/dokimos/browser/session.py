@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
-from collections.abc import Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import AbstractContextManager, suppress
 from urllib.parse import urlsplit
 
@@ -12,10 +12,10 @@ import msgspec
 from playwright.async_api import Error, Page
 from playwright.async_api import TimeoutError as BrowserTimeout
 
-from dokimos.browser import _navigation, _prerequisites, auth, locators
+from dokimos.browser import _navigation, _prerequisites, locators
 from dokimos.browser._act import query_keys, rejection, validate_act
 from dokimos.browser._checkpoint import Checkpoint
-from dokimos.browser._diagnostics import Diagnostics
+from dokimos.browser._health import SAVED_EXPIRY, TAB_STOP, PageHealth
 from dokimos.browser.monitors import Monitor
 from dokimos.browser.snapshot import RejectedReference
 from dokimos.browser.snapshot import Snapshot as View
@@ -33,13 +33,19 @@ from dokimos.core.report import (
 from dokimos.core.sanitize import fence, mask
 from dokimos.store import navigation as nav
 
-UNVERIFIED_401 = "Sign-in verification inconclusive. Check sign-in and reset before continuing. Never replay."
-LOCAL_401 = "HTTP 401 interrupted the action. Sign-in verified. Never replay."
-SAVED_EXPIRY = "Saved sign-in unverified. Check auth status --live."
-TAB_STOP = (
-    "Popup request or extra page detected. Browser actions stopped. Document unverified. "
-    "An approved reset closes all managed tabs. Never replay."
-)
+type Settle = Callable[[Monitor], Awaitable[None]]
+
+
+class PageOptions(msgspec.Struct, frozen=True):
+    """What a browser host decides for its page. A reset hint makes a closed or outside page need a reset."""
+
+    expiry_hint: str = SAVED_EXPIRY
+    reset_hint: str | None = None
+    load_cfg: Callable[[], WorkspaceConfig] = load_config
+    settle: Settle = Monitor.settle
+
+
+DEFAULT_OPTIONS = PageOptions()
 
 
 class LivePage:
@@ -51,14 +57,10 @@ class LivePage:
         conn: sqlite3.Connection,
         page: Page,
         generations: Iterator[int],
-        *,
-        expiry_hint: str = SAVED_EXPIRY,
-        reset_hint: str | None = None,
-        load_cfg: Callable[[], WorkspaceConfig] = load_config,
+        options: PageOptions = DEFAULT_OPTIONS,
     ) -> None:
         self.cfg, self.conn, self.page = cfg, conn, page
-        self.expiry_hint, self._reset_hint, self._load_cfg = expiry_hint, reset_hint, load_cfg
-        self.expired, self._sticky_reset, self._auth_unverified = False, False, False
+        self._load_cfg, self._settle_page = options.load_cfg, options.settle
         self._data_version = None
         self._location: tuple[str, str | None, int] = ("", None, 0)
         page.set_default_timeout(4000)
@@ -66,25 +68,32 @@ class LivePage:
         self._view = View(page, generations)
         self._checkpoint = Checkpoint()
         self._monitor = Monitor(page, cfg.app, testing=True)
+        self._health = PageHealth(
+            page, cfg.app, self._monitor, self._view.clear, options.expiry_hint, options.reset_hint
+        )
+        self.health_error = self._health.error
+
+    @property
+    def expired(self) -> bool:
+        return self._health.expired
+
+    @property
+    def expiry_hint(self) -> str:
+        return self._health.expiry_hint
 
     def clean_blank(self) -> bool:
         return (
-            self.page.url == "about:blank"
-            and self.page.context.pages == [self.page]
-            and not self._monitor.expired
-            and not self._monitor.pending_401
-            and not self._monitor.stopped
+            self.page.url == "about:blank" and self.page.context.pages == [self.page] and self._health.clean
         )
 
     def suspend_tab_watch(self) -> AbstractContextManager[None]:
         return self._monitor.paused()
 
     def drain_background(self, *, clear_snapshot: str | None = None) -> dict[str, int]:
-        self._monitor.details = Diagnostics()
         if clear_snapshot is not None:
             self._checkpoint = Checkpoint()
             self._view.reset(clear_snapshot)
-            return self._monitor.checkpoint()
+            return self._monitor.checkpoint().counts
         return self._monitor.take_unassigned()
 
     async def close(self) -> None:
@@ -93,65 +102,11 @@ class LivePage:
         finally:
             self._monitor.close()
 
-    def health_error(self, *, check_url: bool = True, check_tab: bool = True) -> str | None:
-        if not self.expired and (self._monitor.expired or auth.sign_in_url(self.page.url, self.cfg.app)):
-            self.expired = True
-            self._monitor.expire("login page")
-            self.expiry_hint += f" First signal: {self._monitor.expiry}. Never replay."
-        reason = (
-            self.expiry_hint
-            if self.expired
-            else UNVERIFIED_401
-            if self._auth_unverified
-            else TAB_STOP
-            if check_tab and self._monitor.stopped
-            else None
-        )
-        outside_msg = "Outside configured application. Call browser_reset."
-        if not reason and (check_url or self._reset_hint):
-            closed = self.page.is_closed()
-            outside = (
-                not closed and self.page.url != "about:blank" and not self.cfg.app.allowed(self.page.url)
-            )
-            if closed or outside:
-                self._sticky_reset = bool(self._reset_hint)
-                reason = self._reset_hint or ("Window closed. Call browser_reset." if closed else outside_msg)
-            elif self._sticky_reset:
-                reason = self._reset_hint
-        if reason and reason != outside_msg:
-            self._view.clear()
-        return reason
-
-    async def _resolve_401(self) -> str | None:
-        signal = self._monitor.pending_401
-        if not signal or self.expired or self._auth_unverified:
-            return None
-        try:
-            async with asyncio.timeout(35):
-                tab = await self._monitor.verification_tab()
-                try:
-                    status = await auth.verify_page(tab, self.cfg.app)
-                finally:
-                    await tab.close()
-        except (Error, ValueError, TimeoutError):
-            status = None
-        self._monitor.pending_401 = ""
-        if status == "EXPIRED":
-            self._monitor.expiry = signal
-        elif status != "VALID":
-            self._auth_unverified = True
-        return self.health_error(check_url=False) or LOCAL_401
-
     async def _check_page(self, *, check_tab: bool = True) -> None:
-        def require_healthy() -> None:
-            reason = self.health_error(check_tab=check_tab)
-            if reason or self._monitor.pending_401:
-                raise ValueError(reason or LOCAL_401)
-
-        require_healthy()
+        self._health.require(check_tab=check_tab)
         await self._monitor.watch_windows(self.page)
         await self._view.check_documents()
-        require_healthy()
+        self._health.require(check_tab=check_tab)
 
     def _current_location(self) -> tuple[str, str | None, int]:
         if not self.cfg.app.allowed(self.page.url):
@@ -177,32 +132,30 @@ class LivePage:
         return await self._view.capture(cmd, intents, self._field_rule())
 
     async def execute(self, cmd: Snapshot | Act) -> Outcome:
-        self._monitor.phase = "snapshot, no action" if isinstance(cmd, Snapshot) else "batch before actions"
-        try:
-            if isinstance(cmd, Snapshot):
-                if reason := await self._resolve_401():
+        if isinstance(cmd, Act):
+            with self._monitor.phase("batch before actions"):
+                return await execute_batch(cmd, self._attempt, validate=validate_act)
+        with self._monitor.phase("snapshot, no action"):
+            if reason := await self._health.resolve_401():
+                return Outcome(error=reason)
+            await self._check_page()
+            try:
+                text = await self._capture(cmd)
+            except (Error, ValueError):
+                if reason := await self._health.resolved_error():
                     return Outcome(error=reason)
-                await self._check_page()
-                try:
-                    text = await self._capture(cmd)
-                except (Error, ValueError):
-                    if reason := (await self._resolve_401()) or self.health_error():
-                        return Outcome(error=reason)
-                    raise
-                if reason := (await self._resolve_401()) or self.health_error():
-                    return Outcome(error=reason)
-                return Outcome(text=text)
-            return await execute_batch(cmd, self._attempt, validate=validate_act)
-        finally:
-            self._monitor.phase = "idle, no action started"
+                raise
+            reason = await self._health.resolved_error()
+            return Outcome(error=reason) if reason else Outcome(text=text)
 
     async def _attempt(self, request: AttemptRequest) -> AttemptOutcome:
         try:
             outcome = await self._act(request)
         finally:
             await self._checkpoint.release()
-            details, self._monitor.details = self._monitor.details, Diagnostics()
-        return msgspec.structs.replace(outcome, diagnostics=tuple(details.rows), dropped=details.dropped)
+            late = self._monitor.take_diagnostics()
+        rows, dropped = late.after(outcome.diagnostics, outcome.dropped)
+        return msgspec.structs.replace(outcome, diagnostics=rows, dropped=dropped)
 
     async def _admit(self, request: AttemptRequest) -> AttemptRequest | AttemptOutcome:
         """Return the request with full refs, or its refusal before any step starts."""
@@ -233,7 +186,7 @@ class LivePage:
                 reason = self.health_error() or "Cannot verify references. Take a fresh snapshot."
         if reason:
             counts = self._monitor.take_documents() or None
-            safe = not self.health_error() and not self._monitor.pending_401
+            safe = self._health.usable()
             return rejection(reason, failure if safe else None, expired=self.expired, counts=counts)
         return msgspec.structs.replace(request, cmd=cmd)
 
@@ -245,7 +198,7 @@ class LivePage:
         if isinstance(admitted, AttemptOutcome):
             return admitted
         if cmd.steps[0].op == "field_state":
-            return AttemptOutcome(await self._observe(admitted.cmd.steps[0]))
+            return await self._observe(admitted.cmd.steps[0])
         outcome = await self._execute(admitted, requested=requested)
         result = outcome.result
         if live and batch and (batch.checks or batch.visit) and (result.ok or result.check_failed is True):
@@ -295,19 +248,20 @@ class LivePage:
             raise ValueError("Unknown operation.")
         return nav.commit_locator(self.conn, target.anchor, target.cached, target.frame)
 
-    async def _observe(self, step: MacroStep) -> StepResult:
-        reason = await self._resolve_401()
-        counts = None
-        if not reason:
-            state, _, counts = await self._monitor.run(
-                lambda: self._view.observe_field(step.target or "", self._field_rule, check=self._check_page)
-            )
-            blocked = self.health_error(check_url=False)
-            reason = (await self._resolve_401()) or blocked
-            if state is not None and not reason:
-                return StepResult(True, 1, "", field_state=state, evidence=counts)
+    async def _observe(self, step: MacroStep) -> AttemptOutcome:
+        if reason := await self._health.resolve_401():
+            return rejection(reason, None, expired=self.expired)
+        state, (_, counts, seen) = await self._monitor.run(
+            lambda: self._view.observe_field(step.target or "", self._field_rule, check=self._check_page)
+        )
+        blocked = self.health_error(check_url=False)
+        reason = await self._health.resolve_401() or blocked
+        if state is not None and not reason:
+            result = StepResult(True, 1, "", field_state=state, evidence=counts)
+        else:
             reason = reason or "Field state unknown. Check the private rule and fresh ref."
-        return StepResult(False, 0, "", auth_expired=self.expired, error=reason, evidence=counts)
+            result = StepResult(False, 0, "", auth_expired=self.expired, error=reason, evidence=counts)
+        return AttemptOutcome(result, diagnostics=tuple(seen.rows), dropped=seen.dropped)
 
     async def _settle(self, op: str, steps: list[MacroStep], *, last: bool) -> None:
         if op != "wait" and (
@@ -315,7 +269,7 @@ class LivePage:
             or op in ("goto", "click", "press", "eval", "hover", "back", "reload")
             or (last and any(step.op != "check" for step in steps))
         ):
-            await self._monitor.settle()
+            await self._settle_page(self._monitor)
 
     def _timeout_hint(self, step: MacroStep) -> str:
         if step.op in ("goto", "eval"):
@@ -327,7 +281,7 @@ class LivePage:
         png = b""
         with suppress(Error, OSError, ValueError):
             image = await self.page.screenshot()
-            if not self._monitor.pending_401 and not self.health_error(check_tab=False):
+            if self._health.usable(check_tab=False):
                 png = image
         return ScreenshotCapture(png, failed, required or not png)
 
@@ -402,7 +356,7 @@ class LivePage:
                     if completed or live:
                         await prepare(step, route)
                     await self._check_page()
-                    self._monitor.phase = f"step {position}, action may have run"
+                    self._monitor.advance(f"step {position}, action may have run")
                     proof = requested and position == len(cmd.steps)
                     page_id = 0 if live and not visit else page_id
                     outcome, intent = await self._run_step(step, route, page_id, values, proof, visit)
@@ -420,9 +374,9 @@ class LivePage:
                 if failure is locators.CheckFailed and not cmd.burst:
                     await self._settle("check", cmd.steps[:completed], last=True)
             if cmd.burst:
-                await self._monitor.settle()
+                await self._settle_page(self._monitor)
                 await self._view.check_documents()
-            if interruption := (await self._resolve_401()) or self.health_error(check_url=False):
+            if interruption := await self._health.resolved_error(check_url=False):
                 error, failure = interruption, None
             await capture()
 
@@ -430,7 +384,7 @@ class LivePage:
             nonlocal url, route, error, failure, snap_text, image
             if failure is _prerequisites.UnsafeSession:
                 return
-            self._monitor.phase = f"evidence after {completed} completed steps"
+            self._monitor.advance(f"evidence after {completed} completed steps")
             url, route, _ = self._current_location()
             if live and batch and (sampling or (live.prepare and not error)):
                 try:
@@ -461,10 +415,10 @@ class LivePage:
                 failure = None if error else _prerequisites.Cropped
                 error = error or "Checkpoint cropped or obscured. For cells, check the row. Never replay."
 
-        _, errors, counts = await self._monitor.run(run_steps)
+        _, (errors, counts, seen) = await self._monitor.run(run_steps)
         if self.page.is_closed():
             self._view.clear()
-        if post := (await self._resolve_401()) or self.health_error(check_url=False):
+        if post := await self._health.resolved_error(check_url=False):
             error = post
             failure = None
             snap_text = msgspec.UNSET
@@ -487,4 +441,5 @@ class LivePage:
         stop = failure.failure if failure and issubclass(failure, _prerequisites.AttemptStop) else None
         if stop in (AttemptFailure.WAIT_TIMEOUT, AttemptFailure.CROPPED) and not (image and image.png):
             stop = None
-        return AttemptOutcome(result, stop, None if self.expired else image)
+        kept = None if self.expired else image
+        return AttemptOutcome(result, stop, kept, tuple(seen.rows), seen.dropped)

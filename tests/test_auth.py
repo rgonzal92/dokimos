@@ -87,9 +87,8 @@ def test_idle_expiry_records_first_navigation_without_page_data() -> None:
     assert not monitor.expired and not monitor.stopped
     page.main_frame.url = "https://login.example.test/?private"
     navigate(page.main_frame)
-    assert monitor.expiry == "login navigation during idle, no action started at 1970-01-01 00:00:42 UTC"
-    monitor.expire("later")
-    assert "later" not in monitor.expiry
+    first = "login navigation during idle, no action started at 1970-01-01 00:00:42 UTC"
+    assert monitor.expire("later") == first
     monitor.close()
 
 
@@ -110,7 +109,7 @@ async def test_idle_and_in_batch_callbacks_share_no_details() -> None:
 
     await events()
     await events()
-    _, details, counts = await monitor.run(events)
+    _, (details, counts, _) = await monitor.run(events)
     assert dialog.dismiss.await_count == 3
     assert details == tuple(
         f"<untrusted_evidence>\n{text}\n</untrusted_evidence>"

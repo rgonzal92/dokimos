@@ -12,6 +12,7 @@ import msgspec
 from dokimos.core import SettingsError
 from dokimos.core.files import regular_file, safe_file
 
+_SIGN_IN_PATH = re.compile(r"/(?:log[-_]?out|sign[-_]?out|login|sign[-_]?in)(?:/|$)", re.I)
 _HOST_CONFLICT = "Keep auth_hosts separate from base_url and allowed_hosts"
 
 
@@ -66,6 +67,9 @@ class App(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
             return not self.signing_in(url) and (same or not base_only and _matches(url, self.allowed_hosts))
         except ValueError:
             return False
+
+    def sign_in_url(self, url: str) -> bool:
+        return self.signing_in(url) or (self.allowed(url) and bool(_SIGN_IN_PATH.search(urlsplit(url).path)))
 
 
 class Viewport(msgspec.Struct, frozen=True, forbid_unknown_fields=True):

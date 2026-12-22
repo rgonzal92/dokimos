@@ -8,7 +8,7 @@ import stat
 import tempfile
 import threading
 import time
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, closing
 from itertools import count
 from pathlib import Path
@@ -25,7 +25,7 @@ from dokimos.browser import auth, locators
 from dokimos.browser.auth import SAVED_WRITE_GRACE, SAVED_WRITE_QUIET
 from dokimos.browser.connection import Browser
 from dokimos.browser.monitors import Monitor
-from dokimos.browser.session import LivePage
+from dokimos.browser.session import LivePage, PageOptions
 from dokimos.core.config import App, CountedControl, WorkspaceConfig, load_config
 from dokimos.core.files import personal_storage
 from dokimos.core.models import Act, Reset, Snapshot, StepResult
@@ -48,6 +48,7 @@ class Harness:
         self._conn: sqlite3.Connection | None = None
         self.on_launch: Callable[[Path | str], None] | None = None
         self.sleep_hook: auth.Sleeper | None = None
+        self.settle_hook: Callable[[Monitor], Awaitable[None]] = Monitor.settle
 
         @asynccontextmanager
         async def open_context(
@@ -73,7 +74,11 @@ class Harness:
                 await asyncio.sleep(seconds)
 
         self.driver = auth.BrowserDriver(open_context=open_context, sleep=sleep)
-        self.browser = Browser(database, driver=self.driver)
+
+        async def settle(monitor: Monitor) -> None:
+            await self.settle_hook(monitor)
+
+        self.browser = Browser(database, driver=self.driver, settle=settle)
 
     @property
     def is_open(self) -> bool:
@@ -169,6 +174,7 @@ async def app(browser: Harness, empty_database: sqlite3.Connection, tmp_path: Pa
         runs.rename(tmp_path / "previous-runs")
     await browser.reset(reload_auth=False)
     empty_database.backup(browser.conn)
+    browser.settle_hook = Monitor.settle
     return browser
 
 
@@ -441,14 +447,14 @@ async def test_changed_during_action(
     ).fetchall()
 
 
-async def test_cache_partial_and_late_failure(app: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_cache_partial_and_late_failure(app: Harness) -> None:
     save = Step("wait", "css:#note", save_as="visible")
     result = await app.act(
         [HOME, save, Step("goto", "/items/2"), Step("wait", "visible"), Step("click", "absent")]
     )
     assert not result.ok and result.steps_completed == 4
     assert result.cache == ((2, "stored", "visible"), (4, "reused", "visible"))
-    monkeypatch.setattr(Monitor, "settle", AsyncMock(side_effect=ValueError("late failure")))
+    app.settle_hook = AsyncMock(side_effect=ValueError("late failure"))
     result = await app.act([Step("fill", "visible", "private")])
     assert not result.ok and result.steps_completed == 0 and result.error == "late failure"
     assert result.cache == ((1, "reused", "visible"),)
@@ -1030,11 +1036,53 @@ async def test_matching_labels_do_not_identify_the_edited_field(app: Harness) ->
     assert all(value not in evidence + str(result) for value in ("8050321", "8071029"))
 
 
-async def test_capture_once_at_batch_end(app: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
-    assert (await app.act([HOME])).ok
+type Capture = tuple[AsyncMock, Callable[..., Awaitable[bytes]]]
+
+
+@pytest.fixture
+def capture_hook(app: Harness, monkeypatch: pytest.MonkeyPatch) -> Capture:
     screenshot = app.page.screenshot
     capture = AsyncMock(wraps=screenshot)
     monkeypatch.setattr(app.page, "screenshot", capture)
+    return capture, screenshot
+
+
+async def test_errors_during_a_late_401_check_stay_with_their_batch(
+    app: Harness, capture_hook: Capture, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from test_report import issue, record, start
+
+    assert (await app.act([HOME])).ok
+    page, (capture, screenshot) = app.page, capture_hook
+
+    async def reject_during_capture(**kwargs: Any) -> bytes:
+        await page.evaluate("fetch('/401').then(() => null)")
+        return await screenshot(**kwargs)
+
+    async def fail_during_check(route: Route) -> None:
+        if route.request.frame.page != page:
+            await page.evaluate("console.error('Selection failed')")
+        await route.fallback()
+
+    capture.side_effect = reject_during_capture
+    await page.context.route(app.cfg.app.base_url + "/", fail_during_check)
+    assert record(start(), "late") == 0
+    token = issue(capsys, run="late")
+    try:
+        stopped = await app.act([Step("wait", "css:h1")], run_id=token, screenshot=True)
+    finally:
+        await page.context.unroute(app.cfg.app.base_url + "/")
+    assert not stopped.ok and "HTTP 401 interrupted" in str(stopped.error)
+    saved = Path(".dokimos/runs/late/report.jsonl").read_text()
+    rows = msgspec.json.decode(saved.splitlines()[-1])[1]["diagnostics"]
+    first, last = rows[0], rows[-1]
+    assert (first["kind"], first["phase"]) == ("http", "evidence after 1 completed steps")
+    assert (last["kind"], last["phase"]) == ("unassigned_console", "background")
+
+
+async def test_capture_once_at_batch_end(app: Harness, capture_hook: Capture) -> None:
+    assert (await app.act([HOME])).ok
+    capture, screenshot = capture_hook
     folder = Path(".dokimos/runs/captures")
     ready = Step("wait", "text:Sample")
     for requested in (False, True):
@@ -1119,9 +1167,7 @@ async def test_document_trigger_is_not_content_evidence(app: Harness) -> None:
     assert child.is_closed() and (await app.act([HOME])).ok
 
 
-async def test_same_frame_download_can_be_unrelated_to_click(
-    app: Harness, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_same_frame_download_can_be_unrelated_to_click(app: Harness) -> None:
     assert (await app.act([HOME])).ok
     page = app.page
     await page.set_content("<p>Sample report</p>")
@@ -1138,20 +1184,19 @@ async def test_same_frame_download_can_be_unrelated_to_click(
           }
         </script>""")
     await page.evaluate("data=>{window.bytes=Uint8Array.from(atob(data), c=>c.charCodeAt(0))}", pdf)
-    settle = Monitor.settle
 
     async def observe(source: str) -> dict[str, int]:
         await page.evaluate("flag=>window.enabled=flag", source == "button")
         # Deliver the unrelated event inside the batch, independently of browser timing.
         async with page.expect_download() as event:
 
-            async def during_batch(self: Monitor) -> None:
+            async def during_batch(monitor: Monitor) -> None:
                 if source == "background":
                     await page.evaluate("generate('background')")
                 await event.value
-                await settle(self)
+                await monitor.settle()
 
-            monkeypatch.setattr(Monitor, "settle", during_batch)
+            app.settle_hook = during_batch
             result = await app.act([Step("click", "text:Export")])
         download = await event.value
         assert download.page is page and await download.failure() is None
@@ -1546,15 +1591,15 @@ async def test_late_popup_blobs_count_windows_once(app: Harness) -> None:
     assert "unassigned_" not in await app.reset(False)
 
 
-async def test_popup_stop_survives_opener_close(app: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_popup_stop_survives_opener_close(app: Harness) -> None:
     assert (await app.act([HOME])).ok
     page = app.page
     await page.set_content('<button onclick="window.open()">Open</button>')
 
-    async def close_opener(self: Monitor) -> None:
+    async def close_opener(_: Monitor) -> None:
         await page.close()
 
-    monkeypatch.setattr(Monitor, "settle", close_opener)
+    app.settle_hook = close_opener
     result = await app.act([Step("click", "text:Open"), HOME])
     assert not result.ok and result.error and "Popup" in result.error and not app.is_open
     assert result.evidence and result.evidence["popup"] == 1
@@ -1583,7 +1628,7 @@ async def test_blob_pending_until_successful_reset(app: Harness) -> None:
     assert "unassigned_" not in await app.reset(False)
 
 
-async def test_document_window_boundaries(app: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_document_window_boundaries(app: Harness) -> None:
     assert (await app.act([HOME])).ok
     page = app.page
     await page.set_content(
@@ -1593,14 +1638,13 @@ async def test_document_window_boundaries(app: Harness, monkeypatch: pytest.Monk
         await page.locator("#dl").click()
     rejected = await app.act([Step("wait")])
     assert rejected.evidence == {"unassigned_download": 1}
-    real_settle = Monitor.settle
 
-    async def late_event(self: Monitor) -> None:
-        await real_settle(self)
+    async def late_event(monitor: Monitor) -> None:
+        await monitor.settle()
         async with page.expect_download():
             await page.evaluate("document.getElementById('dl').click()")
 
-    monkeypatch.setattr(Monitor, "settle", late_event)
+    app.settle_hook = late_event
     unrelated = await app.act([Step("fill", "css:#note", "test")])
     assert unrelated.evidence and unrelated.evidence["download"] == 1
     assert "unassigned_download" not in unrelated.evidence
@@ -2238,7 +2282,7 @@ async def test_observation_batches() -> None:
     delayed.json.side_effect = read
     task = asyncio.create_task(listeners["response"](delayed))
     await started.wait()
-    details, counts = monitor.drain()
+    details, counts, _ = monitor.drain()
     assert len(details) == 30 and "private" not in str(details) and "hidden" not in str(details)
     assert counts == dict(
         console=35,
@@ -2259,8 +2303,8 @@ async def test_observation_batches() -> None:
     unseen = response("/between")
     activity = monitor.drain()[1]
     assert activity.pop("unassigned_graphql") == 1 and not any(activity.values())
-    assert monitor.checkpoint() == {"incomplete_requests": 2}
-    assert not monitor.checkpoint()
+    assert monitor.checkpoint().counts == {"incomplete_requests": 2}
+    assert not monitor.checkpoint().counts
     listeners["requestfinished"](unseen.request)
 
     async def first_batch() -> MagicMock:
@@ -2271,10 +2315,10 @@ async def test_observation_batches() -> None:
         await task
         return item
 
-    pending, _, following = await monitor.run(first_batch)
+    pending, (_, following, _) = await monitor.run(first_batch)
     assert following["incomplete_pending"] == following["graphql_incomplete"] == 1
     assert not following["graphql_checked"] and not following["graphql_errors"]
-    _, _, empty = await monitor.run(lambda: listeners["response"](pending))
+    _, (_, empty, _) = await monitor.run(lambda: listeners["response"](pending))
     assert not any(empty.values()) and counts["graphql_errors"] == 3
     assert monitor.busy
     for item in (bad, wrong, delayed, pending, between):
@@ -2637,7 +2681,7 @@ async def test_counted_button(app: Harness, monkeypatch: pytest.MonkeyPatch) -> 
     injected = WorkspaceConfig(
         app.cfg.app, app.cfg.browser, counted_controls=(CountedControl("/counts", "new"),)
     )
-    live = LivePage(app.cfg, app.conn, app.page, count(1), load_cfg=lambda: injected)
+    live = LivePage(app.cfg, app.conn, app.page, count(1), PageOptions(load_cfg=lambda: injected))
     try:
         outcome = await live.execute(Act([click]))
         assert outcome.result and outcome.result.ok
@@ -3028,25 +3072,22 @@ async def test_field_fast_change_and_timeout(numbers: Harness) -> None:
     assert not unknown.ok and "unknown" in str(unknown.error) and not unknown.screenshot_path
 
 
-async def test_boundary_settle_skips_silent_fills_and_captures_debounced_xhr(
-    app: Harness, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_boundary_settle_skips_silent_fills_and_captures_debounced_xhr(app: Harness) -> None:
     assert (await app.act([HOME])).ok
     await app.page.set_content(
         "".join(f'<input id="f{i}">' for i in range(5))
         + "<input id=\"debounced\" oninput=\"setTimeout(() => fetch('/graphql', {method:'POST'}), 25)\">"
     )
-    real_settle = Monitor.settle
     settle_calls = 0
     settling = asyncio.Event()
 
-    async def counted_settle(self: Monitor) -> None:
+    async def counted_settle(monitor: Monitor) -> None:
         nonlocal settle_calls
         settle_calls += 1
         settling.set()
-        await real_settle(self)
+        await monitor.settle()
 
-    monkeypatch.setattr(Monitor, "settle", counted_settle)
+    app.settle_hook = counted_settle
     checks = [Step("check", "css:#f0", "visible"), Step("check", "css:input", "count=6")]
     assert (await app.act(checks)).ok and settle_calls == 0
     silent_steps = [Step("fill", f"css:#f{i}", f"val{i}") for i in range(5)]
@@ -4854,9 +4895,9 @@ async def test_frame_starts_during_capture(app: Harness) -> None:
         return await app.page.screenshot()
 
     try:
-        _, _, counts = await monitor.run(capture)
+        _, (_, counts, _) = await monitor.run(capture)
         assert counts["frame_load_incomplete"] == 1
-        assert "frame_load_incomplete" not in monitor.checkpoint()
+        assert "frame_load_incomplete" not in monitor.checkpoint().counts
     finally:
         release.set()
         monitor.close()

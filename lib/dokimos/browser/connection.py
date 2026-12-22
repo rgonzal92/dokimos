@@ -17,8 +17,10 @@ from playwright.async_api import Error, Page
 
 from dokimos.browser import auth
 from dokimos.browser._act import rejection, validate_act
-from dokimos.browser.monitors import activity_summary
-from dokimos.browser.session import SAVED_EXPIRY, TAB_STOP, LivePage
+from dokimos.browser._diagnostics import activity_summary
+from dokimos.browser._health import SAVED_EXPIRY, TAB_STOP
+from dokimos.browser.monitors import Monitor
+from dokimos.browser.session import LivePage, PageOptions, Settle
 from dokimos.browser.shared import Client, Reply, Request
 from dokimos.core.config import WorkspaceConfig, load_config
 from dokimos.core.models import Act, Command, Outcome, Reset, Snapshot
@@ -77,9 +79,11 @@ class Browser:
         load_cfg: Callable[[], WorkspaceConfig] = load_config,
         make_shared: Callable[[WorkspaceConfig, str], SharedTransport] = Client,
         driver: auth.BrowserDriver = auth.DEFAULT_DRIVER,
+        settle: Settle = Monitor.settle,
     ) -> None:
         self.database, self.build = database, build
         self._load_cfg, self._make_shared, self._driver = load_cfg, make_shared, driver
+        self._settle = settle
         self._generations = count(randbits(40) + 1)
         self._conn: sqlite3.Connection | None = None
         self._cfg: WorkspaceConfig | None = None
@@ -200,14 +204,9 @@ class Browser:
                     self._profile = os.stat(path, follow_symlinks=False)
                 ctx = auth.browser_page(self._cfg, path, self._cfg.browser.headless, driver=self._driver)
                 page = await stack.enter_async_context(ctx)
-            live = LivePage(
-                self._cfg,
-                self._conn,
-                page,
-                self._generations,
-                expiry_hint=SAVED_EXPIRY if reload_auth else TEMP_EXPIRY,
-                load_cfg=self._load_cfg,
-            )
+            hint = SAVED_EXPIRY if reload_auth else TEMP_EXPIRY
+            options = PageOptions(expiry_hint=hint, load_cfg=self._load_cfg, settle=self._settle)
+            live = LivePage(self._cfg, self._conn, page, self._generations, options)
             page.once("framenavigated", self._mark_used)
             page.once("crash", self._mark_crashed)
             self._live, self._resources = live, stack.pop_all()

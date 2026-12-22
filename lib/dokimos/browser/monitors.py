@@ -3,7 +3,7 @@
 import asyncio
 import time
 from collections import Counter, deque
-from collections.abc import Awaitable, Callable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager, suppress
 from fnmatch import fnmatchcase
 from typing import Any
@@ -13,20 +13,10 @@ from weakref import WeakSet
 from playwright import async_api as pw
 
 from dokimos.browser import _diagnostics as diag
-from dokimos.browser.auth import sign_in_url
 from dokimos.core.config import App
 from dokimos.core.sanitize import fence
-from dokimos.store.db import fingerprint
 
-
-def _endpoint(request: pw.Request) -> str:
-    url = urlsplit(request.url)
-    return "endpoint " + fingerprint(request.method, url.scheme, url.hostname, url.port, url.path)[:12]
-
-
-def activity_summary(counts: Mapping[str, int]) -> str:
-    """Name each count of background activity in a stable order, as both browser hosts report it."""
-    return " ".join(f"{kind}={n}" for kind, n in sorted(counts.items()))
+IDLE = "idle, no action started"
 
 
 class Monitor:
@@ -40,23 +30,21 @@ class Monitor:
         monotonic: Callable[[], float] = time.monotonic,
     ):
         self.app, self._page = app, page
-        self.phase = "idle, no action started"
-        self.expiry = self.pending_401 = ""
+        self._phase, self._expiry, self._pending_401 = IDLE, "", ""
         self._verify_401 = testing
         self._clock, self._now = clock, monotonic
         self.stopped = self._closed = self._popup_pending = False
         self._errors: deque[str] = deque(maxlen=30)
         self._pending: set[pw.Request] = set()
         self._owned: WeakSet[pw.Request] = WeakSet()
-
         self._background: set[pw.Request] = set()
         self._loading_frames: set[pw.Frame] = set()
         self._documents: set[pw.Request] = set()
         self._opening = self._loading_phase = False
         self._active: dict[pw.Request, diag.RequestState] = {}
-        self.details = diag.Diagnostics()
+        self._details = diag.Diagnostics()
         self._reading: dict[pw.Request, diag.RequestState] = {}
-        self._counts = self._empty()
+        self._counts = diag.empty_counts()
         self._reasons: Counter[str] = Counter()
         self._unassigned: Counter[str] = Counter()
         self._executing, self._last = not testing, monotonic()
@@ -83,15 +71,41 @@ class Monitor:
 
     @property
     def expired(self) -> bool:
-        return bool(self.expiry)
+        return bool(self._expiry)
+
+    @property
+    def unauthorized(self) -> bool:
+        return bool(self._pending_401)
+
+    def resolve_401(self, *, expired: bool) -> None:
+        signal, self._pending_401 = self._pending_401, ""
+        if expired:
+            self._expiry = signal
+
+    @contextmanager
+    def phase(self, name: str) -> Iterator[None]:
+        """Date signals to this phase, then to each phase `advance` names, until the scope ends."""
+        self._phase = name
+        try:
+            yield
+        finally:
+            self._phase = IDLE
+
+    def advance(self, name: str) -> None:
+        self._phase = name
+
+    def take_diagnostics(self) -> diag.Diagnostics:
+        taken, self._details = self._details, diag.Diagnostics()
+        return taken
 
     def _signal(self, signal: str) -> str:
         when = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(self._clock()))
-        return f"{signal} during {self.phase} at {when}"
+        return f"{signal} during {self._phase} at {when}"
 
-    def expire(self, signal: str) -> None:
-        if not self.expiry:
-            self.expiry = self._signal(signal)
+    def expire(self, signal: str) -> str:
+        """Record an expiry and return the first one seen."""
+        self._expiry = self._expiry or self._signal(signal)
+        return self._expiry
 
     async def verification_tab(self) -> pw.Page:
         context = self._page.context
@@ -107,7 +121,7 @@ class Monitor:
                 self.stopped |= any(page != tab for page in opened)
 
     def _navigation(self, frame: pw.Frame) -> None:
-        if frame == self._page.main_frame and sign_in_url(frame.url, self.app):
+        if frame == self._page.main_frame and self.app.sign_in_url(frame.url):
             self.expire("login navigation")
 
     async def _dialog(self, dialog: pw.Dialog) -> None:
@@ -144,17 +158,13 @@ class Monitor:
             if context is not None and not self._closed:
                 self._listen(context)
 
-    async def run[T](self, action: Callable[[], Awaitable[T]]) -> tuple[T, tuple[str, ...], dict[str, int]]:
+    async def run[T](self, action: Callable[[], Awaitable[T]]) -> tuple[T, diag.Drained]:
         self._executing = True
         try:
             result = await action()
         finally:
-            errors, counts = self.drain()
-        return result, errors, counts
-
-    @staticmethod
-    def _empty() -> dict[str, int]:
-        return dict(console=0, page=0, http=0, graphql_checked=0, graphql_errors=0, graphql_incomplete=0)
+            drained = self.drain()
+        return result, drained
 
     async def watch_windows(self, page: pw.Page) -> None:
         if self._windows is None:
@@ -211,12 +221,12 @@ class Monitor:
         self._unassigned.clear()
         return taken
 
-    def checkpoint(self) -> dict[str, int]:
+    def checkpoint(self) -> diag.Drained:
         pending = len(self._background)
         self._background.clear()
-        _, counts = self.drain()
-        counts["incomplete_requests"] = pending
-        return {k: v for k, v in counts.items() if v}
+        drained = self.drain()
+        drained.counts["incomplete_requests"] = pending
+        return drained._replace(counts={k: v for k, v in drained.counts.items() if v})
 
     def _report(self, kind: str, text: str | None = None, n: int = 1) -> None:
         if not self._executing:
@@ -226,23 +236,23 @@ class Monitor:
         if text is not None:
             self._errors.append(fence(text, 3, 300))
 
-    def _phase(self) -> str:
+    def _label(self) -> str:
         if not self._executing:
             return "background"
-        return "page load" if self._loading_phase else self.phase.split(",")[0]
+        return "page load" if self._loading_phase else self._phase.split(",")[0]
 
     def _collect(self, url: str) -> bool:
         if not self._verify_401 or self.expired or not isinstance(url, str):
             return False
-        return self.app.allowed(url) and not sign_in_url(url, self.app)
+        return self.app.allowed(url) and not self.app.sign_in_url(url)
 
     def _page_error(self, error: pw.Error) -> None:
         self._report("page", "pageerror")
         if self._collect(self._page.url):
-            self.details.add(
+            self._details.add(
                 "page" if self._executing else "unassigned_page",
                 int(self._clock() * 1000),
-                self._phase(),
+                self._label(),
                 name=diag.label(error.name or "Error"),
                 message=diag.message(error.message),
             )
@@ -253,17 +263,17 @@ class Monitor:
         kind = "graphql" if state.graph else "http"
         if request not in self._owned:
             kind = "unassigned_" + kind
-        self.details.network(request, int(self._clock() * 1000), state, kind, reason, detail)
+        self._details.network(request, int(self._clock() * 1000), state, kind, reason, detail)
 
     def _console(self, message: pw.ConsoleMessage) -> None:
         # Chrome also logs HTTP failures, including ignored ones, without a URL.
         if message.type == "error" and not message.text.startswith("Failed to load resource:"):
             self._report("console", "console.error")
             if self._collect(self._page.url):
-                self.details.add(
+                self._details.add(
                     "console" if self._executing else "unassigned_console",
                     int(message.timestamp),
-                    self._phase(),
+                    self._label(),
                     type=message.type,
                     message=diag.message(message.text),
                     file=diag.filename(message.location.get("url", "")),
@@ -296,7 +306,7 @@ class Monitor:
             if self._child_document(request):
                 self._documents.add(request)
                 self._changed.set()
-        self._active[request] = diag.RequestState(graph, int(self._clock() * 1000), self._phase())
+        self._active[request] = diag.RequestState(graph, int(self._clock() * 1000), self._label())
         if fetch:
             self._pending.add(request)
             if not assigned:
@@ -338,7 +348,7 @@ class Monitor:
             self._http(request)
 
     def _http(self, request: pw.Request, status: int | None = None) -> None:
-        signal = f"HTTP {status or 'transport failure'} {_endpoint(request)}"
+        signal = f"HTTP {status or 'transport failure'} {diag.endpoint(request)}"
         if request in self._owned:
             self._report("http" if status else "http_failed", signal)
         else:
@@ -348,8 +358,8 @@ class Monitor:
     def _unauthorized(self) -> None:
         if not self._verify_401:
             self.expire("HTTP 401")
-        elif not self.pending_401:
-            self.pending_401 = self._signal("HTTP 401")
+        elif not self._pending_401:
+            self._pending_401 = self._signal("HTTP 401")
 
     async def _response(self, response: pw.Response) -> None:
         request = response.request
@@ -358,7 +368,7 @@ class Monitor:
             self._unauthorized()
         elif request.resource_type == "document" and 300 <= response.status < 400:
             with suppress(pw.Error):
-                if response.frame == self._page.main_frame and sign_in_url(response.url, self.app):
+                if response.frame == self._page.main_frame and self.app.sign_in_url(response.url):
                     self.expire("login redirect")
         if not (state := self._active.get(request)):
             return
@@ -386,7 +396,6 @@ class Monitor:
             return
         counts = self._counts
         self._reading[request] = state
-
         self._changed.set()
         try:
             body = await response.json()
@@ -398,7 +407,6 @@ class Monitor:
             return
         finally:
             self._reading.pop(request, None)
-
             self._changed.set()
         if counts is not self._counts:
             return
@@ -412,11 +420,8 @@ class Monitor:
         counts["graphql_incomplete"] -= 1
         counts["graphql_checked"] += 1
         if errors:
-            self._report(
-                "graphql_errors",
-                f"GraphQL HTTP {response.status} {_endpoint(request)} ({errors} errors)",
-                errors,
-            )
+            signal = f"GraphQL HTTP {response.status} {diag.endpoint(request)} ({errors} errors)"
+            self._report("graphql_errors", signal, errors)
 
     def _graph_detail(
         self, request: pw.Request, state: diag.RequestState, body: object, errors: int | None, owned: bool
@@ -461,7 +466,7 @@ class Monitor:
             with suppress(TimeoutError):
                 await asyncio.wait_for(self._changed.wait(), timeout)
 
-    def drain(self) -> tuple[tuple[str, ...], dict[str, int]]:
+    def drain(self) -> diag.Drained:
         if self._documents or self._loading_frames:
             self._counts["frame_load_incomplete"] = 1
         self._executing = False
@@ -481,17 +486,14 @@ class Monitor:
         for request in self._pending | self._reading.keys():
             unfinished = self._active.get(request) or self._reading.get(request)
             if unfinished:
-                self._network(
-                    request,
-                    unfinished,
-                    "reading at cutoff" if request in self._reading else "pending at cutoff",
-                )
+                stage = "reading" if request in self._reading else "pending"
+                self._network(request, unfinished, f"{stage} at cutoff")
         self._owned.clear()
         self._reasons["unknown"] = self._counts["graphql_incomplete"] - self._reasons.total()
         self._counts.update({f"incomplete_{key}": n for key, n in self._reasons.items() if n > 0})
         self._counts.update(self._unassigned)
-        result = tuple(self._errors), self._counts
-        self._counts = self._empty()
+        result = diag.Drained(tuple(self._errors), self._counts, self.take_diagnostics())
+        self._counts = diag.empty_counts()
         self._unassigned.clear()
         self._reasons.clear()
         self._errors.clear()
