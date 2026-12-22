@@ -33,6 +33,54 @@ def test_route_aliases_and_spacing() -> None:
     assert "formSchema" in {item.name for item in symbols}
 
 
+def test_ordinary_element_and_component_properties_keep_their_owner() -> None:
+    symbols = ts.extract_source("""
+    import { DetailModal } from "./detail"
+    export function Orders() {
+      return {element: <OrderForm name="code" required><button>Apply</button></OrderForm>,
+              Component: DetailModal}
+    }
+    """)
+    orders = next(s for s in symbols if s.name == "Orders")
+    assert orders.refs == [("render", "OrderForm"), ("import", "./detail#DetailModal")]
+    assert orders.rules == [("code", "required", "")]
+    assert [item.aria_name for item, _ in orders.controls] == ["Apply"]
+
+
+def test_only_direct_route_destinations_belong_to_the_route() -> None:
+    symbols = ts.extract_source("""
+    import { Detail, Cart } from "./pages"
+    export const Site = () => [
+      {"path": "/detail", "Component": Detail},
+      {path: "/cart", 'component': Cart},
+      {path: "/form", "element": <Form name="route" required><button>Submit</button></Form>,
+       meta: {element: <Filter name="search" required><button>Search</button></Filter>}},
+      {path: computed, children: [{path: "sub", element: <Unknown/>}]}
+    ]
+    """)
+    assert {s.name: s.refs for s in symbols if s.kind == "route"} == {
+        "/detail": [("render", "./pages#Detail")],
+        "/cart": [("render", "./pages#Cart")],
+        "/form": [("render", "Form")],
+    }
+    assert [s.issues for s in symbols if s.kind == "route_gap"] == [["limit: unresolved route parent"]]
+    site = next(s for s in symbols if s.name == "Site")
+    assert site.refs == [("render", "Filter")]
+    assert site.rules == [("search", "required", "")]
+    assert [item.aria_name for item, _ in site.controls] == ["Search"]
+    assert [e.subject for e in site.effects if e.action == "renders"] == ["Filter"]
+
+
+def test_computed_object_route_does_not_add_controls_to_the_enclosing_page() -> None:
+    symbols = ts.extract_source("""
+    export const View = () => ({path: dynamic, element: <Offer><button>Apply</button></Offer>})
+    """)
+    view = next(s for s in symbols if s.name == "View")
+    assert not view.refs and not view.controls and not view.effects
+    assert not any(s.kind == "route" for s in symbols)
+    assert [s.issues for s in symbols if s.kind == "route_gap"] == [["limit: unresolved route path"]]
+
+
 def test_module_prefixes_after_unicode_and_inline_comments() -> None:
     files = {
         "ice.ts": """
@@ -1884,6 +1932,67 @@ export function zoomFor(width) { return {zoom: Math.max(1, width / 10), scale: M
     }
 
 
+def test_only_a_fields_own_zod_chain_sets_its_rules() -> None:
+    rules, _ = _rules(
+        "schema.ts",
+        """export const orderSchema = z.object({
+          cart: z.object({note: z.string().min(/* shortest */ 2).optional()}),
+          item: z.object({price: z.number().int().max(40)}).optional(),
+          code: z.string().regex(/a{1,4}/).min(Math.max(2, width), "Try again"),
+          discount: limits.max(1), placeholder: "z.string().email()",
+        })""",
+    )
+    assert rules == {
+        ("cart", "required", ""),
+        ("note", "min", "2"),
+        ("price", "int", ""),
+        ("price", "max", "40"),
+        ("price", "required", ""),
+        ("code", "regex", "/a{1,4}/"),
+        ("code", "min", "Math.max(2, width)"),
+        ("code", "required", ""),
+    }
+
+
+def test_type_assertions_keep_direct_rules_and_only_zod_coercion_counts() -> None:
+    rules, _ = _rules(
+        "fields.ts",
+        """const fields = {
+          amount: {min: 2, required: true} as const,
+          line: z.number().min(1) satisfies z.ZodNumber,
+          count: z.coerce.number().min(1).max(10),
+          other: data.coerce.number().min(2),
+        }""",
+    )
+    assert rules == {
+        ("amount", "min", "2"),
+        ("amount", "required", "true"),
+        ("line", "min", "1"),
+        ("line", "required", ""),
+        ("count", "min", "1"),
+        ("count", "max", "10"),
+        ("count", "required", ""),
+    }
+
+
+def test_form_rules_come_from_direct_members_only() -> None:
+    rules, _ = _rules(
+        "options.ts",
+        """const fields = {group: {
+          amount: {required: true, min: 1, "max": {value: 5, message: "Too large"}},
+          note: {required: false, pattern: /a{2,5}/, hint: "min: 10"},
+          range: {min: {required: true}, required: {value: false}},
+        }}""",
+    )
+    assert rules == {
+        ("amount", "required", "true"),
+        ("amount", "min", "1"),
+        ("amount", "max", "5"),
+        ("note", "regex", "/a{2,5}/"),
+        ("min", "required", "true"),
+    }
+
+
 def test_flag_calls_on_objects() -> None:
     symbols = ts.extract_source(
         'export function Map() { const live = flags.isEnabled("live-map"); return null }'
@@ -2085,6 +2194,28 @@ def test_symbols_saved_twice_by_an_earlier_build_are_rebuilt(tmp_path: Path) -> 
         db.put(conn, "test_extraction", json.dumps(dict(tests, revision=17)))
         sync.sync_repos(conn, cfg.repos)
         assert effects(conn) == expected
+
+
+def test_sync_restores_missing_element_rules_once_and_keeps_a_browser_locator(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    (tmp_path / "web/Orders.tsx").write_text(
+        'export const Orders = () => ({element: <input name="code" required/>})'
+    )
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync.sync_repos(conn, cfg.repos)
+        page = navigation.ensure_page(conn, "/orders")
+        saved = Locator(page, "note", test_id="verified")
+        navigation.upsert_locator(conn, saved)
+        # Revision 17 omitted rules inside ordinary element properties.
+        db.put(conn, "knowledge:revision", "17")
+        conn.execute("UPDATE code_nodes SET attrs=json_remove(attrs,'$.rules') WHERE name='Orders'")
+        refreshed = sync.sync_repos(conn, cfg.repos)
+        assert "code required" in explain(conn, cfg, "/orders")
+        assert refreshed.parsed == refreshed.files - refreshed.test_files > 0
+        assert navigation.get_locator(conn, page, "note") == saved
+        repeat = sync.sync_repos(conn, cfg.repos)
+        assert repeat.reused == refreshed.files and repeat.parsed == 0
+        assert repeat.publication == refreshed.publication
 
 
 def test_listed_files_under_a_moved_ancestor_are_skipped(tmp_path: Path) -> None:

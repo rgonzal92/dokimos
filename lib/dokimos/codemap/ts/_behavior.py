@@ -40,6 +40,7 @@ READ = STORAGE_READ | {
 WRITE = STORAGE_WRITE | {"writeSetting", "setSetting", "settings.set"}
 _EQUALITY = {"==", "===", "!=", "!=="}
 OPS = {"&&", "||", "??", "==", "===", "!=", "!==", ">", "<", "<=", ">="}
+ROUTE_KEYS = ("component", "Component", "element")
 
 
 def identifier(text: str) -> str:
@@ -424,8 +425,10 @@ def route_info(
         return None
     props = properties(node)
     path = props.get("path")
-    component = props.get("component") or props.get("Component") or props.get("element")
-    if not path or path.kind() != "string" or not component:
+    if not path or path.kind() != "string" and node.kind() != "object":
+        return None
+    component = next((props[key] for key in ROUTE_KEYS if key in props), None)
+    if not component:
         return None
     scope = next(
         (
@@ -446,5 +449,7 @@ def route_info(
     branches = list(destinations(component, when))
     if not branches or all(name in ("Navigate", "Redirect") for name, _ in branches):
         return None
+    if path.kind() != "string":
+        return "", [], "limit: unresolved route path"
     route = _route_path(node, path.text()[1:-1], wrappers)
     return (route, branches, note) if route else ("", [], "limit: unresolved route parent")

@@ -28,12 +28,9 @@ READS = {
     "store": re.compile(r"\buse(\w*Store)\(", re.I),
 }
 _JSX_TAG_NAME = re.compile(r"[A-Z]\w*")
-_ZOD_RULE = re.compile(r"(?<!\bMath)\.(min|max|regex|required|nonempty|email|positive|int|url)\(([^)]*)\)")
-_FORM_RULE = re.compile(r"\b(required|min|max|pattern)\s*:\s*([^,}]+)")
 _DECL_NAME_RE = re.compile(r"(?:[A-Z]|use[A-Z]).*|\w+(?:Schema|Store)")
 _FORWARD_RE = re.compile(r"\{\s*return\s+\w+\([\w,\s]*\)\s*;?\s*\}")
 _STORE_MEM_RE = re.compile(r"(\w*[Ss]tore)\.")
-_ZOD_CALL_RE = re.compile(r"z\.\w+\(")
 _EVENT_ATTR = re.compile(r"on[A-Z]\w*")
 _ROLE_CHECK = re.compile(r"\broles?\s*[!=]==?|[!=]==?\s*[\w.]*\broles?\b", re.I)
 _CONTROL_STATES = frozenset({"disabled", "readOnly", "hidden"})
@@ -129,11 +126,11 @@ def extract_root(root: SgNode, bindings: Bindings) -> list[Symbol]:
         result.append(item)
     declared = {item.name for item in owners.values()}
     module_symbol, has_imports = Symbol("module", "module", 1), bool(imports)
-    has_scopes = bool(scopes)
+    route_objects: set[int] = set()
     computed: set[int] = set()
 
     def scoped_fast(name: str, scope_blocks: tuple[int, ...]) -> str:
-        if not has_scopes or name not in scopes:
+        if name not in scopes:
             return name
         table = scopes[name]
         for bidx in reversed(scope_blocks):
@@ -166,7 +163,7 @@ def extract_root(root: SgNode, bindings: Bindings) -> list[Symbol]:
     def route_symbol(line: int, info: tuple[str, list[tuple[str, str]], str]) -> Symbol:
         path, branches, note = info
         if not path:
-            return Symbol("route_gap", "unknown parent", line, issues=[note])
+            return Symbol("route_gap", "unknown path", line, issues=[note])
         route = Symbol("route", path, line, issues=[note] if note else [])
         for handle, when in branches:
             ref = imports.get(handle, handle)
@@ -238,24 +235,26 @@ def extract_root(root: SgNode, bindings: Bindings) -> list[Symbol]:
                         reference_to(owner, tag_match[0], imports.get(tag_match[0], tag_match[0]))
                     _fields.jsx_rules(owner, node, tname)
                     controls.add(owner, node, tname)
-            if has_owner and tname and tname[0].isupper() and not package_import(imports.get(tname, "")):
+            target = imports.get(tname, tname)
+            if tname:
+                child_call_binding = behavior.identifier(target.rpartition("#")[-1])
+            if has_owner and not in_pair_route and tname[:1].isupper() and not package_import(target):
                 line = node.range().start.line + 1
                 emit(
                     owner,
                     Effect(
                         line,
                         "renders",
-                        behavior.identifier(imports.get(tname, tname).rpartition("#")[-1]),
+                        child_call_binding,
                         when=format_when(cond_parts),
                         binding=behavior.render_binding(node, tname, in_jsx_expr),
                     ),
                     cond_members,
                 )
-            if tname:
-                child_call_binding = behavior.identifier(imports.get(tname, tname).rpartition("#")[-1])
 
         elif kind == "object":
             if found_route := behavior.route_info(node, bindings.routes):
+                route_objects.add(node.range().start.index)
                 result.append(route_symbol(node.range().start.line + 1, found_route))
 
         elif kind in {"string", "template_string"}:
@@ -341,18 +340,13 @@ def extract_root(root: SgNode, bindings: Bindings) -> list[Symbol]:
 
         elif kind == "pair":
             if (field_node := node.field("key")) and (value := node.field("value")):
-                raw_key = field_node.text()
-                field_name, val_text = raw_key.strip("'\""), value.text()
-                for rule, arg in _ZOD_RULE.findall(val_text):
-                    owner.rules.append(
-                        (field_name, "required" if rule == "nonempty" else rule, arg.split(",")[0])
-                    )
-                if _ZOD_CALL_RE.match(val_text) and ".optional(" not in val_text:
-                    owner.rules.append((field_name, "required", ""))
-                for rule, arg in _FORM_RULE.findall(val_text):
-                    if arg.strip() != "false":
-                        owner.rules.append((field_name, "regex" if rule == "pattern" else rule, arg.strip()))
-                if raw_key in ("element", "Component"):
+                field_name = field_node.text().strip("'\"")
+                _fields.pair_rules(owner, field_name, value)
+                if (
+                    field_name in behavior.ROUTE_KEYS
+                    and (parent := node.parent())
+                    and parent.range().start.index in route_objects
+                ):
                     in_pair_route = True
 
         elif kind == "jsx_text":
@@ -443,7 +437,7 @@ def extract_root(root: SgNode, bindings: Bindings) -> list[Symbol]:
         next_in_jsx_expr = in_jsx_expr or kind == "jsx_expression"
 
         if kind == "statement_block":
-            next_blocks = (*scope_blocks, node.range().start.index) if has_scopes else scope_blocks
+            next_blocks = (*scope_blocks, node.range().start.index) if scopes else scope_blocks
             block_parts: list[str] = []
             acc_members = set(child_cond_members)
             for child in node.children():

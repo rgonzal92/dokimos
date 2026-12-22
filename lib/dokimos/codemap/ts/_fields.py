@@ -1,10 +1,11 @@
-"""Validation rules declared by JSX controls and form registrations."""
+"""Validation rules declared by JSX controls, form options and Zod fields."""
 
 import re
 
 from ast_grep_py import SgNode
 
 from dokimos.codemap.ts import _behavior as behavior
+from dokimos.codemap.ts._modules import expression_value
 from dokimos.core.models import Symbol
 from dokimos.core.sanitize import private
 
@@ -16,6 +17,41 @@ _REGISTER_RULES = {
     "max": "max",
     "pattern": "regex",
 }
+_ZOD_RULES = {"min", "max", "regex", "required", "nonempty", "email", "positive", "int", "url"}
+
+
+def _form_value(option: SgNode) -> str:
+    value = behavior.properties(option).get("value") if option.kind() == "object" else option
+    return value.text() if value and value.kind() not in {"false", "object"} else ""
+
+
+def pair_rules(owner: Symbol, field: str, value: SgNode) -> None:
+    """Inspect direct form options or a Zod chain, leaving nested fields to their own pairs."""
+    value = expression_value(value)
+    if value.kind() == "object":
+        for key, option in behavior.properties(value).items():
+            if key in {"required", "min", "max", "pattern"} and (text := _form_value(option)):
+                owner.rules.append((field, _REGISTER_RULES[key], text))
+        return
+    rules = []
+    implied = True
+    while value.kind() == "call_expression" and (fn := value.field("function")):
+        receiver, method = fn.field("object"), fn.field("property")
+        if not receiver or not method:
+            return
+        name = method.text()
+        if name in _ZOD_RULES:
+            arg = next((a.text() for a in behavior.arguments(value) if a.kind() != "comment"), "")
+            rule = "required" if name == "nonempty" else name
+            rules.append((field, rule, arg))
+        if name in {"optional", "required", "nonempty"}:
+            implied = False
+        value = expression_value(receiver)
+        if value.kind() in {"identifier", "member_expression"} and value.text() in {"z", "z.coerce"}:
+            owner.rules.extend(reversed(rules))
+            if implied:
+                owner.rules.append((field, "required", ""))
+            return
 
 
 def register_rules(owner: Symbol, args: list[SgNode]) -> None:
@@ -23,10 +59,8 @@ def register_rules(owner: Symbol, args: list[SgNode]) -> None:
     if len(args) < 2 or args[0].kind() != "string" or args[1].kind() != "object":
         return
     for key, value in behavior.properties(args[1]).items():
-        if rule := _REGISTER_RULES.get(key):
-            value = behavior.properties(value).get("value", value) if value.kind() == "object" else value
-            if value.text() != "false":
-                owner.rules.append((args[0].text()[1:-1], rule, "" if rule == "required" else value.text()))
+        if (rule := _REGISTER_RULES.get(key)) and (text := _form_value(value)):
+            owner.rules.append((args[0].text()[1:-1], rule, "" if rule == "required" else text))
 
 
 def jsx_rules(owner: Symbol, node: SgNode, tag: str) -> None:

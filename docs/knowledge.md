@@ -550,15 +550,17 @@ dispatch and complex state changes may need manual checks. Only simple direct
 bounds and opposing access rules are compared automatically. Treat unsupported
 expressions as gaps. Always compare reviewed intent against the actual code.
 
-An explicit sync hashes sources. It reuses unchanged parses and updates affected
-bindings. Shared indexes and page counts can still require a map-wide pass. Maps
-saved by 0.1.9 through 0.1.18 need one `/dokimos:map` refresh (`map sync`).
-Older maps lack a reliable generation or use earlier extraction rules. Until
-refreshed, `find`, `trace` and direct `impact` stop without scanning source
-files. Context preparation can refresh an authorized workspace. If that fails,
-it labels compatible results as historical and withholds incompatible results.
-Existing unchanged approvals carry over. For a missing derived index use
-`dokimos map sync --full`. Keep a compatible settings backup for older clients.
+After upgrading, run `dokimos map sync` once to refresh an older Source Map.
+This rebuilds route links and field rules even when the application files
+haven't changed. Saved browser locators and unchanged approvals carry over.
+Later syncs reuse unchanged files, though shared indexes and Page counts can
+still require a pass over the whole map.
+
+Until the refresh, `find`, `trace` and direct `impact` stop without scanning
+source files. Context preparation can refresh an authorized Workspace. If that
+fails, it labels compatible results as historical and withholds incompatible
+results. For a missing derived index use `dokimos map sync --full`.
+Keep a compatible settings backup for older clients.
 See [the storage decision](adr/0003-local-knowledge.md).
 
 Run
