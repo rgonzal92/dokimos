@@ -583,9 +583,11 @@ async def test_blocked_before_navigation(app: Harness, monkeypatch: pytest.Monke
         assert shot.read_bytes().startswith(b"\x89PNG")
         assert stat.S_IMODE(shot.stat().st_mode) == 0o600
     forbidden.assert_not_called()
-    for steps, run_id in (([], "demo"), ([HOME] * 21, "demo"), ([HOME], "../outside")):
+    for steps in ([], [HOME] * 21):
         with pytest.raises(ValueError, match="Use 1 to 20 steps"):
-            await app.act(steps, run_id)
+            await app.act(steps, "demo")
+    with pytest.raises(ValueError, match="Invalid run"):
+        await app.act([HOME], "../outside")
 
 
 async def test_screenshot_write_off_loop(app: Harness, monkeypatch: pytest.MonkeyPatch) -> None:

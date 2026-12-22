@@ -188,7 +188,7 @@ class LivePage:
             counts = self._monitor.take_documents() or None
             stop = (
                 AttemptFailure.SAFETY
-                if self._health.unverified
+                if self._health.unverified or self.page.is_closed()
                 else (failure if self._health.usable() else None)
             )
             return rejection(reason, stop, expired=self.expired, counts=counts)
