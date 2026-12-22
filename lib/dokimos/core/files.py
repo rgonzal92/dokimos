@@ -5,7 +5,10 @@ import re
 import stat
 from collections.abc import Iterator
 from contextlib import contextmanager
+from hashlib import sha256
 from pathlib import Path
+
+import msgspec
 
 
 def personal_storage(*, create: bool = False) -> Path:
@@ -79,3 +82,16 @@ def read_allowlist(name: str, *, create_dir: bool = False) -> set[str]:
     if lines is None or any(not re.fullmatch("[0-9a-f]{64}", line) for line in lines):
         raise ValueError(f"Invalid {name}. Use one SHA-256 per line.")
     return set(lines)
+
+
+def require_approval(identity: tuple[object, ...], description: str) -> None:
+    """Require a personal counted.allow grant for this exact control in this project (ADR-0006)."""
+    key = sha256(msgspec.json.encode((str(Path.cwd()), identity))).hexdigest()
+    try:
+        grants = read_allowlist("counted.allow", create_dir=True)
+    except FileNotFoundError:
+        grants = set()
+    except (PermissionError, OSError) as exc:
+        raise ValueError("Use an owner-only regular counted.allow file (chmod 0600).") from exc
+    if key not in grants:
+        raise ValueError(f"Personal approval required for {description}: {key}")

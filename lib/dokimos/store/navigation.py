@@ -11,7 +11,7 @@ from dokimos.core.endpoints import declared_page_route, normalize_route
 from dokimos.core.models import Locator
 from dokimos.core.report import Visit
 from dokimos.core.sanitize import evidence_text, mask, private, shown
-from dokimos.store.db import meta, now_ms, put, write
+from dokimos.store.db import busy, meta, now_ms, put, write
 
 AMBIGUOUS_PAGE = "Page unknown. Multiple route patterns match."
 
@@ -161,6 +161,35 @@ def upsert_locator(conn: sqlite3.Connection, locator: Locator, *, source: bool =
 def record_heal(conn: sqlite3.Connection, locator: Locator, *, a11y_regressed: bool = False) -> None:
     _save_locator(conn, locator, healed=True, regressed=a11y_regressed)
     _adopt(conn, locator.page_id, locator.intent)
+
+
+def commit_locator(
+    conn: sqlite3.Connection, anchor: Locator | None, cached: Locator | None, frame: tuple[int, str] | None
+) -> tuple[str | None, str | None]:
+    """Persist a hit, heal or new anchor after a control action. Return (outcome, intent)."""
+    if not (anchor or frame):
+        return None, None
+    try:
+        with write(conn, busy_ms=100):
+            # A different connection may have changed the identity during the browser action.
+            if cached and get_locator(conn, cached.page_id, cached.intent) != cached:
+                return "unknown", cached.intent
+            if frame:
+                learn_frame(conn, *frame)
+            if not anchor:
+                return None, None
+            if not cached or is_source(conn, cached):
+                upsert_locator(conn, anchor)
+                return "stored", anchor.intent
+            record_hit(conn, cached.page_id, cached.intent)
+            if anchor != cached:
+                record_heal(conn, anchor)
+                return "healed", anchor.intent
+            return "reused", cached.intent
+    except sqlite3.Error as exc:
+        if not busy(exc):
+            raise
+        return None, None
 
 
 def _save_locator(conn: sqlite3.Connection, locator: Locator, *, healed: bool, regressed: bool) -> None:

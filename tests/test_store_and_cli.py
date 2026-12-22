@@ -120,10 +120,6 @@ def test_two_writers_and_readers(tmp_path: Path, conn: sqlite3.Connection) -> No
 
 
 def test_busy_writes_degrade(tmp_path: Path, conn: sqlite3.Connection) -> None:
-    from typing import Any, cast
-
-    from dokimos.browser.locators import Control
-
     page = navigation.ensure_page(conn, "/items")
     locator = Locator(page, "save", test_id="save")
     with closing(db.connect(tmp_path / "state.db")) as other:
@@ -133,10 +129,25 @@ def test_busy_writes_degrade(tmp_path: Path, conn: sqlite3.Connection) -> None:
                 navigation.ensure_page(conn, "/blocked")
             assert db.busy(error.value) and time.monotonic() - started < 1
             assert conn.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
-            assert Control(cast(Any, None), locator, None).commit(conn) == (None, None)
+            assert navigation.commit_locator(conn, locator, None, None) == (None, None)
     with db.write(conn):
         navigation.upsert_locator(conn, locator)
-    assert Control(cast(Any, None), locator, locator).commit(conn) == ("reused", "save")
+    assert navigation.commit_locator(conn, locator, locator, None) == ("reused", "save")
+
+
+def test_commit_locator_outcomes(conn: sqlite3.Connection) -> None:
+    page = navigation.ensure_page(conn, "/items")
+    saved = Locator(page, "save", "#form", test_id="old")
+    repaired = msgspec.structs.replace(saved, test_id="new")
+    assert navigation.commit_locator(conn, None, None, (page, "#form")) == (None, None)
+    assert navigation.page_frame(conn, page) == "#form"
+    assert navigation.commit_locator(conn, saved, None, None) == ("stored", "save")
+    assert navigation.commit_locator(conn, repaired, saved, None) == ("healed", "save")
+    # A stale read never overwrites the newer control or learns its frame.
+    other = navigation.ensure_page(conn, "/other")
+    assert navigation.commit_locator(conn, saved, saved, (other, "#form")) == ("unknown", "save")
+    assert navigation.get_locator(conn, page, "save") == repaired
+    assert not navigation.page_frame(conn, other)
 
 
 def test_findings(conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch) -> None:
