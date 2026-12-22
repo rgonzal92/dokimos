@@ -82,6 +82,21 @@ def test_unsafe_record(tmp_path: Path) -> None:
     assert not (tmp_path / "trial").exists()
 
 
+def test_older_journal_opens_after_masking_widens(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from dokimos.core import report
+
+    assert record(start()) == 0
+    with monkeypatch.context() as patch:
+        patch.setattr(report, "mask", lambda text: text)
+        assert record(dict(kind="decision", case="C0", attempt=1, note="client_secret=frost")) == 0
+    capsys.readouterr()
+    assert main(argv=["report", "trial"]) == 0
+    text = capsys.readouterr().out
+    assert "frost" not in text and "[masked]" in text
+
+
 def test_malformed_and_private_record(capsys: pytest.CaptureFixture[str]) -> None:
     assert record(start("bug-hunt")) == 0
     file = Path(".dokimos/runs/trial/report.jsonl")

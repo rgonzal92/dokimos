@@ -350,6 +350,7 @@ def _open_journal(run: str, create: bool, write: bool) -> int:
 def journal(
     run: str, *, create: bool = False, write: bool = True, display_interruption: bool = True
 ) -> Iterator[tuple[list[Event], Callable[[Event], None]]]:
+    """Saved text is masked when shown, so a mask that widens later does not lock an older journal."""
     fd = _open_journal(run, create, write)
     with os.fdopen(fd, "rb") as stream:
         fcntl.flock(fd, fcntl.LOCK_NB | (fcntl.LOCK_EX if write else fcntl.LOCK_SH))
@@ -365,7 +366,7 @@ def journal(
                 raise SettingsError("Interrupted report entry. Keep the original journal and never replay.")
             try:
                 _, saved = msgspec.json.decode(raw, type=tuple[str, Event])
-                if raw != encode(run, saved):
+                if raw != msgspec.json.encode((run, saved)) + b"\n":
                     raise ValueError
                 validate(events, saved)
             except ValueError:
