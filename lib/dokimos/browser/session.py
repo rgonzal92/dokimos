@@ -118,9 +118,10 @@ class LivePage:
         if self._location[0] == url and self._data_version == version:
             return self._location
         route, page_id = _navigation.locate(self.conn, url)
-        self._data_version = version
-        self._location = url, route, page_id
-        return self._location
+        if route is None or page_id:
+            self._data_version = version
+            self._location = url, route, page_id
+        return url, route, page_id
 
     def _field_rule(self) -> FieldRule | None:
         with suppress(OSError, ValueError):
@@ -185,19 +186,23 @@ class LivePage:
                 reason = self.health_error() or "Cannot verify references. Take a fresh snapshot."
         if reason:
             counts = self._monitor.take_documents() or None
-            safe = self._health.usable()
-            return rejection(reason, failure if safe else None, expired=self.expired, counts=counts)
+            stop = (
+                AttemptFailure.SAFETY
+                if self._health.unverified
+                else (failure if self._health.usable() else None)
+            )
+            return rejection(reason, stop, expired=self.expired, counts=counts)
         return msgspec.structs.replace(request, cmd=cmd)
 
     async def _act(self, request: AttemptRequest) -> AttemptOutcome:
-        cmd, batch, live = request.cmd, request.batch, request.live
-        single = len(cmd.steps) == 1 and cmd.steps[0].op == "check"
-        requested = self._checkpoint.requested(cmd, batch if single else None, sampling=request.sampling)
         admitted = await self._admit(request)
         if isinstance(admitted, AttemptOutcome):
             return admitted
+        cmd, batch, live = admitted.cmd, admitted.batch, admitted.live
         if cmd.steps[0].op == "field_state":
-            return await self._observe(admitted.cmd.steps[0])
+            return await self._observe(cmd.steps[0])
+        single = len(cmd.steps) == 1 and cmd.steps[0].op == "check"
+        requested = self._checkpoint.requested(cmd, batch if single else None, sampling=admitted.sampling)
         outcome = await self._execute(admitted, requested=requested)
         result = outcome.result
         if live and batch and (batch.checks or batch.visit) and (result.ok or result.check_failed is True):
@@ -250,18 +255,19 @@ class LivePage:
 
     async def _observe(self, step: MacroStep) -> AttemptOutcome:
         if reason := await self._health.resolve_401():
-            return rejection(reason, None, expired=self.expired)
+            stop = AttemptFailure.SAFETY if self._health.unverified else None
+            return rejection(reason, stop, expired=self.expired)
         state, (_, counts, seen) = await self._monitor.run(
             lambda: self._view.observe_field(step.target or "", self._field_rule, check=self._check_page)
         )
-        blocked = self.health_error(check_url=False)
-        reason = await self._health.resolve_401() or blocked
+        reason = await self._health.resolved_error(check_url=False)
+        stop = AttemptFailure.SAFETY if self._health.unverified else None
         if state is not None and not reason:
             result = StepResult(True, 1, "", field_state=state, evidence=counts)
         else:
             reason = reason or "Field state unknown. Check the private rule and fresh ref."
             result = StepResult(False, 0, "", auth_expired=self.expired, error=reason, evidence=counts)
-        return AttemptOutcome(result, diagnostics=tuple(seen.rows), dropped=seen.dropped)
+        return AttemptOutcome(result, stop, diagnostics=tuple(seen.rows), dropped=seen.dropped)
 
     async def _settle(self, op: str, steps: list[MacroStep], *, last: bool) -> None:
         if op != "wait" and (
@@ -391,7 +397,8 @@ class LivePage:
                 await self._settle_page(self._monitor)
                 await self._view.check_documents()
             if interruption := await self._health.resolved_error(check_url=False):
-                error, failure = interruption, None
+                error = interruption
+                failure = _prerequisites.UnsafeSession if self._health.unverified else None
             await capture()
 
         async def capture() -> None:
@@ -434,7 +441,7 @@ class LivePage:
             self._view.clear()
         if post := await self._health.resolved_error(check_url=False):
             error = post
-            failure = None
+            failure = _prerequisites.UnsafeSession if self._health.unverified else None
             snap_text = msgspec.UNSET
         result = StepResult(
             ok=not error,
@@ -455,5 +462,5 @@ class LivePage:
         stop = failure.failure if failure and issubclass(failure, _prerequisites.AttemptStop) else None
         if stop in (AttemptFailure.WAIT_TIMEOUT, AttemptFailure.CROPPED) and not (image and image.png):
             stop = None
-        kept = None if self.expired else image
+        kept = None if self.expired or self._health.unverified else image
         return AttemptOutcome(result, stop, kept, tuple(seen.rows), seen.dropped)

@@ -8,6 +8,7 @@ from typing import Any
 from playwright.async_api import Error, Page
 
 from dokimos.core.models import MacroStep, opt_str, split_ref
+from dokimos.core.report import AttemptFailure
 
 
 def absence(step: MacroStep) -> bool:
@@ -136,11 +137,19 @@ class Identities:
     ) -> None:
         """Write into one control, then let its row be read while it holds exactly that value."""
         tree: list[Any] = []
+        row = self._rows[raw] if raw in self else ()
+        added = bool(row and row not in self._written)
         if raw in self:
-            self._written |= {self._rows[raw]} - {()}
+            if added:
+                self._written.add(row)
             with suppress(Error):
                 tree = await page.aria_snapshot_json(mode="ai")
-        chosen = await write()
+        try:
+            chosen = await write()
+        except ValueError as exc:
+            if added and getattr(exc, "failure", None) is AttemptFailure.PREFLIGHT:
+                self._written.discard(row)
+            raise
         with suppress(Error, ValueError):
             if tree:
                 await self._expect(page, raw, " ".join((value if chosen is None else chosen).split()), tree)

@@ -141,9 +141,11 @@ async def test_uncertain_save_locks_only_that_record(
 
 
 @pytest.mark.asyncio(loop_scope="module")
-async def test_separate_approved_cleanup(browser: Harness, capsys: pytest.CaptureFixture[str]) -> None:
+async def test_standing_approval_covers_same_run_restore(
+    browser: Harness, capsys: pytest.CaptureFixture[str]
+) -> None:
     scope = await orders(browser)
-    run = "with-cleanup"
+    run = "standing-cleanup"
     assert record(start("run"), run) == 0
     assert record(DECISION | dict(live=LIVE | dict(prepare=CHANGE)), run) == 0
     capsys.readouterr()
@@ -170,8 +172,7 @@ async def test_separate_approved_cleanup(browser: Harness, capsys: pytest.Captur
     live = LIVE | dict(prepare=cleanup, state=[".state", "Pending"])
     assert record(DECISION | dict(attempt=2, expected="Draft", live=live), run) == 0
     batch = BATCH | scope | dict(attempt=2)
-    assert record(batch, run) == 1
-    approve("save", capsys)
+    capsys.readouterr()
     assert record(batch, run) == 0
     cleanup_token = capsys.readouterr().out.strip()
     action = await browser.act([Step("click", "role:button:Undo", scope=scope["row"])], cleanup_token)
@@ -181,6 +182,81 @@ async def test_separate_approved_cleanup(browser: Harness, capsys: pytest.Captur
     assert main(argv=["report", run]) == 0
     report = capsys.readouterr().out
     assert "Outstanding cleanup" not in report and "Verified cleanup for sample" in report
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_revoking_standing_approval_blocks_restore_at_dispatch(
+    browser: Harness, capsys: pytest.CaptureFixture[str]
+) -> None:
+    scope = await orders(browser)
+    run = "revoked-restore"
+    assert record(start("run"), run) == 0
+    assert record(DECISION | dict(live=LIVE | dict(prepare=CHANGE)), run) == 0
+    capsys.readouterr()
+    assert record(BATCH | scope, run) == 0
+    token = capsys.readouterr().out.strip()
+    assert (await browser.act([Step("click", "role:button:Save", scope=scope["row"])], token)).ok
+    scope = await binding(browser)
+    cleanup = CHANGE | dict(button="Undo", after="Draft", cleanup="none", restore=token)
+    live = LIVE | dict(prepare=cleanup, state=[".state", "Pending"])
+    assert record(DECISION | dict(attempt=2, expected="Draft", live=live), run) == 0
+    capsys.readouterr()
+    assert record(BATCH | scope | dict(attempt=2), run) == 0
+    cleanup_token = capsys.readouterr().out.strip()
+    config = Path(".dokimos/config.toml")
+    saved = config.read_text()
+    try:
+        config.write_text(saved.replace(STANDING, ""))
+        action = await browser.browser.execute(
+            Act([Step("click", "role:button:Undo", scope=scope["row"])], cleanup_token)
+        )
+        assert "Never replay" in action.error and await browser.page.title() == "S"
+    finally:
+        config.write_text(saved)
+
+
+@pytest.mark.asyncio(loop_scope="module")
+@pytest.mark.parametrize(
+    ("initial_effects", "restore_effects", "needed"),
+    [
+        (["save"], ["save", "delete"], "delete"),
+        (["save", "send"], ["save"], "save"),
+    ],
+)
+async def test_separate_approved_cleanup_when_outside_standing(
+    browser: Harness,
+    capsys: pytest.CaptureFixture[str],
+    initial_effects: list[str],
+    restore_effects: list[str],
+    needed: str,
+) -> None:
+    scope = await orders(browser)
+    run = f"personal-cleanup-{needed}"
+    assert record(start("run"), run) == 0
+    initial = CHANGE | dict(effects=initial_effects)
+    assert record(DECISION | dict(live=LIVE | dict(prepare=initial)), run) == 0
+    capsys.readouterr()
+    batch = BATCH | scope
+    if "send" in initial_effects:
+        assert record(batch, run) == 1
+        approve("send", capsys)
+    assert record(batch, run) == 0
+    token = capsys.readouterr().out.strip()
+    assert (await browser.act([Step("click", "role:button:Save", scope=scope["row"])], token)).ok
+    scope = await binding(browser)
+    cleanup = CHANGE | dict(
+        button="Undo", after="Draft", cleanup="none", restore=token, effects=restore_effects
+    )
+    live = LIVE | dict(prepare=cleanup, state=[".state", "Pending"])
+    assert record(DECISION | dict(attempt=2, expected="Draft", live=live), run) == 0
+    batch = BATCH | scope | dict(attempt=2)
+    capsys.readouterr()
+    assert record(batch, run) == 1
+    approve(needed, capsys)
+    assert record(batch, run) == 0
+    cleanup_token = capsys.readouterr().out.strip()
+    assert (await browser.act([Step("click", "role:button:Undo", scope=scope["row"])], cleanup_token)).ok
+    assert await browser.page.title() == "SR"
 
 
 @pytest.mark.asyncio

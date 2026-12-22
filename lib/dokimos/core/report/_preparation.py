@@ -1,7 +1,7 @@
 """Bind every preparation effect to its own approval in this run."""
 
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from hashlib import sha256
 
 import msgspec
@@ -37,7 +37,20 @@ def _digest(batch: Batch, live: Live, effect: str, env: ReportEnv) -> str:
     return sha256(msgspec.json.encode(context)).hexdigest()
 
 
-def authorize(batch: Batch, live: Live, env: ReportEnv) -> dict[str, str]:
+def _standing_restore(events: Sequence[Event], batch: Batch, live: Live, env: ReportEnv) -> bool:
+    change = live.prepare
+    if not change or not change.restore or change.shared:
+        return False
+    return any(
+        verified
+        and _restore(prior, before, batch, live, env)
+        and prior.grants
+        and all(grant.startswith("standing ") for grant in prior.grants.values())
+        for prior, before, verified in _changes(events)
+    )
+
+
+def authorize(batch: Batch, live: Live, env: ReportEnv, events: Sequence[Event] = ()) -> dict[str, str]:
     change = live.prepare
     if not change or batch.record != change.record or batch.revision.lower() in UNKNOWN_REVISIONS:
         raise SettingsError(
@@ -52,7 +65,7 @@ def authorize(batch: Batch, live: Live, env: ReportEnv) -> dict[str, str]:
         standing
         and not cfg.browser.shared
         and not change.shared
-        and not change.restore
+        and (not change.restore or _standing_restore(events, batch, live, env))
         and standing.agency == live.agency[1]
         and (not standing.role or standing.role == live.role[1])
     ):
@@ -74,7 +87,7 @@ def authorize(batch: Batch, live: Live, env: ReportEnv) -> dict[str, str]:
     return required
 
 
-def _changes(events: list[Event]) -> Iterator[tuple[Batch, Live, bool]]:
+def _changes(events: Sequence[Event]) -> Iterator[tuple[Batch, Live, bool]]:
     seen = {e.began.binding.batch: e for e in events if isinstance(e, Observation)}
     live = None
     for e in events:
@@ -85,7 +98,7 @@ def _changes(events: list[Event]) -> Iterator[tuple[Batch, Live, bool]]:
             if (
                 live.prepare.shared
                 or not result
-                or result.error not in ("prerequisite", "safety")
+                or result.error not in ("preflight", "prerequisite", "safety")
                 or result.completed
             ):
                 verified = (

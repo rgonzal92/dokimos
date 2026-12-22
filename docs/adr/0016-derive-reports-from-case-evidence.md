@@ -213,3 +213,38 @@ any step was sent, so nothing can have run and the record stays unlocked.
 The next Attempt must still be read-only. A refused write is not counted as
 a write when a later revision is checked. Protected Attempts, partly
 completed batches and any step that may have been sent still lock the record.
+
+## Amendment on zero-write recovery and fault isolation (2026-12-22)
+
+`preflight` also covers zero-step pre-dispatch refusals on protected (`live`)
+Attempts outside shared display settings (`live.prepare.shared` keeps its
+strict lock per ADR-0005), because `_admit` runs `verify_session` as a separate
+`safety` failure and never sends any step on a preflight refusal. A non-shared `Preparation`
+rejected in `preflight` with zero completed steps leaves no uncertain change or
+outstanding cleanup. Because nothing ran, `preflight` unlocks the record for a
+new Attempt without requiring an extra read-only Attempt first (while still
+preserving the failed Attempt as blocked and honoring any earlier unresolved
+read-recovery error).
+
+Strictly read-only batches (`goto`, `wait`, `check`, `scroll`, `field_state`)
+whose non-auth, non-safety, non-prerequisite, non-storage failure occurs after
+step 1, lacks a screenshot on `wait_timeout` or `cropped`, or hits a
+verified-valid `LOCAL_401` now record `read_interrupted` instead of `execution`.
+The Attempt stays blocked with its diagnostics visible and requires a fresh
+read-only Attempt before acting. Inconclusive 401 checks (`UNVERIFIED_401`) now
+record `safety` and stop the run, while `LOCAL_401` on any write batch stays
+`execution` (locked).
+
+Execution fault isolation narrows stops to the affected scope:
+- `safety` stops the whole run immediately.
+- `environment` stops the whole run after three consecutive distinct cases with
+  the same cause.
+- `unknown` blocks only its own case (still permitting reclassification on the
+  active Attempt) and stops the whole run only when a trailing consecutive
+  streak spans three or more distinct Pages (or three cases without Pages).
+- `automation` tracks consecutive distinct cases with `(automation, cause)` per
+  Page, reset by an intervening PASS or confirmed FAIL on that Page; hitting
+  three blocks further decisions whose Pages intersect the blocked Page while
+  unrelated Pages finish.
+- `Review` is refused only during an active whole-run stop, not after an
+  isolated `unknown` or page-local `automation` fault.

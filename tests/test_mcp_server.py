@@ -4,7 +4,7 @@ import asyncio
 import re
 import signal
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, Mock
@@ -15,7 +15,7 @@ import pytest
 from dokimos import __version__
 from dokimos.browser.connection import Browser, BrowserInfo
 from dokimos.core.models import Act, Command, MacroStep, Outcome, Snapshot, StepResult
-from dokimos.surface import mcp_server
+from dokimos.surface import browser_settings, mcp_server
 from mcp_client import connect, launch
 from profile_lock import simulated_lock
 from synthetic_app import snapshot_id_of
@@ -783,6 +783,49 @@ async def test_info_only_reads_the_clock_on_every_call(tmp_path: Path) -> None:
         assert reply
         body = check_usage(reply["result"]["content"][0]["text"])
         assert body.splitlines()[-2:] == [f"now={expected}", "page=open"]
+
+
+@pytest.mark.parametrize(
+    ("shared", "headless", "expected"),
+    [
+        (False, True, "headless=true"),
+        (False, False, "headless=false"),
+        (True, False, None),
+    ],
+)
+async def test_info_only_reports_headless_only_in_default_mode(
+    tmp_path: Path, shared: bool, headless: bool, expected: str | None
+) -> None:
+    from dokimos.core.config import App, WorkspaceConfig
+    from dokimos.core.config import Browser as BrowserCfg
+
+    cfg = WorkspaceConfig(
+        App("https://app.example.test"), browser=BrowserCfg(shared=shared, headless=headless)
+    )
+
+    class IdleBrowser:
+        async def execute(self, command: Command) -> Outcome:
+            raise AssertionError("The Info-only Check reached the page")
+
+        def info(self) -> BrowserInfo:
+            return BrowserInfo("open", cfg)
+
+        async def close(self) -> None:
+            pass
+
+    now = datetime(2026, 2, 1, 12, 0, 0, tzinfo=UTC)
+    server = mcp_server.Server(tmp_path / "unused.db", browser=IdleBrowser(), clock=lambda: now)
+    params = {"name": "browser_snapshot", "arguments": {"info_only": True}}
+    request = msgspec.json.encode({"jsonrpc": "2.0", "method": "tools/call", "id": 1, "params": params})
+    reply = await server.reply(request)
+    assert reply
+    lines = check_usage(reply["result"]["content"][0]["text"]).splitlines()
+    assert lines[-2:] == ["now=2026-02-01T12:00:00+00:00", "page=open"]
+    assert "headless=" not in browser_settings(cfg)
+    if expected is None:
+        assert "headless=" not in lines[1]
+    else:
+        assert expected in lines[1]
 
 
 async def test_eof_does_not_cancel_slow_browser_close(

@@ -18,7 +18,7 @@ from dokimos.core.report._events import (
 )
 from dokimos.core.report._grading import READ_ONLY, for_case, refused
 from dokimos.core.report._preparation import authorize, check_history, settings_current
-from dokimos.core.report._render import RECOVERABLE, gaps, same_attempt, uncertain
+from dokimos.core.report._render import READ_RECOVERY, RECOVERABLE, gaps, same_attempt, uncertain
 
 
 def unique(items: list[str], field: str) -> set[str]:
@@ -45,10 +45,10 @@ class ReadOnlyAttempt(ValueError):
         )
 
 
-def pending_recovery(events: list[Event], batch: Batch) -> Batch | None:
+def pending_recovery(events: list[Event], batch: Batch, *, errors: set[str] = READ_RECOVERY) -> Batch | None:
     for e in reversed(events):
         if isinstance(e, Observation) and (prior := e.began.binding).record == batch.record:
-            if e.error in RECOVERABLE:
+            if e.error in errors:
                 return prior
             if not e.error and not same_attempt(prior, batch):
                 break
@@ -82,8 +82,9 @@ def validate_batch(events: list[Event], event: Batch) -> None:
     check_decision(events, event)
     if any(e.binding.record == event.record for e in uncertain(events)):
         raise SettingsError("Record locked by an uncertain action. Never replay.")
-    if (prior := pending_recovery(events, event)) and same_attempt(prior, event):
-        raise SettingsError("Start a new read-only Attempt with a fresh batch ID.")
+    if (prior := pending_recovery(events, event, errors=RECOVERABLE)) and same_attempt(prior, event):
+        need = "read-only Attempt" if pending_recovery(events, event) else "Attempt"
+        raise SettingsError(f"Start a new {need} with a fresh batch ID.")
     if any(isinstance(e, Assessment) and same_attempt(e, event) for e in events):
         raise SettingsError("batch.attempt is already assessed. Check the report. Never replay the action.")
     check_id(event.record, "batch.record")
@@ -120,23 +121,77 @@ def validate_start(events: list[Event], event: Start) -> None:
             raise SettingsError(f"Copy {label}.pages exactly from start.pages.")
 
 
-def repeated(events: list[Event], last: Fault) -> bool:
-    cases = set()
-    blocked = False
-    for e in reversed(events):
-        if isinstance(e, Fault) and not blocked:
-            if (e.category, e.cause) != (last.category, last.cause):
-                break
-            cases.add(e.case)
-            blocked = True
-        if isinstance(e, Decision):
-            if not blocked:
-                break
-            blocked = False
-    return len(cases) >= 3
+def _attempt_outcomes(events: list[Event]) -> list[tuple[str, tuple[str, str] | None]]:
+    outcomes: list[tuple[str, tuple[str, str] | None]] = []
+    positions: dict[tuple[str, int], int] = {}
+    for e in events:
+        if isinstance(e, Fault):
+            key = (e.case, e.attempt)
+            if key in positions:
+                outcomes[positions[key]] = (e.case, (e.category, e.cause))
+            else:
+                positions[key] = len(outcomes)
+                outcomes.append((e.case, (e.category, e.cause)))
+        elif isinstance(e, Assessment) and e.decisive and e.conclusion in ("match", "contradiction"):
+            outcomes.append((e.case, None))
+    return outcomes
 
 
-def check_stop(events: list[Event], event: Event) -> None:
+def _streak(current: tuple[str, set[str]], match: bool, cause: str, case: str) -> tuple[str, set[str]]:
+    if not match:
+        return "", set()
+    prev_cause, prev_cases = current
+    return (cause, prev_cases | {case}) if prev_cause == cause else (cause, {case})
+
+
+def _fault_limits(start: Start, events: list[Event]) -> tuple[bool, set[str], set[str]]:
+    pages_of = {c.id: tuple(c.pages) for c in start.cases}
+    blocked_cases: set[str] = set()
+    blocked_pages: set[str] = set()
+    auto: dict[str, tuple[str, set[str]]] = {}
+    env_streak: tuple[str, set[str]] = ("", set())
+    unk_pages, unk_empty = set[str](), set[str]()
+    for case, fault in _attempt_outcomes(events):
+        pages = pages_of.get(case) or ("",)
+        if not fault:
+            env_streak, unk_pages, unk_empty = ("", set()), set(), set()
+            for p in pages:
+                auto.pop(p, None)
+            continue
+        category, cause = fault
+        if category == "safety":
+            return True, blocked_cases, blocked_pages
+        env_streak = _streak(env_streak, category == "environment", cause, case)
+        if category == "unknown":
+            blocked_cases.add(case)
+            (unk_pages if pages_of.get(case) else unk_empty).update(pages_of.get(case) or (case,))
+        else:
+            unk_pages, unk_empty = set(), set()
+        for p in pages:
+            auto[p] = _streak(auto.get(p, ("", set())), category == "automation", cause, case)
+            if len(auto[p][1]) >= 3:
+                blocked_pages.add(p)
+        if len(env_streak[1]) >= 3 or len(unk_pages) >= 3 or len(unk_empty) >= 3:
+            return True, blocked_cases, blocked_pages
+    return False, blocked_cases, blocked_pages
+
+
+def _fault_stop(start: Start, events: list[Event], next_event: Event) -> bool:
+    whole, blocked_cases, blocked_pages = _fault_limits(start, events)
+    if whole:
+        return True
+    if isinstance(next_event, (Review, Rollout)):
+        return False
+    if isinstance(events[-1], Fault) and not isinstance(next_event, Decision):
+        return True
+    if isinstance(next_event, Decision):
+        case = next(c for c in start.cases if c.id == next_event.case)
+        pages = tuple(case.pages) or ("",)
+        return next_event.case in blocked_cases or not blocked_pages.isdisjoint(pages)
+    return False
+
+
+def check_stop(start: Start, events: list[Event], event: Event) -> None:
     last = events[-1]
     if isinstance(event, Fault):
         active = next((e for e in reversed(events) if isinstance(e, Decision)), None)
@@ -150,12 +205,7 @@ def check_stop(events: list[Event], event: Event) -> None:
         if isinstance(last, Fault) and last.category != "unknown":
             raise SettingsError("Fault already classified. Follow the stop rule.")
         return
-    if isinstance(last, Fault) and (
-        not isinstance(event, Decision)
-        or last.category in ("unknown", "safety")
-        or last.category != "independent"
-        and repeated(events, last)
-    ):
+    if _fault_stop(start, events, event):
         raise SettingsError(
             "The last fault.category requires a stop. Follow the recovery guide. Do not replay."
         )
@@ -195,7 +245,7 @@ def validate_browser(events: list[Event], event: Began | Observation) -> None:
 
 
 def validate_review(events: list[Event], event: Review | Rollout) -> None:
-    if not events or not isinstance(events[0], Start) or isinstance(events[-1], Fault):
+    if not events or not isinstance(events[0], Start) or _fault_stop(events[0], events, event):
         raise SettingsError("Review requires a started run without a pending fault stop.")
     if isinstance(event, Rollout):
         if not set(event.checked) <= set(events[0].selected):
@@ -250,7 +300,7 @@ def validate(events: list[Event], event: Event) -> None:
     else:
         if not events or not isinstance(events[0], Start) or event.case not in events[0].selected:
             raise SettingsError(f"Use a selected case ID in the {event.__struct_config__.tag} record.")
-        check_stop(events, event)
+        check_stop(events[0], events, event)
         if isinstance(event, (Fault, Batch)):
             return
         if isinstance(event, Assessment):
@@ -294,7 +344,7 @@ def check_deployment(events: list[Event], event: Batch | Began, env: ReportEnv) 
             raise SettingsError("Bind live Prerequisites to the current Snapshot and record.")
         check_history(events, batch, live, env)
         if live.prepare:
-            batch.grants = authorize(batch, live, env)
+            batch.grants = authorize(batch, live, env, events)
     elif batch.row or batch.frame or batch.snapshot_id or case.protected and active.rule != "Prerequisite":
         raise SettingsError("This case needs live Prerequisites.")
     if batch.checks:

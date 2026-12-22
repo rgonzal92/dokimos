@@ -48,13 +48,88 @@ def test_pause_for_unclear_cause_then_stop_for_safety() -> None:
     assert record(start()) == 0
     assert record(decision("C0")) == 0
     assert record(fault("C0", "unknown")) == 0
-    assert record(decision("C1")) == 1
+    assert record(decision("C0", attempt=2)) == 1
     assert record(fault("C1", "environment")) == 1
     assert record(fault("C0", "environment")) == 0
     assert record(decision("C1")) == 0
     assert record(fault("C1", "safety")) == 0
     assert record(decision("C2")) == 1
     assert record(fault("C1", "automation")) == 1
+    assert record(dict(kind="review", evidence="Done", resolved=[])) == 1
+
+
+def multi_page_start(pages_by_case: list[tuple[str, list[str]]]) -> dict[str, object]:
+    pages = list(dict.fromkeys(p for _, ps in pages_by_case for p in ps))
+    return start("run") | dict(
+        pages=pages,
+        cases=[
+            dict(id=cid, intent="CHECK BEHAVIOR", criteria=["AC1"], pages=ps, prerequisites=["Viewer"])
+            for cid, ps in pages_by_case
+        ],
+        selected=[cid for cid, _ in pages_by_case],
+        gaps=["Opening note"],
+    )
+
+
+def test_page_scoped_automation_stop_lets_unrelated_pages_finish() -> None:
+    scope = multi_page_start(
+        [
+            ("C0", ["/broken"]),
+            ("C1", ["/broken"]),
+            ("C2", ["/broken"]),
+            ("C3", ["/broken"]),
+            ("C4", ["/healthy"]),
+            ("C5", ["/broken", "/healthy"]),
+        ]
+    )
+    assert record(scope) == 0
+    for case in ("C0", "C1", "C2"):
+        assert record(decision(case)) == 0
+        assert record(fault(case, "automation")) == 0
+    assert record(decision("C3")) == 1
+    assert record(decision("C5")) == 1
+    assert record(decision("C4")) == 0
+    assert record(decision("C3")) == 1
+    assert (
+        record(
+            dict(
+                kind="review",
+                item="g1",
+                source="user",
+                reference="Confirmed",
+                resolved=["Opening note"],
+                evidence="Confirmed",
+            )
+        )
+        == 0
+    )
+
+
+def test_unknown_fault_isolates_case_until_three_distinct_pages_and_allows_review() -> None:
+    scope = multi_page_start([("C0", ["/a"]), ("C1", ["/b"]), ("C2", ["/c"]), ("C3", ["/d"])])
+    assert record(scope) == 0
+    assert record(decision("C0")) == 0
+    assert record(fault("C0", "unknown")) == 0
+    assert record(decision("C0", attempt=2)) == 1
+    assert (
+        record(
+            dict(
+                kind="review",
+                item="g1",
+                source="user",
+                reference="Confirmed",
+                resolved=["Opening note"],
+                evidence="Confirmed",
+            )
+        )
+        == 0
+    )
+    assert record(decision("C1")) == 0
+    assert record(fault("C1", "unknown")) == 0
+    assert record(decision("C2")) == 0
+    assert record(fault("C2", "unknown")) == 0
+    assert record(decision("C3")) == 1
+    assert record(dict(kind="review", evidence="Later", resolved=[])) == 1
 
 
 def test_different_causes_and_unrelated_blocks_break_the_streak() -> None:
