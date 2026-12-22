@@ -154,6 +154,9 @@ class KnowledgeInput(msgspec.Struct, frozen=True, forbid_unknown_fields=True, om
 
 class MapSettings(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     permission_helpers: tuple[str, ...] = ()
+    discovery_lookups: Annotated[int, msgspec.Meta(ge=1, le=20)] = 5
+    discovery_excerpts: Annotated[int, msgspec.Meta(ge=1, le=10)] = 3
+    discovery_excerpt_lines: Annotated[int, msgspec.Meta(ge=10, le=120)] = 40
 
     def __post_init__(self) -> None:
         if len(self.permission_helpers) > 16 or any(
@@ -161,6 +164,16 @@ class MapSettings(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
             for p in self.permission_helpers
         ):
             raise ValueError("Expected up to 16 helper names with at most one wildcard each.")
+
+    def changed_limits(self) -> str:
+        """List the discovery limits that differ from their defaults, for planning skills to follow."""
+        limits = {
+            "discovery_lookups": self.discovery_lookups,
+            "discovery_excerpts": self.discovery_excerpts,
+            "discovery_excerpt_lines": self.discovery_excerpt_lines,
+        }
+        defaults = {f.name: f.default for f in msgspec.structs.fields(self)}
+        return "".join(f" {name}={n}" for name, n in limits.items() if n != defaults[name])
 
 
 class WorkspaceConfig(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -204,6 +217,12 @@ def _setting_hint(error: ValueError) -> str:
     section = match[1] if match and match[1] in WorkspaceConfig.__struct_fields__ else ""
     if str(error).startswith("Duplicate repository ID"):
         return "Duplicate repository ID. Choose unique IDs in .dokimos/config.toml."
+    for field in msgspec.structs.fields(MapSettings):
+        if field.name.startswith("discovery_") and str(error).endswith(f" - at `$.map.{field.name}`"):
+            (limit,) = field.type.__metadata__
+            return (
+                f"Set {field.name} to a whole number from {limit.ge} to {limit.le} in .dokimos/config.toml."
+            )
     problem = f"Check settings in {section}" if section else "Check settings"
     if str(error) == f"{_HOST_CONFLICT} - at `$.app`":
         problem = _HOST_CONFLICT

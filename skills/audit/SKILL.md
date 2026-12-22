@@ -26,8 +26,8 @@ Match by call ID or clear order. Count separate calls even with identical result
 6. Browser efficiency — Count batches, requested and completed steps, scoped and whole snapshots and continuation pages separately.
    Check one outstanding call, abandoned cursors, needless ref refreshes, inferred frame numbers and avoidable splits within 1–20 steps.
    Require readiness waits. Preserve decisions, consent, navigation checks, frame changes and evidence boundaries. Outer panels may need a whole view.
-7. Source exploration — For test and bug-hunt check context first, citations and at most three targeted reads within 40 lines of cited locations.
-   Flag broad agent scans. Allow bounded references in approved roots per chain (5 lookups, 50 locations, 5 binding checks of 2 lines, 200 characters per line). Missing scope or history is unknown.
+7. Source exploration — For test and bug-hunt check context first, citations and by default at most three targeted reads within 40 lines of cited locations.
+   Flag broad agent scans. Allow bounded references in approved roots per chain (5 lookups, 50 locations, 5 binding checks of 2 lines, 200 characters per line). Apply any `discovery_` limits named in the Context Packet footer instead of these defaults. Missing scope or history is unknown.
 8. Session use — Count resets by mode, live checks, sign-ins and repeated approvals. Separate client prompts from agent questions.
    Allow expiry, release, requested clean starts, reconnects and Agency verification. Unknown lock owners stay blocked. Exclude `prior_activity` and Prior activity from current case counts.
 9. Error recovery — Link failure to outcome. For visibility allow one refresh and retry only the uniquely targeted wait.

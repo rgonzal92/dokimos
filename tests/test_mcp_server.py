@@ -914,6 +914,7 @@ async def test_map_query_is_read_only_and_starts_no_browser(tmp_path: Path) -> N
         settings = tmp_path / ".dokimos/config.toml"
         with settings.open("a") as f:
             f.write('[standing_approval]\nagency="North Fleet"\nrole="QA"\nallow=["edit"]\n')
+            f.write("[map]\ndiscovery_excerpts=7\n")
         metadata = 'mode=default approval={"agency":"North Fleet","allow":["edit"],"role":"QA"}'
         info = await client.tool("browser_snapshot", info_only=True)
         assert metadata in info and "act=field_state" in info
@@ -922,6 +923,7 @@ async def test_map_query_is_read_only_and_starts_no_browser(tmp_path: Path) -> N
             assert packet == command(tmp_path, "context", "--no-sync", target).rstrip("\n")
             assert "/orders" in packet and "map saved saved=" in packet
             footer = packet.rsplit("\n", 1)[1]
+            assert "discovery_excerpts=7" in footer
             assert metadata in footer and "act=field_state" in footer and "info_only" in footer
 
         # Each mode reaches the shared Map Lookup module unchanged, or says the real time limit stopped it.

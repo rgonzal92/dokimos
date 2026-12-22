@@ -508,6 +508,28 @@ def test_invalid_deadline(tmp_path: Path, setting: str) -> None:
 
 
 @pytest.mark.parametrize(
+    ("name", "low", "high"),
+    [("discovery_lookups", 1, 20), ("discovery_excerpts", 1, 10), ("discovery_excerpt_lines", 10, 120)],
+)
+def test_discovery_limits_name_their_range_without_the_value(
+    tmp_path: Path, name: str, low: int, high: int
+) -> None:
+    path = tmp_path / "config.toml"
+
+    def load(value: object) -> int:
+        path.write_text(f'[app]\nbase_url="https://app.example.test"\n[map]\n{name}={value}\n')
+        return int(getattr(load_config(path).map, name))
+
+    assert (load(low), load(high)) == (low, high)
+    for bad in (low - 1, high + 1, -98765, '"secret-42"', "true", "[7]"):
+        with pytest.raises(
+            ValueError, match=f"Set {name} to a whole number from {low} to {high} in"
+        ) as error:
+            load(bad)
+        assert not re.search("98765|secret|true|bool|str", str(error.value))
+
+
+@pytest.mark.parametrize(
     "route,intent", [("", "save"), ("/items", " "), ("https://app.example.test", "save"), ("/items", "save")]
 )
 def test_invalid_counted_control(tmp_path: Path, route: str, intent: str) -> None:

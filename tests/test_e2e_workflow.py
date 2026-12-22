@@ -9,6 +9,7 @@ import msgspec
 import pytest
 
 from dokimos import __version__
+from dokimos.core.config import MapSettings
 from dokimos.surface.mcp_server import TOOLS
 from mcp_client import launch
 from sample_code import command, workspace
@@ -846,7 +847,7 @@ def test_plan_handoff() -> None:
     assert f'run `{LAUNCHER} context --no-sync "<ticket>"` once' in refresh and "Gap" in refresh
     assert "skills/generate-regression/SKILL.md" in planning and "Reuse the Context Packet" in planning
     assert "before Trace or application source" in refresh
-    assert 'mode="context"' in refresh and "first of three excerpts" in refresh
+    assert 'mode="context"' in refresh and "first shared source excerpt" in refresh
     assert "assertion line" in refresh and "remaining discovery budget" in planning
     regression = skill_text("generate-regression")
     assert "For /dokimos:test, reuse its Context Packet and skip the lookup" in _step(regression, 1)
@@ -1428,6 +1429,24 @@ def test_guidance_is_reachable_before_dependent_work(
 
 
 def test_shared_discovery_accounting() -> None:
-    text = (ROOT / "skills/test/verification.md").read_text()
+    text = " ".join((ROOT / "skills/test/verification.md").read_text().split())
     assert "12 known consumers and 5 checked" in text and "7 unchecked" in text
-    assert "5 lookups and 50 unique locations" in text
+    assert "5 lookups and 50 unique locations" in text and "Five is the default lookup limit" in text
+    assert "helper used by 12 Pages" in text and "exact number not checked" in text
+
+
+def test_planning_skills_follow_the_workspace_discovery_limits() -> None:
+    guide = " ".join((ROOT / "skills/test/verification.md").read_text().split())
+    budget = guide.split("## Shared discovery budget", 1)[1].split("## Context Packet Gaps", 1)[0]
+    limits = [f.name for f in msgspec.structs.fields(MapSettings) if f.name.startswith("discovery_")]
+    assert len(limits) == 3
+    for name in limits:
+        assert f"`{name}`" in budget, name
+    assert "keep their defaults" in budget and "share the one excerpt limit" in budget
+    for skill in (*PLANNERS, "bug-hunt"):
+        first = _step(skill_text(skill), 1)
+        assert "By default use at most 3 targeted reads" in first
+        assert "`discovery_excerpts` and `discovery_excerpt_lines` instead" in first
+        assert "Test and helper reads share this one excerpt limit" in first
+    assert "`discovery_excerpt_lines`" in _step(skill_text("test"), 2)
+    assert "`discovery_` limits named in the Context Packet footer" in skill_text("audit")

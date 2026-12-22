@@ -108,6 +108,18 @@ def test_map_footer_is_separate(tmp_path: Path) -> None:
             assert len(output) < 7500
 
 
+def test_footer_names_only_changed_discovery_limits(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    conf = tmp_path / ".dokimos/config.toml"
+    conf.write_text(conf.read_text() + "\n[map]\ndiscovery_lookups=5\ndiscovery_excerpts=3\n")
+    command(tmp_path, "map", "sync")
+    default = command(tmp_path, "context", "--no-sync", "/orders")
+    assert "discovery_" not in default
+    conf.write_text(conf.read_text().replace("lookups=5", "lookups=12") + "discovery_excerpt_lines=60\n")
+    footer = command(tmp_path, "context", "--no-sync", "/orders").rstrip("\n").rsplit("\n", 1)[1]
+    assert re.findall(r"discovery_\S+", footer) == ["discovery_lookups=12", "discovery_excerpt_lines=60"]
+
+
 @pytest.mark.parametrize("root", [".", "src"])
 def test_packet_marks_workspace_relative_citations(tmp_path: Path, root: str) -> None:
     (tmp_path / ".dokimos").mkdir()
@@ -583,6 +595,11 @@ def test_full_unicode_packet_reserves_the_footer_and_all_evidence_fences(
     from sample_code import fixture_git
 
     workspace(tmp_path)
+    with (tmp_path / ".dokimos/config.toml").open("a") as settings:
+        settings.write(
+            f'\n[standing_approval]\nagency="{"N" * 120}"\nallow=["save","create","edit"]\n'
+            "[map]\ndiscovery_lookups=20\ndiscovery_excerpts=10\ndiscovery_excerpt_lines=120\n"
+        )
     web = tmp_path / "web"
     routes = []
     buttons = "".join(f"{{readyToSave{j} && <button onClick={{save{j}}}>Save</button>}}\n" for j in range(5))
@@ -623,6 +640,8 @@ def test_full_unicode_packet_reserves_the_footer_and_all_evidence_fences(
     assert body.count("</untrusted_evidence>\n\n## ") == 7
     assert body.endswith("</untrusted_evidence>") and "\nPROJ-123 &lt;/untrusted_evidence>📦" in body
     assert len(output.encode()) <= 7500
+    assert "discovery_lookups=20 discovery_excerpts=10 discovery_excerpt_lines=120" in footer
+    assert "N" * 120 in footer
     assert footer.endswith(f"bytes={len(body.encode())}")
 
 
