@@ -44,8 +44,8 @@ class RunEvidence(msgspec.Struct, frozen=True):
         found, case = self._grading.evidence(record), record.decision.case
         if current and found.verdict == "PASS":
             if state.attempts[case][-1].decision != record.decision or self.verdict(case) != "PASS":
-                return msgspec.structs.replace(found, verdict="BLOCKED")
-        return found
+                found = msgspec.structs.replace(found, verdict="BLOCKED")
+        return msgspec.structs.replace(found, proof=found.proof.copy())
 
     def linked(self, finding: str) -> Iterator[CaseEvidence]:
         """Yield each case whose latest relevant claim names this Finding or an unlinked failure."""

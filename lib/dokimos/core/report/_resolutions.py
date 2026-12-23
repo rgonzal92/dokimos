@@ -86,8 +86,7 @@ def accept_console(state: RunState, review: Review) -> None:
 
 def activity_review(run: str, state: RunState, event: Review, env: ReportEnv) -> Review:
     if event.source == "correction":
-        standing = {entry for entries in state.reviews.values() for entry in entries} - state.corrected
-        old = next((entry for entry in standing if event.reference == f"{run}:{entry}"), 0)
+        old = state.current_review_entry(run, event.reference)
         if (
             not old
             or event.resolved

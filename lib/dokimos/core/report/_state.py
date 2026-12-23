@@ -4,6 +4,7 @@ Replaying a journal and recording a new entry build the same state, so neither m
 a setting or an approval here (ADR-0015, ADR-0016).
 """
 
+from collections import Counter
 from copy import copy
 from dataclasses import dataclass, field
 
@@ -155,8 +156,9 @@ class RunState:
         self._open: dict[str, Attempt] = {}
         self._stops: dict[tuple[str, bool], tuple[AttemptKey, set[AttemptKey]]] = {}
         self._activity: dict[str, set[AttemptKey | None]] = {}
-        self.reviews: dict[str, set[int]] = {}
-        self.corrected: set[int] = set()
+        self._reviews: dict[int, tuple[str, ...]] = {}
+        self._reviewed: Counter[str] = Counter()
+        self._corrected: set[int] = set()
         self._acted: dict[str, Began] = {}
         self._settled: set[str] = set()
         self._results: dict[str, Observation] = {}
@@ -202,12 +204,14 @@ class RunState:
     def locked(self, record: str) -> bool:
         return record in self._acted and self._acted[record].binding.batch not in self._settled
 
-    def current_reviews(self, text: str) -> set[int]:
-        """Return the entries that clear this activity and have no correction."""
-        return self.reviews.get(text, set()) - self.corrected
+    def has_review(self, text: str) -> bool:
+        return self._reviewed[text] > 0
+
+    def current_review_entry(self, run: str, reference: str) -> int:
+        return next((entry for entry in self._reviews if reference == f"{run}:{entry}"), 0)
 
     def is_open(self, activity: str) -> bool:
-        if self.current_reviews(activity):
+        if self.has_review(activity):
             return False
         return any(
             not owner or not (claim := self.claims.get(owner)) or not claim.explanation.strip()
@@ -337,10 +341,11 @@ class RunState:
             if text in review.resolved:
                 self.answered[key] = entry
         if review.source == "correction":
-            self.corrected.add(review.after)
-        elif clears_activity(review):
-            for text in review.resolved:
-                self.reviews.setdefault(text, set()).add(entry)
+            self._corrected.add(review.after)
+            self._reviewed.subtract(self._reviews.pop(review.after, ()))
+        elif entry not in self._corrected and clears_activity(review) and review.resolved:
+            self._reviews[entry] = tuple(review.resolved)
+            self._reviewed.update(review.resolved)
 
 
 def opening_items(start: Start) -> dict[str, str]:
