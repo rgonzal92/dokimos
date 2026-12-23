@@ -12,7 +12,7 @@ from dokimos.core.sanitize import shown
 from dokimos.store import db, navigation
 from dokimos.store.codemap_store import _base, _batch, _graph, _queries
 from dokimos.store.codemap_store._evidence import GENERATION, Entry, read_entries
-from dokimos.store.codemap_store._impact import ImpactSearch, RankedPages
+from dokimos.store.codemap_store._impact import ImpactSearch, SearchState
 from dokimos.store.codemap_store._impact_scope import Scope
 from dokimos.store.codemap_store._pages import Impact, ImpactedPage, Window, page_components
 from dokimos.store.codemap_store._sources import source_notice
@@ -108,10 +108,12 @@ def _rank(
     conn: sqlite3.Connection, top: int, fit: _Fit | None, targets: list[str], origins: _Origins, ordered: bool
 ) -> tuple[PacketPages, ImpactSearch]:
     """`ordered` targets list the most relevant first, and Pages reached from them rank higher."""
-    search = RankedPages(conn, targets, Window(top), ordered).result()
+    search = SearchState(conn, targets, Window(top), ordered).result()
     sites = page_components(conn, (p.page_id for p in search.pages))
     leads = tuple(
-        PageLead(p, sites.get(p.page_id, ""), *origins.get(p.route_pattern, ())) for p in search.pages
+        PageLead(p, sites.get(p.page_id, ""), ticket_site=site, git_reason=git)
+        for p in search.pages
+        for site, git in [origins.get(p.route_pattern, (None, None))]
     )
     return PacketPages(targets, leads[: fit(leads, search.more)] if fit else leads), search
 
@@ -165,7 +167,7 @@ def compute_impact(
     scope = db.fingerprint(database, cfg.app.base_url, cfg.repos, target, top)
     window = Window(top, scope, generation[:24], after)
     targets = [target] if isinstance(target, str) else target
-    impact = Scope(conn, RankedPages(conn, targets, window, by_order=False).result(), None, ()).impact()
+    impact = Scope(conn, SearchState(conn, targets, window, by_order=False).result(), None, ()).impact()
     gaps = tuple(filter(None, (source_notice(conn, cfg), *impact.gaps)))
     cursors = tuple(window.after(shown) for shown in range(1, len(impact.pages) + 1))
     return msgspec.structs.replace(impact, gaps=gaps, restarted=window.restarted, cursors=cursors)

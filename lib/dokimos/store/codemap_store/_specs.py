@@ -1,4 +1,4 @@
-"""Read cited Existing Tests only while the saved map still describes them."""
+"""Check cited Existing Tests and visited records against the saved map before relying on them."""
 
 import os
 import re

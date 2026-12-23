@@ -63,7 +63,7 @@ class ImpactSearch(msgspec.Struct, frozen=True):
     root_symbols: Mapping[int, Symbol]
 
 
-class RankedPages:
+class SearchState:
     """The working state of one search."""
 
     def __init__(self, conn: sqlite3.Connection, targets: list[str], window: Window, by_order: bool) -> None:
