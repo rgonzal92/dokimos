@@ -1,31 +1,20 @@
-"""Render Playwright's accessible tree. Keep live refs and field pins internal to one snapshot."""
+"""Render Playwright's accessible tree. Keep live refs internal to one snapshot."""
 
 import asyncio
 import re
 from collections.abc import Awaitable, Callable, Iterator
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from typing import Any, NamedTuple
 
 from playwright.async_api import ElementHandle, Error, Frame, JSHandle, Locator, Page
 
 from dokimos.browser._act import validate_find
 from dokimos.browser._discovery import Discovery, panel
-from dokimos.browser._field_state import FILL_PROBE, FieldPin, check_probes, filled
-from dokimos.browser._records import Records
-from dokimos.browser._refs import FIELDS, PASSIVE, Identities, absence, disposed, ref_hint
-from dokimos.core.config import FieldRule
-from dokimos.core.models import (
-    REF_TOKEN,
-    Act,
-    FieldState,
-    MacroStep,
-    opt_str,
-    qualify,
-    qualify_ref,
-    split_ref,
-)
+from dokimos.browser._refs import FIELDS, PASSIVE, Identities, absence, ref_hint
+from dokimos.browser.field_state import FieldTracker
+from dokimos.core.models import REF_TOKEN, Act, MacroStep, opt_str, qualify, qualify_ref, split_ref
 from dokimos.core.models import Snapshot as SnapshotRequest
-from dokimos.core.sanitize import PRIVATE, evidence_text, fence, mask, private
+from dokimos.core.sanitize import evidence_text, fence, mask
 
 
 class _Token(NamedTuple):
@@ -41,18 +30,21 @@ def _matches(query: str, label: str) -> bool:
 
 
 class Snapshot:
-    def __init__(self, page: Page, generations: Iterator[int]):
+    def __init__(
+        self,
+        page: Page,
+        generations: Iterator[int],
+        fields: FieldTracker | None = None,
+        on_tree: Callable[[list[Any], bool], None] = lambda tree, fresh: None,
+    ):
         self._discovery = Discovery()
         self.page, self._generations = page, generations
+        self._fields, self._on_tree = fields, on_tree
         self._scrolls, self._navigated_since_snapshot = 0, False
-        self._fill_run: str | None = None
-        self._fills: list[tuple[Frame, JSHandle]] = []
-        self._pin: FieldPin | None = None
-        self._delivered: set[str] = set()
-        self._cleanup: set[asyncio.Task[None]] = set()
         self._tokens: dict[int, _Token] = {}
         self._refs: dict[str, _Token] = {}
-        self._identity, self.records = Identities([]), Records([])
+        self._tree: list[Any] = []
+        self._identity = self._live = Identities([])
         self._frames: dict[str, str] = {}
         self._rows: list[str] = []
         self._cursors: dict[str, int] = {}
@@ -114,70 +106,29 @@ class Snapshot:
         await target.evaluate("el => el.scrollIntoView({block:'center',inline:'center',behavior:'instant'})")
         self._scrolls += 1
 
-    def begin_batch(self, run_id: str, steps: list[MacroStep]) -> None:
-        """Cancel cursors unless every step only reads. Keep fill checks only within one Run Report batch."""
-        if run_id == "local" or run_id != self._fill_run:
-            self._clear_fills()
-        self._fill_run = run_id
+    def begin_batch(self, steps: list[MacroStep]) -> None:
+        """Cancel cursors unless every step only reads."""
         if any(step.op not in PASSIVE for step in steps):
-            self._cancel_cursors()
+            self.cancel_cursors()
 
     def note_steps(self, steps: list[MacroStep]) -> None:
         self._discovery.dirty |= any(step.op not in PASSIVE for step in steps)
 
-    async def fill(self, target: Locator | ElementHandle, value: str) -> None:
-        async with filled(target, value) as element:
-            if not private(value) and mask(value) == value and len(value) <= 1000:
-                with suppress(Error):
-                    frame = await element.owner_frame()
-                    if frame is None:
-                        return
-                    if frame not in self._documents:
-                        self._documents[frame] = await frame.evaluate_handle("document")
-                    probe = await element.evaluate_handle(FILL_PROBE, [value, PRIVATE.pattern])
-                    if await probe.evaluate("probe => probe !== null"):
-                        self._fills.append((frame, probe))
-                        if len(self._fills) > 20:
-                            await self._fills.pop(0)[1].dispose()
-                    else:
-                        await probe.dispose()
-            else:
-                self._clear_fills()
+    async def watch_frame(self, frame: Frame) -> None:
+        """Remember a frame's document, so a replaced one ends its Refs and fill checks."""
+        if frame not in self._documents:
+            self._documents[frame] = await frame.evaluate_handle("document")
 
     async def enter(self, target: str, value: str, write: Callable[[], Awaitable[str | None]]) -> None:
         raw = split_ref(target)[1] if target in self._refs else ""
-        await self._identity.enter(raw, value, self.records.tree, write)
+        await self._identity.enter(raw, value, self._tree, write)
 
-    async def read(self) -> list[Any]:
-        return self.records.note(await self.page.aria_snapshot_json(mode="ai"))
+    async def read(self) -> None:
+        self._note(await self.page.aria_snapshot_json(mode="ai"), fresh=False)
 
-    async def check_fill(self, target: Locator, check: str) -> bool:
-        if self._fills:
-            with suppress(Error):
-                async with disposed(await target.element_handle(timeout=500)) as element:
-                    recent = [probe for _, probe in self._fills[-1:]]
-                    result = await check_probes(element, recent, check)
-                    if result is None and len(self._fills) > 1:
-                        frame = await element.owner_frame()
-                        older = [probe for owner, probe in reversed(self._fills[:-1]) if owner is frame]
-                        result = await check_probes(element, older, check)
-                    if result is not None:
-                        return bool(result)
-        raise ValueError("UI check unavailable. Fill this control in the current run first.")
-
-    def _schedule_dispose(self, handle: JSHandle | FieldPin) -> None:
-        async def dispose() -> None:
-            with suppress(Error):
-                await handle.dispose()
-
-        task = asyncio.create_task(dispose())
-        self._cleanup.add(task)
-        task.add_done_callback(self._cleanup.discard)
-
-    def _clear_fills(self) -> None:
-        for _, probe in self._fills:
-            self._schedule_dispose(probe)
-        self._fills.clear()
+    def _note(self, tree: list[Any], *, fresh: bool) -> None:
+        self._live, self._tree = Identities(tree), tree
+        self._on_tree(tree, fresh)
 
     def describe_root(self, scope: str | None, target: str | None = None) -> str:
         if (target or "") in self._refs or ":" not in (target or ""):
@@ -189,32 +140,29 @@ class Snapshot:
     def ref_hint(self, role: str, name: str) -> str:
         return ref_hint({ref: t.label for ref, t in self._refs.items() if t.role == role}, name)
 
-    def _cancel_cursors(self) -> None:
+    def cancel_cursors(self) -> None:
         self._cancelled.update(self._cursors)
         self._cursors.clear()
 
     def reset(self, reason: str = "frame navigated") -> None:
         """Drop fill checks and Refs."""
-        self._clear_fills()
+        if self._fields:
+            self._fields.reset()
         self.clear(reason)
 
     def clear(self, reason: str = "frame navigated") -> None:
         """Drop Refs but keep fill checks."""
         if reason != "tree replaced":
             self._discovery = Discovery()
-        self._release_pin()
+        if self._fields:
+            self._fields.clear_pin()
         self._identity = Identities([])
         if self._generation:
             self._previous, self._reason = self._generation, reason
             self._generation = ""
-        for box in (self._delivered, self._tokens, self._rows, self._refs, self._frames, self._cursors):
+        for box in (self._tokens, self._rows, self._refs, self._frames, self._cursors):
             box.clear()
         self._cancelled.clear()
-
-    def _release_pin(self) -> None:
-        if self._pin:
-            self._schedule_dispose(self._pin)
-            self._pin = None
 
     async def close(self) -> None:
         with suppress(AttributeError, Error):
@@ -225,8 +173,6 @@ class Snapshot:
                 await handle.dispose()
         self._documents.clear()
         self.reset()
-        if self._cleanup:
-            await asyncio.gather(*self._cleanup)
 
     def _invalid(self, token: str, *, cursor: bool = False, reason: str = "") -> ValueError:
         generation = split_ref(token)[0]
@@ -273,8 +219,8 @@ class Snapshot:
             await self._verify(required, optional)
 
     async def _verify(self, required: set[str], optional: set[str]) -> None:
-        tree = await self.read()
-        live = self.records.live
+        await self.read()
+        tree, live = self._tree, self._live
         await self.check_documents()
         self._identity.confirm(tree, live)
         for ref in required | optional:
@@ -337,29 +283,7 @@ class Snapshot:
         root = self.root(scope, allow_iframe_owner=allow_iframe_owner)
         return await panel(root) if isinstance(root, Locator) and scope in self._refs else root
 
-    async def observe_field(
-        self,
-        target: str,
-        read_rule: Callable[[], FieldRule | None],
-        *,
-        check: Callable[[], Awaitable[None]],
-    ) -> FieldState | None:
-        self._cancel_cursors()
-        pin = self._pin
-        try:
-            await check()
-            if pin and target in self._delivered and read_rule() == pin.rule:
-                async with asyncio.timeout(3):
-                    observed = await pin.observe(split_ref(target)[1])
-                await check()
-                if pin is self._pin and read_rule() == pin.rule:
-                    return observed
-        except (Error, OSError, ValueError, TypeError, TimeoutError, KeyError):
-            pass
-        self._release_pin()
-        return None
-
-    async def capture(self, cmd: SnapshotRequest, intents: list[str], rule: FieldRule | None = None) -> str:
+    async def capture(self, cmd: SnapshotRequest, intents: list[str]) -> str:
         scope, cursor, find = cmd.scope, cmd.cursor, cmd.find
         # A cursor already names its snapshot, so snapshot_id is ignored and the cursor rules apply.
         if cursor is None:
@@ -371,7 +295,7 @@ class Snapshot:
         if broaden:
             scope = find = None
         if cursor is None:
-            await self._render(intents, scope, (find or "").strip().casefold(), rule)
+            await self._render(intents, scope, (find or "").strip().casefold())
             await self._discovery.describe(self.page, self._rows, not scope and not find)
         elif scope is not None or find is not None:
             raise ValueError("Invalid cursor combination. Use cursor alone.")
@@ -422,17 +346,10 @@ class Snapshot:
                     self._frames[token.frame] = split_ref(token.ref)[1]
                 if token.role == "spinbutton":
                     numbers.append(token.ref)
-        if numbers and (pin := self._pin):
-            with suppress(Error, TimeoutError):
-                async with asyncio.timeout(1):
-                    if await pin.valid() and pin is self._pin:
-                        self._delivered.update(numbers)
-                        return
-            self._release_pin()
+        if self._fields:
+            await self._fields.deliver(numbers)
 
-    async def _render(
-        self, intents: list[str], scope: str | None, query: str, rule: FieldRule | None
-    ) -> None:
+    async def _render(self, intents: list[str], scope: str | None, query: str) -> None:
         generation = next(self._generations)
         if generation > 9_999_999_999_999:
             self.clear("exhausted")
@@ -440,22 +357,15 @@ class Snapshot:
         await self.validate([], scope)
         root = await self.search_root(scope, allow_iframe_owner=True)
         for frame in self.page.frames:
-            if frame not in self._documents:
-                self._documents[frame] = await frame.evaluate_handle("document")
-        pin = await FieldPin.capture(self.page, rule) if rule else None
-        try:
+            await self.watch_frame(frame)
+        async with self._fields.pin_on_snapshot() if self._fields else nullcontext():
             tree = await root.aria_snapshot_json(mode="ai")
             whole = tree if scope is None else await self.page.aria_snapshot_json(mode="ai")
-            records = Records(whole)
-        except BaseException:
-            if pin:
-                await pin.dispose()
-            raise
-        self.clear("tree replaced")
+            self._note(whole, fresh=True)
+            self.clear("tree replaced")
         self._generation = f"s{generation}"
         self._navigated_since_snapshot = False
-        self._pin = pin
-        self._identity, self.records = records.live, records
+        self._identity = self._live
         for node in tree:
             self._walk(node, 0, query)
         if query and not self._rows:
