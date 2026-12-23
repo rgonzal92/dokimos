@@ -73,6 +73,7 @@ class Matches:
             rows = self.cur.execute(_MATCH_NAME_SQL, (*params, names)).fetchall()
         else:
             rows = [r for r in self.cur.execute(_MATCH_ALL_SQL, params) if r[2].lower() in self.lower]
+        rows = [r for r in rows if r[1] != "route" or declared_page_route(r[2]) in self.names]
         helpers = {r[2].lower() for r in rows if r[1] == "function"}
         exact = helpers.intersection(r[2].lower() for r in rows if r[2] in self.names)
         return [r for r in rows if r[2] in self.names or r[2].lower() not in exact]
