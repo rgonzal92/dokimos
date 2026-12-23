@@ -1,9 +1,10 @@
-from collections.abc import Callable
+"""Present a graded run as text. Only `read_report` uses this module."""
+
+from collections.abc import Callable, Iterable
 
 import msgspec
 
-from dokimos.core.report import _resolutions
-from dokimos.core.report._env import ReportEnv
+from dokimos.core.report._env import BACKGROUND, LIMIT, MAX_RUN, ReportEnv
 from dokimos.core.report._events import (
     Assessment,
     Batch,
@@ -11,117 +12,89 @@ from dokimos.core.report._events import (
     Case,
     Decision,
     Event,
-    Fault,
     Observation,
     Review,
     Rollout,
     Start,
 )
-from dokimos.core.report._grading import (
-    BACKGROUND,
-    INCOMPLETE,
-    CaseOutcome,
-    Grading,
-    case_id,
-    needs_review,
-    outcome,
-    resolved_activity,
-    revision_label,
-)
-from dokimos.core.report._preparation import cleanup
+from dokimos.core.report._grading import CaseOutcome, Grading, revision_label
+from dokimos.core.report._state import SETUP, Change, RunState, attempt_of, case_id
 from dokimos.core.sanitize import fence
 
-LIMIT = 65536
-MAX_RUN = 4 * 1024 * 1024
-IMMEDIATE_RECOVERY = {"preflight"}
-READ_RECOVERY = {
-    "auth_navigation",
-    "read_interrupted",
-    "auth_read",
-    "wait_timeout",
-    "cropped",
-    "partial_check_failed",
-}
-RECOVERABLE = IMMEDIATE_RECOVERY | READ_RECOVERY
 
-
-def uncertain(events: list[Event]) -> list[Began]:
-    safe = {None, *RECOVERABLE}
-    completed = {
-        e.began.binding.batch
-        for e in events
-        if isinstance(e, Observation)
-        and (
-            e.error in safe
-            or e.error == "check_failed"
-            and e.completed + 1 == len(e.began.ops)
-            or e.error in ("prerequisite", "safety")
-            and not set(e.began.ops[: e.completed]) - {"check"}
-        )
-    }
-    return [e for e in events if isinstance(e, Began) and e.binding.batch not in completed]
-
-
-def same_attempt(a: Batch | Decision | Assessment, b: Batch | Decision | Fault | Assessment) -> bool:
-    return a.case == b.case and a.attempt == b.attempt
-
-
-def gaps(start: Start, events: list[Event], resolved: set[str] | None = None) -> list[str]:
-    pending: dict[str, None] = {}
-    explained = {(e.case, e.attempt) for e in events if isinstance(e, Assessment) and e.explanation.strip()}
-    for entry, e in enumerate(events, 1):
-        if isinstance(e, Review):
-            if any(e.counts.values()) and not e.evidence.strip():
-                pending[f"Unexplained reset activity at entry {entry}"] = None
-        elif isinstance(e, Observation):
-            b = e.began.binding
-            for kind in sorted(e.activity()):
-                if (
-                    start.scoped
-                    or needs_review(kind)
-                    or kind in INCOMPLETE
-                    or (b.case, b.attempt) not in explained
-                ):
-                    pending[f"{kind} in {b.batch}"] = None
-    for item in resolved_activity(events) if resolved is None else resolved:
-        pending.pop(item, None)
-    opening = _resolutions.items(start)
-    state = _resolutions.states(opening, events)
-    return [text for key, text in opening.items() if state[key] <= 0] + list(pending)
-
-
-def classify(start: Start, events: list[Event], resolved: set[str]) -> tuple[list[str], list[str]]:
-    pending = gaps(start, events, resolved)
+def classify(state: RunState) -> tuple[list[str], list[str]]:
+    """Separate what still blocks the run from activity that belongs to no current check."""
+    start = state.start
+    pending = [text for key, text in state.opening.items() if state.answered[key] <= 0]
+    pending += state.open_activity()
     if not start.scoped:
         return pending, []
-    latest = {}
-    setup = set()
-    for e in events:
-        if isinstance(e, Decision) and e.rule not in ("Preparation", "Prerequisite"):
-            latest[e.case] = e.attempt
-        elif isinstance(e, Decision):
-            setup.add((e.case, e.attempt))
-    incidental = set()
-    for obs in events:
-        if isinstance(obs, Observation):
-            b = obs.began.binding
-            for kind in obs.activity():
-                if kind in BACKGROUND or (
-                    (b.case, b.attempt) not in setup
-                    and b.attempt < latest.get(b.case, 0)
-                    and not b.graphql_required
-                    and not obs.error
-                ):
-                    incidental.add(f"{kind} in {b.batch}")
+    latest = {d.case: d.attempt for d in state.decisions.values() if d.rule not in SETUP}
+    incidental = set[str]()
+    for obs in state.observed.values():
+        b = obs.began.binding
+        superseded = (
+            state.decisions[attempt_of(b)].rule not in SETUP
+            and b.attempt < latest.get(b.case, 0)
+            and not b.graphql_required
+            and not obs.error
+        )
+        incidental.update(
+            f"{kind} in {b.batch}" for kind in obs.activity() if kind in BACKGROUND or superseded
+        )
     incidental.difference_update(start.questions + start.gaps)
     return [x for x in pending if x not in incidental], [x for x in pending if x in incidental]
+
+
+def cleanup_lines(history: Iterable[Change]) -> list[str]:
+    work = {}
+    for batch, live, verified in history:
+        change = live.prepare
+        if not change:
+            continue
+        if change.restore and verified:
+            status = "Verified cleanup"
+        elif not verified or change.cleanup != "none":
+            status = "Outstanding cleanup"
+        else:
+            status = "Verified preparation"
+        work[batch.record] = f"{status} for {batch.record} · {batch.batch}"
+    return list(work.values())
+
+
+def next_steps(state: RunState, uncovered: list[str], results: dict[str, str]) -> list[str]:
+    start = state.start
+    pending = []
+    batches = {a.case: a.batch for a in state.claims.values()}
+    for key, position in state.answered.items():
+        if position > 0:
+            continue
+        case = start.observations.get(key) or start.requirements.get(key)
+        label = f"{key} ({case})" if case else key
+        if position < 0:
+            label += f" after {-position}"
+        elif case and key in start.observations and results.get(case) == "PASS":
+            label += f" verify observation against {batches[case]}"
+        pending.append(label)
+    steps = []
+    if pending:
+        steps.append("Open items in order " + ", ".join(pending))
+        if not start.actions:
+            steps.append("Check cited evidence within scope. Ask once for missing user decisions.")
+    if uncovered and start.command == "test":
+        steps.append("Check uncovered criteria and pages against the linked cases. Never replay actions.")
+    return start.actions + steps
 
 
 def block_reason(related: list[Event], image_bytes: Callable[[str], int]) -> str:
     decision = next((e for e in reversed(related) if isinstance(e, Decision)), None)
     if not decision:
         return "Missing decision or unattempted case."
-    proof = [o for o in related if isinstance(o, Observation) and same_attempt(decision, o.began.binding)]
+    proof = [
+        o
+        for o in related
+        if isinstance(o, Observation) and attempt_of(o.began.binding) == attempt_of(decision)
+    ]
     if len({o.began.binding.record for o in proof}) > 1:
         return "Conflicting record aliases in batches " + ", ".join(o.began.binding.batch for o in proof)
     for o in proof:
@@ -180,8 +153,8 @@ def uncovered_items(scope: dict[str, dict[str, list[str]]], results: dict[str, s
     ]
 
 
-def revisions(events: list[Event]) -> tuple[str, str]:
-    latest = {e.binding.case: e.binding for e in events if isinstance(e, Began)}
+def revisions(began: Iterable[Began]) -> tuple[str, str]:
+    latest = {e.binding.case: e.binding for e in began}
     missing = [key for key, b in latest.items() if b.revision_source == "unknown"]
     labels = dict.fromkeys(revision_label(b) for b in latest.values())
     return ", ".join(labels) or "unrecorded", (
@@ -189,13 +162,10 @@ def revisions(events: list[Event]) -> tuple[str, str]:
     )
 
 
-def render(events: list[Event], env: ReportEnv, interrupted: bool = False) -> str:
-    start = events[0]
-    if not isinstance(start, Start):
-        raise ValueError
-    reading = Grading(start, events, env)
+def render(state: RunState, env: ReportEnv, interrupted: bool = False) -> str:
+    start, events, reading = state.start, state.events, Grading(state, env)
     graded = {
-        c.id: CaseOutcome("BLOCKED") if interrupted else outcome(c, reading)
+        c.id: CaseOutcome("BLOCKED") if interrupted else reading.outcome(c.id)
         for c in start.cases
         if c.id in start.selected
     }
@@ -206,9 +176,9 @@ def render(events: list[Event], env: ReportEnv, interrupted: bool = False) -> st
             findings.setdefault(result.finding, []).append(key)
     scope = start.scope()
     uncovered = uncovered_items(scope, results)
-    pending, notes = classify(start, events, reading.resolved)
-    actions = _resolutions.next_steps(start, events, uncovered, results)
-    builds, missing = revisions(events)
+    pending, notes = classify(state)
+    actions = next_steps(state, uncovered, results)
+    builds, missing = revisions(state.began.values())
     lines = [
         f"# /dokimos:{start.command}",
         fence(start.ticket) if start.ticket else "",
@@ -218,7 +188,7 @@ def render(events: list[Event], env: ReportEnv, interrupted: bool = False) -> st
         " · ".join(f"{s} {list(results.values()).count(s)}" for s in ("PASS", "FAIL", "BLOCKED")),
         *(line for result in graded.values() for line in result.history),
         *(["Observations", fence("\n".join(notes), LIMIT, MAX_RUN)] if notes else []),
-        *cleanup(reading.changes),
+        *cleanup_lines(state.changes),
         *(f"Finding {key} · {', '.join(cases)}" for key, cases in findings.items()),
         *(
             fence(f"Exclusion {e.case} {e.finding} · {e.exclusion}", LIMIT, LIMIT)
@@ -227,7 +197,7 @@ def render(events: list[Event], env: ReportEnv, interrupted: bool = False) -> st
         ),
         scope_text(start, pending + uncovered, scope, actions),
     ]
-    lines.extend(evidence(start, results, events, reading.image_bytes))
+    lines.extend(evidence(state, results, reading.image_bytes))
     return "\n\n".join(lines)
 
 
@@ -246,18 +216,15 @@ def display(e: Event | Case) -> str:
     return fence(msgspec.json.encode(e).decode(), LIMIT, LIMIT)
 
 
-def evidence(
-    start: Start, results: dict[str, str], events: list[Event], image_bytes: Callable[[str], int]
-) -> list[str]:
-    by_case: dict[str, list[Event]] = {}
+def evidence(state: RunState, results: dict[str, str], image_bytes: Callable[[str], int]) -> list[str]:
+    by_case: dict[str | None, list[Event]] = {}
     pending: dict[str, list[Began]] = {}
-    for event in events:
-        if (key := case_id(event)) is not None:
-            by_case.setdefault(key, []).append(event)
-    for action in uncertain(events):
+    for event in state.events:
+        by_case.setdefault(case_id(event), []).append(event)
+    for action in state.uncertain.values():
         pending.setdefault(action.binding.case, []).append(action)
     lines = []
-    for case in start.cases:
+    for case in state.start.cases:
         status = results.get(case.id, "Not rerun")
         lines.extend(
             case_evidence(case, status, by_case.get(case.id, []), pending.get(case.id, []), image_bytes)

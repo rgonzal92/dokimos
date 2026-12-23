@@ -6,10 +6,9 @@ from typing import Literal
 import msgspec
 
 from dokimos.core import SettingsError
-from dokimos.core.report._env import DEFAULT_ENV, ReportEnv
+from dokimos.core.report._env import DEFAULT_ENV, LIMIT, ReportEnv, unique
 from dokimos.core.report._events import ID, UNKNOWN_REVISIONS, Deployment, Intent
-from dokimos.core.report._render import LIMIT
-from dokimos.core.report._validation import check_id, unique
+from dokimos.core.report._validation import check_id
 from dokimos.core.sanitize import fence, shown
 
 _INTENT = {

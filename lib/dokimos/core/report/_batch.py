@@ -15,12 +15,10 @@ import msgspec
 from dokimos.core import SettingsError
 from dokimos.core.models import REF_TOKEN, Act, CheckResult, MacroStep, Outcome, StepResult, opt_str, qualify
 from dokimos.core.report._checks import fingerprint
-from dokimos.core.report._env import BATCH_PREFIX, DEFAULT_ENV, ReportEnv, run_of
-from dokimos.core.report._events import Batch, Began, Decision, Event, Fault, Live, Observation, Visit
-from dokimos.core.report._grading import READ_ONLY
-from dokimos.core.report._journal import ACTIVE, journal, run_lock
-from dokimos.core.report._preparation import authorize
-from dokimos.core.report._validation import ReadOnlyAttempt, check_id
+from dokimos.core.report._env import BATCH_PREFIX, DEFAULT_ENV, READ_ONLY, ReadOnlyAttempt, ReportEnv, run_of
+from dokimos.core.report._events import Batch, Began, Decision, Fault, Live, Observation, Visit
+from dokimos.core.report._journal import ACTIVE, RunSession, journal, run_lock
+from dokimos.core.report._validation import check_id
 
 _DEADLINE_NS = 30_000_000_000
 _UNSAFE = ("safety", "auth", "auth_navigation", "auth_read")
@@ -181,7 +179,7 @@ def _observation(began: Began, d: Decision, outcome: AttemptOutcome, duration_ms
         and not obs.errors_observed
         and not obs.activity()
     ):
-        obs.error = "partial_check_failed"
+        return msgspec.structs.replace(obs, error="partial_check_failed")
     return obs
 
 
@@ -232,9 +230,7 @@ class _Execution(msgspec.Struct, frozen=True):
     run_attempt: AttemptRunner
     validate: Validator
     env: ReportEnv
-    run: str
-    events: list[Event]
-    append: Callable[[Event], None]
+    session: RunSession
 
     def _visit(self, cmd: Act, visit: Visit) -> tuple[Act, Live]:
         flags = (*visit.live.flags, (visit.selector, str(visit.number)))
@@ -270,21 +266,19 @@ class _Execution(msgspec.Struct, frozen=True):
         return msgspec.structs.replace(cmd, screenshot=capture), plan.bind(d.live, batch.revision, d.offset)
 
     def _request(self, cmd: Act, batch: Batch, d: Decision) -> AttemptRequest:
-        request, live = self._bound(msgspec.structs.replace(cmd, run_id=self.run), batch, d)
-        verify = partial(authorize, batch, live, self.env, self.events) if live else _unapproved
+        request, live = self._bound(msgspec.structs.replace(cmd, run_id=self.session.run), batch, d)
+        verify = partial(self.session.authorize_preparation, batch, live) if live else _unapproved
         return AttemptRequest(request, batch, live, bool(d.intermittent), verify)
 
     def _next(self, d: Decision, batch: Batch) -> tuple[Decision, Batch]:
         batch = msgspec.structs.replace(
-            batch, case=d.case, attempt=d.attempt, batch=self.env.batch_id(self.run)
+            batch, case=d.case, attempt=d.attempt, batch=self.env.batch_id(self.session.run)
         )
-        self.append(d)
-        self.append(batch)
-        return d, batch
+        return self.session.append(d), self.session.append(batch)
 
     async def _attempt(self, request: AttemptRequest, batch: Batch, deadline: int) -> _Attempted:
         began = Began(batch, self.env.now_ms(), [step.op for step in request.cmd.steps])
-        self.append(began)
+        began = self.session.append(began)
         started = self.env.monotonic_ns()
         outcome = await self.run_attempt(request)
         ended = self.env.monotonic_ns()
@@ -295,11 +289,11 @@ class _Execution(msgspec.Struct, frozen=True):
     async def _observe(self, d: Decision, attempted: _Attempted) -> tuple[AttemptOutcome, Observation]:
         began, outcome = attempted.began, attempted.outcome
         if outcome.capture and outcome.capture.required:
-            outcome = await _keep(self.env, self.run, outcome, outcome.capture)
+            outcome = await _keep(self.env, self.session.run, outcome, outcome.capture)
         obs = _observation(began, d, outcome, attempted.duration_ms)
         arrived = not (obs.activity() or obs.errors_observed) and obs.has_counts()
         if began.binding.visit and not obs.error and not arrived:
-            obs.error = "execution"
+            obs = msgspec.structs.replace(obs, error="execution")
             result = msgspec.structs.replace(outcome.result, ok=False, error="Check arrival activity. Stop.")
             outcome = msgspec.structs.replace(outcome, result=result)
         return outcome, obs
@@ -314,20 +308,20 @@ class _Execution(msgspec.Struct, frozen=True):
         plan = d.intermittent
         done = stopped or not plan or d.offset + 1 >= plan.threshold or attempted.late
         if done and spare and obs.error not in _UNSAFE:
-            outcome = await _keep(self.env, self.run, outcome, spare)
+            outcome = await _keep(self.env, self.session.run, outcome, spare)
             obs = _observation(obs.began, d, outcome, obs.duration_ms)
-        if previous and stopped and (path := await _saved(self.env, self.run, previous[1])):
-            obs.last_clean = previous[0], path
-        self.append(obs)
+        if previous and stopped and (path := await _saved(self.env, self.session.run, previous[1])):
+            obs = msgspec.structs.replace(obs, last_clean=(previous[0], path))
+        self.session.append(obs)
         if attempted.live and obs.error and obs.error in _UNSAFE:
             basis = "Session or identity unverified"
-            self.append(Fault(d.case, d.attempt, "safety", obs.error, basis))
+            self.session.append(Fault(d.case, d.attempt, "safety", obs.error, basis))
         return outcome.result, obs, done
 
     def _current(self, token: str) -> Batch:
-        batch = self.events[-1]
+        batch = self.session.state.last
         if not isinstance(batch, Batch) or batch.batch != token:
-            if any(isinstance(e, Began) and e.binding.batch == token for e in self.events):
+            if token in self.session.state.began:
                 raise SettingsError("This batch already started. Its result is in the report.")
             raise SettingsError("This ID is not the run's latest entry. Copy the ID of a fresh batch.")
         if batch.build != self.env.build():
@@ -340,8 +334,8 @@ class _Execution(msgspec.Struct, frozen=True):
     async def attempts(self, cmd: Act) -> tuple[StepResult, Observation]:
         """Repeat an intermittent check until it stops, meets its threshold or runs out of time."""
         batch = self._current(cmd.run_id)
-        d = next(e for e in reversed(self.events) if isinstance(e, Decision))
-        if d.offset or batch.grants and cmd.burst:
+        d = self.session.state.active
+        if not d or d.offset or batch.grants and cmd.burst:
             raise ValueError
         deadline = self.env.monotonic_ns() + _DEADLINE_NS
         previous: tuple[str, ScreenshotCapture] | None = None
@@ -377,7 +371,7 @@ class _Execution(msgspec.Struct, frozen=True):
     async def checks(self, batch: Batch) -> StepResult:
         """Give each grouped Test Case its own batch and observation. Stop on anything but a mismatch."""
         self._current(self.cmd.run_id)
-        if not isinstance(d := self.events[-2], Decision):
+        if not isinstance(d := self.session.state.before_last, Decision):
             raise SettingsError("Grouped checks must directly follow their decision. Start a new Attempt.")
         self._verify_checks(batch)
         deadline = self.env.monotonic_ns() + _DEADLINE_NS
@@ -452,20 +446,18 @@ async def execute_batch(
     """
     if not cmd.run_id.startswith(BATCH_PREFIX):
         return Outcome(result=await _unrecorded(cmd, run_attempt, env))
-    events: list[Event] = []
-    saved = 0
+    session = None
     try:
         run = run_of(cmd.run_id)
-        with journal(run, env) as (events, append):
-            saved = len(events)
-            if not (env.runs / (ACTIVE + run)).is_file():
+        with journal(run, env) as session:
+            if not session.is_active:
                 raise SettingsError("This run is finished. Record a new decision and batch to continue.")
-            call = _Execution(cmd, run_attempt, validate, env, run, events, append)
-            if isinstance(batch := events[-1], Batch) and batch.checks:
+            call = _Execution(cmd, run_attempt, validate, env, session)
+            if isinstance(batch := session.state.last, Batch) and batch.checks:
                 return Outcome(result=await call.checks(batch))
             result, _ = await call.attempts(cmd)
             return Outcome(result=result)
     except ReadOnlyAttempt:
         raise
     except (ValueError, OSError) as exc:
-        raise ValueError(_refusal(exc, started=len(events) > saved)) from exc
+        raise ValueError(_refusal(exc, started=bool(session and session.appended))) from exc

@@ -1,7 +1,6 @@
 import msgspec
 
 from dokimos.core import SettingsError
-from dokimos.core.report._deployment import Attempt
 from dokimos.core.report._events import (
     ID,
     UNKNOWN_REVISIONS,
@@ -10,24 +9,21 @@ from dokimos.core.report._events import (
     Decision,
     Event,
     Observation,
-    Start,
 )
+from dokimos.core.report._state import Attempt, RunState
 
 
-def validate(start: Start, events: list[Event], d: Decision) -> None:
+def validate(state: RunState, d: Decision) -> None:
     if d.rule in ("Preparation", "Prerequisite", "Gap", "Stale Case"):
         if d.intermittent or d.offset:
             raise SettingsError("Use decision.intermittent only for a current test rule.")
         return
-    previous = next(
-        (e for e in reversed(events) if isinstance(e, Decision) and e.case == d.case and e.intermittent),
-        None,
-    )
+    previous = state.sampling.get(d.case)
     if not (plan := d.intermittent):
         if previous or d.offset:
             raise SettingsError("Keep the original decision.intermittent plan across attempts.")
         return
-    case = next(c for c in start.cases if c.id == d.case)
+    case = state.cases[d.case]
     intent = d.confirmed_intent if case.intent == "UNCONFIRMED" else case.intent
     if (
         not d.live
@@ -44,18 +40,12 @@ def validate(start: Start, events: list[Event], d: Decision) -> None:
     ):
         raise SettingsError("Verify intermittent intent, live route, conditions, checkpoint and revision.")
     plan.bind(d.live, d.revision, d.offset)
-    _continue(d, previous, events[-1])
-    if not d.offset and any(
-        isinstance(o, Observation)
-        and o.began.binding.case == d.case
-        and o.began.binding.revision == d.revision
-        and o.generation >= plan.number(0)
-        for o in events
-    ):
+    _continue(d, previous, state.last)
+    if not d.offset and state.generations.get((d.case, d.revision), 0) >= plan.number(0):
         raise SettingsError("Use a fresh independently observed decision.intermittent.generation.")
 
 
-def _continue(d: Decision, previous: Decision | None, last: Event) -> None:
+def _continue(d: Decision, previous: Decision | None, last: Event | None) -> None:
     if d.offset and (
         not previous
         or d.offset != previous.offset + 1

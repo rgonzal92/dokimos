@@ -1,7 +1,7 @@
 """Bind every preparation effect to its own approval in this run."""
 
 import re
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Sequence
 from hashlib import sha256
 
 import msgspec
@@ -11,14 +11,10 @@ from dokimos.core.report._env import ReportEnv, run_of
 from dokimos.core.report._events import (
     UNKNOWN_REVISIONS,
     Batch,
-    Began,
     Case,
-    Decision,
-    Event,
     Live,
-    Observation,
-    Start,
 )
+from dokimos.core.report._state import Change, RunState
 
 
 def _digest(batch: Batch, live: Live, effect: str, env: ReportEnv) -> str:
@@ -37,7 +33,7 @@ def _digest(batch: Batch, live: Live, effect: str, env: ReportEnv) -> str:
     return sha256(msgspec.json.encode(context)).hexdigest()
 
 
-def _standing_restore(events: Sequence[Event], batch: Batch, live: Live, env: ReportEnv) -> bool:
+def _standing_restore(changes: Sequence[Change], batch: Batch, live: Live, env: ReportEnv) -> bool:
     change = live.prepare
     if not change or not change.restore or change.shared:
         return False
@@ -46,11 +42,11 @@ def _standing_restore(events: Sequence[Event], batch: Batch, live: Live, env: Re
         and _restore(prior, before, batch, live, env)
         and prior.grants
         and all(grant.startswith("standing ") for grant in prior.grants.values())
-        for prior, before, verified in changes(events)
+        for prior, before, verified in changes
     )
 
 
-def authorize(batch: Batch, live: Live, env: ReportEnv, events: Sequence[Event] = ()) -> dict[str, str]:
+def authorize(batch: Batch, live: Live, env: ReportEnv, changes: Sequence[Change]) -> dict[str, str]:
     change = live.prepare
     if not change or batch.record != change.record or batch.revision.lower() in UNKNOWN_REVISIONS:
         raise SettingsError(
@@ -65,7 +61,7 @@ def authorize(batch: Batch, live: Live, env: ReportEnv, events: Sequence[Event] 
         standing
         and not cfg.browser.shared
         and not change.shared
-        and (not change.restore or _standing_restore(events, batch, live, env))
+        and (not change.restore or _standing_restore(changes, batch, live, env))
         and standing.agency == live.agency[1]
         and (not standing.role or standing.role == live.role[1])
     ):
@@ -85,33 +81,6 @@ def authorize(batch: Batch, live: Live, env: ReportEnv, events: Sequence[Event] 
     if batch.grants and batch.grants != required:
         raise SettingsError("Preparation approval changed. Stop before acting.")
     return required
-
-
-type Change = tuple[Batch, Live, bool]
-
-
-def changes(events: Sequence[Event]) -> Iterator[Change]:
-    seen = {e.began.binding.batch: e for e in events if isinstance(e, Observation)}
-    live = None
-    for e in events:
-        if isinstance(e, Decision):
-            live = e.live
-        elif isinstance(e, Began) and live and live.prepare:
-            result = seen.get(e.binding.batch)
-            if (
-                live.prepare.shared
-                or not result
-                or result.error not in ("preflight", "prerequisite", "safety")
-                or result.completed
-            ):
-                verified = (
-                    result
-                    and result.live_checked
-                    and not result.error
-                    and result.completed == 1
-                    and (not live.prepare.shared or result.setting_result == live.row(result=True))
-                )
-                yield e.binding, live, bool(verified)
 
 
 def _same_target(original: Batch, before: Live, env: ReportEnv) -> bool:
@@ -143,13 +112,8 @@ def _restore(original: Batch, before: Live, batch: Batch, live: Live, env: Repor
     )
 
 
-def shared_changes(history: Iterable[Change]) -> dict[str, Change]:
-    return {b.record: (b, old, ok) for b, old, ok in history if old.prepare and old.prepare.shared}
-
-
 def settings_current(
-    start: Start,
-    latest: dict[str, Change],
+    state: RunState,
     case: Case,
     batch: Batch,
     live: Live | None,
@@ -161,9 +125,9 @@ def settings_current(
     if live and live.prepare:
         if live.prepare.shared:
             required.discard(batch.record)
-        elif any(batch.record in c.shared for c in start.cases):
+        elif any(batch.record in c.shared for c in state.cases.values()):
             return False
-    for alias, (prior, before, verified) in latest.items():
+    for alias, (prior, before, verified) in state.shared.items():
         if live and live.prepare and alias == batch.record:
             continue
         expected = before.row(result=True)
@@ -192,9 +156,9 @@ def settings_current(
     return not required
 
 
-def check_history(events: list[Event], batch: Batch, live: Live, env: ReportEnv) -> None:
+def check_history(changes: list[Change], batch: Batch, live: Live, env: ReportEnv) -> None:
     matched = False
-    for prior, before, verified in changes(events):
+    for prior, before, verified in changes:
         same = (
             live.identity
             and before.identity
@@ -210,19 +174,3 @@ def check_history(events: list[Event], batch: Batch, live: Live, env: ReportEnv)
             matched = True
     if live.prepare and live.prepare.restore and not matched:
         raise SettingsError("No matching preparation to restore.")
-
-
-def cleanup(history: Iterable[Change]) -> list[str]:
-    work = {}
-    for batch, live, verified in history:
-        change = live.prepare
-        if not change:
-            continue
-        if change.restore and verified:
-            status = "Verified cleanup"
-        elif not verified or change.cleanup != "none":
-            status = "Outstanding cleanup"
-        else:
-            status = "Verified preparation"
-        work[batch.record] = f"{status} for {batch.record} · {batch.batch}"
-    return list(work.values())

@@ -107,6 +107,15 @@ def test_source_map_store_modules_never_import_in_a_cycle() -> None:
     assert len(list(TopologicalSorter(graph).static_order())) == len(graph)
 
 
+def test_report_replay_reads_no_approval_and_rendering_stays_a_leaf() -> None:
+    folder, package = LIB / "core/report", "dokimos.core.report"
+    used = {path.stem: set(imports(path.read_text(), package)) for path in folder.glob("*.py")}
+    assert {name for name, names in used.items() if any("._render" in n for n in names)} == {"_journal"}
+    for name in ("_state", "_validation"):
+        text = (folder / f"{name}.py").read_text()
+        assert "ReportEnv" not in text and "ExpectationAuthority" not in text, name
+
+
 def load_time_nodes(node: ast.AST) -> Iterator[ast.AST]:
     """Yield the nodes that run when a module loads, skipping function bodies."""
     for child in ast.iter_child_nodes(node):

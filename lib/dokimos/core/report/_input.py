@@ -12,7 +12,7 @@ import msgspec
 from dokimos.core import SettingsError
 from dokimos.core.config import WorkspaceConfig
 from dokimos.core.report._checks import Checks
-from dokimos.core.report._env import printable
+from dokimos.core.report._env import BATCH_SUPPLIED, LIMIT, printable
 from dokimos.core.report._events import (
     Assessment,
     Batch,
@@ -24,10 +24,8 @@ from dokimos.core.report._events import (
     Visit,
 )
 from dokimos.core.report._plan import Plan
-from dokimos.core.report._render import LIMIT
 
 _RECORDS = {model.__struct_config__.tag: model for model in get_args(Input | Plan | Checks)}
-BATCH_SUPPLIED = ("batch", "build", "environment", "components", "grants")
 _SUPPLIED: dict[object, tuple[str, ...]] = {
     Assessment: ("require_same_record",),
     Batch: (*BATCH_SUPPLIED, "checks"),
