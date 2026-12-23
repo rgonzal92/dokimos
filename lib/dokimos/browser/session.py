@@ -348,7 +348,7 @@ class LivePage:
                 result = await self._view.root(scope).evaluate(script)
             values.append(fence(msgspec.json.encode(result).decode(), 10, 1000))
         elif step.op == "press" and not step.target and val:
-            await self._focus.key(val)
+            await self._focus.key(step)
             await self.page.keyboard.press(val)
         elif step.op == "wait":
             return await self._wait(step, route, page_id, proof=proof)

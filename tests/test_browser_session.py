@@ -4765,7 +4765,7 @@ async def test_enter_after_a_search_keeps_the_field_and_changes_it_once(app: Har
         for target in (None, "role:textbox:Search"):
             await app.snapshot()
             await app.page.evaluate("seen.length = 0")
-            value = f"pump {target}"
+            value = "Tablet" if target is None else "pump"
             found = await app.act(
                 [Step("fill", "role:textbox:Search", value), Step("press", target, "Enter")]
             )

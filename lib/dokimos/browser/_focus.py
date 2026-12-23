@@ -27,6 +27,10 @@ _FOCUSED = """el => {
 }"""
 
 
+def tabs(step: MacroStep) -> bool:
+    return step.op == "press" and str(step.value).rpartition("+")[2] == "Tab"
+
+
 class Focus:
     """Hold the entered element itself. The page, or somebody else, may focus any other one."""
 
@@ -51,11 +55,11 @@ class Focus:
                 self.forget()
         return False
 
-    async def key(self, value: str) -> None:
+    async def key(self, step: MacroStep) -> None:
         """Refuse a key that would no longer reach the entered field."""
         if not await self.held() and self._field:
             raise Refused(ELSEWHERE)
-        if "Tab" in value:
+        if tabs(step):
             self.forget()
 
     async def act(self, target: Locator, step: MacroStep, send: Callable[[], Awaitable[None]]) -> None:
@@ -72,7 +76,7 @@ class Focus:
         await send()
         if element or not await self.held():
             self.forget()
-        if element and "Tab" not in str(step.value):
+        if element and not tabs(step):
             await self._hold(element)
 
     async def _hold(self, element: ElementHandle) -> None:

@@ -10,7 +10,7 @@ from playwright.async_api import Error
 from playwright.async_api import Locator as Element
 
 from dokimos.browser._act import named_role
-from dokimos.browser._focus import Focus
+from dokimos.browser._focus import Focus, tabs
 from dokimos.browser._records import ALONE, ELSEWHERE, MOVED, Label, Plan, changes, control, enters, labels
 from dokimos.browser.locators import resolve
 from dokimos.browser.snapshot import Snapshot
@@ -61,9 +61,9 @@ async def _planned(
 
 def _focus(step: MacroStep, now: Plan, held: Plan) -> Plan:
     """Say which field keeps the focus. A click, a choice, a visit or a script can move it anywhere."""
-    if step.op in ("hover", "wait", "check") or step.op == "press" and not step.target and not _tabs(step):
+    if step.op in ("hover", "wait", "check") or step.op == "press" and not step.target and not tabs(step):
         return held
-    return now if step.op == "fill" or step.op == "press" and not _tabs(step) else Plan()
+    return now if step.op == "fill" or step.op == "press" and not tabs(step) else Plan()
 
 
 def _require_focus(step: MacroStep, held: Plan, entered: bool) -> None:
@@ -76,14 +76,10 @@ def _require_focus(step: MacroStep, held: Plan, entered: bool) -> None:
         raise ValueError(ALONE)
 
 
-def _tabs(step: MacroStep) -> bool:
-    return step.op == "press" and "Tab" in str(step.value)
-
-
 def _leaves(step: MacroStep, held: Plan) -> bool:
     """Tab on the field just entered only saves that entry, so it is safe even inside a row."""
     at = held.field.target if held.field else ""
-    return _tabs(step) and bool(at) and step.target in (None, at)
+    return tabs(step) and bool(at) and step.target in (None, at)
 
 
 async def plan(
