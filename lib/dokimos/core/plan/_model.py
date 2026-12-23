@@ -70,7 +70,8 @@ class PlannedCase(Record, frozen=True):
     """One Test Case. It alone records which Obligations it checks.
 
     `deferred` says why the latest batch left it out. Only runs linked at or after position `after_runs`
-    tested its present meaning. `edited` marks a case that changed after its plan could start runs.
+    tested its present meaning. `edited` marks a case that changed, or was added, after its plan could
+    start runs.
     """
 
     id: str

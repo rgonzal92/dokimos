@@ -29,20 +29,26 @@ def wording(case: PlannedCase, *ignored: str) -> tuple[str, ...]:
 
 
 def _meaning(ledger: CoverageLedger, case: PlannedCase) -> tuple[object, ...]:
-    """What a result for the case proves: its wording and the text of everything it checks."""
-    checks = {(r.id, r.origin, r.text) for r in ledger.obligations if r.id in case.obligation_ids}
+    """What a result for the case proves: its wording and everything it checks.
+
+    The text of a rule can withhold a value, so its digest counts too.
+    """
+    checks = {(r.id, r.origin, r.text, r.digest) for r in ledger.obligations if r.id in case.obligation_ids}
     return wording(case, "status", "reason"), checks
 
 
 def restamped(before: CoverageLedger, after: CoverageLedger) -> CoverageLedger:
-    """Mark each case that no longer means what it did, so earlier runs stop counting for it."""
+    """Mark each case that no longer means what it did, so earlier runs stop counting for it.
+
+    A case that is new to a final plan counts as edited, since an earlier one can have used its ID.
+    """
     old = {case.id: case for case in before.cases}
 
     def stamped(case: PlannedCase) -> PlannedCase:
         known = old.get(case.id)
         if known and _meaning(before, known) == _meaning(after, case):
             return msgspec.structs.replace(case, after_runs=known.after_runs, edited=known.edited)
-        edited = known is not None and (known.edited or before.final)
+        edited = before.final or known is not None and known.edited
         return msgspec.structs.replace(case, after_runs=len(before.run_ids), edited=edited)
 
     return msgspec.structs.replace(after, cases=tuple(map(stamped, after.cases)))
@@ -51,11 +57,13 @@ def restamped(before: CoverageLedger, after: CoverageLedger) -> CoverageLedger:
 def _same(ledger: CoverageLedger, case: PlannedCase, run: PriorRun) -> bool:
     """Whether the run tested what the case now means.
 
-    The journal keeps no steps. Without a plan behind it, only a case that was never edited can match.
+    The journal keeps no steps and no digest. Without a plan behind it, only a run that began after
+    this plan was seeded can match, and only for a case that was never edited.
     """
     plan = ledger if run.run in ledger.run_ids else run.plan
     if not plan:
-        return not case.edited and start_case(ledger, case) in run.start.cases
+        later = run.start.started_ms >= ledger.created_ms
+        return later and not case.edited and start_case(ledger, case) in run.start.cases
     tested = next((c for c in plan.cases if c.id == case.id), None)
     recorded = next((c for c in run.start.cases if c.id == case.id), None)
     return bool(

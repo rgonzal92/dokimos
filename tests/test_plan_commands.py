@@ -249,6 +249,38 @@ def test_a_run_recorded_by_hand_counts_until_its_case_is_edited(capsys: pytest.C
     assert '"selected":["C1","C2"]' in shown
 
 
+def test_a_case_that_returns_under_an_old_id_starts_again(capsys: pytest.CaptureFixture[str]) -> None:
+    drafted(capsys)
+    start = plans(capsys, "start", "pay", "--emit-only")
+    body = re.sub(r"</?untrusted_evidence>", "", start)
+    assert main(argv=["report", "by-hand", "--record", body.strip()]) == 0
+    finish("by-hand", "C2")
+    twin = {k: v for k, v in case("C1", "R1").items() if k != "id"}
+    waits = {"ids": ["R2"], "disposition": "uncovered", "reason": "Later"}
+    save(capsys, cases=[{"id": "C2", **twin}], dispositions=[waits])
+    assert [c["id"] for c in ledger()["cases"]] == ["C1"]
+    save(capsys, cases=[case("C2", "R2", steps="Open /checkout as a guest")])
+    shown = plans(capsys, "start", "pay", "--emit-only", "--prior-runs", "by-hand")
+    assert '"selected":["C1","C2"]' in shown
+
+
+def test_a_batch_id_names_the_run_and_the_plan_behind_it(capsys: pytest.CaptureFixture[str]) -> None:
+    drafted(capsys)
+    plans(capsys, "start", "pay", "--run", "one")
+    finish("one", "C1")
+    line = Path(".dokimos/runs/one/report.jsonl").read_text()
+    batch = re.findall(r'"batch":"([^"]+)"', line)[-1]
+    plans(capsys, "seed", "/checkout", "--name", "other")
+    claims = [{"id": f"R{i}", "text": f"Claim {i}", "origin": "jira"} for i in (1, 2)]
+    cases = [case("C1", "R1", steps="Refuse an expired card"), case("C2", "R2")]
+    update = {"obligations": claims, "cases": cases, "rest": REST, "final": True}
+    plans(capsys, "save", "other", "--record", json.dumps(update))
+    data = json.loads((PLANS / "other.plan.json").read_text())
+    (PLANS / "other.plan.json").write_text(json.dumps(data | {"created_ms": 0}))
+    assert '"selected":["C1","C2"]' in plans(capsys, "start", "other", "--emit-only", "--prior-runs", batch)
+    assert '"selected":["C2"]' in plans(capsys, "start", "pay", "--emit-only", "--prior-runs", batch)
+
+
 def test_a_run_that_cannot_be_read_counts_nothing_and_is_named(capsys: pytest.CaptureFixture[str]) -> None:
     drafted(capsys)
     plans(capsys, "start", "pay", "--run", "one")
@@ -426,10 +458,12 @@ def test_a_refused_run_leaves_the_plan_unlinked(capsys: pytest.CaptureFixture[st
 
 def test_a_run_that_fails_before_it_begins_is_not_linked(capsys: pytest.CaptureFixture[str]) -> None:
     drafted(capsys)
-    before = PLAN.read_bytes()
+    NOTE.write_text(NOTE.read_text() + "My own line\n")
+    (PLANS / "pay-edited-mine.md").write_text("kept")
+    before = {path.name: path.read_bytes() for path in PLANS.iterdir()}
     Path(".dokimos/runs").mkdir(mode=0o500)
     plans(capsys, "start", "pay", "--run", "one", code=1)
-    assert PLAN.read_bytes() == before
+    assert {path.name: path.read_bytes() for path in PLANS.iterdir()} == before
 
 
 def test_a_handoff_names_a_bounded_list_of_outside_checks(capsys: pytest.CaptureFixture[str]) -> None:

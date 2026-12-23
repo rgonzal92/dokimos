@@ -33,9 +33,10 @@ Save each plan as `<plan>.plan.json`, the Coverage Ledger, and derive
   batch skips a case only when one of those journals gives it a live PASS or
   FAIL (ADR-0016). `core/plan` decides that from the runs it is given. The case
   must still mean the same: its steps, data, expected result, links and the text
-  of each linked claim. Another plan's run counts only for the same case. A run
-  recorded by hand counts only for a case nobody edited since the plan was final,
-  because a journal does not hold the steps.
+  and digest of each linked Obligation. Another plan's run counts only for the
+  same case. A run recorded by hand counts only when it began after this plan was
+  seeded, for a case nobody added or edited since the plan was final, because a
+  journal holds neither steps nor digests.
 
 ## Consequences
 

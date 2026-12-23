@@ -297,8 +297,8 @@ def _prior_runs(
                 raise SettingsError("Cannot read a run named in --prior-runs. Check its ID.") from exc
             unreadable.append(run)
             continue
-        plan = None if run in ledger.run_ids else folder.linking(run)
-        found.append(PriorRun(run, evidence.start, verdicts, plan))
+        plan = None if evidence.run in ledger.run_ids else folder.linking(evidence.run)
+        found.append(PriorRun(evidence.run, evidence.start, verdicts, plan))
     return found, unreadable
 
 
@@ -359,7 +359,7 @@ def _start(args: argparse.Namespace) -> None:
                 record_event(args.run, picked.start)
             except BaseException as exc:
                 if isinstance(exc, SettingsError) or not _began(args.run, picked.start):
-                    folder.restore(before)
+                    folder.restore(name, before)
                 raise
             _saved(name, linked, kept)
     for run in unreadable:
