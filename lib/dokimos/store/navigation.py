@@ -62,21 +62,18 @@ def learn_route_sample(conn: sqlite3.Connection, route: str, sample: str, source
 
 
 def locate(conn: sqlite3.Connection, url: str) -> tuple[str | None, int]:
-    route = mapped_route(conn, url)
-    if route is None:
+    """Find the visited Page and remember its URL. A busy database keeps the known Page without the sample."""
+    if (route := mapped_route(conn, url)) is None:
         return None, 0
-    row = conn.execute("SELECT page_id FROM pages WHERE route_pattern=?", (route,)).fetchone()
     try:
         with write(conn, busy_ms=100):
-            page_id = int(row[0]) if row else ensure_page(conn, route)
             learn_route_sample(conn, route, url, "browser")
+            return route, ensure_page(conn, route)
     except sqlite3.Error as exc:
         if not busy(exc):
             raise
-        if not row:
-            return route, 0
-        page_id = int(row[0])
-    return route, page_id
+    row = conn.execute("SELECT page_id FROM pages WHERE route_pattern=?", (route,)).fetchone()
+    return route, int(row[0]) if row else 0
 
 
 def stored_totals(conn: sqlite3.Connection) -> tuple[int, int]:
