@@ -196,6 +196,9 @@ def test_validation_helpers_state_their_limits(tmp_path: Path, source: str, expe
         "export function check(value: number) { if (value < 1 && strict) throw new Error('x') }",
         "export function check(value: number) { if (strict) { if (value < 1) throw new Error('x') } }",
         "export function check(value: number) { if (strict) a(); else if (value < 1) throw new Error('x') }",
+        "export function check(value: number) { if (old) return value; if (value < 1) throw new Error('x') }",
+        "export function check(value: number) { if (trusted) return true; return value >= 1 && value <= 9 }",
+        "export function check(value: number) { if (strict) { return value >= 1 } return true }",
         "export function check(value: number) { if (value < LOW) throw new Error('x') }",
         "export function check(value: number) { value = next(); if (value < 1) throw new Error('x') }",
         "export function check(url: string) { const found = load(url); if (found < 1) throw new Error('x') }",
@@ -220,6 +223,21 @@ def test_form_handler_limits_come_from_the_error_it_shows(tmp_path: Path) -> Non
     assert texts(found) == {"seats min 2", "seats max 9"}
     low = next(o for o in found if o.text == "seats min 2")
     assert [(s.case, s.value) for s in low.seeds] == [("below", "1"), ("min", "2")]
+
+
+def test_csharp_limit_after_an_early_success_is_not_stated(tmp_path: Path) -> None:
+    files = page('return <button onClick={() => fetch("/api/orders", { method: "POST" })}>Go</button>') | {
+        "api/Orders.cs": """[Route("api/orders")]
+public class OrdersController : ControllerBase {
+  [HttpPost] public IActionResult Create(OrderRequest request) {
+    if (request.Age < 18) return BadRequest();
+    if (request.Trusted) return Ok();
+    if (request.Seats > 8) return BadRequest();
+    return Ok();
+  }
+}""",
+    }
+    assert texts(obligations(tmp_path, files)) == {"Age min 18"}
 
 
 def test_named_limits_belong_to_the_function_that_declares_them(tmp_path: Path) -> None:

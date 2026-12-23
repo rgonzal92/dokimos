@@ -22,6 +22,7 @@ _DATE = re.compile(r"""new Date\(\s*["'](\d{4}-\d\d-\d\d)["']\s*\)""")
 _TERM = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*")
 _RESPONSE_FIELDS = frozenset({"status", "statusCode", "readyState"})
 _REJECTED = frozenset({"null", "false", "undefined", "NaN"})
+_LOOPS = frozenset("for_statement for_in_statement while_statement do_statement switch_statement".split())
 _NESTED = frozenset("arrow_function function_expression function_declaration method_definition".split())
 
 
@@ -120,6 +121,11 @@ class _Checks:
         outer = itertools.takewhile(lambda parent: parent != self._body, node.ancestors())
         return all(parent.kind() in {"statement_block", "try_statement"} for parent in outer)
 
+    def _accepts(self, node: SgNode) -> bool:
+        """Whether a branch or loop can return a value, so later checks see only some of the inputs."""
+        returns = [n for n in _own(node) if n.kind() == "return_statement"]
+        return any(n.text().removeprefix("return").strip(" ;") not in _REJECTED | {""} for n in returns)
+
     def rules(self, named: bool) -> Iterator[_limits.Rule]:
         for node in self._nodes:
             if node.kind() == "return_statement" and (
@@ -130,6 +136,10 @@ class _Checks:
                 test, branch = node.field("condition"), node.field("consequence")
                 if test and branch and self._refuses(branch, named):
                     yield from _limits.required(test, self._read, refused=True)
+                elif self._accepts(node):
+                    return
+            elif node.kind() in _LOOPS and self._accepts(node):
+                return
 
 
 def _sum(node: SgNode) -> str:
