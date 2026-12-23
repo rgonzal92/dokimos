@@ -28,6 +28,13 @@ class SpecCitation(msgspec.Struct, frozen=True):
     revision: str
 
 
+class FreshSpecs(msgspec.Struct, frozen=True):
+    """The text behind each current citation, and the citations whose files were over the cap."""
+
+    texts: dict[SpecCitation, str]
+    omitted: tuple[SpecCitation, ...]
+
+
 def _site(
     conn: sqlite3.Connection, roots: dict[str, Path], cited: SpecCitation, pages: dict[int, list[Spec]]
 ) -> Spec | None:
@@ -84,24 +91,29 @@ def _read(conn: sqlite3.Connection, root: Path, site: Spec, read: Callable[..., 
 
 def read_fresh_specs(
     conn: sqlite3.Connection, cfg: WorkspaceConfig, citations: Iterable[SpecCitation], *, max_files: int = 3
-) -> dict[SpecCitation, str]:
-    """Return the text of each cited test file that, with its imports, still matches the saved map.
+) -> FreshSpecs:
+    """Read each cited test file that, with its imports, still matches the saved map.
 
-    Opens at most `max_files` files. Citations that are unknown, stale or over that cap are left out.
+    Opens at most `max_files` files and lists the citations it could not check. Unknown and stale
+    citations are in neither list.
     """
     _, roots = check_workspace(conn, cfg)
     metadata = cache(_base.read_meta_json)
     pages: dict[int, list[Spec]] = {}
     texts: dict[str, str | None] = {}
     fresh: dict[SpecCitation, str] = {}
+    omitted: dict[SpecCitation, None] = {}
     for cited in citations:
         if not (site := _site(conn, roots, cited, pages)):
             continue
-        if cited.file not in texts and len(texts) < max_files:
+        if cited.file not in texts:
+            if len(texts) >= max_files:
+                omitted[cited] = None
+                continue
             try:
                 texts[cited.file] = _read(conn, roots[site.repo], site, metadata)
             except (OSError, ValueError, KeyError, TypeError, IndexError):
                 texts[cited.file] = None
-        if (text := texts.get(cited.file)) is not None:
+        if (text := texts[cited.file]) is not None:
             fresh[cited] = text
-    return fresh
+    return FreshSpecs(fresh, tuple(omitted))

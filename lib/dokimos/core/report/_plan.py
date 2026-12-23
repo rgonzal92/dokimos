@@ -18,6 +18,8 @@ _INTENT = {
     "unknown": "UNCONFIRMED",
 }
 
+CITED_FILE_CAP = 20
+
 
 class _Check(msgspec.Struct, forbid_unknown_fields=True):
     page: str
@@ -50,7 +52,7 @@ class _Candidate(_Check):
     expand: str = ""
     required: bool = False
 
-    def coverage(self, verified: dict[str, bool]) -> str:
+    def coverage(self, verified: dict[str, bool | None]) -> str:
         proof = self.assertion
         if (
             not proof
@@ -64,10 +66,12 @@ class _Candidate(_Check):
             return "unrelated"
         return "full" if proof.key() == self.key() else "partial"
 
-    def reason(self, verified: dict[str, bool]) -> str:
+    def reason(self, verified: dict[str, bool | None]) -> str:
         if not self.assertion or verified.get(self.id):
             return ""
         if self.id in verified:
+            if verified[self.id] is None:
+                return " | Citation not checked"
             return " | No direct assertion in cited test"
         return " | Unverified citation"
 
@@ -100,7 +104,7 @@ class Plan(msgspec.Struct, forbid_unknown_fields=True, tag="plan", tag_field="ki
             slots[key] = "expanded"
         return slots[key]
 
-    def select(self, env: ReportEnv, verified: dict[str, bool]) -> str:
+    def select(self, env: ReportEnv, verified: dict[str, bool | None]) -> str:
         at = env.now_ms()
         target = env.target() if any(c.deployment for c in self.cases) else ""
         lines = []
@@ -140,10 +144,19 @@ def preview_plan(
     run: str,
     plan: Plan,
     *,
-    verify: Callable[[Plan], dict[str, bool]] | None = None,
+    verify: Callable[[Plan], dict[str, bool | None]] | None = None,
     env: ReportEnv = DEFAULT_ENV,
 ) -> str:
-    """Rank the proposed cases without a journal. `verify` confirms their cited assertions."""
+    """Rank the proposed cases without a journal.
+
+    `verify` confirms their cited assertions, and gives None for a case it could not check.
+    """
     check_id(run, "run")
     unique([c.id for c in plan.cases], "plan.cases[].id")
-    return fence(plan.select(env, verify(plan) if verify else {}), LIMIT, LIMIT)
+    verified = verify(plan) if verify else {}
+    lines = [plan.select(env, verified)]
+    if unchecked := sum(found is None for found in verified.values()):
+        lines.append(
+            f"Gap citations not checked: {unchecked}. One preview opens at most {CITED_FILE_CAP} test files."
+        )
+    return fence("\n".join(lines), LIMIT, LIMIT)

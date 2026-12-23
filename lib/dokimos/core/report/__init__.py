@@ -38,5 +38,6 @@ from dokimos.core.report._input import decode_record as decode_record
 from dokimos.core.report._journal import finish_run as finish_run
 from dokimos.core.report._journal import read_report as read_report
 from dokimos.core.report._journal import record_event as record_event
+from dokimos.core.report._plan import CITED_FILE_CAP as CITED_FILE_CAP
 from dokimos.core.report._plan import Plan as Plan
 from dokimos.core.report._plan import preview_plan as preview_plan

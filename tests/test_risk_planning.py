@@ -282,3 +282,30 @@ def test_navigation_only_is_different_from_an_unverified_file(capsys: pytest.Cap
     preview = capsys.readouterr().out
     assert "Visit | CHECK BEHAVIOR | unknown | selected | No direct assertion in cited test" in preview
     assert "Unread | CHECK BEHAVIOR | unknown | duplicate Visit | Unverified citation" in preview
+
+
+def test_preview_checks_twenty_cited_files_and_counts_the_rest(capsys: pytest.CaptureFixture[str]) -> None:
+    cited()
+    cases = []
+    for i in range(1, 23):
+        file = Path(f"src/t{i:02}.spec.ts")
+        file.write_text(
+            "test('t',async({page})=>{await page.goto('/devices')\n"
+            " await expect(\n  page.getByRole('row'),\n ).toHaveCount(1)\n})"
+        )
+        proof = dict(
+            RETURN,
+            file=f"app:{file.name}",
+            line=2,
+            check="expect(page.getByRole('row')).toHaveCount(1)",
+            declaration=1,
+            revision=blake3(file.read_bytes()).hexdigest()[:16],
+        )
+        cases.append(dict(BASE, id=f"C{i}", risk=f"risk {i}", assertion=dict(proof, risk=f"risk {i}")))
+    with closing(db.connect(Path(".dokimos/state.db"))) as conn:
+        sync_repos(conn, load_config().repos)
+    assert record(dict(kind="plan", mode="regression", cases=cases)) == 0
+    preview = capsys.readouterr().out
+    assert preview.count("| full |") == 20
+    assert preview.count("| Citation not checked") == 2 and "Unverified citation" not in preview
+    assert "Gap citations not checked: 2. One preview opens at most 20 test files." in preview
