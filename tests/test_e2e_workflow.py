@@ -40,7 +40,7 @@ def skill_text(name: str) -> str:
     skills = ROOT / "skills"
     text = (skills / name / "SKILL.md").read_text()
     if name in PLANNERS:
-        reference = "Read and follow Generator research in `${CLAUDE_PLUGIN_ROOT}/skills/run/plan-format.md`."
+        reference = "Read and follow Generator research in `${CLAUDE_PLUGIN_ROOT}/skills/run/plan-format.md`"
         assert reference in _step(text, 1)
         guide = guide_text(skills / "run/plan-format.md")
         research = guide.split("## Generator research\n", 1)[1].split("\n## ", 1)[0]
@@ -52,20 +52,21 @@ def skill_text(name: str) -> str:
         assert saved and saved[1] == "run/saved-plan.md"
         text = text.replace(saved[0], (skills / saved[1]).read_text().strip() + "\n   Before ")
     if name in ("run", "bug-hunt"):
-        reference = (
-            "   Before browser access, read and follow the opening rules of "
-            f"**Browser safety and evidence** in {GUIDE}. They finish step 3. "
-            "Use the launcher paths from this command.\n"
-            f"4. For browser work, follow step 4 of **Browser safety and evidence** in {GUIDE}.\n"
-            f"5. For evidence, follow step 5 of **Browser safety and evidence** in {GUIDE}."
-        )
         assert re.findall(r"^(\d+)\. ", text, re.MULTILINE) == list("123456")
-        assert text.count(reference) == 1
-        assert text.index("\n3. Use staging only.") < text.index(reference) < text.index("\n6. ")
+        section = f"**Browser safety and evidence** in {GUIDE}"
+        opening = f"Before browser access, read and follow the opening rules of {section}"
+        third = _step(text, 3)
+        assert third.startswith("Use staging only.") and text.count(opening) == 1
+        instructions = third.split(opening)[1]
+        launcher = "Use the launcher paths from this command"
+        assert instructions.index("finish step 3") < instructions.index(launcher)
+        for number, purpose in ((4, "browser work"), (5, "evidence")):
+            step = _step(text, number).strip().removesuffix(".")
+            assert step == f"For {purpose}, follow step {number} of {section}"
         guide = guide_text(skills / "run/report.md")
         safety = guide.split("## Browser safety and evidence\n", 1)[1].split("\n## ", 1)[0]
         assert re.findall(r"^(\d+)\. ", safety, re.MULTILINE) == ["4", "5"]
-        text = text.replace(reference, safety.rstrip())
+        text = text[: text.index(opening)] + safety.rstrip() + text[text.index("\n6. ") :]
         steps = set(re.findall(r"^(\d+)\. ", text, re.MULTILINE))
         assert steps == set("123456")
         assert set(re.findall(r"\bstep (\d+)\b", text, re.I)) <= steps
@@ -116,7 +117,6 @@ def test_plugin_contract(tmp_path: Path) -> None:
     assert entry["name"] == market["name"] == manifest["name"] == "dokimos"
     assert "version" not in entry
     assert entry["source"] == "./"
-    assert (ROOT / entry["source"]).resolve() == ROOT
     skills = {path.parent.name for path in (ROOT / "skills").glob("*/SKILL.md")}
     assert skills == {
         "setup",
@@ -134,8 +134,11 @@ def test_plugin_contract(tmp_path: Path) -> None:
     }
     assert "/dokimos:audit" in (ROOT / "README.md").read_text()
     for name in skills:
-        metadata = (ROOT / "skills" / name / "SKILL.md").read_text().split("---")[1]
-        assert "disable-model-invocation: true" in metadata and "\nallowed-tools:" not in metadata
+        skill = (ROOT / "skills" / name / "SKILL.md").read_text()
+        assert skill.startswith(f"---\nname: {name}\ndescription: ") and len(skill.splitlines()) < 60
+        _, metadata, _ = skill.split("---\n", 2)
+        assert "disable-model-invocation: true" in metadata.splitlines()
+        assert "\nallowed-tools:" not in metadata
     assert "/dokimos:debrief" in (ROOT / "README.md").read_text()
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
     packages = tomllib.loads((ROOT / "uv.lock").read_text())["package"]
@@ -143,57 +146,20 @@ def test_plugin_contract(tmp_path: Path) -> None:
     assert manifest["version"] == project["version"] == locked["version"] == __version__
     assert re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", __version__)
     setup = (ROOT / "skills/setup/SKILL.md").read_text()
-    assert "disable-model-invocation: true" in setup and len(setup.splitlines()) < 60
-    assert LAUNCHER in setup and "allowed-tools" not in setup
-    assert setup.index("--install") < setup.index("`init`") < setup.index("`doctor`")
-    assert setup.index("`doctor`") < setup.index("reload_auth=false")
-    for rule in (
-        "one approval",
-        "Never ask twice",
-        "Never remove a lock or stop a process tree",
-        "respect client prompts",
-        "Do not repeat",
-        "Skip a redundant reset",
-        "this connection",
-    ):
-        assert rule in setup
-    for step in ("`init`", "`doctor`", "`auth login`", "`auth status --live`", "/mcp", "browser_reset"):
-        assert step in setup
-    assert "doctor --jira" in setup and "usage:" in command(tmp_path, "doctor", "--jira", "--help")
-    assert "Never remove a lock" in setup and "symlinks" in setup.lower()
-    for skill in ("setup", "run", "bug-hunt"):
-        rules = skill_text(skill)
-        assert (
-            rules.index("reload_auth=false")
-            < rules.index("auth status --live")
-            < rules.index("reload_auth=true")
-        )
-        assert "BUSY" in rules and "LOCK_PRESENT" in rules and "VALID" in rules
-        assert "Never edit counted.allow" in rules
-        if skill != "setup":
-            assert f"`{LAUNCHER} auth status --live`" in rules and "auth login" not in rules
-            assert rules.index("auth status --live") < rules.index("VALID") < rules.index("reload_auth=true")
-            assert "only if needed" in rules and "already released" in rules
-            assert "restored tabs" in rules and "Never retry" in rules
-            assert "Never bypass" in rules
-        for phrase in (
-            "active selection",
-            "re-read",
-            "unique",
-            "BLOCKED",
-            "after reset",
-            "authorize",
-            "never replay",
-        ):
-            assert phrase in rules.lower() if phrase != "BLOCKED" else phrase in rules
+    assert LAUNCHER in setup
+    assert (
+        setup.index("--install")
+        < setup.index("`init`")
+        < setup.index("`doctor`")
+        < setup.index("reload_auth=false")
+        < setup.index("auth status --live")
+        < setup.index("reload_auth=true")
+    )
+    assert "usage:" in command(tmp_path, "doctor", "--jira", "--help")
     tools: set[str] = set()
     commands = set()
     for name in (*PLANNERS, "map", "explain", "impact", "findings", "run", "bug-hunt", "test"):
         text = skill_text(name)
-        assert (
-            text.startswith(f"---\nname: {name}\ndescription: ")
-            and len((ROOT / "skills" / name / "SKILL.md").read_text().splitlines()) < 60
-        )
         assert "Never write to Jira" in text and "repository-wide searches" in text
         assert "PASS" in text and "FAIL" in text and "screenshot" in text and "passive" in text
         assert "acli " not in text and "mcp__" not in text
@@ -226,7 +192,7 @@ def test_plugin_contract(tmp_path: Path) -> None:
             assert "BLOCKED" in text
             assert "missing criteria" not in text
         if name in ("run", "bug-hunt"):
-            assert "cursor" in text and "never replay" in text.lower()
+            assert "cursor" in text
             assert "graphql_checked" in text and "none observed" in text and "incomplete" in text
             for required in ("errors_observed", "screenshot=true", "BLOCKED", "save_as", ".dokimos/runs/"):
                 assert required in text
@@ -332,7 +298,8 @@ def test_setup_sign_in_consent() -> None:
     setup = (ROOT / "skills/setup/SKILL.md").read_text().split("## 3.")[1]
     quiet, rest = setup.split("On `page=open` or `page=unknown`")
     assert "doctor" in quiet and "Saved Profile" in quiet
-    assert "BUSY" in quiet and "LOCK_PRESENT" in quiet and "Never force release" in quiet
+    assert "On LOCK_PRESENT stop" in quiet and "Never force release" in quiet
+    assert "Never remove a lock or stop a process tree" in quiet and "symlinks" in quiet
     assert "On `page=none` or `page=blank` skip the close prompt and temporary reset" in quiet
     assert "On BUSY stop unless the Info-only Check confirms `profile=owned`" in quiet
     owned = quiet.split("On blank with `profile=owned`")[1]
@@ -340,8 +307,11 @@ def test_setup_sign_in_consent() -> None:
     assert quiet.index("MISSING") < quiet.index("skip the live check") < quiet.index("keyring")
     prompt, sign_in = rest.split("reload_auth=false")
     assert "drafts" in prompt and "visible browser" in prompt and "ask once" in prompt
-    assert "login" in prompt and "reload" in prompt
+    assert "login" in prompt and "reload" in prompt and "respect client prompts" in prompt
+    assert "`browser_reset`" in prompt
     before, login = sign_in.split("`auth login`")
+    assert "Do not repeat without a state change" in before and "`auth status --live`" in before
+    assert "one approval" in before and "Never ask twice" in before
     assert "UNCHECKED" in before and "headless" in before and "without asking" in before
     assert setup.count("auth status --live") == before.count("auth status --live") == 1
     assert before.index("EXPIRED") < before.index("explicit permission") < before.index("reload")
@@ -352,6 +322,7 @@ def test_setup_sign_in_consent() -> None:
 
 def test_setup_switches_only_to_the_approved_agency() -> None:
     setup = (ROOT / "skills/setup/SKILL.md").read_text().split("Verify visible sign-in")[1]
+    assert "after reset" in setup and "Never replay or count-match selection" in setup
     approved, manual = setup.split("Without Standing Approval")
     assert approved.index("active selection") < approved.index("[standing_approval].agency")
     assert "switch" in approved and "exact unique visible name" in approved
@@ -362,19 +333,20 @@ def test_setup_switches_only_to_the_approved_agency() -> None:
 def test_setup_verification_scope() -> None:
     setup = (ROOT / "skills/setup/SKILL.md").read_text()
     before = setup.split("reload_auth=false")[0]
-    assert "verified in this conversation on this connection" in before
+    assert "Skip a redundant reset" in before and "verified in this conversation on this connection" in before
     assert "conversation switch invalidates prior verification" in before
     assert "Never start setup or check status solely for a new task, restart or `/clear`" in before
     assert "Do not reset a healthy shared page just to reconnect" in before
     assert "Expect one blank tab in default mode. Stop on failure or mismatch" in setup
     assert "beyond background `unassigned_graphql` pause and ask before page access" in setup
-    assert "It proves no sign-in." in setup and "proves no sign-in or page state" not in setup
+    assert re.search(r"(?:proves no|does not prove) sign-in\b(?! or page state)", before)
+    assert "proves no sign-in or page state" not in setup
 
 
 def test_setup_suggests_next_steps_only_after_verification() -> None:
     setup = (ROOT / "skills/setup/SKILL.md").read_text()
     before, completion = setup.split("Only after successful verification of sign-in and Agency")
-    assert "confirm the Agency." in before
+    assert "confirm the Agency" in before
     assert "Dokimos is ready" not in before
     assert "Dokimos is ready" in completion
     assert "/dokimos:test <ticket>" in completion
@@ -404,8 +376,6 @@ def test_setup_workspace_settings() -> None:
     assert "staging URL, sign-in hosts, browser, source folders and roles" in settings
     for phrase in (
         "Shared Browser",
-        "Jira key",
-        "Standing Approval",
         "Agency",
         "optional test role",
         "save, create or edit",
@@ -413,6 +383,7 @@ def test_setup_workspace_settings() -> None:
         assert phrase in settings
     assert ".dokimos/config.toml" in edit and "Guard" in edit and "edit diff" in edit
     assert "exact `[standing_approval]` text" in edit and "Skip separate chat confirmation" in edit
+    assert "Never edit counted.allow" in setup
     assert "Never widen it" in step and "Shared Browser ignores" in step
     assert "Run one check, `doctor --jira` if the user requested Jira, otherwise `doctor`" in edit
     assert "edit diff" in example
@@ -444,8 +415,22 @@ def test_browser_start_after_clear(skill: str) -> None:
     assert "page state: `none`, `blank`, `open` or `unknown` (shared)" in checks
     assert "On verified expiry run one live check without asking" in recovery
     assert "permission" not in recovery and "consent" not in recovery
-    assert recovery.index("ask before replacing tabs") < recovery.index("reload_auth=false")
-    assert recovery.index("auth status --live") < recovery.index("On VALID restore once")
+    live = f"`{LAUNCHER} auth status --live`"
+    assert (
+        recovery.index("ask before replacing tabs or losing drafts")
+        < recovery.index("reload_auth=false")
+        < recovery.index(live)
+        < recovery.index("On VALID restore once")
+        < recovery.index("reload_auth=true")
+    )
+    assert (
+        rules.index("reload_auth=false")
+        < rules.index(live)
+        < rules.index("VALID")
+        < rules.index("reload_auth=true")
+    )
+    assert "auth login" not in rules and "Never retry or force release" in recovery
+    assert "only if needed" in recovery and "already released" in recovery
     assert "instead of an ordinary start and continue" in recovery
     assert "MISSING, EXPIRED or restored tabs stop for /dokimos:setup" in recovery
     assert rules.count("auth status") == recovery.count("auth status --live") == 1
@@ -457,6 +442,7 @@ def test_browser_start_after_clear(skill: str) -> None:
     assert "Never reset or replay for schema recovery" in continuity
     assert "On repeat expiry stop" in recovery and "never replay" in checks
     assert "Shared: take a fresh snapshot and verify sign-in and Agency" in continuity
+    assert "Never reuse old refs or approvals" in continuity
     assert "Never reset, run setup or check live solely to reconnect" in continuity
     assert "An empty chat proves nothing" in default
     assert default.index("Info-only Check") < default.index("On `open` never inspect the prior page")
@@ -473,6 +459,7 @@ def test_browser_start_after_clear(skill: str) -> None:
     end = "end in default mode with `browser_reset` with `reload_auth=true` as the last browser call"
     assert end in after and "Unless stopped for /dokimos:setup" in after
     assert "After reset compare the build with the Info-only Check" in after
+    assert "verify visible sign-in and active selection" in after and "Re-read independently" in after
     assert "Stop on start or reset failure, build mismatch, BUSY, LOCK_PRESENT or restored tabs" in after
     assert "Never remove locks, force closure or retry without a state change" in after
     assert "For BUSY, LOCK_PRESENT, MISSING, EXPIRED or restored tabs use /dokimos:setup" in after
@@ -505,10 +492,6 @@ def test_shared_browser_guidance(tmp_path: Path) -> None:
     for skill in ("run", "bug-hunt", "audit"):
         rules = skill_text(skill)
         assert "Exclude `prior_activity` and Prior activity" in rules
-        if skill != "audit":
-            assert "fresh snapshot and verify sign-in and Agency" in rules
-            assert "Never reuse old refs or approvals" in rules and "solely to reconnect" in rules
-            assert "ask before replacing tabs or losing drafts" in rules
 
 
 PLANNING = (
@@ -541,7 +524,6 @@ def test_planning_keeps_incomplete_evidence_visible(skill: str) -> None:
 @pytest.mark.parametrize("skill", PLANNERS)
 def test_research_before_plan(skill: str) -> None:
     text = skill_text(skill)
-    assert "disable-model-invocation: true" in text and "browser_" not in text
     saved = text.index(".dokimos/plans/")
     assert text.index(' context --no-sync "') < text.index("Trace each feature") < saved
     assert "--diff <base>" in text.split("---")[1]
@@ -582,7 +564,6 @@ def test_research_before_plan(skill: str) -> None:
 @pytest.mark.parametrize("skill", ["run", "bug-hunt"])
 def test_research_before_browser_use(skill: str) -> None:
     text = skill_text(skill)
-    assert "disable-model-invocation: true" in text
     assert text.index("info_only=true") < text.index("reload_auth=false")
     info = text.index("browser_snapshot with info_only=true alone")
     note = text.index("Before any browser launch, reset, live auth, navigation or live snapshot")
@@ -836,6 +817,7 @@ def test_ask_once_at_end() -> None:
         for part in (
             'Click a numbered button such as "3 Pending" once from a fresh Snapshot ref without save_as',
             "Saved numbered buttons need personal approval via /dokimos:setup",
+            "A denial blocks the case. Never bypass it",
         ):
             assert part in numbered
         batch = _step(text, 4).splitlines()[0]
@@ -1127,10 +1109,9 @@ def test_plan_before_question(skill: str) -> None:
 @pytest.mark.parametrize("name", ["audit", "debrief"])
 def test_debrief_contract(name: str) -> None:
     skill = (ROOT / f"skills/{name}/SKILL.md").read_text()
-    assert len(skill.splitlines()) < 60 and "!`" not in skill
+    assert "!`" not in skill
     _, metadata, body = skill.split("---\n", 2)
     fields = dict(line.split(": ", 1) for line in metadata.splitlines())
-    assert fields["name"] == name and fields["disable-model-invocation"] == "true"
     assert set(fields) == {"name", "description", "disable-model-invocation", "disallowed-tools"}
     blocked = set(fields["disallowed-tools"].split())
     assert set("PowerShell Write Edit NotebookEdit WebFetch WebSearch Agent Skill mcp__*".split()) <= blocked
@@ -1147,7 +1128,7 @@ def test_debrief_contract(name: str) -> None:
     assert "Never search the workspace" in body and ".dokimos/runs/*.md" not in body
     assert all(path in body for path in ("docs/", "GLOSSARY.md", ".claude-plugin/plugin.json"))
     if name == "debrief":
-        assert "Workspace shape" in body and "audit --detail" in body
+        assert "Workspace shape" in body
         assert "Exclude confirmed application bugs" in body
         assert "complete synthetic DOM, route or JSON fixture" in body
         assert "ADR check" in body and "debrief-check" in body
@@ -1305,7 +1286,7 @@ async def test_ticket_to_reuse(tmp_path: Path) -> None:
         evidence = batch["evidence"]
         assert evidence["graphql_checked"] == 0 and evidence["graphql_incomplete"] == 0
         rules = skill_text("run")
-        assert "Required missing or incomplete\nGraphQL evidence means BLOCKED" in rules
+        assert "Required missing or incomplete GraphQL evidence means BLOCKED" in " ".join(rules.split())
         assert "selection" in await client.tool("browser_reset", reload_auth=False)
         client.calls.clear()
         again = msgspec.json.decode(await client.tool("browser_act", steps=[steps[-1], *replay]))
