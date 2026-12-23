@@ -15,12 +15,12 @@ from playwright.async_api import Locator as Element
 
 from dokimos.browser._act import check_value, named_role, parse_selector, safe_identity
 from dokimos.browser._checkpoint import FIELDS, Checkpoint
-from dokimos.browser._refs import absence, control_snapshot, disposed
+from dokimos.browser._refs import control_snapshot, disposed
 from dokimos.browser.field_state import FieldTracker
 from dokimos.browser.snapshot import Snapshot
 from dokimos.core.config import WorkspaceConfig, load_config
 from dokimos.core.files import require_approval
-from dokimos.core.models import Locator, MacroStep, opt_str
+from dokimos.core.models import Locator, MacroStep, absence, opt_str
 from dokimos.core.report import SHARED_CONTROL
 from dokimos.core.sanitize import NUMBER, fence, intent_name, private
 from dokimos.store import navigation as nav
@@ -119,7 +119,7 @@ async def resolve(
 ) -> tuple[Element, Locator | None, bool, tuple[str, str] | None, str | None]:
     target, scope = step.target or "", opt_str(step.scope)
     checking = step.op == "check"
-    if resolved := view.resolve_ref(target, scope):
+    if resolved := view.resolve_ref(target, scope, absent=absence(step)):
         element, role, name = resolved
         if not checking and await element.count() != 1:
             raise ValueError("Stale reference (element unavailable). Take a new snapshot.")

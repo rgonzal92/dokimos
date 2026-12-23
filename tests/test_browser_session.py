@@ -4114,6 +4114,25 @@ async def test_duplicate_rows_in_one_frame_need_the_intended_table(app: Harness)
     assert proof.ok and proof.screenshot_path
 
 
+@pytest.mark.parametrize("check", ["hidden", "count=0"])
+async def test_checking_a_vanished_ref_requires_the_snapshot_that_listed_it(app: Harness, check: str) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""
+        <button>Row A</button><button id="row-b">Row B</button>
+        <button onclick="document.querySelector('#row-b').remove()">Remove</button>
+    """)
+    previous = ref(await app.snapshot(), "button Row B")
+    assert (await app.act([Step("click", "role:button:Remove")])).ok
+    assert (await app.act([Step("check", previous, check)])).ok
+
+    current = snapshot_id_of(await app.snapshot())
+    for token, snapshot_id in ((previous, None), (previous, current), (previous.split(":")[1], current)):
+        refused = await app.act([Step("check", token, check)], snapshot_id=snapshot_id)
+        assert not refused.ok and refused.steps_completed == 0
+        assert "stable selector" in str(refused.error) and "verified scope" in str(refused.error)
+    assert (await app.act([Step("check", "testid:row-b", check)])).ok
+
+
 async def test_batch_rejects_stale_and_recycled_refs_before_click(app: Harness) -> None:
     assert (await app.act([HOME])).ok
     await app.page.set_content("""
