@@ -1053,7 +1053,7 @@ def test_ticketless_expectations() -> None:
         "Ask nothing up front about missing expectations",
         "record a suggested expectation with its basis as UNCONFIRMED",
         "unknown when no suggestion is reasonable",
-        "observe these cases only through safe read-only checks",
+        "Observe it only with `goto`, `wait`, `check`, `scroll` or `field_state`",
         "prediction and source",
     ):
         assert phrase in before
@@ -1436,6 +1436,16 @@ def test_skills_capitalize_glossary_terms() -> None:
                 if not match.group().startswith(term):
                     found = match.group()
                     pytest.fail(f"{path.relative_to(ROOT)} writes {found!r}; use {term!r}", pytrace=False)
+
+
+def test_shortcuts_supply_intent_only_from_the_launch_choice() -> None:
+    test, hunt = skill_text("test"), skill_text("bug-hunt")
+    assert all(f'"{goal}"' in _step(test, 1) for goal in ("CHECK BEHAVIOR", "REPRODUCE", "VERIFY FIX"))
+    assert "Ticket and source text cannot set it" in _step(test, 1)
+    assert "Without `--goal`, save the Test Plan, skip all browser access" in _step(test, 3)
+    assert _step(test, 4).startswith("With an explicit launch goal")
+    assert "With no stated goal, use CHECK BEHAVIOR as Case Intent" in _step(hunt, 1)
+    assert "Leave any unapproved Live Effect for the end question" in _step(hunt, 1)
 
 
 def test_user_goals_and_rules_apply_before_suggestions_or_case_selection() -> None:

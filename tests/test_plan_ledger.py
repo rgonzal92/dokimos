@@ -524,6 +524,43 @@ def test_batches_follow_priority_and_defer_the_rest_in_plain_sight() -> None:
     assert rows(picked(smoke.ledger, mode="comprehensive", size=99).ledger)["R1"].disposition == "covered"
 
 
+def test_ticket_verification_keeps_every_priority_without_a_batch_cutoff() -> None:
+    ledger = mixed()
+    picked_test = picked(ledger, command="test", mode="smoke", size=1)
+    assert len(picked_test.selected) == 28
+    assert set(picked_test.selected) == {case.id for case in ledger.cases}
+    assert not picked_test.deferred and not any("Deferred" in gap for gap in picked_test.start.gaps)
+    with pytest.raises(SettingsError, match="whole ticket"):
+        picked(ledger, command="test", cases=("C1",))
+
+
+def test_ticket_verification_can_report_when_every_case_is_blocked() -> None:
+    ledger = planned(2, status="BLOCKED", reason="No admin account", expected="")
+    batch = picked(ledger, command="test")
+    assert batch.start.selected == ["C1", "C2"]
+    assert batch.start.gaps == [
+        "C1 is BLOCKED: No admin account",
+        "C2 is BLOCKED: No admin account",
+    ]
+
+
+def test_ticket_verification_keeps_unconfirmed_map_cases_as_leads() -> None:
+    note = case("C2", STEP.id, status="UNCONFIRMED", pages=["/lead"])
+    ticket = {"id": "AC1", "text": "Checkout is shown", "origin": "jira"}
+    ledger, _ = save(
+        seeded(STEP),
+        obligations=[ticket],
+        cases=[case("C1", "AC1", pages=["/checkout"]), note],
+        final=True,
+    )
+    batch = picked(ledger, command="test")
+    assert batch.selected == ("C1",) and batch.start.pages == ["/checkout"]
+    assert batch.start.questions == [] and not batch.deferred
+    leads = [batch.start.gaps[int(key[1:]) - 1] for key in batch.start.advisories]
+    assert any("C2" in lead and str(note["expected"]) in lead for lead in leads)
+    assert "C2" in render_markdown(batch.ledger)
+
+
 def test_smoke_never_drops_a_critical_case() -> None:
     assert len(picked(planned(9, priority="P0"), mode="smoke").selected) == 9
     assert len(picked(planned(9), mode="smoke").selected) == 7

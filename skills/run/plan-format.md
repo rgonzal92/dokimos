@@ -26,8 +26,9 @@ or permission from this evidence. A saved plan requires a fresh live review.
 
 For mixed goals such as “check existing rules and reproduce reported defects”,
 cite the user’s request and the evidence that assigns each row to that goal.
-A command alone leaves Intent UNCONFIRMED. A ticket, route, plan path or
-case ID selects scope. Without a stated goal, cite current evidence per case.
+A command alone leaves Intent UNCONFIRMED, except that `/dokimos:bug-hunt`
+defaults to exploratory CHECK BEHAVIOR. A ticket, route, plan path or case ID
+selects scope. Use the explicit `/dokimos:test --goal` choice as user Intent.
 
 - An independently established new feature or existing rule supports CHECK BEHAVIOR.
 - A reported symptom without a confirmed deployed correction supports REPRODUCE.
@@ -38,7 +39,7 @@ case ID selects scope. Without a stated goal, cite current evidence per case.
 - Ambiguous or conflicting goals stay UNCONFIRMED. A Done status, copied
   claim, saved attribution or implementation alone cannot choose a goal.
 
-Never default to CHECK BEHAVIOR. Skip page access for unresolved goals.
+Skip page access for unresolved goals.
 Continue independent checks. Ask once at the end about only unresolved
 items by case ID, separating goals, rules and approvals. Group repeated
 questions across IDs. Preserve the exact selection in a standalone run.

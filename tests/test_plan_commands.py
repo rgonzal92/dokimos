@@ -134,6 +134,32 @@ def crash(event: str, target: str, *args: str) -> None:
     assert result.returncode == 9, result.stdout + result.stderr
 
 
+def test_ticket_pass_keeps_candidate_rules_visible_without_grading_them(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    Path("ticket.md").write_text("PROJ-7\nPay for a basket\n")
+    plans(capsys, "seed", "PROJ-7", "--paste", "@ticket.md", "--name", "pay")
+    candidate = ids("seats max 8")[0]
+    save(
+        capsys,
+        obligations=[{"id": "AC1", "text": "The total is visible", "origin": "jira"}],
+        cases=[
+            case("C1", "AC1", intent="REPRODUCE", priority="P3"),
+            case("C2", candidate, status="UNCONFIRMED", source="web:Checkout.tsx:9"),
+        ],
+        rest=REST,
+        gaps=[{"text": row["text"], "advisory": "mapping"} for row in ledger()["gaps"]],
+        final=True,
+    )
+    plans(capsys, "start", "pay", "--run", "whole", "--command", "test")
+    finish("whole", "C1")
+    capsys.readouterr()
+    assert main(argv=["report", "whole"]) == 0
+    report = capsys.readouterr().out
+    assert "Ticket verdict PASS" in report and "C1 PASS REPRODUCE" in report, report
+    assert "C2 Candidate Rule" in report and "C2 PASS" not in report
+
+
 def test_a_plan_goes_from_the_map_to_a_recorded_run(capsys: pytest.CaptureFixture[str]) -> None:
     shown = plans(capsys, "seed", "PROJ-7", "--paste", "@ticket.md", "--name", "pay")
     assert ".dokimos/plans/pay.plan.json" in shown and "unknown" in shown

@@ -89,6 +89,15 @@ deployed correction support different checks even on the same page.
 Leave ambiguous goals open. Selecting a ticket, route or saved row alone
 does not resolve one.
 
+An explicit `--goal` on `/dokimos:test` confirms Case Intent for that run.
+Without it, save the Test Plan and ask at the end before browser access.
+Invoking `/dokimos:bug-hunt` chooses exploratory CHECK BEHAVIOR unless the
+user states another goal. Unconfirmed Candidate Rules are Suggestion
+rules for read-only observation. On a ticket test, extra Candidate Rules
+without a required link remain visible as leads when other cases have
+confirmed expectations. Only an independent source can establish a
+Requirement, and a goal supplies no Live Effect approval.
+
 The planning preview compares the cited risk, page, conditions and
 checkpoint with the assertion the agent inspected. The agent remains
 responsible for reading the assertion and checking its source. A file
