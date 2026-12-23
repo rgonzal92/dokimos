@@ -3,20 +3,27 @@
 import fcntl
 import os
 import stat
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
-from copy import deepcopy
-from functools import partial
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, cast
 
 import msgspec
+from msgspec.structs import replace
 
 from dokimos.core import SettingsError
 from dokimos.core.files import safe_file
-from dokimos.core.report import _deployment, _resolutions
+from dokimos.core.report import _checks, _deployment, _resolutions
 from dokimos.core.report._authority import UNAVAILABLE_AUTHORITY, ExpectationAuthority
-from dokimos.core.report._env import DEFAULT_ENV, ReportEnv
+from dokimos.core.report._env import (
+    BATCH_SUPPLIED,
+    DEFAULT_ENV,
+    LIMIT,
+    MAX_RUN,
+    READ_ONLY,
+    ReportEnv,
+    printable,
+)
 from dokimos.core.report._events import (
     Assessment,
     Batch,
@@ -25,14 +32,15 @@ from dokimos.core.report._events import (
     Event,
     Fault,
     Input,
+    Live,
     Review,
     Rollout,
     Start,
 )
-from dokimos.core.report._grading import prevent_replay
-from dokimos.core.report._input import BATCH_SUPPLIED
-from dokimos.core.report._render import LIMIT, MAX_RUN, render
-from dokimos.core.report._validation import check_deployment, check_id, require_proof, validate
+from dokimos.core.report._preparation import authorize, check_history, settings_current
+from dokimos.core.report._render import render
+from dokimos.core.report._state import RunState, attempt_of
+from dokimos.core.report._validation import RunReducer, check_id
 from dokimos.core.sanitize import mask
 
 ACTIVE = ".active-"
@@ -90,37 +98,38 @@ def _opened(run: str, env: ReportEnv, *, create: bool = False, write: bool = Fal
         yield stream
 
 
-def _entry(run: str, events: list[Event], raw: bytes) -> Event:
+def _step(run: str, reducer: RunReducer, raw: bytes) -> None:
     """Saved text is masked when shown, so a mask that widens later does not lock an older journal."""
     try:
         _, saved = msgspec.json.decode(raw, type=tuple[str, Event])
         if raw != msgspec.json.encode((run, saved)) + b"\n":
             raise ValueError
-        validate(events, saved)
+        reducer.step(saved)
     except ValueError:
+        entry = len(reducer.state.events) + 1
         raise SettingsError(
-            f"Invalid saved entry #{len(events) + 1}. Keep the journal. Stop and never replay."
+            f"Invalid saved entry #{entry}. Keep the journal. Stop and never replay."
         ) from None
-    return saved
 
 
-def _entries(
+def _replay(
     run: str, stream: BinaryIO, *, create: bool = False, write: bool = False
-) -> tuple[list[Event], bool]:
-    """Return the valid entries. Only a reader may stop before an unfinished one, reported as true."""
-    events: list[Event] = []
+) -> tuple[RunReducer, bool]:
+    """Read the valid entries. Only a reader may stop before an unfinished one, reported as true."""
+    reducer = RunReducer()
     while raw := stream.readline(LIMIT + 2):
-        if not write and events and not raw.endswith(b"\n") and len(raw) <= LIMIT:
-            return events, True
-        events.append(_entry(run, events, raw))
-    if not events and not create:
+        if not write and reducer.state.events and not raw.endswith(b"\n") and len(raw) <= LIMIT:
+            return reducer, True
+        _step(run, reducer, raw)
+    if not reducer.state.events and not create:
         raise SettingsError("Empty report journal. Verify the run ID. Never replay uncertain actions.")
-    return events, False
+    return reducer, False
 
 
-def read_events(run: str, env: ReportEnv) -> tuple[list[Event], bool]:
+def read_run(run: str, env: ReportEnv) -> tuple[RunState, bool]:
     with _opened(run, env) as stream:
-        return _entries(run, stream)
+        reducer, interrupted = _replay(run, stream)
+    return reducer.state, interrupted
 
 
 def _encode(run: str, event: Event) -> bytes:
@@ -141,45 +150,138 @@ def _encode(run: str, event: Event) -> bytes:
 
 def check_start(start: Start) -> None:
     """Refuse a start that no journal could hold, whatever its run ID and start time."""
-    start = msgspec.structs.replace(start, scoped=True, started_ms=10**13 - 1)
-    validate([], start)
+    start = replace(start, scoped=True, started_ms=10**13 - 1)
+    RunReducer().prepare(start)
     _encode("x" * 64, start)
 
 
-def _append(fd: int, run: str, events: list[Event], env: ReportEnv, event: Event) -> None:
-    validate(events, event)
-    if isinstance(event, Fault):
-        require_proof(event)
-    if isinstance(event, (Batch, Began)):
-        check_deployment(events, event, env)
-    if isinstance(event, Began):
-        prevent_replay(events, event)
-    if isinstance(event, Rollout):
-        _deployment.stamp(events, event, env)
-    if isinstance(event, Review) and isinstance(events[0], Start):
-        _resolutions.validate(run, events[0], events, event, env)
-    if isinstance(event, Assessment):
-        event = msgspec.structs.replace(event, require_same_record=True)
-    data = _encode(run, event)
-    reserve = LIMIT + 1 if isinstance(event, Began) else 0
-    if os.fstat(fd).st_size + len(data) + reserve > MAX_RUN:
-        raise SettingsError("Run journal full. Stop and preserve existing evidence. Never replay.")
-    if os.write(fd, data) != len(data):
-        raise OSError
-    os.fsync(fd)
-    events.append(event)
+def _check_proof(fault: Fault) -> None:
+    proof = fault.independent_evidence.strip()
+    if fault.category in ("automation", "environment") and (
+        not printable(proof) or proof.casefold() == fault.basis.strip().casefold()
+    ):
+        raise SettingsError("Provide separate fault.independent_evidence or use category unknown.")
+
+
+def _admit_batch(state: RunState, batch: Batch, env: ReportEnv, *, issued: bool = False) -> Batch:
+    """Bind a batch to what is approved and deployed now. An issued one must still match."""
+    _resolutions.reassess(state, batch)
+    if not (active := state.active):
+        raise ValueError
+    case = state.cases[batch.case]
+    if (
+        state.start.scoped
+        and not issued
+        and any(
+            isinstance(e, Batch) and attempt_of(e) == attempt_of(batch) and e.record != batch.record
+            for e in state.events
+        )
+    ):
+        raise SettingsError(
+            "Record alias changed within the attempt. Keep one record or separate prerequisite work."
+        )
+    if not settings_current(state, case, batch, active.live, dispatch=env):
+        raise SettingsError("Recheck the shared setting and its version before dependent work.")
+    if live := active.live:
+        if not batch.bound(live) or active.revision and active.revision != batch.revision:
+            raise SettingsError("Bind live Prerequisites to the current Snapshot and record.")
+        check_history(state.changes, batch, live, env)
+        if live.prepare:
+            batch = replace(batch, grants=authorize(batch, live, env, state.changes))
+    elif batch.row or batch.frame or batch.snapshot_id or case.protected and active.rule != "Prerequisite":
+        raise SettingsError("This case needs live Prerequisites.")
+    if batch.checks:
+        _checks.validate(state, active, batch)
+    return _deployment.check(state, batch, active, env, issued=issued)
+
+
+def _prevent_replay(state: RunState, event: Began) -> None:
+    if not set(event.ops) - READ_ONLY:
+        return
+    batch, changed = event.binding, False
+    for e in reversed(state.events):
+        if isinstance(e, Rollout):
+            changed = True
+        if isinstance(e, Began) and (changed or e.binding.revision != batch.revision):
+            old = e.binding
+            claim, seen = state.claims.get(attempt_of(old)), state.observed.get(old.batch)
+            if old.case == batch.case and claim and claim.batch == old.batch:
+                raise SettingsError(
+                    "This case was assessed under another batch.revision or deployment. "
+                    "Never repeat its action. Use only read-only steps."
+                )
+            related = old.case == batch.case or old.record == batch.record
+            if related and set(e.ops) - READ_ONLY and not (seen and seen.error == "preflight"):
+                raise SettingsError(
+                    "An action already ran for this case or record before the recorded deployment. "
+                    "Never repeat it. Use only read-only steps."
+                    if changed
+                    else "An action already ran for this case or record under another batch.revision. "
+                    "Never repeat it. If the application did not change, copy the earlier batch.revision "
+                    "exactly in a new Attempt for any other step. Otherwise use only read-only steps."
+                )
+
+
+def _admit(run: str, state: RunState, event: Event, env: ReportEnv) -> Event:
+    """Return the entry to save. These rules apply to new entries only, never to a saved journal."""
+    match event:
+        case Fault():
+            _check_proof(event)
+        case Batch():
+            return _admit_batch(state, event, env)
+        case Began():
+            event = replace(event, binding=_admit_batch(state, event.binding, env, issued=True))
+            _prevent_replay(state, event)
+        case Rollout():
+            return _deployment.stamp(state, event, env)
+        case Review():
+            return _resolutions.admit(run, state, event, env)
+        case Assessment():
+            return replace(event, require_same_record=True)
+    return event
+
+
+class RunSession:
+    """One run held under its write lock. An entry joins the run only once it is on disk."""
+
+    def __init__(self, run: str, env: ReportEnv, fd: int, reducer: RunReducer) -> None:
+        self.run = run
+        self.state = reducer.state
+        self.appended = False
+        self._env, self._fd, self._reducer = env, fd, reducer
+
+    @property
+    def is_active(self) -> bool:
+        return (self._env.runs / (ACTIVE + self.run)).is_file()
+
+    def authorize_preparation(self, batch: Batch, live: Live) -> dict[str, str]:
+        return authorize(batch, live, self._env, self.state.changes)
+
+    def append[E: Event](self, event: E) -> E:
+        """Save the entry with the fields Dokimos adds, and return it as saved."""
+        self._reducer.prepare(event)
+        saved = cast(E, _admit(self.run, self.state, event, self._env))
+        transition = self._reducer.prepare(saved)
+        data = _encode(self.run, saved)
+        reserve = LIMIT + 1 if isinstance(saved, Began) else 0
+        if os.fstat(self._fd).st_size + len(data) + reserve > MAX_RUN:
+            raise SettingsError("Run journal full. Stop and preserve existing evidence. Never replay.")
+        if os.write(self._fd, data) != len(data):
+            raise OSError
+        os.fsync(self._fd)
+        self._reducer.commit(transition)
+        self.appended = True
+        return saved
 
 
 @contextmanager
-def journal(
-    run: str, env: ReportEnv = DEFAULT_ENV, *, create: bool = False
-) -> Iterator[tuple[list[Event], Callable[[Event], None]]]:
+def journal(run: str, env: ReportEnv = DEFAULT_ENV, *, create: bool = False) -> Iterator[RunSession]:
     """Hold the run's write lock while the caller checks its entries and appends new ones."""
     if env.runs_dir is not None:
         raise SettingsError("Archived runs are read-only.")
     with _opened(run, env, create=create, write=True) as stream:
-        events, _ = _entries(run, stream, create=create, write=True)
-        yield events, partial(_append, stream.fileno(), run, events, env)
+        reducer, _ = _replay(run, stream, create=create, write=True)
+        yield RunSession(run, env, stream.fileno(), reducer)
 
 
 @contextmanager
@@ -192,7 +294,7 @@ def run_lock(env: ReportEnv = DEFAULT_ENV) -> Iterator[Path]:
         os.close(fd)
 
 
-def _supply(run: str, event: Input, env: ReportEnv) -> None:
+def _supply(run: str, event: Input, env: ReportEnv) -> Input:
     """Fill in the fields that Dokimos records itself.
 
     Checks here apply to new records only, so older journals stay readable.
@@ -200,19 +302,19 @@ def _supply(run: str, event: Input, env: ReportEnv) -> None:
     if isinstance(event, Assessment) and event.confirmation:
         if event.confirmation.build:
             raise SettingsError("Omit assessment.confirmation.build. Dokimos records the running build.")
-        event.confirmation.build = env.build()
+        return replace(event, confirmation=replace(event.confirmation, build=env.build()))
     if isinstance(event, Decision) and event.revision:
         check_id(event.revision, "decision.revision")
     if isinstance(event, Batch):
         for field in BATCH_SUPPLIED:
             if getattr(event, field):
                 raise SettingsError(f"Omit batch.{field}. Dokimos supplies this field.")
-        event.batch, event.build = env.batch_id(run), env.build()
+        return replace(event, batch=env.batch_id(run), build=env.build())
     if isinstance(event, Start):
-        event.scoped = True
-        event.started_ms = env.now_ms()
-        validate([], event)
+        event = replace(event, scoped=True, started_ms=env.now_ms())
+        RunReducer().prepare(event)
         _encode(run, event)
+    return event
 
 
 @contextmanager
@@ -242,21 +344,20 @@ def record_event(
     authority: ExpectationAuthority = UNAVAILABLE_AUTHORITY,
     env: ReportEnv = DEFAULT_ENV,
 ) -> RecordResult:
-    event = deepcopy(event)
-    _supply(run, event, env)
-    with journal(run, env, create=isinstance(event, Start)) as (events, append):
-        event = authority.check(events, event, env)
+    event = _supply(run, event, env)
+    with journal(run, env, create=isinstance(event, Start)) as session:
+        event = authority.check(session.state, event, env)
         if isinstance(event, (Start, Decision, Batch)):
             with _active(run, env):
-                append(event)
+                session.append(event)
         else:
-            append(event)
+            session.append(event)
     return RecordResult(event.batch if isinstance(event, Batch) else "")
 
 
 def read_report(run: str, *, env: ReportEnv = DEFAULT_ENV) -> ReportView:
-    events, interrupted = read_events(run, env)
-    return ReportView(render(events, env, interrupted), interrupted)
+    state, interrupted = read_run(run, env)
+    return ReportView(render(state, env, interrupted), interrupted)
 
 
 def finish_run(run: str, *, env: ReportEnv = DEFAULT_ENV) -> FinishResult:

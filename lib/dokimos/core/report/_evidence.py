@@ -6,75 +6,55 @@ import msgspec
 
 from dokimos.core import SettingsError
 from dokimos.core.report._correction import CaseEvidence
-from dokimos.core.report._deployment import timelines
 from dokimos.core.report._env import DEFAULT_ENV, ReportEnv, run_of
-from dokimos.core.report._events import (
-    Assessment,
-    Decision,
-    Event,
-    Observation,
-    Rollout,
-    Start,
-)
-from dokimos.core.report._grading import Grading, case_evidence, outcome
-from dokimos.core.report._journal import read_events
+from dokimos.core.report._events import Observation, Rollout, Start
+from dokimos.core.report._grading import Grading
+from dokimos.core.report._journal import read_run
 
 
 class RunEvidence(msgspec.Struct, frozen=True):
     run: str
     start: Start
-    _events: list[Event]
-    _env: ReportEnv
+    _grading: Grading
 
     @property
     def deployment(self) -> Rollout | None:
-        return next((e for e in reversed(self._events) if isinstance(e, Rollout)), None)
+        return next(reversed(self._grading.state.rollouts), None)
 
     def verdict(self, case_id: str) -> str:
-        (case,) = [c for c in self.start.cases if c.id == case_id]
-        return outcome(case, Grading(self.start, self._events, self._env)).verdict
+        if case_id not in self._grading.state.cases:
+            raise ValueError
+        return self._grading.outcome(case_id).verdict
 
     def observations(self, case_id: str) -> list[Observation]:
-        return [e for e in self._events if isinstance(e, Observation) and e.began.binding.case == case_id]
+        observed = self._grading.state.observed.values()
+        return [o for o in observed if o.began.binding.case == case_id]
 
     def proof(self, case_id: str, attempt: int) -> list[Observation]:
         """Return one Attempt's observations once it has an assessment."""
-        if not any(
-            isinstance(e, Assessment) and (e.case, e.attempt) == (case_id, attempt) for e in self._events
-        ):
+        if (case_id, attempt) not in self._grading.state.claims:
             return []
         return [o for o in self.observations(case_id) if o.began.binding.attempt == attempt]
 
     def assessed(self, batch: str, *, current: bool = True) -> CaseEvidence:
         """Grade the Attempt that ended with this batch. A later Attempt blocks a current PASS."""
-        start, events = self.start, self._events
-        if not start.started_ms:
+        state = self._grading.state
+        attempt = state.assessed.get(batch)
+        if not self.start.started_ms or not attempt or not attempt.assessment:
             raise ValueError
-        (a,) = [e for e in events if isinstance(e, Assessment) and e.batch == batch]
-        (case,) = [c for c in start.cases if c.id == a.case]
-        position = events.index(a) + 1
-        releases, attempts = timelines(start, events[:position])
-        (attempt,) = [entry for entry in attempts.get(case.id, []) if entry.assessment == a]
-        if not attempt.proof or attempt.proof[-1].began.binding.batch != batch:
-            raise ValueError
-        found = case_evidence(start, case, attempt, a, releases, self._env.image_bytes)
+        case = state.cases[attempt.decision.case]
+        found = self._grading.evidence(case, attempt, attempt.assessment)
         if current and found.verdict == "PASS":
-            if self.verdict(case.id) != "PASS" or any(
-                isinstance(e, Decision)
-                and e.case == case.id
-                and e.rule not in ("Prerequisite", "Preparation")
-                for e in events[position:]
-            ):
+            if attempt is not state.attempts[case.id][-1] or self.verdict(case.id) != "PASS":
                 return msgspec.structs.replace(found, verdict="BLOCKED")
         return found
 
     def linked(self, finding: str) -> Iterator[CaseEvidence]:
         """Yield each case whose latest relevant claim names this Finding or an unlinked failure."""
         latest = {
-            e.case: e
-            for e in self._events
-            if isinstance(e, Assessment)
-            and (e.finding == finding or not e.finding and e.conclusion == "contradiction")
+            a.case: a
+            for a in self._grading.state.claims.values()
+            if a.finding == finding or not a.finding and a.conclusion == "contradiction"
         }
         for claim in latest.values():
             yield self.assessed(claim.batch)
@@ -83,9 +63,7 @@ class RunEvidence(msgspec.Struct, frozen=True):
 def load_run(ref: str, *, env: ReportEnv = DEFAULT_ENV) -> RunEvidence:
     """Read a complete run by its run ID or by the ID of any of its batches."""
     run = run_of(ref)
-    events, interrupted = read_events(run, env)
+    state, interrupted = read_run(run, env)
     if interrupted:
         raise SettingsError("Interrupted report entry. Keep the original journal and never replay.")
-    if not isinstance(start := events[0], Start):
-        raise ValueError
-    return RunEvidence(run, start, events, env)
+    return RunEvidence(run, state.start, Grading(state, env))

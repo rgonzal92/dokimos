@@ -1,68 +1,20 @@
 """Resolve one opening item at a time. Only new appends need current authority."""
 
-from collections import Counter
+from msgspec.structs import replace
 
 from dokimos.core import SettingsError
-from dokimos.core.report._env import HEX16, ReportEnv, printable
-from dokimos.core.report._events import Assessment, Batch, Decision, Event, Observation, Review, Start
-from dokimos.core.report._grading import INCOMPLETE, Grading, clears_activity, corrected_reviews, outcome
+from dokimos.core.report._env import HEX16, INCOMPLETE, ReportEnv
+from dokimos.core.report._events import Batch, Decision, Review
+from dokimos.core.report._grading import Grading
+from dokimos.core.report._state import RunState, attempt_of
 
 
-def items(start: Start) -> dict[str, str]:
-    return {
-        f"{prefix}{i}": text
-        for prefix, entries in (("g", start.gaps), ("q", start.questions))
-        for i, text in enumerate(entries, 1)
-        if f"{prefix}{i}" not in start.advisories
-    }
-
-
-def states(opening: dict[str, str], events: list[Event]) -> dict[str, int]:
-    """Positive journal positions close an item. Negative positions reopen it."""
-    state = dict.fromkeys(opening, 0)
-    for number, event in enumerate(events, 1):
-        if not isinstance(event, Review):
-            continue
-        if event.item:
-            state[event.item] = -number if event.source == "correction" else number
-        elif event.resolved:
-            for key, text in opening.items():
-                if text in event.resolved:
-                    state[key] = number
-    return state
-
-
-def check_scope(start: Start) -> None:
-    if start.advisories:
-        required = set(start.criteria + start.pages + start.questions)
-        required.update(p for c in start.cases for p in c.prerequisites)
-
-        def normalize(text: str) -> str:
-            return " ".join(text.casefold().split())
-
-        counts = Counter(map(normalize, start.gaps))
-        counts.update(map(normalize, required))
-        indexed = {f"g{i}": text for i, text in enumerate(start.gaps, 1)}
-        for key in start.advisories:
-            text = indexed.get(key, "")
-            if not printable(text) or counts[normalize(text)] != 1:
-                raise SettingsError("Use a distinct, non-required gap ID for each advisory.")
-    opening = items(start)
-    if start.observations.keys() & start.requirements.keys():
-        raise SettingsError("Use each item in only one of start.observations or start.requirements.")
-    for name, links in (("observations", start.observations), ("requirements", start.requirements)):
-        for key, case in links.items():
-            if key not in opening or case not in start.selected:
-                raise SettingsError(
-                    f"Link start.{name} from a blocking gap or question ID to a selected case."
-                )
-
-
-def check_observation(start: Start, events: list[Event], event: Review, env: ReportEnv) -> None:
-    case = next((c for c in start.cases if c.id == start.observations.get(event.item)), None)
-    if not case or outcome(case, Grading(start, events, env)).verdict != "PASS":
+def check_observation(state: RunState, event: Review, env: ReportEnv) -> None:
+    case = state.cases.get(state.start.observations.get(event.item, ""))
+    if not case or Grading(state, env).outcome(case.id).verdict != "PASS":
         raise SettingsError("review.item needs a bound, passing observation. Leave unproven facts open.")
-    claim = next((e for e in reversed(events) if isinstance(e, Assessment) and e.case == case.id), None)
+    claims = (e for e in reversed(state.claims.values()) if e.case == case.id)
+    claim = next(claims, None)
     if not claim or not claim.decisive:
         raise SettingsError("Keep review.item open without a decisive assessment.")
     if claim.batch != event.reference:
@@ -71,29 +23,28 @@ def check_observation(start: Start, events: list[Event], event: Review, env: Rep
         raise SettingsError("Copy review.evidence from the bound assessment's exact actual result.")
 
 
-def activity_batch(events: list[Event], review: Review) -> Batch:
+def activity_batch(state: RunState, review: Review) -> Batch:
     if len(review.resolved) != 1 or review.counts or review.reset_id or review.after or review.acknowledged:
         raise SettingsError("Use review.resolved for one activity with independent evidence.")
     kind, _, batch = review.resolved[0].partition(" in ")
-    for obs in events:
-        if isinstance(obs, Observation) and obs.began.binding.batch == batch and kind in obs.activity():
-            if (
-                obs.error
-                or kind in INCOMPLETE
-                or obs.began.binding.graphql_required
-                or kind.startswith("incomplete_")
-            ):
-                break
-            return obs.began.binding
-    raise SettingsError("Leave incomplete or required activity open. Check review.resolved.")
+    obs = state.observed.get(batch)
+    if (
+        not obs
+        or kind not in obs.activity()
+        or obs.error
+        or kind in INCOMPLETE
+        or obs.began.binding.graphql_required
+        or kind.startswith("incomplete_")
+    ):
+        raise SettingsError("Leave incomplete or required activity open. Check review.resolved.")
+    return obs.began.binding
 
 
-def explain_activity(events: list[Event], review: Review, env: ReportEnv) -> None:
-    target = activity_batch(events, review)
-    reads = [e for e in events if isinstance(e, Observation) and e.began.binding.batch == review.reference]
-    if not reads or review.reference == target.batch:
+def explain_activity(state: RunState, review: Review, env: ReportEnv) -> None:
+    target = activity_batch(state, review)
+    read = state.observed.get(review.reference)
+    if not read or review.reference == target.batch:
         raise SettingsError("Cite a separate recorded check in review.reference.")
-    read = reads[0]
     b = read.began.binding
     if (b.case, b.attempt, b.record, b.revision, b.build, b.environment, b.components) != (
         target.case,
@@ -105,9 +56,10 @@ def explain_activity(events: list[Event], review: Review, env: ReportEnv) -> Non
         target.components,
     ):
         raise SettingsError("Use review.reference from the same attempt, record and deployment.")
-    claim = next((e for e in events if isinstance(e, Assessment) and e.batch == b.batch), None)
+    claim = state.claims.get(attempt_of(b))
     if not (
         claim
+        and claim.batch == b.batch
         and claim.decisive
         and claim.conclusion == "match"
         and claim.independent_evidence == review.evidence
@@ -123,16 +75,14 @@ def explain_activity(events: list[Event], review: Review, env: ReportEnv) -> Non
         raise SettingsError("Cite matching assessment.independent_evidence and a decisive read-only check.")
 
 
-def accept_console(events: list[Event], review: Review) -> None:
-    setup = {(e.case, e.attempt) for e in events if isinstance(e, Decision) and e.rule == "Prerequisite"}
+def accept_console(state: RunState, review: Review) -> None:
     openings = {
-        f"console in {e.began.binding.batch}"
-        for e in events
-        if isinstance(e, Observation)
-        and e.error in (None, "wait_timeout")
+        f"console in {batch}"
+        for batch, e in state.observed.items()
+        if e.error in (None, "wait_timeout")
         and e.began.ops[:1] == ["goto"]
         and not e.began.binding.visit
-        and (e.began.binding.case, e.began.binding.attempt) in setup
+        and state.decisions[attempt_of(e.began.binding)].rule == "Prerequisite"
     }
     alone = len(review.resolved) == 1 and not (review.counts or review.reset_id or review.after)
     if not alone or review.resolved[0] not in openings:
@@ -142,22 +92,11 @@ def accept_console(events: list[Event], review: Review) -> None:
         )
 
 
-def activity_review(run: str, events: list[Event], event: Review, env: ReportEnv) -> None:
+def activity_review(run: str, state: RunState, event: Review, env: ReportEnv) -> Review:
     if event.source == "correction":
-        old = next(
-            (
-                i
-                for i, e in enumerate(events, 1)
-                if isinstance(e, Review)
-                and e.resolved
-                and clears_activity(e)
-                and event.reference == f"{run}:{i}"
-            ),
-            0,
-        )
+        old = next((n for n in state.cleared.values() if event.reference == f"{run}:{n}"), 0)
         if (
             not old
-            or old in corrected_reviews(events)
             or event.resolved
             or event.acknowledged
             or event.after
@@ -168,32 +107,34 @@ def activity_review(run: str, events: list[Event], event: Review, env: ReportEnv
             raise SettingsError(
                 "Cite a current activity review as RUN:ENTRY in review.reference and give evidence."
             )
-        event.after = old
-    elif event.source == "observation":
-        explain_activity(events, event, env)
+        return replace(event, after=old)
+    if event.source == "observation":
+        explain_activity(state, event, env)
     elif event.source == "rule":
-        return
+        return event
     elif event.source == "user" and event.resolved and event.reference.strip():
-        accept_console(events, event)
+        accept_console(state, event)
     elif event.after or event.reference:
         raise SettingsError("Omit review.reference and review.after for an acknowledgement.")
     elif event.resolved:
         if event.counts or event.reset_id:
             raise SettingsError("Keep review.resolved separate from reset counts.")
-        event.acknowledged, event.resolved = event.resolved, []
+        return replace(event, acknowledged=event.resolved, resolved=[])
+    return event
 
 
-def validate(run: str, start: Start, events: list[Event], event: Review, env: ReportEnv) -> None:
-    opening = items(start)
+def admit(run: str, state: RunState, event: Review, env: ReportEnv) -> Review:
+    """Return the review to save, once its source supports what it resolves."""
+    opening = state.opening
     if not event.item:
         if set(event.resolved).intersection(opening.values()):
             raise SettingsError("Resolve one opening item with its source and reference.")
-        activity_review(run, events, event, env)
+        event = activity_review(run, state, event, env)
         if event.counts or event.reset_id:
-            validate_reset(event, events)
+            validate_reset(event, state)
         elif not (event.resolved or event.acknowledged or event.source == "correction"):
             raise SettingsError("Identify a review.item, activity, reset or correction.")
-        return
+        return event
     if event.item not in opening:
         raise SettingsError("Copy review.item from a blocking gap or question ID in this report.")
     if event.counts or event.reset_id:
@@ -201,23 +142,23 @@ def validate(run: str, start: Start, events: list[Event], event: Review, env: Re
     for field in ("evidence", "reference"):
         if not getattr(event, field).strip():
             raise SettingsError(f"Supply review.{field} from the matching source for this item.")
-    position = states(opening, events)[event.item]
-    text = opening[event.item]
     if event.source == "correction":
-        correct(run, events, event, position, list(opening.values()).count(text))
-        return
-    validate_source(start, events, event, position, env)
+        correct(run, state, event)
+    else:
+        validate_source(state, event, env)
+    return event
 
 
-def validate_source(start: Start, events: list[Event], event: Review, position: int, env: ReportEnv) -> None:
+def validate_source(state: RunState, event: Review, env: ReportEnv) -> None:
+    start, position = state.start, state.answered[event.item]
     if position > 0:
         raise SettingsError("Already resolved review.item. Use a correction for a mistaken resolution.")
     if event.after != -position:
         raise SettingsError("Use the reopening entry number for review.after, or omit it for a new item.")
-    if event.resolved != [items(start)[event.item]]:
+    if event.resolved != [state.opening[event.item]]:
         raise SettingsError("Copy just the original text of review.item into review.resolved.")
     if event.source == "observation" and event.item in start.observations:
-        check_observation(start, events, event, env)
+        check_observation(state, event, env)
         return
     if event.source == "rule" and event.item in start.requirements:
         return
@@ -227,22 +168,25 @@ def validate_source(start: Start, events: list[Event], event: Review, position: 
         )
 
 
-def correct(run: str, events: list[Event], event: Review, position: int, occurrences: int) -> None:
+def correct(run: str, state: RunState, event: Review) -> None:
+    position, texts = state.answered[event.item], list(state.opening.values())
     if position <= 0:
         raise SettingsError("Only correct a currently resolved review.item.")
     if event.reference != f"{run}:{position}":
         raise SettingsError("Copy review.reference as RUN:ENTRY from the resolution being corrected.")
     if event.resolved or event.after:
         raise SettingsError("Omit review.resolved and review.after when recording a correction.")
-    original = events[position - 1]
-    if isinstance(original, Review) and not original.item and occurrences != 1:
+    original = state.events[position - 1]
+    repeated = texts.count(state.opening[event.item]) != 1
+    if isinstance(original, Review) and not original.item and repeated:
         raise SettingsError("Ambiguous historical answer. Keep the original and follow up explicitly.")
 
 
-def reassess(start: Start, events: list[Event], batch: Batch) -> None:
+def reassess(state: RunState, batch: Batch) -> None:
+    start, events = state.start, state.events
     if not any(isinstance(e, Review) and e.source == "correction" for e in events):
         return
-    for key, position in states(items(start), events).items():
+    for key, position in state.answered.items():
         if key in start.observations or start.requirements.get(key, batch.case) != batch.case:
             continue
         if position < 0:
@@ -252,35 +196,10 @@ def reassess(start: Start, events: list[Event], batch: Batch) -> None:
                 raise SettingsError("Reassess the corrected requirement in a new decision.")
 
 
-def next_steps(start: Start, events: list[Event], uncovered: list[str], results: dict[str, str]) -> list[str]:
-    opening = items(start)
-    state = states(opening, events)
-    pending = []
-    batches = {e.case: e.batch for e in events if isinstance(e, Assessment)}
-    for key, position in state.items():
-        if position > 0:
-            continue
-        case = start.observations.get(key) or start.requirements.get(key)
-        label = f"{key} ({case})" if case else key
-        if position < 0:
-            label += f" after {-position}"
-        elif case and key in start.observations and results.get(case) == "PASS":
-            label += f" verify observation against {batches[case]}"
-        pending.append(label)
-    steps = []
-    if pending:
-        steps.append("Open items in order " + ", ".join(pending))
-        if not start.actions:
-            steps.append("Check cited evidence within scope. Ask once for missing user decisions.")
-    if uncovered and start.command == "test":
-        steps.append("Check uncovered criteria and pages against the linked cases. Never replay actions.")
-    return start.actions + steps
-
-
-def validate_reset(event: Review, events: list[Event]) -> None:
+def validate_reset(event: Review, state: RunState) -> None:
     if not event.counts or any(not k.startswith("unassigned_") or n <= 0 for k, n in event.counts.items()):
         raise SettingsError("Copy only the unassigned counts from browser_reset.")
     if not HEX16.fullmatch(event.reset_id):
         raise SettingsError("Use the reset_id from browser_reset. Never copy saved batch counts.")
-    if any(isinstance(e, Review) and e.reset_id == event.reset_id for e in events):
+    if any(isinstance(e, Review) and e.reset_id == event.reset_id for e in state.events):
         raise SettingsError("Reset already recorded. Review the report without repeating the reset.")

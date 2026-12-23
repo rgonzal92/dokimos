@@ -10,13 +10,11 @@ from dokimos.core.report._events import (
     UNKNOWN_REVISIONS,
     Batch,
     Decision,
-    Event,
     Fault,
-    Observation,
     Review,
     Rollout,
-    Start,
 )
+from dokimos.core.report._state import RunState
 
 
 class Choice(msgspec.Struct, forbid_unknown_fields=True):
@@ -48,8 +46,7 @@ class Checks(msgspec.Struct, tag="checks", tag_field="kind", forbid_unknown_fiel
                 raise SettingsError("Only group authorized independent checks.items with target and value.")
             step = MacroStep("check", item.target, item.value, self.batch.row)
             bindings.append(BoundCheck(item.case, item.attempt, item.expected, fingerprint(step)))
-        self.batch.checks = tuple(bindings)
-        return self.batch
+        return msgspec.structs.replace(self.batch, checks=tuple(bindings))
 
 
 def eligible(d: Decision, batch: Batch) -> bool:
@@ -73,8 +70,8 @@ def eligible(d: Decision, batch: Batch) -> bool:
     )
 
 
-def verify(start: Start, events: list[Event], d: Decision, batch: Batch) -> None:
-    first = batch.checks[0]
+def verify(state: RunState, d: Decision, batch: Batch) -> None:
+    first, start = batch.checks[0], state.start
     if (
         not d.live
         or start.questions
@@ -83,13 +80,13 @@ def verify(start: Start, events: list[Event], d: Decision, batch: Batch) -> None
         or (first.case, first.attempt, first.expected) != (d.case, d.attempt, d.expected)
         or len({b.case for b in batch.checks}) != len(batch.checks)
         or len({b.digest for b in batch.checks}) != len(batch.checks)
-        or any(isinstance(e, (Fault, Review, Rollout)) for e in events)
+        or any(isinstance(e, (Fault, Review, Rollout)) for e in state.events)
     ):
         raise SettingsError("Use distinct checks.items matching the decision in a clean run.")
     cases = {c.id: c for c in start.cases if c.id in start.selected}
     for b in batch.checks:
         c = cases.get(b.case)
-        prior = [e for e in events if isinstance(e, Decision) and e.case == b.case and e != d]
+        prior = [e for e in state.decisions.values() if e.case == b.case and e != d]
         if (
             not c
             or c.intent != "CHECK BEHAVIOR"
@@ -105,16 +102,16 @@ def verify(start: Start, events: list[Event], d: Decision, batch: Batch) -> None
             or any(e.rule != "Prerequisite" for e in prior)
         ):
             raise SettingsError("Match checks.items to selected cases with common prerequisites.")
-    if any(isinstance(e, Observation) and (e.error or e.activity() or e.errors_observed) for e in events):
+    if any(o.error or o.activity() or o.errors_observed for o in state.observed.values()):
         raise SettingsError("Stop grouped checks after unexpected activity. Inspect the report.")
 
 
-def validate(start: Start, events: list[Event], d: Decision, batch: Batch) -> None:
+def validate(state: RunState, d: Decision, batch: Batch) -> None:
     if not eligible(d, batch):
         raise SettingsError(
             "This checks.batch is ineligible. Verify the decision, release and row or check cases separately."
         )
     if batch.case == batch.checks[0].case:
-        verify(start, events, d, batch)
+        verify(state, d, batch)
     if not any((b.case, b.attempt, b.expected) == (d.case, d.attempt, d.expected) for b in batch.checks):
         raise SettingsError("Match checks.items case, attempt and expected to the active decision.")

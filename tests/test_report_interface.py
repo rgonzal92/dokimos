@@ -19,6 +19,7 @@ from dokimos.core.report import (
     Intermittent,
     Plan,
     ReportEnv,
+    Review,
     Start,
     decode_record,
     finish_run,
@@ -105,6 +106,66 @@ def test_recording_stamps_a_copy_and_reads_back_from_another_folder(env: ReportE
     view = read_report("trial", env=env)
     assert not view.interrupted
     assert "Ticket verdict BLOCKED" in view.text and "Open the order" in view.text
+
+
+def test_recording_leaves_nested_and_reworded_records_as_the_caller_built_them(env: ReportEnv) -> None:
+    record_event("trial", start(), env=env)
+    suggested = msgspec.structs.replace(decision(), rule="Suggestion", revision="A")
+    record_event("trial", suggested, env=env)
+    batch = record_event("trial", Batch("C1", 1, "A", "item1"), env=env).batch
+    run_check(batch, "C1", "/orders", env)
+    answer = dict(revision="A", checkpoint="Tax cell", conditions="Viewer", expected="Show tax")
+    claim = dict(kind="assessment", case="C1", attempt=1, batch=batch, actual="Tax shown")
+    claim |= dict(conclusion="match", decisive=True, confirmation=answer)
+    note = "Unexplained reset activity at entry 7"
+    for fields, saved in (
+        (claim, '"build":"build1"},"require_same_record":true'),
+        (dict(kind="review", counts={"unassigned_http": 1}, reset_id="0" * 16), '"reset_id"'),
+        (dict(kind="review", resolved=[note], evidence="Seen"), f'"acknowledged":["{note}"]'),
+        (dict(kind="deployment", reason="start", components=[]), f'"environment":"{SITE}"'),
+    ):
+        event, untouched = decode_record(json.dumps(fields)), decode_record(json.dumps(fields))
+        assert not isinstance(event, Plan)
+        record_event("trial", event, env=env)
+        assert event == untouched
+        assert saved in (env.runs / "trial/report.jsonl").read_text().splitlines()[-1]
+
+
+def test_reclassifying_a_fault_keeps_the_results_recorded_after_it(env: ReportEnv) -> None:
+    opening = start()
+    cases = [msgspec.structs.replace(opening.cases[0], id=f"C{i}") for i in range(1, 7)]
+    opening = msgspec.structs.replace(opening, cases=cases, selected=[c.id for c in cases])
+    record_event("trial", opening, env=env)
+
+    def fault(case: str, category: str) -> None:
+        proof = dict(cause="login", basis="Timeout", independent_evidence="Host is down")
+        fields = dict(kind="fault", case=case, attempt=1, category=category) | proof
+        saved = decode_record(json.dumps(fields))
+        assert not isinstance(saved, Plan)
+        record_event("trial", saved, env=env)
+
+    def decide(case: str) -> None:
+        record_event("trial", msgspec.structs.replace(decision(), case=case), env=env)
+
+    decide("C1")
+    batch = record_event("trial", Batch("C1", 1, "A", "item1"), env=env).batch
+    run_check(batch, "C1", "/orders", env)
+    decide("C2")
+    fault("C2", "environment")
+    decide("C3")
+    fault("C3", "unknown")
+    passed = Assessment("C1", 1, batch, "Tax shown", "match", True)
+    seen = [Review(counts={"unassigned_http": 1}, reset_id=x * 16, evidence="Seen") for x in "01"]
+    for event in (seen[0], passed, seen[1]):
+        record_event("trial", event, env=env)
+    fault("C3", "environment")
+    for case in ("C4", "C5"):
+        decide(case)
+        fault(case, "environment")
+    decide("C6")
+    fault("C6", "environment")
+    with pytest.raises(SettingsError, match="stop of the whole run"):
+        record_event("trial", msgspec.structs.replace(decision(2), case="C1"), env=env)
 
 
 def test_an_interrupted_report_shows_only_its_valid_prefix(env: ReportEnv) -> None:

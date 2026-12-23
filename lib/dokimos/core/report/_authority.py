@@ -13,15 +13,14 @@ from dokimos.core.report._events import (
     Batch,
     Case,
     Decision,
-    Event,
     GeneralQA,
     Input,
     Review,
     Start,
     Visit,
 )
-from dokimos.core.report._render import same_attempt
 from dokimos.core.report._resolutions import activity_batch
+from dokimos.core.report._state import RunState, attempt_of
 
 
 class ApprovedGeneralQA(msgspec.Struct, frozen=True):
@@ -67,19 +66,19 @@ class ExpectationAuthority(msgspec.Struct, frozen=True):
     jira_criteria: Callable[[str], JiraTicketCriteria] | None = None
     verify_visit: Callable[[Visit, str], int] | None = None
 
-    def check(self, events: list[Event], event: Input, env: ReportEnv) -> Input:
+    def check(self, state: RunState, event: Input, env: ReportEnv) -> Input:
         """Return the record to save, downgraded when its source is not approved now."""
-        if not events or not isinstance(start := events[0], Start):
+        if not state.events:
             return event
         if isinstance(event, Review):
             if event.source == "rule":
-                self._check_review(start, events, event)
+                self._check_review(state, event)
             return event
         if isinstance(event, Batch) and event.visit:
             event = replace(event, visit=self._mapped(event.visit, env))
         if not isinstance(event, (Decision, Batch, Assessment)):
             return event
-        gap = self._record_gap(start, events, event)
+        gap = self._record_gap(state, event)
         return _withhold(event, gap) if gap else event
 
     def _mapped(self, visit: Visit, env: ReportEnv) -> Visit:
@@ -94,13 +93,12 @@ class ExpectationAuthority(msgspec.Struct, frozen=True):
             pass
         raise SettingsError("Cannot verify batch.visit against the Source Map. Stop here.")
 
-    def _record_gap(self, start: Start, events: list[Event], event: Decision | Batch | Assessment) -> str:
-        rules = (e for e in (event, *reversed(events)) if isinstance(e, Decision))
-        active = next((rule for rule in rules if same_attempt(rule, event)), None)
-        case = next((c for c in start.cases if c.id == event.case), None)
-        if not active or not case or event.case not in start.selected or not _needs_source(active):
+    def _record_gap(self, state: RunState, event: Decision | Batch | Assessment) -> str:
+        active = event if isinstance(event, Decision) else state.decisions.get(attempt_of(event))
+        case = state.cases.get(event.case)
+        if not active or not case or event.case not in state.start.selected or not _needs_source(active):
             return ""
-        return self._source_gap(start, case, active, event)
+        return self._source_gap(state.start, case, active, event)
 
     def _source_gap(
         self, start: Start, case: Case, rule: Decision, event: Decision | Batch | Assessment | Review
@@ -140,11 +138,10 @@ class ExpectationAuthority(msgspec.Struct, frozen=True):
             ticket = None
         return _claim_gap(ticket, rule) if ticket else "Jira settings unavailable."
 
-    def _check_review(self, start: Start, events: list[Event], event: Review) -> None:
-        target = None if event.item else activity_batch(events, event)
-        key = target.case if target else start.requirements.get(event.item)
-        case = next((c for c in start.cases if c.id == key), None)
-        rule = next((e for e in reversed(events) if isinstance(e, Decision) and e.case == key), None)
+    def _check_review(self, state: RunState, event: Review) -> None:
+        target = None if event.item else activity_batch(state, event)
+        key = target.case if target else state.start.requirements.get(event.item)
+        case, rule = state.cases.get(key or ""), state.latest.get(key or "")
         if not rule or not case or rule.rule != "Current" or not rule.verified:
             raise SettingsError(
                 "Use review.source rule only for a bound requirement with a verified current rule."
@@ -158,7 +155,7 @@ class ExpectationAuthority(msgspec.Struct, frozen=True):
             raise SettingsError("Copy review.evidence from the approved decision.expected.")
         if event.reference != rule.source:
             raise SettingsError("Copy review.reference from the approved decision.source.")
-        if not _needs_source(rule) or self._source_gap(start, case, rule, event):
+        if not _needs_source(rule) or self._source_gap(state.start, case, rule, event):
             raise SettingsError("Current approved source required for this item.")
 
 

@@ -10,6 +10,7 @@ from pathlib import Path
 
 import msgspec
 
+from dokimos.core import SettingsError
 from dokimos.core.build import running_build
 from dokimos.core.config import WorkspaceConfig, load_config
 from dokimos.core.files import read_allowlist, regular_file, safe_file
@@ -18,11 +19,42 @@ from dokimos.core.sanitize import private
 BATCH_PREFIX = "b."
 BATCH_ID = re.compile(r"b\.[0-9a-f]{12}\.(.+)")
 HEX16 = re.compile("[0-9a-f]{16}")
+LIMIT = 65536
+MAX_RUN = 4 * 1024 * 1024
+READ_ONLY = {"goto", "wait", "check", "scroll", "field_state"}
+BACKGROUND = {"unassigned_graphql", "unassigned_http", "unassigned_console", "unassigned_page"}
+INCOMPLETE = {"graphql_incomplete", "frame_load_incomplete"}
+READ_RECOVERY = {
+    "auth_navigation",
+    "read_interrupted",
+    "auth_read",
+    "wait_timeout",
+    "cropped",
+    "partial_check_failed",
+}
+RECOVERABLE = READ_RECOVERY | {"preflight"}
+BATCH_SUPPLIED = ("batch", "build", "environment", "components", "grants")
 _RUNS = Path(".dokimos/runs")
+
+
+class ReadOnlyAttempt(ValueError):
+    """A refused write in an Attempt that may only read. Nothing is recorded, so its batch stays usable."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Write refused in a read-only Attempt (recovery, Suggestion or Prerequisite). Nothing ran. "
+            "Use this batch only for goto, wait, check, scroll or field_state."
+        )
 
 
 def printable(text: str) -> bool:
     return bool(text.strip()) and text.isprintable()
+
+
+def unique(items: list[str], field: str) -> set[str]:
+    if len(set(items)) != len(items) or not all(map(printable, items)):
+        raise SettingsError(f"Use distinct, nonblank, printable entries in {field}.")
+    return set(items)
 
 
 def short_label(value: str, pattern: str = r"[\w ./-]{1,80}") -> bool:

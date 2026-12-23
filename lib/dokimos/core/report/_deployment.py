@@ -1,91 +1,86 @@
-from dataclasses import dataclass, field
+from msgspec.structs import replace
 
 from dokimos.core import SettingsError
 from dokimos.core.report._env import ReportEnv
 from dokimos.core.report._events import (
     UNKNOWN_REVISIONS,
-    Assessment,
     Batch,
     Began,
     Case,
     Decision,
-    Event,
-    Observation,
     Rollout,
     Start,
+    Visit,
 )
+from dokimos.core.report._state import Attempt, RunState
 
 
-def stamp(events: list[Event], rollout: Rollout, env: ReportEnv) -> None:
-    start = events[0]
-    if not isinstance(start, Start) or not start.started_ms:
+def stamp(state: RunState, rollout: Rollout, env: ReportEnv) -> Rollout:
+    start, target = state.start, env.target()
+    if not start.started_ms:
         raise SettingsError(
             "Deployment requires a started run with start.started_ms. Preserve the original history."
         )
-    rollout.since = next(
-        (e.at for e in reversed(events) if isinstance(e, (Began, Rollout))), start.started_ms
+    since = next((e.at for e in reversed(state.events) if isinstance(e, (Began, Rollout))), start.started_ms)
+    moved = bool(state.rollouts) and state.rollouts[0].environment != target
+    return replace(
+        rollout, since=since, environment="" if moved else target, at=env.now_ms(), build=env.build()
     )
-    first = next((e for e in events if isinstance(e, Rollout)), None)
-    target = env.target()
-    rollout.environment = target if not first or first.environment == target else ""
-    rollout.at, rollout.build = env.now_ms(), env.build()
 
 
-def bind(event: Batch | Began, case: Case, rollout: Rollout | None, env: ReportEnv) -> None:
+def bind(batch: Batch, case: Case, rollout: Rollout | None, env: ReportEnv, *, issued: bool) -> Batch:
     target = env.target()
-    if isinstance(event, Batch):
-        event.environment = target
-        if rollout:
-            event.components = dict(zip(case.dependencies, rollout.revisions(case), strict=False))
-    elif event.binding.environment != target:
+    if issued and batch.environment != target:
         raise SettingsError("Target environment changed. Recheck Deployment Evidence.")
+    if not issued and rollout:
+        parts = dict(zip(case.dependencies, rollout.revisions(case), strict=False))
+        batch = replace(batch, components=parts)
+    return replace(batch, environment=target)
 
 
-def provenance(batch: Batch, active: Decision, case: Case, roll: Rollout | None, env: ReportEnv) -> None:
-    if batch.revision.lower() in UNKNOWN_REVISIONS or batch.revision_source == "unknown":
-        batch.revision_source = "unknown"
-        return
+def provenance(state: RunState, batch: Batch, active: Decision, env: ReportEnv) -> Batch:
+    source, case = batch.revision_source, state.cases[batch.case]
+    if batch.revision.lower() in UNKNOWN_REVISIONS or source == "unknown":
+        return replace(batch, revision_source="unknown")
     proof = active.deployment
-    if roll and case.dependencies:
-        proof = next((c for c in roll.components if c.component == case.dependencies[0]), None)
+    if state.rollouts and case.dependencies:
+        parts = state.rollouts[-1].components
+        proof = next((c for c in parts if c.component == case.dependencies[0]), None)
     live = batch.visit.live if batch.visit else active.live
     if proof and proof.revision == batch.revision and proof.current(env.target(), batch.build, env.now_ms()):
-        batch.revision_source = "observed" if proof.source == "visible" else proof.source
+        source = "observed" if proof.source == "visible" else proof.source
     elif live and live.release and live.release[1] == batch.revision:
-        batch.revision_source = "observed"
-    elif batch.revision_source in ("observed", "history"):
+        source = "observed"
+    elif source in ("observed", "history"):
         raise SettingsError(
             "Supply matching Deployment Evidence for batch.revision_source or use declared or unknown."
         )
-    elif batch.revision_source is None:
-        batch.revision_source = "declared"
+    return replace(batch, revision_source=source or "declared")
 
 
-def check(
-    events: list[Event], event: Batch | Began, active: Decision, case: Case, start: Start, env: ReportEnv
-) -> None:
-    batch = event.binding if isinstance(event, Began) else event
-    rollout = next((e for e in reversed(events) if isinstance(e, Rollout)), None)
-    if isinstance(event, Batch):
-        provenance(batch, active, case, rollout, env)
+def check(state: RunState, batch: Batch, active: Decision, env: ReportEnv, *, issued: bool) -> Batch:
+    """Bind a new batch to the live deployment, or recheck one that was issued before."""
+    case, rollout = state.cases[batch.case], state.rollouts[-1] if state.rollouts else None
+    if not issued:
+        batch = provenance(state, batch, active, env)
     if batch.visit:
-        arrival(events, event, active, case, env)
+        check_arrival(state, batch, batch.visit, active)
+        batch = bind(batch, case, None, env, issued=issued)
     if active.rule == "Prerequisite":
-        return
+        return batch
     if batch.checks or rollout or active.deployment or active.conditions and active.checkpoint:
-        bind(event, case, rollout, env)
-    if not permits(start, case, active, batch, env.now_ms(), rollout):
+        batch = bind(batch, case, rollout, env, issued=issued)
+    if not permits(state.start, case, active, batch, env.now_ms(), rollout):
         raise SettingsError(
             "Check current Deployment Evidence and conditions. VERIFY FIX needs a linked correction."
         )
+    return batch
 
 
-def arrival(events: list[Event], event: Batch | Began, d: Decision, case: Case, env: ReportEnv) -> None:
-    batch = event.binding if isinstance(event, Began) else event
-    visit = batch.visit
+def check_arrival(state: RunState, batch: Batch, visit: Visit, d: Decision) -> None:
+    case = state.cases[batch.case]
     if (
-        not visit
-        or d.rule != "Prerequisite"
+        d.rule != "Prerequisite"
         or d.live
         or d.general
         or d.deployment
@@ -102,12 +97,11 @@ def arrival(events: list[Event], event: Batch | Began, d: Decision, case: Case, 
         and d.revision != batch.revision
         or not visit.live.release
         or visit.live.release[1] != batch.revision
-        or any(isinstance(e, Rollout) for e in events)
+        or state.rollouts
     ):
         raise SettingsError(
             "Check batch.visit against the approved prerequisite, route and release. Stop if they differ."
         )
-    bind(event, case, None, env)
 
 
 def permits(
@@ -128,44 +122,6 @@ def permits(
         and decision.conditions.strip()
         and (not required or rollout.linked(case, decision.deployment_fix))
     )
-
-
-@dataclass
-class Attempt:
-    decision: Decision
-    epoch: int
-    issued: int = 0
-    proof: list[Observation] = field(default_factory=list)
-    assessment: Assessment | None = None
-
-
-def timelines(start: Start, events: list[Event]) -> tuple[list[Rollout], dict[str, list[Attempt]]]:
-    deployments: list[Rollout] = []
-    attempts: dict[str, list[Attempt]] = {}
-    active: dict[str, Attempt] = {}
-    for e in events:
-        if isinstance(e, Rollout):
-            deployments.append(e)
-            active.clear()
-        elif isinstance(e, Decision):
-            if e.case in active and e.offset:
-                active[e.case].decision = e
-            elif not start.started_ms or e.rule not in ("Prerequisite", "Preparation"):
-                active[e.case] = Attempt(e, len(deployments))
-                attempts.setdefault(e.case, []).append(active[e.case])
-            else:
-                active.pop(e.case, None)
-        elif isinstance(e, Batch) and e.case in active:
-            active[e.case].issued += 1
-        elif isinstance(e, Observation) and (attempt := active.get(e.began.binding.case)):
-            attempt.proof.append(e)
-        elif (
-            isinstance(e, Assessment)
-            and (attempt := active.get(e.case))
-            and len(attempt.proof) == attempt.issued
-        ):
-            attempt.assessment = e
-    return deployments, attempts
 
 
 def retained(case: Case, attempt: Attempt, changes: list[Rollout], versions: tuple[str, ...]) -> str:
