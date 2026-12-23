@@ -34,6 +34,7 @@ from dokimos.core.report import (
     execute_batch,
     read_report,
     record_event,
+    record_group,
 )
 
 SITE = "https://app.example.test"
@@ -164,6 +165,44 @@ def test_every_record_fails_closed_without_a_working_lookup(
     answer = Review(["Threshold?"], evidence=expected, item="q1", source="rule", reference=source)
     refuse(env, answer, broken, "Current approved source required")
     record_event("trial", answer, authority=APPROVED[kind], env=env)
+
+
+@pytest.mark.parametrize("kind", ["general", "jira"])
+@pytest.mark.parametrize("broken", BROKEN, ids=["unconfigured", "OSError", "ValueError"])
+def test_a_pair_is_refused_whole_without_a_working_lookup(
+    env: ReportEnv, broken: ExpectationAuthority, kind: str
+) -> None:
+    begin(env, kind)
+    before = saved(env)
+    with pytest.raises(SettingsError, match=QA_GAP if kind == "general" else "Jira settings unavailable"):
+        record_group("trial", [decision(kind), batch()], authority=broken, env=env)
+    assert saved(env) == before
+    assert record_group("trial", [decision(kind), batch()], authority=APPROVED[kind], env=env).batch
+
+
+def test_a_pair_reads_the_ticket_once_and_a_stale_claim_issues_no_batch(env: ReportEnv) -> None:
+    begin(env, "jira")
+    reads: list[str] = []
+    live = [("Approved", CITED[:-1] + "0", RULE), ("Approved", CITED, RULE)]
+
+    def read(key: str) -> JiraTicketCriteria:
+        reads.append(key)
+        return JiraTicketCriteria(JIRA, (JiraCriterion(*live[len(reads) - 1]),))
+
+    authority, before = ExpectationAuthority(jira_criteria=read), saved(env)
+    with pytest.raises(SettingsError, match="criterion or its sources changed"):
+        record_group("trial", [decision("jira"), batch()], authority=authority, env=env)
+    assert (saved(env), reads) == (before, ["INV-1"])
+    record_group("trial", [decision("jira"), batch()], authority=authority, env=env)
+    assert reads == ["INV-1", "INV-1"]
+
+
+def test_a_general_pair_needs_the_reviewed_build(env: ReportEnv) -> None:
+    begin(env, "general")
+    with pytest.raises(SettingsError, match=QA_GAP):
+        pair: list[Input] = [decision("general"), batch(revision="v2")]
+        record_group("trial", pair, authority=APPROVED["general"], env=env)
+    assert len(saved(env)) == 1
 
 
 @pytest.mark.parametrize("kind", ["general", "jira"])
@@ -343,6 +382,15 @@ def test_a_visit_is_bound_to_the_verified_map_without_changing_the_request(env: 
     row = saved(env)[-1]["visit"]
     assert isinstance(row, dict) and row["generation"] == 42
     assert asked.visit and asked.visit.generation == 0
+    pair: list[Input] = [msgspec.structs.replace(opening, attempt=2)]
+    pair.append(msgspec.structs.replace(asked, attempt=2))
+    before = saved(env)
+    with pytest.raises(SettingsError, match="Use a current example"):
+        record_group("trial", pair, authority=moved, env=env)
+    assert saved(env) == before
+    record_group("trial", pair, authority=mapped, env=env)
+    text = (env.runs / "trial/report.jsonl").read_text()
+    assert text.splitlines()[-1].count('"generation":42') == 1
 
 
 @pytest.mark.parametrize("kind", ["general", "jira"])

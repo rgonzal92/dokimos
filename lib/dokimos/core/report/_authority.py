@@ -78,8 +78,17 @@ class ExpectationAuthority(msgspec.Struct, frozen=True):
             event = replace(event, visit=self._mapped(event.visit, env))
         if not isinstance(event, (Decision, Batch, Assessment)):
             return event
-        gap = self._record_gap(state, event)
+        active = event if isinstance(event, Decision) else state.decisions.get(attempt_of(event))
+        gap = self._record_gap(state, active, event)
         return _withhold(event, gap) if gap else event
+
+    def check_pair(self, state: RunState, decision: Decision, batch: Batch, env: ReportEnv) -> Batch:
+        """Check a decision and its first batch against one live read, or refuse them both."""
+        if batch.visit:
+            batch = replace(batch, visit=self._mapped(batch.visit, env))
+        if gap := self._record_gap(state, decision, batch):
+            raise SettingsError(gap)
+        return batch
 
     def _mapped(self, visit: Visit, env: ReportEnv) -> Visit:
         if visit.generation:
@@ -93,8 +102,9 @@ class ExpectationAuthority(msgspec.Struct, frozen=True):
             pass
         raise SettingsError("Cannot verify batch.visit against the Source Map. Stop here.")
 
-    def _record_gap(self, state: RunState, event: Decision | Batch | Assessment) -> str:
-        active = event if isinstance(event, Decision) else state.decisions.get(attempt_of(event))
+    def _record_gap(
+        self, state: RunState, active: Decision | None, event: Decision | Batch | Assessment
+    ) -> str:
         case = state.cases.get(event.case)
         if not active or not case or event.case not in state.start.selected or not _needs_source(active):
             return ""

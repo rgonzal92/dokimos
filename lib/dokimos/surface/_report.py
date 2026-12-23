@@ -16,12 +16,15 @@ from dokimos.core.report import (
     JiraCriterion,
     JiraTicketCriteria,
     Plan,
+    RecordResult,
     Visit,
+    decode_group,
     decode_record,
     finish_run,
     preview_plan,
     read_report,
     record_event,
+    record_group,
 )
 from dokimos.store import db
 
@@ -71,14 +74,21 @@ def run(args: argparse.Namespace, database: Path) -> int:
         print(finish_run(args.run).text)
     elif args.record is None:
         _show(args.run)
+    elif args.record.lstrip().startswith("["):
+        events = decode_group(args.record)
+        _print_batch(record_group(args.run, events, authority=_authority(database)))
     elif isinstance(event := decode_record(args.record), Plan):
         from dokimos.codemap import pwtest
 
         print(preview_plan(args.run, event, verify=partial(pwtest.verify, database)))
     else:
-        if batch := record_event(args.run, event, authority=_authority(database)).batch:
-            print(batch)
+        _print_batch(record_event(args.run, event, authority=_authority(database)))
     return 0
+
+
+def _print_batch(result: RecordResult) -> None:
+    if result.batch:
+        print(result.batch)
 
 
 def _show(run_id: str) -> None:
