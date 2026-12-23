@@ -25,8 +25,9 @@ passes, the user can create a missing file with
 Show the exact site, project and source for review. Use the lowercase HTTPS
 origin from the live Jira `self` URL, without a trailing slash. It can differ
 from a custom domain in the browser. Check the signed-in site with
-`doctor --jira` and confirm the origin in the live `ticket <KEY>` output.
-If they differ, use the ticket's origin. The user can calculate the SHA-256
+`doctor --jira`. Read a live `ticket <KEY>` with acceptance criteria and find
+the origin in the criteria citation or grant note. If they differ, use the
+ticket's origin. The user can calculate the SHA-256
 of each chosen line locally. Use the uppercase project key and exact field ID
 or literal `section`. For the separate attachment choice use `attachments`.
 Use one space between words.
