@@ -191,7 +191,8 @@ class _Extractor:
         if text is None:
             text = "(" + " ".join(found.text().split()) + ")"
         item.refs.append(("guard", text))
-        self.result.append(Symbol("guard", text, found.range().start.line + 1, category=category))
+        reason, line = behavior.refusal(found), found.range().start.line + 1
+        self.result.append(Symbol("guard", text, line, category=category, reason=reason))
 
     def route(self, node: SgNode, info: tuple[str, list[tuple[str, str]], str]) -> Symbol:
         path, branches, note = info

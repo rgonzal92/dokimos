@@ -1,5 +1,6 @@
 """Read the chain, Candidate Rules and prerequisites behind ranked Pages."""
 
+import re
 import sqlite3
 from collections import defaultdict
 from collections.abc import Iterable, Iterator, Sequence
@@ -8,9 +9,10 @@ from typing import TYPE_CHECKING
 
 import msgspec
 
-from dokimos.core.endpoints import matches
-from dokimos.core.models import Effect, Symbol
+from dokimos.core.endpoints import declared_page_route, matches
+from dokimos.core.models import REDIRECTS, Effect, Symbol
 from dokimos.core.sanitize import (
+    QUOTED,
     access_check,
     describe_effect,
     describe_rule,
@@ -30,6 +32,10 @@ if TYPE_CHECKING:
     from dokimos.store.codemap_store._impact import RankedPages
 
 CONDITIONS = frozenset({"guard", "flag", "query_param", "storage_key"})
+_SETTINGS = frozenset({"flag", "storage_key"})
+_PATH_CHECK = re.compile(
+    r"""\b(?:pathname|path|url)\s*(?:===?\s*["'](/[^"']*)["']|\.startsWith\(\s*["'](/[^"']*)["'])"""
+)
 _SUMMARIES = msgspec.json.encode(["api", "route", "function", "operation", *sorted(CONDITIONS)]).decode()
 
 
@@ -177,16 +183,56 @@ class Scope:
         return node not in self._near, len(self._near.get(node) or self._reachable[node])
 
     def _gate(self, node: int) -> bool:
-        """Whether the node is also listed among its Page's prerequisites."""
-        item = self.nodes.get(node)
-        return bool(
-            item
-            and node in self._near
-            and (item.kind == "flag" or item.kind == "guard" and self.gated(item.name))
-        )
+        """Whether the node's own line moves to its Page's prerequisites.
+
+        A storage key keeps its line, which alone says where the code reads it.
+        """
+        return node in self._near and self.nodes[node].kind != "storage_key" and self.required(node)
+
+    def required(self, node: int, effect: Effect | None = None) -> bool:
+        """Whether a definition, or one effect of it, is a prerequisite.
+
+        These are the settings and flags the code reads, the roles it checks, and the guards that
+        refuse a request or redirect the user.
+        """
+        if effect:
+            if effect.action == "renders" and effect.when and effect.subject in REDIRECTS:
+                return True
+            conditional = effect.action in {"event", "renders"} and self.gated(effect.when)
+            return conditional or effect.action == "reads" and bool(effect.setting_key)
+        item, symbol = self.nodes[node], self.symbols.get(node)
+        if item.kind != "guard":
+            return item.kind in _SETTINGS
+        return bool(symbol and symbol.reason) or self.gated(item.name)
 
     def gated(self, condition: str) -> bool:
         return access_check(condition, self._helpers)
+
+    def control_state(self, nodes: Iterable[int]) -> bool:
+        """Whether a definition says when a control is disabled, hidden, required or renamed."""
+        return any(
+            self.nodes[node].kind == "guard" and bool(self.symbols[node].category)
+            for node in nodes
+            if node in self.symbols
+        )
+
+    def guarded_page(self, item: Definition) -> str:
+        """The one mapped Page a guard's own path check names, or "" when that is unclear."""
+        condition = QUOTED.sub("", item.name)
+        if item.kind != "guard" or "||" in condition or "!(" in condition:
+            return ""
+        found = _PATH_CHECK.findall(item.name)
+        exact = {declared_page_route(path) for path, _ in found if path}
+        under = {path for _, path in found if path}
+        named = {
+            route for route in self._mapped if route in exact or any(route.startswith(path) for path in under)
+        }
+        return named.pop() if len(named) == 1 else ""
+
+    @cached_property
+    def _mapped(self) -> list[str]:
+        rows = self._conn.execute("SELECT DISTINCT route_pattern FROM pages JOIN page_nodes USING(page_id)")
+        return [route for (route,) in rows]
 
     @property
     def gaps(self) -> tuple[str, ...]:
@@ -233,7 +279,7 @@ class Scope:
             for effect in symbol.effects if (symbol := self.symbols.get(node)) else ():
                 if effect.action == "renders" and effect.when:
                     text = f"{describe_effect(effect)[0]} ({item.anchor(effect.line)})"
-                    gate = self.gated(effect.when)
+                    gate = self.required(node, effect)
                     rule = Rule(self.pages[node], text, "renders", effect.subject, item.source, gate)
                     rules.append(((False, 0), node, rule))
         return [(node, rule) for _, node, rule in sorted(rules, key=lambda row: row[0])]

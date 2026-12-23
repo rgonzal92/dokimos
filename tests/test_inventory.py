@@ -197,3 +197,78 @@ def test_hostile_source_text_stays_inside_the_fence(tmp_path: Path) -> None:
     text = render_inventory(inventory)
     assert fenced(text)["pages"] and text.count("</untrusted_evidence>") == 1
     assert "hunter2" not in text
+
+
+REFUSALS = """import { Navigate, redirect } from "react-router-dom"
+export function Checkout({ basket, total }) {
+  const theme = localStorage.getItem("theme")
+  if (total === 1) refresh()
+  if (!basket) return <Navigate to="/basket"/>
+  return <p>{total}</p>
+}
+export async function serve(req, res) {
+  if (req.method !== "POST") return res.writeHead(405).end()
+  if (req.ready) return res.status(200).end()
+  if (req.kind) { if (!req.size) return res.status(400).json({}) }
+}
+export function middleware(request) {
+  if (!request.session && request.nextUrl.pathname === "/basket") return NextResponse.redirect("/signin")
+  if (url.pathname === "/basket" || url.pathname === "/checkout") return redirect("/a")
+  if (request.stale) return Response.json({}, { status: 409 })
+  if (request.busy) { log(); throw new Response("", { status: 503 }) }
+}
+"""
+
+
+def test_guards_that_refuse_or_redirect_rank_with_prerequisites(tmp_path: Path) -> None:
+    inventory = read(tmp_path, shop(tmp_path, REFUSALS), "web:Checkout.tsx")
+    every = [item for page in inventory.pages for item in page.obligations] + [*inventory.general]
+    kinds = {item.text: item.kind for item in every}
+    refused = {text for text, kind in kinds.items() if kind == "prerequisite" and text.startswith("checks")}
+    assert refused == {
+        "checks !basket",
+        'checks req.method !== "POST"',
+        "checks !req.size",
+        'checks !request.session && request.nextUrl.pathname === "/basket"',
+        'checks url.pathname === "/basket" || url.pathname === "/checkout"',
+        "checks request.stale",
+        "checks request.busy",
+    }, kinds
+    assert {"checks req.ready", "checks req.kind", "checks total === 1"} <= {
+        text for text, kind in kinds.items() if kind == "condition"
+    }
+
+
+def test_a_path_guard_sits_with_the_one_page_it_names(tmp_path: Path) -> None:
+    cfg = shop(tmp_path, REFUSALS)
+    (tmp_path / "web/Basket.tsx").write_text(
+        'import { Checkout } from "./Checkout"\nexport function Basket(){ return <Checkout/> }'
+    )
+    inventory = read(tmp_path, cfg, "web:Checkout.tsx")
+    homes = {item.text: page.route for page in inventory.pages for item in page.obligations}
+    general = {item.text for item in inventory.general}
+    assert homes['checks !request.session && request.nextUrl.pathname === "/basket"'] == "/basket", homes
+    assert any("||" in text for text in general)
+
+
+def test_packet_and_inventory_agree_on_what_a_page_needs_first(tmp_path: Path) -> None:
+    cfg = shop(tmp_path, REFUSALS)
+    items = listed(read(tmp_path, cfg))
+    packet = command(tmp_path, "context", "/checkout")
+    needs = next(line for line in packet.splitlines() if line.startswith("/checkout gated by"))
+    assert items["checks !basket"].kind == "prerequisite" and "checks !basket" in needs
+    assert items["storage_key theme"].kind == "prerequisite" and "/checkout reads theme" in packet
+
+
+def test_control_states_outlast_other_conditions_at_the_limit(tmp_path: Path) -> None:
+    source = """import { Panel } from "./Panel"
+export function Checkout({ basket, busy }) {
+  if (basket.size === 3) refresh()
+  return <>{basket && <Panel/>}<button disabled={busy}>Pay now</button></>
+}
+"""
+    cfg = shop(tmp_path, source)
+    earlier = sum(item.kind not in ("condition", "display") for item in listed(read(tmp_path, cfg)).values())
+    cut = listed(read(tmp_path, cfg, limits=InventoryLimits(obligations=earlier + 1)))
+    kept = [text for text, item in cut.items() if item.kind == "condition"]
+    assert kept == ["button (Pay now) disabled if busy"]
