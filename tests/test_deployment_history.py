@@ -655,3 +655,69 @@ def test_an_ordinary_config_batch_binds_target_and_checks_decision_revision(env:
     _, saved = msgspec.json.decode(line, type=tuple[str, Batch])
     assert saved.batch == token
     assert saved.environment == SITE and saved.revision_source == "config"
+
+
+def test_rollback_and_rechecking_under_original_failure_conditions(env: ReportEnv) -> None:
+    begin(env, DeploymentHistory(), "VERIFY FIX", "web", "api")
+    web = part("web", "a", source="user", correction="ABC-12")
+    api = part("api", "A", source="user", correction="ABC-12")
+    original = Rollout("resume", (web, api))
+    revised = Rollout("change", (web, msgspec.structs.replace(api, revision="B")))
+    record_event("trial", original, env=env)
+    decide(env, deployment_fix="ABC-12")
+    observe(env, "a", "contradiction")
+    decide(env, attempt=2, deployment_fix="ABC-12")
+    observe(env, "a", attempt=2)
+    assert "Ticket verdict FAIL" in text(env)
+    record_event("trial", revised, env=env)
+    decide(env, attempt=3, conditions="Dispatcher", deployment_fix="ABC-12")
+    observe(env, "a", attempt=3)
+    assert "## C1 BLOCKED" in text(env)
+    decide(env, attempt=4, deployment_fix="ABC-12")
+    observe(env, "a", attempt=4)
+    report = text(env)
+    assert "Ticket verdict PASS" in report
+    assert "C1 Attempt 1 · web=a,api=A · FAIL" in report and "C1 Attempt 4 · web=a,api=B · PASS" in report
+    record_event("trial", original, env=env)
+    assert "Ticket verdict FAIL" in text(env)
+    record_event("trial", revised, env=env)
+    assert "## C1 BLOCKED" in text(env)
+
+
+def test_unchanged_correction_component_cannot_clear_a_failure(env: ReportEnv) -> None:
+    case = Case(
+        "C1",
+        "VERIFY FIX",
+        ["Show tax"],
+        ["/orders"],
+        [],
+        dependencies=("web", "api"),
+        fix_components=("api",),
+    )
+    record_event("trial", Start("test", "ABC-12", case.criteria, case.pages, [case], ["C1"]), env=env)
+    for attempt, (web, api) in enumerate((("a", "A"), ("b", "A"), ("b", "B")), 1):
+        components = (
+            part("web", web, source="visible"),
+            part("api", api, source="user", correction="ABC-12"),
+        )
+        record_event("trial", Rollout("change", components), env=env)
+        decide(env, attempt=attempt, deployment_fix="ABC-12")
+        observe(env, web, "contradiction" if attempt == 1 else "match", attempt)
+        assert ("Ticket verdict PASS" in text(env)) == (api == "B")
+
+
+def test_partial_rollout_requires_a_new_decision_after_confirmation(env: ReportEnv) -> None:
+    begin(env, DeploymentHistory(), "UNCONFIRMED", "web", "api")
+    web = part("web", "ui", source="user", correction="ABC-12")
+    api = part("api", "B", source="user", correction="ABC-12")
+    record_event("trial", Rollout("resume", (web,)), env=env)
+    decide(env, confirmed_intent="VERIFY FIX", deployment_fix="ABC-12")
+    batch = Batch("C1", 1, "ui", "item1")
+    with pytest.raises(SettingsError, match="dependency is missing"):
+        record_event("trial", batch, env=env)
+    record_event("trial", Rollout("resume", (web, api)), env=env)
+    with pytest.raises(SettingsError, match="decision"):
+        record_event("trial", batch, env=env)
+    decide(env, attempt=2, confirmed_intent="VERIFY FIX", deployment_fix="ABC-12")
+    observe(env, "ui", attempt=2)
+    assert "Ticket verdict PASS" in text(env)

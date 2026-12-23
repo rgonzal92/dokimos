@@ -7,8 +7,9 @@ import pytest
 
 from dokimos.browser.shared.protocol import Reply
 from dokimos.core.models import Act, MacroStep, Outcome, Snapshot
-from dokimos.core.report import REPORT_FIELDS
+from dokimos.core.report import DEFAULT_ENV, REPORT_FIELDS
 from dokimos.surface.cli import main
+from recorded_checks import run_check
 
 
 @pytest.fixture(autouse=True)
@@ -41,8 +42,7 @@ def record(event: object, run: str = "trial") -> int:
 def test_recording_confirms_each_saved_kind_and_warns_about_blocked_revision(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    from dokimos.core.report import DEFAULT_ENV, load_run
-    from recorded_checks import run_check
+    from dokimos.core.report import load_run
 
     def saved(event: object, message: str) -> None:
         assert record(event) == 0
@@ -357,26 +357,23 @@ def issue(
     attempt: int = 1,
     run: str = "trial",
     expected: str = "Open visible",
+    revision: str = "abc",
+    **changes: object,
 ) -> str:
-    assert (
-        record(
-            dict(
-                kind="decision",
-                case=case,
-                attempt=attempt,
-                note="Viewer confirmed",
-                authorized=True,
-                verified=True,
-                source="User",
-                rule="Current",
-                expected=expected,
-            ),
-            run,
-        )
-        == 0
+    key = dict(case=case, attempt=attempt)
+    decision = dict(
+        kind="decision",
+        **key,
+        note="Viewer confirmed",
+        authorized=True,
+        verified=True,
+        source="User",
+        rule="Current",
+        expected=expected,
     )
+    assert record(decision | changes, run) == 0
     capsys.readouterr()
-    assert record(dict(kind="batch", case=case, attempt=attempt, revision="abc", record="item1"), run) == 0
+    assert record(dict(kind="batch", **key, revision=revision, record="item1"), run) == 0
     return capsys.readouterr().out.strip()
 
 
@@ -417,14 +414,13 @@ def test_verify_fix_requires_deployment_before_action(
 
 
 def test_verify_fix_checks_the_current_target() -> None:
-    from dokimos.store import db
 
     Path(".dokimos/config.toml").write_text('[app]\nbase_url="https://app.example.test"\n')
     case = dict(id="C0", intent="VERIFY FIX", criteria=["AC1"], pages=["/items"], prerequisites=[])
     assert record(start() | dict(cases=[case], selected=["C0"], started_ms=0)) == 0
     deployment = dict(
         source="user",
-        observed_ms=db.now_ms(),
+        observed_ms=DEFAULT_ENV.now_ms(),
         component="web",
         environment="https://app.example.test",
         correction="TEST-1",
@@ -780,3 +776,471 @@ def test_report_opening_refuses_invalid_configured_revision(capsys: pytest.Captu
     result = capsys.readouterr()
     assert "app.revision" in result.err and "private-token" not in result.err
     assert not Path(".dokimos/runs/trial/report.jsonl").exists()
+
+
+@pytest.mark.parametrize("intent", ["VERIFY FIX", "UNCONFIRMED"])
+def test_grade_fix_evidence_and_preserve_older_reports(
+    capsys: pytest.CaptureFixture[str], intent: str
+) -> None:
+
+    Path(".dokimos/config.toml").write_text('[app]\nbase_url="https://app.example.test"\n')
+    run = "verify-" + intent.split()[0]
+    case = dict(id="C0", intent=intent, criteria=["AC1"], pages=["/items"], prerequisites=[])
+    assert record(start() | dict(cases=[case], selected=["C0"]), run) == 0
+    proof = dict(
+        source="visible",
+        observed_ms=DEFAULT_ENV.now_ms(),
+        environment=DEFAULT_ENV.target(),
+        component="web",
+        revision="abc",
+        correction="TEST-1",
+    )
+    key = dict(case="C0", attempt=1)
+    token = issue(
+        capsys,
+        run=run,
+        confirmed_intent="VERIFY FIX" if intent == "UNCONFIRMED" else None,
+        deployment_fix="TEST-1",
+        deployment=proof,
+    )
+    run_check(token, "C0", "/items", DEFAULT_ENV)
+    claim = dict(
+        kind="assessment", **key, batch=token, actual="Open visible", conclusion="match", decisive=True
+    )
+    assert record(claim, run) == 0
+    assert main(argv=["report", run]) == 0
+    assert "Ticket verdict PASS" in capsys.readouterr().out
+
+    journal = Path(".dokimos/runs", run, "report.jsonl")
+    without_proof = re.sub(r',"deployment":\{[^}]+\}', "", journal.read_text())
+    without_proof = re.sub(r',"environment":"[^"]+"', "", without_proof)
+    journal.write_text(without_proof)
+    assert main(argv=["report", run]) == 0
+    assert "Ticket verdict BLOCKED" in capsys.readouterr().out
+    journal.write_text(re.sub(r',"started_ms":\d+', "", without_proof))
+    for _ in range(2):
+        assert main(argv=["report", run]) == 0
+        assert "Ticket verdict PASS" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("command", ["run", "test", "bug-hunt"])
+def test_graded_scope(capsys: pytest.CaptureFixture[str], command: str) -> None:
+
+    Path(".dokimos/config.toml").write_text('[app]\nbase_url="https://app.example.test"\n')
+    assert record(start(command), command) == 0
+
+    revision, fix = "abc", ""
+    deployment: dict[str, object] | None = None
+
+    def check(case: str, attempt: int, contradiction: bool = False) -> None:
+        key = dict(case=case, attempt=attempt)
+        token = issue(
+            capsys,
+            case,
+            attempt=attempt,
+            run=command,
+            revision=revision,
+            deployment_fix=fix,
+            deployment=deployment,
+            conditions="Viewer in Sample Agency",
+            checkpoint="Items",
+        )
+        run_check(token, case, "/items", DEFAULT_ENV, error="check_failed" if contradiction else None)
+        claim = dict(
+            kind="assessment",
+            **key,
+            batch=token,
+            actual="Open missing" if contradiction else "Open visible",
+            conclusion="contradiction" if contradiction else "match",
+            decisive=True,
+        )
+        assert record(claim, command) == 0
+
+    check("C0", 1)
+    check("C1", 1)
+    assert main(argv=["report", command]) == 0
+    text = capsys.readouterr().out
+    if command == "test":
+        assert "Ticket verdict BLOCKED" in text and "PASS 2 · FAIL 0 · BLOCKED 18" in text
+    elif command == "run":
+        assert "Not reassessed" in text and text.count("Not rerun") == 18 and "Execution Scope PASS" in text
+    else:
+        assert "No confirmed defects found" in text
+    check("C1", 2, True)
+    check("C1", 3)
+    capsys.readouterr()
+    assert main(argv=["report", command]) == 0
+    report = capsys.readouterr().out
+    assert "PASS 1 · FAIL 1" in report
+    assert {
+        "test": "Ticket verdict FAIL",
+        "run": "Execution Scope FAIL",
+        "bug-hunt": "Confirmed defects found",
+    }[command] in report
+    assert main(argv=["report", command]) == 0
+    assert capsys.readouterr().out == report
+    revision = "next"
+    check("C1", 4)
+    assert main(argv=["report", command]) == 0
+    text = capsys.readouterr().out
+    assert "PASS 0" in text
+    fix = "Release linked to corrected control"
+    check("C1", 5)
+    assert main(argv=["report", command]) == 0
+    note_only = capsys.readouterr().out
+    journal = Path(".dokimos/runs", command, "report.jsonl")
+    original = journal.read_text()
+    journal.write_text(re.sub(r',"started_ms":\d+', "", original))
+    assert main(argv=["report", command]) == 0
+    assert "PASS 1 · FAIL 0" in capsys.readouterr().out
+    journal.write_text(original)
+    fix = "TEST-1"
+    deployment = dict(
+        source="user",
+        observed_ms=DEFAULT_ENV.now_ms(),
+        environment=DEFAULT_ENV.target(),
+        component="web",
+        revision=revision,
+        correction=fix,
+    )
+    check("C1", 6)
+    assert main(argv=["report", command]) == 0
+    assert "PASS 1 · FAIL 0" in capsys.readouterr().out
+    assert "PASS 0" in note_only
+
+
+@pytest.mark.parametrize("revision,decisive", [("unknown", True), ("abc", False)])
+def test_inconclusive_proof(capsys: pytest.CaptureFixture[str], revision: str, decisive: bool) -> None:
+
+    run = "proof-" + revision
+    assert record(start(), run) == 0
+    key = dict(case="C0", attempt=1)
+    token = issue(capsys, run=run, revision=revision)
+    run_check(token, "C0", "/items", DEFAULT_ENV)
+    claim = dict(
+        kind="assessment", **key, batch=token, actual="Open visible", conclusion="match", decisive=decisive
+    )
+    assert record(claim | dict(case="C1"), run) == 1
+    assert record(claim, run) == 0
+    assert main(argv=["report", run]) == 0
+    assert "## C0 BLOCKED" in capsys.readouterr().out
+
+
+def test_shared_finding(capsys: pytest.CaptureFixture[str]) -> None:
+
+    ids = [f"C{i}" for i in range(7)]
+    assert record(start("run") | {"selected": ids}, "shared") == 0
+    for case in ids:
+        key = dict(case=case, attempt=1)
+        expected = "Open hidden" if case in ids[:5] else "Open visible"
+        token = issue(capsys, case, run="shared", expected=expected)
+        run_check(token, case, "/items", DEFAULT_ENV)
+        claim = dict(
+            kind="assessment",
+            **key,
+            batch=token,
+            actual="Open visible",
+            conclusion="contradiction",
+            decisive=True,
+            finding="1234567890abcdef",
+        )
+        assert record(claim, "shared") == 1
+        claim.update(match_basis="Same control, same rule")
+        assert record(claim | dict(cause="Invoice change"), "shared") == 1
+        if case == "C5":
+            claim.update(conclusion="match", relevance="unrelated", exclusion="Alerts outside AC1")
+        elif case == "C6":
+            claim.update(conclusion="match", relevance="unknown")
+        assert record(claim, "shared") == 0
+    assert main(argv=["report", "shared"]) == 0
+    report = capsys.readouterr().out
+    assert "FAIL 5" in report
+    assert report.count("Finding 1234567890abcdef · C0, C1, C2, C3, C4") == 1
+    assert report.count(".png") == 7
+    assert "Exclusion C5 1234567890abcdef · Alerts outside AC1" in report
+    assert "## C5 PASS" in report and "## C6 BLOCKED" in report
+
+
+@pytest.mark.parametrize("changed", ["", "revision", "checkpoint", "conditions", "expected"])
+def test_later_confirmation(capsys: pytest.CaptureFixture[str], changed: str) -> None:
+    Path(".dokimos/config.toml").write_text('[app]\nbase_url="https://app.example.test"\n')
+
+    run = "suggest" + changed
+    assert record(start("run"), run) == 0
+    key = dict(case="C0", attempt=1)
+    context = dict(revision="abc", checkpoint="Items", conditions="Viewer", expected="Open visible")
+    decision = dict(
+        kind="decision",
+        **key,
+        note="Open Items",
+        rule="Suggestion",
+        source="Design example",
+        authorized=True,
+        verified=True,
+        **context,
+    )
+    assert record(decision, run) == 0
+    capsys.readouterr()
+    assert record(dict(kind="batch", **key, revision="abc", record="item"), run) == 0
+    token = capsys.readouterr().out.strip()
+    run_check(token, "C0", "/items", DEFAULT_ENV)
+    assert record(dict(kind="decision", case="C1", attempt=1, note="Waiting"), run) == 0
+    if changed:
+        context[changed] = "different"
+    claim = dict(
+        kind="assessment",
+        **key,
+        batch=token,
+        actual="Open visible",
+        conclusion="match",
+        decisive=True,
+        confirmation=context,
+    )
+    assert record(claim, run) == 0
+    assert main(argv=["report", run]) == 0
+    assert ("## C0 BLOCKED" if changed else "## C0 PASS") in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("extra_page", [True, False])
+@pytest.mark.parametrize(
+    "command,passed,blocked",
+    [
+        ("test", "Ticket verdict PASS", "Ticket verdict BLOCKED"),
+        ("run", "Execution Scope PASS", "Execution Scope BLOCKED"),
+        ("bug-hunt", "No confirmed defects found", "Exploration blocked"),
+    ],
+)
+def test_resolution(
+    capsys: pytest.CaptureFixture[str],
+    extra_page: bool,
+    command: str,
+    passed: str,
+    blocked: str,
+) -> None:
+
+    run = "trial"
+
+    case = dict(id="C0", intent="UNCONFIRMED", criteria=["AC1"], pages=["/items"], prerequisites=[])
+    scope = start(command) | dict(cases=[case], selected=["C0"], questions=["Goal?"], gaps=["Which?"])
+    if extra_page:
+        scope.update(pages=["/items", "AC1"])
+    assert record(scope) == 0
+    key = dict(case="C0", attempt=1)
+    token = issue(capsys, confirmed_intent="CHECK BEHAVIOR", expected="Open")
+    run_check(token, "C0", "/items", DEFAULT_ENV)
+    claim = dict(
+        kind="assessment",
+        **key,
+        batch=token,
+        actual="Open",
+        decisive=True,
+        conclusion="match",
+        incidentals=["Alert unrelated per AC1"],
+    )
+    assert record(claim) == 0
+    assert main(argv=["report", run]) == 0
+    text = capsys.readouterr().out
+    assert blocked in text and "## C0 PASS" in text and "Alert unrelated" in text
+    answer = dict(
+        kind="review", source="user", reference="Check Open under AC1", evidence="User confirmed AC1"
+    )
+    assert record(answer | dict(item="q1", resolved=["Goal?"])) == 0
+    assert record(answer | dict(item="g1", resolved=["Which?"])) == 0
+    assert main(argv=["report", run]) == 0
+    text = capsys.readouterr().out
+    assert (passed in text) != (extra_page and command == "test")
+    entry = re.findall(r"Entry (\d+)", text)[-1]
+    assert (
+        record(
+            dict(
+                kind="review",
+                source="correction",
+                reference=f"{run}:{entry}",
+                item="g1",
+                evidence="Wrong answer",
+            )
+        )
+        == 0
+    )
+    assert main(argv=["report", run]) == 0
+    assert blocked in capsys.readouterr().out
+    assert record(answer | dict(item="g1", resolved=["Which?"], after=int(entry) + 1)) == 0
+    assert record(dict(kind="review", reset_id="1234567890abcdef", counts={"unassigned_http": 1})) == 0
+    assert main(argv=["report", run]) == 0
+    text = capsys.readouterr().out
+    assert blocked in text and "## C0 PASS" in text
+
+
+def test_read_only_prerequisite(capsys: pytest.CaptureFixture[str]) -> None:
+
+    run = "prereq"
+    assert record(start(), run) == 0
+    key = dict(case="C0", attempt=1)
+    decision = dict(
+        kind="decision",
+        **key,
+        note="Check role",
+        rule="Prerequisite",
+        source="Plan",
+        expected="Viewer",
+        verified=False,
+    )
+    assert record(decision, run) == 0
+    batch = dict(kind="batch", **key, revision="abc", record="session")
+    assert record(batch, run) == 1
+    assert record(decision | dict(attempt=2, authorized=True), run) == 0
+    capsys.readouterr()
+    assert record(batch | dict(attempt=2), run) == 0
+    token = capsys.readouterr().out.strip()
+    run_check(token, "C0", "/items", DEFAULT_ENV)
+    assert (
+        record(
+            dict(
+                kind="assessment",
+                case="C0",
+                attempt=2,
+                batch=token,
+                actual="Viewer",
+                conclusion="match",
+                decisive=True,
+            ),
+            run,
+        )
+        == 0
+    )
+    assert main(argv=["report", run]) == 0
+    assert "## C0 BLOCKED" in capsys.readouterr().out
+    assert record(decision | dict(attempt=3, rule="Current", authorized=True, verified=True), run) == 0
+    assert record(batch | dict(attempt=3), run) == 0
+
+
+@pytest.mark.parametrize("command", ["run", "test", "bug-hunt"])
+def test_advisory_scope(capsys: pytest.CaptureFixture[str], command: str) -> None:
+
+    case = dict(id="C0", intent="CHECK BEHAVIOR", criteria=["Spindle"], pages=["/loom"], prerequisites=[])
+    scope = start(command) | dict(criteria=["Spindle"], pages=["/loom"], cases=[case], selected=["C0"])
+    notes = ["Spare links omitted", "Thread tests unknown", "Shared banner on /skein"]
+    scope.update(gaps=notes, advisories={"g1": "mapping", "g2": "automation", "g3": "lead"})
+    assert record(scope) == 0
+    token = issue(capsys, expected="Spindle visible")
+    result = run_check(token, "C0", "/loom", DEFAULT_ENV)
+    assert result.screenshot
+    claim = dict(kind="assessment", case="C0", attempt=1, actual="Spindle visible", batch=token)
+    assert record(claim | dict(decisive=True, conclusion="match")) == 0
+    assert main(argv=["report", "trial"]) == 0
+    text = capsys.readouterr().out
+    assert "## C0 PASS" in text and "Advisories" in text and all(note in text for note in notes)
+    assert "Open items" not in text and "Questions and Gaps" not in text and "uncovered" not in text
+    assert {
+        "run": "Execution Scope PASS",
+        "test": "Ticket verdict PASS",
+        "bug-hunt": "Hunt Result No confirmed defects found",
+    }[command] in text
+    DEFAULT_ENV.image(result.screenshot).unlink()
+    assert main(argv=["report", "trial"]) == 0
+    assert "## C0 BLOCKED" in capsys.readouterr().out
+
+
+def test_confirm_display_only(capsys: pytest.CaptureFixture[str]) -> None:
+
+    display, saved = "Spindle label unknown", "Persisted spindle setting unknown"
+    scope = start("run") | dict(selected=["C0"], gaps=["Unlinked thread", display, saved])
+    scope.update(advisories={"g1": "lead"}, observations={"g2": "C0"}, requirements={"g3": "C0"})
+    assert record(scope) == 0
+    token = issue(capsys, expected="Spindle visible")
+    run_check(token, "C0", "/items", DEFAULT_ENV)
+    claim = dict(kind="assessment", case="C0", attempt=1, actual="Spindle visible", batch=token)
+    assert record(claim | dict(decisive=True, conclusion="match")) == 0
+    review = dict(kind="review", source="observation", reference=token, evidence=claim["actual"])
+    assert record(review | dict(item="g3", resolved=[saved])) == 1
+    for field in ("reference", "evidence"):
+        assert record(review | dict(item="g2", resolved=[display]) | {field: "private-frost"}) == 1
+        error = capsys.readouterr().err
+        assert "review." + field in error and "private-frost" not in error
+    assert record(review | dict(item="g2", resolved=[display])) == 0
+    assert main(argv=["report", "trial"]) == 0
+    text = capsys.readouterr().out
+    assert "## C0 PASS" in text and "Execution Scope BLOCKED" in text
+    assert f'"Questions and Gaps":["{saved}"]' in text and "Unlinked thread" in text
+
+
+@pytest.mark.parametrize(
+    ("revision", "source", "status"),
+    [("9.9.9", "user", "PASS"), ("pending", "declared", "BLOCKED"), ("frost", "unknown", "BLOCKED")],
+)
+def test_frost_revision(capsys: pytest.CaptureFixture[str], revision: str, source: str, status: str) -> None:
+    from dokimos.surface.context_packet import _fit_rules
+    from test_stopping import decision
+
+    notice = _fit_rules([f"Frost guard {i}" for i in range(120)], 680)[-1]
+    assert record(start("run") | dict(gaps=[notice] if notice.startswith("Gap:") else [])) == 0
+    for case in ("C0", "C1"):
+        assert record(decision(case) | dict(note="User confirmed the current release")) == 0
+        capsys.readouterr()
+        assert (
+            record(
+                dict(
+                    kind="batch",
+                    case=case,
+                    attempt=1,
+                    revision=revision,
+                    revision_source=source,
+                    record="frost",
+                )
+            )
+            == 0
+        )
+        token = capsys.readouterr().out.strip()
+        run_check(token, case, "/items", DEFAULT_ENV)
+        assert (
+            record(
+                dict(
+                    kind="assessment",
+                    case=case,
+                    attempt=1,
+                    batch=token,
+                    actual="Open visible",
+                    conclusion="match",
+                    decisive=True,
+                )
+            )
+            == 0
+        )
+    assert main(argv=["report", "trial"]) == 0
+    text = capsys.readouterr().out
+    assert f"Execution Scope {status}" in text
+    assert text.count("Application revision unknown") == int(status == "BLOCKED")
+    label = "user-confirmed" if status == "PASS" else "unknown"
+    assert all(
+        label in line
+        for line in text.splitlines()
+        if line.startswith(("## C0 ", "## C1 ", "Execution Scope"))
+    )
+
+
+def test_ungraded_prerequisite_does_not_revise_completed_work(capsys: pytest.CaptureFixture[str]) -> None:
+    assert record(start("run")) == 0
+    token = issue(capsys)
+    run_check(token, "C0", "/items", DEFAULT_ENV)
+    assert (
+        record(
+            dict(
+                kind="assessment",
+                case="C0",
+                attempt=1,
+                batch=token,
+                actual="Visible",
+                conclusion="match",
+                decisive=True,
+            )
+        )
+        == 0
+    )
+    pending = issue(capsys, "C1", revision="pending", rule="Prerequisite", verified=False)
+    run_check(pending, "C1", "/items", DEFAULT_ENV)
+    assert main(argv=["report", "trial"]) == 0
+    assert "PASS 1 · FAIL 0 · BLOCKED 1" in capsys.readouterr().out
+    journal = Path(".dokimos/runs/trial/report.jsonl")
+    journal.write_text(re.sub(r',"started_ms":\d+', "", journal.read_text()))
+    assert main(argv=["report", "trial"]) == 0
+    assert "PASS 0 · FAIL 0 · BLOCKED 2" in capsys.readouterr().out

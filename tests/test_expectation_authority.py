@@ -32,6 +32,7 @@ from dokimos.core.report import (
     Start,
     Visit,
     execute_batch,
+    load_run,
     read_report,
     record_event,
     record_group,
@@ -122,7 +123,7 @@ def refuse(env: ReportEnv, event: Input, authority: ExpectationAuthority, messag
     assert saved(env) == before
 
 
-def observe(env: ReportEnv, kind: str, http: int = 0) -> str:
+def observe(env: ReportEnv, kind: str, http: int = 0, *, image: bool = True) -> str:
     """Record an approved decision and its browser check, then return the batch ID."""
     record_event("trial", decision(kind), authority=APPROVED[kind], env=env)
     issued = record_event("trial", batch(), authority=APPROVED[kind], env=env).batch
@@ -130,7 +131,7 @@ def observe(env: ReportEnv, kind: str, http: int = 0) -> str:
     seen = StepResult(True, 1, SITE + "/orders", matched_route="/orders", evidence=counts)
 
     async def attempt(_: AttemptRequest) -> AttemptOutcome:
-        return AttemptOutcome(seen, capture=ScreenshotCapture(b"\x89PNG\r\n\x1a\n"))
+        return AttemptOutcome(seen, capture=ScreenshotCapture(b"\x89PNG\r\n\x1a\n") if image else None)
 
     act = Act([MacroStep("check", "css:h1", "visible")], issued)
     asyncio.run(execute_batch(act, attempt, validate=lambda _: None, env=env))
@@ -414,3 +415,55 @@ def test_a_rule_from_a_later_attempt_cannot_explain_earlier_activity(env: Report
     record_event("trial", decision("jira", attempt=2), authority=APPROVED["jira"], env=env)
     answer = Review([item], evidence=RULE, source="rule", reference=CITED)
     refuse(env, answer, APPROVED["jira"], "this activity and attempt")
+
+
+@pytest.mark.parametrize(
+    ("target", "reads", "error", "supported"),
+    [
+        ("Interact", 1, None, False),
+        ("Withhold", 1, None, False),
+        ("Withhold", 2, "No match", False),
+        ("Withhold", 2, None, True),
+    ],
+)
+def test_general_evidence_requires_the_action_or_two_clean_reads(
+    env: ReportEnv, target: str, reads: int, error: str | None, supported: bool
+) -> None:
+    begin(env, "general")
+    issued = observe(env, "general")
+    run = load_run("trial", env=env)
+    seen = run.observations("C1")[0]
+    proof = [msgspec.structs.replace(seen, screenshot=f"{i}.png", error=error) for i in range(reads)]
+    assessment = claim("general", issued)
+    if target == "Withhold":
+        assessment = msgspec.structs.replace(
+            assessment, conclusion="contradiction", explanation="Raw exception visible twice"
+        )
+    case = msgspec.structs.replace(run.start.cases[0], criteria=[target])
+    assert assessment.supports(case, decision("general", expected=target), proof) is supported
+
+
+@pytest.mark.parametrize("image", [False, True], ids=["missing-image", "revoked-grant"])
+def test_render_requires_an_image_and_a_current_grant(env: ReportEnv, image: bool) -> None:
+    begin(env, "general")
+    asked = claim("general", observe(env, "general", image=image))
+    record_event("trial", asked, authority=general() if image else APPROVED["general"], env=env)
+    report = read_report("trial", env=env).text
+    assert "## C1 BLOCKED" in report
+    if image:
+        assert QA_GAP in str(saved(env)[-1]["actual"])
+
+
+def test_interaction_needs_a_change_and_persistence_needs_reopening(env: ReportEnv) -> None:
+    begin(env, "general")
+    assessment = claim("general", observe(env, "general"))
+    run = load_run("trial", env=env)
+    case = run.start.cases[0]
+    seen = run.observations("C1")[0]
+    click = msgspec.structs.replace(seen, began=msgspec.structs.replace(seen.began, ops=["click"]))
+    reopen = msgspec.structs.replace(seen, began=msgspec.structs.replace(seen.began, ops=["goto"]))
+    proof = [seen, click, seen]
+    assert assessment.supports(case, decision("general", expected="Interact"), proof)
+    persist = decision("general", expected="Persist")
+    assert not assessment.supports(case, persist, proof)
+    assert assessment.supports(case, persist, [*proof, reopen, seen])
