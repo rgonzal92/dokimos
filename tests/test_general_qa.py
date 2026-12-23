@@ -449,6 +449,7 @@ async def test_single_authorized_change(
         if target == "Persist":
             key["attempt"] += 1
             assert record(event | key) == 0
+            capsys.readouterr()
             assert record(dict(kind="batch", **key, revision="v1", record="sample")) == 0
             replay = await client.tool(
                 "browser_act",

@@ -104,7 +104,7 @@ export function Subscribe({ plan, editing, region }: { plan: Plan, editing: bool
     if (parseDiscount(value) === null) return setError("Enter a discount from 0 to 40.")
     setDiscount(value)
   }
-  return <form onSubmit={form.handleSubmit(subscribe)}>
+  return <form onSubmit={form.handleSubmit(values => subscribe(values))}>
     <h1>Subscribe</h1>
     <input name="discount" onChange={event => apply(event.target.value)}/>
     <input name="purchaseOrder" required={plan === Plan.Business}/>
@@ -147,6 +147,8 @@ public class SubscriptionsController : ControllerBase {
 """,
     },
     """Validate new subscriptions on the Subscribe page
+
+Page: /subscribe.
 
 Acceptance Criteria:
 1. A plan code has three capital letters, a dash and four digits.
@@ -226,6 +228,8 @@ public class LimitRequest { public int Limit { get; set; } }
     },
     """Recover from a failed device limit save
 
+Pages: /devices and /devices/:id.
+
 Acceptance Criteria:
 1. When the Device limit cannot be saved, show "Could not save the limit. Try again."
 2. When another person changed it first, ask the user to reload.
@@ -261,6 +265,8 @@ export const routes = <>
 """,
     },
     """Cancel booking online
+
+Page: /bookings/cancel.
 
 Acceptance Criteria:
 1. A traveller can cancel up to 48 hours before departure.

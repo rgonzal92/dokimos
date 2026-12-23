@@ -33,15 +33,22 @@ def _literal_routes(
     return []
 
 
+def _declared_matches(conn: sqlite3.Connection, paths: tuple[str, ...], ignore_case: bool) -> list[str]:
+    """Prefer an exact saved Page to a declaration from a different spelling."""
+    for path in paths:
+        if found := _literal_routes(conn, path, declarations=True, ignore_case=ignore_case):
+            if path not in found and _literal_routes(conn, path, declarations=False, ignore_case=False):
+                return [path]
+            return found
+    return []
+
+
 def mapped_route(conn: sqlite3.Connection, url: str, *, ignore_case: bool = False) -> str | None:
     """Prefer a literal declaration. Decline ambiguous pattern matches."""
     path = declared_page_route(urlsplit(url).path)
     written = declared_page_route(url) if url.startswith("/") and "?" in url else path
-    for literal in dict.fromkeys((written, path)):
-        if found := _literal_routes(conn, literal, declarations=True, ignore_case=ignore_case):
-            if literal not in found and _literal_routes(conn, literal, declarations=False, ignore_case=False):
-                return literal
-            return found[0] if len(found) == 1 else None
+    if found := _declared_matches(conn, tuple(dict.fromkeys((written, path))), ignore_case):
+        return found[0] if len(found) == 1 else None
     parts = path.casefold().split("/") if ignore_case else path.split("/")
     patterns = """
         SELECT DISTINCT route_pattern FROM pages JOIN page_nodes USING(page_id)
