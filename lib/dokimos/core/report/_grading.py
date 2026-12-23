@@ -143,7 +143,7 @@ class Grading:
 
     def _conditions_met(self, case: Case, attempt: AssessedRecord) -> bool:
         if self.state.start.scoped and any(
-            not self.state.current_reviews(f"{kind} in {o.began.binding.batch}")
+            not self.state.has_review(f"{kind} in {o.began.binding.batch}")
             for o in attempt.proof
             for kind in o.activity() - BACKGROUND
         ):

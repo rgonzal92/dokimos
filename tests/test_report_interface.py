@@ -227,6 +227,17 @@ def test_a_later_sample_leaves_earlier_case_evidence_unchanged(env: ReportEnv) -
         assert saved == before and saved.digest(env) == before.digest(env)
 
 
+def test_historical_evidence_survives_changes_to_a_returned_list(env: ReportEnv) -> None:
+    install(env, opened("C1"), *checked("C1", 1, "0" * 12))
+    run = load_run("trial", env=env)
+    batch = f"b.{'0' * 12}.trial"
+    first = run.assessed(batch, current=False)
+    digest = first.digest(env)
+    first.proof.clear()
+    again = run.assessed(batch, current=False)
+    assert again.verdict == "PASS" and again.digest(env) == digest
+
+
 @pytest.mark.parametrize(
     "review",
     [
