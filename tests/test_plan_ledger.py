@@ -577,6 +577,20 @@ def test_an_existing_candidate_note_keeps_its_original_scope(advisory: str) -> N
     assert start.advisories.get(f"g{start.gaps.index(text) + 1}", "") == advisory
 
 
+def test_candidate_case_ids_that_differ_by_case_can_share_a_report_note() -> None:
+    first = case("C2", STEP.id, status="UNCONFIRMED", pages=["/one"])
+    second = first | {"id": "c2", "pages": ["/two"]}
+    ledger, _ = save(
+        seeded(STEP),
+        obligations=[{"id": "AC1", "text": "Checkout is shown", "origin": "jira"}],
+        cases=[case("C1", "AC1", pages=["/checkout"]), first, second],
+        final=True,
+    )
+    batch = picked(ledger, command="test")
+    assert len(batch.start.advisories) == 1
+    assert {"C2", "c2"} <= {item.id for item in batch.ledger.cases}
+
+
 def test_smoke_never_drops_a_critical_case() -> None:
     assert len(picked(planned(9, priority="P0"), mode="smoke").selected) == 9
     assert len(picked(planned(9), mode="smoke").selected) == 7

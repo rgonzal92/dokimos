@@ -177,7 +177,11 @@ def _start(
     reserved = criteria + pages + questions + [gap.text for gap in gaps]
     reserved.extend(item for case in cases for item in case.prerequisites)
     seen = {tuple(text.casefold().split()) for text in reserved}
-    gaps.extend(lead for lead in leads if tuple(lead.text.casefold().split()) not in seen)
+    for lead in leads:
+        words = tuple(lead.text.casefold().split())
+        if words not in seen:
+            seen.add(words)
+            gaps.append(lead)
     excluded = [r for r in ledger.obligations if r.disposition == "excluded" and r.origin != "map"]
     return Start(
         request.command,
