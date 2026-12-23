@@ -37,7 +37,11 @@ fill in the template's Source line:
 6. Search the skills and tool descriptions for a rule behind the agent's
    action. If a guide told the agent to do it, cite the guide as part of the
    cause.
-7. Follow the aftermath. Note when the refusal also locks a record, ends an
+7. Trace the full chain from the state mutator through the error site and into
+   post-error capture and rendering. Check sibling lookup paths that share or
+   duplicate the rule. Read `docs/adr/` and `GLOSSARY.md` before proposing fixes.
+   Record conflicts and required amendments under **ADR check**.
+   Follow the aftermath. Note when the refusal also locks a record, ends an
    Attempt or forces a restart, and cite the code that does it.
 8. Search for other callers of the faulty code. Look for one shared cause
    behind several symptoms and report those as one issue with each symptom.
@@ -56,7 +60,7 @@ step 3 is ruled out or kept.
 - **Intended behavior**: the source or a guide requires it on purpose. Cite
   the rule and say what confused the agent.
 
-You read the source and ran nothing. Say "traced" and never call it reproduced.
+The redacted audit provides stored evidence. You did not replay the issue. Say "traced" and never call it reproduced.
 
 ## Give the builder the evidence
 

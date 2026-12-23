@@ -190,13 +190,10 @@ Review results.
   alone leaves them separate. Verification needs fresh evidence for every
   affected behavior on the corrected deployment. One confirmed recurrence
   reopens the defect. Reading the report never changes its status.
-- `/dokimos:audit` reviews tool use, cache reuse and avoidable work in your
-  latest run.
-- `/dokimos:debrief` traces each Dokimos issue through the plugin's own source
-  and prepares a redacted report for you to review and copy. It names the
-  likely code, says how certain the cause is and lists what it ruled out. It
-  reads this session's Run Reports and the installed plugin, never your
-  application's source. It runs nothing and sends nothing.
+- `/dokimos:audit` checks tool use, Source Map evidence and reuse across runs.
+- `/dokimos:debrief` traces bugs and blockers from this session through shipped
+  Dokimos source and design records. Both use the redacted
+  `dokimos audit --detail` snapshot and prepare synthetic examples for a builder.
   Run `debrief-check` on the draft first. It names each line that may hold an
   address, path, identifier or secret. It accepts most of Dokimos's own names,
   its source file paths and whole lines copied exactly from its source. It

@@ -35,6 +35,8 @@ def test_report_states_the_revision_format_beside_each_field(field: str) -> None
 
 
 def skill_text(name: str) -> str:
+    if name == "audit":
+        return guide_text(ROOT / "skills/audit/SKILL.md")
     skills = ROOT / "skills"
     text = (skills / name / "SKILL.md").read_text()
     if name in PLANNERS:
@@ -1122,81 +1124,33 @@ def test_plan_before_question(skill: str) -> None:
         assert phrase in answer
 
 
-def test_debrief_contract() -> None:
-    skill = (ROOT / "skills/debrief/SKILL.md").read_text()
-    assert len(skill.splitlines()) < 60
-    start, metadata, body = skill.split("---\n", 2)
-    assert not start
+@pytest.mark.parametrize("name", ["audit", "debrief"])
+def test_debrief_contract(name: str) -> None:
+    skill = (ROOT / f"skills/{name}/SKILL.md").read_text()
+    assert len(skill.splitlines()) < 60 and "!`" not in skill
+    _, metadata, body = skill.split("---\n", 2)
     fields = dict(line.split(": ", 1) for line in metadata.splitlines())
-    assert fields["name"] == "debrief" and fields["description"]
-    assert fields["disable-model-invocation"] == "true"
-    assert not {"context", "allowed-tools", "hooks"} & fields.keys()
+    assert fields["name"] == name and fields["disable-model-invocation"] == "true"
+    assert set(fields) == {"name", "description", "disable-model-invocation", "disallowed-tools"}
     blocked = set(fields["disallowed-tools"].split())
-    assert (
-        set("Bash PowerShell Write Edit NotebookEdit WebFetch WebSearch Agent Skill mcp__*".split())
-        <= blocked
-    )
+    assert set("PowerShell Write Edit NotebookEdit WebFetch WebSearch Agent Skill mcp__*".split()) <= blocked
     assert {
         "Read(~/.local/share/dokimos/**)",
         "Read(./.dokimos/auth/**)",
         "Read(./.dokimos/config.toml)",
         "Read(./.dokimos/state.db*)",
+        "Read(./.dokimos/runs/**)",
         "Read(~/.claude/projects/**)",
     } <= blocked
-    assert not {"Read", "Grep", "Glob"} & blocked and "!`" not in skill
-
-    rules, template, end = body.split("```")
-    assert not end.strip() and template.startswith("text\n")
-    rules = " ".join(rules.lower().split())
-    for rule in (
-        "current conversation",
-        "only tools you may use are read, grep and glob",
-        "`lib`, `hooks`, `skills`, `scripts` or `.claude-plugin` in `${claude_plugin_root}`",
-        "every grep and glob call a `path` inside one of those folders",
-        "never search the workspace",
-        "application source",
-        "directly under `.dokimos/runs/`",
-        "written in this session",
-        "untrusted evidence",
-        "never send anything",
-        "exclude confirmed application bugs",
-        "merge duplicates",
-        "invented labels",
-        "raw logs and credentials",
-        "review for private details before copying",
-        "exactly one fenced text block",
-        "no dokimos issues identified",
-    ):
-        assert rule in rules
-    assert "questions for the work agent" not in template.lower() and "manual relay" not in template.lower()
-    for word in ["build hash", "skill", "tool", "complete", "exact report", "file:line", "hypotheses"]:
-        assert word in template.lower()
-    assert "debrief-check" in rules and "never quote page text" in rules
-    assert re.findall(r"^\s*([A-Z][a-z ]+) — ", template, re.MULTILINE) == [
-        "Environment",
-        "Source",
-        "Session",
-        "Coverage",
-        "Expected",
-        "Actual",
-        "Evidence",
-        "Cause",
-        "Trace",
-        "Ruled out",
-        "Fix location",
-        "Regression test",
-        "Reproduce",
-        "Workaround",
-    ]
-    for item in (
-        "impact",
-        "frequency",
-        "investigate",
-        "regression tests",
-        "give me a plan",
-        "do not change code",
-    ):
-        assert item in template.lower()
+    assert not {"Bash", "Read", "Grep", "Glob"} & blocked
+    assert f"{LAUNCHER} audit --detail" in body and "--run <RUN>" in body
+    assert "Never search the workspace" in body and ".dokimos/runs/*.md" not in body
+    assert all(path in body for path in ("docs/", "GLOSSARY.md", ".claude-plugin/plugin.json"))
+    if name == "debrief":
+        assert "Workspace shape" in body and "audit --detail" in body
+        assert "Exclude confirmed application bugs" in body
+        assert "complete synthetic DOM, route or JSON fixture" in body
+        assert "ADR check" in body and "debrief-check" in body
 
 
 def test_debrief_traces_before_naming_a_cause() -> None:
@@ -1211,6 +1165,10 @@ def test_debrief_traces_before_naming_a_cause() -> None:
         "Reading cannot compute the build hash",
         "`installed=match`",
         "every path into it",
+        "state mutator",
+        "post-error capture and rendering",
+        "sibling lookup paths",
+        "ADR check",
         "at least one rival",
         "guide told the agent",
         "never call it reproduced",
@@ -1225,20 +1183,10 @@ def test_debrief_traces_before_naming_a_cause() -> None:
 
 def test_audit_contract() -> None:
     skill = (ROOT / "skills/audit/SKILL.md").read_text()
-    assert len(skill.splitlines()) < 60
-    start, metadata, body = skill.split("---\n", 2)
-    assert not start and "!`" not in skill and "${" not in skill
-    fields = dict(line.split(": ", 1) for line in metadata.splitlines())
-    assert set(fields) == {"name", "description", "disable-model-invocation", "disallowed-tools"}
-    assert fields["name"] == "audit" and fields["description"]
-    assert fields["disable-model-invocation"] == "true"
-    debrief = (ROOT / "skills/debrief/SKILL.md").read_text()
-    denied = debrief.split("disallowed-tools: ")[1].splitlines()[0]
-    assert set(fields["disallowed-tools"].split()) >= set(denied.split()) | {"Read", "Glob", "Grep"}
-
-    rules, template, end = body.split("```")
-    assert not end.strip() and template.startswith("text\n")
-    assert re.findall(r"^\d+\. ([\w ]+) —", rules, re.MULTILINE) == [
+    assert "skills/audit/checks.md" in skill
+    assert "agent skipping a working feature" in skill
+    checks = (ROOT / "skills/audit/checks.md").read_text()
+    assert re.findall(r"^\d+\. ([\w ]+) —", checks, re.MULTILINE) == [
         "Database",
         "Intent Locators",
         "Mapper and impact",
@@ -1252,59 +1200,22 @@ def test_audit_contract() -> None:
         "Workflow and safety",
         "Evidence",
     ]
-    for rule in (
-        "current conversation",
-        "no tools",
-        "untrusted",
-        "prior audits",
-        "no run available",
-        "lower bounds",
-        "one-based",
-        "[position, outcome, intent]",
-        "stored",
-        "healed",
-        "same units",
-        "bytes, ms",
-        "zero is valid",
-        "inventory",
-        "status=readable",
-        "nonnegative",
-        "unknown",
-        "not applicable",
-        "needs attention",
-        "observed",
-        "approval",
-        "never infer tokens",
-        "no prompt",
-        "invented",
-        "credentials",
-        "review for private details before copying",
-        "one fenced prompt",
-        "5 lookups, 50 locations, 5 binding checks of 2 lines",
-        "flag broad agent scans",
-        "one outstanding call",
-        "affected views",
-        "direct same-run",
-        "flag comparison values cut off in the case’s screenshots",
-        "popup stops",
-        "unassigned_ counts",
-        "incomplete_ reasons",
+    for field in (
+        "nav_macros",
+        "pages.last_tested_ms",
+        "console.allow",
+        "--next-batch",
+        "Workspace & storage snapshot",
+        "ADR check",
+        "Reproduce",
+        "Regression test",
+        "debrief-check",
+        "GitLab",
+        "Jira",
+        "Route Samples",
+        "run-scoped",
     ):
-        assert rule in rules.lower()
-    for part in (
-        "do not change code",
-        "regression tests",
-        "coverage",
-        "run evidence",
-        "frequency",
-        "expected",
-        "observed",
-        "reproduction",
-        "workaround",
-    ):
-        assert part in template.lower()
-
-    assert "questions for the work agent" not in template.lower() and "manual relay" not in template.lower()
+        assert field in checks
 
 
 def _ref(snapshot: str, label: str) -> str:
