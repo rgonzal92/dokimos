@@ -22,7 +22,7 @@ from synthetic_app import snapshot_id_of
 
 pytestmark = pytest.mark.asyncio
 # All tool definitions share one budget, so a new tool must fit beside the others.
-TOOL_BUDGET = 1860
+TOOL_BUDGET = 1890
 
 
 def check_usage(text: str) -> str:
@@ -149,7 +149,8 @@ def descendants(pid: int) -> set[int]:
 
 async def test_conversation(tmp_path: Path) -> None:
     fields = [mcp_server.STEP[key] for key in ("target", "value", "scope", "save_as")]
-    assert all(field == {"type": "string"} for field in fields)
+    assert fields[0] == {"type": "string", "description": "URL or locator"}
+    assert all(field == {"type": "string"} for field in fields[1:])
     assert len({id(field) for field in fields}) == len(fields)
     async with launch(tmp_path) as client:
         init = await client.request("initialize", protocolVersion="2024-11-05", capabilities={})

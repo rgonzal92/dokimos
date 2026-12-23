@@ -198,12 +198,17 @@ def corrected_reviews(events: list[Event]) -> set[int]:
     return {e.after for e in events if isinstance(e, Review) and not e.item and e.source == "correction"}
 
 
+def clears_activity(review: Review) -> bool:
+    accepted = review.source == "user" and bool(review.reference)
+    return not review.item and (review.source in ("rule", "observation") or accepted)
+
+
 def resolved_activity(events: list[Event]) -> set[str]:
     corrected = corrected_reviews(events)
     return {
         item
         for i, e in enumerate(events, 1)
-        if isinstance(e, Review) and not e.item and e.source in ("rule", "observation") and i not in corrected
+        if isinstance(e, Review) and clears_activity(e) and i not in corrected
         for item in e.resolved
     }
 

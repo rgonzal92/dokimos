@@ -326,7 +326,7 @@ def validate(events: list[Event], event: Event) -> None:
             raise SettingsError("Provide a nonblank, printable decision.note.")
         if event.attempt <= previous:
             raise SettingsError(
-                "Use a positive decision.attempt greater than the previous one for this case."
+                f"Use decision.attempt {previous + 1} for this case. Held decisions use a number too."
             )
 
 

@@ -110,6 +110,7 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
 ```
 
 2. Record each Attempt before acting. Increase attempt on a new Attempt.
+   A held decision uses a number too.
    Include redacted reproduction steps, approvals, conditions, checkpoint and
    prior observations in note. Set authorized only for permitted actions and
    verified only after checking every prerequisite. Omit unknown fields.
@@ -210,9 +211,20 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
 {"kind":"batch","case":"C1","attempt":1,"revision":"abc","revision_source":"user","record":"item1"}
 ```
 
-   When opening a verified route with unknown frame scope, send **goto
-   alone** with `snapshot=true`. Never append an unscoped heading wait.
+   Open a verified route in one batch that waits for the expected Agency
+   name. A request still running when a batch ends stays incomplete for good,
+   and the wait gives slow ones time to finish. Put the address in `target`.
    Replace BATCH_ID with the newly issued ID in each example.
+
+```json
+{"run_id":"BATCH_ID","steps":[{"op":"goto","target":"/items"},{"op":"wait","target":"text:Sample Agency"},{"op":"check","target":"text:Sample Agency","value":"visible"}],"snapshot":true}
+```
+
+   If that wait times out, the page is already open. Follow `wait_timeout` in
+   the recovery guide and check one exact Ref. Send **goto alone** with
+   `snapshot=true` only when another guide requires it or the main page may
+   not show the Agency name exactly once, such as a name inside a frame. Never
+   append an unscoped heading wait.
 
 ```json
 {"run_id":"BATCH_ID","steps":[{"op":"goto","target":"/items"}],"snapshot":true}
@@ -376,9 +388,10 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    and opaque endpoint help identify the request but cannot establish cause.
    For Gaps such as `console in BATCH_ID` or `unassigned_graphql in BATCH_ID`,
    resolve only the exact entries in the
-   rendered report that independent evidence explains. Cite that evidence.
+   rendered report that independent evidence explains, except as below. Cite that evidence.
    A clean later batch cannot explain earlier activity.
    Record plain acknowledgements in `acknowledged` with a reason. They clear nothing.
+   A user can accept a `console` entry that nothing on the page explains, but only from a `Prerequisite` batch that starts with `goto` and completes or stops at `wait_timeout`. Ask once at the end for all such entries. Give each batch and count, and suggest reading the message in the browser console first. Record one review per entry with the user's exact words in `reference`: `{"kind":"review","resolved":["console in BATCH_ID"],"source":"user","reference":"Yes, that notice is known","evidence":"User knows this startup notice"}`. The entry stays in the report. Never infer consent, and never ask this for a tested Attempt, a verified visit or another kind.
    To explain one activity use `{"kind":"review","resolved":["console in BATCH_ID"],"source":"observation","reference":"CHECK_BATCH","evidence":"console in BATCH_ID explained by the indicator"}`.
    Cite a separate decisive one-step read-only check with its screenshot on this Attempt and copy its assessment.independent_evidence naming the exact activity. Alternatively cite a verified current rule explicitly explaining that activity with its source and expected text. Never use missing required evidence. Reopen an incorrect explanation with source correction, reference RUN:ENTRY and evidence, omitting item and resolved.
 

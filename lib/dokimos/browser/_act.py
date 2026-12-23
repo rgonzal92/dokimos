@@ -116,8 +116,10 @@ def _validate_step(step: MacroStep) -> None:
     if name is not None and (reserved or not name.strip() or not safe_identity(name)):
         raise ValueError("Use a short, non-sensitive intent name without a colon or Snapshot Ref syntax.")
     if op == "goto":
-        if not target.strip() or (scope, name, value) != (None, None, None):
-            raise ValueError("Put the goto URL in target only.")
+        fields = dict(value=value, scope=scope, save_as=name)
+        extra = " and ".join(field for field, given in fields.items() if given is not None)
+        if extra or not target.strip():
+            raise ValueError((f"Omit {extra}. " if extra else "") + "Put the goto URL in target only.")
     elif op in ("back", "reload"):
         if step != MacroStep(op):
             raise ValueError("Use back or reload without target, value, scope or save_as.")
