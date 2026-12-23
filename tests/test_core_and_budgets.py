@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from collections import Counter
 from collections.abc import Iterator
 from importlib import import_module
@@ -380,11 +381,28 @@ def test_access_check_accepts_configured_helpers_like_trace(condition: str, chec
         ("regex", '"^[A-Z]{3}$"', "code regex ^[A-Z]{3}$"),
         ("pattern", "[a-z]+", "code pattern [a-z]+"),
         ("regex", "/token=[a-z]+/", "code regex [withheld]"),
+        ("regex", r"/^jane\.doe$/", "code regex [withheld]"),
+        ("regex", "/^(?:jane|sam) doe$/i", "code regex [withheld]"),
+        ("regex", r"/^\+1 555 0100$/", "code regex [withheld]"),
+        ("pattern", r"10\.0\.0\.12", "code pattern [withheld]"),
         ("regex", "/</untrusted_evidence>/", "code regex [withheld]"),
     ],
 )
 def test_describe_rule_shows_safe_patterns_of_every_library(kind: str, value: str, text: str) -> None:
     assert describe_rule("code", kind, value) == text
+
+
+def test_a_pattern_of_fixed_text_shows_only_values_a_condition_would_show() -> None:
+    assert describe_rule("status", "regex", "/^(open|closed)$/") == "status regex /^(open|closed)$/"
+    assert describe_rule("status", "regex", r"/^db\.example$/") == "status regex [withheld]"
+    assert literal("10.0.0.12", "status") == literal("db.example", "status") == "?"
+
+
+@pytest.mark.parametrize("text", ["a ? b : " * 500, "? " * 2_000, "a ? " * 700 + ": b" * 300, ": " * 2_000])
+def test_a_long_choice_is_judged_in_linear_time(text: str) -> None:
+    start = time.perf_counter()
+    assert readable(text) is None
+    assert time.perf_counter() - start < 0.5
 
 
 @pytest.mark.parametrize(
