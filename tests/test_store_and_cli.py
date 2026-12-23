@@ -10,7 +10,7 @@ import sqlite3
 import subprocess
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
@@ -19,8 +19,10 @@ from threading import Barrier
 import msgspec
 import pytest
 
+import sample_code
 from diagnostics import record
 from dokimos.codemap import map_metadata
+from dokimos.codemap.sync import sync_repos
 from dokimos.core import SettingsError
 from dokimos.core.build import PLUGIN_ROOT
 from dokimos.core.models import Finding, Locator
@@ -137,24 +139,59 @@ def test_busy_writes_degrade(tmp_path: Path, conn: sqlite3.Connection) -> None:
     assert navigation.commit_locator(conn, locator, locator, None) == ("reused", "save")
 
 
+def before_next_write(conn: sqlite3.Connection, change: Callable[[], object]) -> None:
+    """Run `change` once this connection has done its earlier reads and asks for the write lock."""
+
+    def watch(sql: str) -> None:
+        if sql.startswith("BEGIN IMMEDIATE"):
+            conn.set_trace_callback(None)
+            change()
+
+    conn.set_trace_callback(watch)
+
+
 def test_visit_finds_its_page_again_after_another_connection_replaces_it(
     tmp_path: Path, conn: sqlite3.Connection
 ) -> None:
     navigation.ensure_page(conn, "/items")
     with closing(db.connect(tmp_path / "state.db")) as other:
 
-        def replace_page(sql: str) -> None:
-            if sql.startswith("BEGIN IMMEDIATE"):
-                conn.set_trace_callback(None)
-                with db.write(other):
-                    navigation.refresh_pages(other, [])
-                    navigation.ensure_page(other, "/unrelated")
+        def replace_page() -> None:
+            with db.write(other):
+                navigation.refresh_pages(other, [])
+                navigation.ensure_page(other, "/unrelated")
 
-        conn.set_trace_callback(replace_page)
+        before_next_write(conn, replace_page)
         route, page = navigation.locate(conn, "https://example.test/items")
     assert route == "/items" and page == navigation.ensure_page(conn, "/items")
     assert page != navigation.ensure_page(conn, "/unrelated")
     assert navigation.list_route_samples(conn, "/items") == ["/items"]
+
+
+@pytest.mark.parametrize("locked", [False, True])
+def test_visit_uses_the_route_a_refresh_just_declared(
+    tmp_path: Path, conn: sqlite3.Connection, locked: bool
+) -> None:
+    cfg = sample_code.workspace(tmp_path)
+    (tmp_path / "specs/main.spec.ts").write_text("")
+    routes = tmp_path / "web/routes.tsx"
+    routes.write_text('const page = <Route path="/items/:id" element={<Orders/>}/>')
+    sync_repos(conn, cfg.repos)
+    with closing(db.connect(tmp_path / "state.db")) as other:
+
+        def replace_route() -> None:
+            routes.write_text('const page = <Route path="/items/latest" element={<Orders/>}/>')
+            sync_repos(other, cfg.repos)
+            if locked:
+                other.execute("BEGIN IMMEDIATE")
+
+        before_next_write(conn, replace_route)
+        route, page = navigation.locate(conn, "https://example.test/items/latest")
+    assert conn.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
+    assert (route, page) == ("/items/latest", navigation.ensure_page(conn, "/items/latest"))
+    assert navigation.list_route_samples(conn, "/items/latest") == ([] if locked else ["/items/latest"])
+    assert not navigation.list_route_samples(conn, "/items/:id")
+    assert not conn.execute("SELECT 1 FROM pages WHERE route_pattern='/items/:id'").fetchone()
 
 
 def test_commit_locator_outcomes(conn: sqlite3.Connection) -> None:
