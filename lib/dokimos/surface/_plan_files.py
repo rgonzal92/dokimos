@@ -8,6 +8,7 @@ import stat
 from collections.abc import Iterator
 from contextlib import contextmanager
 from hashlib import sha256
+from itertools import islice
 from pathlib import Path
 
 import msgspec
@@ -115,6 +116,20 @@ class PlanFolder:
                 "This Coverage Ledger is damaged or from a newer Dokimos. Keep the file and seed a new plan."
             ) from None
         return msgspec.structs.replace(ledger, plan_id=name)
+
+    def ledgers(self) -> tuple[list[CoverageLedger], int, bool]:
+        """Read a bounded set of owner-only ledgers and report any partial scan."""
+        with os.scandir(self._fd) as entries:
+            names = [entry.name for entry in islice(entries, 4096) if entry.name.endswith(_LEDGER)]
+            partial = next(entries, None) is not None
+        ledgers = []
+        unreadable = 0
+        for name in sorted(names)[:128]:
+            try:
+                ledgers.append(self.load(name.removesuffix(_LEDGER)))
+            except SettingsError:
+                unreadable += 1
+        return ledgers, unreadable, partial or len(names) > 128
 
     def linking(self, run: str) -> CoverageLedger | None:
         """The plan that started this run, if a readable one here did."""

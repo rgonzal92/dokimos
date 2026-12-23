@@ -16,10 +16,9 @@ from importlib.util import find_spec
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from dokimos import __version__
 from dokimos.core import SettingsError
 from dokimos.store import db
-from dokimos.surface import _finding, _plans, build_info
+from dokimos.surface import _finding, _map_usage, _plans, build_info
 
 if TYPE_CHECKING:
     from dokimos.core.config import WorkspaceConfig
@@ -72,32 +71,6 @@ def _init() -> None:
     with closing(db.connect(DATABASE)):
         print("Workspace ready. Review .dokimos/config.toml before the doctor check.")
         print(connection_question())
-
-
-def _local_report(args: argparse.Namespace) -> int:
-    if args.command == "report":
-        from dokimos.surface import _report
-
-        return _report.run(args, DATABASE)
-    try:
-        files, pages, controls, hits, repairs, regressed = db.inventory(DATABASE)
-    except FileNotFoundError:
-        status = "missing"
-    except PermissionError:
-        status = "denied"
-    except sqlite3.Error as exc:
-        status = "busy" if db.busy(exc) else "unreadable"
-    except (OSError, ValueError):
-        status = "unsupported"
-    else:
-        print(
-            f"version={__version__} status=readable files={files} pages={pages} "
-            f"controls={controls} hits={hits} repairs={repairs}"
-            + (f" a11y_regressed={regressed}" if regressed else "")
-        )
-        return 0
-    print(f"version={__version__} status={status}")
-    return 1
 
 
 def _workspace_checks(config: WorkspaceConfig, checks: dict[str, bool]) -> None:
@@ -267,7 +240,11 @@ def _parser(prog: str, *, auth_only: bool) -> tuple[argparse.ArgumentParser, arg
         return parser, parser
 
     commands.add_parser("init", help="Prepare local settings and storage")
-    commands.add_parser("audit", help="Inspect local map and control totals without changing project data")
+    audit = commands.add_parser(
+        "audit", help="Inspect local map and control totals without changing project data"
+    )
+    _flag(audit, "--detail", "Print redacted local telemetry")
+    audit.add_argument("--run", metavar="RUN", help="Summarize a specific run with --detail")
     commands.add_parser("pdf-check", help="Check one exported PDF privately in your terminal")
     commands.add_parser("debrief-check", help="Check a draft from standard input for private details")
     doctor = commands.add_parser("doctor", help="Check the local installation")
@@ -432,20 +409,24 @@ def _workspace(
     if not CONFIG.is_file():
         parser.error("Run /dokimos:setup or use the launcher with 'init' first.")
     if reading_warnings or args.command in ("find", "trace", "impact"):
-        from dokimos.core.models import MapQuery
-        from dokimos.surface.map_lookup import lookup
-
-        fields = {k: v for k, v in vars(args).items() if k in MapQuery.__struct_fields__}
-        fields["mode"] = "unresolved" if reading_warnings else args.command
-        answer = lookup(DATABASE, MapQuery(**fields), start, clock)
-        if answer.outcome == "invalid":
-            (warnings if reading_warnings else parser).error(answer.text)
-        print(answer.text, file=sys.stdout if answer.outcome == "ok" else sys.stderr)
-        return int(answer.outcome != "ok")
+        return _map_usage.lookup_cli(
+            DATABASE,
+            args,
+            "unresolved" if reading_warnings else args.command,
+            warnings if reading_warnings else parser,
+            start,
+            clock,
+        )
     if args.command.startswith("plans"):
         return _plans.run(args, DATABASE)
-    if args.command in ("audit", "report"):
-        return _local_report(args)
+    if args.command == "audit":
+        from dokimos.surface import _audit
+
+        return _audit.run(args, DATABASE)
+    if args.command == "report":
+        from dokimos.surface import _report
+
+        return _report.run(args, DATABASE)
     if args.command == "finding":
         return _finding.run(args, DATABASE)
     from dokimos.core.config import load_config
@@ -469,6 +450,10 @@ def main(
     start = clock()
     os.environ.setdefault("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1")
     args_list = _plans.words(list(sys.argv[1:] if argv is None else argv))
+    return _map_usage.cli(DATABASE, args_list, lambda: _run(prog, args_list, start, clock))
+
+
+def _run(prog: str, args_list: list[str], start: float, clock: Callable[[], float]) -> int:
     parser, warnings = _parser(prog, auth_only=args_list[:1] == ["auth"])
     if args_list[:1] in (["pdf-check"], ["debrief-check"]) and args_list[1:] not in ([], ["-h"], ["--help"]):
         print(f"BLOCKED. Use {args_list[0]} alone. Enter private details only at the prompts.")
@@ -480,6 +465,10 @@ def main(
     try:
         if args.command == "browser":
             return _browser(args, None)
+        if args.command == "audit" and args.detail:
+            from dokimos.surface import _audit
+
+            return _audit.run(args, DATABASE)
         if WORK.is_symlink() or DATABASE.is_symlink() or CONFIG.is_symlink():
             parser.error("Use a local workspace without symbolic links")
         if args.command == "init":
@@ -493,4 +482,5 @@ def main(
             return run(DATABASE)
         return _workspace(args, parser, warnings, start, clock)
     except _command_errors() as exc:
+        _map_usage.note_error(exc)
         return _handle_error(args, exc)

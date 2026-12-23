@@ -62,8 +62,9 @@ decision.
      `jira/client.py`, `Budget` in `codemap/trace/_format.py`.
 
 4. **Keep lookups read-only and startup light.**
-   - A Map Lookup path never writes, never starts a browser and reads through
-     `store/db.py` `snapshot()`.
+   - A Map Lookup never starts a browser and reads the Source Map through
+     `store/db.py` `snapshot()`. Its only write is best-effort integer usage
+     counters in the private sidecar described by ADR-0003.
    - Import heavy modules inside the function that needs them.
    - `test_playwright_loads_only_in_the_browser_package` checks where Playwright
      may load. The MCP server launches no browser until a browser call.

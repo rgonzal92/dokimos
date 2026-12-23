@@ -33,6 +33,7 @@ class Budget(msgspec.Struct, frozen=True):
     started: float | None = None
     clock: Callable[[], float] = time.monotonic
     env: WorkspaceEnv = DEFAULT_ENV
+    on_timeout: Callable[[], None] | None = None
 
     def __post_init__(self) -> None:
         if (

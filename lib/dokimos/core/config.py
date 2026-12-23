@@ -298,10 +298,12 @@ def _signature(info: os.stat_result) -> tuple[int, ...]:
     return (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size, info.st_mode)
 
 
-def load_config(path: Path = Path(".dokimos/config.toml")) -> WorkspaceConfig:
+def load_config(path: Path = Path(".dokimos/config.toml"), *, safe: bool = False) -> WorkspaceConfig:
     global _last_config
     with regular_file(path) as fd:
         info = os.fstat(fd)
+        if safe and not safe_file(info, private=False):
+            raise PermissionError
         key, cached = _signature(info), _last_config
         if cached and cached[0] == key:
             cfg = cached[1]

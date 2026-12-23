@@ -258,7 +258,7 @@ def saved_ms(conn: sqlite3.Connection) -> int | None:
     stamp: int | None = conn.execute(
         """SELECT max(last_synced_ms) FROM (
                SELECT last_synced_ms FROM indexed_files UNION ALL SELECT last_synced_ms FROM repos
-           ) WHERE last_synced_ms BETWEEN 0 AND ?""",
+           ) WHERE typeof(last_synced_ms)='integer' AND last_synced_ms BETWEEN 0 AND ?""",
         (_base.MAX_SAVED_MS,),
     ).fetchone()[0]
     return stamp

@@ -117,10 +117,14 @@ def content(text: str, failed: bool = False) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": text}], "isError": failed}
 
 
-def _measured(text: str, start: int) -> dict[str, Any]:
+def _measured(
+    text: str, start: int, *, failed: bool = False, track: Callable[[int, int], None] | None = None
+) -> dict[str, Any]:
     size = len(text.encode())
     ms = (monotonic_ns() - start) // 1_000_000
-    return content(f"{text}\nusage bytes={size} ms={ms}")
+    if track:
+        track(size, ms)
+    return content(f"{text}\nusage bytes={size} ms={ms}", failed)
 
 
 def _local_time() -> datetime:
@@ -142,10 +146,24 @@ class Server:
         self.database = database
         self.browser: BrowserPort = browser if browser is not None else Browser(database, self.build)
 
+    def _map(self, query: MapQuery) -> dict[str, Any]:
+        from dokimos.store.usage import record_usage
+
+        start = monotonic_ns()
+        answer = lookup(self.database, query)
+
+        return _measured(
+            answer.text,
+            start,
+            failed=answer.outcome != "ok",
+            track=lambda size, ms: record_usage(
+                self.database, "mcp", query.mode, answer.usage_outcome, size, ms
+            ),
+        )
+
     async def call(self, args: Command | MapQuery) -> dict[str, Any]:
         if isinstance(args, MapQuery):
-            answer = await asyncio.to_thread(lookup, self.database, args)
-            return content(answer.text, answer.outcome != "ok")
+            return await asyncio.to_thread(self._map, args)
         start = monotonic_ns()
         outcome = await self.browser.execute(args)
         if outcome.error:
@@ -187,15 +205,30 @@ class Server:
         if not isinstance(name, str) or name not in ARGUMENTS:
             return _error(-32602, "Unknown tool")
         arguments = params.get("arguments", {})
+        start = monotonic_ns()
         try:
             if name == "browser_snapshot" and isinstance(arguments, dict) and "info_only" in arguments:
-                start = monotonic_ns()
                 if len(arguments) != 1 or arguments["info_only"] is not True:
                     return _error(-32602, "Use info_only=true alone.")
                 return {"result": _measured(self._info(), start)}
             args = msgspec.convert(arguments, type=ARGUMENTS[name])
         except msgspec.ValidationError as exc:
-            return _error(-32602, _argument_error(name, exc))
+            error = _argument_error(name, exc)
+            if name == "map_query":
+                from dokimos.store.usage import record_usage
+
+                ms = (monotonic_ns() - start) // 1_000_000
+                mode = arguments.get("mode") if isinstance(arguments, dict) else None
+                await asyncio.to_thread(
+                    record_usage,
+                    self.database,
+                    "mcp",
+                    mode if isinstance(mode, str) else "unknown",
+                    "invalid",
+                    len(error.encode()),
+                    ms,
+                )
+            return _error(-32602, error)
         return {"result": await self.call(args)}
 
     async def reply(self, line: bytes) -> dict[str, Any] | None:

@@ -152,3 +152,17 @@ repeat a transition. Rendering a report never changes status.
 Older clients cannot show all Page links or reopened defects. Preserve
 the database, private journals and images together and use a client that
 understands the status history before relying on an active defect list.
+
+
+## Map usage sidecar
+
+Map Lookups still read the Source Map through `db.snapshot()`. Both MCP
+`map_query` and CLI map commands can update `.dokimos/usage.json` as a narrow
+exception. It stores integer counts and timing and size totals under fixed
+surface, mode and outcome labels, with opaque keys for active runs. It holds
+no query text or run names. Writes use a nonblocking lock and a private
+regular file. Unavailable storage, unsafe files and lock contention leave
+the lookup result unchanged.
+When the sidecar reaches its size cap, drop older run buckets before active
+ones so workspace counters keep updating. An unavailable run bucket reports
+`unrecorded`.

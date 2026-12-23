@@ -78,6 +78,8 @@ def _execute(
             raise
         limit = "database time limit"
     stop = _stopped(run, g, limit)
+    if stop.timed_out and run.budget.on_timeout:
+        run.budget.on_timeout()
     return reply((run.kept if g else [], not g or len(run.kept) <= 1))
 
 

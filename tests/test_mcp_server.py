@@ -925,13 +925,13 @@ async def test_map_query_matches_saved_context_when_workspace_evidence_returns(t
         client.send(method="notifications/initialized")
         saved = command(tmp_path, "context", "--no-sync", "/signals").rstrip("\n")
         packet = await client.tool("map_query", mode="context", target="/signals")
-        assert packet == saved
+        assert check_usage(packet) == saved
         assert "Gap: Workspace evidence" in packet and "LatestStatus" not in packet and "R1" not in packet
         missing.rename(file)
         command(tmp_path, "context", "/signals")
         saved = command(tmp_path, "context", "--no-sync", "/signals").rstrip("\n")
         recovered = await client.tool("map_query", mode="context", target="/signals")
-        assert recovered == saved
+        assert check_usage(recovered) == saved
         assert "Gap: Workspace evidence" not in recovered and "LatestStatus" in recovered
 
 
@@ -962,7 +962,7 @@ async def test_map_query_takes_higher_limits(tmp_path: Path) -> None:
             ({"timeout": 9.87}, "Use a timeout from 0.25 to 5.0 seconds."),
             ({"max_nodes": 98765}, "Use a node limit from 100 to 50000."),
         ):
-            assert await client.tool("map_query", error=True, **chain, **limits) == hint
+            assert check_usage(await client.tool("map_query", error=True, **chain, **limits)) == hint
         client.writer.write(
             b'{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"map_query",'
             b'"arguments":{"mode":"find","target":"x","timeout":1e999}}}\n'
@@ -1034,6 +1034,7 @@ async def test_map_query_is_read_only_and_starts_no_browser(tmp_path: Path) -> N
         assert metadata in info and "act=field_state" in info
         for target in ("/orders", "StatusBadge", "src/Orders.tsx", "web:src/Orders.tsx"):
             packet = await client.tool("map_query", mode="context", target=target)
+            packet = check_usage(packet)
             assert packet == command(tmp_path, "context", "--no-sync", target).rstrip("\n")
             assert "/orders" in packet and "map saved saved=" in packet
             footer = packet.rsplit("\n", 1)[1]
@@ -1049,15 +1050,17 @@ async def test_map_query_is_read_only_and_starts_no_browser(tmp_path: Path) -> N
         ):
             expected = lookup(db_path, msgspec.convert(args, MapQuery)).text
             reply = await client.tool("map_query", **args)
-            assert "ms deadline)" in reply or strip_ms(reply) == strip_ms(expected), args
+            assert "ms deadline)" in reply or strip_ms(check_usage(reply)) == strip_ms(expected), args
 
         first = command(tmp_path, "impact", "--top", "1", "--", "StatusBadge").rstrip()
-        assert await client.tool("map_query", mode="impact", target="StatusBadge", top=1) == first
+        assert (
+            check_usage(await client.tool("map_query", mode="impact", target="StatusBadge", top=1)) == first
+        )
         after = first.split("--after ")[1].split()[0]
         second = await client.tool("map_query", mode="impact", target="StatusBadge", top=1, after=after)
         assert "/orders" in second and "/invoices" not in second
         assert (
-            second
+            check_usage(second)
             == command(tmp_path, "impact", "--top", "1", "--after", after, "--", "StatusBadge").rstrip()
         )
         assert "Invalid Impact" in await client.tool(
