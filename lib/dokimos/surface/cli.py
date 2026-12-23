@@ -126,7 +126,7 @@ def _workspace_checks(config: WorkspaceConfig, checks: dict[str, bool]) -> None:
 
 def _doctor(live: bool = False) -> int:
     print(build_info())
-    timeout = 5
+    jira = None
     checks = {
         "Python 3.12+": sys.version_info >= (3, 12),
         "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1": os.environ.get("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD") == "1",
@@ -150,7 +150,7 @@ def _doctor(live: bool = False) -> int:
             print("WARN  Saved Profile", offline_status(config))
         except (ValueError, PermissionError) as exc:
             checks[f"Saved Profile {exc}"] = False
-        timeout = config.jira.auth_timeout_seconds
+        jira = config.jira
         checks[str(CONFIG)] = True
         _workspace_checks(config, checks)
     except SettingsError as exc:
@@ -166,7 +166,7 @@ def _doctor(live: bool = False) -> int:
 
     for label, ok in checks.items():
         print("OK " if ok else "FAIL ", label)
-    print(auth_status(live, timeout))
+    print(auth_status(live, jira.auth_timeout_seconds if jira else 5, jira=jira))
     return int(not all(checks.values()))
 
 
