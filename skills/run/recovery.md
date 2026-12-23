@@ -21,7 +21,10 @@ nothing. Apply all stop rules first, including Execution faults in the report gu
   earlier entry may have moved records, take a fresh Snapshot and confirm
   the record before acting. If the message says the page does not show a
   control yet, end that batch at the step that shows it. If it says that
-  the focus moved or may move, give the key a target.
+  the focus moved or may move, give the key a target. For a key on a
+  different field or a field with its own input checks, start that step
+  from a fresh Snapshot. If a value was rejected, verify the accepted
+  format and range before continuing.
 - On a refusal, `steps_completed` above zero means that earlier steps ran.
   That record is locked. Never replay those steps.
   Execution errors and safety failures stay locked even at zero steps.
