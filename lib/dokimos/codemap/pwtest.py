@@ -15,7 +15,7 @@ from dokimos.codemap import _files, ts
 from dokimos.codemap._addresses import Bindings, Constants, Methods
 from dokimos.core.config import load_config
 from dokimos.core.models import Locator
-from dokimos.core.report import Plan
+from dokimos.core.report import CITED_FILE_CAP, Plan
 from dokimos.core.sanitize import NUMBER, mask, private, source_locator
 from dokimos.store import codemap_store as store
 from dokimos.store import db
@@ -391,27 +391,57 @@ def extract(root: SgNode, imports: Methods, issues: Issues) -> tuple[store.Seeds
     return seeds, skipped
 
 
+def _matcher(call: SgNode) -> str:
+    """Name the matcher of an `expect(...).to*` or `expect(...).not.to*` call."""
+    fn = call.field("function")
+    name = fn.field("property") if fn else None
+    target = fn.field("object") if fn else None
+    if target and (negated := target.field("property")) and negated.text() == "not":
+        target = target.field("object")
+    maker = target.field("function") if target else None
+    if not name or not target or not maker or maker.text() != "expect" or not _addr.nodes(target):
+        return ""
+    return name.text() if re.fullmatch(r"to[A-Z]\w*", name.text()) else ""
+
+
+def _checks(block: SgNode) -> Iterator[tuple[SgNode, str]]:
+    """Yield the matcher calls that always run in a test body, including those in its `test.step` blocks."""
+
+    def home(body: SgNode) -> SgNode | None:
+        return body if body.kind() == "statement_block" else body.parent()
+
+    scopes = [home(block)]
+    for call in block.find_all(kind="call_expression"):
+        if _addr.scope(call) not in scopes:
+            continue
+        fn = call.field("function")
+        if fn and fn.text() == "test.step" and (step := _body(call)):
+            scopes.append(home(step))
+        elif matcher := _matcher(call):
+            yield call, matcher
+
+
+def _one_line(text: str) -> str:
+    """Join a call split across lines the way it reads on one line."""
+    text = re.sub(r"(?<=[(\[])\s*\n\s*|,?\s*\n\s*(?=[)\].])", "", text)
+    return " ".join(text.split())
+
+
 def assertions(source: str) -> set[tuple[int, int, str]]:
-    """Only direct, single-line matcher calls within a test can be cited."""
-    result = set()
+    """List each enabled test's direct matcher calls: test line, call line and the call on one line."""
     root = SgRoot(source, "tsx").root()
-    for test, block, _ in _cases(root.find_all(kind="call_expression"), defaultdict(Counter)):
-        for call in block.find_all(kind="call_expression"):
-            fn = call.field("function")
-            if (
-                not fn
-                or _addr.scope(call) != block
-                or not re.fullmatch(r"expect\(.+\)\.(?:not\.)?to[A-Z]\w*", fn.text())
-            ):
-                continue
-            span = call.range()
-            if span.start.line == span.end.line:
-                result.add((test.range().start.line + 1, span.start.line + 1, call.text()))
-    return result
+    return {
+        (test.range().start.line + 1, call.range().start.line + 1, _one_line(call.text()))
+        for test, block, _ in _cases(root.find_all(kind="call_expression"), defaultdict(Counter))
+        for call, _ in _checks(block)
+    }
 
 
-def verify(database: Path, plan: Plan) -> dict[str, bool]:
-    """Report each planned case whose cited test is current: whether its assertion is there or omitted."""
+def verify(database: Path, plan: Plan) -> dict[str, bool | None]:
+    """Report each planned case whose cited test is current: whether its assertion is there or omitted.
+
+    A case is None when its test file was over the limit and never opened.
+    """
     cited = {
         c.id: (a, store.SpecCitation(a.page, a.file, a.declaration, a.revision))
         for c in plan.cases
@@ -421,16 +451,19 @@ def verify(database: Path, plan: Plan) -> dict[str, bool]:
         return {}
     try:
         with db.snapshot(database) as conn:
-            sources = store.read_fresh_specs(conn, load_config(), [cite for _, cite in cited.values()])
+            citations = [cite for _, cite in cited.values()]
+            fresh = store.read_fresh_specs(conn, load_config(), citations, max_files=CITED_FILE_CAP)
     except (OSError, ValueError, sqlite3.Error, KeyError, TypeError, IndexError):
         return {}
-    calls = {text: assertions(text) for text in sources.values()}
-    verified = {}
+    calls = {text: assertions(text) for text in fresh.texts.values()}
+    verified: dict[str, bool | None] = {}
     for case, (proof, cite) in cited.items():
-        if cite not in sources:
+        if cite in fresh.omitted:
+            verified[case] = None
+        if cite not in fresh.texts:
             continue
-        found = calls[sources[cite]]
-        if (proof.declaration, proof.line, proof.check) in found:
+        found = calls[fresh.texts[cite]]
+        if (proof.declaration, proof.line, _one_line(proof.check)) in found:
             verified[case] = True
         elif not proof.line and not proof.check and all(test != proof.declaration for test, _, _ in found):
             verified[case] = False

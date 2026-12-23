@@ -720,12 +720,49 @@ def test_cited_tests_are_read_only_while_current_and_within_the_file_cap(tmp_pat
         conn.set_trace_callback(statements.append)
         fresh = store.read_fresh_specs(conn, cfg, cited.values())
         conn.set_trace_callback(None)
-        assert fresh == {cited[name]: files[name].read_text() for name in names[:3]}
+        assert fresh.texts == {cited[name]: files[name].read_text() for name in names[:3]}
+        assert fresh.omitted == (cited["gamma"],)
         for key in ("test_extraction", "spec_tests:"):
             assert sum(key in sql for sql in statements) == 1
         files["alpha"].write_text("changed")
         # A stale file still counts, so one plan never opens more than the cap.
         fresh = store.read_fresh_specs(conn, cfg, [cited["alpha"], *cited.values()], max_files=2)
-        assert list(fresh) == [cited["beta"]]
+        assert list(fresh.texts) == [cited["beta"]]
+        assert fresh.omitted == (cited["delta"], cited["gamma"])
         moved = msgspec.structs.replace(cited["beta"], page="specs:/invoices")
-        assert not store.read_fresh_specs(conn, cfg, [moved])
+        assert store.read_fresh_specs(conn, cfg, [moved]) == store.FreshSpecs({}, ())
+
+
+def test_assertions_cover_split_calls_and_steps_but_not_disabled_or_conditional_ones() -> None:
+    from dokimos.codemap.pwtest import assertions
+
+    source = """
+test('rows', async ({ page }) => {
+  await expect(
+    page.getByRole('row'),
+  ).toHaveCount(
+    1,
+  )
+  await expect(list)
+    .not.toBeEmpty()
+  await test.step('save', async (step) => {
+    const done = page.getByText('Saved')
+    await expect(done).toBeVisible()
+    await test.step('inner', () => expect(total).toHaveText('4'))
+  })
+  // await expect(ignored).toBeVisible()
+  /* await test.step('old', () => expect(ignored).toBe(1)) */
+  if (late) await test.step('maybe', async () => { await expect(maybe).toBeVisible() })
+  await test.step.skip('off', async () => { await expect(off).toBeVisible() })
+  try { await expect(caught).toBeVisible() } catch {}
+  notexpect(page).toBeVisible()
+})
+test.skip('off', async () => { await test.step('x', async () => { await expect(off).toBeVisible() }) })
+test('quit', async () => { await test.step('x', async () => { test.skip(); expect(off).toBe(1) }) })
+"""
+    assert assertions(source) == {
+        (2, 3, "expect(page.getByRole('row')).toHaveCount(1)"),
+        (2, 8, "expect(list).not.toBeEmpty()"),
+        (2, 12, "expect(done).toBeVisible()"),
+        (2, 13, "expect(total).toHaveText('4')"),
+    }

@@ -20,9 +20,10 @@ under 64 KiB. Escape apostrophes as `\u0027`. Omit private values.
   `file` as repo:path, `declaration` as the test start line and the saved
   16-digit hex digest without @ in `revision`. Use a verified repo:route
   for page. Set `line` to the assertion line and `check` to the exact safe
-  single-line expect matcher call without await or semicolon. For an inspected
-  navigation-only test use line 0 and omit check. Omit sensitive or unverified
-  claims. Review semantics yourself. A matching line proves only source identity.
+  expect matcher call without await or semicolon. Cite a split call at its first
+  line and join its lines. For an inspected navigation-only test use line 0 and
+  omit check. A preview opens at most 20 cited files and counts the citations
+  left unchecked. Omit sensitive or unverified claims. Review semantics yourself. A matching line proves only source identity.
   Never lower priority on a partial, unrelated, missing or unverified assertion.
 - For expansion set top-level `progress` to initial IDs and cited decisions
   resolved, e.g. `{"C1":"consumer verified at web:List.ts:12"}`. Give each
