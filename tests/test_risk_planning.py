@@ -191,6 +191,7 @@ def test_preview_never_amends_saved_selection_or_displays_evidence(
     from test_report import start
 
     assert record(start("run")) == 0
+    capsys.readouterr()
     assert main(argv=["report", "trial"]) == 0
     saved = capsys.readouterr().out
     case = dict(BASE, id="C2", source="private example")

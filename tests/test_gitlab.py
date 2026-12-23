@@ -270,7 +270,7 @@ def serve_versions(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_a_recorded_failure_keeps_every_version_in_its_finding(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.chdir(tmp_path)
     workspace(tmp_path)
@@ -283,8 +283,12 @@ def test_a_recorded_failure_keeps_every_version_in_its_finding(
     key = dict(case="C1", attempt=1)
     case = dict(id="C1", intent="CHECK BEHAVIOR", criteria=["Tax"], pages=["/orders"], prerequisites=[])
     scope = dict(ticket="", criteria=["Tax"], pages=["/orders"], cases=[case], selected=["C1"])
-    shown = record(kind="start", command="bug-hunt", **scope)
-    assert shown.startswith("<untrusted_evidence>") and "ABC-12" in shown and "api staging-4" in shown
+    opening = msgspec.json.encode(dict(kind="start", command="bug-hunt", **scope)).decode()
+    assert main(argv=["report", "hunt", "--record", opening]) == 0
+    output = capsys.readouterr()
+    assert output.out == "Recorded start for hunt (1 selected case, entry 1).\n"
+    assert output.err.startswith("<untrusted_evidence>") and "ABC-12" in output.err
+    assert "api staging-4" in output.err
     ready = dict(authorized=True, verified=True, conditions="Viewer", checkpoint="Tax cell")
     record(kind="decision", **key, note="Open", rule="Current", expected="Tax", source="User", **ready)
     token = record(kind="batch", **key, revision=SHA, record="item1").strip()

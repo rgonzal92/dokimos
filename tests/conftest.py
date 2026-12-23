@@ -82,7 +82,7 @@ COST = {
     "test_shared_finding": 9,
     "test_only_an_acting_step_leaves_a_field": 8,
     "test_nothing_reaches_a_record_that_an_entry_moved": 8,
-    "test_refused_write_allows_a_read_only_attempt": 8,
+    "test_refused_write_allows_a_corrected_request": 8,
     "test_enter_after_a_search_keeps_the_field_and_changes_it_once": 7,
     "test_a_form_waits_for_the_next_editor_before_moving_focus": 7,
     "test_a_cancelled_entry_still_needs_a_snapshot": 7,
