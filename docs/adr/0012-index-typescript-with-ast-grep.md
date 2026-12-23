@@ -34,3 +34,8 @@ of the journey it establishes. Static inspection gives no live verdict.
 Store declaration locations in the existing rebuildable test metadata.
 Old previews retain their counts and gain locations on refresh. Discovery
 uses saved data and never executes the tests.
+
+Store a short redacted summary of each linked test's assertions beside its
+declaration, and show it with Existing Tests. It covers matcher calls that
+always run, including those in `test.step` blocks. A summary helps choose
+which test to read. It is still a lead, so a citation needs the current file.

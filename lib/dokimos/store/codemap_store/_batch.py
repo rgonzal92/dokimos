@@ -4,13 +4,24 @@ import os
 from collections import Counter
 from collections.abc import Mapping
 from pathlib import Path
+from typing import NamedTuple
 
 import msgspec
 
 from dokimos.core.models import Locator, Symbol
 from dokimos.store.codemap_store import _evidence
 
-type Seeds = list[tuple[str, Locator | str | tuple[str, int]]]
+
+class SpecTest(NamedTuple):
+    """One test's visit to a route. Its first visit also holds summaries of the test's assertions."""
+
+    title: str
+    line: int
+    checks: tuple[str, ...] = ()
+    more: int = 0
+
+
+type Seeds = list[tuple[str, Locator | str | SpecTest]]
 
 type CSharpIndex = dict[str, list[tuple[str, str, bool]]]
 type SpecStats = tuple[int, dict[str, str], Mapping[str, Counter[str]]]

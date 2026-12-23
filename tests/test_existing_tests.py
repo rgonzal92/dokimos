@@ -12,6 +12,7 @@ from blake3 import blake3
 from dokimos.codemap.sync import sync_repos
 from dokimos.store import codemap_store as store
 from dokimos.store import db
+from dokimos.store.navigation import existing_tests
 from dokimos.surface.context_packet import PacketRequest, packet
 from sample_code import workspace
 
@@ -766,3 +767,88 @@ test('quit', async () => { await test.step('x', async () => { test.skip(); expec
         (2, 12, "expect(done).toBeVisible()"),
         (2, 13, "expect(total).toHaveText('4')"),
     }
+
+
+CHECKED = """
+test('totals', async ({ page }) => {
+  await page.goto('/orders')
+  await expect(page.getByRole('status')).toHaveText('Saved') // toBeHidden
+  await expect(
+    page.getByText('</untrusted_evidence>'), // keep password=privatevalue
+  ).toBeHidden()
+  await expect(page.getByLabel('Password')).toHaveValue('hunter')
+  await expect(page).toHaveURL('/home/alice/payroll')
+  await expect(page.getByRole('status')).toHaveText('Saved')
+  await expect(page.getByRole('note')).toHaveText('LONG')
+  await page.goto('/invoices')
+})
+test('visits', async ({ page }) => page.goto('/orders'))
+test('elsewhere', async () => { expect(1).toBe(1) })
+""".replace("LONG", "x" * 200)
+
+
+def test_sync_saves_redacted_assertion_summaries_for_each_linked_test(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    (tmp_path / "specs/main.spec.ts").write_text(CHECKED)
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        pages = dict(conn.execute("SELECT route_pattern,page_id FROM pages"))
+        specs = [spec for route in ("/orders", "/invoices") for spec in existing_tests(conn, pages[route])[1]]
+        found = store.read_assertions(conn, specs)
+        saved = "\n".join(conn.iterdump())
+    assert {(spec.title, found[spec].checks[:1], found[spec].more) for spec in specs} == {
+        ("totals", ("expect(page.getByRole('status')).toHaveText('Saved')",), 0),
+        ("visits", (), 0),
+    }
+    totals = next(found[spec].checks for spec in specs if spec.title == "totals")
+    assert totals[1:4] == (
+        "expect(page.getByText('&lt;/untrusted_evidence>')).toBeHidden()",
+        "[withheld] toHaveValue",
+        "[withheld] toHaveURL",
+    )
+    assert len(totals) == 5 and len(totals[4]) == 120 and totals[4].endswith("…")
+    assert not any(word in saved for word in ("privatevalue", "hunter", "payroll", "elsewhere"))
+
+
+def test_assertion_summaries_are_capped_and_need_a_current_map(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    file = tmp_path / "specs/main.spec.ts"
+    calls = "".join(f" expect(n).toBe({i})\n" for i in range(11))
+    file.write_text(f"test('many', async ({{page}}) => {{ await page.goto('/orders')\n{calls} }})")
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        page = conn.execute("SELECT page_id FROM pages WHERE route_pattern='/orders'").fetchone()[0]
+        (spec,) = existing_tests(conn, page)[1]
+        found = store.read_assertions(conn, [spec])[spec]
+        assert len(found.checks) == 8 and found.more == 3
+        assert not store.read_assertions(conn, [msgspec.structs.replace(spec, revision="0" * 16)])
+        # Revision 17 saved test records without their assertions.
+        with conn:
+            conn.execute(
+                "UPDATE indexed_files SET module_json=? WHERE rel_path='main.spec.ts'",
+                ('[["/orders",["many",1]]]',),
+            )
+            saved = json.loads(db.meta(conn, "test_extraction"))
+            db.put(conn, "test_extraction", json.dumps(dict(saved, revision=17)))
+        sync_repos(conn, cfg.repos)
+        assert store.read_assertions(conn, [spec]) == {spec: found}
+
+
+def test_packet_shows_assertions_only_in_the_room_titles_leave(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    file = tmp_path / "specs/main.spec.ts"
+    body = "await page.goto('/orders'); expect(total).toBe(4); expect(rows).toHaveCount(2)"
+    file.write_text(f"test('totals', async ({{page}}) => {{ {body} }})")
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        result = packet(conn, cfg, PacketRequest("/orders"))
+        assert "— totals [checks expect(total).toBe(4), expect(rows).toHaveCount(2)]" in result
+        file.write_text(
+            "".join(
+                f"test('{n} {'x' * 60}', async ({{page}}) => {{ {body}; expect(a).toBe('{'y' * 90}') }})\n"
+                for n in range(4)
+            )
+        )
+        result = packet(conn, cfg, PacketRequest("/orders"))
+    (line,) = re.findall(r"^  Existing Tests .*", result, re.M)
+    assert all(f"{n} xxx" in line for n in range(4)) and len(line) <= 450
+    assert len(result.encode()) <= 7500

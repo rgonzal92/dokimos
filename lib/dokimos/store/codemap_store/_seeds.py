@@ -11,7 +11,7 @@ from dokimos.core.sanitize import evidence_text, shown
 from dokimos.store import db
 from dokimos.store import navigation as nav
 from dokimos.store.codemap_store import _base, _graph
-from dokimos.store.codemap_store._batch import Seeds
+from dokimos.store.codemap_store._batch import Seeds, SpecTest
 
 
 def _retire(conn: sqlite3.Connection) -> None:
@@ -47,8 +47,8 @@ def _specs(conn: sqlite3.Connection, stamp: int, candidates: Candidates) -> None
                     continue
                 pages[path] = route, nav.ensure_page(conn, route)
             route, page_id = pages[path]
-            if isinstance(locator, (str, tuple)):
-                title, line = (locator, 0) if isinstance(locator, str) else locator
+            if isinstance(locator, (str, SpecTest)):
+                title, line = (locator, 0) if isinstance(locator, str) else (locator.title, locator.line)
                 if title:
                     tests[page_id].add(
                         nav.Spec(shown(file), evidence_text(title), shown(repo), line, digest[:16])

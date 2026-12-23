@@ -144,7 +144,9 @@ unknown. Never refresh it or invent a citation. Even for a visible test title, i
 specific affected route. Use saved `map_query` with `mode="context"` or
 `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" context --no-sync "<route>"`.
 Spend from the shared discovery budget above. Never refresh for a test.
-Focused routes show repo:path:declaration-line @digest. For a ticket,
+Focused routes show repo:path:declaration-line @digest. A `[checks …]` list
+after a title gives the test's saved assertions. Use it to choose which test
+to read, never as a citation. For a ticket,
 read the strongest relevant test at that declaration before any second
 application excerpt. Prefer the actual UI behavior over unrelated exports.
 Cite the assertion line. Never guess a path, root or missing title.

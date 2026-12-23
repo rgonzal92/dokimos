@@ -17,8 +17,9 @@ one page. Routes that differ only in the name given to a required, unrestricted
 ID part are the same page. _Avoid_: screen, view (outside Affected Views)
 
 **Existing Tests**: Playwright spec files and test titles linked to a Page by a
-navigation in source. A link shows a possible check to review. It cannot
-establish which assertions ran or whether they passed.
+navigation in source, with a short summary of what each test asserts. A link
+shows a possible check to review. It cannot establish which assertions ran or
+whether they passed.
 
 **Route Sample**: A concrete visited or tested URL saved against a Page's route
 pattern, used as its example link.

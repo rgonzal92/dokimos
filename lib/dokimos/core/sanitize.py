@@ -45,6 +45,7 @@ _PLAIN_TYPES = {"", "true", "false", "String", "Int", "Boolean", "Float", "ID"}
 
 _NON_WORD = re.compile(r"\W+")
 _PATTERN = re.compile(r"[\w .?+*^$|(){}\\[\],/-]{1,120}")
+_LOCAL_PATH = re.compile(r"(?:^|[\s=(\"'])(?:~|[A-Za-z]:|\.\.?)?/[^/\s]+/")
 _PARAMETER = re.compile(r"\(\w+(?:\|\w+)+\)|\{\w+(?::\w+)?\}")
 _DELIMITER = re.compile(r"[()|{}]")
 NUMBER = re.compile(r"^[0-9]+\s+")
@@ -177,6 +178,13 @@ def mask(text: str) -> str:
 
 # Lines of untrusted text shown in one block at most.
 MAX_LINES = 55
+
+
+def spec_text(text: str) -> str:
+    """Text from a Playwright test as the Source Map saves it. Names of local files are withheld."""
+    if _LOCAL_PATH.search(text) or private(text):
+        return "[withheld]"
+    return mask(" ".join(text.split()))
 
 
 def cap_lines(
