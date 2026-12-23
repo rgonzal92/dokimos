@@ -2,6 +2,7 @@
 
 import sqlite3
 from collections.abc import Callable
+from functools import partial
 
 import msgspec
 
@@ -11,8 +12,9 @@ from dokimos.core.sanitize import shown
 from dokimos.store import db, navigation
 from dokimos.store.codemap_store import _base, _batch, _graph, _queries
 from dokimos.store.codemap_store._evidence import GENERATION, Entry, read_entries
-from dokimos.store.codemap_store._impact import RankedPages
-from dokimos.store.codemap_store._pages import Impact, ImpactedPage, Window
+from dokimos.store.codemap_store._impact import ImpactSearch, RankedPages
+from dokimos.store.codemap_store._impact_scope import Scope
+from dokimos.store.codemap_store._pages import Impact, ImpactedPage, Window, page_components
 from dokimos.store.codemap_store._sources import source_notice
 
 
@@ -63,52 +65,55 @@ def _named_pages(conn: sqlite3.Connection, terms: TicketTerms) -> tuple[dict[str
     return result, sum(path not in result for path in paths.values())
 
 
-type _Fit = Callable[[RankedPages, dict[str, str]], int]
+class PageLead(msgspec.Struct, frozen=True):
+    """An affected Page, where its component is defined, and what led to it.
 
-
-class PageLookup(msgspec.Struct, frozen=True):
-    """The Pages a request reaches, of which the caller has room for the first `count`.
-
-    `labels` says what in the ticket or Git history led to a Page.
+    `ticket_site` is where the ticket's phrase was found, or "" for a name. `git_reason` is set when Git
+    history led to the Page, with how it did when the ticket names the Page too.
     """
 
-    targets: list[str]
-    ranked: RankedPages
-    labels: dict[str, str]
-    count: int
-    keyword: bool = False
-    notes: tuple[str, ...] = ()
-    unresolved: str = ""
+    page: ImpactedPage
+    component: str = ""
+    ticket_site: str | None = None
+    git_reason: str | None = None
 
     @property
-    def pages(self) -> tuple[ImpactedPage, ...]:
-        return self.ranked.pages[: self.count]
+    def reason(self) -> str:
+        parts = [self.page.reason]
+        if self.git_reason is not None:
+            parts.insert(0, f"Git lead {self.git_reason}".rstrip())
+        if self.ticket_site is not None:
+            parts.insert(0, f"phrase lead ({self.ticket_site})" if self.ticket_site else "ticket name")
+        return " · ".join(parts)
 
 
-class _Finder:
-    """Rank Pages for one request, for as many as `fit` keeps."""
+class PacketPages(msgspec.Struct, frozen=True):
+    """What one Context Packet shows from the Source Map."""
 
-    def __init__(self, conn: sqlite3.Connection, top: int, fit: _Fit | None) -> None:
-        self._conn, self._top, self._fit = conn, top, fit
+    targets: list[str] = []
+    leads: tuple[PageLead, ...] = ()
+    impact: Impact = Impact()
+    prerequisites: tuple[str, ...] = ()
+    notice: str = ""
+    saved_ms: int | None = None
+    notes: tuple[str, ...] = ()
+    keyword: bool = False
 
-    def rank(self, targets: list[str], labels: dict[str, str], *, by_order: bool = False) -> PageLookup:
-        """`by_order` targets list the most relevant first, and Pages reached from them rank higher."""
-        ranked = RankedPages(self._conn, targets, Window(self._top), by_order)
-        count = self._fit(ranked, labels) if self._fit else len(ranked.pages)
-        return PageLookup(targets, ranked, labels, count)
 
-    def with_named(self, found: PageLookup, named: dict[str, str], keyword: bool) -> PageLookup:
-        """Rank again from the Pages the ticket names, saying what led to each Page."""
-        labels = {}
-        if not keyword:
-            for page in found.pages:
-                reason = f" {page.reason}" if page.route_pattern in named else ""
-                labels[page.route_pattern] = f"Git lead{reason} · "
-        for route, site in named.items():
-            lead = f"phrase lead ({site})" if site else "ticket name"
-            labels[route] = f"{lead} · " + labels.get(route, "")
-        extra = found.targets if not keyword or found.ranked.pages else []
-        return self.rank([*named, *extra], labels, by_order=keyword)
+type _Fit = Callable[[tuple[PageLead, ...], tuple[str, ...]], int]
+type _Origins = dict[str, tuple[str | None, str | None]]
+
+
+def _rank(
+    conn: sqlite3.Connection, top: int, fit: _Fit | None, targets: list[str], origins: _Origins, ordered: bool
+) -> tuple[PacketPages, ImpactSearch]:
+    """`ordered` targets list the most relevant first, and Pages reached from them rank higher."""
+    search = RankedPages(conn, targets, Window(top), ordered).result()
+    sites = page_components(conn, (p.page_id for p in search.pages))
+    leads = tuple(
+        PageLead(p, sites.get(p.page_id, ""), *origins.get(p.route_pattern, ())) for p in search.pages
+    )
+    return PacketPages(targets, leads[: fit(leads, search.more)] if fit else leads), search
 
 
 def find_pages(
@@ -118,28 +123,31 @@ def find_pages(
     *,
     top: int = 10,
     fit: _Fit | None = None,
-) -> PageLookup:
+) -> tuple[PacketPages, ImpactSearch]:
     """Find the Pages behind these targets, or behind the ticket's own words, under the caller's snapshot."""
     named, missing = _named_pages(conn, terms) if terms.explicit or terms.words else ({}, 0)
-    finder = _Finder(conn, top, fit)
-    found = finder.rank(targets, {})
+    rank = partial(_rank, conn, top, fit)
+    found, search = rank(targets, {}, ordered=False)
     notes: tuple[str, ...] = ()
     keyword = False
-    if terms.query and not found.ranked.pages:
+    if terms.query and not search.pages:
         matches, more = _keyword_matches(conn, terms.query)
         if matches:
             targets, keyword = matches, True
             omitted = ("Gap: additional keyword matches omitted",) if more else ()
             notes = ("Keyword matches only. Impact is tentative.", *omitted)
-            found = msgspec.structs.replace(found, targets=targets)
             if not named or _graph.words(terms.query) - {"or"} - _graph.words(" ".join(named)):
-                found = finder.rank(targets, {}, by_order=True)
-                shown = {p.route_pattern for p in found.pages}
+                found, search = rank(targets, {}, ordered=True)
+                shown = {lead.page.route_pattern for lead in found.leads}
                 named = {route: site for route, site in named.items() if route not in shown}
     if named:
-        found = finder.with_named(found, named, keyword)
+        pages = [] if keyword else [lead.page for lead in found.leads]
+        git = {p.route_pattern: p.reason if p.route_pattern in named else "" for p in pages}
+        origins = {route: (named.get(route), git.get(route)) for route in named | git}
+        extra = targets if not keyword or search.pages else []
+        found, search = rank([*named, *extra], origins, ordered=keyword)
     gap = f"Gap: {missing} ticket route{'s' if missing > 1 else ''} unresolved. Run trace." if missing else ""
-    return msgspec.structs.replace(found, targets=targets, keyword=keyword, notes=notes, unresolved=gap)
+    return msgspec.structs.replace(found, targets=targets, keyword=keyword, notes=notes, notice=gap), search
 
 
 def compute_impact(
@@ -157,7 +165,7 @@ def compute_impact(
     scope = db.fingerprint(database, cfg.app.base_url, cfg.repos, target, top)
     window = Window(top, scope, generation[:24], after)
     targets = [target] if isinstance(target, str) else target
-    impact = RankedPages(conn, targets, window, by_order=False).scope().impact()
+    impact = Scope(conn, RankedPages(conn, targets, window, by_order=False).result(), None, ()).impact()
     gaps = tuple(filter(None, (source_notice(conn, cfg), *impact.gaps)))
     cursors = tuple(window.after(shown) for shown in range(1, len(impact.pages) + 1))
     return msgspec.structs.replace(impact, gaps=gaps, restarted=window.restarted, cursors=cursors)
@@ -186,6 +194,33 @@ def read_evidence(
     except (ValueError, OSError):
         entries, notice = [], "Gap: Workspace evidence unavailable. Declarations unreadable. Run trace."
     return entries, "\n".join(filter(None, (source_notice(conn, cfg), notice)))
+
+
+def read_packet(
+    conn: sqlite3.Connection,
+    cfg: WorkspaceConfig,
+    targets: list[str],
+    *,
+    keywords: TicketTerms = TicketTerms(),  # noqa: B008 - frozen value
+    synced: _batch.SyncResult | None = None,
+    fit: _Fit | None = None,
+) -> PacketPages:
+    """Read everything one Context Packet shows, under the caller's snapshot.
+
+    `fit` gets the ranked Pages with the routes already left out, and returns how many Pages to keep.
+    """
+    entries, notice = read_evidence(conn, cfg, synced)
+    found, search = find_pages(conn, targets, keywords, fit=fit)
+    count = len(found.leads)
+    whole = count == len(search.pages) and not search.more
+    scope = Scope(conn, search, None if whole else count, cfg.map.permission_helpers)
+    return msgspec.structs.replace(
+        found,
+        impact=scope.impact(),
+        prerequisites=scope.prerequisites(entries),
+        notice="\n".join(filter(None, (notice, found.notice))),
+        saved_ms=saved_ms(conn),
+    )
 
 
 def saved_ms(conn: sqlite3.Connection) -> int | None:

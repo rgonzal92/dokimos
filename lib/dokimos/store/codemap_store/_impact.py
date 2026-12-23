@@ -2,13 +2,14 @@
 
 import sqlite3
 from collections import Counter, defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 
+import msgspec
+
+from dokimos.core.models import Symbol
 from dokimos.store.codemap_store import _base
 from dokimos.store.codemap_store import _impact_edges as edges
-from dokimos.store.codemap_store._impact_links import LinkFacts
-from dokimos.store.codemap_store._impact_match import Matches
-from dokimos.store.codemap_store._impact_scope import Scope, Summaries
+from dokimos.store.codemap_store._impact_match import Definition, LinkFacts, Matches, Summaries
 from dokimos.store.codemap_store._pages import ImpactedPage, Rank, Window
 
 _WIDE_LIMIT = 1000
@@ -28,11 +29,45 @@ def _link_sources(rows: Iterable[edges.Edge], roots: set[int]) -> set[int]:
     return set(_base.reachable(graph, roots, max_hops=_DIRECT_MAX_HOPS))
 
 
+class StepHint(msgspec.Struct, frozen=True):
+    """What the search learned about one definition on a path.
+
+    Each target is a definition it leads to, with the marker and name to show. `declared` means it is the
+    only declaration of a requested route.
+    """
+
+    marker: str
+    targets: tuple[tuple[int, str, str], ...]
+    hops: int | None
+    named: bool
+    endpoint: bool
+    declared: bool
+
+
+class ImpactSearch(msgspec.Struct, frozen=True):
+    """The Pages a change can reach, best first, and the code paths that connect them.
+
+    `page_nodes` holds the declaration of each Page, if known.
+    """
+
+    pages: tuple[ImpactedPage, ...]
+    page_nodes: tuple[int | None, ...]
+    more: tuple[str, ...]
+    gaps: tuple[str, ...]
+    notes: tuple[str, ...]
+    visited: int
+    graph: Mapping[int, list[int]]
+    reachable: Mapping[int, tuple[int, ...]]
+    hints: Mapping[int, StepHint]
+    root_nodes: Mapping[int, Definition]
+    root_symbols: Mapping[int, Symbol]
+
+
 class RankedPages:
-    """The Pages a change can reach, best first, and the code paths that connect them."""
+    """The working state of one search."""
 
     def __init__(self, conn: sqlite3.Connection, targets: list[str], window: Window, by_order: bool) -> None:
-        self.conn, self.found = conn, Matches(conn, targets)
+        self.found = Matches(conn, targets)
         page_sql = "SELECT p.*,pn.node_id FROM pages p LEFT JOIN page_nodes pn USING(page_id)"
         self._rows = conn.execute(page_sql).fetchall()
         self.links = LinkFacts(conn, self.found)
@@ -56,20 +91,40 @@ class RankedPages:
         else:
             self.links.note_aliases(self.links.aliases)
         self.more = tuple(dict.fromkeys(more))
-        self.pages = tuple(
+
+    def result(self) -> ImpactSearch:
+        found, why = self.found, self.reasons
+        pages = tuple(
             ImpactedPage(
-                p["page_id"],
-                p["route_pattern"],
-                p["churn_30d"],
-                p["frame_chain"] or "",
-                self.reasons[p["page_id"]],
+                p["page_id"], p["route_pattern"], p["churn_30d"], p["frame_chain"] or "", why[p["page_id"]]
             )
             for p in self.chosen
         )
+        return ImpactSearch(
+            pages=pages,
+            page_nodes=tuple(p["node_id"] for p in self.chosen),
+            more=self.more,
+            gaps=(edges.SHARED_GAP,) if self.capped else (),
+            notes=tuple(sorted(found.notes)),
+            visited=len(found.labels),
+            graph=self.graph,
+            reachable=self.reachable,
+            hints={n: self._hint(n, path) for n, path in self.reachable.items() if n not in found.hidden},
+            root_nodes=self.summaries.nodes,
+            root_symbols=self.summaries.symbols,
+        )
 
-    def scope(self, count: int | None = None, helpers: tuple[str, ...] = ()) -> Scope:
-        """The code behind these Pages, or only what the first `count` Pages reach."""
-        return Scope(self, count, helpers)
+    def _hint(self, node: int, path: tuple[int, ...]) -> StepHint:
+        found, markers, primary = self.found, self.links.markers, self.primary.get(node)
+        links = [n for n in self.graph.get(node, ()) if n not in found.hidden]
+        return StepHint(
+            marker=self.annotated.get(node, markers(primary or path)),
+            targets=tuple((n, markers((node, n)), found.labels[n]) for n in links),
+            hops=len(primary) if primary else None,
+            named=node in found.anchors,
+            endpoint=node in found.endpoints,
+            declared=node in self.roots and self.declarations[self.roots[node]] == 1,
+        )
 
     def _search(self, window: Window, by_order: bool) -> list[str]:
         walk = edges.Walk(self.found.cur, self.found.start)

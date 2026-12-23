@@ -29,15 +29,9 @@ from dokimos.core.sanitize import describe_effect, describe_rule, shown
 from dokimos.store import db
 from dokimos.store.codemap_store import _base, _batch
 from dokimos.store.codemap_store._evidence import GENERATION, Entry, format_claim
-from dokimos.store.codemap_store._impact_scope import (
-    CONDITIONS,
-    Definition,
-    Scope,
-    setting_editors,
-    unlinked_request,
-)
-from dokimos.store.codemap_store._packet import PageLookup, find_pages, read_evidence
-from dokimos.store.codemap_store._pages import ImpactedPage, page_components
+from dokimos.store.codemap_store._impact_match import CONDITIONS, Definition
+from dokimos.store.codemap_store._impact_scope import Scope, setting_editors, unlinked_request
+from dokimos.store.codemap_store._packet import PageLead, find_pages, read_evidence
 from dokimos.store.codemap_store._specs import AssertionSummary, read_assertions
 from dokimos.store.findings import page_findings
 from dokimos.store.navigation import linked_tests
@@ -141,26 +135,25 @@ def _effect(scope: Scope, node: int, item: Definition, effect: Effect) -> Obliga
 class _Pages:
     """Everything one inventory shows about its Pages apart from their Obligations."""
 
-    def __init__(self, conn: sqlite3.Connection, lookup: PageLookup, limits: InventoryLimits) -> None:
-        self._conn, self._lookup, self._limits = conn, lookup, limits
+    def __init__(self, conn: sqlite3.Connection, limits: InventoryLimits) -> None:
+        self._conn, self._limits = conn, limits
         self.lost_tests = self.lost_findings = 0
-        self._components = page_components(conn, (page.page_id for page in lookup.pages))
 
-    def read(self, scope: Scope, reach: _Reach) -> tuple[PageObligations, ...]:
+    def read(self, leads: tuple[PageLead, ...], scope: Scope, reach: _Reach) -> tuple[PageObligations, ...]:
         views: dict[str, dict[str, int]] = defaultdict(dict)
         for node, item, _ in scope.code():
             for route in reach.routes([node]) if item.kind == "component" else ():
                 views[route][shown(item.name)] = node
-        return tuple(self._page(page, tuple(views[page.route_pattern])) for page in self._lookup.pages)
+        return tuple(self._page(lead, tuple(views[lead.page.route_pattern])) for lead in leads)
 
-    def _page(self, page: ImpactedPage, views: tuple[str, ...]) -> PageObligations:
-        route = page.route_pattern
+    def _page(self, lead: PageLead, views: tuple[str, ...]) -> PageObligations:
+        route = lead.page.route_pattern
         return PageObligations(
             route,
-            self._lookup.labels.get(route, "") + page.reason,
-            self._components.get(page.page_id, ""),
+            lead.reason,
+            lead.component,
             views,
-            tests=tuple(self._tests(page.page_id)),
+            tests=tuple(self._tests(lead.page.page_id)),
             findings=tuple(self._findings(route)),
         )
 
@@ -211,14 +204,14 @@ def read_inventory(
 ) -> ObligationInventory:
     """Everything the saved map holds about these targets, cut only at the limits and counted there."""
     declared, notice = read_evidence(conn, cfg, synced)
-    lookup = find_pages(conn, targets, keywords, top=limits.pages)
-    scope = lookup.ranked.scope(helpers=cfg.map.permission_helpers)
+    found, search = find_pages(conn, targets, keywords, top=limits.pages)
+    scope = Scope(conn, search, None, cfg.map.permission_helpers)
     claims, keys = scope.claims(declared)
     editors = setting_editors(conn, keys)
     reach = _Reach(scope)
-    pages = _Pages(conn, lookup, limits)
-    shown_pages = pages.read(scope, reach)
-    found = [
+    pages = _Pages(conn, limits)
+    shown_pages = pages.read(found.leads, scope, reach)
+    obligations = [
         *_declared(scope, claims),
         *_rules(scope),
         *_behavior(scope),
@@ -230,9 +223,10 @@ def read_inventory(
     ]
     gaps = (
         notice,
-        lookup.unresolved,
-        *lookup.notes,
-        *scope.gaps,
+        found.notice,
+        *found.notes,
+        *search.gaps,
+        *search.notes,
         *(text for text, site in editors if not site),
     )
     inventory = ObligationInventory(
@@ -240,6 +234,6 @@ def read_inventory(
         pages=shown_pages,
         gaps=tuple(filter(None, gaps)),
         omitted=OmittedCounts(tests=pages.lost_tests, findings=pages.lost_findings),
-        omitted_routes=lookup.ranked.more,
+        omitted_routes=search.more,
     )
-    return arrange(inventory, _placed(scope, reach, found), limits)
+    return arrange(inventory, _placed(scope, reach, obligations), limits)
