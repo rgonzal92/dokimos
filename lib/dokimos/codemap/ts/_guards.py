@@ -24,9 +24,9 @@ _WHOLE = re.compile(r"/\^.*\$/[a-z]*", re.S)
 _BOOLEAN_CALL = re.compile(
     r"(?:.*\.)?(?:test|includes|some|every|startsWith|endsWith|(?:is|has)[A-Z]\w*)|Boolean", re.S
 )
-_NEW_ERROR = re.compile(r"throw\s+new\s+(?:\w+\.)*\w*(?:Error|Exception)\b")
+_NEW_ERROR = re.compile(r"throw\s+(?:new\s+(?:\w+\.)*\w*(?:Error|Exception)\b|(?:[A-Z]\w*)?Error\()")
 _CONVERT = re.compile(r"Number|parseInt|parseFloat|Number\.parse(?:Int|Float)")
-_ERROR_CALL = re.compile(r"(?:\w+\.)*(?:set|show)\w*Error|toast\.error")
+_ERROR_CALL = re.compile(r"(?:\w+\.)*(?:set|show)\w*Errors?|toast\.error")
 _SENTENCE = re.compile(r"""["'`]\S+\s.*["'`]""", re.S)
 _DATE = re.compile(r"""new Date\(\s*["'](\d{4}-\d\d-\d\d)["']\s*\)""")
 _TERM = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*")
@@ -102,7 +102,16 @@ def _message(step: SgNode) -> bool:
     """Whether a statement does nothing but show the user an error that is written out right there."""
     call = _returned(step)
     fn, args = (call.field("function"), arguments(call)) if call else (None, [])
-    return bool(fn and args and _ERROR_CALL.fullmatch(fn.text()) and _SENTENCE.fullmatch(args[-1].text()))
+    return bool(fn and args and _ERROR_CALL.fullmatch(fn.text()) and _written(args[-1]))
+
+
+def _written(value: SgNode) -> bool:
+    """Whether a message is a sentence in the source, or an object that holds nothing else."""
+    if value.kind() != "object":
+        return bool(_SENTENCE.fullmatch(value.text()))
+    pairs = [c for c in value.children() if c.is_named() and c.kind() != "comment"]
+    parts = [pair.field("value") if pair.kind() == "pair" else None for pair in pairs]
+    return bool(parts) and all(part and _SENTENCE.fullmatch(part.text()) for part in parts)
 
 
 def _escapes(thrown: SgNode, body: SgNode) -> bool:
