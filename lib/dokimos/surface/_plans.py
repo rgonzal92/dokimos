@@ -407,9 +407,11 @@ def _start(args: argparse.Namespace) -> None:
 
     from dokimos.core.plan import BatchRequest, completed, render_markdown, select_batch
     from dokimos.core.report import record_event
-    from dokimos.core.sanitize import fence_json
+    from dokimos.core.sanitize import fence, fence_json
     from dokimos.surface._plan_files import plan_folder, plan_name
+    from dokimos.surface._report import gitlab_history
 
+    notice = ""
     name, resume = plan_name(args.plan), args.next_batch or bool(args.prior_runs) and not args.cases
     request = BatchRequest(args.mode, args.batch_size, resume, tuple(args.cases), args.report)
     with plan_folder(write=not args.emit_only) as folder:
@@ -422,7 +424,7 @@ def _start(args: argparse.Namespace) -> None:
             linked = msgspec.structs.replace(picked.ledger, run_ids=runs)
             try:
                 kept = folder.save(linked, render_markdown(linked, picked))
-                record_event(args.run, picked.start)
+                notice = record_event(args.run, picked.start, history=gitlab_history).notice
             except BaseException as exc:
                 if isinstance(exc, SettingsError) or not _began(args.run, picked.start):
                     folder.restore(name, before)
@@ -431,6 +433,8 @@ def _start(args: argparse.Namespace) -> None:
     for run in unreadable:
         print(f"Run {run} has no complete journal, so none of its cases counts as done. Check it first.")
     print(fence_json(picked.start if args.emit_only else _handoff(args.run, picked)))
+    if notice:
+        print(fence(notice))
 
 
 def run(

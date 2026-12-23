@@ -166,8 +166,10 @@ FIX checks a deployed correction and CHECK BEHAVIOR checks a rule. UNCONFIRMED
 means the goal needs clarification independently of the rule.
 
 **Deployment Evidence**: Confirmation of which application revisions are
-running in the target environment. For VERIFY FIX, it must link each part of
-the correction to the revision running there.
+running in the target environment. A Run Report can record several component
+versions as `history` from read-only GitLab deployments or releases. For
+VERIFY FIX, it must link each part of the correction to the revision running
+there.
 
 **Risk Priority**: The order for checking a risk, from P0 (critical) to P3
 (minor). It does not establish a rule or grant approval.

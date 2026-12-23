@@ -12,6 +12,7 @@ from dokimos.core.report._batch import ScreenshotCapture as ScreenshotCapture
 from dokimos.core.report._batch import execute_batch as execute_batch
 from dokimos.core.report._correction import CaseEvidence as CaseEvidence
 from dokimos.core.report._correction import verifies_fix as verifies_fix
+from dokimos.core.report._deployment import DeploymentHistory as DeploymentHistory
 from dokimos.core.report._env import BATCH_ID as BATCH_ID
 from dokimos.core.report._env import DEFAULT_ENV as DEFAULT_ENV
 from dokimos.core.report._env import ReportEnv as ReportEnv
@@ -20,6 +21,7 @@ from dokimos.core.report._events import SHARED_CONTROL as SHARED_CONTROL
 from dokimos.core.report._events import Assessment as Assessment
 from dokimos.core.report._events import Batch as Batch
 from dokimos.core.report._events import Case as Case
+from dokimos.core.report._events import Confirmation as Confirmation
 from dokimos.core.report._events import Decision as Decision
 from dokimos.core.report._events import Deployment as Deployment
 from dokimos.core.report._events import GeneralQA as GeneralQA
@@ -33,6 +35,7 @@ from dokimos.core.report._events import Review as Review
 from dokimos.core.report._events import Rollout as Rollout
 from dokimos.core.report._events import Start as Start
 from dokimos.core.report._events import Visit as Visit
+from dokimos.core.report._events import known_revision as known_revision
 from dokimos.core.report._evidence import RunEvidence as RunEvidence
 from dokimos.core.report._evidence import load_run as load_run
 from dokimos.core.report._input import REPORT_FIELDS as REPORT_FIELDS

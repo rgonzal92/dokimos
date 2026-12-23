@@ -61,6 +61,7 @@ class Proof(msgspec.Struct, frozen=True):
     actual: str
     steps: str
     match_basis: str
+    versions: str = ""
 
 
 class FindingDetail(msgspec.Struct, frozen=True):
@@ -200,6 +201,7 @@ def _proof(link: Link) -> Proof | None:
         actual=a.actual,
         steps=d.note,
         match_basis=a.match_basis,
+        versions=saved.versions(),
     )
 
 

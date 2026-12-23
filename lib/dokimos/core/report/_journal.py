@@ -3,7 +3,7 @@
 import fcntl
 import os
 import stat
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import BinaryIO, cast
@@ -55,7 +55,10 @@ class ReportView(msgspec.Struct, frozen=True):
 
 
 class RecordResult(msgspec.Struct, frozen=True):
+    """A notice holds text from GitLab, so fence it."""
+
     batch: str = ""
+    notice: str = ""
 
 
 class FinishResult(msgspec.Struct, frozen=True):
@@ -232,6 +235,12 @@ def _admit(run: str, state: RunState, event: Event, env: ReportEnv) -> Event:
     match event:
         case Fault():
             _check_proof(event)
+        case Decision():
+            if event.deployment:
+                start = state.start
+                _deployment.confirm(
+                    event.deployment, start.versions, bool(start.versions or start.unrecorded)
+                )
         case Batch():
             return _admit_batch(state, event, env)
         case Began():
@@ -370,17 +379,25 @@ def record_event(
     event: Input,
     *,
     authority: ExpectationAuthority = UNAVAILABLE_AUTHORITY,
+    history: Callable[[], _deployment.DeploymentHistory] = _deployment.DeploymentHistory,
     env: ReportEnv = DEFAULT_ENV,
 ) -> RecordResult:
-    event = _supply(run, event, env)
+    """Record one entry. A start or deployment record also reads the versions running now."""
+    event, notice = _supply(run, event, env), ""
+    if isinstance(event, (Start, Rollout)):
+        fetched = history()
+        event, notice = _deployment.fill(event, fetched), fetched.notice()
     with journal(run, env, create=isinstance(event, Start)) as session:
         event = authority.check(session.state, event, env)
         if isinstance(event, (Start, Decision, Batch)):
             with _active(run, env):
-                session.append(event)
+                if isinstance(event, Start) and (release := _deployment.opening(event)):
+                    session.append_group((event, release))
+                else:
+                    session.append(event)
         else:
             session.append(event)
-    return RecordResult(event.batch if isinstance(event, Batch) else "")
+    return RecordResult(event.batch if isinstance(event, Batch) else "", notice)
 
 
 def record_group(

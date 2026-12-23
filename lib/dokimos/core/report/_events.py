@@ -6,10 +6,12 @@ import msgspec
 from dokimos.core import SettingsError
 from dokimos.core.models import BoundCheck
 from dokimos.core.report._env import HEX16, printable, short_label
+from dokimos.core.report._revisions import ID as ID
+from dokimos.core.report._revisions import UNKNOWN_REVISIONS as UNKNOWN_REVISIONS
+from dokimos.core.report._revisions import Deployment as Deployment
+from dokimos.core.report._revisions import known_revision as known_revision
 from dokimos.core.sanitize import private
 
-ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
-UNKNOWN_REVISIONS = {"unknown", "pending", "unverified"}
 Intent = Literal["REPRODUCE", "VERIFY FIX", "CHECK BEHAVIOR"]
 
 
@@ -56,6 +58,8 @@ class Start(_Event, tag="start"):
 
     scoped: bool = False
     advisories: dict[str, Literal["mapping", "automation", "lead"]] = {}
+    versions: tuple[Deployment, ...] = ()
+    unrecorded: dict[str, str] = {}
 
     def scope(self) -> dict[str, dict[str, list[str]]]:
         """Link claims and Pages to the selected checks, including unassigned ticket work."""
@@ -83,32 +87,6 @@ class GeneralQA(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     role: str
     build: str
     prerequisites: tuple[str, ...]
-
-
-def _known(value: str) -> bool:
-    return bool(ID.fullmatch(value) and value.lower() not in UNKNOWN_REVISIONS)
-
-
-class Deployment(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    source: Literal["visible", "history", "user"]
-    observed_ms: int
-    environment: str
-    component: str
-    revision: str
-    correction: str
-
-    def current(self, target: str, build: str, at: int) -> bool:
-        return bool(
-            0 < self.observed_ms <= at
-            and self.environment
-            and self.environment == target
-            and _known(self.component)
-            and _known(self.revision)
-            and self.revision != build
-        )
-
-    def matches(self, target: str, correction: str, build: str, at: int) -> bool:
-        return bool(self.current(target, build, at) and _known(correction) and self.correction == correction)
 
 
 Marker = tuple[str, str]
@@ -249,6 +227,7 @@ class Rollout(_Event, tag="deployment"):
     build: str = ""
     since: int = 0
     at: int = 0
+    unrecorded: dict[str, str] = {}
 
     def revisions(self, case: Case) -> tuple[str, ...]:
         revisions = []
@@ -262,9 +241,9 @@ class Rollout(_Event, tag="deployment"):
         return tuple(revisions)
 
     def linked(self, case: Case, fix: str) -> bool:
-        linked = {p.component for p in self.components if p.correction == fix}
+        linked = {p.component for p in self.components if p.correction == fix or fix in p.links}
         parts = case.fix_components or case.dependencies
-        return bool(parts and _known(fix) and set(parts) <= linked)
+        return bool(parts and known_revision(fix) and set(parts) <= linked)
 
 
 class Intermittent(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_defaults=True):

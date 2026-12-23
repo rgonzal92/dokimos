@@ -19,6 +19,7 @@ from dokimos.core.report._events import (
     Batch,
     Confirmation,
     Decision,
+    Deployment,
     Input,
     Rollout,
     Start,
@@ -32,8 +33,9 @@ _SUPPLIED: dict[object, tuple[str, ...]] = {
     Batch: (*BATCH_SUPPLIED, "checks"),
     Confirmation: ("build",),
     Decision: ("offset",),
-    Rollout: ("environment", "build", "since", "at"),
-    Start: ("started_ms", "scoped"),
+    Deployment: ("links",),
+    Rollout: ("environment", "build", "since", "at", "unrecorded"),
+    Start: ("started_ms", "scoped", "versions", "unrecorded"),
     Visit: ("generation",),
 }
 

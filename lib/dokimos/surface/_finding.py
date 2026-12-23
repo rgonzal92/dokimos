@@ -99,7 +99,8 @@ def _sighting(link: Link, p: Proof | None) -> str:
     if not p:
         return label + " · Evidence unavailable or changed"
     return (
-        f"{label} · {p.case} Attempt {p.attempt} · Revision {p.revision} · Record {p.record} · "
+        f"{label} · {p.case} Attempt {p.attempt} · Revision {p.revision} · "
+        f"{f'Versions {p.versions} · ' if p.versions else ''}Record {p.record} · "
         f"Source {p.source} · Run ticket {p.ticket or 'none'} · {p.screenshot} · Conditions {p.conditions} · "
         f"At {p.checkpoint} expected {p.expected} · Observed {p.actual} · Trigger {link.trigger} · "
         f"Dependency {link.dependency or 'unknown'} · Steps {p.steps} · {p.match_basis}"

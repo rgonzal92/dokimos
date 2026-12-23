@@ -5,6 +5,8 @@ from collections.abc import Callable, Iterable
 
 import msgspec
 
+from dokimos.core.report._correction import describe
+from dokimos.core.report._deployment import UNRECORDED, revision_gaps
 from dokimos.core.report._env import BACKGROUND, LIMIT, MAX_RUN, ReportEnv
 from dokimos.core.report._events import (
     Assessment,
@@ -141,7 +143,11 @@ def summary(start: Start, results: dict[str, str], uncovered: list[str], pending
 
 
 def scope_text(
-    start: Start, pending: list[str], scope: dict[str, dict[str, list[str]]], actions: list[str]
+    start: Start,
+    pending: list[str],
+    scope: dict[str, dict[str, list[str]]],
+    actions: list[str],
+    missing: dict[str, str],
 ) -> str:
     data = {
         "Exclusions": start.exclusions,
@@ -149,6 +155,7 @@ def scope_text(
             f"{key} {kind}": start.gaps[int(key[1:]) - 1] for key, kind in start.advisories.items()
         },
         "Questions and Gaps": pending,
+        "Deployment Gaps": revision_gaps(missing),
         "Next actions": actions,
         **scope,
     }
@@ -165,13 +172,12 @@ def uncovered_items(scope: dict[str, dict[str, list[str]]], results: dict[str, s
     ]
 
 
-def revisions(events: list[Event]) -> tuple[str, str]:
+def revisions(events: list[Event], start: Start) -> tuple[str, str]:
     latest = {e.binding.case: e.binding for e in events if isinstance(e, Began)}
     missing = [key for key, b in latest.items() if b.revision_source == "unknown"]
-    labels = dict.fromkeys(revision_label(b) for b in latest.values())
-    return ", ".join(labels) or "unrecorded", (
-        "Application revision unknown for " + ", ".join(missing) if missing else ""
-    )
+    labels = dict.fromkeys(revision_label(b, start) for b in latest.values())
+    label = UNRECORDED if start.unrecorded else "Application revision unknown"
+    return ", ".join(labels) or "unrecorded", (f"{label} for " + ", ".join(missing) if missing else "")
 
 
 def startup_notices(state: RunState) -> list[str]:
@@ -219,12 +225,15 @@ def render(state: RunState, env: ReportEnv, interrupted: bool = False) -> str:
     uncovered = uncovered_items(scope, results)
     pending, notes = classify(state)
     actions = next_steps(state, uncovered, results)
-    builds, missing = revisions(events)
+    builds, missing = revisions(events, start)
+    fetched = describe(start.versions, start.unrecorded)
+    unknown = state.rollouts[-1].unrecorded if state.rollouts else start.unrecorded
     lines = [
         f"# /dokimos:{start.command}",
         fence(start.ticket) if start.ticket else "",
         summary(start, results, uncovered, pending) + " · Application " + builds,
         missing,
+        "Deployment Evidence from GitLab · " + fetched if fetched else "",
         *(f"Entry {i}\n{display(e)}" for i, e in enumerate(events, 1) if isinstance(e, (Review, Rollout))),
         " · ".join(f"{s} {list(results.values()).count(s)}" for s in ("PASS", "FAIL", "BLOCKED")),
         *(line for result in graded.values() for line in result.history),
@@ -237,7 +246,7 @@ def render(state: RunState, env: ReportEnv, interrupted: bool = False) -> str:
             for e in events
             if isinstance(e, Assessment) and e.relevance == "unrelated"
         ),
-        scope_text(start, pending + uncovered, scope, actions),
+        scope_text(start, pending + uncovered, scope, actions, unknown),
     ]
     lines.extend(evidence(state, results, reading.image_bytes))
     return "\n\n".join(lines)
@@ -269,19 +278,26 @@ def evidence(state: RunState, results: dict[str, str], image_bytes: Callable[[st
     for case in state.start.cases:
         status = results.get(case.id, "Not rerun")
         lines.extend(
-            case_evidence(case, status, by_case.get(case.id, []), pending.get(case.id, []), image_bytes)
+            case_evidence(
+                state.start, case, status, by_case.get(case.id, []), pending.get(case.id, []), image_bytes
+            )
         )
     return lines
 
 
 def case_evidence(
-    case: Case, status: str, related: list[Event], pending: list[Began], image_bytes: Callable[[str], int]
+    start: Start,
+    case: Case,
+    status: str,
+    related: list[Event],
+    pending: list[Began],
+    image_bytes: Callable[[str], int],
 ) -> list[str]:
     checked = [o for o in related if isinstance(o, Observation)]
     images = [image_bytes(o.screenshot) for o in checked if o.screenshot]
     images.extend(image_bytes(o.last_clean[1]) for o in checked if o.last_clean)
     cost = f"{sum(o.duration_ms for o in checked)} ms · {len(images)} captures · {sum(images)} bytes"
-    build = revision_label(checked[-1].began.binding) if checked else "unrecorded"
+    build = revision_label(checked[-1].began.binding, start) if checked else "unrecorded"
     lines = [
         f"## {case.id} {status} {case.intent} · Application {build}",
         f"Case Evidence · {cost}",

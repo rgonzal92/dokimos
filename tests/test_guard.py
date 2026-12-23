@@ -261,6 +261,99 @@ def test_malformed_input(
         ("Read", ""),
         ("Glob", ""),
         ("Grep", ""),
+        *[
+            (f"glab {command}", "")
+            for command in (
+                "release list",
+                "release list -R team/web -F json 2>/dev/null",
+                "-R team/web release view v1",
+                "--repo=team/web release list | head",
+                "api projects/team%2Fweb/deployments?status=success",
+                "api 'projects/7/releases?per_page=5' --hostname gitlab.example.test --jq '.[] | .tag_name'",
+                "api -X GET projects/:fullpath/deployments/7/merge_requests --paginate",
+                "api -iXGET /projects/7/environments",
+                "api --method=get projects/7/repository/commits/abc",
+                "version",
+                "--version",
+                "--help",
+                "release create --help",
+                "variable set -h",
+            )
+        ],
+        *[
+            (f"glab {command}", "ask")
+            for command in (
+                "mr list",
+                "ci status",
+                "issue view 7",
+                "api projects/7/variables",
+                "api user",
+                "api projects/7/releases/../variables",
+                "api projects/7/releases/%2E%2E/variables",
+                'api "projects/$P/releases"',
+                "api https://other.example.test/api/v4/projects/7/releases",
+            )
+        ],
+        *[
+            (f"glab {command}", "deny")
+            for command in (
+                "release create v1",
+                "release upload v1 a.zip",
+                "release delete v1 -y",
+                "-R team/web release delete v1",
+                "--repo team/web release create v1",
+                "--repo=team/web release create v1",
+                "release -R team/web create v1",
+                "release create v1 --notes --help",
+                "release create --notes x --help",
+                "--unknown release list",
+                "ci run",
+                "ci retry 7",
+                "mr merge 7",
+                "variable set A b",
+                "variable list",
+                "auth login",
+                "auth status --show-token",
+                "auth token",
+                "config get token",
+                "alias set co 'release create'",
+                "alias list",
+                "co v1",
+                "token create",
+                "$COMMAND",
+                "api -X POST projects/7/releases",
+                "api -XPOST projects/7/releases",
+                "api -iXDELETE projects/7/releases/v1",
+                "api -X=PUT projects/7/releases/v1",
+                "api projects/7/releases --method POST",
+                "api projects/7/releases --method=patch",
+                'api projects/7/releases -X "$M"',
+                "api projects/7/releases -X GET -X POST",
+                "api projects/7/releases -f tag_name=v1",
+                "api projects/7/releases -ftag_name=v1",
+                "api projects/7/releases -F tag_name=v1",
+                "api projects/7/releases --raw-field=tag_name=v1",
+                "api projects/7/releases --field tag_name=v1",
+                "api projects/7/releases --form a=b",
+                "api projects/7/releases --input body.json",
+                "api projects/7/releases -H 'X-HTTP-Method-Override: DELETE'",
+                "api graphql -f query='mutation { x }'",
+                "api /graphql",
+            )
+        ],
+        ("/usr/bin/glab release create v1", "deny"),
+        ('"glab" release create v1', "deny"),
+        ("\\glab release create v1", "deny"),
+        ("g'la'b release create v1", "deny"),
+        ("GITLAB_HOST=gitlab.example.test glab release create v1", "deny"),
+        ("glab release list; glab release create v1", "deny"),
+        ("glab release list && timeout 9 glab ci run", "deny"),
+        ('echo "$(glab release create v1)"', "deny"),
+        ("echo x `glab auth token`", "deny"),
+        ("echo $(glab release list)", ""),
+        ("grep 'glab release create' notes.md", ""),
+        ("command -v glab", ""),
+        ("man glab", ""),
     ],
 )
 def test_guard(
@@ -330,6 +423,7 @@ REMOVE = "Removing a protected folder is blocked."
 GIT = "Confirm this destructive Git command."
 SQL = "Confirm this destructive SQL statement."
 HTTP = "Confirm this HTTP write to an unlisted or unclear host."
+GITLAB = "Dokimos only reads GitLab releases and deployments. Changes and credentials are blocked."
 SETTINGS = "Verify the exact Dokimos settings and approvals."
 
 
@@ -338,6 +432,7 @@ SETTINGS = "Verify the exact Dokimos settings and approvals."
     [
         ("mcp__jira__create_issue", "deny", JIRA),
         ("acli jira workitem edit PROJ-1", "deny", JIRA),
+        ("glab mr list; glab release delete v1", "deny", GITLAB),
         ("rm -rf /etc", "deny", REMOVE),
         ("git reset --hard HEAD", "ask", GIT),
         ('psql -c "DROP TABLE demo"', "ask", SQL),
@@ -924,3 +1019,14 @@ def test_a_long_ordinary_command_does_not_ask(
     put(tmp_path / "src/a.ts")
     event = {"tool_name": "Bash", "tool_input": {"command": command}}
     assert not run_guard(event, tmp_path, monkeypatch, capsys)
+
+
+@pytest.mark.parametrize("filler", ["x ", "(", "`", "'", '"a" ', "-", "\\"])
+def test_a_long_gitlab_command_is_decided_in_time(
+    filler: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    command = "glab release create v1 " + filler * 20_000
+    start = time.perf_counter()
+    out = run_guard({"tool_name": "Bash", "tool_input": {"command": command}}, tmp_path, monkeypatch, capsys)
+    assert time.perf_counter() - start < 2.5
+    assert msgspec.json.decode(out)["hookSpecificOutput"]["permissionDecision"] == "deny"

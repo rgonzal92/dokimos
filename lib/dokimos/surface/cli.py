@@ -117,6 +117,9 @@ def _workspace_checks(config: WorkspaceConfig, checks: dict[str, bool]) -> None:
         kinds = ", ".join(approval.allow)
         label = f"Standing Approval for Agency {approval.agency}{role}: {kinds}"
         checks[f"{label}. A Shared Browser ignores it."] = True
+    if targets := config.gitlab.components:
+        names = ", ".join(target.id for target in targets)
+        checks[f"glab for read-only GitLab versions of {names}"] = shutil.which("glab") is not None
     for index, repo in enumerate(config.repos, 1):
         checks[f"Source folder {index}"] = Path(repo.root).expanduser().is_dir()
 

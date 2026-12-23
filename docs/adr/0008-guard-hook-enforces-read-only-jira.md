@@ -133,3 +133,12 @@ The unit tests cover each boundary. Check a release once in Claude Code's
 default permission mode: a guide and a source file in a sibling root open
 without a prompt, while a `.env` in that root still prompts. Claude Code reads
 files inside the Workspace without asking, with or without the Guard.
+
+## Amendment on read-only GitLab versions
+
+The Guard denies recognized mutating and credential-related glab requests
+before considering any allow rule. Release list and view and the specific
+read-only deployments and releases API paths receive no restriction from
+the Guard. Other read-shaped glab commands prompt. The Guard remains a
+safety net for shell tools. Dokimos obtains versions through the fixed GET
+client described in [ADR-0019](0019-read-gitlab-versions-at-run-start.md).

@@ -309,3 +309,20 @@ and a digest-only command for eligible, unresolved notices. The user can
 inspect the original notice privately in the browser before running that
 command. An approval applies to later observations only. The existing
 per-run user review remains available for eligible Prerequisite activity.
+
+## Amendment on GitLab Deployment Evidence
+
+For GitLab targets configured under [ADR-0019](0019-read-gitlab-versions-at-run-start.md),
+the opening entry stores history versions and names components with a
+missing version. When cases name their components, the start and its opening
+deployment are saved together. A later deployment entry records updates or
+user-confirmed versions. An ordinary Current check can grade PASS or FAIL when its
+opening GitLab version is unavailable, with Application revision
+unrecorded on the report and a Deployment Gap. This gap documents the
+version uncertainty independently of the behavior result. A later
+correction cannot rely on a failure with an unrecorded version.
+
+VERIFY FIX still requires a known running version and a correction
+linked to each affected component by GitLab or explicitly confirmed by
+the user. Keep the case BLOCKED without that proof. General QA Requirement
+build pinning and Live Effect authority follow their existing rules.

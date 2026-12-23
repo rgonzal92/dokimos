@@ -1,3 +1,6 @@
+"""Tie recorded work to the revisions running at that time (ADR-0016, ADR-0019)."""
+
+import msgspec
 from msgspec.structs import replace
 
 from dokimos.core import SettingsError
@@ -8,11 +11,93 @@ from dokimos.core.report._events import (
     Began,
     Case,
     Decision,
+    Deployment,
     Rollout,
     Start,
     Visit,
 )
 from dokimos.core.report._state import Attempt, RunState
+
+
+class DeploymentHistory(msgspec.Struct, frozen=True):
+    """What the configured GitLab targets answered. Reasons and notes are fixed text."""
+
+    components: tuple[Deployment, ...] = ()
+    unrecorded: dict[str, str] = {}
+    notes: dict[str, str] = {}
+
+    def notice(self) -> str:
+        lines = [
+            f"{p.component} {p.revision} from GitLab. "
+            + ("Linked " + ", ".join(p.links) if p.links else self.notes.get(p.component, ""))
+            for p in self.components
+        ]
+        return "\n".join([*lines, *revision_gaps(self.unrecorded)])
+
+
+UNRECORDED = "Application revision unrecorded"
+
+
+def revision_gaps(unrecorded: dict[str, str]) -> list[str]:
+    return [f"{UNRECORDED} for {name}. {reason}" for name, reason in unrecorded.items()]
+
+
+def fill[E: Start | Rollout](event: E, fetched: DeploymentHistory) -> E:
+    """Add the fetched versions. A version the caller supplies for a deployment record stays."""
+    if isinstance(event, Start):
+        return replace(event, versions=fetched.components, unrecorded=fetched.unrecorded)
+    configured = bool(fetched.components or fetched.unrecorded)
+    for proof in event.components:
+        confirm(proof, fetched.components, configured)
+    supplied = {p.component for p in event.components}
+    missing = tuple(p for p in fetched.components if p.component not in supplied)
+    unrecorded = {name: why for name, why in fetched.unrecorded.items() if name not in supplied}
+    return replace(event, components=event.components + missing, unrecorded=unrecorded)
+
+
+def confirm(proof: Deployment, fetched: tuple[Deployment, ...], configured: bool) -> None:
+    """With GitLab configured, only its own evidence or the user can link a correction."""
+    if proof.links:
+        raise SettingsError("Omit deployment links. Dokimos reads them from GitLab.")
+    if not configured or proof.source == "user":
+        return
+    if proof.source == "history":
+        raise SettingsError(
+            "Omit history entries. Dokimos reads them from GitLab. Declare case dependencies for VERIFY FIX."
+        )
+    if proof.correction and not any(
+        (p.component, p.revision) == (proof.component, proof.revision) and proof.correction in p.links
+        for p in fetched
+    ):
+        raise SettingsError(
+            "GitLab links no such correction to this revision. Ask the user or leave it BLOCKED."
+        )
+
+
+def opening(start: Start) -> Rollout | None:
+    """The first deployment record of a run whose cases name their parts."""
+    named = any(c.dependencies for c in start.cases if c.id in start.selected)
+    if not named or not start.versions:
+        return None
+    return Rollout("start", start.versions, unrecorded=start.unrecorded)
+
+
+def case_rollout(start: Start, case: Case, rollout: Rollout | None) -> Rollout | None:
+    if rollout and rollout.reason == "start" and start.versions and rollout.components == start.versions:
+        if not case.dependencies or start.unrecorded.keys() & set(case.dependencies):
+            return None
+    return rollout
+
+
+def unrecorded(start: Start, case: Case, d: Decision, batch: Batch) -> bool:
+    """Whether an ordinary check may be graded without a revision because GitLab supplied none."""
+    return bool(
+        start.unrecorded
+        and batch.revision_source == "unknown"
+        and d.rule == "Current"
+        and not d.general
+        and not d.requires_deployment(start, case)
+    )
 
 
 def stamp(state: RunState, rollout: Rollout, env: ReportEnv) -> Rollout:
@@ -43,14 +128,20 @@ def provenance(state: RunState, batch: Batch, active: Decision, env: ReportEnv) 
     if batch.revision.lower() in UNKNOWN_REVISIONS or source == "unknown":
         return replace(batch, revision_source="unknown")
     proof = active.deployment
-    if state.rollouts and case.dependencies:
-        parts = state.rollouts[-1].components
+    rollout = case_rollout(state.start, case, state.rollouts[-1] if state.rollouts else None)
+    if rollout and case.dependencies:
+        parts = rollout.components
         proof = next((c for c in parts if c.component == case.dependencies[0]), None)
     live = batch.visit.live if batch.visit else active.live
     if proof and proof.revision == batch.revision and proof.current(env.target(), batch.build, env.now_ms()):
         source = "observed" if proof.source == "visible" else proof.source
     elif live and live.release and live.release[1] == batch.revision:
         source = "observed"
+    elif not rollout and any(
+        p.revision == batch.revision and p.current(env.target(), batch.build, env.now_ms())
+        for p in state.start.versions
+    ):
+        source = "history"
     elif source in ("observed", "history"):
         raise SettingsError(
             "Supply matching Deployment Evidence for batch.revision_source or use declared or unknown."
@@ -60,11 +151,12 @@ def provenance(state: RunState, batch: Batch, active: Decision, env: ReportEnv) 
 
 def check(state: RunState, batch: Batch, active: Decision, env: ReportEnv, *, issued: bool) -> Batch:
     """Bind a new batch to the live deployment, or recheck one that was issued before."""
-    case, rollout = state.cases[batch.case], state.rollouts[-1] if state.rollouts else None
+    case = state.cases[batch.case]
+    rollout = case_rollout(state.start, case, state.rollouts[-1] if state.rollouts else None)
     if not issued:
         batch = provenance(state, batch, active, env)
     if batch.visit:
-        check_arrival(state, batch, batch.visit, active)
+        check_arrival(case, batch, batch.visit, active, rollout)
         batch = bind(batch, case, None, env, issued=issued)
     if active.rule == "Prerequisite":
         return batch
@@ -77,8 +169,7 @@ def check(state: RunState, batch: Batch, active: Decision, env: ReportEnv, *, is
     return batch
 
 
-def check_arrival(state: RunState, batch: Batch, visit: Visit, d: Decision) -> None:
-    case = state.cases[batch.case]
+def check_arrival(case: Case, batch: Batch, visit: Visit, d: Decision, rollout: Rollout | None) -> None:
     if (
         d.rule != "Prerequisite"
         or d.live
@@ -97,7 +188,7 @@ def check_arrival(state: RunState, batch: Batch, visit: Visit, d: Decision) -> N
         and d.revision != batch.revision
         or not visit.live.release
         or visit.live.release[1] != batch.revision
-        or state.rollouts
+        or rollout
     ):
         raise SettingsError(
             "Check batch.visit against the approved prerequisite, route and release. Stop if they differ."
@@ -109,7 +200,8 @@ def permits(
 ) -> bool:
     required = decision.requires_deployment(start, case)
     if not rollout:
-        return not case.dependencies and (not required or decision.deployed(start, batch, at))
+        partless = not case.dependencies or unrecorded(start, case, decision, batch)
+        return partless and (not required or decision.deployed(start, batch, at))
     versions = rollout.revisions(case)
     return bool(
         versions

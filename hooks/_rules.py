@@ -13,6 +13,13 @@ from functools import cache, partial
 __all__ = ["decide"]
 
 _JIRA = ("deny", "Dokimos only reads Jira. Changes are blocked.")
+_GITLAB = ("deny", "Dokimos only reads GitLab releases and deployments. Changes and credentials are blocked.")
+_GITLAB_ASK = ("ask", "Confirm this GitLab command. Dokimos needs only releases and deployments.")
+_GLAB_SECRETS = {"alias", "auth", "config", "securefile", "token", "variable"}
+_GLAB_READ = re.compile(
+    r"/?projects/[^/?$]+/(deployments|environments|merge_requests|releases|repository/(commits|compare|tags))"
+    r"([/?][^$]*)?"
+)
 _READ_ONLY_CMDS = {"cat", "head", "tail", "less", "grep", "rg", "wc", "stat", "ls", "diff", "file"}
 _DOKIMOS_MCP = frozenset(
     {
@@ -242,6 +249,7 @@ def _check_command(args: list[str], found: list[tuple[str, str]]) -> None:
         read = r"jira (workitem (view|search|(comment|link|attachment) list)|project (view|list))"
         if not re.match(rf"({read}|(jira )?auth status)( |$)", rest):
             found.append(_JIRA)
+    found.extend(filter(None, map(_glab_verdict, _glab_calls(args))))
     if cmd == "rm" and re.search(r"(^| )-(\w*[rfR]|-recursive|-force)", rest):
         if any(map(protected, words[1:])):
             found.append(("deny", "Removing a protected folder is blocked."))
@@ -253,6 +261,77 @@ def _check_command(args: list[str], found: list[tuple[str, str]]) -> None:
         found.append(("ask", "Confirm this destructive SQL statement."))
     if cmd in {"curl", "wget", "xh"} and external(rest):
         found.append(("ask", "Confirm this HTTP write to an unlisted or unclear host."))
+
+
+def _bare(word: str) -> str:
+    """One word without its quoting. Spaces and nothing at all stay visible as part of the word."""
+    return re.sub(r"\s", "_", re.sub(r"[\"'\\]", "", word)).rstrip(")") or "_"
+
+
+def _is_glab(word: str) -> bool:
+    return os.path.basename(_bare(word)) == "glab"
+
+
+def _glab_calls(args: list[str]) -> Iterator[list[str]]:
+    """The words after each glab in this command, including those in a command substitution."""
+    if _is_glab(args[0]):
+        yield [_bare(a) for a in args[1:]]
+    parts = re.split(r"[$<>]\(|`", " ".join(a for a in args if not re.fullmatch(r"'[^']*'", a)))
+    for number, part in enumerate(parts[1:], 2):
+        if "glab" not in re.sub(r"[\"'\\]", "", part):
+            continue
+        cut = number < len(parts) and ")" not in part
+        for inner, _ in commands(part):
+            if _is_glab(inner[0]):
+                yield ["$"] if cut else [_bare(a) for a in inner[1:]]
+
+
+def _glab_api(words: list[str]) -> tuple[str, str] | None:
+    """Only a plain GET stays readable. Fields, bodies, headers and unknown flags are denied."""
+    paths, value_of = [], ""
+    for word in words:
+        name, given, value = word.partition("=")
+        if short := re.match(r"-i*X=?(.*)", word):
+            name, given, value = "--method", short[1], short[1]
+        if value_of and not word.startswith("-"):
+            name, given, value = value_of, "=", word
+        value_of = "" if given else name
+        if name == "--method" and (given and value.upper() != "GET"):
+            return _GITLAB
+        if name in {"--method", "--hostname", "--jq", "--output"}:
+            continue
+        value_of = ""
+        if word.startswith("-") and word not in {"-i", "--include", "--paginate", "--silent"}:
+            return _GITLAB
+        paths += [] if word.startswith("-") else [word]
+    if any(p.partition("?")[0].strip("/").endswith("graphql") for p in paths) or value_of == "--method":
+        return _GITLAB
+    plain = len(paths) == 1 and _GLAB_READ.fullmatch(paths[0]) and not re.search(r"\.\.|%2e", paths[0], re.I)
+    return None if plain else _GITLAB_ASK
+
+
+def _glab_verdict(words: list[str]) -> tuple[str, str] | None:
+    words = [w for w in words if not re.fullmatch(r"\d?>(&\d|/dev/null)", w)]
+    asked = words[-1:] in (["-h"], ["--help"]) and not any(w[0] in "-$" for w in words[:-1])
+    if asked or words in ([], ["version"], ["--version"], ["-v"]):
+        return None
+    names: list[str] = []
+    skip = False
+    for index, word in enumerate(words):
+        if skip or word.startswith(("--repo=", "-R")) and word != "-R":
+            skip = False
+        elif word in {"-R", "--repo"}:
+            skip = True
+        elif word == "api" and not names:
+            return _glab_api(words[index + 1 :])
+        elif word.startswith("-") or len(names) == 2:
+            break
+        else:
+            names.append(word)
+    if names in (["release", "list"], ["release", "view"]):
+        return None
+    reads = len(names) == 2 and names[1] in {"diff", "list", "status", "view"}
+    return _GITLAB_ASK if reads and names[0].isalpha() and names[0] not in _GLAB_SECRETS else _GITLAB
 
 
 def _has_shell_meta(command: str) -> bool:

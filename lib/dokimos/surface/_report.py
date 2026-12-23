@@ -11,6 +11,7 @@ from dokimos.core import SettingsError
 from dokimos.core.report import (
     DEFAULT_ENV,
     ApprovedGeneralQA,
+    DeploymentHistory,
     ExpectationAuthority,
     GeneralQA,
     JiraCriterion,
@@ -26,6 +27,7 @@ from dokimos.core.report import (
     record_event,
     record_group,
 )
+from dokimos.core.sanitize import fence
 from dokimos.store import db
 
 
@@ -69,6 +71,19 @@ def _authority(database: Path) -> ExpectationAuthority:
     return ExpectationAuthority(general_qa, jira_criteria, verify_visit)
 
 
+def gitlab_history() -> DeploymentHistory:
+    """The versions of the configured components. Unreadable settings stop the browser work later."""
+    try:
+        cfg = DEFAULT_ENV.settings()
+    except (OSError, ValueError):
+        return DeploymentHistory()
+    if not cfg.gitlab.components:
+        return DeploymentHistory()
+    from dokimos.gitlab.client import fetch_versions
+
+    return fetch_versions(cfg)
+
+
 def run(args: argparse.Namespace, database: Path) -> int:
     if args.finish:
         print(finish_run(args.run).text)
@@ -76,19 +91,21 @@ def run(args: argparse.Namespace, database: Path) -> int:
         _show(args.run)
     elif args.record.lstrip().startswith("["):
         events = decode_group(args.record)
-        _print_batch(record_group(args.run, events, authority=_authority(database)))
+        _print_result(record_group(args.run, events, authority=_authority(database)))
     elif isinstance(event := decode_record(args.record), Plan):
         from dokimos.codemap import pwtest
 
         print(preview_plan(args.run, event, verify=partial(pwtest.verify, database)))
     else:
-        _print_batch(record_event(args.run, event, authority=_authority(database)))
+        _print_result(record_event(args.run, event, authority=_authority(database), history=gitlab_history))
     return 0
 
 
-def _print_batch(result: RecordResult) -> None:
+def _print_result(result: RecordResult) -> None:
     if result.batch:
         print(result.batch)
+    if result.notice:
+        print(fence(result.notice))
 
 
 def _show(run_id: str) -> None:
