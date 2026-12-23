@@ -31,7 +31,6 @@ _SHOWN = re.compile(r"[\w.:#/-]{1,180}")
 LONG_NUM = re.compile(r"\d{6,}|[0-9a-fA-F]{16,}")
 _READABLE = re.compile(r"[\w .?!,()/&|<>=\"\[\]-]{1,520}")
 _CLOCK = re.compile(r"(?<![\w.:\]-])(?:[01]?\d|2[0-3]):[0-5]\d(?![\w.:-])")
-_CHOICE = re.compile(r" \? ([^:]*?) : (?!:)")
 _QUOTED = re.compile(r""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`]*`""")
 # A quoted value shows only when it names a role, permission or state: it reads like an
 # identifier and sits beside one of these fields or inside a permission call.
@@ -42,7 +41,10 @@ _RULE_FIELDS = frozenset(
 _ROUTE = re.compile(r"/(?:[A-Za-z][\w-]{0,39}(?:/:?[A-Za-z][\w-]{0,39}){0,5}/?)?")
 _ROUTE_ARG = re.compile(r"\bpathname\.(?:startsWith|endsWith|includes)\(\s*$")
 _VERB = re.compile(r"GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS")
-_HOST_LIKE = re.compile(r"\.[a-z]{2,63}$", re.I)
+_ADDRESS = re.compile(r"\.[a-z]{2,63}(?![\w.-])|(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}(?![\w.])", re.I)
+_DIALLED = re.compile(r"\d(?:[ ().-]{0,3}\d){6,}")
+_ISO_DAY = re.compile(r"\d{4}-\d\d-\d\d")
+_FIXED = re.compile(r"(?:[\w ,/.-]|\\\W)*\w(?:[\w ,/.-]|\\\W)*")
 PERMISSION_CALL = re.compile(
     r"(?:\w+\.)*(?:can(?:[A-Z]\w*)?|(?:use|has)Permissions?|has(?:Any)?Roles?|isAdmin\w*)"
 )
@@ -116,10 +118,40 @@ def readable(text: str) -> str | None:
     text = " ".join(text.split())
     if private(text) or text.count('"') % 2 or mask(text) != text or _TAG.search(text):
         return None
-    plain = _CLOCK.sub(" ", text).replace(" + ", " ")
-    for _ in range(plain.count(":")):
-        plain = _CHOICE.sub(r" \1 ", plain, count=1)
+    plain = " ".join(_choices(_CLOCK.sub("0", text).replace(" + ", " ").split(" ")))
     return text if _READABLE.fullmatch(plain) else None
+
+
+def _choices(words: list[str]) -> list[str]:
+    """The words without each `:` that ends a choice opened by an earlier `?`. Any other `:` stays."""
+    opened, kept = 0, list[str]()
+    for index, word in enumerate(words[:-1]):
+        before = words[index - 1] if index else "?"
+        if word == ":" and opened > (before == "?") and not words[index + 1].startswith(":"):
+            opened -= 1
+        else:
+            kept.append(word)
+            opened += word == "?" and index > 0
+    return [*kept, *words[-1:]]
+
+
+def contact(text: str) -> bool:
+    """Whether a value reads like a host, a network address or a phone number."""
+    return bool(_ADDRESS.search(text) or _DIALLED.search(_ISO_DAY.sub("", text)))
+
+
+def _pattern(field: str, pattern: str) -> str:
+    """A saved pattern. One that accepts only fixed text shows what `literal` would show of that text."""
+    if private(pattern) or not _PATTERN.fullmatch(pattern):
+        return "[withheld]"
+    body = re.sub(r"^/(.*)/[a-z]*$", r"\1", pattern).replace("(?:", "(")
+    choices = re.sub(r"(?<!\\)[()^$]", "", body).split("|")
+    if not all(map(_FIXED.fullmatch, choices)):
+        return pattern
+    values = [re.sub(r"\\(\W)", r"\1", choice) for choice in choices]
+    exact = body.startswith("^") and body.endswith("$")
+    hidden = any(contact(value) or exact and literal(value, field) == "?" for value in values)
+    return "[withheld]" if hidden else pattern
 
 
 def literal(content: str, field: str = "", *, permission: bool = False) -> str:
@@ -133,7 +165,7 @@ def literal(content: str, field: str = "", *, permission: bool = False) -> str:
         return "?" if private(content) else f'"{content}"'
     rule_field = name in _RULE_FIELDS
     plain = (
-        (permission or rule_field and not _HOST_LIKE.search(content))
+        (permission or rule_field and not contact(content))
         and _LITERAL.fullmatch(content)
         and not private(content)
     )
@@ -156,8 +188,7 @@ def describe_rule(field: str, kind: str, value: str) -> str:
     """One Constraint as Trace and the Context Packet both print it."""
     if kind in {"pattern", "regex"}:
         plain = value.removeprefix("@").strip('"') if value.endswith('"') else value
-        pattern = plain if not private(plain) and _PATTERN.fullmatch(plain) else "[withheld]"
-        return f"{_field(field)} {kind} {pattern}"
+        return f"{_field(field)} {kind} {_pattern(field, plain)}"
     value = _QUOTED.sub(lambda match: _quoted(match, kind == "authorize"), value)
     if kind == "guard":
         # A TypeScript `if` condition is saved with the parentheses that wrap all of it.
