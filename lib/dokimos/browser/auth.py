@@ -6,6 +6,7 @@ import fcntl
 import os
 import re
 import shutil
+import socket
 import stat
 import sys
 import time
@@ -98,8 +99,32 @@ def matches_profile(cfg: WorkspaceConfig, saved: os.stat_result | None) -> bool:
         return False
 
 
+def _lock_reason(path: Path) -> str | None:
+    """Say why Chrome's lock must stop us. None means no lock or a dead owner, whose lock Chrome replaces.
+
+    Any live process blocks. Chrome can kill another Chrome that reused the number in a stale lock.
+    """
+    unknown = "Owner unknown. The lock names another computer or cannot be read, so no process was checked."
+    try:
+        host, _, pid = os.readlink(path / "SingletonLock").rpartition("-")
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return unknown
+    if host != socket.gethostname() or not re.fullmatch("[1-9][0-9]{0,8}", pid):
+        return unknown
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return None
+    except PermissionError:
+        pass
+    return "A process with the lock's number is running, so the browser may still be open."
+
+
 @contextmanager
 def profile(cfg: WorkspaceConfig, create: bool = False) -> Iterator[Path]:
+    """Hold the Saved Profile. Shared Browser never infers from a lock that its owner died (ADR-0002)."""
     try:
         path = _profile_path(cfg, personal_storage(create=True), create=create)
     except FileNotFoundError as exc:
@@ -113,8 +138,13 @@ def profile(cfg: WorkspaceConfig, create: bool = False) -> Iterator[Path]:
                 "BUSY. Dokimos profile is in use. If this session's Info-only Check shows profile=owned, "
                 "this session holds it. Otherwise ask its owner to release it."
             ) from exc
-        if os.path.lexists(path / "SingletonLock"):
-            raise _ProfileBlocked("LOCK_PRESENT. Owner unknown. Stop and use /dokimos:setup.")
+        if cfg.browser.shared:
+            locked = os.path.lexists(path / "SingletonLock")
+            reason = "Owner unknown. Shared Browser does not check it." if locked else None
+        else:
+            reason = _lock_reason(path)
+        if reason:
+            raise _ProfileBlocked(f"LOCK_PRESENT. {reason} Stop and use /dokimos:setup.")
         yield path
     finally:
         os.close(fd)
@@ -342,7 +372,9 @@ async def check_session(
 
 def offline_status(cfg: WorkspaceConfig) -> str:
     try:
-        with profile(cfg):
+        with profile(cfg) as path:
+            if os.path.lexists(path / "SingletonLock"):
+                return "UNCHECKED. A closed browser left a stale lock. Chrome replaces it on the next start."
             return "UNCHECKED"
     except _ProfileBlocked as exc:
         return str(exc)

@@ -15,3 +15,12 @@ same user.
 The profile can keep cookies and history without OS keyring protection. The
 README and setup skill warn about this. Existing encrypted sign-ins are left
 untouched, not migrated.
+
+Chrome leaves its `SingletonLock` behind when it is killed. In default mode
+Dokimos reads the computer name and process number in that lock. When the lock
+is from this computer and its process is gone, Dokimos continues and Chrome
+replaces the lock on its next start. Dokimos never removes a lock. Another
+computer or an unreadable lock still stops with `LOCK_PRESENT`. So does any
+running process with that number, even an unrelated one, because Chrome can kill
+another Chrome that reused the number. Shared Browser keeps the stricter rule in
+ADR-0002.
