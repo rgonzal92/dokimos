@@ -10,7 +10,7 @@ from ast_grep_py import SgNode
 from dokimos.codemap.ts._behavior import properties, unwrap
 from dokimos.codemap.ts._requests import arguments
 from dokimos.core.models import Symbol
-from dokimos.core.sanitize import contact, mask, private, readable
+from dokimos.core.sanitize import contact, private, readable
 
 type Rules = list[tuple[str, str, str]]
 
@@ -32,12 +32,18 @@ class FileValues(NamedTuple):
 
 
 def joined(values: Iterable[str | None]) -> str:
-    """Two or more plain values as one Constraint value, or nothing when any of them is not safe to show."""
+    """Two or more plain values as one Constraint value, with `?` for those that are not safe to show."""
     kept = list(dict.fromkeys(values))
-    texts = [v for v in kept if v and v.strip() == v and "|" not in v and mask(v) == v]
-    texts = [v for v in texts if not private(v) and not contact(v)]
+    if len(kept) < 2 or not all(kept):
+        return ""
+    texts = list(dict.fromkeys(value if value and _shows(value) else "?" for value in kept))
     text = "|".join(texts)
-    return text if len(texts) == len(kept) > 1 and '"' not in text and readable(text) else ""
+    return text if texts != ["?"] and readable(text) else ""
+
+
+def _shows(value: str) -> bool:
+    plain = value.strip() == value and len(value) <= 200 and not {"|", '"'} & set(value)
+    return plain and bool(readable(value)) and not contact(value)
 
 
 def _string(node: SgNode) -> str | None:
