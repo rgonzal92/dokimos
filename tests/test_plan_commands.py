@@ -191,10 +191,62 @@ def test_next_batch_skips_only_a_live_pass_or_fail_of_the_present_case(
     data["run_ids"] = []
     PLAN.write_text(json.dumps(data))
     assert upcoming("--next-batch") == ["C1", "C2", "C3", "C4"]
-    assert upcoming("--prior-runs", "one") == ["C3", "C4"]
+    assert upcoming("--prior-runs", "one") == ["C1", "C3", "C4"]
     save(capsys, cases=[case("C2", "R2", pages=["/basket"])])
-    assert upcoming("--prior-runs", "one") == ["C2", "C3", "C4"]
+    assert upcoming("--prior-runs", "one") == ["C1", "C2", "C3", "C4"]
     assert "prior-runs" in plans(capsys, "start", "pay", "--emit-only", "--prior-runs", "absent", code=1)
+
+
+CLAIM = {"id": "R1", "text": "Claim 1", "origin": "jira"}
+
+
+@pytest.mark.parametrize(
+    ("change", "again"),
+    [
+        ({"obligations": [CLAIM | {"text": "Claim 1 for clerks only"}]}, True),
+        ({"cases": [case("C1", "R1", "R2")]}, True),
+        ({"cases": [case("C1", "R1", steps="Open /checkout as a guest")]}, True),
+        ({"cases": [case("C1", "R1", priority="P0", category="Core", source="User again")]}, False),
+        ({"obligations": [CLAIM | {"source": "PROJ-7 criterion 1"}], "notes": ["Seen"]}, False),
+    ],
+)
+def test_a_passed_case_runs_again_once_its_meaning_changes(
+    change: dict[str, Any], again: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    drafted(capsys)
+    plans(capsys, "start", "pay", "--run", "one")
+    finish("one", "C1")
+    save(capsys, **change)
+    for prior in ((), ("--prior-runs", "one")):
+        shown = plans(capsys, "start", "pay", "--emit-only", "--next-batch", *prior)
+        assert ('"selected":["C1","C2"]' in shown) == again, shown
+
+
+def test_prior_runs_of_another_plan_count_only_the_same_case(capsys: pytest.CaptureFixture[str]) -> None:
+    drafted(capsys)
+    plans(capsys, "start", "pay", "--run", "one")
+    finish("one", "C1")
+    finish("one", "C2", first=2)
+    assert main(argv=["report", "one", "--finish"]) == 0
+    plans(capsys, "seed", "/checkout", "--name", "other")
+    claims = [{"id": f"R{i}", "text": f"Claim {i}", "origin": "jira"} for i in (1, 2, 3)]
+    cases = [case("C1", "R1", steps="Refuse an expired card"), case("C2", "R2"), case("C3", "R3")]
+    update = {"obligations": claims, "cases": cases, "rest": REST, "final": True}
+    plans(capsys, "save", "other", "--record", json.dumps(update))
+    shown = plans(capsys, "start", "other", "--emit-only", "--prior-runs", "one")
+    assert '"selected":["C1","C3"]' in shown
+
+
+def test_a_run_recorded_by_hand_counts_until_its_case_is_edited(capsys: pytest.CaptureFixture[str]) -> None:
+    drafted(capsys)
+    start = plans(capsys, "start", "pay", "--emit-only")
+    body = re.sub(r"</?untrusted_evidence>", "", start)
+    assert main(argv=["report", "by-hand", "--record", body.strip()]) == 0
+    finish("by-hand", "C1")
+    assert '"selected":["C2"]' in plans(capsys, "start", "pay", "--emit-only", "--prior-runs", "by-hand")
+    save(capsys, cases=[case("C1", "R1", steps="Open /checkout as a guest")])
+    shown = plans(capsys, "start", "pay", "--emit-only", "--prior-runs", "by-hand")
+    assert '"selected":["C1","C2"]' in shown
 
 
 def test_a_run_that_cannot_be_read_counts_nothing_and_is_named(capsys: pytest.CaptureFixture[str]) -> None:
@@ -253,6 +305,30 @@ def test_saved_plans_and_notes_are_never_overwritten(capsys: pytest.CaptureFixtu
     plans(capsys, "seed", "/checkout")
     plans(capsys, "seed", "/checkout")
     assert len(list(PLANS.glob("*.plan.json"))) == 3
+
+
+def test_a_save_that_is_too_large_leaves_the_edited_note_in_place(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    drafted(capsys)
+    data = ledger() | {"notes": [""]}
+    data["notes"] = ["n" * (8 * 1024 * 1024 - len(json.dumps(data, indent=1)) - 1_000)]
+    PLAN.write_text(json.dumps(data, indent=1))
+    NOTE.write_text("My remark\n")
+    before = PLAN.read_bytes()
+    assert "too large" in save(capsys, notes=["x" * 1_990], code=1)
+    assert (NOTE.read_text(), PLAN.read_bytes()) == ("My remark\n", before)
+    assert sorted(p.name for p in PLANS.iterdir()) == ["pay.md", "pay.plan.json"]
+
+
+def test_a_path_names_only_its_own_plan(capsys: pytest.CaptureFixture[str]) -> None:
+    drafted(capsys)
+    before = PLAN.read_bytes()
+    plans(capsys, "save", ".dokimos/plans/pay.md.plan.json", "--record", '{"notes":["x"]}', code=1)
+    assert PLAN.read_bytes() == before
+    for path in (PLAN, NOTE):
+        plans(capsys, "save", str(path), "--record", json.dumps({"notes": [path.name]}))
+    assert ledger()["notes"] == ["pay.plan.json", "pay.md"]
 
 
 def test_a_plan_without_a_ledger_points_to_run(capsys: pytest.CaptureFixture[str]) -> None:
@@ -348,6 +424,23 @@ def test_a_refused_run_leaves_the_plan_unlinked(capsys: pytest.CaptureFixture[st
     assert "run_ids" not in json.loads((PLANS / "other.plan.json").read_text())
 
 
+def test_a_run_that_fails_before_it_begins_is_not_linked(capsys: pytest.CaptureFixture[str]) -> None:
+    drafted(capsys)
+    before = PLAN.read_bytes()
+    Path(".dokimos/runs").mkdir(mode=0o500)
+    plans(capsys, "start", "pay", "--run", "one", code=1)
+    assert PLAN.read_bytes() == before
+
+
+def test_a_handoff_names_a_bounded_list_of_outside_checks(capsys: pytest.CaptureFixture[str]) -> None:
+    drafted(capsys)
+    claims = [{"id": f"X{i}", "text": f"Load {i}", "origin": "ai"} for i in range(130)]
+    outside = {"disposition": "outside_browser", "outside": "manual", "reason": "Needs load"}
+    save(capsys, obligations=claims, dispositions=[outside | {"ids": [c["id"] for c in claims]}])
+    shown = json.loads(plans(capsys, "start", "pay", "--run", "one").split("\n")[2])
+    assert len(shown["outside_browser"]) == 100 and shown["outside_browser_omitted"] == 30
+
+
 def test_bad_input_is_explained_without_repeating_it(capsys: pytest.CaptureFixture[str]) -> None:
     plans(capsys, "seed", "/checkout", "--name", "pay")
     for text in ('{"hunter2":1}', '{"cases":[{"id":"hunter2"}]}', '{"final":"hunter2"}', "hunter2", "[]"):
@@ -390,6 +483,9 @@ def test_automated_needs_the_exact_current_assertion(capsys: pytest.CaptureFixtu
     seats = ids("seats max 8")[0]
     ruling = {"ids": [seats], "disposition": "automated", "citation": cited | {"line": 2}}
     assert "citation" in save(capsys, dispositions=[ruling], code=1)
+    claim = {"id": "A1", "text": "Basket total", "origin": "ai", "page": "/basket"}
+    elsewhere = ruling | {"ids": ["A1"], "citation": cited}
+    assert "Page" in save(capsys, obligations=[claim], dispositions=[elsewhere], code=1)
     ruling["citation"] = cited
     assert "automated 1" in save(capsys, dispositions=[ruling], rest=REST, final=True)
     assert "citation" not in plans(capsys, "check", "pay")

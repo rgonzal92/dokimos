@@ -3,6 +3,7 @@
 import msgspec
 
 from dokimos.core import SettingsError
+from dokimos.core.plan._done import restamped
 from dokimos.core.plan._model import CoverageLedger, PlannedCase, Record, cleaned, settle
 from dokimos.core.report import Intent
 
@@ -39,4 +40,4 @@ def apply_confirm(ledger: CoverageLedger, confirmations: tuple[Confirmation, ...
         if answer.id not in known:
             raise SettingsError(f"confirmations[{i}].id is not a case in this plan. Nothing was saved.")
         known[answer.id] = _confirmed(known[answer.id], answer, f"confirmations[{i}]")
-    return settle(ledger, tuple(known.values()))
+    return restamped(ledger, settle(ledger, tuple(known.values())))

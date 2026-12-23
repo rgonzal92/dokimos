@@ -23,7 +23,6 @@ from dokimos.core.config import WorkspaceConfig, load_config
 from dokimos.core.obligations import render_inventory
 from dokimos.core.plan import (
     CoverageLedger,
-    LedgerObligation,
     PlanUpdate,
     apply_save,
     check_stale,
@@ -159,7 +158,7 @@ def read_obligations(subject: Subject, _: object) -> Observation:
     return observe_inventory(render_inventory(obligations(subject.conn, subject.config, subject.request)))
 
 
-def _row_text(row: LedgerObligation) -> str:
+def _row_text(row: Any) -> str:
     """What the row itself states. A suggested value repeats its rule, which has its own row."""
     rule, _, value = row.text.partition(" → try ")
     return f"{rule.partition(' ')[0]} {value.partition(' (')[0]}" if row.parent else row.text

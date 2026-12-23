@@ -38,8 +38,8 @@ Gaps. Quote the JSON once in single quotes and escape apostrophes as `\u0027`.
 - `automated` needs a `citation` with `page` (`app:/route`), `file`
   (`repo:path`), `line`, `revision`, `declaration` and `check`, as in
   `${CLAUDE_PLUGIN_ROOT}/skills/run/preview.md`. Dokimos opens the test and
-  refuses a citation that is not current. It opens 20 files per save and lists
-  the rest. `automated` never supplies a live verdict.
+  refuses a citation that is not current or is on another Page. It opens 20
+  files per save and lists the rest. `automated` never supplies a live verdict.
 - **rest** leaves every other `unknown` mapped rule open for one honest reason.
   Limit it with `kinds` or `pages`. It cannot decide a ticket claim or claim
   coverage.
@@ -68,7 +68,8 @@ Choose a batch and record its start in one command.
 - `smoke` picks about 7 P0–P1 cases, `regression` 20 up to P2 and
   `comprehensive` 20 of any priority. Use `--batch-size` for another size.
 - `--next-batch` continues after the cases with a live PASS or FAIL in this
-  plan's runs. BLOCKED and automated cases stay in line.
+  plan's runs. BLOCKED and automated cases stay in line, and so does a case
+  whose steps, expected result, links or claim text changed since.
 - `--cases C1 C3` runs exactly those IDs.
 - `--command test` verifies a ticket with every claim in scope.
 - `--emit-only` in place of `--run` prints the start for changes such as

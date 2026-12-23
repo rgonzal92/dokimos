@@ -26,11 +26,16 @@ Save each plan as `<plan>.plan.json`, the Coverage Ledger, and derive
   batch, and every case left out is `deferred` and named in the start's Gaps.
 - **Count, never rate.** Show the exact number for each Disposition. A
   percentage would suggest that the map knows every rule.
-- **`automated` needs a current citation** (ADR-0012). It is never a live PASS,
-  so the next batch still offers that case.
+- **`automated` needs a current citation** (ADR-0012) from a test
+  of the Obligation's Page. It is never a live PASS, so the next batch still
+  offers that case.
 - **Link runs exactly.** The ledger lists the runs started from it. The next
   batch skips a case only when one of those journals gives it a live PASS or
-  FAIL (ADR-0016). A case edited after a run needs a new one.
+  FAIL (ADR-0016). `core/plan` decides that from the runs it is given. The case
+  must still mean the same: its steps, data, expected result, links and the text
+  of each linked claim. Another plan's run counts only for the same case. A run
+  recorded by hand counts only for a case nobody edited since the plan was final,
+  because a journal does not hold the steps.
 
 ## Consequences
 
