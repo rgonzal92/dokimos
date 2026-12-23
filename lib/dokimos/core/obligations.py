@@ -1,0 +1,233 @@
+"""What the Source Map asks a tester to consider, as typed data with identities that survive small edits."""
+
+import re
+from collections import Counter
+from collections.abc import Callable, Iterable, Mapping
+from decimal import Decimal
+from typing import Literal, get_args
+
+import msgspec
+from blake3 import blake3
+
+from dokimos.core.sanitize import fence_json, readable
+
+type Kind = Literal["declaration", "rule", "prerequisite", "request", "effect", "condition", "display"]
+_KINDS: tuple[Kind, ...] = get_args(Kind.__value__)
+_LINE_MARK = re.compile(r"_L\d+_C\d+\b|(?<=\binput):\d+\b")
+_THRESHOLD = re.compile(r"(?<![\w.])-?\d+(?:\.\d+)?(?![\w.])|[<>]=?")
+_NUMBER = re.compile(r"-?\d{1,15}(?:\.\d{1,9})?")
+_NUMERIC = {"step", "int", "positive"}
+_TEXTUAL = {"regex", "pattern", "email", "url"}
+_ENUM_SEEDS = 20
+
+
+class TicketTerms(msgspec.Struct, frozen=True):
+    """The words of a ticket. `explicit` holds what it names outright, `words` every other term."""
+
+    query: str = ""
+    explicit: tuple[str, ...] = ()
+    words: tuple[str, ...] = ()
+
+
+class InventoryLimits(msgspec.Struct, frozen=True):
+    """How much one inventory holds. Tests and Findings are counted for each Page."""
+
+    pages: int = 25
+    obligations: int = 150
+    tests: int = 100
+    findings: int = 20
+    fixed_findings: int = 3
+
+
+class EdgeSeed(msgspec.Struct, frozen=True):
+    """A value worth trying. `case` is unique in its Obligation and survives a threshold edit."""
+
+    case: str
+    value: str = ""
+    measure: str = ""
+    status: Literal["UNCONFIRMED"] = "UNCONFIRMED"
+
+
+class Obligation(msgspec.Struct, frozen=True, omit_defaults=True):
+    """One thing to cover. `id` survives moved lines and threshold edits. `digest` follows the meaning.
+
+    `also` names the other shown Pages that reach the same code.
+    """
+
+    id: str
+    digest: str
+    kind: Kind
+    text: str
+    source: str = ""
+    also: tuple[str, ...] = ()
+    seeds: tuple[EdgeSeed, ...] = ()
+
+
+class ExistingTest(msgspec.Struct, frozen=True, omit_defaults=True):
+    """One linked test. `more` counts assertions its summary leaves out."""
+
+    file: str
+    title: str
+    line: int = 0
+    revision: str = ""
+    checks: tuple[str, ...] = ()
+    more: int = 0
+
+
+class KnownFinding(msgspec.Struct, frozen=True):
+    id: str
+    status: str
+    severity: str
+    title: str
+
+
+class PageObligations(msgspec.Struct, frozen=True, omit_defaults=True):
+    """One affected Page. `views` names the components on it that the lookup reached."""
+
+    route: str
+    reason: str = ""
+    component: str = ""
+    views: tuple[str, ...] = ()
+    obligations: tuple[Obligation, ...] = ()
+    tests: tuple[ExistingTest, ...] = ()
+    findings: tuple[KnownFinding, ...] = ()
+
+
+class OmittedCounts(msgspec.Struct, frozen=True):
+    pages: int = 0
+    obligations: dict[str, int] = {}
+    tests: int = 0
+    findings: int = 0
+
+
+class ObligationInventory(msgspec.Struct, frozen=True, tag_field="schema_version", tag=1):
+    """Everything found for one request. `general` holds Obligations that no shown Page reaches."""
+
+    generation: str = ""
+    pages: tuple[PageObligations, ...] = ()
+    general: tuple[Obligation, ...] = ()
+    gaps: tuple[str, ...] = ()
+    omitted: OmittedCounts = OmittedCounts()
+    omitted_routes: tuple[str, ...] = ()
+
+
+def _hash(*parts: object) -> str:
+    return blake3(msgspec.json.encode(parts)).hexdigest()[:16]
+
+
+def _stable(text: str) -> str:
+    return " ".join(_LINE_MARK.sub("", text).split())
+
+
+def obligation(
+    kind: Kind, place: str, meaning: str, text: str, *, source: str = "", subject: str = ""
+) -> Obligation:
+    """Name one Obligation by where it is defined and its `subject`, or its meaning without thresholds."""
+    meaning = _stable(meaning)
+    key = _stable(subject) or _THRESHOLD.sub("~", meaning)
+    return Obligation(_hash(kind, _stable(place), key), _hash(meaning), kind, text, source)
+
+
+def distinct[T](found: Iterable[tuple[T, Obligation]]) -> list[tuple[T, Obligation]]:
+    """Drop exact repeats, then number different Obligations that share an ID in the order given."""
+    groups: dict[str, dict[str, tuple[T, Obligation]]] = {}
+    for key, item in found:
+        groups.setdefault(item.id, {}).setdefault(item.digest, (key, item))
+    return [
+        (key, msgspec.structs.replace(item, id=_hash(item.id, n)) if n else item)
+        for group in groups.values()
+        for n, (key, item) in enumerate(group.values())
+    ]
+
+
+def _shown(value: str) -> str:
+    return readable(value) or "[withheld]"
+
+
+def _limit(text: str) -> Decimal | None:
+    return Decimal(text) if _NUMBER.fullmatch(text := text.strip()) else None
+
+
+def _measure(limit: Decimal, siblings: Mapping[str, str]) -> str:
+    """Whether a limit counts characters. Extraction saves `minLength` and `min` as the same rule."""
+    kind = siblings.get("type", "")
+    if kind == "number" or siblings.keys() & _NUMERIC or limit < 0 or limit != int(limit):
+        return "value"
+    return "length" if kind or siblings.keys() & _TEXTUAL else "value or length"
+
+
+def _bound(value: str, siblings: Mapping[str, str], outside: int, measure: str = "") -> list[EdgeSeed]:
+    """The limit itself and the nearest value past it, below for -1 and above for 1."""
+    if (limit := _limit(value)) is None:
+        return []
+    measure = measure or _measure(limit, siblings)
+    step = _limit(siblings.get("step", "")) if measure == "value" else None
+    past = limit + outside * (step or 1)
+    at = EdgeSeed("min" if outside < 0 else "max", _shown(f"{limit:f}"), measure)
+    if past < 0 and measure == "length":
+        return [at]
+    beyond = EdgeSeed(
+        "below" if outside < 0 else "above", _shown(f"{past:f}"), "value" if past < 0 else measure
+    )
+    return [beyond, at] if outside < 0 else [at, beyond]
+
+
+def _between(value: str, siblings: Mapping[str, str], measure: str) -> list[EdgeSeed]:
+    low, _, high = value.partition(",")
+    return [*_bound(low, siblings, -1, measure), *_bound(high, siblings, 1, measure)]
+
+
+def _enum(value: str, _: Mapping[str, str]) -> list[EdgeSeed]:
+    values = [v for part in value.split("|") if (v := part.strip())]
+    seeds = []
+    for n, item in enumerate(values[:_ENUM_SEEDS], 1):
+        text = _shown(item)
+        seeds.append(EdgeSeed(f"valid:{n if text == '[withheld]' else text}", text))
+    if len(values) > _ENUM_SEEDS:
+        seeds.append(EdgeSeed("valid:more", f"{len(values) - _ENUM_SEEDS} more listed values"))
+    return [*seeds, EdgeSeed("invalid", "a value outside the list")] if seeds else []
+
+
+def _format(value: str, siblings: Mapping[str, str]) -> list[EdgeSeed]:
+    """Hints only. The pattern comes from untrusted source, so nothing here compiles or runs it."""
+    return [EdgeSeed("match", "text that fits the pattern"), EdgeSeed("fail", "text that breaks the pattern")]
+
+
+_SEEDERS: dict[str, Callable[[str, Mapping[str, str]], list[EdgeSeed]]] = {
+    "min": lambda value, siblings: _bound(value, siblings, -1),
+    "max": lambda value, siblings: _bound(value, siblings, 1),
+    "InclusiveBetween": lambda value, siblings: _between(value, siblings, "value"),
+    "Length": lambda value, siblings: _between(value, siblings, "length"),
+    "enum": _enum,
+    "required": lambda value, siblings: [EdgeSeed("empty")],
+    **dict.fromkeys(("regex", "pattern", "email", "url"), _format),
+}
+
+
+def derive_seeds(rule: str, value: str, siblings: Mapping[str, str]) -> tuple[EdgeSeed, ...]:
+    """Values on each side of one saved Constraint, given the field's other rules. None is a Requirement."""
+    seeder = _SEEDERS.get(rule)
+    return tuple(seeder(value, siblings)) if seeder else ()
+
+
+def arrange(
+    inventory: ObligationInventory, found: Iterable[tuple[str, Obligation]], limits: InventoryLimits
+) -> ObligationInventory:
+    """Place each Obligation under its route, most useful kinds first, and count what the limit drops."""
+    ranked = sorted(found, key=lambda pair: _KINDS.index(pair[1].kind))
+    kept: dict[str, list[Obligation]] = {}
+    for route, item in ranked[: limits.obligations]:
+        kept.setdefault(route, []).append(item)
+    dropped = Counter[str](item.kind for _, item in ranked[limits.obligations :])
+    replace = msgspec.structs.replace
+    return replace(
+        inventory,
+        pages=tuple(replace(p, obligations=tuple(kept.get(p.route, ()))) for p in inventory.pages),
+        general=tuple(kept.get("", ())),
+        omitted=replace(inventory.omitted, pages=len(inventory.omitted_routes), obligations=dict(dropped)),
+    )
+
+
+def render_inventory(inventory: ObligationInventory) -> str:
+    """The whole inventory as redacted JSON in Fenced Output. Limits apply to entries, never to bytes."""
+    return fence_json(inventory)

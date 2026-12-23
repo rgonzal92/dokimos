@@ -65,7 +65,7 @@ def _route(conn: sqlite3.Connection, path: str, labels: dict[str, str]) -> str |
 def _specs(conn: sqlite3.Connection, stamp: int, candidates: Candidates, labels: dict[str, str]) -> None:
     pages: dict[str, tuple[str, int]] = {}
     tests: dict[int, set[nav.Spec]] = defaultdict(set)
-    conn.execute("DELETE FROM meta WHERE key GLOB 'spec_tests:*'")
+    conn.execute("DELETE FROM meta WHERE key GLOB 'spec_tests:*' OR key GLOB 'spec_more:*'")
     sql = """SELECT rel_path,module_json,repo_id,blake3_hash
              FROM indexed_files WHERE module_json LIKE '[%' ORDER BY 1"""
     for file, raw, repo, digest in conn.execute(sql):
@@ -88,14 +88,23 @@ def _specs(conn: sqlite3.Connection, stamp: int, candidates: Candidates, labels:
         ((route, path, stamp) for path, (route, _) in pages.items() if not path.startswith(LINK_LABEL)),
     )
     for page_id, links in tests.items():
-        pairs = []
-        room = 4096
-        for link in sorted(links):
-            size = len(msgspec.json.encode(link)) + 1
-            if size <= room and len(link.title.encode()) <= nav.TEST_PREVIEW:
-                pairs.append(link)
-                room -= size
-        _base.write_meta_json(conn, f"spec_tests:{page_id}", (len(links), pairs))
+        _save_tests(conn, page_id, sorted(links))
+
+
+def _save_tests(conn: sqlite3.Connection, page_id: int, links: list[nav.Spec]) -> None:
+    """Keep a bounded preview for the Context Packet and the tests it has no room for beside it."""
+    pairs, more = [], []
+    room = 4096
+    for link in links:
+        size = len(msgspec.json.encode(link)) + 1
+        if size <= room and len(link.title.encode()) <= nav.TEST_PREVIEW:
+            pairs.append(link)
+            room -= size
+        else:
+            more.append(link)
+    _base.write_meta_json(conn, f"spec_tests:{page_id}", (len(links), pairs))
+    if more:
+        _base.write_meta_json(conn, f"spec_more:{page_id}", more)
 
 
 def _pages(conn: sqlite3.Connection) -> Iterator[tuple[int, list[Symbol]]]:

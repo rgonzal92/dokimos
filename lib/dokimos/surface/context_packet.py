@@ -2,10 +2,12 @@
 
 import re
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
-from typing import Literal, NamedTuple
+from typing import Literal, NamedTuple, TypedDict, Unpack
 
 import msgspec
 
@@ -13,6 +15,7 @@ from dokimos.codemap import map_metadata
 from dokimos.codemap.sync import GitListingError, GitRunner, MapChanged, git, sync_repos, untracked_sources
 from dokimos.core import SettingsError
 from dokimos.core.config import Repo, WorkspaceConfig
+from dokimos.core.obligations import ObligationInventory, TicketTerms
 from dokimos.core.sanitize import MAX_LINES, cap_lines, evidence_text, fence, mask, shown
 from dokimos.jira.client import Ticket, read_ticket, ticket_key
 from dokimos.store import codemap_store as store
@@ -156,8 +159,8 @@ def _git_gaps(gaps: list[tuple[str, str]], size: int = SECTIONS[1][1]) -> list[s
     return [*header, *groups.values(), *notice]
 
 
-def _keywords(ticket: Ticket) -> tuple[str, tuple[str, ...]]:
-    """Keep literal names and phrases separate from the ranked file search."""
+def _keywords(ticket: Ticket) -> TicketTerms:
+    """Keep literal names and phrases separate from the ranked file search and from ordinary words."""
     text = mask("\n".join((ticket.summary, ticket.criteria, ticket.description)))
     named = re.findall(r"""["“‘'`]([\w -]{1,80})["”’'`]""", text)
     named += re.findall(r"\b(?:and|or)\s+([A-Z]\w*)", text)
@@ -168,7 +171,7 @@ def _keywords(ticket: Ticket) -> tuple[str, tuple[str, ...]]:
     words = [w for w in re.findall(r"[a-zA-Z]\w{2,}", text) if w.lower() not in STOPWORDS]
     terms = dict.fromkeys(w.lower() for w in words[:400])
     query = " OR ".join(f'"{w}"' for w in terms)
-    return query, tuple(dict.fromkeys([*named[:100], *terms]))
+    return TicketTerms(query, tuple(dict.fromkeys(named[:100])), tuple(terms))
 
 
 class _MapState(NamedTuple):
@@ -215,16 +218,10 @@ def _sync(
     return _MapState("synced", warning, f"parsed={stats.parsed} reused={stats.reused}", stats)
 
 
-def _read_map(
-    conn: sqlite3.Connection,
-    config: WorkspaceConfig,
-    state: _MapState,
-    targets: list[str],
-    query: str,
-    names: tuple[str, ...],
-) -> tuple[_MapState, SavedPages | None]:
+def _read_map[T](state: _MapState, read: Callable[[], T]) -> tuple[_MapState, T | None]:
+    """Read the saved map, or say in the state why it cannot be used."""
     try:
-        result = read_pages(conn, config, targets, query, names, state.synced)
+        result = read()
     except (store.MapRefreshRequired, store.IncompatibleMap) as exc:
         if state.kind == "synced":
             raise
@@ -256,6 +253,11 @@ class _Inputs(msgspec.Struct, frozen=True):
     wording: bool = False
     touched: list[str] | None = None
     gaps: list[tuple[str, str]] = []
+
+    def lookup(self) -> tuple[list[str], TicketTerms]:
+        """What to look up: the touched files or the target, and the ticket's own words."""
+        terms = _keywords(self.ticket) if self.wording and not self.ticket.failed else TicketTerms()
+        return self.touched if self.touched is not None else [self.target], terms
 
 
 def _gather(
@@ -296,7 +298,14 @@ def _gather(
     return _Inputs(ticket, target, state, key, base is None and need_ticket, known, gaps)
 
 
-def packet(
+class _Ports(TypedDict, total=False):
+    sync: Callable[..., store.SyncResult]
+    fetch_ticket: Callable[..., Ticket]
+    run_git: GitRunner
+
+
+@contextmanager
+def _open_packet(
     source: sqlite3.Connection | Path,
     config: WorkspaceConfig,
     request: PacketRequest,
@@ -304,8 +313,8 @@ def packet(
     sync: Callable[..., store.SyncResult] = sync_repos,
     fetch_ticket: Callable[..., Ticket] = read_ticket,
     run_git: GitRunner | None = None,
-) -> str:
-    """Answer `request`. A connection is synced first, a file only read."""
+) -> Iterator[tuple[sqlite3.Connection | None, _Inputs]]:
+    """Gather the ticket and history, then hold one snapshot of the map. A file is only read, never synced."""
 
     def refresh() -> _MapState:
         if isinstance(source, Path):
@@ -316,11 +325,43 @@ def packet(
     inputs = _gather(request, config, refresh, fetch_ticket, run_git or git)
     if not isinstance(source, Path):
         with db.read(source):
-            return _render(source, config, inputs)
-    if not source.is_file():
-        return _render(None, config, msgspec.structs.replace(inputs, state=_MISSING))
-    with db.snapshot(source, seconds=1.0) as snap:
-        return _render(snap, config, inputs)
+            yield source if config.repos or inputs.state.kind != "synced" else None, inputs
+    elif not source.is_file():
+        yield None, msgspec.structs.replace(inputs, state=_MISSING)
+    else:
+        with db.snapshot(source, seconds=1.0) as snap:
+            yield snap, inputs
+
+
+def packet(
+    source: sqlite3.Connection | Path,
+    config: WorkspaceConfig,
+    request: PacketRequest,
+    **ports: Unpack[_Ports],
+) -> str:
+    """Answer `request` as Markdown. A connection is synced first, a file only read."""
+    with _open_packet(source, config, request, **ports) as (conn, inputs):
+        return _render(conn, config, inputs)
+
+
+def obligations(
+    source: sqlite3.Connection | Path,
+    config: WorkspaceConfig,
+    request: PacketRequest,
+    **ports: Unpack[_Ports],
+) -> ObligationInventory:
+    """Everything the map holds about `request`, found the same way as its Context Packet."""
+    with _open_packet(source, config, request, **ports) as (conn, inputs):
+        targets, terms = inputs.lookup()
+        state, found = inputs.state, None
+        if conn is not None:
+            read = partial(store.read_inventory, conn, config, targets, keywords=terms)
+            state, found = _read_map(state, partial(read, synced=state.synced))
+        ticket = inputs.ticket.summary if inputs.ticket.failed else ""
+        history = (f"Gap: {repo} {reason}" for repo, reason in inputs.gaps)
+        found = found or ObligationInventory()
+        gaps = tuple(filter(None, (state.warning, ticket, *history, *found.gaps)))
+        return msgspec.structs.replace(found, gaps=gaps)
 
 
 def saved_context(conn: sqlite3.Connection, config: WorkspaceConfig, target: str) -> str:
@@ -332,9 +373,7 @@ def _touched_files(inputs: _Inputs, saved: SavedPages) -> list[str]:
     touched = [shown(p) for p in inputs.touched or ()]
     files: list[str] = []
     if saved.keyword:
-        files.append("Keyword matches only. Impact is tentative.")
-        if saved.more_matches:
-            files.append("Gap: additional keyword matches omitted")
+        files.extend(saved.notes)
         label = ["Git paths without Page matches"] if touched else []
         touched = [*map(shown, saved.targets), *label, *touched]
     room = SECTIONS[1][1] - len("\n".join([*files, "Additional lines omitted.\n…"]).encode())
@@ -343,21 +382,20 @@ def _touched_files(inputs: _Inputs, saved: SavedPages) -> list[str]:
 
 def _render(conn: sqlite3.Connection | None, config: WorkspaceConfig, inputs: _Inputs) -> str:
     ticket, target, state = inputs.ticket, inputs.target, inputs.state
-    targets = inputs.touched if inputs.touched is not None else [target]
-    query, names = _keywords(ticket) if inputs.wording and not ticket.failed else ("", ())
+    targets, terms = inputs.lookup()
     pages, controls, bugs = list[str](), list[str](), list[str]()
     saved = SavedPages()
-    if conn is not None and (config.repos or state.kind != "synced"):
-        state, result = _read_map(conn, config, state, targets, query, names)
+    if conn is not None:
+        state, result = _read_map(state, partial(read_pages, conn, config, targets, terms, state.synced))
         if result:
             saved, focused = result, state.kind == "saved" and target.startswith("/")
-            wording = ticket if query else None
+            wording = ticket if terms.query else None
             pages, controls, bugs = page_details(conn, config, saved, target, wording, focused)
     bodies = (
         (_touched_files(inputs, saved), True),
         (pages, True),
         (chain_lines(saved.impact, brief=True), True),
-        (_candidate_rules(state.warning, saved.impact, SECTIONS[4][1], query), False),
+        (_candidate_rules(state.warning, saved.impact, SECTIONS[4][1], terms.query), False),
         (_fit_rules([saved.notice, *saved.prerequisites], SECTIONS[5][1]), False),
         (controls, False),
         (bugs, False),

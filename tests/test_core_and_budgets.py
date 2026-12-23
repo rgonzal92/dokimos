@@ -353,6 +353,23 @@ def test_access_check_finds_roles_and_permissions(condition: str, checks_access:
 
 
 @pytest.mark.parametrize(
+    ("condition", "checks_access"),
+    [
+        ('(!allows("invoice.void"))', True),
+        ('button (Void) disabled if !allows("invoice.void")', True),
+        ("(mayEditInvoice(row))", True),
+        ("(rules.allows(row))", False),
+        ("(allowsNothing(row))", False),
+        ("(allows && ready(row))", False),
+        ('(label === "allows(x)")', False),
+    ],
+)
+def test_access_check_accepts_configured_helpers_like_trace(condition: str, checks_access: bool) -> None:
+    assert not access_check(condition)
+    assert access_check(condition, ("allows", "may*Invoice")) is checks_access
+
+
+@pytest.mark.parametrize(
     ("kind", "value", "text"),
     [
         ("regex", "/^[A-Z]{3}-[0-9]{4}$/", "code regex /^[A-Z]{3}-[0-9]{4}$/"),

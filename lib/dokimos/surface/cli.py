@@ -327,6 +327,7 @@ def _planning_commands(commands: argparse._SubParsersAction[argparse.ArgumentPar
     )
     for cmd in (ticket, context):
         cmd.add_argument("--paste", metavar="@FILE", help="Use a local ticket instead of Jira")
+    _flag(context, "--inventory", "Print every obligation, test and Finding behind the target as JSON")
     _flag(context, "--no-sync", "Read the saved map read-only without syncing sources")
 
 
@@ -367,10 +368,15 @@ def _planning(args: argparse.Namespace, cfg: WorkspaceConfig) -> int:
         from dokimos.surface import _ticket
 
         return _ticket.run(args, cfg.jira)
-    from dokimos.surface.context_packet import PacketRequest, packet
+    from dokimos.core.obligations import render_inventory
+    from dokimos.surface.context_packet import PacketRequest, obligations, packet
 
+    request = PacketRequest(args.target, args.paste, args.diff)
     with nullcontext(DATABASE) if args.no_sync else closing(db.connect(DATABASE)) as source:
-        print(packet(source, cfg, PacketRequest(args.target, args.paste, args.diff)))
+        if args.inventory:
+            print(render_inventory(obligations(source, cfg, request)))
+        else:
+            print(packet(source, cfg, request))
     return 0
 
 

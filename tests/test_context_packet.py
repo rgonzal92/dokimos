@@ -14,6 +14,7 @@ import pytest
 
 from dokimos.core.config import Jira
 from dokimos.core.models import Finding, Locator
+from dokimos.core.obligations import TicketTerms
 from dokimos.jira.client import read_ticket, ticket_key
 from dokimos.store import codemap_store as store
 from dokimos.store import db, findings, navigation
@@ -1253,6 +1254,43 @@ def test_ticket_naming_only_on_screen_text_matches_the_page_that_shows_it(tmp_pa
     command(tmp_path, "map", "sync", "--full")
     pages = _section(command(tmp_path, "context", "PROJ-7", "--paste", "@copy"), "Impacted Pages")
     assert "/settings" not in pages, pages
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_named_one_word_label_matches_only_the_single_page_that_shows_it(
+    tmp_path: Path, shared: bool
+) -> None:
+    workspace(tmp_path)
+    _settings_page(tmp_path, "<h2>Preferences</h2><p>saved</p>")
+    if shared:
+        (tmp_path / "web/Invoices.tsx").write_text("export function Invoices(){return <h2>Preferences</h2>}")
+    command(tmp_path, "map", "sync")
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        named = store.find_pages(conn, ["web:Orders.tsx"], TicketTerms(explicit=("Preferences",)))
+        words = store.find_pages(conn, ["web:Orders.tsx"], TicketTerms(words=("preferences", "saved")))
+    assert ("/settings" in [p.route_pattern for p in named.pages]) is not shared
+    assert named.labels.get("/settings") == (None if shared else "phrase lead (web:Settings.tsx:2) · ")
+    assert "/settings" not in [p.route_pattern for p in words.pages] and not words.labels
+
+
+def test_unnamed_words_never_match_a_one_word_label(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    _settings_page(tmp_path, "<button>Save</button>")
+    (tmp_path / "copy").write_text("Orders cannot save\nThe save fails.\n")
+    pages = _section(command(tmp_path, "context", "PROJ-7", "--paste", "@copy"), "Impacted Pages")
+    assert "phrase lead" not in pages, pages
+
+
+def test_configured_permission_helper_becomes_an_access_gate(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    _settings_page(tmp_path, '<button disabled={!allows("settings.edit")}>Save changes</button>')
+    conf = tmp_path / ".dokimos/config.toml"
+    plain = command(tmp_path, "context", "/settings")
+    assert "/settings gated by" not in plain and "disabled if !allows" in _section(plain, "Candidate Rules")
+    conf.write_text(conf.read_text() + '\n[map]\npermission_helpers=["allows"]\n')
+    packet = command(tmp_path, "context", "/settings")
+    assert "/settings gated by button (Save changes) disabled if !allows(?)" in _prerequisites(packet), packet
+    assert "allows" not in _section(packet, "Candidate Rules"), packet
 
 
 def test_whole_description_and_pasted_text_without_a_key_take_part_in_matching(
