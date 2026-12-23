@@ -106,13 +106,29 @@ def test_recover_scope(capsys: pytest.CaptureFixture[str]) -> None:
     assert capsys.readouterr().out == report
 
 
-def test_one_command_records_a_decision_and_prints_its_batch(capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.parametrize(
+    ("revision", "error"),
+    [
+        (None, "Entry 2. batch.revision is required"),
+        (
+            "a b|c",
+            "Entry 2. Invalid batch.revision. Start with a letter or digit. "
+            "Use 1–64 ASCII letters, digits, dots, underscores or hyphens.",
+        ),
+    ],
+)
+def test_one_command_records_a_decision_and_prints_its_batch(
+    capsys: pytest.CaptureFixture[str], revision: str | None, error: str
+) -> None:
     assert record(start("run")) == 0
     key = dict(case="C0", attempt=1)
     decision = dict(kind="decision", **key, note="Read", rule="Current", expected="AC1", source="User")
     pair = [decision | dict(authorized=True, verified=True), dict(kind="batch", **key, record="row")]
+    if revision is not None:
+        pair[1]["revision"] = revision
     assert record(pair) == 1
-    assert "Entry 2. batch.revision is required" in capsys.readouterr().err
+    refused = capsys.readouterr()
+    assert error in refused.err and (revision is None or revision not in refused.err)
     pair[1]["revision"] = "abc"
     assert record(pair) == 0
     batch = capsys.readouterr().out.strip()
