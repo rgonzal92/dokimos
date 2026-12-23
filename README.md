@@ -106,13 +106,14 @@ Understand the code. These read the saved map and never open the browser.
   changed, restart just that lookup.
 
 Plan checks. These save a private Test Plan in `.dokimos/plans/` that you can
-read and edit. Where a ticket lacks a rule, the plan suggests an expected result
+read. Ask Dokimos for changes, so its counts and links stay right. Text you
+edit yourself in the `.md` is kept as a separate copy. Where a ticket lacks a rule, the plan suggests an expected result
 marked `UNCONFIRMED`. After saving, the command asks you once to confirm or
 correct every suggestion. A run never passes or fails an unconfirmed case.
 
-- `/dokimos:generate-smoke PROJ-123` plans 3 to 7 core browser checks (P0–P1).
-- `/dokimos:generate-regression PROJ-123` ranks checks from P0 to P3. It starts
-  with up to 20 browser cases and can expand to 24 for distinct risks.
+- `/dokimos:generate-smoke PROJ-123` plans the core browser checks (P0–P1).
+- `/dokimos:generate-regression PROJ-123` ranks checks from P0 to P3. It keeps
+  every distinct risk. Each run takes about 20 of them.
 
 Both accept a ticket, route, symbol, feature phrase or `--diff <base>` (for
 example, `--diff main`). The Context Packet lists Existing Tests by Page so both
@@ -124,12 +125,13 @@ A shared component alone makes a page a lead. Running selected cases still
 grades only that selection.
 
 Checks that require a unit test, an API test or manual work appear under
-Outside browser and don't count toward the limit.
+Outside browser.
 
 Run checks on staging. These use the browser and save evidence.
 
-- `/dokimos:run .dokimos/plans/<plan>.md C1 C3` runs a saved plan. Leave out
-  case IDs to run every planned case.
+- `/dokimos:run .dokimos/plans/<plan>.md C1 C3` runs those cases of a
+  saved plan. Without case IDs it runs the next batch by risk. Ask it to continue
+  with the next batch later.
 - `/dokimos:test PROJ-123` plans regression cases and runs them in one step.
   Jira access is read-only.
 - `/dokimos:bug-hunt /orders` hunts for defects on a route. It starts with up to

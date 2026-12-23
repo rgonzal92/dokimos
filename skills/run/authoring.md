@@ -1,37 +1,25 @@
 ## Layout
 
-`/dokimos:generate-smoke` and `/dokimos:generate-regression` write a Test Plan
-in this order.
-`/dokimos:run` reads it. Keep it private under `.dokimos/plans/`. The user can
-edit or delete rows before a run. Use compact tables. Define each shared fact,
-assertion citation, expectation and unresolved subject once. Reference IDs in
-rows, e.g. R1 (current user) → C1, T1 (assertion line and digest) → G1
-(unchecked boundary). Keep all fields and repeat exact scope in the report.
-Put recovered diagnostics with proof in notes. Preserve every packet warning.
+`/dokimos:generate-smoke` and `/dokimos:generate-regression` save a Test Plan
+through the Coverage Ledger. Keep it private under `.dokimos/plans/`. Define
+each shared fact, expectation and unresolved subject once and link it by ID.
+Put recovered diagnostics with proof in notes. The seed keeps packet warnings.
 Put `Note:` and `Notice:` lines in notes, never under Gaps. Trace needed rules
 and record missing evidence as a Gap. Step 1 of
 `${CLAUDE_PLUGIN_ROOT}/skills/run/report.md` says what blocks an overall PASS.
 
-1. **Header.** The input as quoted data, the kind (smoke or regression), and the
-   plan creation time.
-   From the Context Packet footer outside the evidence fences, copy the Source
-   Map time (`saved=`, including
-   `unknown`), Dokimos version (`version=`) and build hash (`build=`).
-2. **Prerequisites.** Staging Agency, role, sign-in, flags, safe data, route,
+1. **Prerequisites.** Staging Agency, role, sign-in, flags, safe data, route,
    effects and a unique ready marker.
    Mark every unobserved value unknown here. For ordinary sign-in, role,
    Agency and readiness checks, record planned verification here only.
    Never infer a required flag from silence. Keep actual access restrictions,
    role-dependent rules and unresolved prerequisite conflicts blocking.
-3. **Requirements.** Each cited rule with its source. Keep Code Leads,
-   assumptions, conflicts and Gaps in separate lists. Record authority and scope
-   once per shared rule. Link dependent rows to it. Saved user attribution is
+2. **Requirements.** One obligation per ticket claim with its source. Put
+   assumptions and conflicts in notes. Saved user attribution is
    historical. Verify current approval again before execution.
-   For smoke and regression, link each claim and affected Page to the case IDs
-   that check it. Keep a cited Exclusion for a disproved link and a Gap for
-   unresolved or deferred work. Include the evidence for each decision.
-4. **Affected Views.** The table from `verification.md`. Regression plans only.
-5. **Cases.** One row per browser Test Case, highest Risk Priority first.
+   Link each claim and affected Page to the cases that check it. Keep a cited
+   Exclusion for a disproved link and a Gap for unresolved work.
+3. **Cases.** One per browser Test Case. The saved plan shows them like this.
 
 For example, the user says “Check that Viewers see Submit on the item
 form and reproduce the unexpected Delete button.” That gives two goals
@@ -72,8 +60,7 @@ but only the Submit rule. The ticket also mentions Cancel.
   source and it becomes PLANNED.
   Unsourced cases with no reasonable suggestion stay BLOCKED.
 
-6. **Outside browser.** List each Outside-Browser Check with its priority,
-   reason and one tag.
+4. **Outside browser.** Give each Outside-Browser Check a reason and one tag.
    Check Existing Tests before recommending automation. Choose the tag for the
    missing check, and
    note any uncertain overlap under Gaps. A test title alone cannot establish
@@ -82,7 +69,7 @@ but only the Submit rule. The ticket also mentions Cancel.
    probes (`API`),
    multi-user concurrency (`manual`) and randomized input fuzzing (`unit`).
    Never attempt them in
-   Dokimos's passive single-tab browser. They consume no browser slots.
+   Dokimos's passive single-tab browser. They need no Test Case.
    For comparisons include identical, visible-only, name-only, mixed and
    other hidden-only pairs where relevant.
    Specify the expected UI for each separately. Require the requirement owner to
@@ -93,8 +80,6 @@ but only the Submit rule. The ticket also mentions Cancel.
    independently and supply a redacted
    result for that pair and revision. A rename alone cannot establish what
    reached the comparison.
-7. **Footer.** "Review, edit or delete rows. Then run
-   `/dokimos:run <this path>`, optionally followed by case IDs."
 
 A plan grants no approval. It proves nothing about the live site. `/dokimos:run`
 rechecks every case.
@@ -105,23 +90,15 @@ and needs a screenshot and passive error counts for each PASS or FAIL.
 
 ## Before saving
 
-Verify `.dokimos` and `.dokimos/plans/` (creating a missing plans folder mode
-0700 under a verified parent) and list recent files with one launcher call:
-`"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" plans --init`
-Never follow links, Read a proposed filename or assume a refused check proves absence.
-
-1. Merge duplicates only within the same intent when the checks are equivalent.
-   Keep all sources and label assumptions. For each numbered rule verify that
+1. Dokimos merges cases with the same wording. Merge equivalent checks worded
+   differently yourself, only within the same intent. Label assumptions. For
+   each numbered rule verify that
    a transition already proving the final value has no duplicate single-state
    row for that value. Preserve separately requested checks and variants.
-2. Keep the highest-risk cases within the command’s browser cap after
-   separating Outside-Browser Checks. Cite any expansion.
-   List overflow under Gaps with its priority.
-3. Match every testable acceptance criterion and each entry in Affected Views to
+2. Match every testable acceptance criterion and each entry in Affected Views to
    a check. Fill missing
-   coverage where possible. Explain any uncovered items under Gaps and never
-   claim coverage for them.
-4. Check the order against prerequisites and any prescribed journey.
+   coverage where possible. Give the others an honest Disposition with its reason.
+3. Check the order against prerequisites and any prescribed journey.
    For “starts at A”, “choose B to see X” and “Y stays constant”, inspect A,
    compare A → B with both images of Y in one case, then check X at B with
    its own evidence. Schedule the comparison before leaving A.

@@ -125,6 +125,20 @@ _Avoid_: full packet, coverage list
 with **Affected Views** for regression testing. A plan grants no approval
 and provides no evidence of execution.
 
+**Coverage Ledger**: The saved record behind a **Test Plan**. It holds every
+**Obligation** with its **Disposition**, every **Test Case** and every **Gap**,
+and links the runs started from it. Its counts are exact and never a percentage.
+_Avoid_: coverage report, tracker
+
+**Obligation**: One rule, value, ticket claim or risk that a **Test Plan** must
+account for. The map, the ticket or the agent supplies it. An Obligation from the
+map or the agent is a lead, not a **Requirement**. _Avoid_: item, coverage point
+
+**Disposition**: What a **Test Plan** decides about one **Obligation**: covered,
+automated, partial, uncovered, deferred, blocked, needs_confirmation,
+outside_browser, excluded or unknown. Covered means a **Test Case** is planned.
+None of them is a verdict. _Avoid_: status (a Test Case has one)
+
 **Execution Scope**: The **Test Cases** requested for this run, including
 any that cannot proceed. For a standalone **Test Plan** run, this covers
 the supplied plan or the selected cases within it.
@@ -173,9 +187,10 @@ _Avoid_: suggested criterion, derived requirement
 basis and awaits user confirmation. Confirmation establishes the expectation
 for this run only, and PASS or FAIL still requires current **Case Evidence**.
 
-**Stale Case** (planned): A saved **Test Case** whose expected result no
+**Stale Case**: A saved **Test Case** whose expected result no
 longer matches the applicable rule. A change in wording alone leaves the
 case valid if the rule still applies and its authority remains current.
+`dokimos plans check` finds those whose mapped rule changed.
 
 **Affected Views**: The table in a regression plan linking each changed rule,
 through its code path, to every view that shows it and the Test Case that checks

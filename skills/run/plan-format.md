@@ -96,12 +96,13 @@ canonical Page, risk, relevant conditions and checkpoint. Use the same
 labels for equivalent variants. Keep all sources and map merged IDs to the
 retained row. Preserve requested checks even with full automation.
 
-Start within the command’s initial limit. Expand once only for a distinct
-uncovered criterion, material risk or important resolvable Gap. Cite the
-new evidence and initial progress. Stop on equivalence, no progress,
-unrelated evidence or a safety or discovery limit. Never pad a plan.
+A saved plan has no case limit. Keep every distinct risk, and never pad it.
+For a hunt, start within the command’s initial limit. Expand once only for a
+distinct uncovered criterion, material risk or important resolvable Gap. Cite
+the new evidence and initial progress. Stop on equivalence, no progress,
+unrelated evidence or a safety or discovery limit.
 List each omission with ID, priority and reason under Gaps. A disproved
 link instead needs a cited Exclusion.
 
-For mixed goals, uncertain duplicates or expansion, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/preview.md` before saving or recording start. Preview all candidates together.
+For a hunt with mixed goals, uncertain duplicates or expansion, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/preview.md` before recording start. Preview all candidates together.
 For simple selections apply the same rules directly. Never preview a standalone saved selection.

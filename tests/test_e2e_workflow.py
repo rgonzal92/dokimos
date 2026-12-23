@@ -33,6 +33,8 @@ def skill_text(name: str) -> str:
         guide = guide_text(skills / "run/plan-format.md")
         research = guide.split("## Generator research\n", 1)[1].split("\n## ", 1)[0]
         text = text.replace(reference, research.strip())
+        assert "read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/ledger.md` before writing" in _step(text, 3)
+        text += "\n" + (skills / "run/ledger.md").read_text()
     if name in ("run", "bug-hunt"):
         reference = (
             "   Before browser access, read and follow the opening rules of "
@@ -234,6 +236,11 @@ def test_plugin_contract(tmp_path: Path) -> None:
         "finding list",
         "finding show",
         "plans",
+        "plans seed",
+        "plans save",
+        "plans confirm",
+        "plans check",
+        "plans start",
     }
 
 
@@ -528,14 +535,12 @@ def test_research_before_plan(skill: str) -> None:
     assert "Risk Priority" in selection and "Gaps" in selection
     assert "Existing Tests" in selection and "avoid duplicating" in selection
     if skill == "generate-smoke":
-        assert "3 to 7" in selection and "P0–P1" in selection
+        assert "plan every core risk" in selection and "P0–P1" in selection
     else:
         assert "all applicable categories" in selection and "P0–P3" in selection
-        assert selection.index("Candidate Rules") < selection.index("at most 20")
+        assert selection.index("Candidate Rules") < selection.index("Plan every distinct risk")
     assert "Never refresh the map" in text
     assert "doctor" not in text.lower()
-    for field in ("Context Packet footer", "`saved=`", "`version=`", "`build=`"):
-        assert field in text[:saved]
     for part in (
         *PLANNING,
         "Without a current rule, turn each relevant Candidate Rule into an UNCONFIRMED case "
@@ -544,14 +549,17 @@ def test_research_before_plan(skill: str) -> None:
     ):
         assert part in text[:saved]
     for part in (
-        "-<unique>.md",
-        "Never follow symlinks or overwrite",
+        "-<unique>`",
         "fresh name on collision",
+        "Seed once",
+        "copy none of them",
+        "context --no-sync --inventory",
+        '`"final":true`',
+        "It cannot decide a ticket claim or claim coverage",
         "/dokimos:run",
     ):
-        assert part in text[saved:]
-    assert "Affected Views table" in text
-    assert ("Skip the Affected Views table" in text) == (skill == "generate-smoke")
+        assert part in " ".join(text[saved:].split())
+    assert "Affected Views table" not in text
 
 
 @pytest.mark.parametrize("skill", ["run", "bug-hunt"])
@@ -599,7 +607,10 @@ def test_research_before_browser_use(skill: str) -> None:
         assert "Gaps" in before
         assert "skills/run/plan-format.md" in before and "The plan grants no approval" in before
         assert before.index(".dokimos/plans/") < note and "Never refresh the map" in before
-        assert "Copy every unresolved plan Gap into `start.gaps` verbatim" in before
+        assert "A Coverage Ledger start already holds them" in before
+        assert "If it reports no Coverage Ledger, use the saved text" in before
+        assert before.index("ledger.md") < before.index("copy every unresolved")
+        assert "copy every unresolved plan Gap into `start.gaps` verbatim" in before
         assert "unknown Existing Test coverage" in before
         assert "Put `Note:` and `Notice:` lines in the decision note, never in `start.gaps`" in before
         assert "If a `Note:` or `Notice:` line could affect a requested check, trace it" in before
@@ -894,7 +905,7 @@ def test_browser_case_selection() -> None:
         "| ID | Intent | Priority | Category | Source | Prerequisites | "
         "Steps & Data | Expected | Proof | Status |" in cases
     )
-    for tag in ("`unit`", "`API`", "`manual`", "no browser slots"):
+    for tag in ("`unit`", "`API`", "`manual`", "need no Test Case"):
         assert tag in outside
     assert "Never run Outside-Browser Checks" in skill_text("run")
     for risk in ("P0", "P1", "P2", "P3", "equivalence partitioning", "idempotency", "Affected Views"):
@@ -903,19 +914,16 @@ def test_browser_case_selection() -> None:
     for check in (
         "every testable acceptance criterion",
         "Affected Views",
-        "duplicates",
+        "same wording",
         "assumptions",
-        "cap",
+        "honest Disposition",
     ):
         assert check in validation
 
 
 def test_plan_handoff() -> None:
     plan = guide_text(ROOT / "skills/run/plan-format.md")
-    header = plan.split("2. **Prerequisites.**")[0]
     assert "doctor" not in plan.lower()
-    for field in ("Context Packet footer", "`saved=`", "`version=`", "`build=`"):
-        assert field in header
     status = plan[plan.index("- **Status**") :]
     for phrase in (
         "UNCONFIRMED means Expected is a suggestion",
@@ -956,13 +964,13 @@ def test_plan_handoff() -> None:
     assert "assertion line" in refresh and "remaining discovery budget" in planning
     regression = skill_text("generate-regression")
     assert "For /dokimos:test, reuse its Context Packet and skip the lookup" in _step(regression, 1)
-    assert regression.count(f"{LAUNCHER} context ") == 1
+    assert regression.count(f"{LAUNCHER} context ") == 2 and regression.count("--inventory") == 1
     assert "Save a new private plan" in _step(regression, 3)
     assert "skills/run/SKILL.md" in _step(test, 4) and "saved plan path and no case IDs" in _step(test, 4)
     handoff = _step(test, 4)
     assert "use the cases from step 3 directly" in handoff
-    assert "Do not reread the plan or the format guide" in handoff
-    assert "save the private Test Plan" in planning
+    assert "Do not reread the plan or the format guide" in handoff and "`--command test`" in handoff
+    assert "save the private Test Plan through its Coverage Ledger" in planning
     assert "browser_" not in test and "Never sync twice" in test and "explicit /dokimos:test" in test
     assert "keep their placeholders" in test
     assert "keeps its placeholders" in (ROOT / "skills/map/SKILL.md").read_text()
@@ -1025,7 +1033,6 @@ def test_verification_reference() -> None:
         assert phrase in guide
     assert "For cross-view claims" in skill_text("bug-hunt")
     assert "For every plan" in skill_text("generate-regression")
-    assert "Skip the Affected Views table" in skill_text("generate-smoke")
 
 
 def test_ticketless_expectations() -> None:
@@ -1089,8 +1096,8 @@ def test_plan_before_question(skill: str) -> None:
         "missing or conflicting rules and ambiguous goals by ID",
         "Write each confirmation or correction into this plan",
         "the user as its source",
-        "mark the case PLANNED",
-        "only its original row",
+        "`plans confirm`",
+        "Confirming a goal alone never changes Status or Expected",
         "Unanswered cases stay UNCONFIRMED",
     ):
         assert phrase in answer
@@ -1445,7 +1452,7 @@ def test_commands_apply_risk_selection_before_saving_or_running(tmp_path: Path) 
         selection = _step(skill_text(name), 2)
         assert "Risk selection" in selection and "Existing Tests" in selection
         assert "skills/run/plan-format.md" in selection and "skills/test/verification.md" in selection
-    assert "up to 24" in _step(skill_text("generate-regression"), 2)
+    assert "no risk is dropped for space" in _step(skill_text("generate-regression"), 2)
     assert "up to 15" in _step(skill_text("bug-hunt"), 2)
     assert "every Intent UNCONFIRMED" not in skill_text("bug-hunt")
     assert "UNCONFIRMED Intent for every case" not in skill_text("test")
@@ -1534,7 +1541,7 @@ def test_investigation_continues_only_a_named_gap_within_the_shared_limits() -> 
         ("run/plan-format", "For a generator", "run/authoring", "## Risk Priority"),
         (
             "run/plan-format",
-            "For mixed goals, uncertain duplicates or expansion",
+            "For a hunt with mixed goals, uncertain duplicates or expansion",
             "run/preview",
             "Never preview a standalone",
         ),
