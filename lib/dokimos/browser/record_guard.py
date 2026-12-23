@@ -68,9 +68,8 @@ def _changes(step: MacroStep) -> bool:
 
 
 def _enters(step: MacroStep) -> bool:
-    if step.op == "press":
-        return step.value != "Escape"
-    return step.op in ("fill", "select") or _scripted(step)
+    key = step.op == "press" and step.value != "Escape"
+    return key or step.op in ("fill", "select") or _scripted(step)
 
 
 def _tabs(step: MacroStep) -> bool:
@@ -257,6 +256,11 @@ class RecordGuard:
             limit = min(limit, 1000)
         self._plans = deque(await self._pins(plans))
 
+    async def recheck(self, step: MacroStep) -> None:
+        """Refuse a Ref that an earlier step changed. After an entry, `step` checks a change itself."""
+        if not (self._entered and _changes(step)):
+            await self._port.validate([step])
+
     @asynccontextmanager
     async def step(self, steps: list[MacroStep], page_id: int, *, first: bool) -> AsyncIterator[MacroStep]:
         """Check the first of the remaining steps, yield it as it may run, and hold it while it runs.
@@ -279,10 +283,8 @@ class RecordGuard:
         """
         step, self._recheck = steps[0], False
         guarded = self._entered and _changes(step)
-        if not first and not guarded:
-            await self._port.validate([step])
-            if not self._entered and _enters(step):
-                await self.plan(steps, page_id, 4000)
+        if not first and not self._entered and _enters(step):
+            await self.plan(steps, page_id, 4000)
         now = self._plans.popleft() if self._plans else _Plan()
         if guarded:
             await self._port.settle()

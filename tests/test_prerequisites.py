@@ -253,3 +253,37 @@ async def test_changes_between_request_and_click(
     if cause != "login":
         assert await browser.page.title() == ""
     assert record(DECISION | dict(case="C1"), run) == (1 if cause in ("login", "config") else 0)
+
+
+async def test_a_record_that_changes_between_steps_stays_locked(
+    browser: Harness, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The row changes as the check reads it. Prerequisite checks read visibility first."""
+    run = "changed-between-steps"
+    await browser.reset(reload_auth=False)
+    assert (await browser.act([Step("goto", "/items/1")])).ok
+    await browser.page.set_content(HEADER + ROW)
+    row = ref(tree := await browser.snapshot(), "row(?!group)")
+    await browser.page.evaluate("""() => {
+        const state = document.querySelector('.state');
+        let prerequisite = false;
+        state.checkVisibility = () => prerequisite = true;
+        Object.defineProperty(state, 'innerText', {get() {
+            if (!prerequisite) queueMicrotask(() => state.textContent = 'Done');
+            prerequisite = false;
+            return state.textContent;
+        }});
+    }""")
+    decision, batch = DECISION | dict(live=LIVE), BATCH | dict(snapshot_id=snapshot_id_of(tree), row=row)
+    assert record(start("run"), run) == 0
+    assert record(decision, run) == 0
+    capsys.readouterr()
+    assert record(batch, run) == 0
+    token = capsys.readouterr().out.strip()
+    read = Step("check", "css:.state", "text=Pending", scope=row)
+    result = await browser.act([read, Step("click", "role:button:Details", scope=row)], token)
+    assert result.steps_completed == 1 and "Stale reference (changed)" in str(result.error)
+    assert await browser.page.title() == ""
+    assert record(decision | dict(attempt=2), run) == 0
+    assert record(batch | dict(attempt=2), run) == 1
+    assert "Record locked by an uncertain action" in capsys.readouterr().err

@@ -5121,6 +5121,57 @@ async def test_a_selector_does_not_follow_a_swapped_duplicate(
     assert stopped.steps_completed == int(one_batch) and re.search(MOVED, str(stopped.error)), stopped.error
 
 
+async def test_a_selector_does_not_follow_a_name_to_another_button(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""
+        <input aria-label="Search" oninput="a.textContent='Other'; b.textContent='Start'">
+        <button id="a" onclick="sent.push('a')">Start</button>
+        <button id="b" onclick="sent.push('b')">Other</button><script>var sent = []</script>""")
+    fill = Step("fill", ref(await app.snapshot(), "textbox Search"), "x")
+    stopped = await app.act([fill, Step("click", "role:button:Start")])
+    assert await app.page.evaluate("sent") == []
+    assert stopped.steps_completed == 1 and re.search(MOVED, str(stopped.error)), stopped.error
+
+
+class InterruptedPage(Page):
+    """A page where `event` happens during the first read of its controls after a hover."""
+
+    def __init__(self, page: Page, event: Literal["popup", "response"]) -> None:
+        super().__init__(page._impl_obj)
+        self.pending: Literal["popup", "response"] | None = event
+
+    async def aria_snapshot_json(self, **options: Any) -> list[Any]:
+        tree: list[Any] = await super().aria_snapshot_json(**options)
+        if self.pending and await self.evaluate("hovered"):
+            event, self.pending = self.pending, None
+            async with (
+                self.context.expect_event("page") if event == "popup" else self.expect_response("**/401")
+            ):
+                await self.evaluate(
+                    "event => { event === 'popup' ? open('/items/1') : fetch('/401'); }", event
+                )
+        return tree
+
+
+@pytest.mark.parametrize(("event", "reason"), [("response", "HTTP 401"), ("popup", "Popup request")])
+async def test_a_script_does_not_run_after_a_stop_during_its_ref_check(
+    app: Harness, event: Literal["popup", "response"], reason: str
+) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""<button onmouseenter="hovered = true">First</button>
+        <div role="group" aria-label="Box"><p>Text</p></div><script>var hovered = false, ran = 0</script>""")
+    live = LivePage(app.cfg, app.conn, InterruptedPage(app.page, event), count(1))
+    try:
+        tree = (await live.execute(Snapshot())).text
+        script = Step("eval", value="() => { ran++; }", scope=ref(tree, "group Box"))
+        outcome = await live.execute(Act([Step("hover", ref(tree, "button First")), script]))
+        assert await app.page.evaluate("[hovered, ran]") == [True, 0]
+    finally:
+        await live.close()
+    assert outcome.result and outcome.result.steps_completed == 1
+    assert reason in str(outcome.result.error)
+
+
 async def test_names_that_differ_only_in_their_spaces_stay_apart(app: Harness) -> None:
     assert (await app.act([HOME])).ok
     await app.page.set_content("""<input aria-label="Search" oninput="go.textContent = 'Pump 11 1'">
