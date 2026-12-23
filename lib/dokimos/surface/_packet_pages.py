@@ -3,6 +3,7 @@
 import re
 import sqlite3
 from collections import Counter
+from collections.abc import Iterator
 from typing import NamedTuple
 
 import msgspec
@@ -165,6 +166,21 @@ def _rank_tests(
     return [*first.values(), *rest]
 
 
+def _with_checks(
+    conn: sqlite3.Connection, placed: list[tuple[int, Spec, str]], room: int
+) -> Iterator[tuple[int, str]]:
+    """Use the room the titles left to show what the strongest matches assert."""
+    found = store.read_assertions(conn, [spec for _, spec, _ in placed])
+    for i, spec, entry in placed:
+        if (summary := found.get(spec)) and summary.checks:
+            more = f", +{summary.more} more" if summary.more else ""
+            checks = f" [checks {', '.join(summary.checks)}{more}]"
+            if (size := len(checks.encode())) <= room:
+                entry += checks
+                room -= size
+        yield i, entry
+
+
 def _test_previews(
     conn: sqlite3.Connection, impact: store.Impact, ticket: Ticket | None, focused: bool
 ) -> list[str]:
@@ -188,6 +204,7 @@ def _test_previews(
         len(evidence_text(f"; {spec.label(True)} [title omitted]").encode()) if focused and i == 0 else 0
         for i, spec in ranked[:3]
     ]
+    placed = []
     for n, (i, spec) in enumerate(ranked):
         separator = " " if omitted[i] == indexed[i][0] else "; "
         entry = evidence_text(f"{separator}{spec.label(focused)} — {spec.title}")
@@ -195,9 +212,11 @@ def _test_previews(
             entry = evidence_text(f"{separator}{spec.label(True)} [title omitted]")
         size = len(entry.encode())
         if size <= room:
-            counts[i] += entry
+            placed.append((i, spec, entry))
             room -= size
             omitted[i] -= 1
+    for i, entry in _with_checks(conn, placed, room):
+        counts[i] += entry
     return [label + (marker if count else "") for label, count in zip(counts, omitted, strict=True)]
 
 

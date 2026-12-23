@@ -12,6 +12,7 @@ from dokimos.store.codemap_store._batch import GitHistory as GitHistory
 from dokimos.store.codemap_store._batch import RepoState as RepoState
 from dokimos.store.codemap_store._batch import Seeds as Seeds
 from dokimos.store.codemap_store._batch import SpecStats as SpecStats
+from dokimos.store.codemap_store._batch import SpecTest as SpecTest
 from dokimos.store.codemap_store._batch import SyncResult as SyncResult
 from dokimos.store.codemap_store._batch import file_stat as file_stat
 from dokimos.store.codemap_store._claims import matched_claims as matched_claims
@@ -57,8 +58,10 @@ from dokimos.store.codemap_store._queries import sync_summary as sync_summary
 from dokimos.store.codemap_store._queries import warnings as warnings
 from dokimos.store.codemap_store._sources import NOTED_REASONS as NOTED_REASONS
 from dokimos.store.codemap_store._sources import source_gaps as source_gaps
+from dokimos.store.codemap_store._specs import AssertionSummary as AssertionSummary
 from dokimos.store.codemap_store._specs import FreshSpecs as FreshSpecs
 from dokimos.store.codemap_store._specs import SpecCitation as SpecCitation
+from dokimos.store.codemap_store._specs import read_assertions as read_assertions
 from dokimos.store.codemap_store._specs import read_fresh_specs as read_fresh_specs
 from dokimos.store.codemap_store._sync import commit_sync as commit_sync
 from dokimos.store.codemap_store._sync import prepare_sync as prepare_sync

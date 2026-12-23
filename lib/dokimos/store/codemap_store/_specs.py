@@ -12,9 +12,9 @@ from blake3 import blake3
 
 from dokimos.core.config import WorkspaceConfig
 from dokimos.core.files import read_regular, regular_file
-from dokimos.core.sanitize import shown
+from dokimos.core.sanitize import evidence_text, shown
 from dokimos.store.codemap_store import _base
-from dokimos.store.codemap_store._batch import FileStat, file_stat
+from dokimos.store.codemap_store._batch import FileStat, Seeds, SpecTest, file_stat
 from dokimos.store.codemap_store._queries import check_workspace
 from dokimos.store.navigation import Spec, existing_tests
 
@@ -33,6 +33,34 @@ class FreshSpecs(msgspec.Struct, frozen=True):
 
     texts: dict[SpecCitation, str]
     omitted: tuple[SpecCitation, ...]
+
+
+class AssertionSummary(msgspec.Struct, frozen=True):
+    """What one Existing Test asserts in source, redacted, and how many more summaries were left out."""
+
+    checks: tuple[str, ...]
+    more: int
+
+
+def read_assertions(conn: sqlite3.Connection, specs: Iterable[Spec]) -> dict[Spec, AssertionSummary]:
+    """Look up saved assertion summaries without opening a test file.
+
+    A test the map no longer describes is left out. An empty summary means the test has no direct assertion.
+    """
+    sql = "SELECT module_json FROM indexed_files WHERE repo_id=? AND rel_path=? AND blake3_hash GLOB ?"
+
+    @cache
+    def tests(repo: str, file: str, revision: str) -> dict[tuple[str, int], AssertionSummary]:
+        found: dict[tuple[str, int], AssertionSummary] = {}
+        row = conn.execute(sql, (repo, file, revision + "*")).fetchone() if revision else None
+        for _, test in msgspec.json.decode(row[0], type=Seeds) if row and row[0] else ():
+            if isinstance(test, SpecTest):
+                key = evidence_text(test.title), test.line
+                found.setdefault(key, AssertionSummary(test.checks, test.more))
+        return found
+
+    found = {spec: tests(spec.repo, spec.file, spec.revision).get((spec.title, spec.line)) for spec in specs}
+    return {spec: summary for spec, summary in found.items() if summary}
 
 
 def _site(

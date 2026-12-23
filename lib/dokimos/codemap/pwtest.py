@@ -13,10 +13,11 @@ from ast_grep_py import SgNode, SgRoot
 from dokimos.codemap import _addresses as _addr
 from dokimos.codemap import _files, ts
 from dokimos.codemap._addresses import Bindings, Constants, Methods
+from dokimos.codemap._assertions import body, checks, one_line, summarize
 from dokimos.core.config import load_config
 from dokimos.core.models import Locator
 from dokimos.core.report import CITED_FILE_CAP, Plan
-from dokimos.core.sanitize import NUMBER, mask, private, source_locator
+from dokimos.core.sanitize import NUMBER, mask, private, source_locator, spec_text
 from dokimos.store import codemap_store as store
 from dokimos.store import db
 
@@ -87,8 +88,7 @@ class _Test:
         line: int,
         bindings: Bindings,
     ):
-        path = re.search(r"(?:^|[\s=(\"'])(?:~|[A-Za-z]:|\.\.?)?/[^/\s]+/", title)
-        self.title = "[withheld]" if path or private(title) else mask(" ".join(title.split()))
+        self.title = spec_text(title)
         self.line = line
         self.constants = constants
         self.imports = imports
@@ -117,7 +117,7 @@ class _Test:
             return
         if path.startswith("/") and mask(path) == path and not private(path):
             self.routes[page] = path
-            self.seeds.append((path, (self.title, self.line)))
+            self.seeds.append((path, store.SpecTest(self.title, self.line)))
 
     def origin(self, receiver: str) -> tuple[str, str]:
         decl = self.constants.get((self.block, receiver))
@@ -293,17 +293,8 @@ def _callee(call: SgNode) -> tuple[str, str]:
     return receiver, method
 
 
-def _body(call: SgNode) -> SgNode | None:
-    args = call.field("arguments")
-    if args:
-        for arg in args.children():
-            if arg.kind() in ("arrow_function", "function_expression"):
-                return arg.field("body")
-    return None
-
-
 def _simple_step(call: SgNode) -> SgNode | None:
-    block = _body(call)
+    block = body(call)
     callback = block.parent() if block else None
     params = callback.field("parameters") if callback else None
     if not block or not params or params.text() != "()" or block.find(kind="variable_declarator"):
@@ -339,7 +330,7 @@ def _cases(calls: list[SgNode], issues: Issues) -> Iterator[tuple[SgNode, SgNode
         for c in calls
         if (fn := c.field("function"))
         and fn.text() in ("test.beforeEach", "beforeEach", "test.beforeAll", "beforeAll")
-        and (block := _body(c))
+        and (block := body(c))
     ]
     for call in calls:
         fn = call.field("function")
@@ -348,7 +339,7 @@ def _cases(calls: list[SgNode], issues: Issues) -> Iterator[tuple[SgNode, SgNode
         ancestors = call.ancestors()
         if _disabled(ancestors):
             continue
-        block = _body(call)
+        block = body(call)
         if block:
             setups = [(setup, status) for scope, setup, status in hooks if not scope or scope in ancestors]
             disabled = {_skip(block), *(status for _, status in setups)} - {""}
@@ -384,6 +375,7 @@ def extract(root: SgNode, imports: Methods, issues: Issues) -> tuple[store.Seeds
             for setup in setups:
                 test.run(setup)
             test.run(block)
+            summarize(test.seeds, block)
             seeds.extend(test.seeds)
             skipped += test.skipped
     if places:
@@ -391,49 +383,13 @@ def extract(root: SgNode, imports: Methods, issues: Issues) -> tuple[store.Seeds
     return seeds, skipped
 
 
-def _matcher(call: SgNode) -> str:
-    """Name the matcher of an `expect(...).to*` or `expect(...).not.to*` call."""
-    fn = call.field("function")
-    name = fn.field("property") if fn else None
-    target = fn.field("object") if fn else None
-    if target and (negated := target.field("property")) and negated.text() == "not":
-        target = target.field("object")
-    maker = target.field("function") if target else None
-    if not name or not target or not maker or maker.text() != "expect" or not _addr.nodes(target):
-        return ""
-    return name.text() if re.fullmatch(r"to[A-Z]\w*", name.text()) else ""
-
-
-def _checks(block: SgNode) -> Iterator[tuple[SgNode, str]]:
-    """Yield the matcher calls that always run in a test body, including those in its `test.step` blocks."""
-
-    def home(body: SgNode) -> SgNode | None:
-        return body if body.kind() == "statement_block" else body.parent()
-
-    scopes = [home(block)]
-    for call in block.find_all(kind="call_expression"):
-        if _addr.scope(call) not in scopes:
-            continue
-        fn = call.field("function")
-        if fn and fn.text() == "test.step" and (step := _body(call)):
-            scopes.append(home(step))
-        elif matcher := _matcher(call):
-            yield call, matcher
-
-
-def _one_line(text: str) -> str:
-    """Join a call split across lines the way it reads on one line."""
-    text = re.sub(r"(?<=[(\[])\s*\n\s*|,?\s*\n\s*(?=[)\].])", "", text)
-    return " ".join(text.split())
-
-
 def assertions(source: str) -> set[tuple[int, int, str]]:
     """List each enabled test's direct matcher calls: test line, call line and the call on one line."""
     root = SgRoot(source, "tsx").root()
     return {
-        (test.range().start.line + 1, call.range().start.line + 1, _one_line(call.text()))
+        (test.range().start.line + 1, call.range().start.line + 1, one_line(call.text()))
         for test, block, _ in _cases(root.find_all(kind="call_expression"), defaultdict(Counter))
-        for call, _ in _checks(block)
+        for call, _ in checks(block)
     }
 
 
@@ -463,7 +419,7 @@ def verify(database: Path, plan: Plan) -> dict[str, bool | None]:
         if cite not in fresh.texts:
             continue
         found = calls[fresh.texts[cite]]
-        if (proof.declaration, proof.line, _one_line(proof.check)) in found:
+        if (proof.declaration, proof.line, one_line(proof.check)) in found:
             verified[case] = True
         elif not proof.line and not proof.check and all(test != proof.declaration for test, _, _ in found):
             verified[case] = False
