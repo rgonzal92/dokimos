@@ -27,6 +27,8 @@ For roadmap creation or review, implementation approval and releases, read
   working count includes new, non-ignored Python files.
 - Before merging, run the full suite once on the final revision with
   `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 uv run --no-sync python tests/run_parallel.py`.
+  Every group runs even after a failure. Read the Summary at the end, which names
+  each failed test and any group that did not run.
 - Run the full suite serially only to investigate a failure or verify changes to
   how the runner selects or runs tests. A serial pass cannot clear a parallel
   failure.
