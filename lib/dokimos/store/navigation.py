@@ -11,7 +11,23 @@ from dokimos.core.sanitize import evidence_text, mask, private, shown
 from dokimos.store.db import busy, meta, now_ms, put, put_json, tuple_cursor, write
 
 AMBIGUOUS_PAGE = "Page unknown. Multiple route patterns match."
-SAVED_PAGE_WITHOUT_ROOT = "Saved Page without a source root. Effects unknown."
+SAVED_ROUTE = "saved route (no source declaration)"
+
+
+def saved_page_gap(conn: sqlite3.Connection, route: str, page_id: int) -> str:
+    """Explain which saved evidence exists for a Page without a source declaration."""
+    sql = """SELECT
+        EXISTS(SELECT 1 FROM route_samples WHERE route_pattern=?1 AND source='playwright')
+            OR EXISTS(SELECT 1 FROM meta WHERE key=?3),
+        EXISTS(SELECT 1 FROM route_samples WHERE route_pattern=?1 AND source='browser'),
+        EXISTS(SELECT 1 FROM findings WHERE page_id=?2)
+            OR EXISTS(SELECT 1 FROM meta WHERE key=?4),
+        EXISTS(SELECT 1 FROM locator_cache WHERE page_id=?2)"""
+    saved = conn.execute(sql, (route, page_id, f"spec_tests:{page_id}", f"finding:page:{route}")).fetchone()
+    labels = ("Playwright test", "browser visit", "saved Finding", "Intent Locator")
+    evidence = ", ".join(label for label, present in zip(labels, saved, strict=True) if present)
+    suffix = f" Saved evidence: {evidence}." if evidence else ""
+    return f"Gap: {shown(route)}. Saved Page without a source root. Effects unknown.{suffix}"
 
 
 def _literal_routes(

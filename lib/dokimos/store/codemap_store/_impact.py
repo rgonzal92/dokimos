@@ -7,12 +7,11 @@ from collections.abc import Iterable, Mapping
 import msgspec
 
 from dokimos.core.models import Symbol
-from dokimos.core.sanitize import shown
 from dokimos.store.codemap_store import _base
 from dokimos.store.codemap_store import _impact_edges as edges
 from dokimos.store.codemap_store._impact_match import Definition, LinkFacts, Matches, Summaries
 from dokimos.store.codemap_store._pages import ImpactedPage, Rank, Window
-from dokimos.store.navigation import SAVED_PAGE_WITHOUT_ROOT
+from dokimos.store.navigation import SAVED_ROUTE, saved_page_gap
 
 _WIDE_LIMIT = 1000
 _DIRECT_MAX_HOPS = 16
@@ -70,6 +69,7 @@ class SearchState:
     """The working state of one search."""
 
     def __init__(self, conn: sqlite3.Connection, targets: list[str], window: Window, by_order: bool) -> None:
+        self._conn = conn
         self.found = Matches(conn, targets)
         page_sql = "SELECT p.*,pn.node_id FROM pages p LEFT JOIN page_nodes pn USING(page_id)"
         self._rows = conn.execute(page_sql).fetchall()
@@ -105,7 +105,7 @@ class SearchState:
             for p in self.chosen
         )
         gaps = tuple(
-            f"Gap: {shown(p['route_pattern'])}. {SAVED_PAGE_WITHOUT_ROOT}"
+            saved_page_gap(self._conn, p["route_pattern"], p["page_id"])
             for p in self.chosen
             if p["node_id"] is None
         )
@@ -283,7 +283,7 @@ class SearchState:
                 continue
             self.chosen.append(self._rows[i])
             reason = (
-                ("exact route" if steps else "saved route (no source declaration)")
+                ("exact route" if steps else SAVED_ROUTE)
                 if not tier
                 else edges.reader_path(self.links.facts, steps, tier)
                 or " → ".join(self._names(steps[1:]))

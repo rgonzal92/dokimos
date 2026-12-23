@@ -60,12 +60,14 @@ def find_route(run: Run, path: str) -> tuple[set[int], list[str]]:
 
 def _related_pages(run: Run, path: str, normalized: str) -> list[str]:
     notes = []
-    rows = list(run.conn.execute("SELECT route_pattern FROM pages ORDER BY route_pattern LIMIT 2001"))
+    rows = list(run.conn.execute("SELECT route_pattern,page_id FROM pages ORDER BY route_pattern LIMIT 2001"))
     if len(rows) > 2000:
         run.add_gap("partial pattern scan")
-    for (p,) in rows:
+    for p, page_id in rows:
         if p == normalized:
-            notes.append(nav.SAVED_PAGE_WITHOUT_ROOT)
+            notes.extend((nav.SAVED_ROUTE, nav.saved_page_gap(run.conn, p, page_id)))
+            if followup := store.excluded_alias_followup(run.conn, run.cfg):
+                notes.append(followup)
         elif compatible_route(p, normalized):
             notes.append("Possible parameter match " + safe(declared_page_route(p)) + " (separate Page)")
         elif path.endswith(p) and p != "/":

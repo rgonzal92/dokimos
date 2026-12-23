@@ -34,6 +34,23 @@ def aliases(conn: sqlite3.Connection, include_targets: bool = False) -> list[tup
     return [(*row, refs[i].rpartition(":")[0] if refs else "") for i, row in enumerate(rows)]
 
 
+def excluded_alias_followup(conn: sqlite3.Connection, cfg: WorkspaceConfig) -> str:
+    """Point to configured sources with excluded alias targets without exposing paths."""
+    try:
+        excluded = {repo for repo, _, reason, _ in aliases(conn) if reason == "target excluded"}
+    except (msgspec.DecodeError, RecursionError):
+        return ""
+    sources = [n for n, repo in enumerate(cfg.repos, 1) if repo.id in excluded]
+    if not sources:
+        return ""
+    first = sources[0]
+    extra = f" ({len(sources) - 1} other sources affected)" if len(sources) > 1 else ""
+    return (
+        f"Note: Alias targets excluded in Source {first}{extra}. "
+        f'Check map unresolved --source {first} --files --reason "target excluded".'
+    )
+
+
 def excluded_targets(conn: sqlite3.Connection) -> dict[str, Counter[str]]:
     """Count excluded imports by source and display-safe module, ignoring the imported names."""
     counts: dict[str, Counter[str]] = {}

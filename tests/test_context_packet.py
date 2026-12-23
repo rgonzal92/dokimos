@@ -2083,13 +2083,70 @@ def test_saved_page_without_declaration_agrees_across_ticket_context_and_trace(
         command(tmp_path, "map", "sync", "--full")
     (tmp_path / "copy").write_text(f"Check {route}")
     packet = command(tmp_path, "context", "--no-sync", "PROJ-123", "--paste", "@copy")
-    for response in (lookup(database, MapQuery("context", target=route)).text, packet):
+    direct = lookup(database, MapQuery("context", target=route)).text
+    for response in (direct, packet):
         assert "saved route (no source declaration)" in response
         assert f"Gap: {route}. Saved Page without a source root. Effects unknown." in response
         for hint in (f"{route}/sample", "frame:#review-frame", "finish-review", "Review paused"):
             assert hint in response
         assert "ticket route unresolved" not in response
-    assert "Saved Page without a source root. Effects unknown." in command(tmp_path, "trace", route)
+    trace = command(tmp_path, "trace", route)
+    for response in (direct, packet, trace):
+        assert f"Gap: {route}. Saved Page without a source root. Effects unknown." in response
+        assert "saved route (no source declaration)" in response
+        assert "Saved evidence: browser visit, saved Finding, Intent Locator." in response
+
+
+@pytest.mark.parametrize("excluded", [False, True])
+def test_saved_page_gap_explains_test_and_excluded_alias(tmp_path: Path, excluded: bool) -> None:
+    from dokimos.core.models import MapQuery
+    from dokimos.surface.map_lookup import lookup
+    from sample_code import fixture_git
+
+    workspace(tmp_path)
+    web = tmp_path / "web"
+    (web / "tsconfig.json").write_text(
+        '{"compilerOptions":{"paths":{"@screens/review":["./screens/Review.tsx"]}}}'
+    )
+    (web / "router.tsx").write_text(
+        "import {ReviewRoutes} from '@screens/review'; export const Root = () => <main>{ReviewRoutes}</main>"
+    )
+    (web / "screens").mkdir()
+    (web / "screens/Review.tsx").write_text(
+        "export function Review(){ return <button>Approve</button> }\n"
+        'export const ReviewRoutes = <Route path="/manual-review" element={<Review/>}/>'
+    )
+    (tmp_path / "specs/main.spec.ts").write_text(
+        "test('opens review', async ({page}) => { await page.goto('/manual-review') })"
+    )
+    if excluded:
+        (web / ".gitignore").write_text("screens/\n")
+        fixture_git(web, "status", "--short")
+    command(tmp_path, "map", "sync")
+    (tmp_path / "copy").write_text("Check /manual-review")
+    database = tmp_path / ".dokimos/state.db"
+    packet = command(tmp_path, "context", "--no-sync", "PROJ-123", "--paste", "@copy")
+    direct = lookup(database, MapQuery("context", target="/manual-review")).text
+    trace = command(tmp_path, "trace", "/manual-review")
+    followup = 'map unresolved --source 1 --files --reason "target excluded"'
+    for response in (packet, direct, trace):
+        assert ("Saved Page without a source root. Effects unknown." in response) == excluded
+        assert (followup in response) == excluded
+        if excluded:
+            assert "Gap: /manual-review. Saved Page without a source root. Effects unknown." in response
+            assert "saved route (no source declaration)" in response
+            assert "Saved evidence: Playwright test." in response
+    if excluded:
+        warnings = command(
+            tmp_path, "map", "unresolved", "--source", "1", "--files", "--reason", "target excluded"
+        )
+        assert "router.tsx" in warnings
+    else:
+        assert "exact route (web:screens/Review.tsx" in direct
+        assert "Saved /manual-review (web:screens/Review.tsx" in trace
+        linked = command(tmp_path, "impact", "web:router.tsx")
+        assert "component Root (web:router.tsx:1) -> ReviewRoutes" in linked
+        assert "component ReviewRoutes (web:screens/Review.tsx:2)" in linked
 
 
 @pytest.mark.parametrize("phrases", [0, 110])
