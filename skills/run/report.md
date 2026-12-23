@@ -235,11 +235,13 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
 {"run_id":"BATCH_ID","steps":[{"op":"goto","target":"/items"},{"op":"wait","target":"text:Sample Agency"},{"op":"check","target":"text:Sample Agency","value":"visible"}],"snapshot":true}
 ```
 
-   If that wait times out, the page is already open. Follow `wait_timeout` in
-   the recovery guide and check one exact Ref. Send **goto alone** with
-   `snapshot=true` only when another guide requires it or the main page may
-   not show the Agency name exactly once, such as a name inside a frame. Never
-   append an unscoped heading wait.
+   If the Agency name may appear more than once on the main page, use a unique
+   `role:` or `testid:` selector or a verified Intent Locator for both steps.
+   If the wait times out, follow `wait_timeout` in the recovery guide. Use one
+   exact Ref from the returned or a fresh Snapshot. Send **goto alone** with
+   `snapshot=true` when another guide requires it or you have no verified Agency
+   selector on the main page, such as when its name is inside a frame.
+   Never append an unscoped heading wait.
 
 ```json
 {"run_id":"BATCH_ID","steps":[{"op":"goto","target":"/items"}],"snapshot":true}

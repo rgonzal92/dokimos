@@ -6134,6 +6134,91 @@ async def test_ambiguous_wait_counts_matches_without_revealing_the_selector(
         assert (await app.act([Step("wait", hints[0])], snapshot_id=snapshot_id_of(tree))).ok
 
 
+@pytest.mark.parametrize(
+    "snapshot, target",
+    [(True, "Private order label"), (False, "Private order label"), (True, "Private order")],
+)
+async def test_opening_wait_recovery_uses_only_delivered_refs(
+    app: Harness, capsys: pytest.CaptureFixture[str], snapshot: bool, target: str
+) -> None:
+    from dokimos.surface.cli import main
+    from test_report import issue, record, start
+
+    run = "opening-wait"
+    assert record(start(), run) == 0
+    token = issue(capsys, run=run)
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("<button>Private order label</button>")
+    prior = snapshot_id_of(await app.snapshot())
+    await app.page.route(
+        "**/opening-wait",
+        lambda route: route.fulfill(
+            content_type="text/html", body="<button>Private order label</button>" * 2
+        ),
+    )
+    app.page.set_default_timeout(250)
+    steps = [
+        Step("goto", "/opening-wait"),
+        Step("wait", "text:" + target),
+        Step("check", "css:h1", "visible"),
+    ]
+    result = await app.act(steps, run_id=token, snapshot=snapshot)
+    error = str(result.error)
+    assert not result.ok and result.steps_completed == 1 and result.screenshot_path
+    assert "private" not in error.lower() and f"snapshot_id={prior}" not in error
+    assert ("Several elements (2) match in main page" if target.endswith("label") else "timed out") in error
+    assert main(argv=["report", run]) == 0
+    assert '"error":"wait_timeout"' in capsys.readouterr().out
+    hinted = re.findall(r"\b(?:f\d+)?e\d+\b", error)
+    if snapshot:
+        assert isinstance(result.snapshot, str)
+        tree = result.snapshot
+        assert hinted == re.findall(r"\b((?:f\d+)?e\d+) button Private order label", tree)
+        assert len(hinted) == 2 and f"snapshot_id={snapshot_id_of(tree)}" in error
+        chosen = hinted[0]
+    else:
+        assert result.snapshot is msgspec.UNSET
+        assert not hinted and "No Snapshot is active for this page" in error and "browser_snapshot" in error
+        tree = await app.snapshot()
+        chosen = ref(tree, "button Private order label").split(":")[1]
+    fresh = issue(capsys, attempt=2, run=run)
+    recovered = await app.act([Step("wait", chosen)], run_id=fresh, snapshot_id=snapshot_id_of(tree))
+    assert recovered.ok and recovered.steps_completed == 1
+
+
+async def test_wait_snapshot_is_withheld_when_evidence_outlives_the_document(
+    app: Harness, capture_hook: Capture, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from dokimos.surface.cli import main
+    from test_report import issue, record, start
+
+    run = "opening-replaced"
+    assert record(start(), run) == 0
+    page, (capture, screenshot) = app.page, capture_hook
+    await page.route(
+        "**/opening-replaced",
+        lambda route: route.fulfill(
+            content_type="text/html", body="<button>Private order label</button>" * 2
+        ),
+    )
+
+    async def replace_document(**kwargs: Any) -> bytes:
+        png = await screenshot(**kwargs)
+        await page.goto(app.cfg.app.base_url + "/items/2")
+        return png
+
+    capture.side_effect = replace_document
+    steps = [Step("goto", "/opening-replaced"), Step("wait", "text:Private order label")]
+    failed = await app.act(steps, run_id=issue(capsys, run=run), snapshot=True)
+    error = str(failed.error)
+    assert not failed.ok and failed.steps_completed == 1 and failed.screenshot_path
+    assert "Several elements (2)" in error and "browser_snapshot" in error
+    assert failed.snapshot is msgspec.UNSET and "snapshot_id=" not in error
+    assert not re.findall(r"\b(?:f\d+)?e\d+\b", error)
+    assert main(argv=["report", run]) == 0
+    assert '"error":"wait_timeout"' in capsys.readouterr().out
+
+
 async def test_missing_exact_text_wait_suggests_the_delivered_longer_name(app: Harness) -> None:
     assert (await app.act([HOME])).ok
     await app.page.set_content("<button>Private order label continued</button>")
@@ -6185,8 +6270,8 @@ async def test_unsafe_batch_stays_locked(
     token = issue(capsys, run=run)
     assert (await app.act([Step("goto", "/shell")])).ok
     app.page.set_default_timeout(200)
-    failed = await app.act(steps, run_id=token)
-    assert not failed.ok
+    failed = await app.act(steps, run_id=token, snapshot=True)
+    assert not failed.ok and failed.snapshot is msgspec.UNSET
     assert record(dict(kind="batch", case="C0", attempt=1, revision="abc", record="item1"), run) == 1
     assert "Record locked by an uncertain action. Never replay." in capsys.readouterr().err
 

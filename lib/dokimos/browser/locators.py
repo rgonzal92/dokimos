@@ -359,7 +359,28 @@ async def ambiguous_wait(view: Snapshot, conn: sqlite3.Connection, step: MacroSt
     return f"Several elements{count} match in {where}. Use a unique target."
 
 
-async def explain_wait(view: Snapshot, conn: sqlite3.Connection, step: MacroStep, page_id: int) -> str:
+async def wait_diagnostic(
+    view: Snapshot,
+    conn: sqlite3.Connection,
+    text: str | msgspec.UnsetType,
+    error: str,
+    step: MacroStep,
+    page_id: int,
+) -> tuple[str | msgspec.UnsetType, str]:
+    await view.check_documents()
+    had_refs = view.has_refs
+    hint = await _explain_wait(view, conn, step, page_id)
+    await view.check_documents()
+    if isinstance(text, str) and not view.is_current(text):
+        return msgspec.UNSET, error + " The page changed. Take a fresh browser_snapshot for a unique Ref."
+    if text is msgspec.UNSET and not view.has_refs:
+        hint = ("" if had_refs else hint) + (
+            " No Snapshot is active for this page. Take a fresh browser_snapshot for a unique Ref."
+        )
+    return text, error + hint
+
+
+async def _explain_wait(view: Snapshot, conn: sqlite3.Connection, step: MacroStep, page_id: int) -> str:
     """Give safe clues for a role or text wait, using only delivered Refs."""
     target = step.target or ""
     if target.startswith("text:"):

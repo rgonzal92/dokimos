@@ -33,6 +33,10 @@ class Unavailable(AttemptStop):
 class WaitTimeout(AttemptStop):
     failure = AttemptFailure.WAIT_TIMEOUT
 
+    def __init__(self, reason: str, step: MacroStep | None = None) -> None:
+        super().__init__(reason)
+        self.step = step
+
 
 class Cropped(AttemptStop):
     failure = AttemptFailure.CROPPED

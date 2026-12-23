@@ -15,6 +15,7 @@ from dokimos.core.report._correction import verifies_fix as verifies_fix
 from dokimos.core.report._deployment import DeploymentHistory as DeploymentHistory
 from dokimos.core.report._env import BATCH_ID as BATCH_ID
 from dokimos.core.report._env import DEFAULT_ENV as DEFAULT_ENV
+from dokimos.core.report._env import READ_ONLY as READ_ONLY
 from dokimos.core.report._env import ReportEnv as ReportEnv
 from dokimos.core.report._events import ID as ID
 from dokimos.core.report._events import SHARED_CONTROL as SHARED_CONTROL
