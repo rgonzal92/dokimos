@@ -45,7 +45,8 @@ may opt in to `[app].revision`. Dokimos records it at run start and marks
 matching single-revision batches `revision_source="config"`. An applicable
 component rollout, including evidence from configured GitLab targets for
 declared case dependencies, takes precedence. The Workspace value supplies
-the single-revision path when no component rollout applies. Existing
-requirements for declaring dependencies and for the unrecorded GitLab
-fallback still apply. See [ADR-0016](0016-derive-reports-from-case-evidence.md)
+the single-revision path when no component rollout applies. If the case has
+dependencies, every one must be explicitly recorded as unrecorded by the
+opening GitLab lookup to use this path. The existing unrecorded fallback
+without a configured revision is unchanged. See [ADR-0016](0016-derive-reports-from-case-evidence.md)
 for VERIFY FIX and rechecks.

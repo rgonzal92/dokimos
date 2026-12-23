@@ -28,7 +28,9 @@
    questions. Keep all other checks and approvals. A recheck of a prior
    failure still needs a changed revision with the original conditions,
    checkpoint and record. Use component rules for cases with an active
-   component rollout.
+   component rollout. A case with dependencies can use the configured
+   single revision only if the opening lookup lists every dependency as
+   unrecorded and no component rollout applies.
 
 ## Other evidence and deployment changes
 
