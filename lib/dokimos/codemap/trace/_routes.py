@@ -49,7 +49,7 @@ def find_route(run: Run, path: str) -> tuple[set[int], list[str]]:
     if "#" in path:
         notes.append("Fragment not mapped separately.")
         path = path.split("#", 1)[0]
-    normalized = nav.mapped_route(run.conn, path)
+    normalized = nav.mapped_route(run.conn, path, ignore_case=True)
     if normalized is None:
         return set(), [*notes, nav.AMBIGUOUS_PAGE]
     candidates = """ IN (SELECT route_pattern FROM route_samples WHERE sample_path=?
@@ -65,7 +65,7 @@ def _related_pages(run: Run, path: str, normalized: str) -> list[str]:
         run.add_gap("partial pattern scan")
     for (p,) in rows:
         if p == normalized:
-            notes.append("Saved Page without a source root. Effects unknown.")
+            notes.append(nav.SAVED_PAGE_WITHOUT_ROOT)
         elif compatible_route(p, normalized):
             notes.append("Possible parameter match " + safe(declared_page_route(p)) + " (separate Page)")
         elif path.endswith(p) and p != "/":

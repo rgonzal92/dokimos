@@ -50,7 +50,9 @@ class Matches:
     """
 
     def __init__(self, conn: sqlite3.Connection, targets: list[str]) -> None:
-        routes = {navigation.mapped_route(conn, x) if x.startswith("/") else x for x in targets}
+        routes = {
+            navigation.mapped_route(conn, x, ignore_case=True) if x.startswith("/") else x for x in targets
+        }
         self.targets = targets
         self.names = {x for x in routes if x is not None}
         self.cur = db.tuple_cursor(conn)

@@ -11,29 +11,53 @@ from dokimos.core.sanitize import evidence_text, mask, private, shown
 from dokimos.store.db import busy, meta, now_ms, put, put_json, tuple_cursor, write
 
 AMBIGUOUS_PAGE = "Page unknown. Multiple route patterns match."
+SAVED_PAGE_WITHOUT_ROOT = "Saved Page without a source root. Effects unknown."
 
 
-def mapped_route(conn: sqlite3.Connection, url: str) -> str | None:
+def _literal_routes(
+    conn: sqlite3.Connection, path: str, *, declarations: bool, ignore_case: bool
+) -> list[str]:
+    sql = (
+        "SELECT DISTINCT route_pattern FROM pages JOIN page_nodes USING(page_id) WHERE route_pattern"
+        if declarations
+        else "SELECT route_pattern FROM pages WHERE route_pattern"
+    )
+    if conn.execute(sql + "=? LIMIT 1", (path,)).fetchone():
+        return [path]
+    if ignore_case:
+        if path.isascii():
+            return [row[0] for row in conn.execute(sql + "=? COLLATE NOCASE LIMIT 2", (path,))]
+        return [
+            route for (route,) in conn.execute(sql + " IS NOT NULL") if route.casefold() == path.casefold()
+        ]
+    return []
+
+
+def mapped_route(conn: sqlite3.Connection, url: str, *, ignore_case: bool = False) -> str | None:
     """Prefer a literal declaration. Decline ambiguous pattern matches."""
     path = declared_page_route(urlsplit(url).path)
-    exact = "SELECT 1 FROM pages JOIN page_nodes USING(page_id) WHERE route_pattern=?"
-    if url.startswith("/") and "?" in url and conn.execute(exact, (declared_page_route(url),)).fetchone():
-        return declared_page_route(url)
-    if conn.execute(exact, (path,)).fetchone():
-        return path
-    parts = path.split("/")
+    written = declared_page_route(url) if url.startswith("/") and "?" in url else path
+    for literal in dict.fromkeys((written, path)):
+        if found := _literal_routes(conn, literal, declarations=True, ignore_case=ignore_case):
+            return found[0] if len(found) == 1 else None
+    parts = path.casefold().split("/") if ignore_case else path.split("/")
     patterns = """
         SELECT DISTINCT route_pattern FROM pages JOIN page_nodes USING(page_id)
         WHERE instr(route_pattern,'/:id')
           AND length(route_pattern) - length(replace(route_pattern, '/', '')) = ?"""
-    match = None
+    match: str | None = None
     for (pattern,) in conn.execute(patterns, (len(parts) - 1,)):
-        template = pattern.split("/")
+        template = pattern.casefold().split("/") if ignore_case else pattern.split("/")
         if all(a == b or b == ":id" for a, b in zip(parts, template, strict=True)):
             if match:
                 return None
             match = pattern
-    return match or normalize_route(url)
+    if match:
+        return match
+    saved = normalize_route(url)
+    if ignore_case and (found := _literal_routes(conn, saved, declarations=False, ignore_case=True)):
+        return found[0] if len(found) == 1 else None
+    return saved
 
 
 def ensure_page(conn: sqlite3.Connection, route_pattern: str) -> int:

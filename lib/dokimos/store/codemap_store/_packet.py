@@ -38,29 +38,35 @@ def _named_pages(conn: sqlite3.Connection, terms: TicketTerms) -> tuple[dict[str
     Return where each Page's phrase was found, or "" for a name, and how many routes matched no Page.
     """
     names = (*terms.explicit, *terms.words)
-    paths = {name: navigation.mapped_route(conn, name) for name in names if name.startswith("/")}
+    paths = {
+        name: navigation.mapped_route(conn, name, ignore_case=True) for name in names if name.startswith("/")
+    }
     keys = {name.casefold() for name in names if name not in paths}
-    keys.update(path.casefold() for path in paths.values() if path)
-    if not keys:
+    routes = sorted({path for path in paths.values() if path})
+    if not keys and not routes:
         return {}, len(paths)
     sql = """WITH terms AS (SELECT value FROM json_each(?)), explicit AS (SELECT value FROM json_each(?)),
+        routes AS (SELECT value FROM json_each(?)),
         words AS (SELECT lower(t.name) FROM pages p JOIN page_nodes pn USING(page_id)
             JOIN code_edges e ON pn.node_id=e.src AND e.kind='render' JOIN code_nodes c ON c.node_id=e.dst
             JOIN code_nodes t ON t.repo_id=c.repo_id AND t.rel_path=c.rel_path AND t.kind='ui_text'
             WHERE instr(t.name,' ')=0 AND lower(t.name) IN explicit
             GROUP BY lower(t.name) HAVING count(DISTINCT p.page_id)=1)
         SELECT DISTINCT p.route_pattern, t.line, t.repo_id, t.rel_path
-        FROM pages p JOIN page_nodes pn USING(page_id)
+        FROM pages p LEFT JOIN page_nodes pn USING(page_id)
         LEFT JOIN code_edges e ON pn.node_id=e.src AND e.kind='render'
         LEFT JOIN code_nodes c ON c.node_id=e.dst
         LEFT JOIN code_nodes t ON t.repo_id=c.repo_id AND t.rel_path=c.rel_path AND t.kind='ui_text'
             AND (instr(t.name,' ')>0 AND lower(t.name) IN terms OR lower(t.name) IN words)
-        WHERE lower(p.route_pattern) IN terms OR lower(substr(p.route_pattern,2)) IN terms
-            OR lower(c.name) IN terms OR t.node_id IS NOT NULL
+        WHERE p.route_pattern IN routes OR (pn.node_id IS NOT NULL AND
+            (lower(p.route_pattern) IN terms OR lower(substr(p.route_pattern,2)) IN terms
+             OR lower(c.name) IN terms OR t.node_id IS NOT NULL))
         ORDER BY p.route_pattern, t.line"""
     result: dict[str, str] = {}
     explicit = sorted({name.casefold() for name in terms.explicit})
-    for route, line, repo, path in conn.execute(sql, (*map(msgspec.json.encode, (sorted(keys), explicit)),)):
+    for route, line, repo, path in conn.execute(
+        sql, tuple(map(msgspec.json.encode, (sorted(keys), explicit, routes)))
+    ):
         result.setdefault(route, shown(f"{repo}:{path}:{line}") if line else "")
     return result, sum(path not in result for path in paths.values())
 

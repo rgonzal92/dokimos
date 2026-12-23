@@ -2054,3 +2054,43 @@ def test_truncation_notice() -> None:
     lines = _fit_rules([f"Frost guard {i}" for i in range(120)], 680)
     assert lines[-1] == f"Notice: {121 - len(lines)} more rules: run trace"
     assert not any(line.startswith("Gap:") for line in lines)
+
+
+def test_saved_page_without_declaration_agrees_across_ticket_context_and_trace(tmp_path: Path) -> None:
+    from dokimos.core.models import MapQuery
+    from dokimos.surface.map_lookup import lookup
+
+    workspace(tmp_path)
+    command(tmp_path, "map", "sync")
+    database = tmp_path / ".dokimos/state.db"
+    with closing(db.connect(database)) as conn, db.write(conn):
+        page = navigation.ensure_page(conn, "/manual-review")
+        navigation.learn_route_sample(conn, "/manual-review", "/manual-review/sample", "browser")
+        navigation.learn_frame(conn, page, "#review-frame")
+        navigation.upsert_locator(conn, Locator(page, "finish-review", test_id="finish-review"))
+    command(
+        tmp_path, "finding", "add", "--route", "/manual-review", "--title", "Review paused", "--symptom", "x"
+    )
+    (tmp_path / "copy").write_text("Check /manual-review")
+    packet = command(tmp_path, "context", "--no-sync", "PROJ-123", "--paste", "@copy")
+    for response in (lookup(database, MapQuery("context", target="/manual-review")).text, packet):
+        assert "saved route (no source declaration)" in response
+        assert "Gap: /manual-review. Saved Page without a source root. Effects unknown." in response
+        for hint in ("/manual-review/sample", "frame:#review-frame", "finish-review", "Review paused"):
+            assert hint in response
+        assert "ticket route unresolved" not in response
+    assert "Saved Page without a source root. Effects unknown." in command(
+        tmp_path, "trace", "/manual-review"
+    )
+
+
+@pytest.mark.parametrize("phrases", [0, 110])
+def test_ticket_routes_match_different_case_and_survive_many_quoted_phrases(
+    tmp_path: Path, phrases: int
+) -> None:
+    workspace(tmp_path)
+    history(tmp_path / "web")
+    (tmp_path / "copy").write_text(" ".join(f'"phrase {i}"' for i in range(phrases)) + " Check /Orders")
+    output = command(tmp_path, "context", "PROJ-123", "--paste", "@copy")
+    assert "/orders ticket name" in _section(output, "Impacted Pages")
+    assert "ticket route unresolved" not in output
