@@ -353,7 +353,7 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    read and follow `${CLAUDE_PLUGIN_ROOT}/skills/test/recording.md` before assessment. Unknown relevance blocks PASS.
 
    On a printed `reset_id`, an unexplained activity count, a user acknowledgment or a wrong resolution,
-   read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/reviews.md` before any review of it and before the end question.
+   read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/reviews.md` before the next Attempt, any review of it or the end question.
    Review every Attempt, including Prerequisites. A clean later batch cannot
    explain earlier activity. Never infer consent.
 
@@ -411,6 +411,7 @@ Follow steps 4 and 5 below for browser work. The numbered steps above describe r
    A filtered miss never proves absence. Before declaring a control missing, scan unfiltered to the last cursor, including fixed footers, frames and outer portals. Report labels, scopes, pages and limits. Block incomplete searches. After a view change inspect a fresh unfiltered tree before filtering. Unlisted tokens were never delivered in this view. Stale refs have lost their snapshot or identity.
    Use hover to reveal a tooltip, then read it while visible. A vanished toast means gone now, never proof it was never shown. Check the active frame and mounted row again after scrolling. Re-read selected, checked and expanded states after changes. Busy grids and skeletons require an independent ready marker. A restriction panel blocks the underlying case. Label canvas-only content not observable unless original visual evidence proves the required detail.
    Before the first fill, select, key press or script on an element, and before opening a menu, picker or dialog, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/entries.md` before that step. Leaving a field can save it, which is a Live Effect.
+   If a required action stays disabled or confirmation fails, use a fresh read-only checkpoint with screenshot=true, inspect nearby visible validation and the image. Never infer empty fields or cause from disabled state alone.
    A snapshot's first line gives its snapshot_id, such as `snapshot=s12`. Rows list short refs like `e24` and frame tokens like `f1`. Pass that snapshot_id once per browser_act or browser_snapshot call that uses them. One call uses one snapshot. Fresh trees replace refs.
    Actions and fresh Snapshots cancel Cursors. `wait` and `check` keep them. Any Cursor already issued can be read again. Use a current short ref alone as the target. For framed selectors use the frame token beside an iframe in steps[i].scope, never the iframe owner. Never guess the next frame. For deferred rows follow the bounded scrolling instructions in `${CLAUDE_PLUGIN_ROOT}/skills/test/verification.md`.
    Read `cache` events as `[position, outcome, intent]`. Reuse the returned name only after you independently verify the effect of the Intent Locator here. Source labels and handlers are leads. Exclude Add and Send until proven safe. Block unknown effects.
