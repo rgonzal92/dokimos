@@ -137,7 +137,7 @@ def crash(event: str, target: str, *args: str) -> None:
 def test_ticket_pass_keeps_candidate_rules_visible_without_grading_them(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    Path("ticket.md").write_text("PROJ-7\nPay for a basket\n")
+    Path("ticket.md").write_text("PROJ-7\nPay for a basket on /checkout\n")
     plans(capsys, "seed", "PROJ-7", "--paste", "@ticket.md", "--name", "pay")
     candidate = ids("seats max 8")[0]
     save(

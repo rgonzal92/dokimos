@@ -15,10 +15,15 @@ Save each plan as `<plan>.plan.json`, the Coverage Ledger, and derive
 
 - **Seed from the map.** Every entry of the Obligation Inventory becomes a row
   marked `unknown`. Whatever a lookup limit left out becomes a Gap.
+  For a ticket, seed the directly matched Pages and their linked dependencies.
+  An explicit resolved route prevents the keyword-only fallback. Keep keyword
+  and shared-only Pages visible as leads outside the primary Inventory.
 - **Finish only when every row is decided.** Dokimos refuses a final plan that
   still has an `unknown` row. One statement can leave the remaining mapped rows
   open with a reason. It cannot mark them covered, automated or excluded, and it
-  cannot decide a ticket claim.
+  cannot decide a ticket claim. A `rest` sweep that leaves a mapped rule
+  uncovered, deferred or blocked gives its untouched suggested values the same
+  Disposition and reason. Case links and individual value decisions take precedence.
 - **A Test Case owns its links.** `obligation_ids` is the only place that says
   which case checks which Obligation. Affected Views and covered rows follow
   from it.
