@@ -36,6 +36,9 @@ _LITERAL = re.compile(r"[A-Za-z][\w.-]{0,39}|")
 _RULE_FIELDS = frozenset(
     "role roles permission permissions scope status state type kind mode plan tier level".split()
 )
+_ROUTE = re.compile(r"/(?:[A-Za-z][\w-]{0,39}(?:/:?[A-Za-z][\w-]{0,39}){0,5}/?)?")
+_ROUTE_ARG = re.compile(r"\bpathname\.(?:startsWith|endsWith|includes)\(\s*$")
+_VERB = re.compile(r"GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS")
 _HOST_LIKE = re.compile(r"\.[a-z]{2,63}$", re.I)
 PERMISSION_CALL = re.compile(
     r"(?:\w+\.)*(?:can(?:[A-Z]\w*)?|(?:use|has)Permissions?|has(?:Any)?Roles?|isAdmin\w*)"
@@ -112,9 +115,13 @@ def readable(text: str) -> str | None:
 def literal(content: str, field: str = "", *, permission: bool = False) -> str:
     """A string value compared with `field`, or passed to a permission call, as conditions show it.
 
-    Anything that may name a person, host or secret prints as `?`.
+    Anything that may name a person, host or secret prints as `?`. A `pathname` shows plain routes
+    and a `method` shows HTTP methods.
     """
-    rule_field = field.rpartition(".")[2].lower() in _RULE_FIELDS
+    name = field.rpartition(".")[2].lower()
+    if (form := {"pathname": _ROUTE, "method": _VERB}.get(name)) and form.fullmatch(content):
+        return "?" if private(content) else f'"{content}"'
+    rule_field = name in _RULE_FIELDS
     plain = (
         (permission or rule_field and not _HOST_LIKE.search(content))
         and _LITERAL.fullmatch(content)
@@ -128,6 +135,8 @@ def _quoted(match: re.Match[str], authorize: bool) -> str:
     value = match[0][1:-1]
     if authorize or _PERMISSION_ARG.search(text[:start]):
         return literal(value, permission=True)
+    if _ROUTE_ARG.search(text[:start]):
+        return literal(value, "pathname")
     if field := _FIELD_BEFORE.search(text[:start]) or _FIELD_AFTER.search(text[end:]):
         return literal(value, field[1])
     return "?"
