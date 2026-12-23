@@ -1557,3 +1557,13 @@ def test_planning_skills_follow_the_workspace_discovery_limits() -> None:
         assert "Test and helper reads share this one excerpt limit" in first
     assert "`discovery_excerpt_lines`" in _step(skill_text("test"), 2)
     assert "`discovery_` limits named in the Context Packet footer" in skill_text("audit")
+
+
+def test_ledger_documents_optional_case_field_types() -> None:
+    guide = (ROOT / "skills/run/ledger.md").read_text()
+    cases = " ".join(guide.split("- **cases**", 1)[1].split("- **dispositions**", 1)[0].split())
+    assert "`transition` and `protected` are booleans" in cases
+    assert "`shared`, `dependencies` and `fix_components` are arrays of ID strings" in cases
+    assert "Omit them when empty" in cases
+    assert "`fix_components` must be a subset of `dependencies`" in cases
+    assert '"shared":["setting-id"]' in cases and '"fix_components":["web"]' in cases

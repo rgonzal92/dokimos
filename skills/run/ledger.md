@@ -33,8 +33,11 @@ Gaps. Quote the JSON once in single quotes and escape apostrophes as `\u0027`.
 - **cases** need one or more `obligation_ids`. PLANNED needs source, steps and
   expected. For UNCONFIRMED cases, put the proposed result in `expected`
   and its basis only in `source`. Use the basis text itself.
-  BLOCKED needs a reason. Add `transition` and `protected` (true or
-  false), `shared`, `dependencies` and `fix_components` as in the start record.
+  BLOCKED needs a reason. `transition` and `protected` are booleans
+  (`true` or `false`). Omit them when false.
+  `shared`, `dependencies` and `fix_components` are arrays of ID strings.
+  Omit them when empty. `fix_components` must be a subset of `dependencies`.
+  Example: `"shared":["setting-id"],"dependencies":["web"],"fix_components":["web"]`.
 - **dispositions** decides named Obligations no case checks: `excluded` (cite
   the evidence), `outside_browser` (with `outside` set to `unit`, `API` or
   `manual`), `uncovered`, `deferred`, `blocked` or `needs_confirmation`. For a
