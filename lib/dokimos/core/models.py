@@ -138,6 +138,8 @@ class Symbol(msgspec.Struct, omit_defaults=True):
     issues: list[str] = []
     controls: list[tuple[Locator, str]] = []
     frames: list[str] = []
+    links: list[tuple[str, str]] = []
+    headings: list[str] = []
     spreads: list[str] = []
     fragments: list[str] = []
 

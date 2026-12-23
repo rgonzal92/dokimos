@@ -21,6 +21,7 @@ class SpecTest(NamedTuple):
     more: int = 0
 
 
+LINK_LABEL = "link:"
 type Seeds = list[tuple[str, Locator | str | SpecTest]]
 
 type CSharpIndex = dict[str, list[tuple[str, str, bool]]]

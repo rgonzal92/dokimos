@@ -43,6 +43,8 @@ def _merge(first: Symbol, item: Symbol) -> None:
     first.clients.extend(item.clients)
     first.spreads.extend(item.spreads)
     first.fragments.extend(item.fragments)
+    first.links.extend(item.links)
+    first.headings.extend(item.headings)
     first.issues.extend(issue for issue in dict.fromkeys(item.issues) if issue not in first.issues)
 
 

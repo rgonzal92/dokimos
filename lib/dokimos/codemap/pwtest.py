@@ -119,6 +119,17 @@ class _Test:
             self.routes[page] = path
             self.seeds.append((path, store.SpecTest(self.title, self.line)))
 
+    def follow(self, page: str, address: str, args: list[str], call: SgNode) -> None:
+        """Go to a helper's address. For a link click, the Source Map later finds the Page its label opens."""
+        position = address.removeprefix(_addr.ARGUMENT)
+        if position != address:
+            named = args[int(position) :][:1]
+            address = store.LINK_LABEL + (self.literal(named[0], call) if named else "")
+        self.navigate(page, address)
+        label = address.removeprefix(store.LINK_LABEL)
+        if label not in ("", address) and mask(label) == label and not private(label):
+            self.seeds.append((address, store.SpecTest(self.title, self.line)))
+
     def origin(self, receiver: str) -> tuple[str, str]:
         decl = self.constants.get((self.block, receiver))
         if decl and (value := decl.field("value")):
@@ -164,7 +175,7 @@ class _Test:
     def helper(self, receiver: str, method: str, args: list[str], call: SgNode) -> None:
         origin, page = self.origin(receiver)
         if fixed := self.imports.get(origin, ("", {}))[1].get(method):
-            self.navigate(page, fixed)
+            self.follow(page, fixed, args, call)
         elif method == "goto":
             first = self.literal(args[0], call, destination=True) if args else ""
             if not self.is_page(receiver):
@@ -209,17 +220,10 @@ class _Test:
         return source_locator(test_id, role, name, selector, " >> ".join(chain))
 
     def role_name(self, call: SgNode) -> str:
-        if arguments := _addr.nodes(call):
-            if (
-                len(arguments) != 2
-                or arguments[1].kind() != "object"
-                or re.search(r"\bexact\s*:\s*false|\.\.\.", arguments[1].text())
-            ):
-                return ""
-            for pair in arguments[1].children():
-                if re.match(r"name\s*:", pair.text()) and (value := pair.field("value")):
-                    return self.literal(value.text(), call)
-        return ""
+        name = _addr.role_name(call)
+        return (
+            self.literal(name.text(), call) if name and name.kind() != "shorthand_property_identifier" else ""
+        )
 
     def selector(self, call: SgNode, receiver: str, method: str, args: list[str]) -> None:
         page, *frames = receiver.split(".frameLocator(")

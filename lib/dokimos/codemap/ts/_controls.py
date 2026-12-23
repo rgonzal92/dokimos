@@ -136,6 +136,22 @@ def _frame(props: Props) -> str:
     return ""
 
 
+def name_pages(owner: Symbol, node: SgNode, tag: str) -> None:
+    """Save a link's text and address, or a page heading. The address is "?" when it cannot be read."""
+    props = behavior.properties(node)
+    key = next((k for k in ("to", "href") if k in props), "")
+    if not key and tag != "h1":
+        return
+    text = public_text((_literal(props, "aria-label") if "aria-label" in props else _text(node)) or "")
+    if not text or len(text) > 80:
+        return
+    if not key:
+        owner.headings.append(text)
+        return
+    address = _literal(props, key)
+    owner.links.append((text, address if address.startswith("/") and public_text(address) else "?"))
+
+
 class Controls:
     def __init__(self) -> None:
         self.labels: dict[tuple[int, str], list[str | None]] = defaultdict(list)

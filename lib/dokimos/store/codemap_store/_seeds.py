@@ -11,7 +11,7 @@ from dokimos.core.sanitize import evidence_text, shown
 from dokimos.store import db
 from dokimos.store import navigation as nav
 from dokimos.store.codemap_store import _base, _graph
-from dokimos.store.codemap_store._batch import Seeds, SpecTest
+from dokimos.store.codemap_store._batch import LINK_LABEL, Seeds, SpecTest
 
 
 def _retire(conn: sqlite3.Connection) -> None:
@@ -34,7 +34,35 @@ def _retire(conn: sqlite3.Connection) -> None:
 type Candidates = dict[tuple[int, str], set[Locator]]
 
 
-def _specs(conn: sqlite3.Connection, stamp: int, candidates: Candidates) -> None:
+def _declared(conn: sqlite3.Connection, path: str) -> str | None:
+    """The route of the declared Page a link opens."""
+    route = nav.mapped_route(conn, path) if path.startswith("/") and not path.startswith("//") else None
+    sql = "SELECT 1 FROM pages JOIN page_nodes USING(page_id) WHERE route_pattern=?"
+    return route if route and conn.execute(sql, (route,)).fetchone() else None
+
+
+def _labels(conn: sqlite3.Connection, rendered: list[tuple[int, list[Symbol]]]) -> dict[str, str]:
+    """Map each label to the only Page its links open, or without links, the only Page it heads."""
+    links: dict[str, set[str | None]] = defaultdict(set)
+    headings: dict[str, set[str | None]] = defaultdict(set)
+    sql = "SELECT json_extract(attrs,'$.links') FROM code_nodes WHERE instr(attrs,'\"links\":')"
+    for (raw,) in conn.execute(sql):
+        for label, path in msgspec.json.decode(raw, type=list[tuple[str, str]]):
+            links[label].add(_declared(conn, path))
+    routes = dict(conn.execute("SELECT page_id,route_pattern FROM pages"))
+    for page, symbols in rendered:
+        for heading in (heading for symbol in symbols for heading in symbol.headings):
+            headings[heading].add(routes[page])
+    only = {label: next(iter(found)) for label, found in (headings | links).items() if len(found) == 1}
+    return {label: route for label, route in only.items() if route}
+
+
+def _route(conn: sqlite3.Connection, path: str, labels: dict[str, str]) -> str | None:
+    label = path.removeprefix(LINK_LABEL)
+    return nav.mapped_route(conn, path) if label == path else labels.get(label)
+
+
+def _specs(conn: sqlite3.Connection, stamp: int, candidates: Candidates, labels: dict[str, str]) -> None:
     pages: dict[str, tuple[str, int]] = {}
     tests: dict[int, set[nav.Spec]] = defaultdict(set)
     conn.execute("DELETE FROM meta WHERE key GLOB 'spec_tests:*'")
@@ -43,22 +71,22 @@ def _specs(conn: sqlite3.Connection, stamp: int, candidates: Candidates) -> None
     for file, raw, repo, digest in conn.execute(sql):
         for path, locator in msgspec.json.decode(raw, type=Seeds):
             if path not in pages:
-                if (route := nav.mapped_route(conn, path)) is None:
+                if (route := _route(conn, path, labels)) is None:
                     continue
                 pages[path] = route, nav.ensure_page(conn, route)
-            route, page_id = pages[path]
+            _, page_id = pages[path]
             if isinstance(locator, (str, SpecTest)):
                 title, line = (locator, 0) if isinstance(locator, str) else (locator.title, locator.line)
                 if title:
                     tests[page_id].add(
                         nav.Spec(shown(file), evidence_text(title), shown(repo), line, digest[:16])
                     )
-                conn.execute(
-                    "INSERT OR IGNORE INTO route_samples VALUES(?,?,'playwright',?)",
-                    (route, path, stamp),
-                )
             else:
                 candidates[page_id, locator.intent].add(msgspec.structs.replace(locator, page_id=page_id))
+    conn.executemany(
+        "INSERT OR IGNORE INTO route_samples VALUES(?,?,'playwright',?)",
+        ((route, path, stamp) for path, (route, _) in pages.items() if not path.startswith(LINK_LABEL)),
+    )
     for page_id, links in tests.items():
         pairs = []
         room = 4096
@@ -120,10 +148,12 @@ def _frame(conn: sqlite3.Connection, page: int, symbols: list[Symbol]) -> None:
             db.put(conn, f"source:frame:{page}", frames[0])
 
 
-def _components(conn: sqlite3.Connection, candidates: Candidates) -> dict[int, dict[str, str]]:
+def _components(
+    conn: sqlite3.Connection, rendered: list[tuple[int, list[Symbol]]], candidates: Candidates
+) -> dict[int, dict[str, str]]:
     conn.execute("DELETE FROM meta WHERE key GLOB 'source:handlers:*' OR key GLOB 'source:ambiguous:*'")
     handlers: dict[int, dict[str, str]] = defaultdict(dict)
-    for page, symbols in _pages(conn):
+    for page, symbols in rendered:
         _frame(conn, page, symbols)
         grouped: dict[str, list[tuple[Locator, str]]] = defaultdict(list)
         for symbol in symbols:
@@ -158,8 +188,9 @@ def _components(conn: sqlite3.Connection, candidates: Candidates) -> dict[int, d
 def seed_navigation(conn: sqlite3.Connection, stamp: int, saved_ms: int) -> int:
     _retire(conn)
     candidates: Candidates = defaultdict(set)
-    _specs(conn, stamp, candidates)
-    handlers = _components(conn, candidates)
+    rendered = list(_pages(conn))
+    _specs(conn, stamp, candidates, _labels(conn, rendered))
+    handlers = _components(conn, rendered, candidates)
     ambiguous = {(page,) for (page, _), options in candidates.items() if len(options) != 1}
     conn.executemany(
         """INSERT OR IGNORE INTO meta SELECT 'source:ambiguous:'||node_id,node_id
