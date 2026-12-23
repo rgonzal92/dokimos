@@ -249,7 +249,7 @@ def test_a_torn_opening_save_cannot_leave_versions_without_their_deployment(env:
 def test_every_part_that_carries_the_fix_needs_a_link(env: ReportEnv) -> None:
     begin(env, BOTH, "VERIFY FIX", "web", "api")
     decide(env, deployment_fix="ABC-12")
-    with pytest.raises(SettingsError, match="linked correction"):
+    with pytest.raises(SettingsError, match="Link decision.deployment_fix to every"):
         record_event("trial", Batch("C1", 1, "v1", "item1"), env=env)
 
 
@@ -263,7 +263,8 @@ def test_a_fix_needs_its_exact_link_in_the_fetched_evidence(env: ReportEnv, fix:
         observe(env, "v1")
         assert "## C1 PASS VERIFY FIX" in text(env)
         return
-    with pytest.raises(SettingsError, match="linked correction"):
+    reason = "Link decision.deployment_fix to every" if fix else "needs a known decision.deployment_fix"
+    with pytest.raises(SettingsError, match=reason):
         record_event("trial", Batch("C1", 1, "v1", "item1"), env=env)
     assert "## C1 BLOCKED VERIFY FIX" in text(env)
 
@@ -282,7 +283,7 @@ def test_only_the_user_can_confirm_a_link_that_gitlab_did_not_show(
             decide(env, deployment_fix="ABC-12", deployment=claim(source))
     decide(env, deployment_fix="ABC-12")
     for revision in ("unknown", "v1"):
-        with pytest.raises(SettingsError, match="linked correction"):
+        with pytest.raises(SettingsError, match="needs decision.deployment"):
             record_event("trial", Batch("C1", 1, revision, "item1"), env=env)
     decide(env, attempt=2, deployment_fix="ABC-12", deployment=claim("user"))
     observe(env, "v1", attempt=2)
@@ -452,3 +453,90 @@ def test_stopping_during_the_fetch_records_nothing(env: ReportEnv) -> None:
     assert not (env.runs / "trial").exists()
     record_event("trial", opening, env=env)
     assert load_run("trial", env=env).start.selected == ["C1"]
+
+
+@pytest.mark.parametrize(
+    ("observed_ms", "prior", "message"),
+    [
+        (500, False, "precedes run start"),
+        (1050, True, "at or after the prior batch or deployment"),
+    ],
+)
+def test_rollout_refusal_distinguishes_timestamp_boundaries(
+    env: ReportEnv, observed_ms: int, prior: bool, message: str
+) -> None:
+    now = 1000
+    env = msgspec.structs.replace(env, now_ns=lambda: now * 1_000_000)
+    begin(env, DeploymentHistory(), "VERIFY FIX", "web")
+    if prior:
+        now = 1100
+        decide(env, rule="Prerequisite")
+        batch = record_event("trial", Batch("C1", 1, "v1", "item1"), env=env).batch
+        run_check(batch, "C1", "/orders", env)
+    now = 1200
+    proof = part("web", "v1", observed_ms=observed_ms, source="user", correction="ABC-12")
+    record_event("trial", Rollout("change", (proof,)), env=env)
+    attempt = 2 if prior else 1
+    decide(env, attempt=attempt, deployment_fix="ABC-12")
+    with pytest.raises(SettingsError, match=message):
+        record_event("trial", Batch("C1", attempt, "v1", "item1"), env=env)
+
+
+@pytest.mark.parametrize(
+    ("dependencies", "components", "decision_fields", "revision", "message"),
+    [
+        ((), ("v1",), {}, "v1", "Declare case dependencies"),
+        (("web",), (), {}, "v1", "dependency is missing"),
+        (("web",), ("v1", "v2"), {}, "v1", "dependency is duplicated"),
+        (("web",), ("v1",), {"conditions": " "}, "v1", "Record current decision.conditions"),
+        (("web",), ("v1",), {"deployment": claim("user")}, "v1", "Omit decision.deployment"),
+        (("web",), ("v1",), {"revision": "v2"}, "v1", "decision.revision differs"),
+        (("web",), ("v1",), {}, "v2", "batch.revision differs"),
+        (("web",), ("build1",), {}, "v1", "uses the Dokimos build"),
+        (("web",), ("pending",), {}, "v1", "revision ID is invalid"),
+    ],
+)
+def test_rollout_refusals_identify_the_condition(
+    env: ReportEnv,
+    dependencies: tuple[str, ...],
+    components: tuple[str, ...],
+    decision_fields: dict[str, object],
+    revision: str,
+    message: str,
+) -> None:
+    begin(env, DeploymentHistory(), "VERIFY FIX", *dependencies)
+    parts = tuple(part("web", value, source="user", correction="ABC-12") for value in components)
+    record_event("trial", Rollout("change", parts), env=env)
+    decide(env, UNAVAILABLE_AUTHORITY, 1, **({"deployment_fix": "ABC-12"} | decision_fields))
+    with pytest.raises(SettingsError, match=message):
+        record_event("trial", Batch("C1", 1, revision, "item1"), env=env)
+
+
+@pytest.mark.parametrize(
+    ("change", "fix", "revision", "message"),
+    [
+        ({"observed_ms": NOW - 1}, "ABC-12", "v1", "precedes run start"),
+        ({"observed_ms": NOW + 1}, "ABC-12", "v1", "is after the batch time"),
+        ({"environment": "https://other.example.test"}, "ABC-12", "v1", "environment differs"),
+        ({"component": "pending"}, "ABC-12", "v1", "component ID is invalid"),
+        ({}, "ABC-12", "v2", "batch.revision differs from decision.deployment.revision"),
+        ({}, "ABC-1", "v1", "decision.deployment_fix is not linked"),
+    ],
+)
+def test_single_deployment_refusals_identify_the_condition(
+    env: ReportEnv, change: dict[str, object], fix: str, revision: str, message: str
+) -> None:
+    begin(env, DeploymentHistory(), "VERIFY FIX")
+    proof = msgspec.structs.replace(claim("user"), **change)
+    decide(env, deployment_fix=fix, deployment=proof)
+    with pytest.raises(SettingsError, match=message):
+        record_event("trial", Batch("C1", 1, revision, "item1"), env=env)
+
+
+def test_issued_batch_refusal_identifies_a_changed_target_environment(env: ReportEnv) -> None:
+    begin(env, BOTH, "CHECK BEHAVIOR", "web")
+    decide(env)
+    batch = record_event("trial", Batch("C1", 1, "v1", "item1"), env=env).batch
+    moved = msgspec.structs.replace(env, config=lambda _: WorkspaceConfig(App("https://other.example.test")))
+    with pytest.raises(ValueError, match=r"No step of this call ran\. batch\.environment changed"):
+        run_check(batch, "C1", "/orders", moved)
