@@ -22,7 +22,7 @@ Plan only. Never refresh the map, open the browser, run checks, write findings o
    For each suggested case state the harm, cited application evidence and a safe check. Verify the actual Page of shared controls. Consider recovery when it adds coverage. Use the ticket and cited handler or control to check a risky boundary even when the code has no explicit guard.
    For tickets, compare each named screen and critical behavior to the affected Pages before selecting cases. Follow Missing ticket screens in the verification guide even after a partial Git match.
    Apply Risk selection and evaluate all applicable categories in `${CLAUDE_PLUGIN_ROOT}/skills/run/plan-format.md`, including guards and hidden options.
-   Rank all Test Cases and Candidate Rules together by Risk Priority (P0–P3). Plan every distinct risk the evidence supports. Each run takes a batch, so no risk is dropped for space.
+   Rank all Test Cases and Candidate Rules together by Risk Priority (P0–P3). Plan every distinct risk the evidence supports. Standalone runs take a batch, so no risk is dropped for space. Ticket verification runs take the full Ticket Scope.
    Record the application revision separately as unknown until observed.
    Per claim list prior rule, consumer, checkpoint, proof and PLANNED, UNCONFIRMED or BLOCKED. If no safe case remains, save the reasons and proceed to the end question.
    Follow the shared layout and complete its “Before saving” checks. Keep values and paths local.

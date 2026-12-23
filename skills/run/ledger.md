@@ -75,7 +75,11 @@ Choose a batch and record its start in one command.
   plan's runs. BLOCKED and automated cases stay in line, and so does a case
   whose steps, expected result, links or claim text changed since.
 - `--cases C1 C3` runs exactly those IDs.
-- `--command test` verifies a ticket with every claim in scope.
+- `--command test` verifies the full Ticket Scope at every priority, even
+  when all cases are BLOCKED. Omit `--cases` and `--next-batch`.
+  The Run Report lists unconfirmed cases linked only to Candidate Rules as
+  Advisory leads when the plan has cases with confirmed expectations. They
+  stay in the Test Plan and earn no verdict.
 - `--emit-only` in place of `--run` prints the start for changes such as
   `observations`. Record it with the report command, and name that run in
   `--prior-runs` when you continue the plan.

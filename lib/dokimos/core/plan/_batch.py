@@ -81,17 +81,18 @@ def _next(ledger: CoverageLedger, request: BatchRequest, completed: frozenset[st
     return [case.id for case in in_mode[:size]]
 
 
-def _chosen(ledger: CoverageLedger, request: BatchRequest, completed: frozenset[str]) -> list[str]:
+def _chosen(
+    ledger: CoverageLedger, request: BatchRequest, completed: frozenset[str], leads: dict[str, LedgerGap]
+) -> list[str]:
     if not ledger.final:
         raise SettingsError('This plan is not finished. Save it with "final":true first.')
     if not 0 <= request.size <= 1_000:
         raise SettingsError("Use a --batch-size from 1 to 1000.")
-    if request.cases:
-        return _named(ledger, request)
-    chosen = _next(ledger, request, completed)
     if request.command == "test":
-        chosen += [case.id for case in ledger.cases if case.status == "BLOCKED"]
-    return chosen
+        if request.cases or request.next_batch:
+            raise SettingsError("Ticket verification covers the whole ticket. Omit --cases and --next-batch.")
+        return [case.id for case in _ranked(ledger) if case.id not in leads]
+    return _named(ledger, request) if request.cases else _next(ledger, request, completed)
 
 
 def _left_out(case: PlannedCase, request: BatchRequest) -> str:
@@ -118,12 +119,28 @@ def _open_rows(ledger: CoverageLedger) -> Iterator[LedgerGap]:
         yield LedgerGap(f"Source Map rules and suggested values without a Test Case: {counts}.", "lead")
 
 
-def _gaps(ledger: CoverageLedger, chosen: set[str], deferred: dict[str, str]) -> list[LedgerGap]:
+def _leads(ledger: CoverageLedger, request: BatchRequest) -> dict[str, LedgerGap]:
+    """Keep optional Source Map guesses visible beside the ticket cases with established rules."""
+    if request.command != "test" or not any(case.status == "PLANNED" for case in ledger.cases):
+        return {}
+    mapped = {row.id for row in ledger.obligations if row.origin == "map"}
+    return {
+        case.id: LedgerGap(f"{case.id} Candidate Rule: {case.expected} (basis: {case.source})", "lead")
+        for case in ledger.cases
+        if case.status == "UNCONFIRMED" and case.obligation_ids and mapped.issuperset(case.obligation_ids)
+    }
+
+
+def _gaps(
+    ledger: CoverageLedger, chosen: set[str], deferred: dict[str, str], *, ticket: bool
+) -> list[LedgerGap]:
     grouped: dict[str, list[str]] = {}
     priority = {case.id: case.priority for case in ledger.cases}
     for key, reason in deferred.items():
         grouped.setdefault(reason, []).append(f"{key} {priority[key]}")
-    blocked = (case for case in ledger.cases if case.status == "BLOCKED" and case.id not in chosen)
+    blocked = (
+        case for case in ledger.cases if case.status == "BLOCKED" and (ticket or case.id not in chosen)
+    )
     found = [
         *ledger.gaps,
         *(LedgerGap(f"Deferred, {reason}: {', '.join(names)}") for reason, names in grouped.items()),
@@ -184,7 +201,12 @@ def _checked(start: Start) -> Start:
         try:
             check_start(start)
         except SettingsError as exc:
-            raise SettingsError(f"{exc} A smaller --batch-size can help.") from None
+            hint = (
+                "Shorten repeated text in the plan."
+                if start.command == "test"
+                else "A smaller --batch-size can help."
+            )
+            raise SettingsError(f"{exc} {hint}") from None
     return start
 
 
@@ -195,10 +217,13 @@ def select_batch(
 
     The start grants no approval. Each case that waits is deferred in the returned ledger and named in a Gap.
     """
-    chosen = _chosen(ledger, request, completed)
-    waiting = (c for c in _ranked(ledger) if c.status != "BLOCKED" and c.id not in {*chosen, *completed})
+    leads = _leads(ledger, request)
+    chosen = _chosen(ledger, request, completed, leads)
+    recorded = {*chosen, *completed, *leads}
+    waiting = (c for c in _ranked(ledger) if c.status != "BLOCKED" and c.id not in recorded)
     deferred = {case.id: _left_out(case, request) for case in waiting}
     cases = tuple(msgspec.structs.replace(c, deferred=deferred.get(c.id, "")) for c in ledger.cases)
     ledger = settle(ledger, cases)
-    start = _checked(_start(ledger, request, chosen, _gaps(ledger, set(chosen), deferred)))
+    gaps = _gaps(ledger, set(chosen), deferred, ticket=request.command == "test")
+    start = _checked(_start(ledger, request, chosen, [*gaps, *leads.values()]))
     return BatchSelection(start, ledger, tuple(chosen), deferred)
