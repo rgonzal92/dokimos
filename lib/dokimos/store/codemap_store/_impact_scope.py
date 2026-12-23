@@ -1,6 +1,5 @@
 """Read the chain, Candidate Rules and prerequisites behind ranked Pages."""
 
-import re
 import sqlite3
 from collections import defaultdict
 from collections.abc import Iterable, Iterator, Sequence
@@ -9,10 +8,9 @@ from typing import TYPE_CHECKING
 
 import msgspec
 
-from dokimos.core.endpoints import declared_page_route, matches
+from dokimos.core.endpoints import matches
 from dokimos.core.models import REDIRECTS, Effect, Symbol
 from dokimos.core.sanitize import (
-    QUOTED,
     access_check,
     describe_effect,
     describe_rule,
@@ -27,15 +25,13 @@ from dokimos.store.codemap_store._claims import matched_claims, setting_writers
 from dokimos.store.codemap_store._evidence import Entry, format_claim
 from dokimos.store.codemap_store._impact_match import label
 from dokimos.store.codemap_store._pages import Impact, Rule, Step, Target
+from dokimos.store.codemap_store._path_guard import guarded_routes
 
 if TYPE_CHECKING:
     from dokimos.store.codemap_store._impact import RankedPages
 
 CONDITIONS = frozenset({"guard", "flag", "query_param", "storage_key"})
 _SETTINGS = frozenset({"flag", "storage_key"})
-_PATH_CHECK = re.compile(
-    r"""(?<![\w.?!])(?:\w+\??\.)*(?:pathname|path|url)\s*(?:===?\s*["'](/[^"']*)["']|\.startsWith\(\s*["'](/[^"']*)["'])"""
-)
 _SUMMARIES = msgspec.json.encode(["api", "route", "function", "operation", *sorted(CONDITIONS)]).decode()
 
 
@@ -177,9 +173,12 @@ class Scope:
                 yield node, item, symbol.effects if symbol else ()
 
     def _page(self, node: int) -> str:
-        return self.pages[self._near[node][0]] if node in self._near else ""
+        near = self.pages[self._near[node][0]] if node in self._near else ""
+        return self.placed.get(node, near)
 
     def _distance(self, node: int) -> tuple[bool, int]:
+        if node in self.placed:
+            return False, 0
         return node not in self._near, len(self._near.get(node) or self._reachable[node])
 
     def _gate(self, node: int) -> bool:
@@ -187,22 +186,24 @@ class Scope:
 
         A storage key keeps its line, which alone says where the code reads it.
         """
-        return node in self._near and self.nodes[node].kind != "storage_key" and self.required(node)
+        near = node in self._near or node in self.placed
+        return near and self.required(node) and self.nodes[node].kind != "storage_key"
 
     def required(self, node: int, effect: Effect | None = None) -> bool:
         """Whether a definition, or one effect of it, is a prerequisite.
 
         These are the settings and flags the code reads, the roles it checks, and the guards that
-        refuse a request or redirect the user.
+        refuse a request or redirect the user. A link can lead to a definition past the reported
+        depth, which was never read.
         """
         if effect:
             if effect.action == "renders" and effect.when and effect.subject in REDIRECTS:
                 return True
             conditional = effect.action in {"event", "renders"} and self.gated(effect.when)
             return conditional or effect.action == "reads" and bool(effect.setting_key)
-        item, symbol = self.nodes[node], self.symbols.get(node)
-        if item.kind != "guard":
-            return item.kind in _SETTINGS
+        item, symbol = self.nodes.get(node), self.symbols.get(node)
+        if not item or item.kind != "guard":
+            return item is not None and item.kind in _SETTINGS
         return bool(symbol and symbol.reason) or self.gated(item.name)
 
     def gated(self, condition: str) -> bool:
@@ -213,21 +214,21 @@ class Scope:
         return any(
             self.nodes[node].kind == "guard" and bool(self.symbols[node].category)
             for node in nodes
-            if node in self.symbols
+            if node in self.nodes and node in self.symbols
         )
 
-    def guarded_page(self, item: Definition) -> str:
-        """The one mapped Page a guard's own path check names, or "" when that is unclear."""
-        condition = QUOTED.sub("", item.name)
-        if item.kind != "guard" or "||" in condition or "!(" in condition:
-            return ""
-        found = _PATH_CHECK.findall(item.name)
-        exact = {declared_page_route(path) for path, _ in found if path}
-        under = {path for _, path in found if path}
-        named = {
-            route for route in self._mapped if route in exact or any(route.startswith(path) for path in under)
-        }
-        return named.pop() if len(named) == 1 else ""
+    @cached_property
+    def placed(self) -> dict[int, str]:
+        """Each guard whose own path check names one mapped Page, when that Page is shown.
+
+        The guard belongs to that Page alone, wherever its code is used.
+        """
+        named = {n: guarded_routes(i.name, self._mapped) for n, i, _ in self.code() if i.kind == "guard"}
+        return {n: route for n, r in named.items() if len(r) == 1 and (route := r.pop()) in self._shown}
+
+    @cached_property
+    def _shown(self) -> set[str]:
+        return set(self.pages.values())
 
     @cached_property
     def _mapped(self) -> list[str]:
@@ -349,7 +350,8 @@ class Scope:
             if names := sorted({x for n in seen for x in reads.get(n, ())}):
                 listed = (("flag " if x in flags else "") + shown(x) for x in names)
                 yield f"{route} reads " + ", ".join(listed)
-            if gated := dict.fromkeys(x for n in seen for x in gates.get(n, ())):
+            here = (n for n in dict.fromkeys([*seen, *self.placed]) if self.placed.get(n, route) == route)
+            if gated := dict.fromkeys(text for n in here for text in gates.get(n, ())):
                 yield f"{route} gated by " + "; ".join(gated)
 
     def _unlinked(self) -> Iterator[str]:

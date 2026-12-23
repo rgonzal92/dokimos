@@ -254,6 +254,62 @@ def test_a_path_guard_sits_with_the_one_page_it_names(tmp_path: Path) -> None:
     assert any(text.startswith("checks !request.nextUrl.pathname.startsWith") for text in general), general
 
 
+@pytest.mark.parametrize(
+    ("check", "placed"),
+    [
+        ('pathname === "/basket"', True),
+        ('!user && (location.pathname == "/basket")', True),
+        ('"/basket" === window.location.pathname && (!user || old)', True),
+        ('req.nextUrl.pathname.startsWith("/basket") && !user', True),
+        ('pathname.startsWith("/basket") === false', False),
+        ('!Boolean(pathname === "/basket")', False),
+        ('!(pathname === "/basket")', False),
+        ('pathname === "/basket" ? old : user', False),
+        ('pathname === "/basket" || user', False),
+        ('pathname === "/basket" && pathname === "/checkout"', False),
+        ('pathname !== "/basket"', False),
+        ('link.path === "/basket"', False),
+        ('item.pathname === "/basket"', False),
+        ("note === \"pathname === '/basket'\"", False),
+    ],
+)
+def test_only_a_plain_check_of_the_current_path_places_a_guard(
+    tmp_path: Path, check: str, placed: bool
+) -> None:
+    guard = f"export function gate(request) {{ if ({check}) return redirect('/sign-in') }}\n"
+    shell = 'import { gate } from "./Gate"\nexport function Checkout() { return <p>{gate()}</p> }\n'
+    cfg = shop(tmp_path, shell + "export function middleware(request) { return gate(request) }\n")
+    (tmp_path / "web/Gate.tsx").write_text(guard)
+    (tmp_path / "web/Basket.tsx").write_text(
+        'import { gate } from "./Gate"\nexport function Basket() { return <p>{gate()}</p> }'
+    )
+    inventory = read(tmp_path, cfg, "web:Gate.tsx")
+    found = [
+        (page.route, item)
+        for page in inventory.pages
+        for item in page.obligations
+        if item.source.startswith("web:Gate.tsx") and item.text.startswith(("checks", "condition"))
+    ]
+    ((home, item),) = found
+    assert (home, item.also) == ("/basket", ()) if placed else {home, *item.also} == {"/basket", "/checkout"}
+    packet = command(tmp_path, "context", "web:Gate.tsx")
+    gated = {line.split()[0] for line in packet.splitlines() if " gated by " in line}
+    assert gated == ({"/basket"} if placed else {"/basket", "/checkout"}), packet
+
+
+def test_packet_and_inventory_agree_on_a_guard_no_page_reaches(tmp_path: Path) -> None:
+    cfg = shop(tmp_path, REFUSALS)
+    (tmp_path / "web/Basket.tsx").write_text(
+        'import { Checkout } from "./Checkout"\nexport function Basket(){ return <Checkout/> }'
+    )
+    text = 'checks !request.session && request.nextUrl.pathname === "/basket"'
+    pages = {p.route: {o.text for o in p.obligations} for p in read(tmp_path, cfg, "web:Checkout.tsx").pages}
+    packet = command(tmp_path, "context", "web:Checkout.tsx").splitlines()
+    gates = {line.split()[0]: line for line in packet if " gated by " in line}
+    assert [route for route, shown in pages.items() if text in shown] == ["/basket"]
+    assert [route for route, line in gates.items() if text in line] == ["/basket"], gates
+
+
 def test_packet_and_inventory_agree_on_what_a_page_needs_first(tmp_path: Path) -> None:
     cfg = shop(tmp_path, REFUSALS)
     items = listed(read(tmp_path, cfg))

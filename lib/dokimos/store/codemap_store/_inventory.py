@@ -55,9 +55,7 @@ class _Reach:
         for order, (root, route) in enumerate(scope.pages.items()):
             for node, path in _base.paths_from(scope.graph, {root}).items():
                 near[node][route] = min(near[node].get(route, (len(path), order)), (len(path), order))
-        for node, item, _ in scope.code():
-            if (route := scope.guarded_page(item)) in scope.pages.values():
-                near[node][route] = (0, -1)
+        near |= {node: {route: (0, -1)} for node, route in scope.placed.items()}
         self._near = {node: sorted((rank, r) for r, rank in found.items()) for node, found in near.items()}
 
     def routes(self, nodes: Sequence[int]) -> tuple[str, ...]:
