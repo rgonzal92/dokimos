@@ -196,6 +196,8 @@ def checked(source: str) -> dict[str, str]:
             "  try { if (qty < 5) throw new Error('x') } catch (error) { report(error); throw error }\n}",
             {"qty min 5"},
         ),
+        ("export function check(qty: number) { if (qty < 1) throw Error('bad') }", {"qty min 1"}),
+        ("export function check(qty: number) { if (qty < 1) { throw RangeError('bad') } }", {"qty min 1"}),
         (
             "export function note(due: Date) { const late = due > new Date('2024-01-01'); return late }",
             {"late when due > 2024-01-01"},
@@ -297,10 +299,28 @@ def test_form_handler_limits_come_from_the_error_it_shows(tmp_path: Path) -> Non
 
 
 @pytest.mark.parametrize(
+    "shown",
+    ["setErrors({ seats: 'Too few seats' })", "setErrors({ seats: 'Too few seats', form: `Check the form` })"]
+    + [
+        "setError('seats', { message: 'Too few seats' })",
+        "form.setError('seats', {message: \"Too few seats\"})",
+    ],
+)
+def test_an_error_object_with_written_out_sentences_refuses(tmp_path: Path, shown: str) -> None:
+    body = f"""const [seats, setSeats] = useState(1)
+  function save() {{ if (seats < 1) {{ {shown}; return }} send(seats) }}
+  return <button onClick={{save}}>Save</button>"""
+    assert texts(obligations(tmp_path, page(body))) == {"seats min 1"}
+
+
+@pytest.mark.parametrize(
     "clear",
     ['setError("")', "setError(null)", "setError()", "setErrors({ seats: '' })", "setFailedError(false)"]
     + ["setErrors(prev => ({ ...prev, seats: '' }))", "setErrors(prev => null)", "setErrors(new Set())"]
     + ["setErrors(({ seats, ...rest }) => rest)", "setError(NONE)", "setError(t('ok'))", "setError('idle')"]
+    + ["setErrors({})", "setErrors({ ...errors, seats: 'Too few seats' })", "setErrors({ seats: NONE })"]
+    + ["setErrors({ form: 'Too few seats', seats: '' })", "setError('seats', { message: '' })"]
+    + ["setErrors({ form: 'Too few seats', seats: null })", "setErrors({ form: 'Too few seats', seats })"]
     + ["setErrors({ seats: undefined })", "if (old) setError('Choose more seats')"],
 )
 def test_a_branch_that_clears_the_error_accepts_the_input(tmp_path: Path, clear: str) -> None:
