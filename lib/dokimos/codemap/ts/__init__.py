@@ -58,6 +58,8 @@ def _binding_signature(binding: Bindings) -> str:
         binding.routes,
         binding.bases,
         sorted(binding.documents),
+        binding.lists,
+        binding.types,
     )
     return sha256(msgspec.json.encode(parts)).hexdigest()
 

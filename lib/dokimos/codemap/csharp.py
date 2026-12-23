@@ -283,6 +283,20 @@ def _members(cls: SgNode, kind: str) -> list[SgNode]:
     return [c for c in body.children() if c.kind() == kind] if body else []
 
 
+def _enums(root: SgNode) -> Iterator[Symbol]:
+    for item in root.find_all(kind="enum_declaration"):
+        name, body = item.field("name"), item.field("body")
+        members = (
+            [m.field("name") for m in body.children() if m.kind() == "enum_member_declaration"]
+            if body
+            else []
+        )
+        values = "|".join(member.text() for member in members if member)
+        if name and "|" in values:
+            text = name.text()
+            yield Symbol("enum", text, item.range().start.line + 1, rules=[(text, "enum", values)])
+
+
 def _type_symbols(cls: SgNode, category: str, attrs: str) -> Iterator[Symbol]:
     name = (cls.field("name") or cls).text()
     line = cls.range().start.line + 1
@@ -303,6 +317,8 @@ def _type_symbols(cls: SgNode, category: str, attrs: str) -> Iterator[Symbol]:
     if annotations or cls.kind() == "record_declaration":
         data = item or Symbol("input", name, line)
         data.rules.extend(annotations)
+        named = {t.text().rstrip("?") for f in fields + positional if (t := f.field("type"))}
+        data.refs.extend(("enum", name) for name in sorted(named))
         data.parameters = tuple(n.text() for p in positional if (n := p.field("name")))
         if not item:
             yield data
@@ -327,6 +343,7 @@ def _scan(root: SgNode, roots: dict[str, str] | None = None) -> tuple[_Facts, di
     symbols = [Symbol("registration", key.split(".")[-1], line) for key, line in registrations]
     for cls, key, attrs in types:
         symbols.extend(_type_symbols(cls, roots.get(key, ""), attrs))
+    symbols.extend(_enums(root))
     paths = Counter(s.name for s in symbols if s.kind == "api")
     for node in symbols:
         if node.kind == "api" and paths[node.name] > 1:

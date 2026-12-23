@@ -110,6 +110,24 @@ class Resolver:
         file, var, _ = next(iter(matches))
         return file, var
 
+    def valued_type(self, path: str, name: str, depth: int = 0) -> tuple[str, str] | None:
+        """Where a type with fixed values is declared, following imports and barrels."""
+        try:
+            info = self.module(path)
+        except KeyError:
+            return None
+        if name in info.valued:
+            return path, name
+        module, key = info.exports.get(name, ("", name))
+        steps = [(module, key)] if module else []
+        if not module and key in (known := info.imports | info.type_imports):
+            steps = [known[key]]
+        for module, key in steps or [(star, name) for star in info.stars]:
+            dest, _, _ = self.projects.resolve(path, module, self.projects.owner(path))
+            if dest and depth < 8 and (found := self.valued_type(dest, key, depth + 1)):
+                return found
+        return None
+
     def hook_document(self, path: str, name: str) -> tuple[str, str] | None:
         doc = self.module(path).hooks.get(name)
         if doc and (target := self.definition(path, doc)):
@@ -162,6 +180,8 @@ class Resolver:
                         result.bases[handle + "." + field] = base
             if actual in owner.routes:
                 result.routes[handle] = owner.routes[actual]
+            if actual in owner.lists:
+                result.lists[handle] = owner.lists[actual]
             if line:
                 result.wrapped[handle] = line, owner.wrapper
             if alias:
@@ -206,6 +226,9 @@ class Resolver:
 
         for handle, (module, key) in info.imports.items():
             result.imports[handle] = resolve(module, key, handle)
+        for handle in {**info.imports, **info.type_imports}:
+            if (declared := self.valued_type(path, handle)) and declared[0] != path:
+                result.types[handle] = relative(*declared)
         for handle, module in info.lazy.items():
             result.lazy[handle] = resolve(module, "default", handle)
         for module in sorted(set(info.dynamic).difference(info.lazy.values())):

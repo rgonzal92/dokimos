@@ -8,7 +8,7 @@ from typing import NamedTuple
 from ast_grep_py import SgNode
 
 from dokimos.codemap.ts import _behavior as behavior
-from dokimos.codemap.ts import _controls, _documents, _fields, _inputs
+from dokimos.codemap.ts import _controls, _documents, _fields, _inputs, _values
 from dokimos.codemap.ts._modules import (
     LITERAL_IMPORT,
     Bindings,
@@ -106,6 +106,7 @@ class _Extractor:
         self.labels = _controls.Labels(self.module.issues)
         self.controls = _controls.Controls()
         self.inputs = _inputs.RouteInputs(self.imports)
+        self.values = _values.Uses(_values.read(root), bindings.types, bindings.lists)
         self._declarations(root)
 
     def reference(self, owner: Symbol, handle: str, kind: str = "render", *, lazy: bool = False) -> str:
@@ -126,9 +127,10 @@ class _Extractor:
             if decl.kind() in {"enum_declaration", "abstract_class_declaration"}:
                 if name in self.bindings.exports and not decl.inside(kind="statement_block"):
                     kind = "ts_enum" if decl.kind() == "enum_declaration" else "value"
-                    self.result.append(Symbol(kind, name, line))
+                    self.result.append(Symbol(kind, name, line, rules=self.values.rules(name)))
             else:
                 self._declaration(decl, name, line, counts[name])
+        self.result.extend(self.values.declared(self.bindings.exports))
         self.declared = {item.name for item in self.owners.values()}
 
     def _declaration(self, decl: SgNode, name: str, line: int, count: int) -> None:
@@ -438,6 +440,8 @@ class _Extractor:
             return
         if self.computed and not ctx.computed and node.range().start.index in self.computed:
             ctx = ctx._replace(computed=True)
+        if ctx.has_owner:
+            self.values.visit(ctx.owner, node, kind, in_jsx=ctx.in_jsx)
         if kind == "identifier":
             self._identifier(node, ctx)
             return
@@ -451,9 +455,8 @@ class _Extractor:
             ctx = ctx._replace(owner=owner, parts=(), members=frozenset(), binding="", event="")
         elif kind == "variable_declarator" and (name := node.field("name")):
             ctx = ctx._replace(binding=behavior.identifier(name.text()))
-        for child in node.children():
-            if child.is_named():
-                self.walk(child, ctx, kind)
+        for child in _values.items(node):
+            self.walk(child, ctx, kind)
 
 
 def extract_root(root: SgNode, bindings: Bindings) -> list[Symbol]:
