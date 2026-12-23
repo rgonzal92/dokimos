@@ -3489,9 +3489,9 @@ async def test_act_inline_snapshot_and_live_refs(app: Harness) -> None:
     used = await app.act(steps, snapshot_id=sid)
     assert used.ok and "typed" in used.eval_results[0]
 
-    # Failed batch omits inline snapshot.
     failed = await app.act([Step("wait", "text:NeverAppears")], snapshot=True)
-    assert not failed.ok and failed.snapshot is msgspec.UNSET
+    assert not failed.ok and isinstance(failed.snapshot, str)
+    assert "timed out" in str(failed.error) and "textbox Note" in failed.snapshot
 
 
 @pytest.mark.parametrize("count", [100, 140])
