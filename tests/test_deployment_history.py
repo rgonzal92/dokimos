@@ -465,8 +465,8 @@ def test_stopping_during_the_fetch_records_nothing(env: ReportEnv) -> None:
 @pytest.mark.parametrize(
     ("observed_ms", "prior", "message"),
     [
-        (500, False, "precedes run start"),
-        (1050, True, "at or after the prior batch or deployment"),
+        (500, False, r"precedes run start \(1000\)"),
+        (1050, True, r"at or after the prior batch or deployment record \(1100\)"),
     ],
 )
 def test_rollout_refusal_distinguishes_timestamp_boundaries(
@@ -522,8 +522,8 @@ def test_rollout_refusals_identify_the_condition(
 @pytest.mark.parametrize(
     ("change", "fix", "revision", "message"),
     [
-        ({"observed_ms": NOW - 1}, "ABC-12", "v1", "precedes run start"),
-        ({"observed_ms": NOW + 1}, "ABC-12", "v1", "is after the batch time"),
+        ({"observed_ms": NOW - 1}, "ABC-12", "v1", rf"precedes run start \({NOW}\)"),
+        ({"observed_ms": NOW + 1}, "ABC-12", "v1", rf"is after the batch time \({NOW}\)"),
         ({"environment": "https://other.example.test"}, "ABC-12", "v1", "environment differs"),
         ({"component": "pending"}, "ABC-12", "v1", "component ID is invalid"),
         ({}, "ABC-12", "v2", "batch.revision differs from decision.deployment.revision"),

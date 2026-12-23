@@ -197,7 +197,7 @@ class Server:
             settings += " settings=changed"
         if info.owned:
             settings += " profile=owned"
-        now = self.clock().isoformat(timespec="seconds")
+        now = self.clock().isoformat(timespec="milliseconds")
         return f"{self.build}\n{settings}\nnow={now}\npage={info.page}"
 
     async def _dispatch(self, params: dict[str, Any]) -> dict[str, Any]:

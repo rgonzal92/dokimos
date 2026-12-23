@@ -198,13 +198,16 @@ def check(state: RunState, batch: Batch, active: Decision, env: ReportEnv, *, is
 
 def _proof_refusal(proof: Deployment, batch: Batch, since: int, at: int, start: int, *, latest: str) -> str:
     if proof.observed_ms < start:
-        return "Deployment Evidence observed_ms precedes run start. Observe the running revision again."
+        return (
+            f"Deployment Evidence observed_ms precedes run start ({start}). "
+            "Observe the running revision again."
+        )
     if proof.observed_ms < since:
-        return "Observe Deployment Evidence at or after the prior batch or deployment record."
+        return f"Observe Deployment Evidence at or after the prior batch or deployment record ({since})."
     if proof.observed_ms <= 0:
         return "Deployment Evidence needs a positive observed_ms. Record the actual observation time."
     if proof.observed_ms > at:
-        return f"Deployment Evidence observed_ms is after the {latest} time. Verify the actual time."
+        return f"Deployment Evidence observed_ms is after the {latest} time ({at}). Verify the actual time."
     if not proof.environment or proof.environment != batch.environment:
         return "Deployment Evidence environment differs from the target. Observe the revision on that target."
     if not known_revision(proof.component):
@@ -310,11 +313,14 @@ def _rollout_refusal(start: Start, case: Case, d: Decision, batch: Batch, rollou
 
 def _rollout_time_refusal(start: Start, rollout: Rollout, at: int) -> str:
     if rollout.since < start.started_ms:
-        return "Deployment Evidence predates run start. Record it again during the run."
+        return f"Deployment Evidence predates run start ({start.started_ms}). Record it again during the run."
     if rollout.at < rollout.since:
-        return "Deployment record precedes the prior batch or deployment. Record fresh evidence."
+        return (
+            f"Deployment record precedes the prior batch or deployment ({rollout.since}). "
+            "Record fresh evidence."
+        )
     if rollout.at > at:
-        return "Deployment record is later than the batch time. Verify the actual time."
+        return f"Deployment record is later than the batch time ({at}). Verify the actual time."
     return ""
 
 

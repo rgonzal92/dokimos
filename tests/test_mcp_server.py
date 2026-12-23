@@ -294,6 +294,7 @@ async def test_bad_messages_and_recovery(tmp_path: Path) -> None:
         for invalid in (
             {"op": "wait"},
             {"op": "wait", "target": " \t"},
+            {"op": "wait", "value": "3000"},
             {"op": "press", "scope": "s0:f999", "value": "Tab"},
             {"op": "press", "scope": "", "target": " ", "value": "Tab"},
             {"op": "goto", "target": "/private", "scope": ""},
@@ -306,6 +307,8 @@ async def test_bad_messages_and_recovery(tmp_path: Path) -> None:
             result = msgspec.json.decode(text)
             assert result["ok"] is False and result["steps_completed"] == 0
             assert invalid["op"] in result["error"] and "private" not in text
+            if invalid["op"] == "wait":
+                assert "target" in result["error"] and "value" in result["error"]
             assert "screenshot_path" not in result
         assert not descendants(client.proc.pid)
         assert await client.tool(
@@ -781,7 +784,7 @@ async def test_info_only_reads_the_clock_on_every_call(tmp_path: Path) -> None:
     server = mcp_server.Server(tmp_path / "unused.db", browser=IdleBrowser(), clock=lambda: next(ticks))
     params = {"name": "browser_snapshot", "arguments": {"info_only": True}}
     request = msgspec.json.encode({"jsonrpc": "2.0", "method": "tools/call", "id": 1, "params": params})
-    for expected in ("2026-01-31T23:59:59-03:30", "2026-02-01T00:00:00-03:30"):
+    for expected in ("2026-01-31T23:59:59.999-03:30", "2026-02-01T00:00:00.000-03:30"):
         reply = await server.reply(request)
         assert reply
         body = check_usage(reply["result"]["content"][0]["text"])
@@ -823,7 +826,7 @@ async def test_info_only_reports_headless_only_in_default_mode(
     reply = await server.reply(request)
     assert reply
     lines = check_usage(reply["result"]["content"][0]["text"]).splitlines()
-    assert lines[-2:] == ["now=2026-02-01T12:00:00+00:00", "page=open"]
+    assert lines[-2:] == ["now=2026-02-01T12:00:00.000+00:00", "page=open"]
     assert "headless=" not in browser_settings(cfg)
     if expected is None:
         assert "headless=" not in lines[1]

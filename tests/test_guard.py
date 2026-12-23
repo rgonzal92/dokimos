@@ -1087,3 +1087,39 @@ def test_a_long_gitlab_command_is_decided_in_time(
     out = run_guard({"tool_name": "Bash", "tool_input": {"command": command}}, tmp_path, monkeypatch, capsys)
     assert time.perf_counter() - start < 2.5
     assert msgspec.json.decode(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_raw_console_log_is_denied_across_tools(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    raw = put(tmp_path / ".dokimos/runs/trial/console-raw.jsonl")
+    link = tmp_path / "notes.txt"
+    link.symlink_to(raw)
+    cases: list[dict[str, object]] = [
+        {"tool_name": "Read", "tool_input": {"file_path": str(raw)}},
+        {"tool_name": "Read", "tool_input": {"file_path": str(link)}},
+        {"tool_name": "Edit", "tool_input": {"file_path": ".dokimos/runs/trial/console-raw.jsonl"}},
+        {"tool_name": "Write", "tool_input": {"file_path": str(link)}},
+        {"tool_name": "Grep", "tool_input": {"path": ".dokimos/runs", "pattern": "error"}},
+        {"tool_name": "Grep", "tool_input": {"path": ".", "glob": "*console-raw*"}},
+        {"tool_name": "Glob", "tool_input": {"path": ".dokimos/runs/trial", "pattern": "*.jsonl"}},
+        {"tool_name": "Bash", "tool_input": {"command": "cat .dokimos/runs/trial/console-raw.jsonl"}},
+        {"tool_name": "Bash", "tool_input": {"command": "cat notes.txt"}},
+        {"tool_name": "Bash", "tool_input": {"command": "cat <notes.txt"}},
+        {"tool_name": "Bash", "tool_input": {"command": "python3 -c \"open('console-raw.jsonl')\""}},
+    ]
+    for event in cases:
+        out = run_guard(event, tmp_path, monkeypatch, capsys)
+        decision = msgspec.json.decode(out)["hookSpecificOutput"]
+        assert decision["permissionDecision"] == "deny", event
+        assert "console-raw.jsonl" in decision["permissionDecisionReason"]
+    launcher = str(HOOKS.parent / "scripts/dokimos")
+    data = str(tmp_path.parent / "dokimos-data")
+    review = (
+        f'"{launcher}" "{data}" "{tmp_path}" report trial '
+        '--record \'{"reference":"checked console-raw.jsonl"}\''
+    )
+    allowed = msgspec.json.decode(
+        run_guard({"tool_name": "Bash", "tool_input": {"command": review}}, tmp_path, monkeypatch, capsys)
+    )["hookSpecificOutput"]
+    assert allowed["permissionDecision"] == "allow"

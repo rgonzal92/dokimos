@@ -67,20 +67,22 @@ def explain_activity(state: RunState, review: Review, env: ReportEnv) -> None:
         raise SettingsError("Cite matching assessment.independent_evidence and a decisive read-only check.")
 
 
-def accept_console(state: RunState, review: Review) -> None:
+def accept_opening_activity(state: RunState, review: Review) -> None:
     openings = {
-        f"console in {e.began.binding.batch}"
+        f"{kind} in {e.began.binding.batch}"
         for e in state.observations
         if e.error in (None, "wait_timeout")
         and e.began.ops[:1] == ["goto"]
         and not e.began.binding.visit
         and state.decisions[attempt_of(e.began.binding)].rule == "Prerequisite"
+        for kind in ("console", "incomplete_requests")
+        if kind in e.activity()
     }
     alone = len(review.resolved) == 1 and not (review.counts or review.reset_id or review.after)
     if not alone or review.resolved[0] not in openings:
         raise SettingsError(
-            "A user can accept only one console entry per review, from opening the page in a "
-            "Prerequisite. Leave other activity open."
+            "A user can accept only one console or incomplete_requests entry per review, from opening "
+            "the page in a Prerequisite. Leave other activity open."
         )
 
 
@@ -105,7 +107,7 @@ def activity_review(run: str, state: RunState, event: Review, env: ReportEnv) ->
     elif event.source == "rule":
         return event
     elif event.source == "user" and event.resolved and event.reference.strip():
-        accept_console(state, event)
+        accept_opening_activity(state, event)
     elif event.after or event.reference:
         raise SettingsError("Omit review.reference and review.after for an acknowledgement.")
     elif event.resolved:

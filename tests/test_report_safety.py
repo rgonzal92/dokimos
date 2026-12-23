@@ -112,15 +112,18 @@ def scope(work: Workspace) -> str:
 
 
 @pytest.mark.asyncio
-async def test_a_user_can_accept_console_activity_from_opening_the_page(work: Workspace) -> None:
-    item = f"console in {await opened(work, dict(console=2))}"
+@pytest.mark.parametrize(("kind", "count"), [("console", 2), ("incomplete_requests", 1)])
+async def test_a_user_can_accept_opening_activity_from_opening_the_page(
+    work: Workspace, kind: str, count: int
+) -> None:
+    item = f"{kind} in {await opened(work, {kind: count})}"
     assert scope(work) == "Ticket verdict BLOCKED"
     accept(work, item, reference="")
     assert scope(work) == "Ticket verdict BLOCKED"
     accept(work, item)
     assert scope(work) == "Ticket verdict PASS"
     text = read_report(RUN, env=work.env).text
-    assert "Yes, that notice is known" in text and '"console":2' in text
+    assert "Yes, that notice is known" in text and f'"{kind}":{count}' in text
     entry = len((work.env.runs / RUN / "report.jsonl").read_text().splitlines())
     work.record(kind="review", source="correction", reference=f"{RUN}:{entry}", evidence="Wrong notice")
     assert scope(work) == "Ticket verdict BLOCKED"
@@ -129,14 +132,17 @@ async def test_a_user_can_accept_console_activity_from_opening_the_page(work: Wo
 
 
 LATE = reply("Late", counts=dict(console=1), failure=AttemptFailure.WAIT_TIMEOUT)
+LATE_INCOMPLETE = reply("Late", counts=dict(incomplete_requests=1), failure=AttemptFailure.WAIT_TIMEOUT)
 LOST = reply("Lost", done=0, counts=dict(console=1))
+LOST_INCOMPLETE = reply("Lost", done=0, counts=dict(incomplete_requests=1))
 
 
 @pytest.mark.asyncio
-async def test_a_wait_that_timed_out_after_opening_the_page_keeps_its_console_entry_acceptable(
-    work: Workspace,
+@pytest.mark.parametrize(("kind", "outcome"), [("console", LATE), ("incomplete_requests", LATE_INCOMPLETE)])
+async def test_a_wait_that_timed_out_after_opening_the_page_keeps_its_activity_acceptable(
+    work: Workspace, kind: str, outcome: AttemptOutcome
 ) -> None:
-    item = f"console in {await opened(work, {}, outcome=LATE)}"
+    item = f"{kind} in {await opened(work, {}, outcome=outcome)}"
     assert work.errors() == ["wait_timeout", None] and scope(work) == "Ticket verdict BLOCKED"
     accept(work, item)
     assert scope(work) == "Ticket verdict PASS"
@@ -154,12 +160,17 @@ async def test_a_wait_that_timed_out_after_opening_the_page_keeps_its_console_en
         ("console", dict(rule="Current")),
         ("console", dict(ops=("wait", "check"))),
         ("console", dict(outcome=LOST)),
+        ("incomplete_requests", dict(rule="Current")),
+        ("incomplete_requests", dict(ops=("wait", "check"))),
+        ("incomplete_requests", dict(outcome=LOST_INCOMPLETE)),
     ],
 )
 async def test_a_user_cannot_accept_other_activity(work: Workspace, kind: str, opening: Any) -> None:
     item = f"{kind} in {await opened(work, {kind: 1}, **opening)}"
     before = read_report(RUN, env=work.env).text
-    with pytest.raises(SettingsError, match="A user can accept only one console entry"):
+    with pytest.raises(
+        SettingsError, match="A user can accept only one console or incomplete_requests entry"
+    ):
         accept(work, item)
     assert read_report(RUN, env=work.env).text == before
 
@@ -181,7 +192,9 @@ async def test_a_user_cannot_accept_console_activity_from_a_verified_visit(work:
     steps = [Step("goto", "/orders/7"), Step("wait", "css:h1"), Step("check", "css:#order", "text=7")]
     await work.act(Act(steps, token, screenshot=True), LATE)
     assert work.errors() == ["wait_timeout"]
-    with pytest.raises(SettingsError, match="A user can accept only one console entry"):
+    with pytest.raises(
+        SettingsError, match="A user can accept only one console or incomplete_requests entry"
+    ):
         accept(work, f"console in {token}")
 
 
@@ -194,7 +207,9 @@ async def test_each_review_accepts_one_entry_and_nothing_else(work: Workspace) -
         dict(after=3),
         dict(counts=dict(unassigned_http=1), reset_id="0" * 16),
     ):
-        with pytest.raises(SettingsError, match="A user can accept only one console entry"):
+        with pytest.raises(
+            SettingsError, match="A user can accept only one console or incomplete_requests entry"
+        ):
             accept(work, item, **extra)
     accept(work, item)
     assert scope(work) == "Ticket verdict BLOCKED"

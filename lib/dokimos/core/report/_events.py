@@ -439,6 +439,7 @@ class Observation(_Event, tag="observation"):
 
     diagnostics: tuple[dict[str, str | int], ...] = ()
     dropped: int = 0
+    raw_console: bool = False
 
     def has_counts(self) -> bool:
         required = {"console", "page", "http", "graphql_checked", "graphql_errors", "graphql_incomplete"}

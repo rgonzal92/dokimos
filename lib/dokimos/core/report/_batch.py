@@ -1,19 +1,17 @@
 """Run browser batches through an attempt runner and record every attempt in its journal."""
 
 import asyncio
-import os
-from collections.abc import Awaitable, Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from contextlib import nullcontext, suppress
 from enum import Enum
 from functools import partial
 from pathlib import Path
-from secrets import token_hex
-from tempfile import NamedTemporaryFile
 
 import msgspec
 
 from dokimos.core import SettingsError
 from dokimos.core.models import REF_TOKEN, Act, CheckResult, MacroStep, Outcome, StepResult, opt_str, qualify
+from dokimos.core.report._artifacts import RawConsoleEntry, save_png, save_raw_console
 from dokimos.core.report._checks import fingerprint
 from dokimos.core.report._env import BATCH_PREFIX, DEFAULT_ENV, READ_ONLY, ReadOnlyAttempt, ReportEnv, run_of
 from dokimos.core.report._events import Batch, Began, Decision, Fault, Live, Observation, Visit
@@ -64,6 +62,7 @@ class AttemptOutcome(msgspec.Struct, frozen=True):
     capture: ScreenshotCapture | None = None
     diagnostics: tuple[dict[str, str | int], ...] = ()
     dropped: int = 0
+    raw_console: tuple[RawConsoleEntry, ...] = ()
 
 
 type AttemptRunner = Callable[[AttemptRequest], Awaitable[AttemptOutcome]]
@@ -71,30 +70,19 @@ type Admission = Callable[[AttemptRequest], Awaitable[AttemptRequest | AttemptOu
 type Validator = Callable[[Act], str | None]
 
 
-def _save_png(env: ReportEnv, run: str, capture: ScreenshotCapture) -> str:
-    check_id(run, "run")
-    if env.runs_dir is not None or (env.workspace / ".dokimos").is_symlink():
-        raise PermissionError
-    folder = env.runs / run
-    for directory in (env.runs, folder):
-        directory.mkdir(mode=0o700, exist_ok=True)
-        if directory.is_symlink():
-            raise PermissionError
-    label = "fail" if capture.failed else "step"
-    path = folder / f"{label}-{env.now_ms()}-{token_hex(4)}.png"
-    with NamedTemporaryFile(dir=folder, prefix=".", delete_on_close=False) as stream:
-        stream.write(capture.png)
-        stream.close()
-        os.replace(stream.name, path)
-    return str(path.relative_to(env.workspace))
-
-
 async def _saved(env: ReportEnv, run: str, capture: ScreenshotCapture) -> str | None:
     """Return no path when the disk fails or a shutdown refuses the thread."""
     if capture.png:
         with suppress(OSError, RuntimeError):
-            return await asyncio.to_thread(_save_png, env, run, capture)
+            return await asyncio.to_thread(save_png, env, run, capture.png, failed=capture.failed)
     return None
+
+
+async def _saved_raw(env: ReportEnv, run: str, batch: str, entries: Sequence[RawConsoleEntry]) -> bool:
+    if entries:
+        with suppress(OSError, RuntimeError):
+            return await asyncio.to_thread(save_raw_console, env, run, batch, entries)
+    return False
 
 
 async def _finish[T](work: Coroutine[None, None, T]) -> T:
@@ -318,6 +306,9 @@ class _Execution(msgspec.Struct, frozen=True):
         if outcome.capture and outcome.capture.required:
             outcome = await _keep(self.env, self.session.run, outcome, outcome.capture)
         obs = _observation(began, d, outcome, attempted.duration_ms)
+        if outcome.raw_console and obs.error not in _UNSAFE:
+            if await _saved_raw(self.env, self.session.run, began.binding.batch, outcome.raw_console):
+                obs = msgspec.structs.replace(obs, raw_console=True)
         arrived = not (obs.activity() or obs.errors_observed) and obs.has_counts()
         if began.binding.visit and not obs.error and not arrived:
             obs = msgspec.structs.replace(obs, error="execution")
@@ -452,6 +443,8 @@ async def _unrecorded(
         outcome = admitted if isinstance(admitted, AttemptOutcome) else await run_attempt(admitted)
         if outcome.capture:
             outcome = await _keep(env, cmd.run_id, outcome, outcome.capture)
+        if outcome.raw_console and not outcome.result.auth_expired:
+            await _saved_raw(env, cmd.run_id, cmd.run_id, outcome.raw_console)
         return outcome.result
 
 

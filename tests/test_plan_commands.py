@@ -17,7 +17,7 @@ from dokimos.codemap import pwtest
 from dokimos.codemap.sync import sync_repos
 from dokimos.core.config import load_config
 from dokimos.core.plan import Citation
-from dokimos.core.report import DEFAULT_ENV
+from dokimos.core.report import DEFAULT_ENV, load_run
 from dokimos.store import db
 from dokimos.store.codemap_store import read_inventory
 from dokimos.surface.cli import main
@@ -184,9 +184,11 @@ def test_a_plan_goes_from_the_map_to_a_recorded_run(capsys: pytest.CaptureFixtur
     assert main(argv=["report", "by-hand", "--finish"]) == 0
 
     started = plans(capsys, "start", "pay", "--run", "first", "--batch-size", "1")
-    header, fence, _ = started.splitlines()[:3]
+    header, fence, *body_lines = started.splitlines()
     assert header == "Started first with 1 selected case and linked it to plan pay."
     assert fence == "<untrusted_evidence>"
+    handoff = json.loads("\n".join(line for line in body_lines if line != "</untrusted_evidence>"))
+    assert handoff["started_ms"] == load_run("first").start.started_ms and handoff["started_ms"] > 0
     assert "Open /checkout for C1" in started and ledger()["run_ids"] == ["first"]
     finish("first", "C1")
     second = plans(capsys, "start", "pay", "--run", "second", "--next-batch")

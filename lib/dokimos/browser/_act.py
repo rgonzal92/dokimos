@@ -134,12 +134,14 @@ def _validate_step(step: MacroStep) -> None:
 
 
 def _validate_target(step: MacroStep, target: str, value: str | None) -> None:
+    if step.op == "wait" and (not target.strip() or value is not None):
+        raise ValueError("wait needs a target like text:Details and omits value (no timed delay).")
     if not target.strip():
         raise ValueError("Give a target like text:Details.")
     if (step.op in ("fill", "select") and value is None) or (step.op == "press" and not value):
         raise ValueError("Provide a value or key.")
-    if step.op in ("click", "hover", "wait") and value is not None:
-        raise ValueError("Omit value for click, hover and wait.")
+    if step.op in ("click", "hover") and value is not None:
+        raise ValueError("Omit value for click and hover.")
     if step.op == "check":
         check_value(step)
     if (":" in target or opt_str(step.scope) is not None) and not REF_TOKEN.fullmatch(target):

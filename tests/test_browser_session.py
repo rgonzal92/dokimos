@@ -682,6 +682,7 @@ async def test_batch_validation_before_input(app: Harness) -> None:
         Step("wait"),
         Step("wait", ""),
         Step("wait", " \t"),
+        Step("wait", value="3000"),
         Step("wait", "text:Open", "private"),
         Step("click"),
         Step("click", "text:Open", "private"),
@@ -719,6 +720,9 @@ async def test_batch_validation_before_input(app: Harness) -> None:
     ):
         result = await app.act([Step("click", "text:Open"), invalid])
         assert not result.ok and result.steps_completed == 0 and invalid.op in str(result.error)
+        if invalid.op == "wait":
+            assert "target" in str(result.error) and "value" in str(result.error)
+            assert "private" not in str(result.error)
         if invalid.op == "goto":
             assert "target" in str(result.error) and "private" not in str(result.error)
     assert await app.page.evaluate("eventsSeen") == []
@@ -7774,3 +7778,56 @@ async def test_an_unsafe_approval_file_approves_nothing(visit: Visit, tmp_path: 
     result, _ = await visit(LOUD)
     assert result.ok and result.evidence and result.evidence["console"] == 1
     assert "approved_notice" not in result.evidence
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_keep_raw_console_saves_full_errors_privately_when_opted_in(
+    app: Harness, capsys: pytest.CaptureFixture[str], enabled: bool
+) -> None:
+    from dokimos.surface.cli import main
+    from test_report import issue, record, start
+
+    long_msg = "Structured failure {code: 500} ORDER_TOKEN_123 " + ("detail " * 40)
+    assert len(long_msg) > 300
+    script = f"console.error({msgspec.json.encode(long_msg).decode()}); console.error(new Error('boom-raw'));"
+    html = "<h1>Raw Console</h1><script src='/raw.js?v=1'></script>"
+
+    async def respond(route: Route) -> None:
+        if "raw.js" in route.request.url:
+            await route.fulfill(body=script, content_type="text/javascript; charset=utf-8")
+        else:
+            await route.fulfill(body=html, content_type="text/html; charset=utf-8")
+
+    run_id = "rawon" if enabled else "rawoff"
+    await app.page.context.route(re.compile(r"/noisy-raw|/raw\.js"), respond)
+    try:
+        assert record(start("run") | dict(selected=["C0"]), run_id) == 0
+        token = issue(capsys, run=run_id)
+        async with limited(app, keep_raw_console=enabled) as live:
+            outcome = await live.execute(Act([Step("goto", "/noisy-raw")], run_id=token))
+        assert outcome.result and outcome.result.ok and outcome.result.evidence
+        assert outcome.result.evidence["console"] == 2
+        journal = Path(f".dokimos/runs/{run_id}/report.jsonl").read_text()
+        assert "ORDER_TOKEN_123" not in journal and "boom-raw" not in journal
+        saved = msgspec.json.decode(journal.splitlines()[-1])[1]
+        assert saved["diagnostics"][0]["message"] == "[withheld]"
+        assert main(argv=["report", run_id]) == 0
+        report = capsys.readouterr().out
+        assert "ORDER_TOKEN_123" not in report and "boom-raw" not in report
+        raw_path = Path(f".dokimos/runs/{run_id}/console-raw.jsonl")
+        if not enabled:
+            assert not raw_path.exists()
+            assert "raw_console" not in journal and "console-raw.jsonl" not in report
+        else:
+            assert stat.S_IMODE(raw_path.stat().st_mode) == 0o600
+            assert saved["raw_console"] is True
+            assert f".dokimos/runs/{run_id}/console-raw.jsonl" in report and token in report
+            rows = [msgspec.json.decode(line) for line in raw_path.read_text().splitlines()]
+            assert len(rows) == 2
+            assert rows[0]["batch"] == token and rows[0]["index"] == 1
+            assert rows[0]["text"] == long_msg and rows[0]["url"].endswith("/raw.js?v=1")
+            assert rows[0]["grant"] == saved["diagnostics"][0]["grant"]
+            assert rows[1]["batch"] == token and rows[1]["index"] == 2
+            assert "boom-raw" in rows[1]["text"] and "grant" not in rows[1]
+    finally:
+        await app.page.context.unroute(re.compile(r"/noisy-raw|/raw\.js"))

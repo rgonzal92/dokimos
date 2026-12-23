@@ -12,6 +12,25 @@ from dokimos.core.plan._model import TEXT_LIMIT, CoverageLedger, LedgerGap, Ledg
 
 _ROUTES = 40
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")
+_SYNC_WARNINGS = re.compile(r"unresolved=\d+ alias=\d+ warnings=\d+(?: withheld_tests=\d+)?")
+
+
+def _mapping_advisory(line: str) -> bool:
+    return (
+        line.startswith(
+            (
+                "configured alias unresolved — ",
+                "limit: guard with no effect found",
+                "Gap: Possible guard, no effect found at ",
+            )
+        )
+        or (
+            line.startswith("Gap: ")
+            and " has more than " in line
+            and line.endswith(" callers. Remaining unknown.")
+        )
+        or bool(_SYNC_WARNINGS.fullmatch(line))
+    )
 
 
 def _short(text: str) -> str:
@@ -91,7 +110,14 @@ def seed_ledger(
     """List every Obligation as `unknown` and every suggested value as `needs_confirmation`."""
     lines = dict.fromkeys(filter(None, map(_short, inventory.gaps)))
     notes = tuple(line for line in lines if line.startswith(("Note:", "Notice:")))
-    gaps = (*(LedgerGap(line) for line in lines if line not in notes), *_omitted(inventory))
+    gaps = (
+        *(
+            LedgerGap(line, "mapping" if _mapping_advisory(line) else "")
+            for line in lines
+            if line not in notes
+        ),
+        *_omitted(inventory),
+    )
     return CoverageLedger(
         plan_id,
         _short(ticket),

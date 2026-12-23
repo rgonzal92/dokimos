@@ -24,6 +24,7 @@ viewport = { width = 1280, height = 720 }
 # Raise these only when staging is slow. Fast pages finish just as fast.
 # settle_timeout_seconds = 2  # 2 to 10, for responses that an action started
 # wait_timeout_seconds = 4  # 4 to 15, for an element to appear or become ready
+# keep_raw_console = false  # Opt in to save raw console errors privately in .dokimos/runs/<run>/console-raw.jsonl (human-only).
 
 [jira]
 ticket_timeout_seconds = 90

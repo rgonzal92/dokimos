@@ -364,3 +364,37 @@ application revision with the same conditions, checkpoint and record.
 Configured evidence supplies the new revision without a separate fix link.
 Component evidence keeps precedence as described in
 [ADR-0019](0019-read-gitlab-versions-at-run-start.md).
+
+## 2026-12-23 amendment — Prerequisite incomplete requests and map-limit advisories
+
+Seeded Source Map analysis limits that describe map-wide or traversal boundaries
+(unresolved configured aliases, helpers exceeding the caller limit, guards with
+no effect found, and workspace-wide sync warning counts) are classified as
+`advisory="mapping"` when seeding a Coverage Ledger. They remain visible in the
+report without blocking PASS. Missing or offline sources, unresolved ticket
+routes, unverified page declarations, uncovered criteria, and blocked cases
+remain blocking Gaps.
+
+A user may accept an `incomplete_requests` entry from opening a page in a
+`Prerequisite` batch that starts with `goto` and completes or stops at
+`wait_timeout`, under the same single-entry review rule as `console` (with the
+user's exact words in `reference`, kept visible in the report, and reopenable by
+correction). Tested Attempts, `Preparation`, verified visits,
+`graphql_incomplete`, and other activity kinds retain their existing rules.
+
+## 2026-12-23 amendment — Opt-in private raw console log
+
+`report.jsonl`, rendered Run Reports, `audit`, `debrief`, and MCP replies keep
+only the redacted preview and digest. A Workspace may opt in with
+`[browser] keep_raw_console = true` in `.dokimos/config.toml` to record bounded
+raw console error text and script location from allowed, non-sign-in,
+non-expired pages in a separate owner-only file
+`.dokimos/runs/<run>/console-raw.jsonl` (mode 0600, no symlinks).
+
+Each raw entry records the batch ID, index, kind, timestamp, phase, message
+type, bounded raw text, script URL, line, column, and notice digest when
+present. `Observation.raw_console` records that raw entries were saved for that
+batch so the rendered report shows a private pointer without reading or printing
+raw text. The Guard denies agent reads of `console-raw.jsonl` so raw page
+console text stays human-only and never enters agent context. Saving raw entries
+is best-effort and never blocks or drops an `Observation` or safety `Fault`.

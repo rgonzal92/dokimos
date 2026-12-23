@@ -62,6 +62,7 @@ class RecordResult(msgspec.Struct, frozen=True):
     entry: int = 0
     revision_blocked: bool = False
     configured_revision: str = ""
+    started_ms: int = 0
 
 
 class FinishResult(msgspec.Struct, frozen=True):
@@ -406,7 +407,7 @@ def _active(run: str, env: ReportEnv) -> Iterator[None]:
 
 def _recorded(state: RunState, event: Event, entry: int, notice: str = "") -> RecordResult:
     if isinstance(event, Start):
-        return RecordResult(notice=notice, entry=entry, configured_revision=event.configured_revision)
+        return RecordResult("", notice, entry, False, event.configured_revision, event.started_ms)
     if not isinstance(event, Batch):
         return RecordResult(notice=notice, entry=entry)
     decision = state.decisions[attempt_of(event)]

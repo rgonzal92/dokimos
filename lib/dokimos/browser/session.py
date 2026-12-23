@@ -76,6 +76,7 @@ class LivePage:
         self._monitor = Monitor(
             page, cfg.app, testing=True, settle_seconds=cfg.browser.settle_timeout_seconds
         )
+        self._monitor.set_raw_console(cfg.browser.keep_raw_console)
         self._settle_page = partial(options.settle, self._monitor)
         self._guard = RecordGuard.for_page(self._view, conn, self._fields, self._settle_page, wait)
         self._health = PageHealth(
@@ -168,8 +169,7 @@ class LivePage:
         finally:
             await self._checkpoint.release()
             late = self._monitor.take_diagnostics()
-        rows, dropped = late.after(outcome.diagnostics, outcome.dropped)
-        return msgspec.structs.replace(outcome, diagnostics=rows, dropped=dropped)
+        return late.attach(outcome, safe=not self.expired and not self._health.unverified)
 
     async def _admit(self, request: AttemptRequest) -> AttemptRequest | AttemptOutcome:
         """Return the request with full refs, or its refusal before any step starts."""
@@ -207,8 +207,7 @@ class LivePage:
     def _admission_stop(self, reason: str, failure: AttemptFailure | None) -> AttemptOutcome:
         counts = self._monitor.take_documents() or None
         outcome = rejection(reason, failure, expired=self.expired, counts=counts)
-        rows, dropped = self._monitor.take_diagnostics().after((), 0)
-        return msgspec.structs.replace(outcome, diagnostics=rows, dropped=dropped)
+        return self._monitor.take_diagnostics().attach(outcome, safe=False)
 
     async def _act(self, admitted: AttemptRequest) -> AttemptOutcome:
         cmd, batch, live = admitted.cmd, admitted.batch, admitted.live
@@ -272,7 +271,9 @@ class LivePage:
         else:
             reason = reason or "Field state unknown. Check the private rule and fresh ref."
             result = StepResult(False, 0, "", auth_expired=self.expired, error=reason, evidence=counts)
-        return AttemptOutcome(result, stop, diagnostics=tuple(seen.rows), dropped=seen.dropped)
+        return seen.attach(
+            AttemptOutcome(result, stop), safe=not self.expired and not self._health.unverified
+        )
 
     async def _settle(self, op: str, steps: list[MacroStep], *, last: bool) -> None:
         if op != "wait" and (
@@ -494,5 +495,5 @@ class LivePage:
         stop = failure.failure if failure and issubclass(failure, _prerequisites.AttemptStop) else None
         if stop in (AttemptFailure.WAIT_TIMEOUT, AttemptFailure.CROPPED) and not (image and image.png):
             stop = None
-        kept = None if self.expired or self._health.unverified else image
-        return AttemptOutcome(result, stop, kept, tuple(seen.rows), seen.dropped)
+        safe = not self.expired and not self._health.unverified
+        return seen.attach(AttemptOutcome(result, stop, image if safe else None), safe=safe)

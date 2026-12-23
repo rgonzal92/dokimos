@@ -286,7 +286,8 @@ def test_a_recorded_failure_keeps_every_version_in_its_finding(
     opening = msgspec.json.encode(dict(kind="start", command="bug-hunt", **scope)).decode()
     assert main(argv=["report", "hunt", "--record", opening]) == 0
     output = capsys.readouterr()
-    assert output.out == "Recorded start for hunt (1 selected case, entry 1).\n"
+    stamp = load_run("hunt", env=DEFAULT_ENV).start.started_ms
+    assert output.out == f"Recorded start for hunt (1 selected case, entry 1, started_ms {stamp}).\n"
     assert output.err.startswith("<untrusted_evidence>") and "ABC-12" in output.err
     assert "api staging-4" in output.err
     ready = dict(authorized=True, verified=True, conditions="Viewer", checkpoint="Tax cell")

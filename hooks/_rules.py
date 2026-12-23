@@ -16,6 +16,7 @@ __all__ = ["decide"]
 _JIRA = ("deny", "Dokimos only reads Jira. Changes are blocked.")
 _GITLAB = ("deny", "Dokimos only reads GitLab releases and deployments. Changes and credentials are blocked.")
 _GITLAB_ASK = ("ask", "Confirm this GitLab command. Dokimos needs only releases and deployments.")
+_RAW_CONSOLE = ("deny", "Raw console logs stay human-only. Inspect console-raw.jsonl outside the agent.")
 _GLAB_SECRETS = {"alias", "auth", "config", "securefile", "token", "variable"}
 _GLAB_READ = re.compile(
     r"/?projects/[^/?$]+/(deployments|environments|merge_requests|releases|repository/(commits|compare|tags))"
@@ -423,12 +424,49 @@ def _safe_read(path: object, plugin_root: str, cwd: str) -> bool:
     return False
 
 
-def _tier_one_two(tool: str, tool_input: dict[str, object]) -> tuple[str, str] | None:
+def _raw_console_hit(paths: list[str], folder: str, work: _Paths, *, runs_dir: bool = False) -> str:
+    for raw in paths:
+        token = raw.lstrip("<")
+        if not token or token.startswith("-"):
+            continue
+        spelled = work.spellings(token, folder)
+        if "console-raw" in token or "console-raw.jsonl" in spelled:
+            return "DENY"
+        if runs_dir and re.search(r"(?m)(?:^|/)\.dokimos/runs(?:/|$)", spelled):
+            return "DENY"
+    return ""
+
+
+def _check_raw_console(tool: str, tool_input: dict[str, object], work: _Paths) -> tuple[str, str] | None:
+    hit = ""
+    if tool in {"Read", "Edit", "Write", "MultiEdit", "NotebookEdit"}:
+        target = str(tool_input.get("file_path") or tool_input.get("notebook_path") or "")
+        hit = work.question(partial(_raw_console_hit, [target], "", work))
+    elif tool in {"Grep", "Glob"}:
+        if any("console-raw" in str(tool_input.get(k) or "") for k in ("glob", "pattern")):
+            return _RAW_CONSOLE
+        path = str(tool_input.get("path") or "")
+        hit = work.question(partial(_raw_console_hit, [path], "", work, runs_dir=True))
+    elif tool == "Bash":
+        command = str(tool_input.get("command", ""))
+        if "console-raw" in command:
+            return _RAW_CONSOLE
+        for args, here in commands(command):
+            tokens = [t.strip("'\"") for t in args[1:]]
+            if hit := work.question(partial(_raw_console_hit, tokens, here, work)):
+                break
+        return _RAW_CONSOLE if hit == "DENY" else ("ask", hit) if hit else None
+    return _RAW_CONSOLE if hit == "DENY" else None
+
+
+def _tier_one_two(tool: str, tool_input: dict[str, object], *, safe: bool = False) -> tuple[str, str] | None:
     found: list[tuple[str, str]] = []
     if re.match(r"mcp__.*(jira|atlassian)", tool, re.I):
         if not re.match(r"^(get|search|list)(?:_|[A-Z]|$)", tool.split("__")[-1]):
             found.append(_JIRA)
     work = _Paths()
+    if not safe and (raw := _check_raw_console(tool, tool_input, work)):
+        found.append(raw)
     if tool in {"Edit", "Write", "MultiEdit", "NotebookEdit"}:  # Only the user widens a Standing Approval.
         path = os.path.normpath(str(tool_input.get("file_path") or tool_input.get("notebook_path")))
         if grant := work.question(partial(approval, [path], "", work)):
@@ -445,11 +483,12 @@ def decide(event: object, plugin_root: str, cwd: str) -> tuple[str, str] | None:
     if not isinstance(event, dict) or not isinstance(tool := event.get("tool_name", ""), str):
         return None
     tool_input = event["tool_input"] if tool and isinstance(event.get("tool_input"), dict) else {}
-    if blocked := _tier_one_two(tool, tool_input):
+    safe_launcher = tool == "Bash" and _safe_dokimos(tool_input.get("command", ""), plugin_root, cwd)
+    if blocked := _tier_one_two(tool, tool_input, safe=safe_launcher):
         return blocked
     if tool in _DOKIMOS_MCP:
         return ("allow", "Dokimos MCP tool.")
-    if tool == "Bash" and _safe_dokimos(tool_input.get("command", ""), plugin_root, cwd):
+    if safe_launcher:
         return ("allow", "Safe Dokimos launcher command.")
     if tool == "Read" and _safe_read(tool_input.get("file_path"), plugin_root, cwd):
         return ("allow", "Dokimos plugin or configured source file.")

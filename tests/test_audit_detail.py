@@ -128,6 +128,9 @@ def _journal(root: Path) -> None:
     second[-1].update(completed=0, error="preflight")
     pending = checked("C3", 1, "3" * 12)[:-2]
     install(ReportEnv(workspace=root), opened("C1", "C2", "C3", ticket=TICKET), *first, *second, *pending)
+    raw = root / ".dokimos/runs/trial/console-raw.jsonl"
+    raw.touch(mode=0o600)
+    raw.write_text(json.dumps({"batch": "b.1", "text": f"{PRIVATE_TEXT} {EMAIL} {HOST}"}) + "\n")
 
 
 def test_audit_detail_counts_without_disclosing_workspace_text(
@@ -156,6 +159,7 @@ def test_audit_detail_counts_without_disclosing_workspace_text(
         "jira.allow": {"status": "readable", "entries": 1},
         "console.allow": {"status": "invalid", "entries": 0},
     }
+    assert audit["workspace"]["browser"]["keep_raw_console"] is False
     assert _audit(tmp_path, capsys) == audit
     assert (tmp_path / ".dokimos/state.db").read_bytes() == before
 
