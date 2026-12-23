@@ -16,7 +16,18 @@ from typing import Any, Literal
 from dokimos.core.files import read_regular
 from dokimos.surface import build_info
 from qa_isolation import isolated
-from qa_site import Job, account, freeze_job, reader, seed, serve, verify_job
+from qa_site import (
+    GENERATE,
+    Job,
+    account,
+    freeze_job,
+    job_attempts,
+    job_ticket,
+    reader,
+    seed,
+    serve,
+    verify_job,
+)
 
 DATA = Path.home() / ".claude/plugins/data/dokimos-inline"
 TOKENS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")
@@ -177,6 +188,17 @@ def freeze_trial(
     return inputs
 
 
+def save_map(plugin: Path, app: Path, env: dict[str, str]) -> None:
+    """Planning reads the saved map and never refreshes it, so save one before the first session."""
+    subprocess.run(  # noqa: S603 - copied plugin on a disposable app
+        [plugin / "scripts/dokimos", DATA, app, "map", "sync"],
+        check=True,
+        env=env,
+        stdout=subprocess.DEVNULL,
+        timeout=120,
+    )
+
+
 def trial(
     root: Path,
     way: Path,
@@ -190,6 +212,7 @@ def trial(
     job: Job | None = None,
     prepare: Callable[[Path], None] | None = None,
     history: Callable[[Path], None] | None = None,
+    run: Callable[..., subprocess.CompletedProcess[bytes]] = isolated,
 ) -> None:
     if budget != "unlimited" and (not math.isfinite(budget) or budget <= 0):
         raise ValueError("explicit positive USD budget required")
@@ -251,7 +274,7 @@ def trial(
         )
         if ready.strip() != "READY":
             raise ValueError("Run /dokimos:setup before paid trials")
-        key = tasks[0].removeprefix("test ") if tasks[0].startswith("test ") else ""
+        key = job_ticket(tasks[0])
         reader(base, key, ticket if key else "")
         with serve(site, out, role) as (server, env):
             for i, task in enumerate(tasks):
@@ -273,7 +296,9 @@ def trial(
                     + 'executable_path="/usr/bin/chromium"\n'
                     '[[repos]]\nid="web"\nroot="."\nrole="frontend"\n'
                 )
-                for attempt in (1, 2):
+                if GENERATE.fullmatch(task):
+                    save_map(plugin, app, env)
+                for attempt in range(1, job_attempts(task) + 1):
                     folder = out / f"{i}-{attempt}"
                     folder.mkdir(mode=0o700)
                     if task.startswith("run "):
@@ -296,6 +321,7 @@ def trial(
                             site=site,
                             revision=revision,
                             instructions=inputs["instructions"].get(task, ""),
+                            run=run,
                         )
                     finally:
                         for sub in ("runs", "plans"):
