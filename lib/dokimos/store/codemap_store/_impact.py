@@ -105,7 +105,7 @@ class SearchState:
             for p in self.chosen
         )
         gaps = tuple(
-            saved_page_gap(self._conn, p["route_pattern"], p["page_id"])
+            "Gap: " + saved_page_gap(self._conn, p["route_pattern"], p["page_id"])
             for p in self.chosen
             if p["node_id"] is None
         )

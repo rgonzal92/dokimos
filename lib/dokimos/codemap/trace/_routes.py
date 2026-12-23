@@ -59,13 +59,14 @@ def find_route(run: Run, path: str) -> tuple[set[int], list[str]]:
 
 
 def _related_pages(run: Run, path: str, normalized: str) -> list[str]:
-    notes = []
+    notes: list[str] = []
     rows = list(run.conn.execute("SELECT route_pattern,page_id FROM pages ORDER BY route_pattern LIMIT 2001"))
     if len(rows) > 2000:
         run.add_gap("partial pattern scan")
     for p, page_id in rows:
         if p == normalized:
-            notes.extend((nav.SAVED_ROUTE, nav.saved_page_gap(run.conn, p, page_id)))
+            run.add_gap(nav.saved_page_gap(run.conn, p, page_id), tier=0)
+            notes.append(nav.SAVED_ROUTE)
             if followup := store.excluded_alias_followup(run.conn, run.cfg):
                 notes.append(followup)
         elif compatible_route(p, normalized):

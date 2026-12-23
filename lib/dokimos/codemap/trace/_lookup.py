@@ -38,7 +38,7 @@ def route(run: Run, g: store.SourceGraph, target: str, focus: str | None) -> tup
     if len(roots) == 1:
         return _route(run, g, roots.pop(), notes, focus)
     if not roots and not focus and (lines := endpoint_lines(run, g, target)):
-        return ["Saved HTTP actions and possible callers. Runtime routing unverified.", *lines], False
+        return ["Saved HTTP actions and possible callers. Runtime routing unverified.", *notes, *lines], False
     if len(roots) > 5:
         run.add_gap("partial: additional roots omitted", tier=0)
     g.get(roots, headers=True)
