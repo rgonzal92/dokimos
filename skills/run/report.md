@@ -59,9 +59,6 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    Observations cannot set requirements. A rule silent about access does not
    by itself request a permission check. With sign-in verified, ask only about the missing required
    role or Agency at the end.
-   For a General QA Requirement use one supported Page and its exact target
-   (`Render`, `Interact`, `Persist` or `Withhold`) as the case's sole criterion.
-   Keep every business criterion separate.
    Opening gaps g1, g2 and questions q1, q2 use their original 1-based positions.
    Bind each open, directly observable fact to its verifying case at start in
    `"observations":{"g1":"C1"}` or one required rule in `"requirements":{"q1":"C2"}`.
@@ -326,18 +323,9 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    Matching rows cannot prove retention. If the check is unavailable,
    keep the field claim BLOCKED and preserve independent list evidence.
 
-   For an intermittent symptom, plan independent Attempts before testing.
-   Follow `${CLAUDE_PLUGIN_ROOT}/skills/run/intermittent.md`. Repeating a
+   For an intermittent symptom or planned repetitions of one check,
+   read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/intermittent.md` before testing. Repeating a
    check against one unchanged sample cannot verify an intermittent fix.
-
-   For planned repetitions of one nonvisual UI Check, keep the same case,
-   Attempt, conditions and record. Use one check per fresh batch. Request
-   `screenshot=true` on the first and final verification of each sequence,
-   even after a separate navigation or wait batch. In between, omit
-   it only for identical checks on the same connection. Dokimos retains
-   each observation and captures changes in target, accessible state or
-   passive activity. Stop on unexpected effects. Assess the whole sequence
-   once, including every failure. A final success cannot erase a mismatch.
 
 4. Assess the actual test after its last observation, holding suggestions
    until confirmation. Use the exact last batch ID in `batch`.
@@ -361,39 +349,13 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    `match_basis`, `relevance`, `incidentals`, `exclusion`, `cause`,
    `independent_evidence` and `general`.
 
-   Before assessment of any possible defect, incidental symptom or recheck,
-   follow Recording Findings in
-   `${CLAUDE_PLUGIN_ROOT}/skills/test/verification.md`. Set `finding` and
-   `match_basis` only for a confirmed existing ID. Put the observed symptom
-   in `actual`. Use the decision's `checkpoint` and `conditions` fields and
-   keep the redacted reproduction steps in `note`. Save the Finding after
-   assessment with the final batch ID. For incidental observations,
-   assess the case expectation separately. Use `"relevance":"unrelated"`
-   only with an explicit `"exclusion":"..."` citing evidence. Use `unknown` when unclear. Unknown relevance blocks
-   PASS. When the same check exposes more defects, include `incidentals`
-   as separate redacted strings with each ID, match basis and Exclusion.
-   Leave uncertain symptoms separate and use unknown for unclear relevance.
-   Use `cause` only with separate `independent_evidence`.
+   For any possible defect, incidental symptom or recheck,
+   read and follow `${CLAUDE_PLUGIN_ROOT}/skills/test/recording.md` before assessment. Unknown relevance blocks PASS.
 
-   When `browser_reset` prints `reset_id`, record its counts once outside cases.
-   Replace `RESET_ID` and the example counts with the exact ID and counts printed
-   together in that reply.
-   `{"kind":"review","reset_id":"RESET_ID","counts":{"unassigned_http":1}}`
-   Never invent an ID or repeat a reset for evidence. Never copy counts
-   from a saved batch.
-   Include `evidence` only when every count is explained. Keep Shared Browser
-   prior activity separate in a decision note. Omit `counts` and `reset_id`
-   when resolving an existing Gap. Review every Attempt, including Prerequisites.
-   Keep late HTTP errors outside the next Test Case. The recorded status
-   and opaque endpoint help identify the request but cannot establish cause.
-   For Gaps such as `console in BATCH_ID` or `unassigned_graphql in BATCH_ID`,
-   resolve only the exact entries in the
-   rendered report that independent evidence explains, except as below. Cite that evidence.
-   A clean later batch cannot explain earlier activity.
-   Record plain acknowledgements in `acknowledged` with a reason. They clear nothing.
-   A user can accept a `console` entry that nothing on the page explains, but only from a `Prerequisite` batch that starts with `goto` and completes or stops at `wait_timeout`. Ask once at the end for all such entries. Give each batch and count, and suggest reading the message in the browser console first. Record one review per entry with the user's exact words in `reference`: `{"kind":"review","resolved":["console in BATCH_ID"],"source":"user","reference":"Yes, that notice is known","evidence":"User knows this startup notice"}`. The entry stays in the report. Never infer consent, and never ask this for a tested Attempt, a verified visit or another kind.
-   To explain one activity use `{"kind":"review","resolved":["console in BATCH_ID"],"source":"observation","reference":"CHECK_BATCH","evidence":"console in BATCH_ID explained by the indicator"}`.
-   Cite a separate decisive one-step read-only check with its screenshot on this Attempt and copy its assessment.independent_evidence naming the exact activity. Alternatively cite a verified current rule explicitly explaining that activity with its source and expected text. Never use missing required evidence. Reopen an incorrect explanation with source correction, reference RUN:ENTRY and evidence, omitting item and resolved.
+   On a printed `reset_id`, an unexplained activity count, a user acknowledgment or a wrong resolution,
+   read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/reviews.md` before any review of it and before the end question.
+   Review every Attempt, including Prerequisites. A clean later batch cannot
+   explain earlier activity. Never infer consent.
 
 5. Revisit every opening gap and question. Preserve unresolved scope,
    coverage and conflicting evidence. An observed role cannot supply a
@@ -407,14 +369,10 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    For example, after the bound case proves the displayed setting in its own images:
    `{"kind":"review","item":"g1","source":"observation","reference":"BATCH_ID","resolved":["Displayed interval unknown"],"evidence":"Interval shows five minutes"}`.
    Copy the actual text and batch ID from that assessment. Never grant approval this way.
-   Correct a mistake by appending
-   `{"kind":"review","item":"q1","source":"correction","reference":"RUN:7","evidence":"Only sign-in was observed"}`
-   with the run and resolution entry number from the report. Keep the original.
-   On a new answer include `after` with the correction entry number.
+   Correct a mistake through the reviews guide. Keep the original.
    Reassess dependent work before proceeding. Never replay an action.
 
-   For a user acknowledgment, use a review with `acknowledged` listing exact
-   Observations and `evidence` giving the reason. It changes no verdict. A superseded successful batch’s incidental activity stays visible. Required requests, preparation, interrupted actions and current evidence still need verification.
+   Required requests, preparation, interrupted actions and current evidence still need verification.
    Keep Observations visible. They do not block independent results. Explain errors
    in the tested batch through a review citing independent evidence. A user's
    acknowledgment alone cannot explain a required failure. Never relay diagnostic text.
@@ -431,8 +389,7 @@ On a read-only interruption, refused batch, ambiguous check, timeout or cropped 
 
 Stop the whole run immediately on `safety`, after three consecutive distinct cases blocked by the same confirmed `environment` problem, or after a trailing streak of `unknown` faults spanning three distinct Pages (or three cases without Pages). For confirmed `automation` problems, stop further cases on the affected Page after three consecutive distinct cases with the same cause and continue unrelated Pages. Count repeated Attempts once. PASS or confirmed FAIL resets the count on the affected scope. Continue safe independent checks across a shared defect.
 
-Record execution problems before assessment and before the next Attempt using the same launcher and `report RUN --record` with single-quoted JSON such as
-`{"kind":"fault","case":"C1","attempt":1,"category":"automation","cause":"missing-list","basis":"Snapshot lacks required list selector","independent_evidence":"Locator configuration targets a retired identifier"}`. Use a stable cause ID (1–64 ASCII letters, digits, dots, underscores or hyphens, starting alphanumeric) and independent evidence. Similar wording or a failed UI Check alone proves no cause. Use automation or environment for confirmed shared faults, safety for immediate stops when storage is safe, independent for isolated blocks, including a `preflight` refusal. For unclear causes record unknown (blocking that case while allowing independent cases to finish, or reclassifying that active Attempt before moving on). Never replay uncertain actions.
+Record every execution problem before assessment and before the next Attempt as in Recording a fault in `${CLAUDE_PLUGIN_ROOT}/skills/run/recovery.md`. Never replay uncertain actions.
 
 ## Browser safety and evidence
 
@@ -440,11 +397,9 @@ Continue step 3 of the run or hunt after setting scope and checking approvals.
 Follow steps 4 and 5 below for browser work. The numbered steps above describe recording.
 
    Stop immediately for sign-in, account, Agency, browser start, project or ownership, build or version mismatch or report-saving problems. Apply Execution faults in `${CLAUDE_PLUGIN_ROOT}/skills/run/report.md` before continuing. Never probe ownership with status. Repeat the Info-only Check on reconnect before page work. It reports configured mode and page state: `none`, `blank`, `open` or `unknown` (shared).
-   If settings may have changed while connected, mode is unclear or a required update is uncertain, stop before page access or reset. Warn that disconnecting or closing tabs can lose drafts and session-only sign-in. Let the user save work. Offer one approved /mcp reconnect. Recheck doctor, tools and build. Stop on refusal, unsupported mode or doubt. Never reset for this check.
-   On first use, `/clear`, conversation switch, reconnect or uncertain continuity discard old refs, screenshots, approvals and cached results before choosing a path. Stop if strict isolation is required. Record first expiry signal and time, idle or active, steps_completed and whether an action may have started. Keep unknowns explicit. Block interrupted work and never replay. **Recovery only.** On repeat expiry stop for /dokimos:setup. On verified expiry run one live check without asking. Expiry already released the profile. In known temporary mode ask before replacing tabs or losing drafts, then use `browser_reset` with `reload_auth=false` only if needed for release. Check while free. Shared: this only detaches. Check while idle.
-   `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" auth status --live`
-   On VALID restore once with `reload_auth=true` instead of an ordinary start and continue. On errors, disagreement, BUSY, LOCK_PRESENT, MISSING, EXPIRED or restored tabs stop for /dokimos:setup. Never retry or force release.
-   **Ordinary start.** Never run setup or check status solely for a new task, restart or `/clear`. In the same verified conversation on the unchanged connection, including `/compact`, continue without reset. After compaction reload tool definitions before page work. On schema errors check required op and scope syntax, refresh definitions and take a fresh snapshot only with verified continuity. Never reset or replay for schema recovery. For a new connection choose by mode. Shared: take a fresh snapshot and verify sign-in and Agency. Never reuse old refs or approvals. Never reset, run setup or check live solely to reconnect.
+   On first use, `/clear`, conversation switch, reconnect or uncertain continuity discard old refs, screenshots, approvals and cached results before choosing a path. Stop if strict isolation is required. Block interrupted work and never replay.
+   On a sign-in expiry or login prompt at any time, a reconnect, a Shared Browser (`unknown`), an earlier run or `/compact` in this conversation, settings that may have changed while connected, an unclear mode, an uncertain update or a tool schema error, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/session.md` before page access or reset.
+   Never run setup or check status solely for a new task, restart or `/clear`.
    **Default on first use or broken continuity only.** An empty chat proves nothing. Read page state from this conversation's Info-only Check. On `open` never inspect the prior page. With `headless=false` warn that closing all managed tabs can lose drafts and session-only sign-in. Ask once for permission. Stop on refusal. On `blank` with `profile=owned` continue without reset or live check. This connection holds the Saved Profile lock. On `none`, temporary `blank`, `open` with `headless=true` or approval use `browser_reset` with `reload_auth=true` once before any ordinary snapshot, action or navigation. Never ask for `none`, `blank` or `open` with `headless=true`. `unknown` means shared: take the shared path. Expect one blank tab. Site data can persist.
    **All paths.** After reset compare the build with the Info-only Check. Stop on start or reset failure, build mismatch, BUSY, LOCK_PRESENT or restored tabs. Never remove locks, force closure or retry without a state change. For BUSY, LOCK_PRESENT, MISSING, EXPIRED or restored tabs use /dokimos:setup. Record counts from before the run once outside cases. Never use them for verdicts or replay. With none or only `unassigned_graphql` proceed unless blocked. For popups including `unassigned_popup_blob_seen`, downloads, other counts or incomplete results at the start of a conversation pause and ask before page access. After the run's own popup reset note the popup beside the blocked case and continue.
    After reset, login, expiry, switch or fresh start verify visible sign-in and active selection on the approved site before protected work. Stop on wrong account. On a login prompt follow expiry guidance. With a Standing Approval and another Agency selected, choose the named Agency by its exact unique visible name, re-read the screen and confirm it. Stop if it is missing, duplicated or uncertain. Without one, stop for personal correction or ask the user to authorize one exact unique visible choice. Re-read independently. Never replay or count-match selection. Cached controls prove no identity. Keep IDs local.
@@ -455,18 +410,8 @@ Follow steps 4 and 5 below for browser work. The numbered steps above describe r
    On `browser_act` use `snapshot=true` alone for a new tree. **Never add top-level `find` or `scope` to `browser_act`.** Use a separate `browser_snapshot` (55 lines) to scope to a known subtree or use find for a literal role or label. After filtering, take an unfiltered `browser_snapshot` before acting. Discard earlier scopes. Check the whole page for outer panels. Follow newest cursor alone until found, exhausted or limited.
    A filtered miss never proves absence. Before declaring a control missing, scan unfiltered to the last cursor, including fixed footers, frames and outer portals. Report labels, scopes, pages and limits. Block incomplete searches. After a view change inspect a fresh unfiltered tree before filtering. Unlisted tokens were never delivered in this view. Stale refs have lost their snapshot or identity.
    Use hover to reveal a tooltip, then read it while visible. A vanished toast means gone now, never proof it was never shown. Check the active frame and mounted row again after scrolling. Re-read selected, checked and expanded states after changes. Busy grids and skeletons require an independent ready marker. A restriction panel blocks the underlying case. Label canvas-only content not observable unless original visual evidence proves the required detail.
-   After opening a picker, take a fresh full snapshot. With a unique visible panel named by aria-controls or aria-owns, use the opener Ref as scope to search inside that panel. Refresh Refs after every view change. Never guess on a stale reference or duplicate ID.
-   Match menus, pickers and confirmations to the opener by ownership or a uniquely new overlay with verified record and frame context. Recheck the record state before expecting menu actions. Stop on ambiguity. Compare added rows. If a required action stays disabled or confirmation fails, use a fresh read-only checkpoint with screenshot=true, inspect nearby visible validation and the image. Never infer empty fields or cause from disabled state alone.
+   Before the first fill, select, key press or script on an element, and before opening a menu, picker or dialog, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/entries.md` before that step. Leaving a field can save it, which is a Live Effect.
    A snapshot's first line gives its snapshot_id, such as `snapshot=s12`. Rows list short refs like `e24` and frame tokens like `f1`. Pass that snapshot_id once per browser_act or browser_snapshot call that uses them. One call uses one snapshot. Fresh trees replace refs.
-
-   An entry is a `fill`, a `select`, any key except Escape, or a script given one element. A page may move its records after an entry. Until a fresh Snapshot, act only on a control outside every table row and list item whose role and name appear once on the whole page. Treat repeated cards and groups like rows, even when each field has its own name. For any repeated, unnamed or in-row control, take a fresh Snapshot and confirm its record first. `snapshot=true` on the entry's own batch counts. A goto does not replace the Snapshot. End the batch before a visit. `wait` and `check` stay available.
-
-   Distinct fields and a unique Submit may share a batch. When a field has its own input checks, fill it first in a fresh batch. When the next control appears only after the entry, such as a search result, a menu or picker choice or a dialog button, end the batch at the step that shows it with `snapshot=true`, then act from that Snapshot. An option of a combobox opened by a click may follow in the same batch.
-
-   Enter may end a batch after a search. A key without a target goes only to the field just entered. Before sending a key to another field or targeting the same detail field again under a record heading, take a fresh Snapshot and confirm the field. Only a step you send leaves a field. A Snapshot, check, wait or batch end never does. If leaving the field saves it, count that save as a Live Effect of the step that leaves it.
-
-   A click that leaves a field can make the page re-sort under it, and Dokimos cannot detect that. Before acting in a row or on a repeated control, press Tab on the field with `snapshot=true` and confirm the new position. If the field itself belongs to a row or repeated group, take a fresh Snapshot and confirm the record before Tab too. Never press Tab while a list or picker is open. Choose from the Snapshot instead.
-
    Actions and fresh Snapshots cancel Cursors. `wait` and `check` keep them. Any Cursor already issued can be read again. Use a current short ref alone as the target. For framed selectors use the frame token beside an iframe in steps[i].scope, never the iframe owner. Never guess the next frame. For deferred rows follow the bounded scrolling instructions in `${CLAUDE_PLUGIN_ROOT}/skills/test/verification.md`.
    Read `cache` events as `[position, outcome, intent]`. Reuse the returned name only after you independently verify the effect of the Intent Locator here. Source labels and handlers are leads. Exclude Add and Send until proven safe. Block unknown effects.
    In a stable view, wait immediately before dependent reads or clicks in the same batch and verified scope. Use a unique visible marker, never a delay. `burst=true` grants no permission. Use it only for allowed search, filter or tab checks with verified effects and no Live Effect. Hover uses a scoped target. Back and reload take no target. Treat query_keys as names only.

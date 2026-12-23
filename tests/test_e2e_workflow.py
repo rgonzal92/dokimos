@@ -13,7 +13,7 @@ from dokimos.core.config import MapSettings
 from dokimos.surface.mcp_server import TOOLS
 from mcp_client import launch
 from sample_code import command, workspace
-from skill_guides import broken_step_references, guide_text
+from skill_guides import READ, broken_step_references, guide_text
 from synthetic_app import snapshot_id_of
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,6 +35,10 @@ def skill_text(name: str) -> str:
         text = text.replace(reference, research.strip())
         assert "read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/ledger.md` before writing" in _step(text, 3)
         text += "\n" + (skills / "run/ledger.md").read_text()
+    if name == "run":
+        saved = READ.search(_step(text, 1))
+        assert saved and saved[1] == "run/saved-plan.md"
+        text = text.replace(saved[0], (skills / saved[1]).read_text().strip() + "\n   Before ")
     if name in ("run", "bug-hunt"):
         reference = (
             "   Before browser access, read and follow the opening rules of "
@@ -1553,6 +1557,18 @@ def test_investigation_continues_only_a_named_gap_within_the_shared_limits() -> 
             "2. Record each Attempt",
         ),
         ("run/report", "For VERIFY FIX", "run/deployment", "2. Record each Attempt"),
+        ("run/report", "For an intermittent symptom", "run/intermittent", "4. Assess the actual test"),
+        ("run/report", "For any possible defect", "test/recording", '"kind":"review"'),
+        ("run/report", "On a printed `reset_id`", "run/reviews", '"kind":"review"'),
+        ("run/report", "On a sign-in expiry", "run/session", "**Default on first use"),
+        (
+            "run/report",
+            "Before the first fill, select, key press",
+            "run/entries",
+            "Actions and fresh Snapshots",
+        ),
+        ("run/SKILL", "For /dokimos:test, use its cases directly", "run/saved-plan", "Select PLANNED"),
+        ("test/verification", "On a popup, download", "test/exports", "Timing alone cannot tie"),
         ("run/report", "On a read-only interruption", "run/recovery", "## Execution faults"),
         ("test/verification", "For a suspected defect", "test/recording", "## Saved evidence"),
         ("test/verification", "For relevant media", "test/attachments", "A fresh attributable toast"),
@@ -1567,8 +1583,6 @@ def test_investigation_continues_only_a_named_gap_within_the_shared_limits() -> 
 def test_guidance_is_reachable_before_dependent_work(
     file: str, condition: str, target: str, before: str, tmp_path: Path
 ) -> None:
-    from skill_guides import READ
-
     root = ROOT / "skills"
     path = root / (file + ".md")
     guide = path.read_text()
