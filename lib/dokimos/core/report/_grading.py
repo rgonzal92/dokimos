@@ -28,7 +28,7 @@ def revision_label(batch: Batch, start: Start) -> str:
     """The revision after the word Application."""
     if start.unrecorded and batch.revision_source == "unknown":
         return UNRECORDED.removeprefix("Application ")
-    source = {"user": "user-confirmed", "declared": "declared, unverified"}.get(
+    source = {"user": "user-confirmed", "declared": "declared, unverified", "config": "from config"}.get(
         batch.revision_source or "", batch.revision_source or "source unrecorded"
     )
     return f"{batch.revision} ({source})"

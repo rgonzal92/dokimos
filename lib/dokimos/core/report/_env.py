@@ -12,7 +12,7 @@ import msgspec
 
 from dokimos.core import SettingsError
 from dokimos.core.build import running_build
-from dokimos.core.config import WorkspaceConfig, load_config
+from dokimos.core.config import InvalidApplicationRevision, WorkspaceConfig, load_config
 from dokimos.core.files import read_allowlist, regular_file, safe_file
 from dokimos.core.sanitize import private
 
@@ -86,6 +86,14 @@ class ReportEnv(msgspec.Struct, frozen=True):
 
     def settings(self) -> WorkspaceConfig:
         return self.config(self.workspace / ".dokimos/config.toml")
+
+    def optional_revision(self) -> str:
+        try:
+            return self.settings().app.revision
+        except InvalidApplicationRevision:
+            raise
+        except (OSError, ValueError):
+            return ""
 
     def target(self) -> str:
         return self.settings().app.base_url

@@ -182,9 +182,10 @@ class _MapState(NamedTuple):
     synced: store.SyncResult | None = None
 
     def footer(self, saved_ms: int | None, cfg: WorkspaceConfig) -> str:
+        revision = f" app_revision={cfg.app.revision}" if cfg.app.revision else ""
         return (
             f"map {self.counts or self.kind} {map_metadata(saved_ms)} {CAPABILITIES} {browser_settings(cfg)}"
-            f"{cfg.map.changed_limits()}"
+            f"{cfg.map.changed_limits()}{revision}"
         )
 
 

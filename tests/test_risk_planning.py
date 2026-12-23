@@ -310,3 +310,12 @@ def test_preview_checks_twenty_cited_files_and_counts_the_rest(capsys: pytest.Ca
     assert preview.count("| full |") == 20
     assert preview.count("| Citation not checked") == 2 and "Unverified citation" not in preview
     assert "Gap citations not checked: 2. One preview opens at most 20 test files." in preview
+
+
+def test_preview_uses_configured_application_revision(capsys: pytest.CaptureFixture[str]) -> None:
+    Path(".dokimos/config.toml").write_text(
+        '[app]\nbase_url="https://app.example.test"\nrevision="app-2.4.0"\n'
+    )
+    cases = [dict(BASE, id="C1", goal="VERIFY FIX")]
+    assert record(dict(kind="plan", mode="regression", cases=cases)) == 0
+    assert "C1 | VERIFY FIX | unknown | selected\n" in capsys.readouterr().out

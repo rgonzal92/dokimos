@@ -106,6 +106,8 @@ class Plan(msgspec.Struct, forbid_unknown_fields=True, tag="plan", tag_field="ki
     def select(self, env: ReportEnv, verified: dict[str, bool | None]) -> str:
         at = env.now_ms()
         target = env.target() if any(c.deployment for c in self.cases) else ""
+        revision = env.optional_revision()
+        configured = bool(revision and revision != env.build())
         lines = []
         slots: dict[str, str] = {}
         progress = False
@@ -121,7 +123,7 @@ class Plan(msgspec.Struct, forbid_unknown_fields=True, tag="plan", tag_field="ki
                 )
             deployed = c.deployment and c.deployment.matches(target, c.deployment_fix, env.build(), at)
             intent = c.goal or ("VERIFY FIX" if deployed else _INTENT[c.basis])
-            blocked = intent == "VERIFY FIX" and not deployed
+            blocked = intent == "VERIFY FIX" and not (deployed or configured and not c.deployment)
             key = intent, *c.key(), c.outside or ""
             first = seen.setdefault(key, c.id)
             if first != c.id:

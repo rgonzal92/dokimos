@@ -5,6 +5,7 @@ from hashlib import sha256
 import msgspec
 
 from dokimos.core.files import read_regular
+from dokimos.core.report._deployment import configured_revision
 from dokimos.core.report._env import DEFAULT_ENV, ReportEnv, run_of
 from dokimos.core.report._events import (
     Assessment,
@@ -39,6 +40,14 @@ class CaseEvidence(msgspec.Struct, frozen=True):
     @property
     def run(self) -> str:
         return run_of(self.assessment.batch)
+
+    def uses_config(self) -> bool:
+        batch = self.proof[0].began.binding
+        return bool(
+            not self.deployment
+            and batch.revision_source == "config"
+            and configured_revision(self.start, batch)
+        )
 
     def versions(self) -> str:
         """The parts GitLab reported to this run, with any version it could not supply."""
@@ -125,6 +134,8 @@ def _deployed_change(old: CaseEvidence, new: CaseEvidence) -> bool:
                 for k in new.case.fix_components or new.case.dependencies
             )
         )
+    if new.uses_config():
+        return before.revision != now.revision
     old_part, part = old.decision.deployment, d.deployment
     return bool(
         part
@@ -165,6 +176,6 @@ def verifies_fix(old: CaseEvidence, new: CaseEvidence) -> bool:
         and (before.record, before.environment) == (now.record, now.environment)
         and old.case.dependencies == new.case.dependencies
         and set(old.case.fix_components) <= set(new.case.fix_components or new.case.dependencies)
-        and (old.run != new.run or failed.deployment_fix in ("", d.deployment_fix))
+        and (old.run != new.run or new.uses_config() or failed.deployment_fix in ("", d.deployment_fix))
         and _deployed_change(old, new)
     )

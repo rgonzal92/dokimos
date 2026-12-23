@@ -375,7 +375,7 @@ def _prior_runs(
     return found, unreadable
 
 
-def _handoff(run: str, picked: BatchSelection) -> object:
+def _handoff(run: str, picked: BatchSelection, revision: str) -> object:
     """What the runner needs from the plan, so it never has to read the saved file."""
     ledger, start = picked.ledger, picked.start
     cases = {case.id: case for case in ledger.cases}
@@ -390,6 +390,7 @@ def _handoff(run: str, picked: BatchSelection) -> object:
         "gaps": start.gaps,
         **({"advisories": start.advisories} if start.advisories else {}),
         "questions": start.questions,
+        **({"configured_revision": revision} if revision else {}),
         "notes": ledger.notes,
         "outside_browser": [
             {"check": row.text, "with": row.outside, "reason": row.reason} for row in outside[:_ROWS]
@@ -419,7 +420,7 @@ def _start(args: argparse.Namespace) -> None:
     from dokimos.surface._plan_files import plan_folder, plan_name
     from dokimos.surface._report import gitlab_history
 
-    notice = kept = ""
+    notice = kept = revision = ""
     name, resume = plan_name(args.plan), args.next_batch or bool(args.prior_runs) and not args.cases
     request = BatchRequest(args.mode, args.batch_size, resume, tuple(args.cases), args.report)
     with plan_folder(write=not args.emit_only) as folder:
@@ -432,7 +433,8 @@ def _start(args: argparse.Namespace) -> None:
             linked = msgspec.structs.replace(picked.ledger, run_ids=runs)
             try:
                 kept = folder.save(linked, render_markdown(linked, picked))
-                notice = record_event(args.run, picked.start, history=gitlab_history).notice
+                recorded = record_event(args.run, picked.start, history=gitlab_history)
+                notice, revision = recorded.notice, recorded.configured_revision
             except BaseException as exc:
                 if isinstance(exc, SettingsError) or not _began(args.run, picked.start):
                     folder.restore(name, before)
@@ -440,7 +442,7 @@ def _start(args: argparse.Namespace) -> None:
             count = len(picked.selected)
             noun = "case" if count == 1 else "cases"
             print(f"Started {args.run} with {count} selected {noun} and linked it to plan {name}.")
-    print(fence_json(picked.start if args.emit_only else _handoff(args.run, picked)))
+    print(fence_json(picked.start if args.emit_only else _handoff(args.run, picked, revision)))
     _show_preserved(name, kept)
     for run in unreadable:
         print(f"Run {run} has no complete journal, so none of its cases counts as done. Check it first.")

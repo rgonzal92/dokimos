@@ -61,6 +61,7 @@ class RecordResult(msgspec.Struct, frozen=True):
     notice: str = ""
     entry: int = 0
     revision_blocked: bool = False
+    configured_revision: str = ""
 
 
 class FinishResult(msgspec.Struct, frozen=True):
@@ -367,9 +368,19 @@ def _supply(run: str, event: Input, env: ReportEnv) -> Input:
                 raise SettingsError(f"Omit batch.{field}. Dokimos supplies this field.")
         return replace(event, batch=env.batch_id(run), build=env.build())
     if isinstance(event, Start):
-        event = replace(event, scoped=True, started_ms=env.now_ms())
-        RunReducer().prepare(event)
-        _encode(run, event)
+        return _supply_start(run, event, env)
+    return event
+
+
+def _supply_start(run: str, event: Start, env: ReportEnv) -> Start:
+    if event.configured_revision:
+        raise SettingsError("Omit start.configured_revision. Dokimos records the Workspace revision.")
+    revision = env.optional_revision()
+    if revision and revision == env.build():
+        raise SettingsError("Set an application revision in app.revision. It matches the Dokimos build.")
+    event = replace(event, scoped=True, started_ms=env.now_ms(), configured_revision=revision)
+    RunReducer().prepare(event)
+    _encode(run, event)
     return event
 
 
@@ -394,6 +405,8 @@ def _active(run: str, env: ReportEnv) -> Iterator[None]:
 
 
 def _recorded(state: RunState, event: Event, entry: int, notice: str = "") -> RecordResult:
+    if isinstance(event, Start):
+        return RecordResult(notice=notice, entry=entry, configured_revision=event.configured_revision)
     if not isinstance(event, Batch):
         return RecordResult(notice=notice, entry=entry)
     decision = state.decisions[attempt_of(event)]
@@ -401,6 +414,13 @@ def _recorded(state: RunState, event: Event, entry: int, notice: str = "") -> Re
         state.start, state.cases[event.case], decision, event
     )
     return RecordResult(event.batch, notice, entry, blocked)
+
+
+def _start_notice(event: Start, notice: str) -> str:
+    if not event.configured_revision:
+        return notice
+    note = f"Application revision {event.configured_revision} from config."
+    return "\n".join(filter(None, (notice, note)))
 
 
 def record_event(
@@ -416,6 +436,8 @@ def record_event(
     if isinstance(event, (Start, Rollout)):
         fetched = history()
         event, notice = _deployment.fill(event, fetched), fetched.notice()
+        if isinstance(event, Start):
+            notice = _start_notice(event, notice)
     with journal(run, env, create=isinstance(event, Start)) as session:
         entry = len(session.state.events) + 1
         event = authority.check(session.state, event, env)
