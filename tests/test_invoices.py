@@ -28,13 +28,11 @@ RULES = [
 ]
 
 
-async def prepare(
-    browser: Harness, run: str, rules: list[tuple[str, str, str]], problem: str = ""
-) -> dict[str, Any]:
+async def prepare(browser: Harness, run: str, rules: list[tuple[str, str, str]]) -> dict[str, Any]:
     await browser.reset(False)
     assert (await browser.act([Step("goto", "/items/1073")])).ok
     await browser.page.set_content(TOP + INVOICE)
-    return invoice(await browser.snapshot(), run, rules, problem)
+    return invoice(await browser.snapshot(), run, rules)
 
 
 def invoice(
@@ -138,9 +136,14 @@ async def test_invoice(browser: Harness, capsys: pytest.CaptureFixture[str], def
 @pytest.mark.parametrize(
     "problem", ["transition", "missing", "dependent", "unauthorized", "duplicate", "mismatch", "source"]
 )
-async def test_incompatible(browser: Harness, problem: str) -> None:
+async def test_incompatible(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, problem: str, capsys: pytest.CaptureFixture[str]
+) -> None:
     run = f"denied-{problem}"
-    data = await prepare(browser, run, RULES, problem)
+    monkeypatch.chdir(tmp_path)
+    Path(".dokimos").mkdir(mode=0o700)
+    Path(".dokimos/config.toml").write_text('[app]\nbase_url="https://app.example.test"\n')
+    data = invoice("snapshot=s1\ne1 row", run, RULES, problem)
     item = data["items"][1]
     if problem == "dependent":
         item["independent"] = False
@@ -153,6 +156,7 @@ async def test_incompatible(browser: Harness, problem: str) -> None:
     if problem == "source":
         item["source"] = "Old plan"
     assert record(data, run) == 1
+    assert "checks.items" in capsys.readouterr().err
     assert not events(run, "began")
 
 

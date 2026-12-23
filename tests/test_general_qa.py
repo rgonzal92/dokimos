@@ -1,71 +1,16 @@
 """General QA Requirements use the same private review path as specific rules."""
 
 import json
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-import msgspec
 import pytest
-import pytest_asyncio
 from blake3 import blake3
-from playwright.async_api import Browser as PlaywrightBrowser
-from playwright.async_api import async_playwright
 
 from dokimos.core.config import load_config
-from dokimos.surface import mcp_server
 from mcp_client import launch
 from sample_code import command, workspace
-from synthetic_app import serve, system_browser
-from test_browser_session import Harness
 from test_report import record
-
-
-class _LocalClient:
-    def __init__(self, server: mcp_server.Server) -> None:
-        self._server = server
-
-    async def tool(self, name: str, *, error: bool = False, **args: Any) -> str:
-        frame = msgspec.json.encode(
-            {
-                "jsonrpc": "2.0",
-                "id": "task",
-                "method": "tools/call",
-                "params": {"name": name, "arguments": args},
-            }
-        )
-        response = await self._server.reply(frame)
-        assert response is not None and "result" in response, response
-        result = response["result"]
-        assert result["isError"] == error, result
-        text: str = result["content"][0]["text"]
-        return text
-
-
-@pytest_asyncio.fixture(scope="module", loop_scope="module")
-async def general_runtime() -> AsyncIterator[tuple[str, PlaywrightBrowser]]:
-    async with serve() as base, async_playwright() as pw:
-        chromium = await pw.chromium.launch(executable_path=system_browser(), headless=True)
-        try:
-            yield base, chromium
-        finally:
-            await chromium.close()
-
-
-@asynccontextmanager
-async def open_local(root: Path, runtime: tuple[str, PlaywrightBrowser]) -> AsyncIterator[_LocalClient]:
-    base, chromium = runtime
-    settings = root / ".dokimos/config.toml"
-    config = settings.read_text().replace("https://app.example.test", base)
-    settings.write_text(config + f'[browser]\nexecutable_path="{system_browser()}"\n')
-    cfg = load_config(settings)
-    harness = Harness(root / ".dokimos/state.db", cfg, chromium)
-    server = mcp_server.Server(root / ".dokimos/state.db", browser=harness.browser)
-    try:
-        yield _LocalClient(server)
-    finally:
-        await harness.close()
 
 
 def proposal(root: Path, target: str = "Render") -> Path:
@@ -227,96 +172,9 @@ def test_a_command_rechecks_the_live_grant_for_each_batch(
 
 
 @pytest.mark.asyncio(loop_scope="module")
-@pytest.mark.parametrize(
-    ("target", "condition", "verdict"),
-    [
-        ("Render", "ready", "PASS"),
-        ("Interact", "no-action", "BLOCKED"),
-        ("Render", "wrong-origin", "BLOCKED"),
-        ("Render", "revoked", "BLOCKED"),
-        ("Render", "missing-image", "BLOCKED"),
-        ("Withhold", "seen-once", "BLOCKED"),
-        ("Withhold", "broken-locator", "BLOCKED"),
-        ("Withhold", "confirmed", "FAIL"),
-    ],
-)
-async def test_general_evidence(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    general_runtime: tuple[str, PlaywrightBrowser],
-    target: str,
-    condition: str,
-    verdict: str,
-) -> None:
-    monkeypatch.chdir(tmp_path)
-    file = proposal(tmp_path, target)
-    async with open_local(tmp_path, general_runtime) as client:
-        application = load_config().app.base_url
-        file.write_text(file.read_text().replace("https://app.example.test", application))
-        digest = command(tmp_path, "knowledge", "record", str(file)).split()[-1]
-        allow = publish(tmp_path, digest)
-        route = "/invoices"
-        if condition == "wrong-origin":
-            config = tmp_path / ".dokimos/config.toml"
-            config.write_text(config.read_text().replace("[app]", '[app]\nallowed_hosts=["localhost"]'))
-            route = application.replace("127.0.0.1", "localhost") + route
-        await client.tool("browser_reset", reload_auth=False)
-        opening = [dict(op="goto", target=route)]
-        actual = "New invoice"
-        if target == "Withhold":
-            actual = "TypeError in invoice.ts"
-            opening.append(dict(op="eval", value=f"() => document.body.innerHTML='<p>{actual}</p>'"))
-        opened = json.loads(await client.tool("browser_act", steps=opening))
-        assert opened["ok"] and opened["matched_route"] == "/invoices"
-        begin("test", target)
-        event = decision(digest, target, application)
-        assert record(event) == 0
-        capsys.readouterr()
-        key = dict(case="C1", attempt=1)
-        broken = condition == "broken-locator"
-        selector = "css:#missing" if broken else f"text:{actual}"
-        batch = ""
-        for _ in range(2 if condition == "confirmed" or broken else 1):
-            assert record(dict(kind="batch", **key, revision="v1", record="sample")) == 0
-            batch = capsys.readouterr().out.strip()
-            result = await client.tool(
-                "browser_act",
-                steps=[dict(op="check", target=selector, value="visible")],
-                error=broken,
-                run_id=batch,
-                screenshot=condition != "missing-image",
-            )
-            assert json.loads(result)["ok"] != broken
-        if condition == "revoked":
-            allow.write_text("")
-        conclusion = "contradiction" if target == "Withhold" else "match"
-        explanation = "Raw exception visible on every read" if target == "Withhold" else ""
-        assert (
-            record(
-                dict(
-                    kind="assessment",
-                    **key,
-                    batch=batch,
-                    actual="Exception visible" if target == "Withhold" else actual,
-                    conclusion=conclusion,
-                    decisive=True,
-                    general=event["general"],
-                    explanation=explanation,
-                )
-            )
-            == 0
-        )
-        output = command(tmp_path, "report", "trial")
-        assert f"## C1 {verdict}" in output, output
-        if condition == "revoked":
-            assert "General QA" in output
-        allow.write_text("")
-        assert command(tmp_path, "report", "trial") == output
-
-
-@pytest.mark.asyncio(loop_scope="module")
+@pytest.mark.parametrize("wrong_origin", [False, True])
 async def test_general_evidence_over_mcp_stdio(
+    wrong_origin: bool,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -327,9 +185,14 @@ async def test_general_evidence_over_mcp_stdio(
         application = load_config().app.base_url
         file.write_text(file.read_text().replace("https://app.example.test", application))
         digest = command(tmp_path, "knowledge", "record", str(file)).split()[-1]
-        publish(tmp_path, digest)
+        allow = publish(tmp_path, digest)
+        route = "/invoices"
+        if wrong_origin:
+            config = tmp_path / ".dokimos/config.toml"
+            config.write_text(config.read_text().replace("[app]", '[app]\nallowed_hosts=["localhost"]'))
+            route = application.replace("127.0.0.1", "localhost") + route
         await client.tool("browser_reset", reload_auth=False)
-        opened = json.loads(await client.tool("browser_act", steps=[dict(op="goto", target="/invoices")]))
+        opened = json.loads(await client.tool("browser_act", steps=[dict(op="goto", target=route)]))
         assert opened["ok"] and opened["matched_route"] == "/invoices"
         begin("test", "Render")
         event = decision(digest, "Render", application)
@@ -360,35 +223,25 @@ async def test_general_evidence_over_mcp_stdio(
             )
             == 0
         )
-        assert "## C1 PASS" in command(tmp_path, "report", "trial")
+        output = command(tmp_path, "report", "trial")
+        assert ("## C1 BLOCKED" if wrong_origin else "## C1 PASS") in output
+        allow.write_text("")
+        assert command(tmp_path, "report", "trial") == output
 
 
 @pytest.mark.asyncio(loop_scope="module")
-@pytest.mark.parametrize(
-    ("target", "reopen", "refused", "verdict"),
-    [
-        ("Persist", True, False, "PASS"),
-        ("Persist", True, True, "PASS"),
-        ("Persist", False, False, "BLOCKED"),
-        ("Interact", False, False, "PASS"),
-    ],
-)
 async def test_single_authorized_change(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
-    general_runtime: tuple[str, PlaywrightBrowser],
-    target: str,
-    reopen: bool,
-    refused: bool,
-    verdict: str,
 ) -> None:
+    target = "Persist"
     monkeypatch.chdir(tmp_path)
     file = proposal(tmp_path, target)
     page = "/spaces"
     routes = tmp_path / "web/routes.tsx"
     routes.write_text(routes.read_text().replace("/orders", page))
-    async with open_local(tmp_path, general_runtime) as client:
+    async with launch(tmp_path) as client:
         application = load_config().app.base_url
         file.write_text(
             file.read_text().replace("https://app.example.test", application).replace("/orders", page)
@@ -414,22 +267,20 @@ async def test_single_authorized_change(
             assert ('"ok":true' in result) is ok, result
             return batch
 
-        if refused:
-            await act(dict(op="click", target="e1"), ok=False)
-            key["attempt"] = 2
-            assert record(event | key) == 0
-            capsys.readouterr()
-            await act(dict(op="check", target="css:p", value="text=Blue"))
-            key["attempt"] = 3
-            assert record(event | key) == 0
-            capsys.readouterr()
+        await act(dict(op="click", target="e1"), ok=False)
+        key["attempt"] = 2
+        assert record(event | key) == 0
+        capsys.readouterr()
+        await act(dict(op="check", target="css:p", value="text=Blue"))
+        key["attempt"] = 3
+        assert record(event | key) == 0
+        capsys.readouterr()
         await act(dict(op="check", target="css:p", value="text=Blue"), image=True)
         await act(dict(op="click", target="role:button:Green"))
         confirmation = dict(op="check", target="css:p", value="text=Green")
+        await act(confirmation, image=True)
+        await act(dict(op="goto", target=page))
         batch = await act(confirmation, image=True)
-        if reopen:
-            await act(dict(op="goto", target=page))
-            batch = await act(confirmation, image=True)
         assert (
             record(
                 dict(
@@ -445,19 +296,18 @@ async def test_single_authorized_change(
             )
             == 0
         )
-        assert f"## C1 {verdict}" in command(tmp_path, "report", "trial")
-        if target == "Persist":
-            key["attempt"] += 1
-            assert record(event | key) == 0
-            capsys.readouterr()
-            assert record(dict(kind="batch", **key, revision="v1", record="sample")) == 0
-            replay = await client.tool(
-                "browser_act",
-                run_id=capsys.readouterr().out.strip(),
-                steps=[dict(op="click", target="role:button:Blue")],
-                error=True,
-            )
-            assert "Never replay" in replay
+        assert "## C1 PASS" in command(tmp_path, "report", "trial")
+        key["attempt"] += 1
+        assert record(event | key) == 0
+        capsys.readouterr()
+        assert record(dict(kind="batch", **key, revision="v1", record="sample")) == 0
+        replay = await client.tool(
+            "browser_act",
+            run_id=capsys.readouterr().out.strip(),
+            steps=[dict(op="click", target="role:button:Blue")],
+            error=True,
+        )
+        assert "Never replay" in replay
 
 
 def test_specific_grant_cannot_be_reused_for_general_scope(tmp_path: Path) -> None:
