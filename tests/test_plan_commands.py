@@ -151,7 +151,8 @@ def test_ticket_pass_keeps_candidate_rules_visible_without_grading_them(
         gaps=[{"text": row["text"], "advisory": "mapping"} for row in ledger()["gaps"]],
         final=True,
     )
-    plans(capsys, "start", "pay", "--run", "whole", "--command", "test")
+    started = plans(capsys, "start", "pay", "--run", "whole", "--command", "test")
+    assert '"advisories":' in started and '"lead"' in started
     finish("whole", "C1")
     capsys.readouterr()
     assert main(argv=["report", "whole"]) == 0
