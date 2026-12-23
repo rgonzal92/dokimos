@@ -337,24 +337,23 @@ class Snapshot:
     def _slice(self, cursor: str | None, max_lines: int) -> tuple[str, range]:
         start = end = int(split_ref(cursor)[1]) if cursor else 0
         size = 0
+        separator = " … " if max_lines == 1 else "\n"
         while end < len(self._rows) and end - start < max_lines:
-            size += len(self._rows[end].encode()) + 1
-            if size > 5900:
+            size += len(self._rows[end].encode()) + int(end > start)
+            footer = ""
+            if end + 1 < len(self._rows):
+                if max_lines > 1 and end - start + 1 == max_lines:
+                    break
+                footer = f"{separator}next={self._generation}:{end + 1}"
+            if size + len(footer.encode()) > 5900:
                 break
             end += 1
-        body = self._rows[start:end]
+        body = "\n".join(self._rows[start:end])
         if end < len(self._rows):
-            if max_lines > 1 and len(body) == max_lines:
-                body.pop()
-                end -= 1
             following = f"{self._generation}:{end}"
             self._cursors[following] = end
-            footer = f"next={following}"
-            if max_lines == 1:
-                body[0] += " … " + footer
-            else:
-                body.append(footer)
-        result = f"snapshot={self._generation}\n" + fence("\n".join(body), max_lines)
+            body += f"{separator}next={following}"
+        result = f"snapshot={self._generation}\n" + fence(body, max_lines)
         return result, range(start, end)
 
     async def _deliver(self, rows: range) -> None:

@@ -3514,13 +3514,20 @@ async def test_default_snapshot_shows_more_controls_and_preserves_its_cursor(
 
 async def test_snapshot_byte_budget_keeps_wide_text_pageable(app: Harness) -> None:
     assert (await app.act([HOME])).ok
-    wide = "界" * 130
-    await app.page.set_content("".join(f"<button>R{i:03d} {wide}</button>" for i in range(24)))
-    first = (await app.browser.execute(Snapshot())).text
-    body = "\n".join(first.splitlines()[2:-1])
-    assert len(body.encode()) <= 6000 and "next=" in body
-    tail = await app.snapshot(cursor=next_cursor(first), max_lines=200)
-    assert re.findall(r"button R(\d+)", first + tail) == [f"{i:03d}" for i in range(24)]
+    for width in range(120, 132):
+        wide = "界" * width
+        await app.page.set_content("".join(f"<button>R{i:03d} {wide}</button>" for i in range(30)))
+        page = (await app.browser.execute(Snapshot())).text
+        assert "next=" in page
+        seen = []
+        for _ in range(3):
+            body = page.split("<untrusted_evidence>\n", 1)[1].split("\n</untrusted_evidence>", 1)[0]
+            assert len(body.encode()) <= 5900
+            seen.extend(re.findall(r"button R(\d+)", body))
+            if "next=" not in body:
+                break
+            page = await app.snapshot(cursor=next_cursor(page), max_lines=200)
+        assert seen == [f"{i:03d}" for i in range(30)]
 
 
 async def test_removed_panel_interrupts_requested_snapshot(app: Harness) -> None:
