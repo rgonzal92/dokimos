@@ -124,22 +124,28 @@ def block_reason(related: list[Event], image_bytes: Callable[[str], int]) -> str
 
 
 def summary(start: Start, results: dict[str, str], uncovered: list[str], pending: list[str]) -> str:
-    values = list(results.values())
-    status = "FAIL" if "FAIL" in values else "BLOCKED" if "BLOCKED" in values else "PASS"
-    if status == "PASS" and (pending or start.command == "test" and (uncovered or not start.criteria)):
-        status = "BLOCKED"
+    causes = []
+    if pending:
+        count = len(pending)
+        causes.append(f"{count} open {'gap' if count == 1 else 'gaps'}")
+    if start.command == "test":
+        if uncovered:
+            causes.append(f"{len(uncovered)} uncovered")
+        if not start.criteria:
+            causes.append("no criteria")
+    values = results.values()
+    status = "FAIL" if "FAIL" in values else "BLOCKED" if "BLOCKED" in values or causes else "PASS"
+    detail = " · " + ", ".join(causes) if status == "BLOCKED" and causes else ""
     if start.command == "bug-hunt":
-        return (
-            "Hunt Result "
-            + {
-                "FAIL": "Confirmed defects found",
-                "BLOCKED": "Exploration blocked",
-                "PASS": "No confirmed defects found",
-            }[status]
-        )
+        label = {
+            "FAIL": "Confirmed defects found",
+            "BLOCKED": "Exploration blocked",
+            "PASS": "No confirmed defects found",
+        }[status]
+        return f"Hunt Result {label}{detail}"
     if start.command == "run":
-        return f"Execution Scope {status} · Ticket Not reassessed"
-    return f"Ticket verdict {status}"
+        return f"Execution Scope {status} · Ticket Not reassessed{detail}"
+    return f"Ticket verdict {status}{detail}"
 
 
 def scope_text(

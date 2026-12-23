@@ -212,6 +212,39 @@ def checked(
     return [decided | dict(conditions="Viewer") | (sampling or {}), issued, began, seen, claim]
 
 
+@pytest.mark.parametrize(
+    ("command", "blocker", "headline"),
+    [
+        ("test", "open", "Ticket verdict BLOCKED · 2 open gaps"),
+        ("test", "uncovered", "Ticket verdict BLOCKED · 2 uncovered"),
+        ("test", "empty", "Ticket verdict BLOCKED · no criteria"),
+        ("run", "open", "Execution Scope BLOCKED · Ticket Not reassessed · 2 open gaps"),
+        ("bug-hunt", "open", "Hunt Result Exploration blocked · 2 open gaps"),
+    ],
+)
+def test_headline_explains_why_two_passing_cases_leave_the_run_blocked(
+    env: ReportEnv, command: str, blocker: str, headline: str
+) -> None:
+    opening = opened("C1", "C2", command=command)
+    if blocker == "open":
+        opening.update(gaps=["Fixture gap wording"], questions=["Fixture question wording?"])
+    elif blocker == "uncovered":
+        opening.update(criteria=["Show tax", "Other rule"], pages=["/orders", "/returns"])
+    else:
+        shared = dict(intent="CHECK BEHAVIOR", criteria=[], pages=["/orders"], prerequisites=["Viewer"])
+        opening.update(criteria=[], cases=[dict(id=id_) | shared for id_ in ("C1", "C2")])
+    install(
+        env,
+        msgspec.to_builtins(msgspec.convert(opening, Start)),
+        *checked("C1", 1, "1" * 12),
+        *checked("C2", 1, "2" * 12),
+    )
+    report = read_report("trial", env=env).text
+    line = next(line for line in report.splitlines() if line.startswith(headline.split(" · ")[0]))
+    assert line.startswith(headline + " · Application ")
+    assert "PASS 2 · FAIL 0 · BLOCKED 0" in report and "Fixture" not in line
+
+
 def test_a_later_sample_leaves_earlier_case_evidence_unchanged(env: ReportEnv) -> None:
     markers = [["#account", "Sandbox"], ["#agency", "North"], ["#role", "Viewer"], ["h1", "Orders"]]
     live = dict(route="/orders") | dict(zip(("account", "agency", "role", "ready"), markers, strict=True))
