@@ -627,6 +627,33 @@ async def test_a_live_safety_failure_stops_the_run(work: Workspace) -> None:
         work.decide(attempt=3)
 
 
+async def test_cancelling_admission_keeps_the_batch_locked_without_dispatch(work: Workspace) -> None:
+    work.start()
+    work.decide()
+    token = work.issue()
+    command = Act([Step("click", "css:#save")], token)
+    inside = asyncio.Event()
+
+    async def admit(request: AttemptRequest) -> AttemptRequest:
+        inside.set()
+        await asyncio.Event().wait()
+        return request
+
+    async def dispatch(_: AttemptRequest) -> AttemptOutcome:
+        pytest.fail("The pending admission must not dispatch a step.")
+
+    call = asyncio.create_task(
+        execute_batch(command, dispatch, admit=admit, validate=lambda _: None, env=work.env)
+    )
+    await asyncio.wait_for(inside.wait(), timeout=5)
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    assert "Uncertain action on item1" in read_report(RUN, env=work.env).text
+    with pytest.raises(ValueError, match="This batch already started"):
+        await execute_batch(command, dispatch, validate=lambda _: None, env=work.env)
+
+
 async def test_cancelling_while_an_image_saves_keeps_the_safety_stop(work: Workspace) -> None:
     token = work.sampled()
     unsafe = reply("Unsafe", done=0, failure=AttemptFailure.SAFETY, needed=False)
