@@ -3,6 +3,7 @@
 uv run --no-sync python tests/qa.py plan NEW_FOLDER
 """
 
+import json
 import re
 import sqlite3
 import subprocess
@@ -17,9 +18,10 @@ import qa_rubric
 from check_release import code_lines
 from dokimos.codemap.sync import sync_repos
 from dokimos.core.config import WorkspaceConfig, load_config
+from dokimos.core.obligations import render_inventory
 from dokimos.store import db
 from dokimos.surface import build_info
-from dokimos.surface.context_packet import PacketRequest, packet
+from dokimos.surface.context_packet import PacketRequest, obligations, packet
 from qa_apps import APPS, workspace, write
 from qa_rubric import Observation, Unit
 
@@ -118,9 +120,38 @@ def read_packet(subject: Subject, _: object) -> Observation:
     return observe(packet(subject.conn, subject.config, subject.request))
 
 
-SURFACES = {"context_packet": Surface(read_packet)}
+def _known(page: dict[str, Any]) -> Iterator[Unit]:
+    """What the inventory says about one Page's Obligations, once for each Page that reaches them."""
+    for item in page["obligations"]:
+        for route in (page["route"], *item.get("also", ())):
+            yield Unit(route, item["text"], item.get("source", ""))
+            for seed in item.get("seeds", ()):
+                field = item["text"].partition(" ")[0]
+                yield Unit(route, f"{field} {seed['case']} {seed['value']}", item.get("source", ""))
+
+
+def observe_inventory(text: str) -> Observation:
+    """Read an Obligation Inventory from its fenced JSON, never from its text layout."""
+    found = json.loads(text.removeprefix("<untrusted_evidence>").removesuffix("</untrusted_evidence>"))
+    units: list[Unit] = []
+    tests, views = [], []
+    for page in found["pages"]:
+        units += _known({"obligations": ()} | page)
+        tests += [Unit(page["route"], f"{t['file']} — {t['title']}") for t in page.get("tests", ())]
+        shown = [page["route"], page.get("reason", ""), page.get("component", ""), *page.get("views", ())]
+        views.append(Unit(page["route"], " · ".join(filter(None, shown))))
+    units += _known({"route": "", "obligations": found["general"]})
+    approved = [unit for unit in units if unit.text.startswith("Requirement")]
+    return Observation([v.page for v in views], units, tests, views, approved, size=len(text.encode()))
+
+
+def read_obligations(subject: Subject, _: object) -> Observation:
+    return observe_inventory(render_inventory(obligations(subject.conn, subject.config, subject.request)))
+
+
+SURFACES = {"context_packet": Surface(read_packet), "obligation_inventory": Surface(read_obligations)}
 # Issues that will add a reader to SURFACES. Until then the report says so instead of printing zeros.
-PENDING = {"obligation_inventory": "#322", "coverage_ledger": "#323"}
+PENDING = {"coverage_ledger": "#323"}
 
 
 def _measure(surface: Surface, subject: Subject, saved: object, ticket: dict[str, Any], items: Any) -> Any:

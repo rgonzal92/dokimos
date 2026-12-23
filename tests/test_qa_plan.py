@@ -99,7 +99,6 @@ def test_offline_benchmark_reads_every_stress_app_and_says_what_it_skipped(tmp_p
 
     report = benchmark(way=tmp_path / "absent")
     assert report["wayline"]["status"] == "skipped" and "not found" in report["wayline"]["reason"]
-    assert report["surfaces"]["obligation_inventory"]["status"] == "not available"
     assert report["surfaces"]["coverage_ledger"]["status"] == "not available"
     packet = report["surfaces"]["context_packet"]
     assert set(packet["tickets"]) == {"roles", "forms", "recovery", "conflict", "defect", "defect-edited"}
@@ -107,6 +106,12 @@ def test_offline_benchmark_reads_every_stress_app_and_says_what_it_skipped(tmp_p
         assert result["tokens"] == 0 and result["bytes"] <= 7500
         assert result["jaccard_n3"]["all"][0] == result["jaccard_n3"]["all"][1] > 0
     assert packet["tickets"]["roles"]["rubric_recall"]["page"] == [2, 2]
+    inventory = report["surfaces"]["obligation_inventory"]
+    assert set(inventory["tickets"]) == set(packet["tickets"])
+    for kind in ("page", "rule", "boundary", "condition", "transition", "affected_view", "existing_test"):
+        found, before = (s["totals"]["rubric_recall"][kind] for s in (inventory, packet))
+        assert found[0] >= before[0] and found[1] == before[1], kind
+    assert not inventory["totals"]["unsupported_expected"]
 
 
 def test_a_new_surface_scores_against_the_same_rubric() -> None:
@@ -243,7 +248,7 @@ def test_plan_command_saves_a_report_and_leaves_skipped_tickets_out(tmp_path: Pa
     saved = json.loads((out / "plan.json").read_text())
     hits, total = saved["surfaces"]["context_packet"]["totals"]["rubric_recall"]["page"]
     assert f"rubric_recall page [{hits}, {total}]" in result.stdout
-    assert "WAYLINE SKIPPED" in result.stdout and "obligation_inventory: not available" in result.stdout
+    assert "WAYLINE SKIPPED" in result.stdout and "coverage_ledger: not available" in result.stdout
     assert "stale_case defect-edited not available" in result.stdout
     assert "%" not in result.stdout.partition("Compared with")[0]
     changes = json.loads((out / "changes.json").read_text())["context_packet"]
