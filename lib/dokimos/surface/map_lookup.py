@@ -23,7 +23,6 @@ class Answer(NamedTuple):
     outcome: Literal["ok", "invalid", "failed"]
 
 
-type _Kind = Literal["phrase", "setting", "criterion"]
 _TASKS = {
     "context": "Context",
     "find": "Find",
@@ -166,7 +165,7 @@ def _read(
         gap = source_gaps(conn, cfg).get(q.source or 1)
         return fence("Gap: " + gap) if gap else report
 
-    from dokimos.codemap.trace import DEFAULT_BUDGET, Budget, explain, proof
+    from dokimos.codemap.trace import DEFAULT_BUDGET, Budget, TraceQuery, explain, proof
 
     nodes = q.max_nodes or DEFAULT_BUDGET.max_nodes
     budget = Budget(
@@ -178,8 +177,10 @@ def _read(
     )
     if q.cite:
         return proof(conn, cfg, q.cite, page=q.page or 1, budget=budget)
-    if q.mode == "find" or not q.target:
-        kind: _Kind = "phrase" if q.mode == "find" else "criterion" if q.criterion else "setting"
-        subject = q.target if q.mode == "find" else q.criterion or q.setting
-        return explain(conn, cfg, subject or "", kind=kind, cursor=q.gaps, budget=budget)
-    return explain(conn, cfg, q.target, focus=q.focus, cursor=q.gaps, budget=budget)
+    trace = TraceQuery(
+        q.target or q.criterion or q.setting or "",
+        "phrase" if q.mode == "find" else "criterion" if q.criterion else "setting" if q.setting else "route",
+        q.focus,
+        q.gaps,
+    )
+    return explain(conn, cfg, trace, budget=budget)

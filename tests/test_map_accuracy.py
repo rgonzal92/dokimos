@@ -369,7 +369,7 @@ def test_route_label_and_deadline_continuation(tmp_path: Path, command: Callable
     from contextlib import closing
 
     from dokimos.codemap.sync import sync_repos
-    from dokimos.codemap.trace import Budget
+    from dokimos.codemap.trace import Budget, TraceQuery
     from dokimos.store import db
     from sample_code import explain
 
@@ -385,13 +385,15 @@ def test_route_label_and_deadline_continuation(tmp_path: Path, command: Callable
     assert "Saved " + route in text and text.index("Saved") < text.index("Gap:"), text
     cursor = text.split("--gaps ")[1].split()[0]
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
-        incomplete = explain(conn, cfg, route, cursor=cursor, budget=Budget(started=0.0, clock=lambda: 2.0))
+        incomplete = explain(
+            conn, cfg, TraceQuery(route, cursor=cursor), budget=Budget(started=0.0, clock=lambda: 2.0)
+        )
         assert "deadline" in incomplete and "retry" in incomplete.lower() and "invalid" not in incomplete
         (tmp_path / "web/routes.tsx").write_text(
             "const r=<Route path='" + route + "' component={Main}/>\nfunction Main(){return <Missing/>}"
         )
         sync_repos(conn, cfg.repos)
-        assert "Restart" in explain(conn, cfg, route, cursor=cursor)
+        assert "Restart" in explain(conn, cfg, TraceQuery(route, cursor=cursor))
 
 
 def test_dynamic_json_and_png_use_the_asset_inventory(tmp_path: Path, command: Callable[..., str]) -> None:
@@ -528,7 +530,7 @@ def test_deadline_restarts_gap_list_without_losing_earlier_groups(tmp_path: Path
     from contextlib import closing
 
     from dokimos.codemap.sync import sync_repos
-    from dokimos.codemap.trace import Budget
+    from dokimos.codemap.trace import Budget, TraceQuery
     from dokimos.store import db
     from sample_code import explain
 
@@ -538,11 +540,13 @@ def test_deadline_restarts_gap_list_without_losing_earlier_groups(tmp_path: Path
         expired = explain(conn, cfg, "/orders", budget=Budget(started=0.0, clock=lambda: 2.0))
         assert "250 ms deadline" in expired and "--gaps " in expired, expired
         token = expired.split("--gaps ")[1].split()[0]
-        again = explain(conn, cfg, "/orders", cursor=token, budget=Budget(started=0.0, clock=lambda: 2.0))
+        again = explain(
+            conn, cfg, TraceQuery("/orders", cursor=token), budget=Budget(started=0.0, clock=lambda: 2.0)
+        )
         assert "1000 ms deadline" in again and "Retry" in again and "invalid" not in again
-        completed = explain(conn, cfg, "/orders", cursor=token)
+        completed = explain(conn, cfg, TraceQuery("/orders", cursor=token))
         assert "Gap list restarted" in completed and "Gap:" in completed and "invalid" not in completed, (
             completed
         )
-        changed = explain(conn, cfg, "/invoices", cursor=token)
+        changed = explain(conn, cfg, TraceQuery("/invoices", cursor=token))
         assert "Restart the original query" in changed

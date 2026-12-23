@@ -12,7 +12,7 @@ import pytest
 from blake3 import blake3
 
 from dokimos.codemap.sync import sync_repos
-from dokimos.codemap.trace import Budget
+from dokimos.codemap.trace import Budget, TraceQuery
 from dokimos.core.config import load_config
 from dokimos.store import codemap_store as store
 from dokimos.store import db
@@ -150,7 +150,7 @@ def test_search_and_read_only(tmp_path: Path) -> None:
             with pytest.raises(ValueError, match="Expected a local pattern"):
                 explain(conn, cfg, text)
         for phrase in ('" OR * NEAR(', "-1", "é", "unknown phrase"):
-            assert len(explain(conn, cfg, phrase, kind="phrase")) <= 1200
+            assert len(explain(conn, cfg, TraceQuery(phrase, kind="phrase"))) <= 1200
         assert "partial" in explain(conn, cfg, "/signals", budget=Budget(started=0.0, clock=lambda: 1.0))
         limited = explain(conn, cfg, "/settings", budget=Budget(max_settings=0, clock=still))
         assert "settings 1 > 0" in limited and "writes site.panels" in limited
@@ -529,7 +529,7 @@ def test_rollback_and_reuse(tmp_path: Path) -> None:
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
         sync_repos(conn, cfg.repos)
         before = db.meta(conn, "knowledge:generation")
-        assert "grouped" in explain(conn, cfg, QUESTION, kind="phrase")
+        assert "grouped" in explain(conn, cfg, TraceQuery(QUESTION, kind="phrase"))
         path = tmp_path / "web/step32.ts"
         old = path.read_text()
         path.write_text(old.replace("return step", "if(lateVeto) return false; return step"))
@@ -540,9 +540,9 @@ def test_rollback_and_reuse(tmp_path: Path) -> None:
             sync_repos(conn, cfg.repos)
         conn.execute("DROP TRIGGER temp.fail")
         assert db.meta(conn, "knowledge:generation") == before
-        assert "lateVeto" not in explain(conn, cfg, QUESTION, kind="phrase")
+        assert "lateVeto" not in explain(conn, cfg, TraceQuery(QUESTION, kind="phrase"))
         assert sync_repos(conn, cfg.repos).parsed == 1
-        answer = explain(conn, cfg, QUESTION, kind="phrase")
+        answer = explain(conn, cfg, TraceQuery(QUESTION, kind="phrase"))
         assert "lateVeto" in answer and "remote.eligible" in answer
         assert sync_repos(conn, cfg.repos).parsed == 0
         db.put(conn, "knowledge:revision", "0")
@@ -550,7 +550,7 @@ def test_rollback_and_reuse(tmp_path: Path) -> None:
         assert stats.parsed == stats.files - stats.test_files
         path.write_text(old.replace("step33", "step31"))
         sync_repos(conn, cfg.repos)
-        assert "Cyclic dependencies" in explain(conn, cfg, QUESTION, kind="phrase")
+        assert "Cyclic dependencies" in explain(conn, cfg, TraceQuery(QUESTION, kind="phrase"))
 
 
 def test_search_scope_and_limits(tmp_path: Path) -> None:
@@ -568,7 +568,7 @@ def test_search_scope_and_limits(tmp_path: Path) -> None:
         sync_repos(conn, cfg.repos)
 
         def ask(text: str) -> str:
-            return explain(conn, cfg, text, kind="phrase")
+            return explain(conn, cfg, TraceQuery(text, kind="phrase"))
 
         first = ask("Smoke test the side panel when clicking a signal")
         assert "No mapped render" in first and "Focus web:Panel.tsx" in first
@@ -581,7 +581,7 @@ def test_search_scope_and_limits(tmp_path: Path) -> None:
             assert "Focus" not in choices and "/signals" in choices and "work limit" not in choices
         assert "Focus" in ask("side panels")
         assert "Footer" in ask("footer")
-        assert "Focus" not in explain(conn, cfg, "/signals", focus="PayInvoice")
+        assert "Focus" not in explain(conn, cfg, TraceQuery("/signals", focus="PayInvoice"))
         page = navigation.ensure_page(conn, "/signals/:id")
         navigation.ensure_page(conn, "/signals/:signalId")
         with db.write(conn):
@@ -701,12 +701,16 @@ function Report{i}Detail(){{step0(row{i});return <div>{{row{i}.label}}</div>}}
                         probes += 1
                         continue
                     for text, phrase in [(f"/batch/{i}", False), (f"Report{i} Detail", True)]:
-                        out = explain(reader, cfg, text, kind="phrase" if phrase else "route")
+                        out = explain(reader, cfg, TraceQuery(text, kind="phrase" if phrase else "route"))
                         assert f"row{i}.valid" in out and f"row{i}.label" in out and "partial:" not in out, (
                             out
                         )
                         probes += 1
-                    wrong = explain(reader, cfg, f"/batch/{i}", focus=f"Report{(i + 1) % 20}Detail")
+                    wrong = explain(
+                        reader,
+                        cfg,
+                        TraceQuery(f"/batch/{i}", focus=f"Report{(i + 1) % 20}Detail"),
+                    )
                     assert "Choose one reachable" in wrong and "row" not in wrong
                     assert "No source root" in explain(reader, cfg, f"/other/batch/{i}")
                     probes += 2
@@ -1142,7 +1146,7 @@ def test_phrase_cutoff_breaks_ties_by_name_and_ignores_path_hits(
     )
     with closing(db.connect(tmp_path / "state.db")) as conn:
         sync_repos(conn, cfg.repos)
-        out = explain(conn, cfg, phrase, kind="phrase")
+        out = explain(conn, cfg, TraceQuery(phrase, kind="phrase"))
     leads = [line.rpartition("#")[2] for line in out.splitlines() if line.startswith("Unmapped lead")]
     assert leads == names[:5]
     assert ("Gap: partial: additional search hits omitted" in out) == (count > 100)
@@ -1172,13 +1176,13 @@ def test_phrase_search_bounded_queries_and_variant_controls(tmp_path: Path) -> N
 
         conn.set_trace_callback(trace_sql)
         try:
-            broad = explain(conn, cfg, "view leaf", kind="phrase")
+            broad = explain(conn, cfg, TraceQuery("view leaf", kind="phrase"))
         finally:
             conn.set_trace_callback(None)
         assert "Choose a Page or definition." in broad and "/leaf/" in broad
         # Batched reverse walk avoids per-candidate SQLite fan-out (~20 queries instead of 150+).
         assert queries <= 45
-        variant_lead = explain(conn, cfg, "save order", kind="phrase")
+        variant_lead = explain(conn, cfg, TraceQuery("save order", kind="phrase"))
         assert "/orders Intent Locator, effects unknown" in variant_lead
 
 
@@ -1193,7 +1197,7 @@ def test_focused_trace_reads_constraints_once_per_definition(tmp_path: Path) -> 
         )
         statements: list[str] = []
         conn.set_trace_callback(statements.append)
-        reply = explain(conn, cfg, "/signals", focus="SidePanel")
+        reply = explain(conn, cfg, TraceQuery("/signals", focus="SidePanel"))
         assert "Signals checks !canRead (web:Signals.tsx:9)" in reply
         assert "SidePanel checks response.key === selected.key (web:Panel.tsx:2)" in reply
         queries = [sql for sql in statements if "e.kind='guard'" in sql]

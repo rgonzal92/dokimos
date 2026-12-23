@@ -8,6 +8,7 @@ from typing import Literal
 import pytest
 
 from dokimos.codemap.sync import sync_repos
+from dokimos.codemap.trace import TraceQuery
 from dokimos.codemap.ts import Projects
 from dokimos.core.config import load_config
 from dokimos.store import codemap_store as store
@@ -85,7 +86,7 @@ def test_upgrade_and_aliases(tmp_path: Path) -> None:
             return sync_repos(conn, cfg.repos)
 
         def ask() -> str:
-            return explain(conn, cfg, "/orders", focus="Leaf")
+            return explain(conn, cfg, TraceQuery("/orders", focus="Leaf"))
 
         first = sync()
         assert first.unresolved == 0
@@ -154,7 +155,7 @@ def test_exact_imports(tmp_path: Path, line: str, local: bool) -> None:
     )
     with closing(db.connect(tmp_path / "map.db")) as conn:
         assert sync_repos(conn, cfg.repos).unresolved == 0
-        assert "Component Leaf" in explain(conn, cfg, "/orders", focus="Leaf")
+        assert "Component Leaf" in explain(conn, cfg, TraceQuery("/orders", focus="Leaf"))
         assert compute_impact(conn, cfg, "Leaf").pages[0].route_pattern == "/orders"
 
 
@@ -419,7 +420,7 @@ def test_continuation_limits(tmp_path: Path) -> None:
             cursor = None
             seen: list[str] = []
             for _ in range(20):
-                page = explain(conn, cfg, target, kind=kind, cursor=cursor)
+                page = explain(conn, cfg, TraceQuery(target, kind=kind, cursor=cursor))
                 assert len(page.encode()) <= cap, (short, count, len(page.encode()), page)
                 seen.extend(re.findall(pattern, page))
                 match = re.search(r"--gaps (\S+)", page)
@@ -480,7 +481,7 @@ def test_git_generated_eligibility(tmp_path: Path) -> None:
         assert sync_repos(conn, cfg.repos).files == initial.files - 1
         fixture_git(web, "add", "-f", str(generated.relative_to(web)))
         assert sync_repos(conn, cfg.repos).files == initial.files
-        assert "No mapped render" not in explain(conn, cfg, "Order Fragment", kind="phrase")
+        assert "No mapped render" not in explain(conn, cfg, TraceQuery("Order Fragment", kind="phrase"))
 
 
 def test_source_summary(tmp_path: Path) -> None:
@@ -562,7 +563,7 @@ def test_static_barrel_spelling(tmp_path: Path, specifier: str) -> None:
     )
     with closing(db.connect(tmp_path / "state.db")) as conn:
         assert sync_repos(conn, cfg.repos).unresolved == 0
-        assert "Component Leaf" in explain(conn, cfg, "/leaf", focus="Leaf")
+        assert "Component Leaf" in explain(conn, cfg, TraceQuery("/leaf", focus="Leaf"))
         assert compute_impact(conn, cfg, "Leaf").pages
 
 
@@ -585,9 +586,9 @@ const routes=<><Route path='/guard' element={{<Main/>}}/><Route path='/plain' el
         )
         with closing(db.connect(tmp_path / "state.db")) as conn:
             sync_repos(conn, cfg.repos)
-            out = explain(conn, cfg, "/guard", focus="Inner")
+            out = explain(conn, cfg, TraceQuery("/guard", focus="Inner"))
             assert "permission unverified at web:Page.tsx:2" in out and "if ready" in out, out
-            assert "wrapped component" not in explain(conn, cfg, "/plain", focus="Inner")
+            assert "wrapped component" not in explain(conn, cfg, TraceQuery("/plain", focus="Inner"))
             conn.execute("UPDATE code_nodes SET attrs=? WHERE name='Inner'", ("x" * 65537,))
             assert "oversized" in explain(conn, cfg, "/guard")
             sync_repos(conn, cfg.repos, full=True)
@@ -637,7 +638,7 @@ export const B=gql`fragment B on Order{status}`""",
                         "Candidate fragment B",
                     ):
                         assert fact in out, out
-                    assert "Focus" in explain(conn, cfg, "/orders", focus="B")
+                    assert "Focus" in explain(conn, cfg, TraceQuery("/orders", focus="B"))
         write(web, "docs.ts", "export const Doc=gql`query Orders{orders{id}} ${Missing}`")
         sync_repos(conn, cfg.repos)
         assert "unresolved fragment interpolation" in explain(conn, cfg, "/orders")
@@ -756,7 +757,7 @@ function Main(){{return React.createElement(View)}}
 const routes=[{{path:'/shortcut',element:<Main/>}},{{path:'/lazy',element:<Lazy/>}}]""",
             )
             sync_repos(conn, cfg.repos)
-            out = explain(conn, cfg, "/lazy", focus="Leaf")
+            out = explain(conn, cfg, TraceQuery("/lazy", focus="Leaf"))
             assert "wrapped component, permission unverified at [withheld]" in out, out
             assert "123456" not in out and "PasswordReset" not in out and "[withheld] at" not in out, out
             assert "/shortcut [tentative: wrapped" in command(tmp_path, "context", "Leaf")
@@ -787,7 +788,7 @@ const r=<Route path='/one' element={<Main/>}/>""",
         )
         sync_repos(conn, cfg.repos)
         assert "Main calls useQuery" in explain(conn, cfg, "/one")
-        assert "Main calls useQuery" not in explain(conn, cfg, "/one", focus="Leaf")
+        assert "Main calls useQuery" not in explain(conn, cfg, TraceQuery("/one", focus="Leaf"))
 
 
 def test_mapped_star_and_type_barrel(tmp_path: Path) -> None:

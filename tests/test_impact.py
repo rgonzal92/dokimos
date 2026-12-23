@@ -13,6 +13,7 @@ import msgspec
 import pytest
 
 from dokimos.codemap.sync import sync_repos
+from dokimos.codemap.trace import TraceQuery
 from dokimos.store import codemap_store, db
 from dokimos.store.codemap_store import compute_impact
 from dokimos.surface.context_packet import saved_context
@@ -1098,15 +1099,15 @@ function Screen(){{
 }}""")
     with closing(db.connect(tmp_path / "state.db")) as conn:
         sync_repos(conn, cfg.repos)
-        text = explain(conn, cfg, "readLimit", kind="phrase")
+        text = explain(conn, cfg, TraceQuery("readLimit", kind="phrase"))
         assert "web:Reader.tsx#readLimit" in text
         assert {s.split()[0] for s in text.splitlines() if s.startswith("/")} == {
             f"/list{i}" for i in range(12)
         }
         assert len(text.encode()) <= 1200
-        writer = explain(conn, cfg, "saveLimit", kind="phrase")
+        writer = explain(conn, cfg, TraceQuery("saveLimit", kind="phrase"))
         assert "/ignore" in writer and "/list" not in writer
-        helper = explain(conn, cfg, "useRows", kind="phrase")
+        helper = explain(conn, cfg, TraceQuery("useRows", kind="phrase"))
         assert {s.split()[0] for s in helper.splitlines() if s.startswith("/")} == {
             f"/list{i}" for i in range(12)
         }

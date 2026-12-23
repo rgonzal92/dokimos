@@ -20,8 +20,8 @@ are already checked automatically, so they are not repeated here:
   file, the quick checks before an agent finishes, and your approval before any
   `*_LIMIT` or `*_BUDGET` in `tests/` goes up.
 - Small code: functions of at most 40 code lines, 10 branches and 6 parameters,
-  and modules of at most 500 lines (`tests/size_budget.py`). Larger code from
-  before the check is frozen in `tests/size_baseline.json`.
+  and modules of at most 500 lines (`tests/size_budget.py`). The list of
+  frozen exceptions, `tests/size_baseline.json`, is empty.
 - No dead code (vulture), in `tests/test_core_and_budgets.py`.
 - Every test checks something: no test without an assertion, with only
   `is not None` or `isinstance` checks, or with only mock-call checks
@@ -162,10 +162,3 @@ decision.
       notice the change and stop.
     - Examples: the cancellation cases in `tests/test_execute_batch.py` and the
       two-connection case in `tests/test_codemap_sync.py`.
-
-## Known drift
-
-Code written before these standards that breaks them, to fix in later work:
-
-- Every entry in `tests/size_baseline.json` is over a size limit (rule 6).
-  Shrink an entry when you touch it.

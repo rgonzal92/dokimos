@@ -15,7 +15,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from dokimos.codemap.sync import SyncResult, sync_repos
-from dokimos.codemap.trace import explain
+from dokimos.codemap.trace import TraceQuery, explain
 from dokimos.core.config import load_config
 from dokimos.core.models import Locator
 from dokimos.store import db, navigation
@@ -195,9 +195,11 @@ def benchmark(app: Path, args: argparse.Namespace) -> None:
                 answer = explain(
                     reader,
                     cfg,
-                    question if phrase else "/items",
-                    kind="phrase" if phrase else "route",
-                    focus=None if phrase else focus,
+                    TraceQuery(
+                        question if phrase else "/items",
+                        kind="phrase" if phrase else "route",
+                        focus=None if phrase else focus,
+                    ),
                 )
             assert "selected.label" in answer and "flags.showPanel" in answer and "button.onClick" in answer
             assert "partial:" not in answer, answer
@@ -226,7 +228,9 @@ def benchmark(app: Path, args: argparse.Namespace) -> None:
     def ask(phrase: bool = True) -> str:
         with db.snapshot(path) as reader:
             output = explain(
-                reader, cfg, QUESTION if phrase else "/signals", kind="phrase" if phrase else "route"
+                reader,
+                cfg,
+                TraceQuery(QUESTION if phrase else "/signals", kind="phrase" if phrase else "route"),
             )
             assert (
                 "Focus web:Panel.tsx" if phrase else "Saved /signals"
