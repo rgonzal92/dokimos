@@ -68,3 +68,11 @@ individual module, function and tool definition limits remain unchanged.
 At 21,856 production lines, the previous limit left 144 lines. Protecting
 browser actions after an entry moved a record was estimated to add 305
 lines. The user approved 22,500 lines for this work.
+
+## Raise the production limit to 30,000 lines
+
+At 22,342 production lines, the previous limit left 158 lines. The user
+approved a 30,000-line limit for test-generation architecture work
+(obligation inventory, persistent Coverage Ledger, Playwright assertion
+indexing and targeted extraction). The individual module, function and
+tool definition limits remain unchanged.
