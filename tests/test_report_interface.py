@@ -35,7 +35,6 @@ from dokimos.core.report import (
     record_group,
     verifies_fix,
 )
-from dokimos.core.report._journal import journal as open_journal
 from recorded_checks import COUNTS, PNG, run_check
 
 SITE = "https://app.example.test"
@@ -346,7 +345,7 @@ def test_a_torn_pair_never_counts_as_a_recorded_decision(env: ReportEnv, kept: s
     assert journal(env).read_bytes() == whole[:cut]
 
 
-def test_a_write_that_stops_inside_a_pair_leaves_no_decision(env: ReportEnv) -> None:
+def test_a_failed_group_save_refuses_the_next_append(env: ReportEnv) -> None:
     record_event("trial", start(), env=env)
     limits = resource.getrlimit(resource.RLIMIT_FSIZE)
     resource.setrlimit(resource.RLIMIT_FSIZE, (journal(env).stat().st_size + 400, limits[1]))
@@ -355,28 +354,12 @@ def test_a_write_that_stops_inside_a_pair_leaves_no_decision(env: ReportEnv) -> 
             record_group("trial", pair(), env=env)
     finally:
         resource.setrlimit(resource.RLIMIT_FSIZE, limits)
+    fragment = journal(env).read_bytes()
+    with pytest.raises(SettingsError, match="Invalid saved entry #2"):
+        record_event("trial", decision(), env=env)
+    assert journal(env).read_bytes() == fragment
     view = read_report("trial", env=env)
     assert view.interrupted and "Open the order" not in view.text
-
-
-def test_a_failed_group_save_refuses_another_append_in_the_same_session(env: ReportEnv) -> None:
-    record_event("trial", start(), env=env)
-    path = journal(env)
-    opening = path.read_bytes()
-    issued = msgspec.structs.replace(REQUEST, batch=env.batch_id("trial"), build=env.build())
-    limits = resource.getrlimit(resource.RLIMIT_FSIZE)
-    with open_journal("trial", env) as session:
-        resource.setrlimit(resource.RLIMIT_FSIZE, (len(opening) + 5, limits[1]))
-        try:
-            with pytest.raises(OSError, match="^$"):
-                session.append_group([decision(), issued])
-        finally:
-            resource.setrlimit(resource.RLIMIT_FSIZE, limits)
-        fragment = path.read_bytes()
-        assert fragment.startswith(opening) and len(fragment) == len(opening) + 5
-        with pytest.raises(OSError, match="An earlier entry may be incomplete"):
-            session.append(decision())
-    assert path.read_bytes() == fragment and read_report("trial", env=env).interrupted
 
 
 def test_a_pair_waits_for_another_writer(env: ReportEnv) -> None:
