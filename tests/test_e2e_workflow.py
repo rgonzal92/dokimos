@@ -1,5 +1,6 @@
 """TEST-014 and TEST-015. Verify the plugin contract and replay real browser actions."""
 
+import json
 import re
 import shlex
 import tomllib
@@ -440,3 +441,218 @@ def test_ledger_example_fields() -> None:
     guide = (ROOT / "skills/run/ledger.md").read_text()
     cases = " ".join(guide.split("- **cases**", 1)[1].split("- **dispositions**", 1)[0].split())
     assert '"shared":["setting-id"]' in cases and '"fix_components":["web"]' in cases
+
+
+@pytest.mark.asyncio
+async def test_report_examples_open_then_check_the_visible_frame(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+
+    from dokimos.surface.cli import main
+    from test_report import record
+
+    guide = Path("skills/run/report.md").read_text()
+    examples = [json.loads(raw) for raw in re.findall(r"```json\n(.*?)\n```", guide, re.S)]
+    events = {e.get("rule", e.get("kind")): e for e in examples if "kind" in e}
+    known, opening, scoped, negative = [json.dumps(e) for e in examples if "steps" in e]
+    assert [s["op"] for s in json.loads(known)["steps"]] == ["goto", "wait", "check"]
+
+    def issue(rule: str) -> str:
+        decision = events[rule]
+        assert record(decision) == 0
+        capsys.readouterr()
+        assert record(events["batch"] | {"case": decision["case"], "attempt": decision["attempt"]}) == 0
+        batch = capsys.readouterr().out.strip()
+        assert batch.endswith(".trial")
+        return batch
+
+    monkeypatch.chdir(tmp_path)
+    async with launch(tmp_path) as client:
+        await client.tool("browser_snapshot", info_only=True)
+        assert record(events["start"]) == 0
+        await client.tool("browser_reset", reload_auth=False)
+        first = issue("Prerequisite")
+        goto = json.loads(opening.replace("BATCH_ID", first))
+        assert [s["op"] for s in goto["steps"]] == ["goto"]
+        result = json.loads(await client.tool("browser_act", **goto))
+        assert "button Submit" in result["snapshot"]
+        filtered = await client.tool("browser_snapshot", find="Submit")
+        tree = await client.tool("browser_snapshot")
+        frame = re.search(r"\b(f\d+) iframe", tree)
+        assert frame and "button Submit" in filtered and snapshot_id_of(filtered) != snapshot_id_of(tree)
+        for example, rule in ((negative, "Suggestion"), (scoped, "Current")):
+            check = json.loads(
+                example.replace("FRAME", frame[1])
+                .replace("SNAPSHOT_ID", snapshot_id_of(tree))
+                .replace("BATCH_ID", issue(rule))
+            )
+            assert check["run_id"] != goto["run_id"]
+            result = json.loads(await client.tool("browser_act", **check))
+            assert result["ok"] and result["steps_completed"] == 2 and result["screenshot_path"]
+            if rule == "Current":
+                assert record(events["assessment"] | {"batch": check["run_id"]}) == 0
+        assert main(argv=["report", "trial"]) == 0
+        report = capsys.readouterr().out
+        assert "## C1 PASS CHECK BEHAVIOR" in report and "User this run" in report
+        assert "## C2 BLOCKED REPRODUCE" in report and "## C3 BLOCKED UNCONFIRMED" in report
+        assert "Ticket verdict BLOCKED" in report and "What is the goal for C3?" in report
+
+
+@pytest.mark.asyncio
+async def test_framed_selection_after_read_only_recovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+
+    from test_report import issue, record, start
+
+    guide = Path("skills/run/report.md").read_text()
+    selection = re.search(r'`(\{[^\n`]+"op":"select"[^\n`]+\})`', guide)
+    assert selection
+    monkeypatch.chdir(tmp_path)
+    async with launch(tmp_path) as client:
+        await client.tool("browser_reset", reload_auth=False)
+        fixture = """() => {document.body.innerHTML =
+          `<iframe srcdoc="<select id='time' onchange='parent.changes++'>
+          <option>A</option><option>B</option></select>"></iframe>`; window.changes=0}"""
+        await client.tool(
+            "browser_act", steps=[{"op": "goto", "target": "/items"}, {"op": "eval", "value": fixture}]
+        )
+        assert record(start()) == 0
+
+        async def current_frame() -> tuple[str, str]:
+            tree = await client.tool("browser_snapshot")
+            match = re.search(r"\b(f\d+) iframe", tree)
+            assert match
+            return snapshot_id_of(tree), match[1]
+
+        _, frame = await current_frame()
+        steps = [{"op": "wait", "target": "css:#time", "scope": frame}]
+        rejected = await client.tool("browser_act", error=True, steps=steps, run_id=issue(capsys))
+        assert "snapshot_id" in rejected
+        sid, frame = await current_frame()
+        steps[0]["scope"] = frame
+        result = await client.tool(
+            "browser_act", steps=steps, snapshot_id=sid, run_id=issue(capsys, attempt=2)
+        )
+        assert json.loads(result)["ok"]
+        request = selection[1].replace("FRAME", frame).replace("SNAPSHOT_ID", sid)
+        request = request.replace("BATCH_ID", issue(capsys, attempt=3))
+        assert json.loads(await client.tool("browser_act", **json.loads(request)))["ok"]
+        count = await client.tool(
+            "browser_act", steps=[{"op": "eval", "value": "window.changes"}], run_id=issue(capsys, attempt=4)
+        )
+        assert json.loads(count)["eval_results"] == ["<untrusted_evidence>\n1\n</untrusted_evidence>"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("other_table", ["", "<table><tr><td>Other totals</td></tr></table>"])
+@pytest.mark.parametrize("clear_search", [False, True])
+async def test_report_example_checks_the_cell_and_filter_independently(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    clear_search: bool,
+    other_table: str,
+) -> None:
+
+    from test_report import issue, record, start
+
+    guide = Path("skills/run/report.md").read_text()
+    examples = [json.loads(s) for s in re.findall(r"`(\{[^\n`]+\})`", guide)]
+    click = next(e for e in examples if e.get("steps", [{}])[0].get("op") == "click")
+    retained = next(e for e in examples if e.get("value") == "retained")
+    row = next(e for e in examples if e.get("value") == "count=1")
+    monkeypatch.chdir(tmp_path)
+    async with launch(tmp_path) as client:
+        await client.tool("browser_reset", reload_auth=False)
+        fixture = """() => { document.body.innerHTML = `
+            OTHER_TABLE
+            <input type="search" aria-label="Search">
+            <button onclick="this.nextElementSibling.hidden=false; CLEAR">Show list</button>
+            <table id="results" hidden><tr><th><button>Details</button></th><td>Open</td></tr></table>
+            <aside>Open</aside>
+            <style>tr{position:relative} th button::after{content:"";position:absolute;inset:0}</style>` }"""
+        fixture = fixture.replace("OTHER_TABLE", other_table)
+        fixture = fixture.replace("CLEAR", "this.previousElementSibling.value=''" if clear_search else "")
+        await client.tool(
+            "browser_act", steps=[{"op": "goto", "target": "/items"}, {"op": "eval", "value": fixture}]
+        )
+        assert record(start()) == 0
+        filled = await client.tool(
+            "browser_act",
+            run_id=issue(capsys),
+            steps=[{"op": "fill", "target": "role:searchbox:Search", "value": "Open"}],
+            snapshot=True,
+        )
+        tree = json.loads(filled)["snapshot"]
+        button = re.search(r"(e\d+) button Show list", tree)
+        assert button
+        batch = dict(kind="batch", case="C0", attempt=1, revision="abc", record="item1")
+        assert record(batch) == 0
+        request = json.loads(
+            json.dumps(click)
+            .replace("REF", button[1])
+            .replace("SNAPSHOT_ID", snapshot_id_of(tree))
+            .replace("BATCH_ID", capsys.readouterr().out.strip())
+        )
+        changed = await client.tool("browser_act", **request)
+        assert "cell Open" in json.loads(changed)["snapshot"]
+        assert record(batch) == 0
+        target = re.search(r"`(role:cell:[^`]+)`", guide)
+        assert target
+        checked = await client.tool(
+            "browser_act",
+            error=clear_search,
+            run_id=capsys.readouterr().out.strip(),
+            screenshot=True,
+            steps=[
+                {"op": "check", "target": "text:Open", "value": "count=2"},
+                retained,
+                {"op": "check", "target": target[1], "value": "visible"},
+                row,
+            ],
+        )
+        result = json.loads(checked)
+        assert result["screenshot_path"]
+        assert result["ok"] is not clear_search
+        if clear_search:
+            assert result["error"] == "UI check failed (retained)."
+
+
+def test_protected_guide_keeps_visit_markers_off_the_decision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+
+    from dokimos.core.models import MacroStep
+    from dokimos.core.report import Batch, Decision
+    from test_prerequisites import DECISION, LIVE
+    from test_report import record
+    from test_verified import scope
+
+    guide = Path("skills/run/protected.md").read_text()
+    decision, batch, steps, group = re.findall(r"```json\n(.+?)\n```", guide, re.DOTALL)
+    opening = msgspec.json.decode(decision, type=Decision)
+    visit = msgspec.json.decode(batch, type=Batch).visit
+    assert opening.rule == "Prerequisite" and opening.live is None
+    assert visit and visit.live.release
+    path = visit.live.route.replace(":id", str(visit.number))
+    assert opening.expected == "Open " + path
+    assert msgspec.json.decode(steps, type=list[MacroStep]) == [
+        MacroStep("goto", path),
+        MacroStep("wait", "css:" + visit.live.ready[0]),
+        MacroStep("check", "css:" + visit.selector, f"text={visit.number}"),
+    ]
+    monkeypatch.chdir(tmp_path)
+    Path(".dokimos").mkdir(mode=0o700)
+    Path(".dokimos/config.toml").write_text('[app]\nbase_url="https://example.test"\n')
+    start = scope()
+    cases = start["cases"]
+    assert isinstance(cases, list)
+    rules = ["AC1", "Paid", "Save available"]
+    start["criteria"] = rules
+    for case, rule in zip(cases, rules, strict=True):
+        case["criteria"] = [rule]
+    assert record(start) == 0
+    live = dict(LIVE, frame_origin="", release=["#build", "abc"])
+    assert record(DECISION | dict(case="C1", source="User this run", expected="Paid", live=live)) == 0
+    assert record(msgspec.json.decode(group)) == 0
