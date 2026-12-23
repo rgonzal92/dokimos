@@ -119,14 +119,14 @@ _MOVE = r"""async (el, [value, planning]) => {
 
 
 @asynccontextmanager
-async def _filled(target: Locator | ElementHandle, value: str) -> AsyncIterator[ElementHandle]:
+async def _filled(target: Locator | ElementHandle, value: str, wait: float) -> AsyncIterator[ElementHandle]:
     """A pinned field follows an entry. Check and fill it before a picker can take focus."""
     if isinstance(target, Locator):
-        async with disposed(await target.element_handle(timeout=4000)) as element:
+        async with disposed(await target.element_handle(timeout=wait * 1000)) as element:
             await element.fill(value)
             yield element
         return
-    async with asyncio.timeout(4):
+    async with asyncio.timeout(wait):
         result = await target.evaluate(_MOVE, [value, False])
     if result == "rejected":
         raise ValueError(_REJECTED)
@@ -310,9 +310,11 @@ class FieldTracker:
         page: Page,
         load_rule: Callable[[], FieldRule | None],
         watch_frame: Callable[[Frame], Awaitable[None]],
+        wait_seconds: float = 4.0,
         has_beforeinput: Callable[[ElementHandle], Awaitable[bool]] = _listens,
     ) -> None:
         self._page, self._load_rule = page, load_rule
+        self._wait_seconds = wait_seconds
         self._watch_frame, self._has_beforeinput = watch_frame, has_beforeinput
         self._run: str | None = None
         self._fills: list[tuple[Frame, JSHandle]] = []
@@ -335,7 +337,7 @@ class FieldTracker:
                 raise ValueError(_REJECTED)
 
     async def fill(self, target: Locator | ElementHandle, value: str) -> None:
-        async with _filled(target, value) as element:
+        async with _filled(target, value, self._wait_seconds) as element:
             if private(value) or mask(value) != value or len(value) > 1000:
                 self.reset()
                 return

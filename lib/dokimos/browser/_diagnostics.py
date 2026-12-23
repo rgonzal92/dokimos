@@ -4,6 +4,7 @@ import re
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
+from itertools import groupby
 from typing import NamedTuple
 from urllib.parse import urlsplit
 
@@ -21,6 +22,11 @@ _UNSAFE = re.compile(r"""(?ix)
 |\S*[=?:%/\\@]\S*|[\w-]{24,}|\b\w*\d\w*\b
 |"[^"]*"|'[^']*'|\x60[^\x60]*\x60
 """)
+_CONSOLE_WORDS = frozenset(
+    "at blocked connection denied deprecated error expected failed for found from invalid load memory "
+    "missing network not null of origin refused request resource response retry script startup timeout "
+    "to unavailable unsupported warning".split()
+)
 
 
 def activity_summary(counts: Mapping[str, int]) -> str:
@@ -47,6 +53,11 @@ def _message(text: str) -> str:
     ):
         return "[withheld]"
     return _UNSAFE.sub("[withheld]", " ".join(text.split()))[:200]
+
+
+def _console_preview(text: str) -> str:
+    words = (word if word in _CONSOLE_WORDS else "[withheld]" for word in _message(text).lower().split())
+    return " ".join(word for word, _ in groupby(words))[:200]
 
 
 def _label(value: str) -> str:
@@ -126,23 +137,26 @@ class Diagnostics:
         self.rows: list[Detail] = []
         self.dropped = self.size = 0
 
-    def _add(self, kind: str, at: int, phase: str, **fields: str | int) -> None:
+    def _add(self, kind: str, at: int, phase: str, **fields: str | int) -> Detail:
         row: Detail = dict(kind=kind, at_ms=at, phase=phase, **fields)
         if kind.startswith("unassigned_"):
             row["window_start_ms"] = self.since
         self._keep(row)
+        return row
 
     def page_error(self, kind: str, at: int, phase: str, error: Error) -> None:
         self._add(kind, at, phase, name=_label(error.name or "Error"), message=_message(error.message))
 
-    def console(self, kind: str, at: int, phase: str, msg: ConsoleMessage) -> None:
-        self._add(
+    def console(self, kind: str, at: int, phase: str, msg: ConsoleMessage, grant: str) -> Detail:
+        extra = {"grant": grant} if grant else {}
+        return self._add(
             kind,
             at,
             phase,
             type=msg.type,
-            message=_message(msg.text),
+            message=_console_preview(msg.text),
             file=_filename(msg.location.get("url", "")),
+            **extra,
         )
 
     def _keep(self, row: Detail) -> None:
@@ -152,7 +166,7 @@ class Diagnostics:
             self.dropped += 1
             if kind.endswith(("graphql", "http")):
                 for i, old in enumerate(self.rows):
-                    if old["kind"] != "console":
+                    if old["kind"] not in ("console", "notice"):
                         continue
                     replacement = size - len(msgspec.json.encode(old)) - 1
                     if replacement <= _ROW_BUDGET:

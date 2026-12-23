@@ -286,3 +286,26 @@ A correction cites an earlier entry by number, so it is always recorded alone.
 
 Single entries keep their exact bytes, and older journals read as before. An
 older Dokimos refuses a journal that holds a group instead of misreading it.
+
+## Amendment on Approved Startup Notices (2026-12-23)
+
+Users may personally approve a known startup notice across runs by adding its
+digest to owner-only `console.allow` (0600) in personal storage (ADR-0006).
+Dokimos reads the file without following links. Missing or unsafe files
+approve nothing, and the Guard asks before any change to an approval file.
+
+Only an application document loaded by an explicit `goto` can contribute an
+Approved Startup Notice. A batch that starts with another operation or moves
+past navigation and its wait or check steps cannot approve later errors.
+Sign-in, another application, and background console activity remain
+unapproved. The browser owner hashes the page and logging origins, the
+script URL without its query or fragment, and the complete console text with
+its argument boundaries. A truncated or ambiguous message cannot be approved.
+Only a redacted preview and digest enter the journal.
+
+Exact matches are recorded as Notes. Other console errors and every other
+activity kind retain their existing rules. The report shows redacted previews
+and a digest-only command for eligible, unresolved notices. The user can
+inspect the original notice privately in the browser before running that
+command. An approval applies to later observations only. The existing
+per-run user review remains available for eligible Prerequisite activity.

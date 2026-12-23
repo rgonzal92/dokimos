@@ -13,6 +13,8 @@ from weakref import WeakSet
 from playwright import async_api as pw
 
 from dokimos.browser import _diagnostics as diag
+from dokimos.browser._navigation import watch_blob
+from dokimos.browser._notices import StartupNotices
 from dokimos.core.config import App
 from dokimos.core.sanitize import fence
 
@@ -28,11 +30,12 @@ class Monitor:
         testing: bool = False,
         clock: Callable[[], float] = time.time,
         monotonic: Callable[[], float] = time.monotonic,
+        settle_seconds: float = 2.0,
     ):
         self.app, self._page = app, page
         self._phase, self._expiry, self._pending_401 = IDLE, "", ""
         self._verify_401 = testing
-        self._clock, self._now = clock, monotonic
+        self._clock, self._now, self._settle_seconds = clock, monotonic, settle_seconds
         self.stopped = self._closed = self._popup_pending = False
         self._errors: deque[str] = deque(maxlen=30)
         self._pending: set[pw.Request] = set()
@@ -51,6 +54,7 @@ class Monitor:
         self._changed = asyncio.Event()
         self._watched_context: pw.BrowserContext | None = None
         self._windows: pw.CDPSession | None = None
+        self._notices = StartupNotices(page, app, self._approve_notice)
         self._listeners: list[tuple[Any, Any]] = [
             ("console", self._console),
             ("dialog", self._dialog),
@@ -63,7 +67,7 @@ class Monitor:
         if testing:
             self._listeners.append(("popup", self._popup))
             self._listeners.append(("download", lambda _: self._report("download")))
-            self._listeners.append(("framenavigated", self._navigation))
+            self._listeners.extend([("framenavigated", self._navigation), *self._notices.listeners])
             self._listen(page.context)
             self.stopped = len(page.context.pages) > 1
         for event, handler in self._listeners:
@@ -91,8 +95,10 @@ class Monitor:
         finally:
             self._phase = IDLE
 
-    def advance(self, name: str) -> None:
+    def advance(self, name: str, op: str = "") -> None:
         self._phase = name
+        if op:
+            self._notices.step(op)
 
     def take_diagnostics(self) -> diag.Diagnostics:
         taken, self._details = self._details, diag.Diagnostics()
@@ -162,6 +168,7 @@ class Monitor:
         self._executing = True
         try:
             result = await action()
+            await self._notices.finish()
         finally:
             drained = self.drain()
         return result, drained
@@ -197,20 +204,7 @@ class Monitor:
         self.stopped = True
         self._changed.set()
         self._report("popup")
-
-        def detach(_: pw.Page) -> None:
-            child.remove_listener("framenavigated", observe)
-            child.remove_listener("close", detach)
-
-        def observe(frame: pw.Frame) -> None:
-            if frame is child.main_frame and frame.url.startswith("blob:"):
-                detach(child)
-                self._report("popup_blob_seen")
-
-        # An immediate blob can already be loaded. A blank popup can navigate after the reply.
-        child.on("framenavigated", observe)
-        child.on("close", detach)
-        observe(child.main_frame)
+        watch_blob(child, lambda: self._report("popup_blob_seen"))
 
     def take_documents(self) -> dict[str, int]:
         keys = ("unassigned_popup", "unassigned_download", "unassigned_popup_blob_seen")
@@ -264,17 +258,26 @@ class Monitor:
             kind = "unassigned_" + kind
         self._details.network(request, int(self._clock() * 1000), state, kind, reason, detail)
 
-    def _console(self, message: pw.ConsoleMessage) -> None:
+    def _console(self, msg: pw.ConsoleMessage) -> None:
         # Chrome also logs HTTP failures, including ignored ones, without a URL.
-        if message.type == "error" and not message.text.startswith("Failed to load resource:"):
+        if msg.type == "error" and (msg.args or not msg.text.startswith("Failed to load resource:")):
             self._report("console", "console.error")
             if self._collect(self._page.url):
-                self._details.console(
-                    "console" if self._executing else "unassigned_console",
-                    int(message.timestamp),
-                    self._label(),
-                    message,
-                )
+                grant = self._notices.identify(msg) if self._executing else ""
+                kind = "console" if self._executing else "unassigned_console"
+                row = self._details.console(kind, int(msg.timestamp), self._label(), msg, grant)
+                if grant:
+                    self._notices.check(msg, row)
+
+    def _approve_notice(self, row: diag.Detail) -> None:
+        self._counts["console"] -= 1
+        self._report("approved_notice")
+        row["kind"] = "notice"
+        console = fence("console.error", 3, 300)
+        with suppress(ValueError):
+            self._errors.remove(console)
+        if self._counts["console"] and console not in self._errors:
+            self._errors.append(console)
 
     def _child_document(self, request: pw.Request) -> bool:
         if request.resource_type != "document" or not self.app.allowed(request.url):
@@ -430,7 +433,7 @@ class Monitor:
 
     async def settle(self) -> None:
         start = self._now()
-        deadline = start + 2.0
+        deadline = start + self._settle_seconds
         while True:
             now = self._now()
             remaining = deadline - now
@@ -467,6 +470,7 @@ class Monitor:
         if self._documents or self._loading_frames:
             self._counts["frame_load_incomplete"] = 1
         self._executing = False
+        self._notices.drain()
         self._loading_frames.clear()
         self._documents.clear()
         self._opening = self._loading_phase = False

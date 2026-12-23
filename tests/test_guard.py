@@ -366,7 +366,7 @@ def test_reason_names_the_deciding_rule(
     assert (response["permissionDecision"], response["permissionDecisionReason"]) == (decision, reason)
 
 
-@pytest.mark.parametrize("name", ["counted", "jira", "knowledge", "effects", "example"])
+@pytest.mark.parametrize("name", ["counted", "jira", "knowledge", "effects", "console", "example"])
 def test_approval_file(
     name: str,
     tmp_path: Path,
