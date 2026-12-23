@@ -161,16 +161,16 @@ def _git_gaps(gaps: list[tuple[str, str]], size: int = SECTIONS[1][1]) -> list[s
 def _keywords(ticket: Ticket) -> TicketTerms:
     """Keep literal names and phrases separate from the ranked file search and from ordinary words."""
     text = mask("\n".join((ticket.summary, ticket.criteria, ticket.description)))
-    named = re.findall(r"""["“‘'`]([\w -]{1,80})["”’'`]""", text)
-    named += re.findall(r"\b(?:and|or)\s+([A-Z]\w*)", text)
     routes = re.compile(r"(?<![\w:/])/(?!/)[\w:/-]+")
-    named += routes.findall(text)
+    named = routes.findall(text)
+    named += re.findall(r"""["“‘'`]([\w -]{1,80})["”’'`]""", text)
+    named += re.findall(r"\b(?:and|or)\s+([A-Z]\w*)", text)
     text = routes.sub(" ", text)
     named += re.findall(r"\b[A-Z]\w+(?: [a-z]\w+){1,4}", text)
     words = [w for w in re.findall(r"[a-zA-Z]\w{2,}", text) if w.lower() not in STOPWORDS]
     terms = dict.fromkeys(w.lower() for w in words[:400])
     query = " OR ".join(f'"{w}"' for w in terms)
-    return TicketTerms(query, tuple(dict.fromkeys(named[:100])), tuple(terms))
+    return TicketTerms(query, tuple(dict.fromkeys(named))[:100], tuple(terms))
 
 
 class _MapState(NamedTuple):

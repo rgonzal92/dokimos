@@ -7,10 +7,12 @@ from collections.abc import Iterable, Mapping
 import msgspec
 
 from dokimos.core.models import Symbol
+from dokimos.core.sanitize import shown
 from dokimos.store.codemap_store import _base
 from dokimos.store.codemap_store import _impact_edges as edges
 from dokimos.store.codemap_store._impact_match import Definition, LinkFacts, Matches, Summaries
 from dokimos.store.codemap_store._pages import ImpactedPage, Rank, Window
+from dokimos.store.navigation import SAVED_PAGE_WITHOUT_ROOT
 
 _WIDE_LIMIT = 1000
 _DIRECT_MAX_HOPS = 16
@@ -100,11 +102,16 @@ class SearchState:
             )
             for p in self.chosen
         )
+        gaps = tuple(
+            f"Gap: {shown(p['route_pattern'])}. {SAVED_PAGE_WITHOUT_ROOT}"
+            for p in self.chosen
+            if p["node_id"] is None
+        )
         return ImpactSearch(
             pages=pages,
             page_nodes=tuple(p["node_id"] for p in self.chosen),
             more=self.more,
-            gaps=(edges.SHARED_GAP,) if self.capped else (),
+            gaps=(*gaps, edges.SHARED_GAP) if self.capped else gaps,
             notes=tuple(sorted(found.notes)),
             visited=len(found.labels),
             graph=self.graph,
@@ -271,7 +278,7 @@ class SearchState:
                 continue
             self.chosen.append(self._rows[i])
             reason = (
-                "exact route"
+                ("exact route" if steps else "saved route (no source declaration)")
                 if not tier
                 else edges.reader_path(self.links.facts, steps, tier)
                 or " → ".join(self._names(steps[1:]))
