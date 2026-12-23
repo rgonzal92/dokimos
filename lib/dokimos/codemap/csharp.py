@@ -269,7 +269,8 @@ def _limit(node: SgNode) -> str:
 
 def _refusals(method: SgNode) -> Iterator[SgNode]:
     """The conditions under which a method throws or returns an error at once."""
-    for guard in method.find_all(kind="if_statement"):
+    body = method.field("body")
+    for guard in body.children() if body else ():
         test, branch = guard.field("condition"), guard.field("consequence")
         steps = (
             [c for c in branch.children() if c.is_named()]
@@ -277,9 +278,11 @@ def _refusals(method: SgNode) -> Iterator[SgNode]:
             else [branch]
         )
         last = steps[-1] if steps else None
-        always = (block := guard.parent()) and block.parent() == method
-        if always and test and last and (last.kind() == "throw_statement" or _REFUSAL.match(last.text())):
-            yield test
+        if test and last and (last.kind() == "throw_statement" or _REFUSAL.match(last.text())):
+            if guard.kind() == "if_statement":
+                yield test
+        elif guard.find(kind="return_statement"):
+            return
 
 
 def _input_limits(method: SgNode) -> list[_limits.Rule]:
