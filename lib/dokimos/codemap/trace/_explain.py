@@ -8,7 +8,7 @@ from typing import Literal
 import msgspec
 
 from dokimos.codemap.trace import _format as fmt
-from dokimos.codemap.trace._collect import Selection
+from dokimos.codemap.trace._collect import FactCollector, TraceSelection
 from dokimos.codemap.trace._contexts import Contexts, paths
 from dokimos.codemap.trace._format import Fact
 from dokimos.codemap.trace._routes import focus_paths, probe
@@ -33,9 +33,13 @@ def _claim_tier(entry: store.Entry, label: str) -> Literal[0, 1, 2]:
     return 1 if entry.fact.when else 2
 
 
-class Explanation(Selection):
+class Explanation:
     def __init__(self, run: Run, g: store.SourceGraph) -> None:
-        super().__init__(run, g)
+        self.run, self.g = run, g
+        self.wrappers, self.nodes, self.callers = (set[int]() for _ in range(3))
+        self.focus: int | None = None
+        self.field_owner: int | None = None
+        self.setters: set[tuple[int, str]] = set()
         self.head, self.proof = list[str](), list[str]()
         self.facts: list[Fact] = []
         self.sites, self.keys, self.refs = (set[str]() for _ in range(3))
@@ -127,8 +131,8 @@ class Explanation(Selection):
         run.note_unavailable(g, handlers)
         for n in handlers:
             subjects = {e.subject for e in g.nodes[n].item.effects if e.action == "sets"}
-            self.selection_setters.update((n, subject) for subject in subjects & setters)
-        feeds = {n for n, _ in self.selection_setters}
+            self.setters.update((n, subject) for subject in subjects & setters)
+        feeds = {n for n, _ in self.setters}
         for src in self.wrappers:
             names = self._inputs(g.nodes[src], uses)
             for kind, n in g.out[src]:
@@ -250,25 +254,26 @@ class Explanation(Selection):
             route = safe(declared_page_route(path))
             self.facts.append(Fact(f"Possible editor {route} for {name} ({safe(g.nodes[idx].site)})"))
 
+    def _selection(self) -> TraceSelection:
+        nodes, wrappers, callers = map(frozenset, (self.nodes, self.wrappers, self.callers))
+        return TraceSelection(nodes, wrappers, callers, frozenset(self.setters), self.focus, self.field_owner)
+
     def checkpoint(self) -> Contexts:
         """Save cited local effects before further expansion can exhaust the shared budget."""
         run, g = self.run, self.g
         contexts = paths(run, g, self.nodes)
-        core = self.core()
+        selection = self._selection()
+        core = selection.core()
         ordered = sorted(self.nodes, key=lambda n: (n not in core, n != self.focus, g.nodes[n].key))
-        collected = self.collect(ordered, contexts, limit=40)
+        collected = FactCollector(run, g, selection).collect(ordered, contexts, limit=40)
         # The editor may render the same panel under a different condition.
         self.highlights.update(collected.highlights)
-        fact_lines = _prioritize(
-            [f.text for f in collected.facts], collected.caller_events, collected.highlights
-        )
-        kept = self.head[:3]
-        if len(fact_lines) > 12 or collected.omitted:
-            kept.append(
-                f"partial: {max(0, len(fact_lines) - 12)} local facts omitted. "
-                f"{collected.omitted} definitions unchecked."
-            )
-        run.kept = kept + fact_lines[:12]
+        facts = [f.text for f in collected.facts]
+        facts = _prioritize(facts, collected.caller_events, collected.highlights)
+        kept, omitted = self.head[:3], max(0, len(facts) - 12)
+        if omitted or collected.omitted:
+            kept.append(f"partial: {omitted} local facts omitted. {collected.omitted} definitions unchecked.")
+        run.kept = kept + facts[:12]
         return contexts
 
     def _note_conflicts(self) -> None:
@@ -332,7 +337,7 @@ class Explanation(Selection):
             contexts = paths(run, g, self.nodes)
         run.stage = "evidence"
         ordered = sorted(self.nodes, key=lambda i: (g.nodes[i].key, g.nodes[i].item.kind))
-        collected = self.collect(ordered, contexts)
+        collected = FactCollector(run, g, self._selection()).collect(ordered, contexts)
         self.facts.extend(collected.facts)
         self.proof.extend(collected.proof)
         for action, line in collected.highlights.items():
