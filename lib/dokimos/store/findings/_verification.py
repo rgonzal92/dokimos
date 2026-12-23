@@ -27,6 +27,15 @@ class Verification(msgspec.Struct, frozen=True):
     missing: list[str]
 
 
+def _fresh(item: CaseEvidence, latest: int, release: Rollout | None) -> bool:
+    if release:
+        return release.since >= latest
+    if item.uses_config():
+        return item.start.started_ms >= latest
+    proof = item.decision.deployment
+    return bool(proof and proof.observed_ms >= latest)
+
+
 def _eligible(item: CaseEvidence, latest: int, release: Rollout | None, target: str) -> bool:
     d, case = item.decision, item.case
     intent = d.confirmed_intent if case.intent == "UNCONFIRMED" else case.intent
@@ -38,7 +47,7 @@ def _eligible(item: CaseEvidence, latest: int, release: Rollout | None, target: 
         and first.binding.environment == target
         and item.proof[-1].route in case.pages
         and release == item.deployment
-        and (release.since >= latest if release else d.deployment and d.deployment.observed_ms >= latest)
+        and _fresh(item, latest, release)
     )
 
 
@@ -71,7 +80,12 @@ def _coverage(
             blocked.add(route)
             continue
         d, b = item.decision, item.proof[0].began.binding
-        version = (b.build, d.deployment_fix, d.deployment and (d.deployment.component, b.revision))
+        single = (
+            ("config", b.revision)
+            if item.uses_config()
+            else ((d.deployment.component, b.revision) if d.deployment else None)
+        )
+        version = (b.build, d.deployment_fix, single)
         if deployment and deployment != version:
             return {}
         deployment = version

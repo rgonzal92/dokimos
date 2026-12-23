@@ -78,8 +78,8 @@ def correction(
             rule="Current",
             checkpoint="Price cell" if different == "checkpoint" else "Tax cell",
             conditions="Manager" if different == "role" else "Viewer",
-            deployment_fix=correction_id,
-            deployment=None if different == "behavior" else proof,
+            deployment_fix="" if problem == "config" else correction_id,
+            deployment=None if problem == "config" or different == "behavior" else proof,
         )
         record_event(name, decision, env=env)
         second = different == "record" or i == 5 and problem == "both"
@@ -409,3 +409,15 @@ def test_a_change_outside_the_corrected_component_does_not_verify_a_fix(tmp_path
     key = release("old", "v1", "v1")
     assert "OPEN" in release("unrelated", "v2", "v1", key)
     assert "VERIFIED FIXED" in release("fixed", "v1", "v2", key)
+
+
+def test_configured_revision_can_verify_a_finding(tmp_path: Path) -> None:
+    key = original(tmp_path)
+    config = tmp_path / ".dokimos/config.toml"
+    settings = config.read_text()
+    for revision, status in (("A", "OPEN"), ("B", "VERIFIED FIXED")):
+        config.write_text(settings.replace("[app]", f'[app]\nrevision = "{revision}"', 1))
+        verify = correction(key, f"configured-{revision}", revision=revision, problem="config")
+        assert "PASS 5" in command(tmp_path, "report", f"configured-{revision}")
+        assert status in command(tmp_path, *verify)
+        assert f"status: {status}" in command(tmp_path, "finding", "show", key)
