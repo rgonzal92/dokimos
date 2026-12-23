@@ -3,6 +3,7 @@
 import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Literal, get_args
 
@@ -16,6 +17,8 @@ _KINDS: tuple[Kind, ...] = get_args(Kind.__value__)
 _LINE_MARK = re.compile(r"_L\d+_C\d+\b|(?<=\binput):\d+\b")
 _THRESHOLD = re.compile(r"(?<![\w.])-?\d+(?:\.\d+)?(?![\w.])|[<>]=?")
 _NUMBER = re.compile(r"-?\d{1,15}(?:\.\d{1,9})?")
+_DAY = re.compile(r"\d{4}-\d\d-\d\d")
+_NAMED_CHECK = re.compile(rf"[\w.]+(?: [-+] [\w.]+)* ([<>]=?) ({_NUMBER.pattern})")
 _NUMERIC = {"step", "int", "positive"}
 _TEXTUAL = {"regex", "pattern", "email", "url"}
 _ENUM_SEEDS = 20
@@ -163,6 +166,8 @@ def _measure(limit: Decimal, siblings: Mapping[str, str]) -> str:
 
 def _bound(value: str, siblings: Mapping[str, str], outside: int, measure: str = "") -> list[EdgeSeed]:
     """The limit itself and the nearest value past it, below for -1 and above for 1."""
+    if _DAY.fullmatch(value):
+        return _days(value, outside)
     if (limit := _limit(value)) is None:
         return []
     measure = measure or _measure(limit, siblings)
@@ -175,6 +180,29 @@ def _bound(value: str, siblings: Mapping[str, str], outside: int, measure: str =
         "below" if outside < 0 else "above", _shown(f"{past:f}"), "value" if past < 0 else measure
     )
     return [beyond, at] if outside < 0 else [at, beyond]
+
+
+def _days(value: str, outside: int) -> list[EdgeSeed]:
+    try:
+        limit = date.fromisoformat(value)
+    except ValueError:
+        return []
+    at = EdgeSeed("min" if outside < 0 else "max", value, "date")
+    if limit in {date.min, date.max}:
+        return [at]
+    past = (limit + timedelta(days=outside)).isoformat()
+    return [EdgeSeed("below", past, "date"), at] if outside < 0 else [at, EdgeSeed("above", past, "date")]
+
+
+def _excluded(value: str, siblings: Mapping[str, str]) -> list[EdgeSeed]:
+    """The limit of a rule such as `GreaterThan 0`, which must itself be refused."""
+    return [EdgeSeed("limit", _shown(value), "value")] if _limit(value) is not None else []
+
+
+def _named_check(value: str, siblings: Mapping[str, str]) -> list[EdgeSeed]:
+    """The values on each side of the point where a named comparison changes."""
+    match = _NAMED_CHECK.fullmatch(value)
+    return _bound(match[2], {}, -1 if match[1] in {">=", "<"} else 1, "value") if match else []
 
 
 def _between(value: str, siblings: Mapping[str, str], measure: str) -> list[EdgeSeed]:
@@ -203,6 +231,9 @@ _SEEDERS: dict[str, Callable[[str, Mapping[str, str]], list[EdgeSeed]]] = {
     "max": lambda value, siblings: _bound(value, siblings, 1),
     "InclusiveBetween": lambda value, siblings: _between(value, siblings, "value"),
     "Length": lambda value, siblings: _between(value, siblings, "length"),
+    "GreaterThan": _excluded,
+    "LessThan": _excluded,
+    "when": _named_check,
     "enum": _enum,
     "required": lambda value, siblings: [EdgeSeed("empty")],
     **dict.fromkeys(("regex", "pattern", "email", "url"), _format),

@@ -8,7 +8,7 @@ from typing import NamedTuple
 from ast_grep_py import SgNode
 
 from dokimos.codemap.ts import _behavior as behavior
-from dokimos.codemap.ts import _controls, _documents, _fields, _inputs, _values
+from dokimos.codemap.ts import _controls, _documents, _fields, _guards, _inputs, _values
 from dokimos.codemap.ts._modules import (
     LITERAL_IMPORT,
     Bindings,
@@ -106,6 +106,7 @@ class _Extractor:
         self.labels = _controls.Labels(self.module.issues)
         self.controls = _controls.Controls()
         self.inputs = _inputs.RouteInputs(self.imports)
+        self.state = _guards.states(root)
         self.values = _values.Uses(_values.read(root), bindings.types, bindings.lists)
         self._declarations(root)
 
@@ -157,6 +158,7 @@ class _Extractor:
             ref = self.reference(item, name, lazy=True)
             item.effects.append(Effect(line, "renders", ref.rpartition("#")[2]))
         _inputs.parameters(item, fn, self.imports)
+        _guards.rules(item, fn, self.state)
         if body := fn.field("body"):
             item.forwards = bool(_FORWARD_RE.fullmatch(body.text()))
         if name.startswith("use"):

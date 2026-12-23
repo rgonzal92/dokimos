@@ -93,6 +93,16 @@ def fenced(text: str) -> dict[str, Any]:
             [("match", "text that fits the pattern", ""), ("fail", "text that breaks the pattern", "")],
         ),
         ("must", "x => Check(x)", {}, []),
+        ("min", "2026-01-01", {}, [("below", "2025-12-31", "date"), ("min", "2026-01-01", "date")]),
+        ("max", "2024-02-28", {}, [("max", "2024-02-28", "date"), ("above", "2024-02-29", "date")]),
+        ("max", "9999-12-31", {}, [("max", "9999-12-31", "date")]),
+        ("min", "2026-02-30", {}, []),
+        ("GreaterThan", "0", {}, [("limit", "0", "value")]),
+        ("LessThan", "40.5", {}, [("limit", "40.5", "value")]),
+        ("LessThan", "x => x.Total", {}, []),
+        ("when", "row.age - limit >= 5", {}, [("below", "4", "value"), ("min", "5", "value")]),
+        ("when", "total > 100", {}, [("max", "100", "value"), ("above", "101", "value")]),
+        ("when", "x => x.Kind == Kind.Paid", {}, []),
     ],
 )
 def test_seeds_sit_on_each_side_of_a_rule_and_stay_unconfirmed(
