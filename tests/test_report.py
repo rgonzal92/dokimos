@@ -41,7 +41,7 @@ def record(event: object, run: str = "trial") -> int:
 def test_recording_confirms_each_saved_kind_and_warns_about_blocked_revision(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    from dokimos.core.report import DEFAULT_ENV
+    from dokimos.core.report import DEFAULT_ENV, load_run
     from recorded_checks import run_check
 
     def saved(event: object, message: str) -> None:
@@ -51,7 +51,11 @@ def test_recording_confirms_each_saved_kind_and_warns_about_blocked_revision(
 
     Path(".dokimos/config.toml").write_text('[app]\nbase_url="https://app.example.test"\n')
     question = "Which role?"
-    saved(start("run") | dict(questions=[question]), "Recorded start for trial (2 selected cases, entry 1).")
+    assert record(start("run") | dict(questions=[question])) == 0
+    started = capsys.readouterr()
+    stamp = load_run("trial", env=DEFAULT_ENV).start.started_ms
+    assert started.out == f"Recorded start for trial (2 selected cases, entry 1, started_ms {stamp}).\n"
+    assert not started.err
     key = dict(case="C0", attempt=1)
     decision = dict(kind="decision", **key, note="Read", rule="Current", source="User", expected="AC1")
     decision |= dict(authorized=True, verified=True)

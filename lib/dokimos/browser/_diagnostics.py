@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 import msgspec
 from playwright.async_api import ConsoleMessage, Error, Request
 
+from dokimos.core.report import AttemptOutcome, RawConsoleEntry
 from dokimos.core.sanitize import mask, private
 from dokimos.store.db import fingerprint
 
@@ -132,9 +133,11 @@ class RequestState:
 
 
 class Diagnostics:
-    def __init__(self) -> None:
+    def __init__(self, *, keep_raw: bool = False) -> None:
         self.since = time.time_ns() // 1_000_000
+        self.keep_raw = keep_raw
         self.rows: list[Detail] = []
+        self._raw: list[tuple[Detail, RawConsoleEntry]] = []
         self.dropped = self.size = 0
 
     def _add(self, kind: str, at: int, phase: str, **fields: str | int) -> Detail:
@@ -149,7 +152,7 @@ class Diagnostics:
 
     def console(self, kind: str, at: int, phase: str, msg: ConsoleMessage, grant: str) -> Detail:
         extra = {"grant": grant} if grant else {}
-        return self._add(
+        row = self._add(
             kind,
             at,
             phase,
@@ -158,6 +161,35 @@ class Diagnostics:
             file=_filename(msg.location.get("url", "")),
             **extra,
         )
+        if self.keep_raw and len(self._raw) < 24:
+            loc = msg.location or {}
+            self._raw.append(
+                (
+                    row,
+                    RawConsoleEntry(
+                        kind,
+                        at,
+                        phase,
+                        msg.type,
+                        msg.text[:8192],
+                        str(loc.get("url", ""))[:2048],
+                        int(loc.get("lineNumber", 0)),
+                        int(loc.get("columnNumber", 0)),
+                    ),
+                )
+            )
+        return row
+
+    def raw_entries(self) -> tuple[RawConsoleEntry, ...]:
+        return tuple(
+            msgspec.structs.replace(entry, kind=str(row["kind"]), grant=str(row.get("grant", "")))
+            for row, entry in self._raw
+        )
+
+    def attach(self, outcome: AttemptOutcome, *, safe: bool) -> AttemptOutcome:
+        rows, dropped = self.after(outcome.diagnostics, outcome.dropped)
+        raw = (*outcome.raw_console, *self.raw_entries())[:24] if safe else ()
+        return msgspec.structs.replace(outcome, diagnostics=rows, dropped=dropped, raw_console=raw)
 
     def _keep(self, row: Detail) -> None:
         kind = str(row["kind"])

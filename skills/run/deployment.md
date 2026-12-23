@@ -44,7 +44,10 @@
    include both decision fields, for example
    `"deployment_fix":"ABC-1","deployment":{"source":"visible","observed_ms":1797782400000,"environment":"https://app.example.test","component":"web","revision":"abc","correction":"ABC-1"}`.
    Use the actual observation time in Unix milliseconds during this run,
-   exact configured base URL and matching batch revision. Use short IDs
+   exact configured base URL and matching batch revision. Read `now=` from a
+   fresh Info-only Check only after the start command returns (never in
+   parallel with start) so `observed_ms` is at or after the printed
+   `started_ms`. Use short IDs
    like RUN for the component and correction. Recheck on resume.
 
    For multiple components or work that may resume, declare each case's

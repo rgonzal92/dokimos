@@ -38,18 +38,14 @@ class Monitor:
         self._clock, self._now, self._settle_seconds = clock, monotonic, settle_seconds
         self.stopped = self._closed = self._popup_pending = False
         self._errors: deque[str] = deque(maxlen=30)
-        self._pending: set[pw.Request] = set()
+        self._pending, self._background, self._documents = (set[pw.Request]() for _ in range(3))
         self._owned: WeakSet[pw.Request] = WeakSet()
-        self._background: set[pw.Request] = set()
         self._loading_frames: set[pw.Frame] = set()
-        self._documents: set[pw.Request] = set()
         self._opening = self._loading_phase = False
-        self._active: dict[pw.Request, diag.RequestState] = {}
+        self._active, self._reading = (dict[pw.Request, diag.RequestState]() for _ in range(2))
         self._details = diag.Diagnostics()
-        self._reading: dict[pw.Request, diag.RequestState] = {}
         self._counts = diag.empty_counts()
-        self._reasons: Counter[str] = Counter()
-        self._unassigned: Counter[str] = Counter()
+        self._reasons, self._unassigned = Counter[str](), Counter[str]()
         self._executing, self._last = not testing, monotonic()
         self._changed = asyncio.Event()
         self._watched_context: pw.BrowserContext | None = None
@@ -65,9 +61,8 @@ class Monitor:
             ("response", self._response),
         ]
         if testing:
-            self._listeners.append(("popup", self._popup))
-            self._listeners.append(("download", lambda _: self._report("download")))
-            self._listeners.extend([("framenavigated", self._navigation), *self._notices.listeners])
+            extra = [("popup", self._popup), ("download", lambda _: self._report("download"))]
+            self._listeners.extend([*extra, ("framenavigated", self._navigation), *self._notices.listeners])
             self._listen(page.context)
             self.stopped = len(page.context.pages) > 1
         for event, handler in self._listeners:
@@ -100,8 +95,11 @@ class Monitor:
         if op:
             self._notices.step(op)
 
+    def set_raw_console(self, enabled: bool) -> None:
+        self._details.keep_raw = enabled
+
     def take_diagnostics(self) -> diag.Diagnostics:
-        taken, self._details = self._details, diag.Diagnostics()
+        taken, self._details = self._details, diag.Diagnostics(keep_raw=self._details.keep_raw)
         return taken
 
     def _signal(self, signal: str) -> str:

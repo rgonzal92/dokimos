@@ -114,6 +114,7 @@ class Browser(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     shared: bool = False
     settle_timeout_seconds: Annotated[int, msgspec.Meta(ge=2, le=10)] = 2
     wait_timeout_seconds: Annotated[int, msgspec.Meta(ge=4, le=15)] = 4
+    keep_raw_console: bool = False
 
 
 class Jira(msgspec.Struct, frozen=True, forbid_unknown_fields=True):

@@ -27,6 +27,7 @@ _FILES = frozenset(
         "effects.allow",
         "jira.allow",
         "knowledge.allow",
+        "console-raw.jsonl",
         "report.jsonl",
         "GLOSSARY.md",
         "tsconfig.json",
@@ -51,7 +52,7 @@ _BUILD = re.compile(
 _AUDIT_NAME = re.compile(
     r'"(?:schema_placeholders|pages\.last_tested_ms|row_list_locators|source_seeded_locators'
     r"|browser_verified_locators|verified_fixed_findings|jira_acceptance_criteria_field|console\.allow"
-    r"|jira\.allow|settle_timeout_seconds|wait_timeout_seconds|frame_load_incomplete|incomplete_requests"
+    r"|jira\.allow|settle_timeout_seconds|wait_timeout_seconds|keep_raw_console|frame_load_incomplete|incomplete_requests"
     r"|incomplete_unsupported_content|incomplete_unreadable_json|incomplete_unexpected_shape|"
     r'unassigned_console|unassigned_graphql)(?="\s*:)'
 )

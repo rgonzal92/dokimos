@@ -20,6 +20,7 @@ from dokimos.core.report import (
     AttemptOutcome,
     AttemptRequest,
     Plan,
+    RawConsoleEntry,
     ReportEnv,
     ScreenshotCapture,
     decode_record,
@@ -847,3 +848,42 @@ async def test_invalid_plain_run_never_starts_or_saves(work: Workspace) -> None:
     with pytest.raises(SettingsError, match="Invalid run"):
         await work.act(Act([CHECK], "../escape", screenshot=True), unexpected)
     assert not work.env.runs.exists()
+
+
+async def test_raw_console_save_handles_bounds_unsafe_stops_symlinks_and_cancellation(
+    work: Workspace, tmp_path: Path
+) -> None:
+    import stat
+
+    entry = RawConsoleEntry(
+        "console", 123, "page load", "error", "X" * 9000, "https://a.example.test/app.js", 7, 2
+    )
+    work.start()
+    work.decide()
+    token = work.issue()
+    with_raw = msgspec.structs.replace(reply(counts=dict(console=1)), raw_console=(entry,))
+    await work.cancel_while_saving(Act([CHECK], token, screenshot=True), with_raw)
+    obs = load_run(RUN, env=work.env).observations("C0")[-1]
+    raw_path = work.env.runs / RUN / "console-raw.jsonl"
+    assert obs.raw_console is True and stat.S_IMODE(raw_path.stat().st_mode) == 0o600
+    saved = msgspec.json.decode(raw_path.read_text().splitlines()[0])
+    assert saved["batch"] == token and len(saved["text"]) == 8192 and saved["line"] == 7
+
+    # Symlink target is refused without losing the observation.
+    raw_path.unlink()
+    outside = tmp_path / "outside.jsonl"
+    outside.write_text("")
+    raw_path.symlink_to(outside)
+    work.decide(attempt=2)
+    linked_token = work.issue(attempt=2)
+    await work.act(Act([CHECK], linked_token, screenshot=True), with_raw)
+    second = load_run(RUN, env=work.env).observations("C0")[-1]
+    assert second.error is None and second.raw_console is False and outside.read_text() == ""
+
+    # Unsafe stop writes no raw entries.
+    raw_path.unlink()
+    work.decide(attempt=3)
+    unsafe_token = work.issue(attempt=3)
+    expired = msgspec.structs.replace(reply("Signed out", expired=True), raw_console=(entry,))
+    await work.act(Act([CHECK], unsafe_token), expired)
+    assert not raw_path.exists() and load_run(RUN, env=work.env).observations("C0")[-1].raw_console is False

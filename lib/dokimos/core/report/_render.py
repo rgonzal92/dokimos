@@ -5,9 +5,10 @@ from collections.abc import Callable, Iterable, Iterator
 
 import msgspec
 
+from dokimos.core.report._artifacts import RAW_CONSOLE_FILE
 from dokimos.core.report._correction import describe
 from dokimos.core.report._deployment import UNRECORDED, revision_gaps
-from dokimos.core.report._env import BACKGROUND, LIMIT, MAX_RUN, ReportEnv
+from dokimos.core.report._env import BACKGROUND, LIMIT, MAX_RUN, ReportEnv, run_of
 from dokimos.core.report._events import (
     Assessment,
     Batch,
@@ -215,6 +216,17 @@ def startup_notices(state: RunState) -> list[str]:
     return lines
 
 
+def _raw_console_notes(state: RunState) -> list[str]:
+    batches = [o.began.binding.batch for o in state.observations if o.raw_console]
+    if not batches:
+        return []
+    run = run_of(batches[0])
+    return [
+        f"Note: Raw console errors saved privately in .dokimos/runs/{run}/{RAW_CONSOLE_FILE} "
+        f"for {', '.join(batches)}. Inspect directly outside the agent."
+    ]
+
+
 def _deployment_lines(start: Start) -> Iterator[str]:
     if start.configured_revision:
         yield f"Deployment Evidence from config · {start.configured_revision}"
@@ -251,6 +263,7 @@ def render(state: RunState, env: ReportEnv, interrupted: bool = False) -> str:
         *(line for result in graded.values() for line in result.history),
         *(["Observations", fence("\n".join(notes), LIMIT, MAX_RUN)] if notes else []),
         *startup_notices(state),
+        *_raw_console_notes(state),
         *cleanup_lines(state.changes),
         *(f"Finding {key} · {', '.join(cases)}" for key, cases in findings.items()),
         *(

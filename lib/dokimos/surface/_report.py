@@ -103,17 +103,18 @@ def run(args: argparse.Namespace, database: Path) -> int:
         print(preview_plan(args.run, event, verify=partial(pwtest.verify, database)))
     else:
         result = record_event(args.run, event, authority=_authority(database), history=gitlab_history)
-        _print_result(result, _confirmation(args.run, event, result.entry))
+        _print_result(result, _confirmation(args.run, event, result.entry, result.started_ms))
     return 0
 
 
-def _confirmation(run: str, event: Input, entry: int) -> str:
+def _confirmation(run: str, event: Input, entry: int, started_ms: int = 0) -> str:
     kind = event.__struct_config__.tag
     detail = f" (entry {entry})."
     if isinstance(event, Start):
         count = len(event.selected)
         noun = "case" if count == 1 else "cases"
-        return f"Recorded start for {run} ({count} selected {noun}, entry {entry})."
+        stamp = f", started_ms {started_ms}" if started_ms else ""
+        return f"Recorded start for {run} ({count} selected {noun}, entry {entry}{stamp})."
     if hasattr(event, "case") and hasattr(event, "attempt"):
         return f"Recorded {kind} for {event.case} attempt {event.attempt}{detail}"
     return f"Recorded {kind}{detail}"

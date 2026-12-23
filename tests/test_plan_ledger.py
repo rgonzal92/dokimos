@@ -149,6 +149,35 @@ def test_a_seed_lists_every_rule_value_and_omission() -> None:
         assert any(part in gap for gap in gaps), part
 
 
+def test_seed_marks_map_limit_warnings_as_mapping_advisories_and_keeps_real_gaps_blocking() -> None:
+    advisory_lines = (
+        "configured alias unresolved — no local target",
+        "Gap: formatLabel has more than 10 callers. Remaining unknown.",
+        "limit: guard with no effect found",
+        "Gap: Possible guard, no effect found at web:Guard.tsx",
+        "unresolved=4 alias=2 warnings=6",
+    )
+    blocking_lines = (
+        "Gap: Source 1 (web) offline at sync. Refresh when available.",
+        "Gap: 1 ticket route unresolved. Run trace.",
+        "Gap: /orders. Saved Page without a source root. Effects unknown.",
+    )
+    ledger = seeded(SEATS, gaps=(*advisory_lines, *blocking_lines))
+    by_text = {gap.text: gap.advisory for gap in ledger.gaps}
+    assert all(by_text[line] == "mapping" for line in advisory_lines)
+    assert all(by_text[line] == "" for line in blocking_lines)
+    final, _ = save(
+        ledger,
+        obligations=[{"id": "AC1", "text": "Checkout opens", "origin": "jira", "page": "/checkout"}],
+        cases=[case("C1", "AC1", pages=["/checkout"])],
+        rest=[LEAVE],
+        final=True,
+    )
+    start = picked(final, command="test").start
+    advised = {start.gaps[int(key[1:]) - 1] for key, kind in start.advisories.items() if kind == "mapping"}
+    assert set(advisory_lines) <= advised and advised.isdisjoint(blocking_lines)
+
+
 def test_seeds_with_the_same_case_name_stay_separate() -> None:
     ledger = seeded(SEATS, rule("rooms", "max", "8"))
     assert len(rows(ledger)) == len(ledger.obligations) == 6

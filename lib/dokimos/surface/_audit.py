@@ -84,6 +84,7 @@ def _workspace(path: Path) -> ConfigAudit:
         "headless": cfg.browser.headless,
         "settle_timeout_seconds": cfg.browser.settle_timeout_seconds,
         "wait_timeout_seconds": cfg.browser.wait_timeout_seconds,
+        "keep_raw_console": cfg.browser.keep_raw_console,
     }
     return ConfigAudit(
         "readable",
