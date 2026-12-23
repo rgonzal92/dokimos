@@ -24,6 +24,16 @@ PLANNERS = ("generate-smoke", "generate-regression")
 GUIDE = "`${CLAUDE_PLUGIN_ROOT}/skills/run/report.md`"
 
 
+@pytest.mark.parametrize("field", ["decision.revision", "batch.revision"])
+def test_report_states_the_revision_format_beside_each_field(field: str) -> None:
+    guide = (ROOT / "skills/run/report.md").read_text()
+    format_rule = "1–64 ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit"
+    assert any(
+        f"`{field}`" in paragraph and format_rule in " ".join(paragraph.split())
+        for paragraph in guide.split("\n\n")
+    )
+
+
 def skill_text(name: str) -> str:
     skills = ROOT / "skills"
     text = (skills / name / "SKILL.md").read_text()

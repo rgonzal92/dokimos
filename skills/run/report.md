@@ -155,10 +155,12 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
 
    For a safe read-only suggestion use a separate decision. Supply the
    basis in `source` and proposed rule in `expected`. Set `conditions`,
-   `checkpoint` and `revision` as separate nonempty strings on the decision.
-   Each batch must use that exact revision. Hold its assessment until the
-   end question. If the user confirms this exact rule in this run,
-   reverify the context and include it in assessment,
+   `checkpoint` and `decision.revision` as separate nonempty strings. The
+   revision uses 1–64 ASCII letters, digits, dots, underscores or hyphens,
+   starting with a letter or digit. Use `-` or `_` between parts of a manual
+   label. Omit spaces and `|`. Each batch must use that exact revision.
+   Hold its assessment until the end question. If the user confirms this
+   exact rule in this run, reverify the context and include it in assessment,
    e.g. `"confirmation":{"expected":"No accessible Delete button","revision":"abc","checkpoint":"Item form","conditions":"Viewer"}`.
    Otherwise block or collect fresh safe proof in a new Attempt. Confirmation
    grants neither Intent nor permission for Live Effects.
@@ -187,8 +189,11 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    The values valid, invalid and retained require
    the exact non-sensitive control filled in this run.
 
-   Request one batch immediately before **each** browser_act. Use the verified
-   application revision and stable redacted alias, both with RUN's limits.
+   Request one batch immediately before **each** browser_act. For
+   `batch.revision`, use the verified application revision with 1–64 ASCII
+   letters, digits, dots, underscores or hyphens, starting with a letter or digit.
+   Join parts of a manual label with `-` or `_`. Omit spaces and `|`. Give
+   the stable redacted record alias in RUN's format.
    When the decision and the exact first steps are ready together, record both
    in one group for the same case and Attempt. It prints the batch ID. Request
    later batches alone. If a group is refused, neither entry exists, so correct

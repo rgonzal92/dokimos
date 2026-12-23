@@ -16,8 +16,8 @@
    fails for a needed version, an ordinary `Current` check can use revision
    `unknown` and report **Application revision unrecorded**. Keep its Deployment
    Gap visible. For manual component versions, record a deployment with the
-   missing parts, their revisions, and the user's confirmation. Keep General QA
-   build pinning and all action approvals in force.
+   missing parts, their revision IDs in the format below, and the user's
+   confirmation. Keep General QA build pinning and all action approvals in force.
 
 ## Other evidence and deployment changes
 
@@ -37,6 +37,9 @@
    For multiple components or work that may resume, declare each case's
    complete `dependencies` in start, e.g. `["web","api"]`. Cite the basis in
    the decision note. A missing Source Map link cannot prove independence.
+   Use revision IDs of 1–64 ASCII letters, digits, dots, underscores or hyphens,
+   starting with a letter or digit. Join parts of a manual label with `-` or `_`.
+   Omit spaces and `|`. Give each component its own entry in `deployment.components[]`.
    If only part carries the correction, name that subset in `fix_components`,
    e.g. `["api"]`. If the start did not record component evidence, record a
    `deployment` before testing with reason `start`.
@@ -51,7 +54,7 @@
    Include in `checked` only freshly observed or user-confirmed conditions
    per completed case. Include the full `live` markers when used. Start new
    Attempts after each deployment record. Use the first dependency's
-   revision for batches. Give `conditions` and `checkpoint` on each decision,
+   revision ID for batches. Give `conditions` and `checkpoint` on each decision,
    with `deployment_fix` for a correction. Omit the single decision
    `deployment` when using component evidence.
 
