@@ -28,7 +28,9 @@ PRIVATE = re.compile(r"secret|password|passwd|credential|cookie|token|api.?key|s
 _PHRASE = re.compile(r"\w+(?:\.\w+)*(?: (?:[+-] )?\w+(?:\.\w+)*){1,7}")
 _SHOWN = re.compile(r"[\w.:#/-]{1,180}")
 LONG_NUM = re.compile(r"\d{6,}|[0-9a-fA-F]{16,}")
-_READABLE = re.compile(r"[\w .?!,()/&|<>=\"-]{1,520}")
+_READABLE = re.compile(r"[\w .?!,()/&|<>=\"\[\]-]{1,520}")
+_CLOCK = re.compile(r"(?<![\w.:\]-])(?:[01]?\d|2[0-3]):[0-5]\d(?![\w.:-])")
+_CHOICE = re.compile(r" \? ([^:]*?) : (?!:)")
 _QUOTED = re.compile(r""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`]*`""")
 # A quoted value shows only when it names a role, permission or state: it reads like an
 # identifier and sits beside one of these fields or inside a permission call.
@@ -105,11 +107,18 @@ def operation_kind(item: Symbol | None) -> str:
 
 
 def readable(text: str) -> str | None:
-    """The privacy filter for conditions and effects: the text, or None when it must be withheld."""
+    """The privacy filter for conditions and effects: the text, or None when it must be withheld.
+
+    A colon can start a port, address, URL or header value, so it shows only in a choice or clock time.
+    A plus can start a phone number or sit in a key, so it shows only between spaces.
+    """
     text = " ".join(text.split())
-    if private(text) or text.count('"') % 2:
+    if private(text) or text.count('"') % 2 or mask(text) != text or _TAG.search(text):
         return None
-    return text if _READABLE.fullmatch(text) else None
+    plain = _CLOCK.sub(" ", text).replace(" + ", " ")
+    for _ in range(plain.count(":")):
+        plain = _CHOICE.sub(r" \1 ", plain, count=1)
+    return text if _READABLE.fullmatch(plain) else None
 
 
 def literal(content: str, field: str = "", *, permission: bool = False) -> str:
