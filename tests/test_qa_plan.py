@@ -99,7 +99,6 @@ def test_offline_benchmark_reads_every_stress_app_and_says_what_it_skipped(tmp_p
 
     report = benchmark(way=tmp_path / "absent")
     assert report["wayline"]["status"] == "skipped" and "not found" in report["wayline"]["reason"]
-    assert report["surfaces"]["coverage_ledger"]["status"] == "not available"
     packet = report["surfaces"]["context_packet"]
     assert set(packet["tickets"]) == {"roles", "forms", "recovery", "conflict", "defect", "defect-edited"}
     for result in packet["tickets"].values():
@@ -112,6 +111,11 @@ def test_offline_benchmark_reads_every_stress_app_and_says_what_it_skipped(tmp_p
         found, before = (s["totals"]["rubric_recall"][kind] for s in (inventory, packet))
         assert found[0] >= before[0] and found[1] == before[1], kind
     assert not inventory["totals"]["unsupported_expected"]
+    ledger = report["surfaces"]["coverage_ledger"]
+    kept = ledger["totals"]["rubric_recall"]
+    assert kept == {k: v for k, v in inventory["totals"]["rubric_recall"].items() if k != "existing_test"}
+    stale = ledger["tickets"]["defect-edited"]["stale_case"]
+    assert stale["recall"][0] == stale["recall"][1] > 0 and not stale["wrongly_flagged"]
 
 
 def test_a_new_surface_scores_against_the_same_rubric() -> None:
@@ -248,7 +252,7 @@ def test_plan_command_saves_a_report_and_leaves_skipped_tickets_out(tmp_path: Pa
     saved = json.loads((out / "plan.json").read_text())
     hits, total = saved["surfaces"]["context_packet"]["totals"]["rubric_recall"]["page"]
     assert f"rubric_recall page [{hits}, {total}]" in result.stdout
-    assert "WAYLINE SKIPPED" in result.stdout and "coverage_ledger: not available" in result.stdout
+    assert "WAYLINE SKIPPED" in result.stdout and "coverage_ledger" in result.stdout
     assert "stale_case defect-edited not available" in result.stdout
     assert "%" not in result.stdout.partition("Compared with")[0]
     changes = json.loads((out / "changes.json").read_text())["context_packet"]

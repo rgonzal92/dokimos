@@ -80,7 +80,7 @@ of the application. The rubric lists what a careful tester needs for each
 ticket. Every entry quotes the ticket or source line behind it. An entry is
 found when one statement holds every term of one accepted wording on an
 accepted Page. An extra item is one the ticket's rubric does not list, so it
-can still be true. `not available` marks a surface Dokimos does not have yet.
+can still be true.
 
 The rubric is frozen. Never edit it to match new output. If an entry is
 wrong, correct it from the source, then score both revisions again and
@@ -88,9 +88,9 @@ replace the baseline in the same commit. `compare` refuses reports made with
 different rubrics.
 
 To score a new surface, add a reader to `SURFACES` in `tests/qa_plan.py`. It
-returns an `Observation` with the statements and Pages that surface shows. A
-ledger can use `remember` to save cases before the ticket's code edit and
-return the ones it flags in `stale`.
+returns an `Observation` with the statements and Pages that surface shows. The
+Coverage Ledger uses `remember` to save one case per Obligation before the
+ticket's code edit and returns the rows behind its Stale Cases in `stale`.
 
 ## Planning benchmark, Tier 2
 

@@ -14,11 +14,21 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, NamedTuple
 
+import msgspec
+
 import qa_rubric
 from check_release import code_lines
 from dokimos.codemap.sync import sync_repos
 from dokimos.core.config import WorkspaceConfig, load_config
 from dokimos.core.obligations import render_inventory
+from dokimos.core.plan import (
+    CoverageLedger,
+    LedgerObligation,
+    PlanUpdate,
+    apply_save,
+    check_stale,
+    seed_ledger,
+)
 from dokimos.store import db
 from dokimos.surface import build_info
 from dokimos.surface.context_packet import PacketRequest, obligations, packet
@@ -149,9 +159,65 @@ def read_obligations(subject: Subject, _: object) -> Observation:
     return observe_inventory(render_inventory(obligations(subject.conn, subject.config, subject.request)))
 
 
-SURFACES = {"context_packet": Surface(read_packet), "obligation_inventory": Surface(read_obligations)}
-# Issues that will add a reader to SURFACES. Until then the report says so instead of printing zeros.
-PENDING = {"coverage_ledger": "#323"}
+def _row_text(row: LedgerObligation) -> str:
+    """What the row itself states. A suggested value repeats its rule, which has its own row."""
+    rule, _, value = row.text.partition(" → try ")
+    return f"{rule.partition(' ')[0]} {value.partition(' (')[0]}" if row.parent else row.text
+
+
+def _seeded(subject: Subject) -> CoverageLedger:
+    found = obligations(subject.conn, subject.config, subject.request)
+    target = subject.request.target or ""
+    return seed_ledger(found, plan_id="qa", ticket=target, target=target, dokimos_build="qa")
+
+
+def remember_ledger(subject: Subject) -> CoverageLedger:
+    """Save one Test Case for each Obligation, before the ticket's code edit."""
+    ledger = _seeded(subject)
+    cases = [
+        {
+            "id": f"C{i}",
+            "obligation_ids": [row.id],
+            "status": "PLANNED",
+            "intent": "CHECK BEHAVIOR",
+            "priority": "P1",
+            "source": "qa",
+            "pages": [row.page or "/"],
+            "steps": f"Check {i}",
+            "expected": "holds",
+        }
+        for i, row in enumerate(ledger.obligations)
+    ]
+    return apply_save(ledger, msgspec.convert({"cases": cases}, PlanUpdate))[0]
+
+
+def read_ledger(subject: Subject, saved: object) -> Observation:
+    """Read the rows a fresh plan holds, and the rows behind each Stale Case of the saved one."""
+    assert isinstance(saved, CoverageLedger)
+    ledger = _seeded(subject)
+    report = check_stale(saved, obligations(subject.conn, subject.config, subject.request))
+    rows = {row.id: row for row in saved.obligations}
+    units = [Unit(p, _row_text(row), row.source) for row in ledger.obligations for p in (row.page, *row.also)]
+    flagged = {key for keys in report.stale.values() for key in keys}
+    views = []
+    for page in ledger.pages:
+        shown = [page.route, page.reason, page.component, *page.views]
+        views.append(Unit(page.route, " · ".join(filter(None, shown))))
+    return Observation(
+        [page.route for page in ledger.pages],
+        units,
+        views=views,
+        stale=[Unit(rows[key].page, _row_text(rows[key])) for key in sorted(flagged)],
+        size=len(msgspec.json.encode(ledger)),
+        kinds=Observation().kinds - {"existing_test"},
+    )
+
+
+SURFACES = {
+    "context_packet": Surface(read_packet),
+    "obligation_inventory": Surface(read_obligations),
+    "coverage_ledger": Surface(read_ledger, remember_ledger),
+}
 
 
 def _measure(surface: Surface, subject: Subject, saved: object, ticket: dict[str, Any], items: Any) -> Any:
@@ -276,8 +342,6 @@ def benchmark(surfaces: dict[str, Surface] | None = None, way: Path = WAY) -> di
         name: {"status": "scored", "totals": qa_rubric.totals(tickets.values()), "tickets": tickets}
         for name, tickets in results.items()
     }
-    for name, issue in PENDING.items():
-        report.setdefault(name, {"status": "not available", "reason": f"Dokimos has none yet. See {issue}."})
     return {
         "note": NOTE,
         "rubric_sha256": digest,
