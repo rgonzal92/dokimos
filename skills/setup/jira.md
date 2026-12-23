@@ -22,11 +22,14 @@ owner-only (0600), outside the Workspace and free of links. After doctor
 passes, the user can create a missing file with
 `sh -c 'umask 077 && set -C && : > "$HOME/.local/share/dokimos/jira.allow"'`.
 
-Show the exact site, project and source for review. The user can calculate
-the SHA-256 of each chosen line locally. Replace the example with the
-verified lowercase site without a trailing slash, uppercase project key
-and exact field ID or literal `section`. Only for the separate attachment
-choice use `attachments`. Use one space between words.
+Show the exact site, project and source for review. Use the lowercase HTTPS
+origin from the live Jira `self` URL, without a trailing slash. It can differ
+from a custom domain in the browser. Check the signed-in site with
+`doctor --jira` and confirm the origin in the live `ticket <KEY>` output.
+If they differ, use the ticket's origin. The user can calculate the SHA-256
+of each chosen line locally. Use the uppercase project key and exact field ID
+or literal `section`. For the separate attachment choice use `attachments`.
+Use one space between words.
 
 ```sh
 printf %s 'jira https://jira.example.test PROJ customfield_10000' | sha256sum

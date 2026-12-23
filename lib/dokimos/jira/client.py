@@ -11,9 +11,9 @@ import msgspec
 
 from dokimos.core.config import Jira
 from dokimos.core.files import read_regular
-from dokimos.core.sanitize import mask
+from dokimos.core.sanitize import fence, mask
 
-from ._criteria import Criterion, _subject, extract, flatten, origin
+from ._criteria import FIELD, Criterion, _subject, extract, flatten, has_grant, jira_allowlist, origin
 
 type Runner = Callable[[list[str], int], subprocess.CompletedProcess[str]]
 TICKET_KEY = re.compile(r"[A-Z][A-Z0-9_]*-[0-9]+")
@@ -32,6 +32,7 @@ class Ticket(NamedTuple):
     claims: tuple[Criterion, ...] = ()
     related: tuple[str, ...] = ()
     cited_comments: str = ""
+    grant_note: str = ""
 
     def cited_criteria(self) -> str:
         if not self.claims:
@@ -130,7 +131,7 @@ def _parse(raw: str, jira: Jira, *, key: str = "", full: bool = False) -> tuple[
             summary, description = "", raw.strip()
         fields = dict(summary=summary, description=description)
     summary = flatten(fields.get("summary"))
-    description, criteria, rules = extract(fields, jira.acceptance_criteria_field, site, key)
+    description, criteria, rules, grant_note = extract(fields, jira.acceptance_criteria_field, site, key)
     if not (summary + flatten(fields.get("description")) + criteria).strip() and not fields.get("attachment"):
         raise ValueError("Invalid response")
     ticket = Ticket(
@@ -145,6 +146,7 @@ def _parse(raw: str, jira: Jira, *, key: str = "", full: bool = False) -> tuple[
         site=site,
         key=key if site else "",
         claims=rules,
+        grant_note=grant_note,
     )
     return ticket, comments
 
@@ -173,16 +175,53 @@ def _call(args: list[str], timeout: int, run: Runner | None) -> tuple[str | None
         return None, "cannot run acli"
 
 
-def auth_status(live: bool, timeout: int, *, run: Runner | None = None) -> str:
+def _auth_site(raw: str) -> str:
+    if len(raw) > 6000:
+        return ""
+    sites = re.findall(r"(?im)^[ \t]*Site:[ \t]*([^\r\n]*)", raw)
+    if len(sites) != 1 or not sites[0].isascii():
+        return ""
+    value = sites[0].strip().lower().removeprefix("https://").removesuffix("/")
+    label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+    if len(value) <= 253 and re.fullmatch(rf"{label}(?:\.{label})+", value):
+        return f"https://{value}"
+    return ""
+
+
+def _grant_status(site: str, jira: Jira) -> str:
+    project = jira.project_key.upper()
+    if not re.fullmatch(r"[A-Z][A-Z0-9_]{0,79}", project):
+        return "Set jira.project_key to check personal Jira grants."
+    grants = jira_allowlist()
+    if grants.problem:
+        return f"{grants.problem} for project {project}."
+    field = jira.acceptance_criteria_field
+    labels: tuple[str, ...] = ("section", "attachments")
+    if len(field) <= 80 and FIELD.fullmatch(field):
+        labels = (field, *labels)
+    statuses = [
+        f"{label} {'matched' if has_grant(grants.hashes, site, project, label) else 'unmatched'}"
+        for label in labels
+    ]
+    return f"jira.allow for {project}. {', '.join(statuses)}."
+
+
+def auth_status(live: bool, timeout: int, *, run: Runner | None = None, jira: Jira | None = None) -> str:
     if not live:
         return (
             "OK  acli present, authentication unchecked"
             if run is not None or shutil.which("acli")
             else "WARN  Jira unavailable. Missing acli."
         )
-    _, err = _call(["auth", "status"], timeout, run)
+    raw, err = _call(["auth", "status"], timeout, run)
     if not err:
-        return "OK  acli authentication"
+        result = "OK  acli authentication"
+        if site := _auth_site(raw or ""):
+            details = f"Authenticated Jira site {site}."
+            if jira is not None:
+                details += "\n" + _grant_status(site, jira)
+            result += "\n" + fence(details)
+        return result
     labels = {"missing acli": "Jira unavailable. Missing acli.", "cannot run acli": "Cannot run acli"}
     return "WARN  " + labels.get(err, f"Jira status {err}")
 

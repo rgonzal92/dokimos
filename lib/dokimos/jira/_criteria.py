@@ -8,7 +8,9 @@ from typing import Any, NamedTuple
 import msgspec
 
 from dokimos.core.files import read_allowlist
-from dokimos.core.sanitize import evidence_text, mask
+from dokimos.core.sanitize import cap_lines, evidence_text, mask
+
+FIELD = re.compile(r"customfield_[0-9]+")
 
 
 class Criterion(NamedTuple):
@@ -104,12 +106,26 @@ def _valid(node: Any, root: bool = True) -> bool:
 
 def extract(
     fields: dict[str, Any], field: str, site: str, key: str
-) -> tuple[str, str, tuple[Criterion, ...]]:
-    raw = fields.get(field) if re.fullmatch("customfield_[0-9]+", field) else None
+) -> tuple[str, str, tuple[Criterion, ...], str]:
+    raw = fields.get(field) if FIELD.fullmatch(field) else None
     details, section, valid = _section(fields.get("description"))
     sources = {field: (flatten(raw).strip(), _valid(raw)), "section": (section.strip(), valid)}
-    text = "\n".join(s for s, _ in sources.values() if s)
-    return details, mask(text), _claims(site, key, sources)
+    text = mask("\n".join(s for s, _ in sources.values() if s))
+    if not site:
+        return details, text, (), ""
+    grants = jira_allowlist()
+    project = key.partition("-")[0]
+    matched = {label for label in sources if has_grant(grants.hashes, site, project, label)}
+    missing = ", ".join(label for label, (body, _) in sources.items() if body and label not in matched)
+    note = ""
+    if missing:
+        scope = cap_lines(f"{site} {project} {missing}", max_lines=1, max_chars=480)
+        note = (
+            f"{grants.problem}. Check grants for {scope}."
+            if grants.problem
+            else f"No jira.allow grant matched {scope}."
+        )
+    return details, text, _claims(site, key, sources, matched), note
 
 
 _UNCLEAR = re.compile(
@@ -119,26 +135,31 @@ _UNCLEAR = re.compile(
 )
 
 
-def jira_allowlist() -> set[str]:
+class _Grants(NamedTuple):
+    hashes: set[str]
+    problem: str = ""
+
+
+def jira_allowlist() -> _Grants:
     try:
-        return read_allowlist("jira.allow")
+        return _Grants(read_allowlist("jira.allow"))
+    except FileNotFoundError:
+        return _Grants(set(), "jira.allow is missing")
     except (ValueError, OSError):
-        return set()
+        return _Grants(set(), "jira.allow could not be read safely")
 
 
 def has_grant(grants: set[str], site: str, project: str, label: str) -> bool:
     return hashlib.sha256(f"jira {site} {project} {label}".encode()).hexdigest() in grants
 
 
-def _claims(site: str, key: str, sources: dict[str, tuple[str, bool]]) -> tuple[Criterion, ...]:
-    if not site:
-        return ()
-    grants = jira_allowlist()
-    project = key.partition("-")[0]
+def _claims(
+    site: str, key: str, sources: dict[str, tuple[str, bool]], matched: set[str]
+) -> tuple[Criterion, ...]:
     rules: dict[tuple[bool, str], tuple[str, list[str]]] = {}
     reviewed = []
     for label, (text, valid) in sources.items():
-        trusted = valid and has_grant(grants, site, project, label)
+        trusted = valid and label in matched
         if trusted:
             reviewed.append((label, mask(text)))
         for line in text.splitlines():

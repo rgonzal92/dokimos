@@ -447,6 +447,8 @@ def _brief(ticket: Ticket, key: str, wording: bool, room: int) -> str:
     header = f"Ticket read. {state}"
     if ticket.criteria and not ticket.claims:
         header += " Leads only."
+    if ticket.grant_note:
+        header += "\n" + ticket.grant_note
     warning = "Ticket clipped. Read ticket <KEY> for full text."
     comments = ("[Comments omitted]\n" if ticket.partial else "") + ticket.comments
     limit = SECTIONS[0][1]

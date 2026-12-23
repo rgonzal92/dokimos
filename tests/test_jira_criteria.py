@@ -16,11 +16,11 @@ SECTION = "section"
 ISSUE = "PROJ-1"
 
 
-def grant(*sources: str) -> Path:
+def grant(*sources: str, site: str = SITE) -> Path:
     path = Path.home() / ".local/share/dokimos/jira.allow"
     path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     path.write_text(
-        "".join(hashlib.sha256(f"jira {SITE} PROJ {s}".encode()).hexdigest() + "\n" for s in sources)
+        "".join(hashlib.sha256(f"jira {site} PROJ {s}".encode()).hexdigest() + "\n" for s in sources)
     )
     path.chmod(0o600)
     return path
@@ -42,12 +42,84 @@ def connection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     script = tmp_path / "acli"
     script.write_text(
         "#!/usr/bin/python3\nimport sys\n"
+        "if sys.argv[1:] == ['auth', 'status']:\n"
+        "    print(open('auth-status').read())\n"
+        "    raise SystemExit\n"
         "assert sys.argv[1:6]==['jira','workitem','view','PROJ-1','--json']\n"
         "print(open('response').read())\n"
     )
     script.chmod(0o700)
     monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin")
     return tmp_path / "response"
+
+
+@pytest.mark.parametrize("access", ["different site", "missing", "unsafe"])
+def test_ticket_reads_explain_exact_jira_grant_scope(connection: Path, access: str) -> None:
+    other = "https://rest.example.test"
+    hashes = ""
+    if access != "missing":
+        allow = grant(FIELD, SECTION)
+        hashes = allow.read_text().strip()
+        if access == "unsafe":
+            allow.chmod(0o644)
+    doc = response("Show ETA", "Acceptance Criteria:\nShow ID")
+    connection.write_text(json.dumps(doc | {"self": f"{other}/rest/api/3/issue/10001"}))
+    for args in (("ticket", ISSUE), ("context", "--no-sync", ISSUE)):
+        output = command(connection.parent, *args)
+        assert f"Lead [jira {other} {ISSUE} {FIELD}] Show ETA" in output
+        assert f"Lead [jira {other} {ISSUE} {SECTION}] Show ID" in output
+        assert "Approved [jira" not in output and not any(h in output for h in hashes.splitlines())
+        note = next(line for line in output.splitlines() if "jira.allow" in line)
+        expected = {
+            "different site": "No jira.allow grant matched",
+            "missing": "jira.allow is missing",
+            "unsafe": "jira.allow could not be read safely",
+        }
+        assert expected[access] in note
+        assert f"{other} PROJ {FIELD}, {SECTION}" in note
+
+
+@pytest.mark.parametrize(
+    ("access", "reported_site", "expected"),
+    [
+        (
+            "different site",
+            "rest.example.test",
+            "customfield_10000 unmatched, section unmatched, attachments unmatched",
+        ),
+        (
+            "same site",
+            "https://REST.example.test/",
+            "customfield_10000 matched, section unmatched, attachments matched",
+        ),
+        ("missing", "rest.example.test", "jira.allow is missing"),
+        ("unsafe", "rest.example.test", "jira.allow could not be read safely"),
+        ("unverified", "https://account:private-value@rest.example.test/", ""),
+        ("empty", "", ""),
+    ],
+)
+def test_doctor_reports_auth_site_and_grants(
+    connection: Path, monkeypatch: pytest.MonkeyPatch, access: str, reported_site: str, expected: str
+) -> None:
+    monkeypatch.setenv("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1")
+    hashes: list[str] = []
+    if access not in ("missing", "unverified", "empty"):
+        site = "https://rest.example.test" if access == "same site" else SITE
+        allow = grant(FIELD, "attachments", site=site)
+        hashes = allow.read_text().splitlines()
+        if access == "unsafe":
+            allow.chmod(0o644)
+    raw = f"Site: {reported_site}\nEmail: private@example.test\nToken: private-value" if reported_site else ""
+    (connection.parent / "auth-status").write_text(raw)
+    command(connection.parent, "map", "sync")
+    output = command(connection.parent, "doctor", "--jira")
+    assert "OK  acli authentication\n" in output
+    assert all(secret not in output for secret in ["private@example.test", "private-value", *hashes])
+    if expected:
+        assert "Authenticated Jira site https://rest.example.test" in output
+        assert "PROJ" in output and expected in output
+    else:
+        assert "Authenticated Jira site" not in output and "jira.allow" not in output
 
 
 @pytest.mark.parametrize("choices", [(), (FIELD,), (SECTION,), (FIELD, SECTION)])
@@ -65,9 +137,11 @@ def test_only_authorized_sources_conflict(connection: Path, choices: tuple[str, 
             row.startswith(f"{status} [jira {SITE} {ISSUE} {source}") and row.endswith("] " + text)
             for row in output.splitlines()
         )
+    assert ("No jira.allow grant matched" in output) == (len(choices) < 2)
     local = command(connection.parent, "ticket", ISSUE, "--paste", "@response")
     assert "use five minutes" in local and "use ten minutes" in local
     assert "Leads only" in local and "Approved" not in local and "Conflict" not in local
+    assert "jira.allow" not in local
 
 
 def block(kind: str, text: str) -> object:

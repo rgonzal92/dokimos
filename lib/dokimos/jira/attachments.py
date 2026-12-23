@@ -45,7 +45,7 @@ def attachment_gap(
     elif (
         0 < len(key) <= 100
         and key.partition("-")[0] == project
-        and has_grant(jira_allowlist(), site, project, "attachments")
+        and has_grant(jira_allowlist().hashes, site, project, "attachments")
     ):
         reason, follow_up = _lookup(jira, key, site, ident, run)
     return (

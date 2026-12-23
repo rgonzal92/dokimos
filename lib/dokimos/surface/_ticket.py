@@ -34,6 +34,8 @@ def _text(ticket: Ticket, *, cite: bool = False) -> str:
     text = "\n".join(f"{label}\n{body}" for label, body in fields if body)
     if ticket.partial:
         text = ("Gap. Some comments were unavailable.\n" if cite else "[Comments omitted]\n") + text
+    if ticket.grant_note:
+        text = f"{ticket.grant_note}\n{text}"
     return "\n".join(evidence_text(text).splitlines())
 
 
