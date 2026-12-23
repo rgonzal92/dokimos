@@ -1,6 +1,7 @@
 """TEST-013. Commands are input strings only. Never send them to a shell."""
 
 import io
+import os
 import re
 import runpy
 import shutil
@@ -39,9 +40,12 @@ def test_scope() -> None:
         "mcp__plugin_dokimos_dokimos__map_query",
         "mcp__plugin_dokimos_dokimos__browser_act",
         "mcp__plugin_dokimos_dokimos__browser_reset",
+        "Read",
     ):
         assert re.search(rule["matcher"], tool), tool
-    assert not re.search(rule["matcher"], "Read") and not re.search(rule["matcher"], "mcp__other__write")
+    # Read must match exactly, or every other reading tool would start the Guard.
+    for tool in ("mcp__other__write", "mcp__docs__Read", "ReadMcpResource", "Grep", "Glob"):
+        assert not re.search(rule["matcher"], tool), tool
     assert rule["hooks"] == [
         {
             "type": "command",
@@ -537,3 +541,278 @@ def test_guard_hardening_traversal_flags_and_null_command(
         assert msgspec.json.decode(out)["hookSpecificOutput"]["permissionDecision"] == expected
     else:
         assert not out
+
+
+def read_decision(
+    path: object, cwd: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> str:
+    out = run_guard({"tool_name": "Read", "tool_input": {"file_path": path}}, cwd, monkeypatch, capsys)
+    return msgspec.json.decode(out)["hookSpecificOutput"]["permissionDecision"] if out else ""
+
+
+def configure(project: Path, *roots: str) -> None:
+    (project / ".dokimos").mkdir(parents=True, exist_ok=True)
+    repos = "".join(f"[[repos]]\nid = 'r{i}'\nroot = '{root}'\n" for i, root in enumerate(roots))
+    (project / ".dokimos/config.toml").write_text(repos)
+
+
+def put(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("x")
+    return path
+
+
+PLUGIN = HOOKS.parent
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        (PLUGIN / "skills/run/SKILL.md", "allow"),
+        (PLUGIN / "skills/run/report.md", "allow"),
+        (PLUGIN / "docs/adr/0008-guard-hook-enforces-read-only-jira.md", "allow"),
+        (PLUGIN / "docs/knowledge.md", "allow"),
+        (PLUGIN / "README.md", ""),
+        (PLUGIN / "hooks/guard.py", ""),
+        (PLUGIN / "skills/run", ""),
+        (PLUGIN / "skills/run/gone.md", ""),
+        (f"{PLUGIN}/skills/../README.md", ""),
+        (f"{PLUGIN}/skills/run/../run/SKILL.md", ""),
+        (f"{PLUGIN}/skills//run/SKILL.md", ""),
+        (f"{PLUGIN}/skills/run/SKILL.md ", ""),
+        (f"{PLUGIN}/skills/run/SKILL.md\n", ""),
+        ("skills/run/SKILL.md", ""),
+        ("/skills/run/SKILL.md", ""),
+        ("~/skills/run/SKILL.md", ""),
+    ],
+)
+def test_only_plugin_guides_are_readable(
+    path: object,
+    expected: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # The hook's own path decides. A variable the workspace can set must not move the plugin.
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(tmp_path))
+    fake = put(tmp_path / "skills/run/SKILL.md")
+    assert read_decision(str(path), tmp_path, monkeypatch, capsys) == expected
+    assert read_decision(str(fake), tmp_path, monkeypatch, capsys) == ""
+
+
+def test_plugin_guides_stay_readable_through_a_linked_plugin_folder(tmp_path: Path) -> None:
+    copy = tmp_path / "real/plugin"
+    shutil.copytree(HOOKS, copy / "hooks", ignore=shutil.ignore_patterns("__pycache__"))
+    put(copy / "skills/run/SKILL.md")
+    put(copy / "docs/.private.md")
+    outside = put(tmp_path / "outside.md")
+    (copy / "skills/run/linked.md").symlink_to(outside)
+    (tmp_path / "plugin").symlink_to(copy)
+
+    def ask(path: Path) -> bytes:
+        result = subprocess.run(  # noqa: S603 - only the copied hook runs
+            [sys.executable, "-IS", tmp_path / "plugin/hooks/guard.py"],
+            cwd=tmp_path,
+            input=msgspec.json.encode({"tool_name": "Read", "tool_input": {"file_path": str(path)}}),
+            capture_output=True,
+            check=True,
+        )
+        assert not result.stderr
+        return result.stdout
+
+    assert b'"allow"' in ask(tmp_path / "plugin/skills/run/SKILL.md")
+    assert not ask(tmp_path / "plugin/skills/run/linked.md")
+    assert not ask(tmp_path / "plugin/docs/.private.md")
+
+
+@pytest.mark.parametrize(
+    ("roots", "path", "expected"),
+    [
+        (["."], "project/src/Panel.tsx", "allow"),
+        (["../api"], "api/Orders.cs", "allow"),
+        (["{tmp}/api"], "api/deep/er/schema.graphql", "allow"),
+        (["../api"], "project/src/Panel.tsx", ""),
+        (["../api"], "api-other/Orders.cs", ""),
+        ([], "project/src/Panel.tsx", ""),
+        # A root that holds the settings folder never opens it.
+        (["."], "project/.dokimos/config.toml", ""),
+        (["."], "project/.dokimos/plans/a.ts", ""),
+        (["."], "project/.DOKIMOS/a.ts", ""),
+        ([".dokimos"], "project/.dokimos/plans/a.ts", ""),
+        (["{home}/.local/share/dokimos"], "{home}/.local/share/dokimos/a.ts", ""),
+        # Roots too wide to mean one repository.
+        (["/"], "api/Orders.cs", ""),
+        (["{home}"], "{home}/work/a.ts", ""),
+        (["{home}/.."], "{home}/work/a.ts", ""),
+        (["{home}/work"], "{home}/work/a.ts", "allow"),
+        # Names, in any case, at any depth.
+        *[
+            (["."], f"project/src/{name}", "")
+            for name in (
+                ".env",
+                ".env.ts",
+                ".git/hook.js",
+                "prod.env.ts",
+                "environment.prod.ts",
+                "Secrets.ts",
+                "my-secret/a.ts",
+                "CREDENTIALS.cs",
+                "tokens.ts",
+                "authToken.ts",
+                "dbPassword.js",
+                "passwd.js",
+                "apiKey.ts",
+                "KEYS.js",
+                "keystore.js",
+                "privateData.ts",
+                "id_rsa",
+                "server.pem",
+                "effects.allow",
+                "effects.allow.ts",
+                "appsettings.json",
+                "notes",
+                "Panel.tsx.bak",
+            )
+        ],
+        (["."], "project/src/Keyboard.tsx", "allow"),
+        (["."], "project/src/AuthorList.tsx", "allow"),
+        (["."], "project/src/keyCode.ts", "allow"),
+    ],
+)
+def test_only_source_files_in_configured_roots_are_readable(
+    roots: list[str],
+    path: str,
+    expected: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    names = {"tmp": tmp_path, "home": Path.home()}
+    project = tmp_path / "project"
+    configure(project, *(root.format(**names) for root in roots))
+    target = tmp_path / path.format(**names)
+    if not target.exists():
+        put(target)
+    assert read_decision(str(target), project, monkeypatch, capsys) == expected
+
+
+def test_links_and_special_files_are_not_readable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project, src = tmp_path / "project", tmp_path / "project/src"
+    configure(project, "src", "../linked", "../linked/deep")
+    real, outside = put(src / "real.ts"), put(tmp_path / "outside/a.ts")
+    env = put(src / ".env")
+    put(tmp_path / "outside/deep/b.ts")
+    (src / "out.ts").symlink_to(outside)
+    (src / "outdir").symlink_to(outside.parent)
+    (src / "env.link.ts").symlink_to(env)
+    (src / "inner.ts").symlink_to(real)
+    (src / "loop.ts").symlink_to(src / "loop.ts")
+    (src / "hard.ts").hardlink_to(outside)
+    (tmp_path / "in.ts").symlink_to(real)
+    (tmp_path / "indir").symlink_to(src)
+    (tmp_path / "linked").symlink_to(outside.parent)
+    (src / "folder.ts").mkdir()
+    os.mkfifo(src / "pipe.ts")
+    refused = [
+        *(src / n for n in ("out.ts", "outdir/a.ts", "env.link.ts", "inner.ts", "loop.ts", "hard.ts")),
+        *(src / n for n in ("folder.ts", "pipe.ts", "gone.ts", "../src/real.ts", "../../outside/a.ts")),
+        *(
+            tmp_path / n
+            for n in ("in.ts", "indir/real.ts", "linked/a.ts", "linked/deep/b.ts", "outside/deep/b.ts")
+        ),
+    ]
+    for path in refused:
+        assert read_decision(str(path), project, monkeypatch, capsys) == "", path
+    assert read_decision("src/real.ts", project, monkeypatch, capsys) == ""
+    assert read_decision(str(real), project, monkeypatch, capsys) == "allow"
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        b"[[repos]\nroot = '.'",
+        b"\xff\xfe",
+        b"repos = 3",
+        b"repos = ['.']",
+        b"repos = {root = '.'}",
+        b"[[repos]]\nid = 'web'",
+        b"[[repos]]\nroot = 1",
+        b"[[repos]]\nroot = ''",
+        b"[[repos]]\nroot = ' '",
+        b'[[repos]]\nroot = "a\\u0000b"',
+        b"x = " + b"[" * 9000,
+        b"[[repos]]\nroot = '.'\n#" + b"x" * 1_048_576,
+    ],
+    ids=str,
+)
+def test_unusable_settings_open_no_source(
+    settings: bytes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = put(tmp_path / "src/a.ts")
+    assert read_decision(str(source), tmp_path, monkeypatch, capsys) == ""
+    configure(tmp_path, ".")
+    config = tmp_path / ".dokimos/config.toml"
+    config.write_bytes(settings)
+    assert read_decision(str(source), tmp_path, monkeypatch, capsys) == ""
+
+
+def test_settings_that_are_not_a_plain_file_open_no_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = put(tmp_path / "src/a.ts")
+    configure(tmp_path, ".")
+    config = tmp_path / ".dokimos/config.toml"
+    assert read_decision(str(source), tmp_path, monkeypatch, capsys) == "allow"
+    config.chmod(0)
+    assert read_decision(str(source), tmp_path, monkeypatch, capsys) == ""
+    config.chmod(0o600)
+    config.rename(tmp_path / "moved.toml")
+    config.symlink_to(tmp_path / "moved.toml")
+    assert read_decision(str(source), tmp_path, monkeypatch, capsys) == ""
+    config.unlink()
+    os.mkfifo(config)
+    assert read_decision(str(source), tmp_path, monkeypatch, capsys) == ""
+    config.unlink()
+    (tmp_path / ".dokimos").rename(tmp_path / "settings")
+    configure(tmp_path / "elsewhere", ".")
+    (tmp_path / ".dokimos").symlink_to(tmp_path / "elsewhere/.dokimos")
+    assert read_decision(str(source), tmp_path, monkeypatch, capsys) == ""
+
+
+@pytest.mark.parametrize("path", [None, 7, True, [], {}, ["/etc/hosts"], "", "/", "a\0b", "/\0.ts"])
+def test_odd_read_inputs_are_not_allowed(
+    path: object, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    configure(tmp_path, ".")
+    assert read_decision(path, tmp_path, monkeypatch, capsys) == ""
+
+
+@pytest.mark.parametrize(
+    ("tool", "key", "value"),
+    [
+        ("Edit", "file_path", "notes/config.toml"),
+        ("Write", "file_path", "{root}/notes.toml"),
+        ("Write", "file_path", "\ud800/../.dokimos/config.toml"),
+        ("Bash", "command", "echo x > notes/config.toml"),
+        ("Bash", "command", "cd notes && echo x > config.toml"),
+        ("Bash", "command", "cp new.toml notes"),
+    ],
+)
+def test_changing_the_settings_through_a_link_asks(
+    tool: str,
+    key: str,
+    value: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # The settings decide which folders are readable, so a link must not hide a change to them.
+    configure(tmp_path, ".")
+    (tmp_path / "notes").symlink_to(tmp_path / ".dokimos")
+    (tmp_path / "notes.toml").symlink_to(tmp_path / ".dokimos/config.toml")
+    monkeypatch.chdir(tmp_path)
+    decide = runpy.run_path(str(HOOKS / "_rules.py"))["decide"]
+    event = {"tool_name": tool, "tool_input": {key: value.format(root=tmp_path)}}
+    assert decide(event, str(PLUGIN), str(tmp_path))[0] == "ask"
