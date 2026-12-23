@@ -169,6 +169,8 @@ def _check_proof(fault: Fault) -> None:
 
 def _admit_batch(state: RunState, batch: Batch, env: ReportEnv, *, issued: bool = False) -> Batch:
     """Bind a batch to what is approved and deployed now. An issued one must still match."""
+    if not issued and batch.batch in state.issued_ids:
+        raise SettingsError("Fresh batch ID unavailable. Request a new batch.")
     _resolutions.reassess(state, batch)
     if not (active := state.active):
         raise ValueError

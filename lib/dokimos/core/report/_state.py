@@ -143,6 +143,7 @@ class RunState:
         self.sampling: dict[str, Decision] = {}
         self.generations: dict[tuple[str, str], int] = {}
         self.last_for: dict[str | None, Event] = {}
+        self.issued_ids: set[str] = set()
         self.began: set[str] = set()
         self.refused: set[str] = set()
         self.clicks: dict[str, set[str]] = {}
@@ -268,6 +269,7 @@ class RunState:
             self._open.pop(d.case, None)
 
     def _issue(self, batch: Batch) -> None:
+        self.issued_ids.add(batch.batch)
         if attempt := self._open.get(batch.case):
             attempt.issued += 1
 

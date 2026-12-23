@@ -3,6 +3,7 @@
 import fcntl
 import json
 import resource
+from itertools import count
 from pathlib import Path
 
 import msgspec
@@ -44,12 +45,13 @@ NOW = 1_700_000_000_000
 @pytest.fixture
 def env(tmp_path: Path) -> ReportEnv:
     (tmp_path / ".dokimos").mkdir(mode=0o700)
+    tokens = count(0x0123456789AB)
     return ReportEnv(
         workspace=tmp_path,
         config=lambda _: WorkspaceConfig(App(SITE)),
         build=lambda: "build1",
         now_ns=lambda: NOW * 1_000_000,
-        token=lambda: "0123456789ab",
+        token=lambda: f"{next(tokens):012x}",
     )
 
 
@@ -308,6 +310,17 @@ def test_a_decision_and_its_first_batch_join_the_run_together(env: ReportEnv) ->
     with pytest.raises(SettingsError, match=r"decision\.attempt 2"):
         record_group("trial", pair(), env=env)
     assert journal(env).read_bytes() == before
+
+
+def test_a_pair_cannot_reissue_a_batch_id_in_the_same_run(env: ReportEnv) -> None:
+    stuck = msgspec.structs.replace(env, token=lambda: "1" * 12)
+    record_event("trial", start(), env=stuck)
+    issued = record_group("trial", pair(), env=stuck).batch
+    run_check(issued, "C1", "/orders", stuck)
+    before = journal(stuck).read_bytes()
+    with pytest.raises(SettingsError, match="Fresh batch ID unavailable"):
+        record_group("trial", pair(2), env=stuck)
+    assert journal(stuck).read_bytes() == before
 
 
 @pytest.mark.parametrize("kept", ["none", "decision", "half", "newline"])
