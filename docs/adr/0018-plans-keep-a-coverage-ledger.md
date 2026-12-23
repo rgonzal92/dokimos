@@ -1,0 +1,59 @@
+# 18. Saved plans keep a Coverage Ledger
+
+Status: Accepted
+
+A Test Plan used to be Markdown that an agent wrote by hand. The agent copied
+rules and Gaps out of the Context Packet and capped the plan at 7 or 24 cases to
+fit one run. Rules fell out without a trace, and a second run could not tell
+which cases were left.
+
+## Decision
+
+Save each plan as `<plan>.plan.json`, the Coverage Ledger, and derive
+`<plan>.md` from it. `core/plan` holds the rules as pure functions.
+`surface/_plans.py` owns the files, the map lookup and the run journals.
+
+- **Seed from the map.** Every entry of the Obligation Inventory becomes a row
+  marked `unknown`. Whatever a lookup limit left out becomes a Gap.
+- **Finish only when every row is decided.** Dokimos refuses a final plan that
+  still has an `unknown` row. One statement can leave the remaining mapped rows
+  open with a reason. It cannot mark them covered, automated or excluded, and it
+  cannot decide a ticket claim.
+- **A Test Case owns its links.** `obligation_ids` is the only place that says
+  which case checks which Obligation. Affected Views and covered rows follow
+  from it.
+- **Separate planning from batching.** A plan has no case limit. A run takes a
+  batch, and every case left out is `deferred` and named in the start's Gaps.
+- **Count, never rate.** Show the exact number for each Disposition. A
+  percentage would suggest that the map knows every rule.
+- **`automated` needs a current citation** (ADR-0012). It is never a live PASS,
+  so the next batch still offers that case.
+- **Link runs exactly.** The ledger lists the runs started from it. The next
+  batch skips a case only when one of those journals gives it a live PASS or
+  FAIL (ADR-0016). A case edited after a run needs a new one.
+
+## Consequences
+
+A plan authorizes no Live Effect (ADR-0006) and gives no verdict. Only a user's
+answer turns an UNCONFIRMED case PLANNED (ADR-0015).
+
+Ticket and agent text is untrusted. It is cleaned before it is saved and shown
+inside evidence tags. Both files are private to the user, replaced whole and
+written under a lock. The ledger is saved before the run journal, so a crash
+leaves at worst a linked run that ran nothing.
+
+The Markdown is a copy. Dokimos keeps a hand-edited one under a new name and
+does not read it back. Plans saved before this decision have no ledger. They
+still run from their text through `/dokimos:run`.
+
+An Obligation ID ignores numbers, so two rules in one file that differ only by a
+number are told apart by order. When one of them moves or goes, Dokimos compares
+their digests and flags what it cannot match. A Stale Case stays in its plan. Its
+replacement starts from a new seed.
+
+## Considered options
+
+- **Tables in `state.db`:** would add a migration and tie private plans to a map
+  that can be rebuilt.
+- **Parsing the edited Markdown:** a changed table cannot be told from a damaged
+  one.

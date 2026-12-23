@@ -1,6 +1,6 @@
 ---
 name: generate-smoke
-description: Plan 3 to 7 core smoke cases for a ticket, branch diff, route or feature from saved evidence and save them as a private Test Plan.
+description: Plan the core smoke cases for a ticket, branch diff, route or feature from saved evidence and save them as a private Test Plan.
 argument-hint: "<ticket | --diff <base> | route, symbol or feature phrase>"
 disable-model-invocation: true
 ---
@@ -17,16 +17,16 @@ Plan only. Never refresh the map, open the browser, run checks, write findings o
    Review Existing Tests and Findings in `${CLAUDE_PLUGIN_ROOT}/skills/test/verification.md` to avoid duplicating automated checks. Record uncertain coverage under Gaps.
    Write Prerequisites from the context's Rules and Prerequisites first. Read source only for Gaps. Define terms, cite requirements and source separately, and label assumptions and conflicts.
    Record missing links, stale sources, staging Agency, role, sign-in, flags, safe data, route, effects and a unique ready marker.
-   Follow the lookup limits and smoke guidance in `${CLAUDE_PLUGIN_ROOT}/skills/test/verification.md`. Skip the Affected Views table.
+   Follow the lookup limits and smoke guidance in `${CLAUDE_PLUGIN_ROOT}/skills/test/verification.md`.
    Apply Risk selection without expansion and the Risk Priority and category checklist in `${CLAUDE_PLUGIN_ROOT}/skills/run/plan-format.md`.
    Reconcile named Pages and unexplained claims under Context Packet Gaps before selecting cases.
-   Select 3 to 7 P0–P1 core browser Test Cases. Check readiness, the main action and the key result. List deferred browser risks under Gaps.
+   Plan P0–P1 core browser Test Cases for readiness, the main action and the key result. The run picks its batch, so plan every core risk.
    Leave negative inputs, exhaustive boundaries and unrelated screens out unless a critical risk or core criterion requires them.
-   From the Context Packet footer outside the evidence fences, record the Source Map time (`saved=`, including `unknown`), Dokimos version (`version=`) and build hash (`build=`). Record the application revision separately as unknown until observed.
+   Record the application revision separately as unknown until observed.
    Per claim list prior rule, consumer, checkpoint, proof and PLANNED, UNCONFIRMED or BLOCKED. If no safe case remains, save the reasons and proceed to the end question.
    Follow the shared layout and complete its “Before saving” checks. Keep values and paths local.
-3. Save a new private plan under `.dokimos/plans/`. Use `<ticket-or-slug>-smoke-<unique>.md` with a safe name. Never follow symlinks or overwrite. Choose a fresh name on collision.
-4. If goals or rules remain unresolved, ask once, listing every UNCONFIRMED suggestion with its basis, missing or conflicting rules and ambiguous goals by ID. Update Intent separately. Confirming a goal alone never changes Status or Expected. Leave unresolved goals UNCONFIRMED. For suggested expectations only, follow this rule. Write each confirmation or correction into this plan with the user as its source and mark the case PLANNED. Edit only its original row. Unanswered cases stay UNCONFIRMED.
-   Report the plan path, the case count by status and the gaps. Tell the user to review or edit the plan, then use `/dokimos:run <path>`.
+3. Save a new private plan under `.dokimos/plans/`. First read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/ledger.md` before writing anything. Name it `<ticket-or-slug>-smoke-<unique>`. Choose a fresh name on collision. Finish with a save that Dokimos accepts as final.
+4. If goals or rules remain unresolved, ask once, listing every UNCONFIRMED suggestion with its basis, missing or conflicting rules and ambiguous goals by ID. Write each confirmation or correction into this plan with `plans confirm` from the ledger guide, with the user as its source. Confirming a goal alone never changes Status or Expected. Unanswered cases stay UNCONFIRMED.
+   Report the plan path, the printed counts and the gaps. Tell the user to review the plan and ask here for any change, then use `/dokimos:run <path>`.
 
 Planning produces no test verdict. Every PASS or FAIL requires a screenshot and a passive error summary from a live run.
