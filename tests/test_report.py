@@ -311,12 +311,10 @@ def test_guide_lists_every_assessment_field(capsys: pytest.CaptureFixture[str]) 
     names = {name.split(".")[1] for name in REPORT_FIELDS if re.fullmatch(r"assessment\.\w+", name)}
     assert record({"kind": "assessment", "private-frost": 1}) == 1
     guide = (Path(__file__).resolve().parents[1] / "skills/run/report.md").read_text()
-    for text, before in (
-        (capsys.readouterr().err, "from assessment. Use only "),
-        (guide, "An assessment accepts only "),
-    ):
-        listed = text.partition(before)[2].partition(".")[0].replace(" and ", ", ")
-        assert set(re.findall(r"\w+", listed)) == names - {"require_same_record"} | {"kind"}
+    expected = names - {"require_same_record"} | {"kind"}
+    allowed = capsys.readouterr().err.partition("from assessment. Use only ")[2].partition(".")[0]
+    assert set(re.findall(r"\w+", allowed.replace(" and ", ", "))) == expected
+    assert any(set(re.findall(r"`(\w+)`", paragraph)) == expected for paragraph in guide.split("\n\n"))
 
 
 def test_reset_counts_once_per_reset(capsys: pytest.CaptureFixture[str]) -> None:

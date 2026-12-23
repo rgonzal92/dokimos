@@ -188,9 +188,9 @@ def test_interrupted_comment_list_keeps_evidence_with_a_gap(
 def test_ticket_planning_uses_one_focused_investigation(skill: str) -> None:
     skills = Path(__file__).resolve().parents[1] / "skills"
     workflow = (skills / skill / "SKILL.md").read_text()
-    assert "skills/test/jira.md" in workflow and "supplied copy for linked stories" not in workflow
+    assert "skills/test/jira.md" in workflow
     guide = (skills / "test/jira.md").read_text()
-    for instruction in ("--question", "--after", "--done", "two hops", "shared discovery budget"):
+    for instruction in ("--question", "--after", "--done"):
         assert instruction in guide
 
 

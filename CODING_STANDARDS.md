@@ -131,8 +131,9 @@ decision.
     - Use glossary terms with their capitals, such as Live Effect and Intent
       Locator.
     - Keep each rule in one skill or doc, and link to it from the others.
-    - `tests/test_e2e_workflow.py` pins exact skill phrases. Update the pinned
-      phrase in the same commit.
+    - Test skill structure, permissions, guide links, commands and runnable
+      examples in `tests/test_e2e_workflow.py`. Leave sentence wording and
+      phrase order to review.
 
 ## Tests
 
