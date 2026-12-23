@@ -37,24 +37,32 @@ class _Cited(msgspec.Struct):
     file: str
 
 
-class Selection:
+class TraceSelection(msgspec.Struct, frozen=True):
     """The definitions in one explanation and the part each one plays."""
 
-    def __init__(self, run: Run, g: SourceGraph) -> None:
-        self.run, self.g = run, g
-        self.wrappers, self.nodes, self.callers = (set[int]() for _ in range(3))
-        self.focus: int | None = None
-        self.field_owner: int | None = None
-        self.selection_setters: set[tuple[int, str]] = set()
+    nodes: frozenset[int]
+    wrappers: frozenset[int]
+    callers: frozenset[int]
+    setters: frozenset[tuple[int, str]]
+    focus: int | None
+    field_owner: int | None
 
-    def core(self) -> set[int]:
+    def core(self) -> frozenset[int]:
         """The focus, its display, its callers and the handlers that change what it shows."""
-        found = self.callers | {n for n, _ in self.selection_setters}
-        return found | {n for n in (self.focus, self.field_owner) if n is not None}
+        found = self.callers | {n for n, _ in self.setters}
+        return found.union(n for n in (self.focus, self.field_owner) if n is not None)
+
+
+class FactCollector(msgspec.Struct, frozen=True):
+    """Collect facts for one selection without changing it. Gaps go straight to the run."""
+
+    run: Run
+    g: SourceGraph
+    selection: TraceSelection
 
     def collect(self, ordered: list[int], contexts: Contexts, *, limit: int | None = None) -> Collected:
         """Read each definition's saved facts. Past the limit, stop at the first one outside the core."""
-        core = self.core()
+        core = self.selection.core()
         found = Collected()
         for i, node_id in enumerate(ordered):
             if limit is not None and len(found.facts) >= limit and node_id not in core:
@@ -82,7 +90,7 @@ class Selection:
         for issue in g.unmatched[node.id]:
             run.add_issue(issue, at.site)
         for kind, idx in g.out[node.id]:
-            if idx in self.nodes:
+            if idx in self.selection.nodes:
                 other = g.nodes[idx]
                 found.proof.append(f"  {safe(kind)} → {fmt.title(other.item)} ({safe(other.site)})")
 
@@ -94,7 +102,7 @@ class Selection:
         if item.ambiguous:
             run.add_gap("Rules withheld for merged definitions at " + at.site, tier=1, flag="withheld")
             return
-        wrapper = at.node.id in self.wrappers
+        wrapper = at.node.id in self.selection.wrappers
         if not wrapper:
             found.facts.extend(Fact(f"{at.name} calls {safe(c)} ({at.file}:{n})") for n, c in item.clients)
         for effect in item.effects:
@@ -115,8 +123,8 @@ class Selection:
     def _outside(self, node_id: int, effect: Effect) -> bool:
         """A wrapper contributes its events and the renders that lead to the selection."""
         if effect.action == "renders":
-            links = self.g.out[node_id]
-            return all(n not in self.nodes or self.g.nodes[n].item.name != effect.subject for _, n in links)
+            linked = {n for _, n in self.g.out[node_id]} & self.selection.nodes
+            return all(self.g.nodes[n].item.name != effect.subject for n in linked)
         return effect.action in {"requests", "calls", "displays", "writes"}
 
     def _effect(self, at: _Cited, effect: Effect, callers: Iterable[Context], found: Collected) -> None:
@@ -125,7 +133,7 @@ class Selection:
         found.proof.append(line)
         if effect.action == "event":
             found.has_events = True
-            if at.node.id in self.callers:
+            if at.node.id in self.selection.callers:
                 found.caller_events[line] = effect.subject.endswith(".onClick")
         unknown = effect.has_unknown and not withheld
         if effect.action not in {"calls", "renders"} or effect.when:
@@ -158,17 +166,14 @@ class Selection:
         return variants, unknown
 
     def _highlighted(self, node_id: int, effect: Effect) -> bool:
+        chosen = self.selection
         match effect.action:
             case "displays":
-                return node_id == self.field_owner
+                return node_id == chosen.field_owner
             case "returns" | "throws":
-                return node_id == self.focus and bool(effect.when)
-            case "renders":
-                return (
-                    self.focus is not None
-                    and node_id in self.callers
-                    and effect.subject == self.g.nodes[self.focus].item.name
-                )
+                return node_id == chosen.focus and bool(effect.when)
+            case "renders" if chosen.focus is not None:
+                return node_id in chosen.callers and effect.subject == self.g.nodes[chosen.focus].item.name
             case "sets":
-                return (node_id, effect.subject) in self.selection_setters
+                return (node_id, effect.subject) in chosen.setters
         return False
