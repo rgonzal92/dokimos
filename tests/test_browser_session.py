@@ -6071,7 +6071,7 @@ HEADING = "<div role=dialog aria-label=Panel><h2>Edit private item</h2></div>"
         (HEADING.replace("item", "item 5 of 9"), False, "listed a longer name", "e"),
         ("<h2 hidden>Edit private item</h2>", False, "Check frame, readiness", ""),
         ("<button>Edit private item</button>", False, "Check frame, readiness", ""),
-        (HEADING * 2, False, "Several elements match", "e e"),
+        (HEADING * 2, False, "Several elements (2) match in main page", "e e"),
     ],
     ids=["hidden", "in-frame", "on-main-page", "longer", "not-shown", "other-role", "duplicate"],
 )
@@ -6097,6 +6097,54 @@ async def test_failed_role_wait_explains_the_mismatch(
         return
     assert re.search(rf"\b{listed[0]} heading Edit", tree) and snapshot_id_of(tree) in error
     assert (await app.act([Step("wait", listed[0])], snapshot_id=snapshot_id_of(tree))).ok
+
+
+@pytest.mark.parametrize(
+    ("selector", "root"),
+    [
+        ("text:Private order label", "main page"),
+        ("text:Private order label", "frame"),
+        ("text:Private order label", "subtree"),
+        ("role:button:Private order label", "main page"),
+        ("css:.private-order", "main page"),
+        ("testid:private-order", "main page"),
+    ],
+)
+async def test_ambiguous_wait_counts_matches_without_revealing_the_selector(
+    app: Harness, selector: str, root: str
+) -> None:
+    assert (await app.act([HOME])).ok
+    button = '<button class="private-order" data-testid="private-order">Private order label</button>'
+    body = "<section aria-label='Panel'>" + button * 2 + "</section>"
+    if root == "frame":
+        await app.page.set_content("<iframe></iframe>")
+        await app.page.frames[-1].set_content(body)
+    else:
+        await app.page.set_content(body)
+    tree = await app.snapshot()
+    scope = {"frame": frame_scopes(tree), "subtree": re.findall(r"(s\d+:e\d+) region Panel", long_refs(tree))}
+    result = await app.act([Step("wait", selector, scope=scope[root][0] if root in scope else None)])
+    error = str(result.error)
+    assert not result.ok and result.steps_completed == 0
+    assert f"Several elements (2) match in {root}" in error
+    assert "private" not in error.lower()
+    if selector.startswith(("text:", "role:")):
+        hints = re.findall(r"\b((?:f\d+)?e\d+)\b", error)
+        assert hints == re.findall(r"\b((?:f\d+)?e\d+) button Private order label", tree)
+        assert len(hints) == 2 and snapshot_id_of(tree) in error
+        assert (await app.act([Step("wait", hints[0])], snapshot_id=snapshot_id_of(tree))).ok
+
+
+async def test_missing_exact_text_wait_suggests_the_delivered_longer_name(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("<button>Private order label continued</button>")
+    listed = ref(await app.snapshot(), "button Private order label continued")
+    app.page.set_default_timeout(180)
+    result = await app.act([Step("wait", "text:Private order label")])
+    error = str(result.error)
+    assert not result.ok and "timed out" in error
+    snapshot_id, token = listed.split(":")
+    assert token in error and f"snapshot_id={snapshot_id}" in error and "Private order label" not in error
 
 
 async def test_duplicate_match_on_a_wait_allows_a_corrected_read(

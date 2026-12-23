@@ -147,8 +147,10 @@ class Snapshot:
             return "frame"
         return "subtree" if scope else "main page"
 
-    def ref_hint(self, role: str, name: str) -> str:
-        return ref_hint({ref: t.label for ref, t in self._refs.items() if t.role == role}, name)
+    def ref_hint(self, role: str | None, name: str) -> str:
+        return ref_hint(
+            {ref: t.label for ref, t in self._refs.items() if role is None or t.role == role}, name
+        )
 
     def cancel_cursors(self) -> None:
         self._cancelled.update(self._cursors)
