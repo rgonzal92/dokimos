@@ -3,13 +3,14 @@
 import json
 from contextlib import AbstractContextManager, closing
 from pathlib import Path
+from typing import Literal
 
 import msgspec
 import pytest
 from blake3 import blake3
 
 from dokimos.codemap.sync import sync_repos
-from dokimos.codemap.trace import Budget
+from dokimos.codemap.trace import Budget, TraceQuery
 from dokimos.core import files
 from dokimos.core.config import load_config
 from dokimos.core.models import Effect, Symbol
@@ -29,6 +30,17 @@ def shelf(root: Path, body: str) -> None:
     (web / "Shelf.tsx").write_text(body)
 
 
+@pytest.mark.parametrize(
+    ("kind", "focus"), [("phrase", PANEL), ("setting", PANEL), ("criterion", PANEL), ("route", "")]
+)
+def test_only_a_route_takes_a_named_focus(
+    kind: Literal["route", "phrase", "setting", "criterion"], focus: str
+) -> None:
+    """A dropped focus would answer for the whole target as if it were the chosen definition."""
+    with pytest.raises(ValueError, match="Use --focus with a route"):
+        TraceQuery("/signals", kind=kind, focus=focus)
+
+
 def huge(name: str, prefix: str = "") -> str:
     return f"export function {name}(){{{prefix}return <div>\n" + "{price.total}\n" * 2800 + "</div>}"
 
@@ -41,9 +53,9 @@ def test_large_sibling_and_late_failure(tmp_path: Path) -> None:
         sync_repos(c, cfg.repos)
 
         def focus() -> str:
-            return explain(c, cfg, "/signals", focus=PANEL)
+            return explain(c, cfg, TraceQuery("/signals", focus=PANEL))
 
-        for a in [focus(), explain(c, cfg, QUESTION, kind="phrase")]:
+        for a in [focus(), explain(c, cfg, TraceQuery(QUESTION, kind="phrase"))]:
             assert "partial:" not in a and "selected.label" in a and "SignalCard.onClick" in a, a
         page = explain(c, cfg, "/signals")
         assert "partial:" in page and "oversized" in page and "Shelf.tsx" in page and "65536" in page
@@ -114,10 +126,10 @@ def test_connected_shelf(tmp_path: Path) -> None:
         c.execute("""INSERT INTO code_nodes(repo_id,rel_path,kind,name,terms,attrs)
             VALUES('web','Unrelated.tsx','component','SidePanel','Side Panel',printf('%70000s',''))""")
         for name in (PANEL, "SidePanel", "component:" + PANEL):
-            a = explain(c, cfg, "/signals", focus=name)
+            a = explain(c, cfg, TraceQuery("/signals", focus=name))
             assert "selected.label" in a and "partial:" not in a, a
         c.execute("DELETE FROM indexed_files WHERE rel_path='Unrelated.tsx'")
-        assert "selected.label" in explain(c, cfg, QUESTION, kind="phrase")
+        assert "selected.label" in explain(c, cfg, TraceQuery(QUESTION, kind="phrase"))
         # Put the same 9,000 candidates behind each dependency after the route is verified.
         panel, attrs = c.execute("SELECT node_id,attrs FROM code_nodes WHERE name='SidePanel'").fetchone()
         for fields in (2, 15, 45):
@@ -127,7 +139,7 @@ def test_connected_shelf(tmp_path: Path) -> None:
                 "UPDATE code_nodes SET attrs=? WHERE node_id=?", (msgspec.json.encode(item).decode(), panel)
             )
             if fields == 45:
-                clipped = explain(c, cfg, "/signals", focus=PANEL)
+                clipped = explain(c, cfg, TraceQuery("/signals", focus=PANEL))
                 assert "lines omitted" in clipped and "SignalCard.onClick select" in clipped
                 assert "AdminShell event" not in clipped.split("SignalCard.onClick select")[0]
                 assert "renders SidePanel if" in clipped and "selected.label" in clipped
@@ -135,8 +147,8 @@ def test_connected_shelf(tmp_path: Path) -> None:
                 branch = c.execute("SELECT node_id FROM code_nodes WHERE name=?", (name,)).fetchone()[0]
                 c.execute("INSERT INTO code_edges VALUES(?, ?, 'call')", (branch, source))
                 for a in [
-                    explain(c, cfg, "/signals", focus=PANEL),
-                    explain(c, cfg, QUESTION, kind="phrase"),
+                    explain(c, cfg, TraceQuery("/signals", focus=PANEL)),
+                    explain(c, cfg, TraceQuery(QUESTION, kind="phrase")),
                 ]:
                     assert "partial:" in a and "8000" in a and "conflict checks incomplete" in a, (name, a)
                     assert (
@@ -149,7 +161,7 @@ def test_connected_shelf(tmp_path: Path) -> None:
                         assert "local facts omitted" in a
                 c.execute("DELETE FROM code_edges WHERE src=? AND dst=?", (branch, source))
         c.execute("UPDATE code_nodes SET attrs=? WHERE node_id=?", (attrs, panel))
-        miss = explain(c, cfg, "/signals", focus="Wrong")
+        miss = explain(c, cfg, TraceQuery("/signals", focus="Wrong"))
         assert "Choose one reachable" in miss and "Signals" in miss
         page = explain(c, cfg, "/signals")
         assert "partial:" in page and "8000" in page and "/signals" in page
@@ -159,16 +171,18 @@ def test_connected_shelf(tmp_path: Path) -> None:
         assert all("lines omitted" in line for line in expanded.splitlines() if line.startswith("partial:"))
         # Exercise exact node-limit boundary through the public Budget seam.
         for cap, expect_stop in ((5, True), (25, False)):
-            res = explain(c, cfg, "/signals", focus=PANEL, budget=Budget(max_nodes=cap, clock=still))
+            res = explain(
+                c, cfg, TraceQuery("/signals", focus=PANEL), budget=Budget(max_nodes=cap, clock=still)
+            )
             assert (f"> {cap}" in res) == expect_stop, (cap, res)
         c.executemany(
             "INSERT INTO code_edges VALUES(?,?,'render')", ((10000 + i, panel) for i in range(9000))
         )
-        assert "both directions exceed" in explain(c, cfg, "/signals", focus=PANEL)
+        assert "both directions exceed" in explain(c, cfg, TraceQuery("/signals", focus=PANEL))
         c.execute("DELETE FROM code_edges WHERE src=?", (source,))
-        assert "selected.label" in explain(c, cfg, "/signals", focus="SidePanel")
-        assert "selected.label" in explain(c, cfg, "/signals", focus=PANEL)
-        a = explain(c, cfg, QUESTION, kind="phrase")
+        assert "selected.label" in explain(c, cfg, TraceQuery("/signals", focus="SidePanel"))
+        assert "selected.label" in explain(c, cfg, TraceQuery("/signals", focus=PANEL))
+        a = explain(c, cfg, TraceQuery(QUESTION, kind="phrase"))
         assert "partial:" in a and "Possible match" in a and "Focus " not in a
         c.executemany(
             """INSERT INTO indexed_files(repo_id,rel_path,blake3_hash,lang,last_synced_ms)
@@ -177,9 +191,9 @@ def test_connected_shelf(tmp_path: Path) -> None:
         )
         c.execute("""UPDATE code_nodes SET rel_path='Other'||(node_id-10000)||'.tsx',name='SidePanel',
             attrs=json_set(attrs,'$.name','SidePanel') WHERE node_id>=10000""")
-        assert "selected.label" in explain(c, cfg, "/signals", focus="SidePanel")
+        assert "selected.label" in explain(c, cfg, TraceQuery("/signals", focus="SidePanel"))
         c.execute("INSERT INTO code_edges VALUES(?,10000,'render')", (source,))
-        assert "more than 100" in explain(c, cfg, "/signals", focus="SidePanel")
+        assert "more than 100" in explain(c, cfg, TraceQuery("/signals", focus="SidePanel"))
 
 
 def test_guard_leads(tmp_path: Path) -> None:
@@ -194,7 +208,7 @@ export function Signals({row}){
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
 
         def setting(key: str) -> str:
-            return explain(conn, cfg, key, kind="setting")
+            return explain(conn, cfg, TraceQuery(key, kind="setting"))
 
         for check in [
             "null",
@@ -291,9 +305,9 @@ def test_old_grants(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         sync_repos(conn, cfg.repos, knowledge=cfg.knowledge)
         db.put(conn, "knowledge:revision", "1")
         with pytest.raises(ValueError, match="Refresh"):
-            explain(conn, cfg, "R1", kind="criterion")
+            explain(conn, cfg, TraceQuery("R1", kind="criterion"))
         sync_repos(conn, cfg.repos, knowledge=cfg.knowledge)
-        assert "expected [R1" in explain(conn, cfg, "R1", kind="criterion")
+        assert "expected [R1" in explain(conn, cfg, TraceQuery("R1", kind="criterion"))
         assert allow.read_text() == key
 
 
@@ -444,7 +458,7 @@ def test_stops_and_retained_facts(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
 
         def ask(**limits: int) -> str:
             budget = msgspec.structs.replace(Budget(clock=still), **limits)
-            return explain(c, cfg, "/signals", focus=PANEL, budget=budget)
+            return explain(c, cfg, TraceQuery("/signals", focus=PANEL), budget=budget)
 
         assert "250 ms deadline" in explain(c, cfg, "/signals", budget=Budget(started=0.0, clock=lambda: 1.0))
         c.set_progress_handler(lambda: 1, 1)
@@ -465,7 +479,7 @@ def test_stops_and_retained_facts(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
                 assert "selected.label" in a and "partial:" not in a
             else:
                 assert ("oversized summary" if length else "missing summary") in a and "Panel.tsx" in a
-        assert "missing summary" in explain(c, cfg, QUESTION, kind="phrase")
+        assert "missing summary" in explain(c, cfg, TraceQuery(QUESTION, kind="phrase"))
         assert "No source root" in explain(c, cfg, "/unknown")
         c.execute("UPDATE code_nodes SET attrs=NULL WHERE kind='route'")
         assert "missing summary" in ask()
@@ -551,7 +565,7 @@ def test_forwarding_preserves_evidence(tmp_path: Path) -> None:
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
         sync_repos(conn, cfg.repos, knowledge=cfg.knowledge)
         for focus in [PANEL, "step0", "step30"]:
-            a = explain(conn, cfg, "/signals", focus=focus)
+            a = explain(conn, cfg, TraceQuery("/signals", focus=focus))
             assert "Forwarding calls grouped" in a and "remote.eligible" in a, a
             assert "declared," in a and "step30.ts#step30" in a, a
         ref = a.split("Proof --cite ")[1].splitlines()[0]
@@ -575,12 +589,12 @@ def test_linked_local_declaration_and_saved_root(tmp_path: Path) -> None:
             cfg = load_config(cfg_path)
             stats = sync_repos(c, cfg.repos, knowledge=cfg.knowledge)
             assert stats.knowledge_gaps == int(cross)
-            a = explain(c, cfg, "/signals", focus=PANEL)
+            a = explain(c, cfg, TraceQuery("/signals", focus=PANEL))
             assert "LatestStatus" in a and "selected.label" in a
             assert ("stale" in a) == cross
         assert note.stat().st_mode & 0o777 == 0o600
         c.execute("UPDATE code_nodes SET attrs='' WHERE kind='api'")
-        a = explain(c, cfg, "/signals", focus=PANEL)
+        a = explain(c, cfg, TraceQuery("/signals", focus=PANEL))
         assert "missing summary" in a and "handles Details" not in a and "selected.label" in a
 
 
@@ -598,8 +612,8 @@ def test_unavailable_siblings_do_not_hide_inputs(tmp_path: Path) -> None:
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as c:
         sync_repos(c, cfg.repos)
         for a in [
-            explain(c, cfg, "/signals", focus=PANEL),
-            explain(c, cfg, QUESTION, kind="phrase"),
+            explain(c, cfg, TraceQuery("/signals", focus=PANEL)),
+            explain(c, cfg, TraceQuery(QUESTION, kind="phrase")),
         ]:
             assert "reads site.panels" in a and "/settings" in a and "partial:" not in a, a
             assert "Billing.tsx" not in a
@@ -614,7 +628,7 @@ def test_unavailable_siblings_do_not_hide_inputs(tmp_path: Path) -> None:
         )
         sync_repos(c, cfg.repos)
         c.execute("UPDATE code_nodes SET attrs=attrs||printf('%70000s','') WHERE name='/api/huge'")
-        a = explain(c, cfg, "/signals", focus=PANEL)
+        a = explain(c, cfg, TraceQuery("/signals", focus=PANEL))
         assert "reads site.panels" in a and "handles Details GET" in a and "oversized summary" in a, a
         assert "api:Large.cs" in a and "handles Huge" not in a
 
@@ -638,8 +652,8 @@ def test_click_handler_alternate_path(tmp_path: Path) -> None:
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as c:
         sync_repos(c, cfg.repos)
         for a in [
-            explain(c, cfg, "/signals", focus=PANEL),
-            explain(c, cfg, QUESTION, kind="phrase"),
+            explain(c, cfg, TraceQuery("/signals", focus=PANEL)),
+            explain(c, cfg, TraceQuery(QUESTION, kind="phrase")),
         ]:
             lines = [line for line in a.splitlines() if "Via caller refresh sets" in line]
             assert any("ready" in line for line in lines)
@@ -658,12 +672,12 @@ def test_guard_slots_count_owners(tmp_path: Path) -> None:
     )
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as c:
         sync_repos(c, cfg.repos)
-        a = explain(c, cfg, "flags.showPanel", kind="setting")
+        a = explain(c, cfg, TraceQuery("flags.showPanel", kind="setting"))
         assert a.count("Possible guard ") == 1 and "Multiple" not in a and "partial:" not in a, a
         assert "renders Chip" in a
         (web / "ZCard.tsx").write_text("function Other(){return flags.showPanel && <Chip/>}")
         sync_repos(c, cfg.repos)
-        a = explain(c, cfg, "flags.showPanel", kind="setting")
+        a = explain(c, cfg, TraceQuery("flags.showPanel", kind="setting"))
         assert (
             "Multiple possible guards" in a and "ZCard.tsx" in a and "Panel.tsx" in a and "partial:" not in a
         )
@@ -706,7 +720,7 @@ export function Admin(){return <>{adminMode && <SidePanel/>}<Editor/></>}""")
     cfg = load_config(tmp_path / ".dokimos/config.toml")
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as c:
         sync_repos(c, cfg.repos)
-        a = explain(c, cfg, "/signals", focus=PANEL)
+        a = explain(c, cfg, TraceQuery("/signals", focus=PANEL))
         assert "lines omitted" in a
         editor = web / "AEditor.tsx"
         editor.write_text(
@@ -715,7 +729,7 @@ export function Admin(){return <>{adminMode && <SidePanel/>}<Editor/></>}""")
             )
         )
         sync_repos(c, cfg.repos)
-        stopped = explain(c, cfg, "/signals", focus=PANEL)
+        stopped = explain(c, cfg, TraceQuery("/signals", focus=PANEL))
         assert "settings" in stopped and "> 256" in stopped
         for expected in [
             "SignalCard.onClick select",
@@ -739,7 +753,7 @@ def test_focus_limits(tmp_path: Path) -> None:
         def check(body: str, focus: str = "Side") -> str:
             source.write_text("const r=<Route path='/one' element={<Main/>}/>\n" + body)
             sync_repos(conn, cfg.repos)
-            return explain(conn, cfg, "/one", focus=focus)
+            return explain(conn, cfg, TraceQuery("/one", focus=focus))
 
         assert "no supported link found" in check(
             "function Main(){return React.createElement(Side)} function Side(){}"
@@ -755,7 +769,7 @@ def test_focus_limits(tmp_path: Path) -> None:
             imports + "function Main(){return <><A/><B/><V0/></>}" + many
         )
         conn.execute("UPDATE code_nodes SET attrs=? WHERE name='Side'", ("x" * 65537,))
-        assert "reachability unverified" in explain(conn, cfg, "/one", focus="Side")
+        assert "reachability unverified" in explain(conn, cfg, TraceQuery("/one", focus="Side"))
 
 
 def test_unavailable_resolver_and_citation(tmp_path: Path) -> None:

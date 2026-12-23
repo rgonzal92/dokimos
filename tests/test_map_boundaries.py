@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from dokimos.codemap.sync import sync_repos
+from dokimos.codemap.trace import TraceQuery
 from dokimos.core.config import Repo, WorkspaceConfig
 from dokimos.store import db
 from dokimos.store.codemap_store import compute_impact
@@ -103,7 +104,7 @@ const edit = <Route path="/edit" element={<Edit/>}/>""")
 }""")
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
         sync_repos(conn, cfg.repos)
-        trace = explain(conn, cfg, "quota", kind="setting")
+        trace = explain(conn, cfg, TraceQuery("quota", kind="setting"))
         assert "Multiple possible writers" not in trace and "export.ts" not in trace, trace
         assert "Possible editor /edit" in trace
     packet = command(tmp_path, "context", "/view")
@@ -242,9 +243,9 @@ def test_missing_guard(tmp_path: Path) -> None:
         "Note: Source 1 guard with no effect found in 1 file."
     ]
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
-        report = explain(conn, cfg, "row.glows", kind="setting")
+        report = explain(conn, cfg, TraceQuery("row.glows", kind="setting"))
         assert "Gap: Possible guard, no effect found at web:Guard.tsx" in report
         assert not db.meta(conn, "knowledge:guard:row.password")
         file.write_text("function Glass({row}){if(row.glows)return <Glow/>}")
         sync_repos(conn, cfg.repos)
-        assert "no effect found" not in explain(conn, cfg, "row.glows", kind="setting")
+        assert "no effect found" not in explain(conn, cfg, TraceQuery("row.glows", kind="setting"))

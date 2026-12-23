@@ -17,18 +17,18 @@ from dokimos.store import codemap_store as store
 from dokimos.store import db
 
 
-def lookup(
-    run: Run, g: store.SourceGraph, target: str, focus: str | None = None, *, phrase: bool = False
-) -> tuple[list[str], bool]:
-    if phrase:
-        run.stage = "phrase search"
-        match, candidates = find_phrase(run, g, target)
-        if not match:
-            return candidates, True
-        report = Explanation(run, g)
-        report.include(*match)
-        report.head.append("Name-based selection. Weaker matches omitted.")
-        return report.render(), False
+def phrase(run: Run, g: store.SourceGraph, text: str) -> tuple[list[str], bool]:
+    run.stage = "phrase search"
+    match, candidates = find_phrase(run, g, text)
+    if not match:
+        return candidates, True
+    report = Explanation(run, g)
+    report.include(*match)
+    report.head.append("Name-based selection. Weaker matches omitted.")
+    return report.render(), False
+
+
+def route(run: Run, g: store.SourceGraph, target: str, focus: str | None) -> tuple[list[str], bool]:
     if re.fullmatch(r"[A-Za-z_$][\w.$]*", target):
         return [
             "Trace expects a route beginning with /. For a symbol use find -- NAME or impact -- NAME.",
@@ -159,7 +159,7 @@ def subject(run: Run, g: store.SourceGraph, key: str, *, reviewed: bool = False)
     return report.render()
 
 
-def proof_lines(run: Run, g: store.SourceGraph, ref: str, page: int) -> tuple[list[str], store.Node]:
+def proof_lines(run: Run, g: store.SourceGraph, ref: str, page: int) -> list[str]:
     generation, _, selector = ref.partition(".")
     kind, _, key = selector.partition(":")
     if not generation or generation != g.generation[:12] or page < 1:
@@ -175,4 +175,8 @@ def proof_lines(run: Run, g: store.SourceGraph, ref: str, page: int) -> tuple[li
     report.render()
     if not report.proof:
         raise ValueError("Invalid page")
-    return fmt.proof_page(report.proof, page, run.budget.options()), g.nodes[next(iter(chosen))]
+    lines = fmt.proof_page(report.proof, page, run.budget.options())
+    node = g.nodes[chosen.pop()]
+    digest = db.source_digest(run.conn, node.repo, node.path) or "unknown"
+    lines[0] += f" · cited source digest {digest}"
+    return lines
