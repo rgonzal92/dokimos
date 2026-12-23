@@ -137,6 +137,26 @@ def test_busy_writes_degrade(tmp_path: Path, conn: sqlite3.Connection) -> None:
     assert navigation.commit_locator(conn, locator, locator, None) == ("reused", "save")
 
 
+def test_visit_finds_its_page_again_after_another_connection_replaces_it(
+    tmp_path: Path, conn: sqlite3.Connection
+) -> None:
+    navigation.ensure_page(conn, "/items")
+    with closing(db.connect(tmp_path / "state.db")) as other:
+
+        def replace_page(sql: str) -> None:
+            if sql.startswith("BEGIN IMMEDIATE"):
+                conn.set_trace_callback(None)
+                with db.write(other):
+                    navigation.refresh_pages(other, [])
+                    navigation.ensure_page(other, "/unrelated")
+
+        conn.set_trace_callback(replace_page)
+        route, page = navigation.locate(conn, "https://example.test/items")
+    assert route == "/items" and page == navigation.ensure_page(conn, "/items")
+    assert page != navigation.ensure_page(conn, "/unrelated")
+    assert navigation.list_route_samples(conn, "/items") == ["/items"]
+
+
 def test_commit_locator_outcomes(conn: sqlite3.Connection) -> None:
     page = navigation.ensure_page(conn, "/items")
     saved = Locator(page, "save", "#form", test_id="old")
