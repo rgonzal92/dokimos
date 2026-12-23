@@ -234,7 +234,7 @@ def _refusal(start: Start, case: Case, d: Decision, batch: Batch, at: int, rollo
     if not rollout:
         return _single_refusal(start, case, d, batch, at)
     if batch.build != rollout.build:
-        return "batch.build differs from the active rollout. Confirm the rollout and request a fresh batch."
+        return "Batch build differs from the active rollout. Confirm the rollout and request a fresh batch."
     if batch.environment != rollout.environment:
         return (
             "batch.environment differs from the active rollout. Recheck evidence on the target environment."
