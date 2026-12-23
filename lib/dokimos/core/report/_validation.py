@@ -56,7 +56,7 @@ def check_decision(state: RunState, event: Batch) -> None:
 
 def validate_batch(state: RunState, event: Batch) -> None:
     check_decision(state, event)
-    if event.record in state.uncertain:
+    if state.locked(event.record):
         raise SettingsError("Record locked by an uncertain action. Never replay.")
     if state.recovery(event, refusals=True) == attempt_of(event):
         need = "read-only Attempt" if state.recovery(event) else "Attempt"
@@ -171,7 +171,7 @@ def validate_browser(state: RunState, event: Began | Observation) -> None:
     if not set(event.ops) - READ_ONLY:
         return
     saves = decision.general and decision.expected == "Persist"
-    if saves and (event.ops != ["click"] or event.binding.case in state.saves):
+    if saves and (event.ops != ["click"] or state.clicks.get(event.binding.case, set()) - state.refused):
         raise SettingsError("This change allows one Save click per case. Read the report before acting.")
     if decision.rule in ("Suggestion", "Prerequisite") or state.recovery(event.binding):
         raise ReadOnlyAttempt

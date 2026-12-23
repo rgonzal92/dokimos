@@ -168,6 +168,93 @@ def test_reclassifying_a_fault_keeps_the_results_recorded_after_it(env: ReportEn
         record_event("trial", msgspec.structs.replace(decision(2), case="C1"), env=env)
 
 
+def install(env: ReportEnv, *entries: dict[str, object]) -> None:
+    """Save a journal as an earlier release or an editor could have left it."""
+    folder = env.runs / "trial"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    env.runs.chmod(0o700)
+    lines = "".join(json.dumps(["trial", entry], separators=(",", ":")) + "\n" for entry in entries)
+    for name, data in (("report.jsonl", lines.encode()), ("tax.png", PNG)):
+        (folder / name).touch(mode=0o600)
+        (folder / name).write_bytes(data)
+
+
+def opened(*ids: str, intent: str = "CHECK BEHAVIOR", **extra: object) -> dict[str, object]:
+    shared = dict(intent=intent, criteria=["Show tax"], pages=["/orders"], prerequisites=["Viewer"])
+    opening: dict[str, object] = dict(kind="start", command="run", ticket="INV-1", criteria=["Show tax"])
+    opening |= dict(pages=["/orders"], cases=[dict(id=i) | shared for i in ids], selected=list(ids))
+    return opening | extra | dict(started_ms=NOW, scoped=True)
+
+
+def checked(
+    case: str, attempt: int, batch: str, sampling: dict[str, object] | None = None, **activity: int
+) -> list[dict[str, object]]:
+    """Return one Attempt's decision, batch, clean check and matching assessment."""
+    key = dict(case=case, attempt=attempt)
+    decided = dict(kind="decision", **key, note="Open", expected="Show tax", source="User")
+    decided |= dict(authorized=True, verified=True, rule="Current", revision="A", checkpoint="Tax cell")
+    issued = dict(kind="batch", **key, revision="A", record="item1", batch=f"b.{batch}.trial", build="build1")
+    issued |= dict(environment=SITE) | (dict(snapshot_id="s1") if sampling else {})
+    issued |= dict(revision_source="declared")
+    began = dict(kind="began", binding=issued, at=NOW + 1, ops=["check"])
+    seen = dict(kind="observation", began=began, duration_ms=5, completed=1, route="/orders")
+    seen |= dict(counts=COUNTS | activity, screenshot=".dokimos/runs/trial/tax.png", error=None)
+    seen |= dict(live_checked=True, generation=attempt) if sampling else {}
+    claim = dict(kind="assessment", **key, batch=f"b.{batch}.trial", actual="Tax shown")
+    claim |= dict(conclusion="match", decisive=True, require_same_record=True)
+    return [decided | dict(conditions="Viewer") | (sampling or {}), issued, began, seen, claim]
+
+
+def test_a_later_sample_leaves_earlier_case_evidence_unchanged(env: ReportEnv) -> None:
+    markers = [["#account", "Sandbox"], ["#agency", "North"], ["#role", "Viewer"], ["h1", "Orders"]]
+    live = dict(route="/orders") | dict(zip(("account", "agency", "role", "ready"), markers, strict=True))
+    plan = dict(frequency="Rare", trigger="Save", impact="Blank", independence="Next row", threshold=2)
+    plan |= dict(rationale="Fresh rows", generation=["#n", "1"], revision="#v", target="#t", value="on")
+    sampling = dict(live=live, intermittent=plan | dict(visual=False))
+    first = checked("C1", 1, "0" * 12, sampling)
+    between = checked("C2", 1, "1" * 12, dict(live=live))[:4]
+    second = checked("C1", 2, "2" * 12, sampling | dict(offset=1))
+    opening = opened("C1", "C2", intent="REPRODUCE")
+    batch = f"b.{'0' * 12}.trial"
+
+    install(env, opening, *first)
+    before = load_run("trial", env=env).assessed(batch, current=False)
+    install(env, opening, *first, *between, *second)
+    run = load_run("trial", env=env)
+    assert (before.verdict, run.assessed(f"b.{'2' * 12}.trial").verdict) == ("BLOCKED", "PASS")
+    for current in (True, False):
+        saved = run.assessed(batch, current=current)
+        assert saved == before and saved.digest(env) == before.digest(env)
+
+
+@pytest.mark.parametrize(
+    "review",
+    [
+        dict(kind="review", counts={"unassigned_http": 1}, item="q1", source="user"),
+        dict(kind="review", evidence="Wrong", source="correction", after=7),
+    ],
+)
+def test_an_edited_journal_cannot_turn_blocked_into_pass(env: ReportEnv, review: dict[str, object]) -> None:
+    """The first hides unexplained reset activity. The second withdraws a review recorded after it."""
+    entries = [opened("C1", questions=["Which rate?"]), review]
+    entries += checked("C1", 1, "0" * 12, console=1)[:4]
+    known = dict(source="user", reference="Accepted")
+    noise = [f"console in b.{'0' * 12}.trial"]
+    entries.append(dict(kind="review", resolved=noise, evidence="Known", **known))
+    entries.append(checked("C1", 1, "0" * 12)[4])
+    entries.append(dict(kind="review", resolved=["Which rate?"], evidence="Known", item="q1", **known))
+    install(env, *entries)
+    assert "Execution Scope BLOCKED" in read_report("trial", env=env).text
+
+
+def test_a_repeated_batch_id_names_no_case_evidence(env: ReportEnv) -> None:
+    install(env, opened("C1", "C2"), *checked("C1", 1, "0" * 12), *checked("C2", 1, "0" * 12))
+    run = load_run("trial", env=env)
+    assert len(run.observations("C1")) == len(run.observations("C2")) == 1
+    with pytest.raises(ValueError, match="exactly one assessed"):
+        run.assessed(f"b.{'0' * 12}.trial")
+
+
 def test_an_interrupted_report_shows_only_its_valid_prefix(env: ReportEnv) -> None:
     check(env, "trial", "match")
     assert "## C1 PASS" in read_report("trial", env=env).text

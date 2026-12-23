@@ -21,7 +21,7 @@ from dokimos.core.report._events import (
     Start,
 )
 from dokimos.core.report._preparation import settings_current
-from dokimos.core.report._state import SETUP, Attempt, RunState, needs_review
+from dokimos.core.report._state import SETUP, AssessedRecord, Attempt, RunState, needs_review
 
 
 def revision_label(batch: Batch) -> str:
@@ -50,15 +50,13 @@ def _shows_start(first: Observation, last: Observation) -> bool:
 
 
 def grade(
-    start: Start, case: Case, attempt: Attempt, rollout: Rollout | None, image_bytes: Callable[[str], int]
+    start: Start, case: Case, record: AssessedRecord, rollout: Rollout | None, size: Callable[[str], int]
 ) -> str:
-    d, proof, a = attempt.decision, attempt.proof, attempt.assessment
+    d, proof, a = record.decision, record.proof, record.assessment
     if (
         d.rule in SETUP
         or (case.intent == "UNCONFIRMED" and not d.confirmed_intent)
         or (case.protected and not d.live)
-        or not proof
-        or not a
         or not a.supports(case, d, proof)
         or (case.transition and not _shows_start(proof[0], proof[-1]))
     ):
@@ -84,8 +82,8 @@ def grade(
         or o.began.binding.build != last.began.binding.build
         or (d.live and (not o.live_checked or not o.began.binding.bound(d.live)))
         or not permits(start, case, d, o.began.binding, o.began.at, rollout)
-        or (o.screenshot and not image_bytes(o.screenshot))
-        or (o.last_clean and not image_bytes(o.last_clean[1]))
+        or (o.screenshot and not size(o.screenshot))
+        or (o.last_clean and not size(o.last_clean[1]))
         for o in proof
     ):
         return "BLOCKED"
@@ -108,7 +106,8 @@ def disposition(
         reason = retained(case, last, rollouts[last.epoch :], versions)
         if reason:
             proof = [o for a in attempts for o in a.proof]
-            if any(set(o.began.ops) - READ_ONLY and o.error != "preflight" for o in proof):
+            refused = {o.began.binding.batch for o in proof if o.error == "preflight"}
+            if any(set(o.began.ops) - READ_ONLY and o.began.binding.batch not in refused for o in proof):
                 return "BLOCKED", "blocked · never repeat a write"
             return "BLOCKED", "recheck · " + reason
         return verdict, "retained · unchanged components and conditions"
@@ -135,15 +134,16 @@ class Grading:
     def __eq__(self, other: object) -> bool:
         return isinstance(other, Grading) and (self.state.events, self.env) == (other.state.events, other.env)
 
-    def evidence(self, case: Case, attempt: Attempt, claim: Assessment) -> CaseEvidence:
-        start = self.state.start
-        release = self.state.rollouts[attempt.epoch - 1] if attempt.epoch else None
-        verdict = grade(start, case, attempt, release, self.image_bytes)
-        return CaseEvidence(start, case, attempt.decision, attempt.proof, claim, verdict, release)
+    def evidence(self, record: AssessedRecord) -> CaseEvidence:
+        d, proof, claim = record.decision, record.proof, record.assessment
+        start, case = self.state.start, self.state.cases[d.case]
+        release = self.state.rollouts[record.epoch - 1] if record.epoch else None
+        verdict = grade(start, case, record, release, self.image_bytes)
+        return CaseEvidence(start, case, d, proof, claim, verdict, release)
 
-    def _conditions_met(self, case: Case, attempt: Attempt) -> bool:
+    def _conditions_met(self, case: Case, attempt: AssessedRecord) -> bool:
         if self.state.start.scoped and any(
-            f"{kind} in {o.began.binding.batch}" not in self.state.cleared
+            not self.state.current_reviews(f"{kind} in {o.began.binding.batch}")
             for o in attempt.proof
             for kind in o.activity() - BACKGROUND
         ):
@@ -160,11 +160,11 @@ class Grading:
         history: list[str] = []
         failures: list[tuple[tuple[str, ...], CaseEvidence]] = []
         verdict, versions = "BLOCKED", tuple[str, ...]()
-        for attempt in attempts:
+        for attempt in (each.record() for each in attempts):
             verdict = "BLOCKED"
-            if not attempt.assessment or not attempt.proof:
+            if not attempt:
                 continue
-            found = self.evidence(case, attempt, attempt.assessment)
+            found = self.evidence(attempt)
             verdict, release = found.verdict, found.deployment
             versions = release.revisions(case) if release else (attempt.proof[-1].began.binding.revision,)
             if verdict == "FAIL":

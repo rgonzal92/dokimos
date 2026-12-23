@@ -102,7 +102,7 @@ def verify(state: RunState, d: Decision, batch: Batch) -> None:
             or any(e.rule != "Prerequisite" for e in prior)
         ):
             raise SettingsError("Match checks.items to selected cases with common prerequisites.")
-    if any(o.error or o.activity() or o.errors_observed for o in state.observed.values()):
+    if any(o.error or o.activity() or o.errors_observed for o in state.observations):
         raise SettingsError("Stop grouped checks after unexpected activity. Inspect the report.")
 
 

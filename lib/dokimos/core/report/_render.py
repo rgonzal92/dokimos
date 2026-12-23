@@ -31,7 +31,7 @@ def classify(state: RunState) -> tuple[list[str], list[str]]:
         return pending, []
     latest = {d.case: d.attempt for d in state.decisions.values() if d.rule not in SETUP}
     incidental = set[str]()
-    for obs in state.observed.values():
+    for obs in state.observations:
         b = obs.began.binding
         superseded = (
             state.decisions[attempt_of(b)].rule not in SETUP
@@ -153,8 +153,8 @@ def uncovered_items(scope: dict[str, dict[str, list[str]]], results: dict[str, s
     ]
 
 
-def revisions(began: Iterable[Began]) -> tuple[str, str]:
-    latest = {e.binding.case: e.binding for e in began}
+def revisions(events: list[Event]) -> tuple[str, str]:
+    latest = {e.binding.case: e.binding for e in events if isinstance(e, Began)}
     missing = [key for key, b in latest.items() if b.revision_source == "unknown"]
     labels = dict.fromkeys(revision_label(b) for b in latest.values())
     return ", ".join(labels) or "unrecorded", (
@@ -178,7 +178,7 @@ def render(state: RunState, env: ReportEnv, interrupted: bool = False) -> str:
     uncovered = uncovered_items(scope, results)
     pending, notes = classify(state)
     actions = next_steps(state, uncovered, results)
-    builds, missing = revisions(state.began.values())
+    builds, missing = revisions(events)
     lines = [
         f"# /dokimos:{start.command}",
         fence(start.ticket) if start.ticket else "",
@@ -221,7 +221,7 @@ def evidence(state: RunState, results: dict[str, str], image_bytes: Callable[[st
     pending: dict[str, list[Began]] = {}
     for event in state.events:
         by_case.setdefault(case_id(event), []).append(event)
-    for action in state.uncertain.values():
+    for action in state.uncertain():
         pending.setdefault(action.binding.case, []).append(action)
     lines = []
     for case in state.start.cases:

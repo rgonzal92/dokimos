@@ -204,14 +204,13 @@ def _prevent_replay(state: RunState, event: Began) -> None:
             changed = True
         if isinstance(e, Began) and (changed or e.binding.revision != batch.revision):
             old = e.binding
-            claim, seen = state.claims.get(attempt_of(old)), state.observed.get(old.batch)
-            if old.case == batch.case and claim and claim.batch == old.batch:
+            if old.case == batch.case and old.batch in state.assessed:
                 raise SettingsError(
                     "This case was assessed under another batch.revision or deployment. "
                     "Never repeat its action. Use only read-only steps."
                 )
             related = old.case == batch.case or old.record == batch.record
-            if related and set(e.ops) - READ_ONLY and not (seen and seen.error == "preflight"):
+            if related and set(e.ops) - READ_ONLY and old.batch not in state.refused:
                 raise SettingsError(
                     "An action already ran for this case or record before the recorded deployment. "
                     "Never repeat it. Use only read-only steps."
