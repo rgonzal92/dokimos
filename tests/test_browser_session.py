@@ -6814,7 +6814,8 @@ async def test_quartz_retry(app: Harness, capsys: pytest.CaptureFixture[str], ki
         else:
             assert record(note, "quartz") == 0
     if kind == "console":
-        assert "Selection failed" in Path(".dokimos/runs/quartz/report.jsonl").read_text()
+        saved = Path(".dokimos/runs/quartz/report.jsonl").read_text()
+        assert '"message":"[withheld] failed"' in saved and "Selection failed" not in saved
 
 
 async def test_quartz_guard(app: Harness, capsys: pytest.CaptureFixture[str]) -> None:

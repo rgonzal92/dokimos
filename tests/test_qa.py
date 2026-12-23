@@ -810,7 +810,7 @@ async def test_report_example_checks_the_cell_and_filter_independently(
 
 def test_run_commands_prevent_avoidable_shell_and_scope_failures() -> None:
     report = Path("skills/run/report.md").read_text()
-    assert "one record per shell call" in report
+    assert "one record or one group per shell call" in report and "Never chain writes" in report
     assert "recovered lookup" in report and "every distinct open decision" in report
     assert "never replay" in report.lower()
     plan = " ".join(Path("skills/run/authoring.md").read_text().split())
