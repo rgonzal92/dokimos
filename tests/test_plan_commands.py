@@ -666,3 +666,18 @@ def test_a_seeded_diff_plan_remembers_its_base(capsys: pytest.CaptureFixture[str
     Path("web/Checkout.tsx").write_text(CHECKOUT.replace("max(8)", "max(12)"))
     context(capsys, "--diff", "main", "--seed", "pay")
     assert ids("seats max 12") and ledger()["base"] == "main"
+
+
+@pytest.mark.parametrize("field", ["shared", "dependencies", "fix_components"])
+def test_blocked_plan_requires_arrays_for_optional_ids(
+    capsys: pytest.CaptureFixture[str], field: str
+) -> None:
+    plans(capsys, "seed", "/checkout", "--name", "pay")
+    claim = {"id": "R1", "text": "A clerk can pay", "origin": "jira"}
+    draft = case("C1", "R1", status="BLOCKED", reason="Waiting for access")
+    before = PLAN.read_bytes()
+    shown = save(capsys, code=1, obligations=[claim], cases=[draft | {field: False}])
+    assert f"Invalid --record at cases[0].{field}. Supply an array. See skills/run/ledger.md." in shown
+    assert PLAN.read_bytes() == before
+    save(capsys, obligations=[claim], cases=[draft | {field: []}])
+    assert ledger()["cases"][0]["status"] == "BLOCKED"
