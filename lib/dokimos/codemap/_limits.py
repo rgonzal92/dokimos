@@ -34,20 +34,21 @@ def _inner(node: SgNode) -> SgNode:
 
 def required(node: SgNode, read: Reader, *, refused: bool = False) -> Iterator[Rule]:
     """What must hold for this condition to be true, or for it to be false when it refuses the input."""
-    kind = node.kind()
-    if kind == "parenthesized_expression":
-        yield from required(_inner(node), read, refused=refused)
-    elif kind in {"unary_expression", "prefix_unary_expression"} and node.text().startswith("!"):
-        yield from required(_inner(node), read, refused=not refused)
-    elif sides := operands(node):
-        left, operator, right = sides
-        if operator == ("||" if refused else "&&"):
-            yield from required(left, read, refused=refused)
-            yield from required(right, read, refused=refused)
-        elif rule := _bound(sides, read, _REFUSED if refused else _ACCEPTED):
-            yield rule
-    elif not refused and (found := read.fact(node)):
-        yield found
+    waiting = [(node, refused)]
+    while waiting:
+        node, refused = waiting.pop()
+        kind = node.kind()
+        if kind == "parenthesized_expression":
+            waiting.append((_inner(node), refused))
+        elif kind in {"unary_expression", "prefix_unary_expression"} and node.text().startswith("!"):
+            waiting.append((_inner(node), not refused))
+        elif sides := operands(node):
+            if sides[1] == ("||" if refused else "&&"):
+                waiting += [(sides[2], refused), (sides[0], refused)]
+            elif rule := _bound(sides, read, _REFUSED if refused else _ACCEPTED):
+                yield rule
+        elif not refused and (found := read.fact(node)):
+            yield found
 
 
 def _bound(sides: tuple[SgNode, str, SgNode], read: Reader, names: dict[str, str]) -> Rule | None:

@@ -10,7 +10,7 @@ from ast_grep_py import SgNode
 from dokimos.codemap.ts._behavior import properties, unwrap
 from dokimos.codemap.ts._requests import arguments
 from dokimos.core.models import Symbol
-from dokimos.core.sanitize import mask, private, readable
+from dokimos.core.sanitize import contact, mask, private, readable
 
 type Rules = list[tuple[str, str, str]]
 
@@ -34,7 +34,8 @@ class FileValues(NamedTuple):
 def joined(values: Iterable[str | None]) -> str:
     """Two or more plain values as one Constraint value, or nothing when any of them is not safe to show."""
     kept = list(dict.fromkeys(values))
-    texts = [v for v in kept if v and v.strip() == v and "|" not in v and not private(v) and mask(v) == v]
+    texts = [v for v in kept if v and v.strip() == v and "|" not in v and mask(v) == v]
+    texts = [v for v in texts if not private(v) and not contact(v)]
     text = "|".join(texts)
     return text if len(texts) == len(kept) > 1 and '"' not in text and readable(text) else ""
 
@@ -60,11 +61,13 @@ def _union(node: SgNode) -> str:
 
 
 def _members(node: SgNode) -> Iterator[SgNode]:
-    if node.kind() in {"union_type", "parenthesized_type", "literal_type"}:
-        for item in items(node):
-            yield from _members(item)
-    else:
-        yield node
+    waiting = [node]
+    while waiting:
+        node = waiting.pop()
+        if node.kind() in {"union_type", "parenthesized_type", "literal_type"}:
+            waiting.extend(reversed(items(node)))
+        else:
+            yield node
 
 
 def _indexed(node: SgNode, arrays: dict[str, SgNode]) -> str:

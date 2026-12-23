@@ -450,7 +450,17 @@ class _Extractor:
             if text in self.imports and self.scoped(text, ctx) == text:
                 self.reference(ctx.owner, text, "import")
 
-    def walk(self, node: SgNode, ctx: _Ctx, parent: str = "") -> None:
+    def walk(self, node: SgNode, ctx: _Ctx) -> None:
+        """Visit the whole tree. Its depth is source text, so it must not use the call stack."""
+        open_nodes = [self._steps(node, ctx, "")]
+        while open_nodes:
+            if step := next(open_nodes[-1], None):
+                open_nodes.append(self._steps(*step))
+            else:
+                open_nodes.pop()
+
+    def _steps(self, node: SgNode, ctx: _Ctx, parent: str) -> Iterator[tuple[SgNode, _Ctx, str]]:
+        """Record one node, then give each child to visit before the next is worked out."""
         kind = node.kind()
         if kind == "import_statement":
             return
@@ -464,7 +474,7 @@ class _Extractor:
         if kind in {"statement_block", "if_statement", "ternary_expression", "binary_expression"}:
             children = self._block(node, ctx) if kind == "statement_block" else self._branches(node, ctx)
             for child, current in children:
-                self.walk(child, current, kind)
+                yield child, current, kind
             return
         ctx = self._jsx(node, kind, parent, ctx) if kind.startswith("jsx_") else self._visit(node, kind, ctx)
         if kind in _OWNER_KINDS and (owner := self.owners.get(node.range().start.index)):
@@ -472,7 +482,7 @@ class _Extractor:
         elif kind == "variable_declarator" and (name := node.field("name")):
             ctx = ctx._replace(binding=behavior.identifier(name.text()))
         for child in _values.items(node):
-            self.walk(child, ctx, kind)
+            yield child, ctx, kind
 
 
 def extract_root(root: SgNode, bindings: Bindings) -> list[Symbol]:
