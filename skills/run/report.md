@@ -291,7 +291,10 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
 ```
 
    Before a negative check, verify readiness and the exact scope. Use
-   `hidden` for hidden or absent and `count=0` for zero matches. Use
+   `hidden` for hidden or absent and `count=0` for zero matches. A Ref can
+   check absence only in the Snapshot that listed it. After a new Snapshot
+   drops the control, use a stable `role:`, `testid:`, `text:`, or simple
+   `css:` selector in the verified scope. Use
    `unchecked` only for checkable controls. `pressed` and `expanded` have
    no negative forms. If the exact claim lacks safe proof, leave it BLOCKED.
    For example, check C2 separately for no accessible Delete button in

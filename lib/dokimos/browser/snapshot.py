@@ -10,9 +10,19 @@ from playwright.async_api import ElementHandle, Error, Frame, JSHandle, Locator,
 
 from dokimos.browser._act import validate_find
 from dokimos.browser._discovery import Discovery, panel
-from dokimos.browser._refs import FIELDS, PASSIVE, Identities, absence, ref_hint
+from dokimos.browser._refs import FIELDS, PASSIVE, Identities, ref_hint
 from dokimos.browser.field_state import FieldTracker
-from dokimos.core.models import REF_TOKEN, Act, MacroStep, opt_str, qualify, qualify_ref, split_ref
+from dokimos.core.models import (
+    ABSENCE_REF_HINT,
+    REF_TOKEN,
+    Act,
+    MacroStep,
+    absence,
+    opt_str,
+    qualify,
+    qualify_ref,
+    split_ref,
+)
 from dokimos.core.models import Snapshot as SnapshotRequest
 from dokimos.core.sanitize import evidence_text, fence, mask
 
@@ -174,7 +184,9 @@ class Snapshot:
         self._documents.clear()
         self.reset()
 
-    def _invalid(self, token: str, *, cursor: bool = False, reason: str = "") -> ValueError:
+    def _invalid(
+        self, token: str, *, cursor: bool = False, reason: str = "", absent: bool = False
+    ) -> ValueError:
         generation = split_ref(token)[0]
         current = generation == self._generation and bool(generation)
         known = bool(generation) and generation == self._previous
@@ -190,8 +202,9 @@ class Snapshot:
             hint = "Use a listed ref or the scope beside iframe."
             if any(token in (row.ref, row.frame) for row in self._tokens.values()):
                 hint = f"Past the listed lines. Read {f'cursor={newest}' if newest else 'a new snapshot'}."
-            return ValueError(f"Unlisted token. {status} {hint}")
-        return ValueError(f"Stale reference ({reason}). {status} Take a new snapshot.")
+            return ValueError(f"Unlisted token. {status} {ABSENCE_REF_HINT if absent else hint}")
+        hint = ABSENCE_REF_HINT if absent else "Take a new snapshot."
+        return ValueError(f"Stale reference ({reason}). {status} {hint}")
 
     async def qualify(self, cmd: Act) -> Act:
         cmd = qualify(cmd)
@@ -213,8 +226,11 @@ class Snapshot:
             target = step.target or ""
             if step.op == "field_state" and target not in self._refs:
                 raise self._invalid(target)
-            if step.op not in ("goto", "eval", "field_state") and self.resolve_ref(target, sub):
-                (optional if absence(step) else required).add(target)
+            absent = absence(step)
+            if step.op not in ("goto", "eval", "field_state") and self.resolve_ref(
+                target, sub, absent=absent
+            ):
+                (optional if absent else required).add(target)
         if required or optional:
             await self._verify(required, optional)
 
@@ -226,9 +242,9 @@ class Snapshot:
         for ref in required | optional:
             raw = self._frames.get(ref, split_ref(ref)[1])
             if ref not in self._frames and ref not in self._refs:
-                raise self._invalid(ref)
+                raise self._invalid(ref, absent=ref not in required)
             if (raw in live or ref in required) and not self._identity.same(raw, live):
-                raise self._invalid("", reason="changed")
+                raise self._invalid("", reason="changed", absent=ref not in required)
 
     def main_ref(self, target: str) -> bool:
         return target in self._refs and split_ref(target)[1].startswith("e")
@@ -249,7 +265,9 @@ class Snapshot:
             raise self._invalid(frame)
         return self.page.get_by_ref(owner).content_frame.locator("body")
 
-    def resolve_ref(self, target: str, scope: str | None) -> tuple[Locator, str, str] | None:
+    def resolve_ref(
+        self, target: str, scope: str | None, *, absent: bool = False
+    ) -> tuple[Locator, str, str] | None:
         if target in self._refs:
             if scope is not None:
                 raise ValueError("Use the reference alone. It already includes its scope.")
@@ -258,7 +276,7 @@ class Snapshot:
         if REF_TOKEN.fullmatch(target):
             if target in self._frames:
                 raise ValueError("Put the frame in steps[i].scope and use an explicit selector.")
-            raise self._invalid(target)
+            raise self._invalid(target, absent=absent)
         return None
 
     def root(self, scope: str | None, *, allow_iframe_owner: bool = True) -> Page | Locator:

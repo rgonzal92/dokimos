@@ -1,13 +1,12 @@
 """Compare accessible identities within a document."""
 
-import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, suppress
 from typing import Any
 
 from playwright.async_api import ElementHandle, Error, Locator, Page
 
-from dokimos.core.models import MacroStep, opt_str, split_ref
+from dokimos.core.models import split_ref
 
 
 @asynccontextmanager
@@ -24,10 +23,6 @@ async def control_snapshot(page: Page, element: Locator) -> list[Any]:
     tree: list[Any] = await element.aria_snapshot_json(mode="ai", timeout=500)
     await page.aria_snapshot_json(mode="ai")
     return tree
-
-
-def absence(step: MacroStep) -> bool:
-    return step.op == "check" and bool(re.fullmatch(r"hidden|count=0+", opt_str(step.value) or ""))
 
 
 MOVED = (

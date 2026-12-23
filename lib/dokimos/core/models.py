@@ -232,7 +232,14 @@ def split_ref(token: str) -> tuple[str, str]:
     return generation, rest
 
 
-def qualify_ref(token: str | None, snapshot_id: str | None) -> str | None:
+ABSENCE_REF_HINT = "Use a stable selector (role:, testid:, text:, or simple css:) in the verified scope."
+
+
+def absence(step: MacroStep) -> bool:
+    return step.op == "check" and bool(re.fullmatch(r"hidden|count=0+", opt_str(step.value) or ""))
+
+
+def qualify_ref(token: str | None, snapshot_id: str | None, *, absent: bool = False) -> str | None:
     """Give a short ref its snapshot ID. Leave selectors, saved names and full refs as written."""
     if snapshot_id is not None and not _SNAPSHOT_ID.fullmatch(snapshot_id):
         raise ValueError("Copy snapshot_id from the first line of a snapshot, such as s12.")
@@ -243,7 +250,8 @@ def qualify_ref(token: str | None, snapshot_id: str | None) -> str | None:
             raise ValueError("Add snapshot_id from the snapshot's first line to use short refs.")
         return f"{snapshot_id}:{token}"
     if snapshot_id not in (None, split_ref(token)[0]):
-        raise ValueError("Ref is from a different snapshot than snapshot_id. Use one snapshot per call.")
+        hint = ABSENCE_REF_HINT if absent else "Use one snapshot per call."
+        raise ValueError(f"Ref is from a different snapshot than snapshot_id. {hint}")
     return token
 
 
@@ -252,7 +260,9 @@ def qualify(cmd: Act) -> Act:
     steps = [
         msgspec.structs.replace(
             step,
-            target=step.target if step.op in ("goto", "eval") else qualify_ref(step.target, cmd.snapshot_id),
+            target=step.target
+            if step.op in ("goto", "eval")
+            else qualify_ref(step.target, cmd.snapshot_id, absent=absence(step)),
             scope=qualify_ref(scope, cmd.snapshot_id) if isinstance(scope := step.scope, str) else scope,
         )
         for step in cmd.steps
