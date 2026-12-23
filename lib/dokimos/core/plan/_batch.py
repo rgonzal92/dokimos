@@ -151,16 +151,38 @@ def _gaps(
     return list({gap.text: gap for gap in found}.values())
 
 
+def _plain_basis(text: str) -> str:
+    text = text.strip()
+    while wrapped := re.fullmatch(r"\(basis:\s*(.*)\)|basis:\s*(.*)", text, re.IGNORECASE):
+        text = (wrapped[1] or wrapped[2] or "").strip()
+    return text
+
+
+def _trailing_basis(text: str) -> tuple[str, str] | None:
+    """Peel the last balanced basis suffix, leaving parentheses inside its wording intact."""
+    if not text.endswith(")"):
+        return None
+    depth = 0
+    for i in range(len(text) - 1, -1, -1):
+        if text[i] == ")":
+            depth += 1
+        elif text[i] == "(":
+            depth -= 1
+            if depth == 0:
+                body = text[i + 1 : -1]
+                if body.lower().startswith("basis:"):
+                    return text[:i].rstrip(), body
+                break
+    return None
+
+
 def _suggestion(case: PlannedCase) -> str:
-    text, source = case.expected, case.source.strip()
-    if wrapped := re.fullmatch(r"\(basis:\s*(.*)\)|basis:\s*(.*)", source, re.IGNORECASE):
-        source = (wrapped[1] or wrapped[2] or "").strip()
-    if suffix := re.search(r"\s+\(basis:\s*(.+)\)$", text, re.IGNORECASE):
-        earlier = suffix[1].strip()
-        if not source or earlier.casefold().split() != source.casefold().split():
-            source = " / ".join(filter(None, (earlier, source)))
-        text = text[: suffix.start()]
-    return f"{text} (basis: {source})" if source else text
+    text, bases = case.expected.rstrip(), [_plain_basis(case.source)]
+    while suffix := _trailing_basis(text):
+        text, body = suffix
+        bases.append(_plain_basis(body))
+    unique = {tuple(basis.casefold().split()): basis for basis in reversed(bases) if basis}
+    return f"{text} (basis: {' / '.join(unique.values())})" if unique else text
 
 
 def _questions(cases: Iterable[PlannedCase]) -> Iterator[str]:
