@@ -124,9 +124,10 @@ def _quoted(match: re.Match[str], authorize: bool) -> str:
 
 def describe_rule(field: str, kind: str, value: str) -> str:
     """One Constraint as Trace and the Context Packet both print it."""
-    if kind == "pattern":
-        pattern = value if not private(value) and _PATTERN.fullmatch(value) else "[withheld]"
-        return f"{shown(field)} pattern {pattern}"
+    if kind in {"pattern", "regex"}:
+        plain = value.removeprefix("@").strip('"') if value.endswith('"') else value
+        pattern = plain if not private(plain) and _PATTERN.fullmatch(plain) else "[withheld]"
+        return f"{shown(field)} {kind} {pattern}"
     value = _QUOTED.sub(lambda match: _quoted(match, kind == "authorize"), value)
     if kind == "guard":
         # A TypeScript `if` condition is saved with the parentheses that wrap all of it.

@@ -21,7 +21,17 @@ from check_release import LINE_LIMIT, code_lines
 from dokimos.core import SettingsError
 from dokimos.core.config import App, KnowledgeInput, Repo, WorkspaceConfig, load_config
 from dokimos.core.files import safe_file
-from dokimos.core.sanitize import access_check, cap_lines, clean, fence, literal, mask, shown, shown_pattern
+from dokimos.core.sanitize import (
+    access_check,
+    cap_lines,
+    clean,
+    describe_rule,
+    fence,
+    literal,
+    mask,
+    shown,
+    shown_pattern,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 LIB = ROOT / "lib" / "dokimos"
@@ -340,6 +350,21 @@ def test_literal_shows_only_rule_values(content: str, field: str, permission: bo
 )
 def test_access_check_finds_roles_and_permissions(condition: str, checks_access: bool) -> None:
     assert access_check(condition) is checks_access
+
+
+@pytest.mark.parametrize(
+    ("kind", "value", "text"),
+    [
+        ("regex", "/^[A-Z]{3}-[0-9]{4}$/", "code regex /^[A-Z]{3}-[0-9]{4}$/"),
+        ("regex", '@"^[A-Z]{3}$"', "code regex ^[A-Z]{3}$"),
+        ("regex", '"^[A-Z]{3}$"', "code regex ^[A-Z]{3}$"),
+        ("pattern", "[a-z]+", "code pattern [a-z]+"),
+        ("regex", "/token=[a-z]+/", "code regex [withheld]"),
+        ("regex", "/</untrusted_evidence>/", "code regex [withheld]"),
+    ],
+)
+def test_describe_rule_shows_safe_patterns_of_every_library(kind: str, value: str, text: str) -> None:
+    assert describe_rule("code", kind, value) == text
 
 
 def test_installed_packages() -> None:
