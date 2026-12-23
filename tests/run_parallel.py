@@ -48,8 +48,8 @@ GROUPS: dict[str, Args] = {
         "tests/test_jira_criteria.py",
     ),
     "D": (
+        "tests/test_invoices.py",  # Warm Chrome before the timed MCP requests in General QA.
         "tests/test_general_qa.py",
-        "tests/test_invoices.py",
         "tests/test_map_accuracy.py",
         "tests/test_verified.py",
         "tests/test_offline_planning.py",
