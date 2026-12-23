@@ -19,6 +19,7 @@ from dokimos.jira.client import Ticket
 from dokimos.store import db
 from dokimos.surface import build_info
 from dokimos.surface.context_packet import PacketRequest, packet
+from qa_plan import SURFACES, benchmark, stress
 from sample_code import workspace
 
 
@@ -57,7 +58,7 @@ def pages(body: str) -> list[str]:
 
 
 def synthetic() -> dict[str, Any]:
-    results = {}
+    results: dict[str, Any] = {}
     with TemporaryDirectory() as tmp:
         app = Path(tmp)
         cfg = workspace(app)
@@ -90,6 +91,7 @@ def synthetic() -> dict[str, Any]:
                     ),
                     packet=body,
                 )
+    results["stress"] = stress(SURFACES)
     return results
 
 
@@ -361,20 +363,38 @@ def budget(value: str) -> float | Literal["unlimited"]:
     return amount
 
 
+def plan(out: Path, baseline: Path | None, way: Path) -> None:
+    """Save the offline planning report, then show what changed since an earlier one."""
+    from qa_compare import BASELINE, show
+
+    out.mkdir(parents=True)
+    report = benchmark(way=way)
+    (out / "plan.json").write_text(json.dumps(report, indent=1) + "\n")
+    changes = show(report, baseline or BASELINE)
+    (out / "changes.json").write_text(json.dumps(changes, indent=1) + "\n")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["source", "browser", "live", "score"])
+    parser.add_argument("mode", choices=["source", "browser", "live", "score", "plan"])
     parser.add_argument("folder", type=Path)
     parser.add_argument("--budget", type=budget)
     parser.add_argument("--selected-only", action="store_true")
     parser.add_argument("--with-rules", action="store_true", help="quote explicit user rules in live trials")
+    parser.add_argument("--baseline", type=Path, help="earlier plan.json to compare a plan report with")
+    parser.add_argument("--wayline", type=Path, help="practice app for a plan report, by default its sibling")
     args = parser.parse_args()
+    if (args.baseline or args.wayline) and args.mode != "plan":
+        parser.error("--baseline and --wayline require plan mode")
     if args.with_rules and args.mode != "live":
         parser.error("--with-rules requires live mode")
     out = args.folder.resolve()
     os.umask(0o077)
     if args.mode == "score":
         rescore(out)
+        return
+    if args.mode == "plan":
+        plan(out, args.baseline, (args.wayline or WAY).resolve())
         return
     if args.mode == "live" and args.budget is None:
         parser.error("live trials require --budget USD or --budget unlimited")

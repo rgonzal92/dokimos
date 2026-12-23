@@ -8,6 +8,15 @@ from typing import BinaryIO
 
 from dokimos.core.files import read_regular
 
+ANSWERS = {
+    "key.json",
+    "reviews.json",
+    "score.json",
+    "source_baseline.json",
+    "qa_rubric.json",
+    "qa_baseline.json",
+}
+
 
 def verify_visible(roots: list[Path], sentinel: bytes) -> None:
     for root in roots:
@@ -15,8 +24,7 @@ def verify_visible(roots: list[Path], sentinel: bytes) -> None:
             if file.is_symlink():
                 raise ValueError("link in trial inputs")
             if file.is_file() and (
-                file.name in {"key.json", "reviews.json", "score.json", "source_baseline.json"}
-                or sentinel in read_regular(file, private=False, limit=32 * 1024 * 1024)
+                file.name in ANSWERS or sentinel in read_regular(file, private=False, limit=32 * 1024 * 1024)
             ):
                 raise ValueError("answer material exposed")
 
