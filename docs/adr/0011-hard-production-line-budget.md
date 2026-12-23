@@ -62,3 +62,9 @@ control discovery, source classifications and journal enforcement.
 At 19,999 production lines, the user approved a 22,000-line limit to finish
 test discovery, C# source analysis and permission helper mapping. The
 individual module, function and tool definition limits remain unchanged.
+
+## Raise the production limit to 22,500 lines
+
+At 21,856 production lines, the previous limit left 144 lines. Protecting
+browser actions after an entry moved a record was estimated to add 305
+lines. The user approved 22,500 lines for this work.
