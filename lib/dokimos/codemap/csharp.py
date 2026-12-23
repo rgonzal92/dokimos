@@ -10,13 +10,14 @@ from ast_grep_py import SgNode, SgRoot
 
 from dokimos.codemap import _files, _limits
 from dokimos.core.models import Effect, Symbol
+from dokimos.core.obligations import stated_limit
 
 type _Facts = list[tuple[str, str, bool]]
 type Declarations = dict[str, _Facts]
 
 _REFUSAL = re.compile(
-    r"\breturn\s+(?:(?:Typed)?Results\.)?(?:Forbid|Unauthorized|Challenge|BadRequest|ValidationProblem|"
-    r"Conflict|UnprocessableEntity|Problem|NotFound|StatusCode)\s*\("
+    r"\breturn\s+(?:(?:Typed)?Results\.)?(?:(?:Forbid|Unauthorized|Challenge|BadRequest|ValidationProblem|"
+    r"Conflict|UnprocessableEntity|Problem|NotFound)\s*\(|StatusCode\s*\(\s*(?:\w+\.)*(?:Status)?[45]\d\d)"
 )
 
 
@@ -241,13 +242,22 @@ def _actions(class_attrs: str, method: SgNode, attrs: str, name: str, category: 
     return []
 
 
+def _refuses(branch: SgNode | None) -> bool:
+    if not branch or branch.kind() == "if_statement":
+        return False
+    thrown = branch.kind() == "throw_statement" or branch.find(kind="throw_statement")
+    return bool(thrown or _REFUSAL.search(branch.text()))
+
+
 def _guards(method: SgNode) -> Iterator[Symbol]:
     for guard in method.find_all(kind="if_statement"):
-        if (condition := guard.field("condition")) and (
-            guard.find(kind="throw_statement") or _REFUSAL.search(guard.text())
-        ):
-            text = "blocks if " + " ".join(condition.text().split())
-            yield Symbol("guard", text, guard.range().start.line + 1)
+        if not (condition := guard.field("condition")):
+            continue
+        text = " ".join(condition.text().split())
+        if _refuses(guard.field("consequence")):
+            yield Symbol("guard", "blocks if " + text, guard.range().start.line + 1)
+        elif _refuses(guard.field("alternative")):
+            yield Symbol("guard", f"blocks if !({text})", guard.range().start.line + 1)
     for awaited in method.find_all(kind="await_expression"):
         call = awaited.find(kind="invocation_expression")
         if call and (fn := call.field("function")):
@@ -260,11 +270,14 @@ _NUMBER = re.compile(r"(-?(?:\d+|\d*\.\d+))[mMdDfFlLuU]?")
 _DATE = re.compile(r"new Date(?:Only|Time)\(\s*(\d{4}),\s*(\d{1,2}),\s*(\d{1,2})\s*\)")
 
 
+_MEASURED = re.compile(r"(?:[Ss]tring|.*\]|.*>)\??", re.S)
+
+
 def _limit(node: SgNode) -> str:
     text = node.text()
     if day := _DATE.fullmatch(text):
         return f"{day[1]}-{int(day[2]):02}-{int(day[3]):02}"
-    return number[1] if (number := _NUMBER.fullmatch(text)) else ""
+    return stated_limit(number[1]) if (number := _NUMBER.fullmatch(text)) else ""
 
 
 def _refusals(method: SgNode) -> Iterator[SgNode]:
@@ -288,15 +301,21 @@ def _refusals(method: SgNode) -> Iterator[SgNode]:
 def _input_limits(method: SgNode) -> list[_limits.Rule]:
     """Limits on the method's parameters and their properties, taken from what it refuses."""
     params = method.field("parameters")
-    inputs = {n.text() for p in (params.children() if params else ()) if (n := p.field("name"))}
-    inputs -= {
-        left.text() for a in method.find_all(kind="assignment_expression") if (left := a.field("left"))
+    inputs = {
+        name.text(): (p.field("type") or p).text()
+        for p in (params.children() if params else ())
+        if (name := p.field("name"))
     }
+    for change in method.find_all(kind="assignment_expression"):
+        if left := change.field("left"):
+            inputs.pop(left.text(), None)
 
     def field(node: SgNode) -> str:
+        """The input behind a path. Text and lists have a length, other types a property of that name."""
         path = node.text().split(".")
         known = path[0] in inputs and all(part.isidentifier() for part in path)
-        return path[-2 if len(path) > 2 and path[-1] in {"Length", "Count"} else -1] if known else ""
+        measured = len(path) > 2 or len(path) == 2 and _MEASURED.fullmatch(inputs.get(path[0], ""))
+        return path[-2 if measured and path[-1] in {"Length", "Count"} else -1] if known else ""
 
     def fact(node: SgNode) -> _limits.Rule | None:
         call = re.fullmatch(r'Regex\.IsMatch\(\s*([\w.]+),\s*@"(\^[^"]*\$)"\s*\)', node.text())
@@ -315,6 +334,8 @@ def _references(method: SgNode, nodes: list[Symbol], attrs: str) -> list[Symbol]
         for node in nodes:
             node.rules.append(("access", "authorize", access))
     guards = list(_guards(method))
+    params = method.field("parameters")
+    used = _named_types(params.children() if params else [])
     limits = _input_limits(method)
     for node in nodes:
         node.rules.extend(limits)
@@ -329,9 +350,16 @@ def _references(method: SgNode, nodes: list[Symbol], attrs: str) -> list[Symbol]
     )
     for ref in re.findall(r"\b(\w+)\s+\w+[,)= ]", args) + re.findall(r"\bnew\s+(\w+)", method.text()):
         refs.extend([("handler", ref), ("consumer", ref), ("validator", ref), ("input", ref)])
+    refs.extend(("enum", name) for name in used)
     for node in nodes:
         node.refs.extend(refs)
     return guards
+
+
+def _named_types(fields: list[SgNode]) -> list[str]:
+    """The types of these properties or parameters that source can declare, inside `?`, `[]` and `<>` too."""
+    types = (t.text() for f in fields if (t := f.field("type")))
+    return sorted({name for text in types for name in re.findall(r"\b[A-Z]\w*", text)})
 
 
 def _members(cls: SgNode, kind: str) -> list[SgNode]:
@@ -370,11 +398,11 @@ def _type_symbols(cls: SgNode, category: str, attrs: str) -> Iterator[Symbol]:
         if p.kind() == "parameter"
     ]
     annotations = _annotations(fields + positional)
-    if annotations or cls.kind() == "record_declaration":
+    named = _named_types(fields + positional)
+    if annotations or cls.kind() == "record_declaration" or named and not item:
         data = item or Symbol("input", name, line)
         data.rules.extend(annotations)
-        named = {t.text().rstrip("?") for f in fields + positional if (t := f.field("type"))}
-        data.refs.extend(("enum", name) for name in sorted(named))
+        data.refs.extend(("enum", used) for used in named)
         data.parameters = tuple(n.text() for p in positional if (n := p.field("name")))
         if not item:
             yield data

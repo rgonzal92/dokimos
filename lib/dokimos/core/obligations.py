@@ -18,7 +18,7 @@ _LINE_MARK = re.compile(r"_L\d+_C\d+\b|(?<=\binput):\d+\b")
 _THRESHOLD = re.compile(r"(?<![\w.])-?\d+(?:\.\d+)?(?![\w.])|[<>]=?")
 _NUMBER = re.compile(r"-?\d{1,15}(?:\.\d{1,9})?")
 _DAY = re.compile(r"\d{4}-\d\d-\d\d")
-_NAMED_CHECK = re.compile(rf"[\w.]+(?: [-+] [\w.]+)* ([<>]=?) ({_NUMBER.pattern})")
+_NAMED_CHECK = re.compile(rf"[\w.]+(?: [-+] [\w.]+)* ([<>]=?) ({_NUMBER.pattern}|{_DAY.pattern})")
 _NUMERIC = {"step", "int", "positive"}
 _TEXTUAL = {"regex", "pattern", "email", "url"}
 _ENUM_SEEDS = 20
@@ -150,6 +150,12 @@ def distinct[T](found: Iterable[tuple[T, Obligation]]) -> list[tuple[T, Obligati
 
 def _shown(value: str) -> str:
     return readable(value) or "[withheld]"
+
+
+def stated_limit(text: str) -> str:
+    """A number or calendar date as every saved limit writes it, or nothing for any other text."""
+    text = re.sub(r"^(-?)\.", r"\g<1>0.", text.strip())
+    return text if _NUMBER.fullmatch(text) or _DAY.fullmatch(text) else ""
 
 
 def _limit(text: str) -> Decimal | None:

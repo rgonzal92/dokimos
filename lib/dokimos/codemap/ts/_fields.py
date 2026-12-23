@@ -9,6 +9,7 @@ from dokimos.codemap.ts import _guards
 from dokimos.codemap.ts._modules import expression_value
 from dokimos.codemap.ts._requests import arguments
 from dokimos.core.models import Symbol
+from dokimos.core.obligations import stated_limit
 from dokimos.core.sanitize import private
 
 _REGISTER_RULES = {
@@ -89,6 +90,7 @@ def jsx_rules(owner: Symbol, node: SgNode, tag: str) -> None:
             owner.rules.append((field, _REGISTER_RULES[attr], text))
         elif tag == "input" and not private(field):
             literal = text[1:-1] if value.kind() == "string" else text
+            literal = stated_limit(literal) or literal
             if _literal_bound(attr, literal, value.kind()):
                 owner.rules.append((field, attr, literal))
 

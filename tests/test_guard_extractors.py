@@ -181,6 +181,26 @@ def checked(source: str) -> dict[str, str]:
             "  if (!(amount <= 90)) throw new Error('x')\n  return late\n}",
             {"late when amount - used >= 5", "amount max 90"},
         ),
+        (
+            "export function parsePage(value: string) {\n  const page = Number(value)\n"
+            "  if (page < 1) return null\n  if (page > 99) return undefined\n  return page\n}",
+            {"page min 1", "page max 99"},
+        ),
+        (
+            "export function isValidSize(size: number) {\n  if (size < 1) return false\n"
+            "  return size <= 12\n}",
+            {"size min 1", "size max 12"},
+        ),
+        ("export const validShare = (share: number) => share > .5", {"share GreaterThan 0.5"}),
+        (
+            "export function check(qty: number) {\n"
+            "  try { if (qty < 5) throw new Error('x') } catch (error) { report(error); throw error }\n}",
+            {"qty min 5"},
+        ),
+        (
+            "export function note(due: Date) { const late = due > new Date('2024-01-01'); return late }",
+            {"late when due > 2024-01-01"},
+        ),
     ],
 )
 def test_validation_helpers_state_their_limits(tmp_path: Path, source: str, expected: set[str]) -> None:
@@ -208,6 +228,24 @@ def test_validation_helpers_state_their_limits(tmp_path: Path, source: str, expe
         "export function check(value: string) { return /Android/.test(value) }",
         "export function check(value: number) { return other(value) || value >= 1 }",
         "export function check(rows: Row[]) { const some = rows.length > 0; return some }",
+        # The answer is a message, so `null` accepts the input.
+        "export const checkAge = (age: number) => age < 18 ? 'Too young' : null",
+        "export function checkAge(age: number, text: string) { return age < 18 ? text : null }",
+        "export function checkAge(age: number) { return age < 18 ? `Too young: ${age}` : null }",
+        "export function validateQty(qty: number) { if (qty >= 5) return null; return 'Too few' }",
+        "export function validateQty(qty: number, no: string) { if (qty >= 5) return null; return no }",
+        "export function validateQty(qty: number) { if (qty >= 5) return null; return TOO_FEW }",
+        "export function validateQty(qty: number) { if (qty >= 5) return false; return 'Too few' }",
+        "export function validateQty(qty: number) { return qty < 5 && 'Too few' }",
+        "export function validateQty(qty: number) { return qty < 5 && new Error('Too few') }",
+        "export function validationError(qty: number) { return qty < 5 }",
+        "export function isTooLow(qty: number) { return Number.isInteger(qty) && qty < 5 }",
+        "export function checkOverdue(days: number) { return days > 30 }",
+        "export function checkOverdue(days: number) { return days > 30 ? true : false }",
+        "export function checkOverdue(days: number) { if (days < 30) return false; return true }",
+        "export function check(qty: number) { try { if (qty < 5) throw new Error('x') } catch { log() } }",
+        "export function check(qty: number) { try { if (qty < 5) throw new Error('x') }\n"
+        "  catch (error) { onClose(() => { throw error }) } }",
         "export function check(text: string) { if (!/^token=\\w+$/.test(text)) return load(text) }",
     ],
 )
@@ -223,6 +261,51 @@ def test_form_handler_limits_come_from_the_error_it_shows(tmp_path: Path) -> Non
     assert texts(found) == {"seats min 2", "seats max 9"}
     low = next(o for o in found if o.text == "seats min 2")
     assert [(s.case, s.value) for s in low.seeds] == [("below", "1"), ("min", "2")]
+
+
+@pytest.mark.parametrize(
+    "clear",
+    ['setError("")', "setError(null)", "setError()", "setErrors({ seats: '' })", "setFailedError(false)"],
+)
+def test_a_branch_that_clears_the_error_accepts_the_input(tmp_path: Path, clear: str) -> None:
+    body = f"""const [seats, setSeats] = useState(1)
+  function save() {{ if (seats >= 100) {{ {clear}; return }} send(seats) }}
+  return <button onClick={{save}}>Save</button>"""
+    assert texts(obligations(tmp_path, page(body))) == set()
+
+
+@pytest.mark.parametrize(
+    ("limit", "seeds"),
+    [
+        ("export const validShare = (share: number) => share >= .5", [("below", "-0.5"), ("min", "0.5")]),
+        (
+            "export function f(due: Date) { const late = due > new Date('2024-01-01'); return late }",
+            [("max", "2024-01-01"), ("above", "2024-01-02")],
+        ),
+    ],
+)
+def test_every_stated_limit_suggests_values(tmp_path: Path, limit: str, seeds: list[tuple[str, str]]) -> None:
+    (found,) = (o for o in obligations(tmp_path, checked(limit)) if o.kind == "rule")
+    assert [(s.case, s.value) for s in found.seeds] == seeds
+
+
+def test_a_long_condition_never_stops_the_sync(tmp_path: Path) -> None:
+    terms = " || ".join(f"seats == {n}" for n in range(1_500))
+    total = " + ".join(["seats"] * 1_500)
+    kinds = " | ".join(f'"k{n}"' for n in range(1_500))
+    script = f"""export function check(seats: number, kind: {kinds}) {{
+  if (seats < 1 || {terms}) throw new Error("x")
+  const late = {total} > 5
+  return {terms}
+}}"""
+    files = checked(script) | {
+        "api/Orders.cs": f"""[Route("api/orders")]
+public class OrdersController : ControllerBase {{
+  [HttpPost] public IActionResult Create(int seats) {{ if (seats < 1 || {terms}) return BadRequest(); }}
+}}"""
+    }
+    assert "seats min 1" in texts(obligations(tmp_path, files))
+    assert "seats min 1" in texts(obligations(tmp_path / "api", files, "/api/orders"))
 
 
 def test_csharp_limit_after_an_early_success_is_not_stated(tmp_path: Path) -> None:
@@ -279,6 +362,89 @@ public class OrdersController : ControllerBase {
     }
     start = next(o for o in found if o.text.startswith("StartsOn"))
     assert [(s.case, s.value) for s in start.seeds] == [("below", "2025-12-31"), ("min", "2026-01-01")]
+
+
+API_PAGE = page('return <button onClick={() => fetch("/api/orders", { method: "POST" })}>Go</button>')
+
+
+def action(body: str, params: str = "OrderRequest request", more: str = "") -> dict[str, str]:
+    """A Page whose request reaches one C# action."""
+    source = f"""{more}
+[Route("api/orders")]
+public class OrdersController : ControllerBase {{
+  [HttpPost] public IActionResult Create({params}) {{ {body} }}
+}}"""
+    return API_PAGE | {"api/Orders.cs": source}
+
+
+@pytest.mark.parametrize(
+    ("params", "body", "expected"),
+    [
+        (
+            "string code, string? note, int[] ids, List<int> rows, Box box",
+            "if (code.Length > 8 || note.Length > 90 || ids.Length > 3 || rows.Count > 4 || box.Length > 7)"
+            " return BadRequest(); return Ok();",
+            {"code max 8", "note max 90", "ids max 3", "rows max 4", "Length max 7"},
+        ),
+        ("int seats", "if (seats <= 8) return StatusCode(200); return BadRequest();", set()),
+        ("int seats", "if (seats <= 8) return StatusCode(StatusCodes.Status201Created);", set()),
+        ("int seats", "if (seats <= 8) return StatusCode(result);", set()),
+        ("int seats", "if (seats > 8) return StatusCode(422, seats); return Ok();", {"seats max 8"}),
+        (
+            "int seats",
+            "if (seats > 8) return StatusCode(StatusCodes.Status400BadRequest); return Ok();",
+            {"seats max 8"},
+        ),
+    ],
+)
+def test_csharp_limits_name_the_input_and_its_direction(
+    tmp_path: Path, params: str, body: str, expected: set[str]
+) -> None:
+    assert texts(obligations(tmp_path, action(body, params))) == expected
+
+
+def test_csharp_enum_is_found_behind_plain_classes_and_action_parameters(tmp_path: Path) -> None:
+    enums = {
+        "api/Enums.cs": "public enum Speed { Slow, Fast }\npublic enum Size { Small, Large }\n"
+        "public enum Tone { Warm, Cold }"
+    }
+    plain = "public class OrderRequest { public Speed? Speed { get; set; } public string Code { get; set; } }"
+    files = action("return Ok();", "OrderRequest request, Size? size, [FromQuery] List<Tone> tones", plain)
+    found = texts(obligations(tmp_path, files | enums))
+    assert found == {"Speed enum Slow|Fast", "Size enum Small|Large", "Tone enum Warm|Cold"}
+
+
+def test_a_csharp_refusal_names_the_condition_that_refuses(tmp_path: Path) -> None:
+    body = """if (seats <= 8) { Save(); } else { throw new E(); }
+    if (seats == 0) { Save(); } else if (seats > 90) { return Conflict(); }
+    return Ok();"""
+    assert conditions(obligations(tmp_path, action(body, "int seats"))) == {
+        "blocks if !(seats <= 8)",
+        "blocks if seats > 90",
+    }
+
+
+@pytest.mark.parametrize(
+    ("values", "shown"),
+    [
+        (("db.office.test", "cache.office.test"), False),
+        (("10.0.0.12", "10.0.0.13"), False),
+        (("555-0134", "(555) 010 0199"), False),
+        (("Call 020 7946 0958", "Other"), False),
+        (("North Quay", "Past 10 min"), True),
+        (("2026-01-01", "2026-02-01"), True),
+        (("10", "250"), True),
+    ],
+)
+def test_listed_values_that_name_a_host_or_a_number_to_call_are_withheld(
+    tmp_path: Path, values: tuple[str, str], shown: bool
+) -> None:
+    union = page("return <p>{x}</p>", "{ x }: { x: " + " | ".join(f"'{v}'" for v in values) + " }")
+    options = "".join(f"<option>{value}</option>" for value in values)
+    select = page(f"return <select name='x'>{options}</select>")
+    expected = {"x enum " + "|".join(values)} if shown else set()
+    assert texts(obligations(tmp_path / "a", union)) == expected
+    assert texts(obligations(tmp_path / "b", select)) == expected
 
 
 @pytest.mark.parametrize(
