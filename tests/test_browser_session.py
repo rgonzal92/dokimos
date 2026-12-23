@@ -2188,6 +2188,7 @@ async def test_review_clears_only_explained_activity(
     await app.page.evaluate("fetch('/graphql/boot').then(r => r.status)")
 
     def render() -> str:
+        capsys.readouterr()
         assert main(argv=["report", run]) == 0
         return capsys.readouterr().out
 
@@ -2351,6 +2352,7 @@ async def test_later_attempt_cannot_hide_prerequisite_activity(
         authorized=True,
     )
     assert record(decision, run) == 0
+    capsys.readouterr()
     assert record(dict(kind="batch", **key, revision="abc", record="item1"), run) == 0
     token = capsys.readouterr().out.strip()
     await app.page.route(
@@ -6502,6 +6504,7 @@ async def test_graded_scope(app: Harness, capsys: pytest.CaptureFixture[str], co
         assert "No confirmed defects found" in text
     await check("C1", 2, True)
     await check("C1", 3)
+    capsys.readouterr()
     assert main(argv=["report", command]) == 0
     report = capsys.readouterr().out
     assert "PASS 1 · FAIL 1" in report
