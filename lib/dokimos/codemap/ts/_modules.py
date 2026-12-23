@@ -96,6 +96,18 @@ def expression_value(node: SgNode) -> SgNode:
     return node
 
 
+def exported_value(decl: SgNode, fn: SgNode) -> bool:
+    parent = decl.parent()
+    if not parent or parent.children()[0].kind() != "const":
+        return False
+    stmt = parent.parent()
+    return bool(
+        stmt
+        and stmt.kind() in {"program", "export_statement"}
+        and expression_value(fn).kind() in {"array", "object", "new_expression", "call_expression", "class"}
+    )
+
+
 def client_argument(node: SgNode) -> str:
     fn = node.field("function")
     if fn and re.fullmatch(

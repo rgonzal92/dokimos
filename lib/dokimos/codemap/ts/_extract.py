@@ -14,7 +14,7 @@ from dokimos.codemap.ts._modules import (
     Bindings,
     client_argument,
     dynamic_name,
-    expression_value,
+    exported_value,
     gql_literal,
 )
 from dokimos.codemap.ts._requests import arguments
@@ -38,6 +38,7 @@ _FORWARD_RE = re.compile(r"\{\s*return\s+\w+\([\w,\s]*\)\s*;?\s*\}")
 _STORE_MEM_RE = re.compile(r"(\w*[Ss]tore)\.")
 _EVENT_ATTR = re.compile(r"on[A-Z]\w*")
 _ROLE_CHECK = re.compile(r"\broles?\s*[!=]==?|[!=]==?\s*[\w.]*\broles?\b", re.I)
+_DEEPEST = 200
 _CONTROL_STATES = frozenset({"disabled", "readOnly", "hidden"})
 # UI Text: visible labels, and string messages passed to calls that show them.
 _TEXT_ATTRS = frozenset({"aria-label", "placeholder", "title", "alt", "label"})
@@ -64,6 +65,7 @@ class _Ctx(NamedTuple):
     members: frozenset[str] = frozenset()
     binding: str = ""
     event: str = ""
+    depth: int = 0
 
     @property
     def has_owner(self) -> bool:
@@ -80,18 +82,6 @@ class _Ctx(NamedTuple):
 
     def effect(self, node: SgNode, action: str, subject: str, value: str = "", binding: str = "") -> None:
         self.emit(Effect(node.range().start.line + 1, action, subject, value, self.when(), binding))
-
-
-def _exported_value(decl: SgNode, fn: SgNode) -> bool:
-    parent = decl.parent()
-    if not parent or parent.children()[0].kind() != "const":
-        return False
-    stmt = parent.parent()
-    return bool(
-        stmt
-        and stmt.kind() in {"program", "export_statement"}
-        and expression_value(fn).kind() in {"array", "object", "new_expression", "call_expression", "class"}
-    )
 
 
 class _Extractor:
@@ -145,7 +135,7 @@ class _Extractor:
         if name in self.bindings.documents:
             return
         if fn.kind() not in _FN_KINDS and not _DECL_NAME_RE.fullmatch(name):
-            if name in self.bindings.exports and _exported_value(decl, fn):
+            if name in self.bindings.exports and exported_value(decl, fn):
                 self.result.append(Symbol("value", name, line))
             return
         if block and fn.kind() in {"string", "template_string"}:
@@ -451,6 +441,14 @@ class _Extractor:
             if text in self.imports and self.scoped(text, ctx) == text:
                 self.reference(ctx.owner, text, "import")
 
+    def _nested(self, node: SgNode, kind: str, ctx: _Ctx) -> Iterator[tuple[SgNode, _Ctx]]:
+        if kind in {"statement_block", "if_statement"}:
+            if ctx.depth == _DEEPEST:
+                behavior.limited(self.module.issues, f"blocks nested past {_DEEPEST}")
+                return iter(())
+            ctx = ctx._replace(depth=ctx.depth + 1)
+        return self._block(node, ctx) if kind == "statement_block" else self._branches(node, ctx)
+
     def walk(self, node: SgNode, ctx: _Ctx) -> None:
         """Visit the whole tree. Its depth is source text, so it must not use the call stack."""
         open_nodes = [self._steps(node, ctx, "")]
@@ -473,8 +471,7 @@ class _Extractor:
             self._identifier(node, ctx)
             return
         if kind in {"statement_block", "if_statement", "ternary_expression", "binary_expression"}:
-            children = self._block(node, ctx) if kind == "statement_block" else self._branches(node, ctx)
-            for child, current in children:
+            for child, current in self._nested(node, kind, ctx):
                 yield child, current, kind
             return
         ctx = self._jsx(node, kind, parent, ctx) if kind.startswith("jsx_") else self._visit(node, kind, ctx)
