@@ -11,10 +11,13 @@ from dokimos.core.models import MacroStep as Step
 from dokimos.core.report import (
     AttemptFailure,
     AttemptOutcome,
+    Batch,
     CaseEvidence,
+    ExpectationAuthority,
     Live,
     ReportEnv,
     Review,
+    decode_record,
     finish_run,
     load_run,
     read_report,
@@ -158,6 +161,27 @@ async def test_a_user_cannot_accept_other_activity(work: Workspace, kind: str, o
     with pytest.raises(SettingsError, match="A user can accept only one console entry"):
         accept(work, item)
     assert read_report(RUN, env=work.env).text == before
+
+
+@pytest.mark.asyncio
+async def test_a_user_cannot_accept_console_activity_from_a_verified_visit(work: Workspace) -> None:
+    pages = ["/orders/:id"]
+    case = dict(id="C0", intent="CHECK BEHAVIOR", criteria=["Rule 0"], pages=pages, prerequisites=["Viewer"])
+    opening = dict(ticket="INV-1", criteria=["Rule 0"], pages=pages, cases=[case], selected=["C0"])
+    work.record(kind="start", command="test", **opening)
+    work.decide(rule="Prerequisite", source="User this run", expected="Open /orders/7")
+    live = LIVE | dict(route="/orders/:id", release=["#build", "abc"])
+    visit = dict(number=7, example=5, selector="#order", live=live)
+    asked = dict(kind="batch", case="C0", attempt=1, revision="abc", record="item1", visit=visit)
+    saved = decode_record(msgspec.json.encode(asked).decode())
+    assert isinstance(saved, Batch)
+    mapped = ExpectationAuthority(verify_visit=lambda *_: 1)
+    token = record_event(RUN, saved, authority=mapped, env=work.env).batch
+    steps = [Step("goto", "/orders/7"), Step("wait", "css:h1"), Step("check", "css:#order", "text=7")]
+    await work.act(Act(steps, token, screenshot=True), LATE)
+    assert work.errors() == ["wait_timeout"]
+    with pytest.raises(SettingsError, match="A user can accept only one console entry"):
+        accept(work, f"console in {token}")
 
 
 @pytest.mark.asyncio

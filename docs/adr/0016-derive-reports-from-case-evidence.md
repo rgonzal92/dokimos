@@ -263,7 +263,7 @@ Dokimos never accepts an entry by itself, because the error may be a real
 defect. The journal cannot authenticate the quoted words, as with any user
 answer. An error from earlier work can still arrive during a later `goto`, so
 the user should read the message first. User words clear nothing in tested
-Attempts, Preparation or other stopped batches, and never clear incomplete
-requests or another kind. A user review without `reference` remains an
-acknowledgement. Earlier versions refused this form, so no older report changes
-its result.
+Attempts, Preparation, verified visits or other stopped batches, and never
+clear incomplete requests or another kind. A user review without `reference`
+remains an acknowledgement. Earlier versions refused this form, so no older
+report changes its result.
