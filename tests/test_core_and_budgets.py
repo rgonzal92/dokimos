@@ -19,7 +19,7 @@ import pytest
 import comment_rules
 import size_budget
 import weak_tests
-from check_release import LINE_LIMIT, code_lines
+from check_release import LINE_LIMIT, working_lines
 from dokimos.core import SettingsError
 from dokimos.core.config import App, KnowledgeInput, Repo, WorkspaceConfig, load_config
 from dokimos.core.files import safe_file
@@ -179,14 +179,8 @@ def test_tests_use_a_temporary_home(tmp_path_factory: pytest.TempPathFactory) ->
 
 
 def test_production_line_budget() -> None:
-    total = 0
-    for root in (LIB.parent, HOOKS):
-        for path in root.rglob("*.py"):
-            source = path.read_text()
-            total += code_lines(source)
-            if path.name == "guard.py":
-                assert len(source.splitlines()) <= GUARD_LINE_LIMIT
-    assert 0 < total <= LINE_LIMIT
+    assert 0 < working_lines() <= LINE_LIMIT
+    assert len((HOOKS / "guard.py").read_text().splitlines()) <= GUARD_LINE_LIMIT
 
 
 SUPPRESSION = re.compile(r"#\s*(?:noqa\b|type:\s*ignore\b)(?:\[[^]]*\])?(?::\s*[A-Z0-9, ]+)?(?P<reason>.*)")
@@ -289,20 +283,18 @@ def test_weak_test_check_tells_real_checks_from_hollow_ones(tmp_path: Path) -> N
     assert found == ["test_hollow", "test_trivial", "test_mock_only"]
 
 
-def test_comment_citations_exist() -> None:
+def test_production_comments() -> None:
+    comments = list(comment_rules.production_comments())
     tests = "\n".join(path.read_text() for path in (ROOT / "tests").glob("test_*.py"))
     adrs = {path.name[:4] for path in (ROOT / "docs" / "adr").glob("*.md")}
     missing = [
         f"{path.relative_to(ROOT)}:{number} {test or 'ADR-' + adr}"
-        for path, number, text in comment_rules.production_comments()
+        for path, number, text in comments
         for test, adr in comment_rules.CITATION.findall(text)
         if (test and f"def {test}(" not in tests) or (adr and adr not in adrs)
     ]
     assert not missing, f"Comments cite checks that do not exist: {missing}"
-
-
-def test_comments_do_not_grow() -> None:
-    count = sum(1 for _ in comment_rules.production_comments())
+    count = len(comments)
     assert count <= COMMENT_LIMIT, (
         f"{count} comments, limit {COMMENT_LIMIT}. Make the code say it, or cite a test."
     )
@@ -545,7 +537,6 @@ def test_installed_packages() -> None:
 
 def test_settings(tmp_path: Path) -> None:
     template = ROOT / "config.example.toml"
-    assert template.read_bytes() == (LIB / "config.example.toml").read_bytes()
     # The repository alias points at the shipped template. Private settings cannot be linked.
     assert template.resolve(strict=True) == LIB / "config.example.toml"
     config = load_config(template.resolve())
