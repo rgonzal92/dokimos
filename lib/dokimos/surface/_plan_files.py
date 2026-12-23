@@ -165,13 +165,21 @@ class PlanFolder:
         self._replace(name, body)
         return kept
 
-    def snapshot(self, name: str) -> dict[str, bytes]:
-        paths = (name + _LEDGER, name + ".md")
-        return {path: data for path in paths if (data := self.read(path)) is not None}
+    def snapshot(self, name: str) -> dict[str, bytes | None]:
+        """Both files of a plan, and the name alone of each edited note already kept beside them."""
+        kept = {path: None for path in os.listdir(self._fd) if path.startswith(name + "-edited-")}
+        both = {path: self.read(path) for path in (name + _LEDGER, name + ".md")}
+        return kept | {path: data for path, data in both.items() if data is not None}
 
-    def restore(self, files: dict[str, bytes]) -> None:
-        for path, data in files.items():
-            self._replace(path, data)
+    def restore(self, name: str, before: dict[str, bytes | None]) -> None:
+        """Put both files back, and drop the copy of an edited note that a failed save just made."""
+        for path, data in before.items():
+            if data is not None:
+                self._replace(path, data)
+        copy = re.compile(re.escape(name) + r"-edited-[0-9a-f]{8}\.md")
+        for path in os.listdir(self._fd):
+            if path not in before and copy.fullmatch(path) and self.read(path) == before.get(name + ".md"):
+                os.unlink(path, dir_fd=self._fd)
 
     def _replace(self, name: str, data: bytes) -> None:
         """Write a whole new file beside the old one, then swap them."""

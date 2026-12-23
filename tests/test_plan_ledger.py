@@ -398,6 +398,26 @@ def test_only_an_answer_that_changes_nothing_keeps_a_result(expected: str, done:
     assert completed(later, [msgspec.structs.replace(run, run="two")]) == {"C1"}
 
 
+def test_a_result_ends_with_the_exact_rule_it_checked() -> None:
+    """The shown text withholds the value, so only the digest tells the two rules apart."""
+
+    def plan(value: str) -> CoverageLedger:
+        shown = "code Must(v => v == ?)"
+        rows = obligation("rule", PLACE, f"code must {value}", shown, subject="code must")
+        return save(seeded(rows), cases=[case("C1", rows.id)], final=True)[0]
+
+    ledger, before = plan("beta"), msgspec.structs.replace(plan("alpha"), run_ids=("one",))
+    assert ledger.obligations[0].text == before.obligations[0].text
+    start = picked(ledger).start
+    assert completed(ledger, [PriorRun("one", start, {"C1": "PASS"}, before)]) == set()
+    same = msgspec.structs.replace(before, obligations=ledger.obligations)
+    assert completed(ledger, [PriorRun("one", start, {"C1": "PASS"}, same)]) == {"C1"}
+    seeded_later = msgspec.structs.replace(ledger, created_ms=2_000)
+    for started, done in ((1_000, set()), (3_000, {"C1"})):
+        by_hand = msgspec.structs.replace(start, started_ms=started)
+        assert completed(seeded_later, [PriorRun("hand", by_hand, {"C1": "PASS"})]) == done
+
+
 def test_a_prior_run_of_another_ticket_is_refused() -> None:
     ledger = planned()
     other = msgspec.structs.replace(picked(ledger).start, ticket="FLEET-2")
