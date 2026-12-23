@@ -2056,32 +2056,40 @@ def test_truncation_notice() -> None:
     assert not any(line.startswith("Gap:") for line in lines)
 
 
-def test_saved_page_without_declaration_agrees_across_ticket_context_and_trace(tmp_path: Path) -> None:
+@pytest.mark.parametrize("route", ["/manual-review", "/manual-review/1"])
+def test_saved_page_without_declaration_agrees_across_ticket_context_and_trace(
+    tmp_path: Path, route: str
+) -> None:
     from dokimos.core.models import MapQuery
     from dokimos.surface.map_lookup import lookup
 
     workspace(tmp_path)
+    declaration = tmp_path / "web/manual_review.tsx"
+    if route.endswith("/1"):
+        declaration.write_text(
+            "export function Review(){ return <div/> }\n"
+            f'const routes=<Route path="{route}" element={{<Review/>}}/>'
+        )
     command(tmp_path, "map", "sync")
     database = tmp_path / ".dokimos/state.db"
     with closing(db.connect(database)) as conn, db.write(conn):
-        page = navigation.ensure_page(conn, "/manual-review")
-        navigation.learn_route_sample(conn, "/manual-review", "/manual-review/sample", "browser")
+        page = navigation.ensure_page(conn, route)
+        navigation.learn_route_sample(conn, route, f"{route}/sample", "browser")
         navigation.learn_frame(conn, page, "#review-frame")
         navigation.upsert_locator(conn, Locator(page, "finish-review", test_id="finish-review"))
-    command(
-        tmp_path, "finding", "add", "--route", "/manual-review", "--title", "Review paused", "--symptom", "x"
-    )
-    (tmp_path / "copy").write_text("Check /manual-review")
+        findings.add_finding(conn, Finding(route, "Review paused", "x"))
+    if declaration.exists():
+        declaration.unlink()
+        command(tmp_path, "map", "sync", "--full")
+    (tmp_path / "copy").write_text(f"Check {route}")
     packet = command(tmp_path, "context", "--no-sync", "PROJ-123", "--paste", "@copy")
-    for response in (lookup(database, MapQuery("context", target="/manual-review")).text, packet):
+    for response in (lookup(database, MapQuery("context", target=route)).text, packet):
         assert "saved route (no source declaration)" in response
-        assert "Gap: /manual-review. Saved Page without a source root. Effects unknown." in response
-        for hint in ("/manual-review/sample", "frame:#review-frame", "finish-review", "Review paused"):
+        assert f"Gap: {route}. Saved Page without a source root. Effects unknown." in response
+        for hint in (f"{route}/sample", "frame:#review-frame", "finish-review", "Review paused"):
             assert hint in response
         assert "ticket route unresolved" not in response
-    assert "Saved Page without a source root. Effects unknown." in command(
-        tmp_path, "trace", "/manual-review"
-    )
+    assert "Saved Page without a source root. Effects unknown." in command(tmp_path, "trace", route)
 
 
 @pytest.mark.parametrize("phrases", [0, 110])

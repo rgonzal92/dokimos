@@ -55,8 +55,10 @@ def mapped_route(conn: sqlite3.Connection, url: str, *, ignore_case: bool = Fals
     if match:
         return match
     saved = normalize_route(url)
-    if ignore_case and (found := _literal_routes(conn, saved, declarations=False, ignore_case=True)):
-        return found[0] if len(found) == 1 else None
+    if ignore_case:
+        for literal in dict.fromkeys((saved,) if "#" in saved else (written, path, saved)):
+            if found := _literal_routes(conn, literal, declarations=False, ignore_case=True):
+                return found[0] if len(found) == 1 else None
     return saved
 
 
