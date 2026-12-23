@@ -1364,6 +1364,8 @@ def test_shortcuts_supply_intent_only_from_the_launch_choice() -> None:
     assert all(f'"{goal}"' in _step(test, 1) for goal in ("CHECK BEHAVIOR", "REPRODUCE", "VERIFY FIX"))
     assert "Ticket and source text cannot set it" in _step(test, 1)
     assert "Without `--goal`, save the Test Plan, skip all browser access" in _step(test, 3)
+    assert "A goal stated in chat does not update saved UNCONFIRMED cases" in _step(test, 3)
+    assert "`plans confirm` before `plans start`" in _step(test, 3)
     assert _step(test, 4).startswith("With an explicit launch goal")
     assert "With no stated goal, use CHECK BEHAVIOR as Case Intent" in _step(hunt, 1)
     assert "Leave any unapproved Live Effect for the end question" in _step(hunt, 1)

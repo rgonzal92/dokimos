@@ -677,6 +677,14 @@ def test_a_start_holds_the_scope_gaps_and_open_questions() -> None:
     assert (start.command, start.ticket, start.selected) == ("run", "FLEET-1", ["C1", "C2"])
     assert first.criteria == ["Eight seats at most"] and first.transition and first.prerequisites == ["Admin"]
     assert second.criteria == [] and [q.partition(":")[0] for q in start.questions] == ["C2", "C2"]
+    assert start.questions[0] == (
+        "C2: What is the goal of this case? CHECK BEHAVIOR, REPRODUCE, or VERIFY FIX."
+    )
+    confirmed = apply_confirm(ledger, (Confirmation("C2", "Check behavior", intent="CHECK BEHAVIOR"),))
+    changed = confirmed.cases[1]
+    assert changed.intent == "CHECK BEHAVIOR"
+    assert (changed.status, changed.expected) == (ledger.cases[1].status, ledger.cases[1].expected)
+    assert picked(confirmed).start.questions == start.questions[1:]
     assert start.advisories["g1"] == "mapping" and start.gaps[0] == "Unrelated import"
     assert any("AC2" in gap and "No safe data" in gap for gap in start.gaps)
     leads = [start.gaps[int(key[1:]) - 1] for key, kind in start.advisories.items() if kind == "lead"]
