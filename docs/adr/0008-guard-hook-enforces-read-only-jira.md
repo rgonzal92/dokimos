@@ -105,7 +105,7 @@ apply. That covers:
   whole path.
 - a root that is or contains the home folder, is a system folder or passes
   through a link
-- settings that are missing, linked, malformed, unreadable or over 1 MiB
+- settings that are missing, linked, malformed, unreadable or over 64 KiB
 
 The settings therefore decide what is readable, and the agent can propose an
 edit to them. The Guard asks before a recognized edit to them, now also when
@@ -117,6 +117,14 @@ This does not cover a repository that arrives with its own
 swapped between the check and the read. A widened root can then expose source
 files in another project folder. Review `[[repos]]` before working in a
 Workspace someone else prepared.
+
+The HTTP host list comes from the same settings reader. It now ignores linked or
+oversized settings too, so writes to the hosts they list ask.
+
+Following links costs file lookups, and a hook that passes its timeout blocks
+nothing. One command therefore gets a fixed amount of path work. Past it, or
+past a `cd` folder of 4096 characters, the Guard asks. Tier 1 needs no path
+lookup and still denies.
 
 Considered and rejected: allowing every file type under a source root, because
 settings files such as `appsettings.json` hold credentials under ordinary names.

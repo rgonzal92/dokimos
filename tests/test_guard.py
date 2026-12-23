@@ -645,6 +645,9 @@ def test_plugin_guides_stay_readable_through_a_linked_plugin_folder(tmp_path: Pa
         (["{home}"], "{home}/work/a.ts", ""),
         (["{home}/.."], "{home}/work/a.ts", ""),
         (["{home}/work"], "{home}/work/a.ts", "allow"),
+        (["~/work"], "{home}/work/a.ts", "allow"),
+        (["~"], "{home}/work/a.ts", ""),
+        (["~/.config"], "{home}/.config/a.ts", ""),
         # Names, in any case, at any depth.
         *[
             (["."], f"project/src/{name}", "")
@@ -664,6 +667,20 @@ def test_plugin_guides_stay_readable_through_a_linked_plugin_folder(tmp_path: Pa
                 "apiKey.ts",
                 "KEYS.js",
                 "keystore.js",
+                "apiKeyConfig.ts",
+                "apikeyconfig.ts",
+                "APIKey.cs",
+                "keyVault.ts",
+                "signingKeyDev.cs",
+                "EncryptionKeyProvider.cs",
+                "keyPair.ts",
+                "keypair.ts",
+                "keyring.ts",
+                "appEnv.ts",
+                "envProd.ts",
+                "dotenv.ts",
+                "passphrase.ts",
+                "id_rsa.ts",
                 "privateData.ts",
                 "id_rsa",
                 "server.pem",
@@ -677,6 +694,9 @@ def test_plugin_guides_stay_readable_through_a_linked_plugin_folder(tmp_path: Pa
         (["."], "project/src/Keyboard.tsx", "allow"),
         (["."], "project/src/AuthorList.tsx", "allow"),
         (["."], "project/src/keyCode.ts", "allow"),
+        (["."], "project/src/onKeyDown.ts", "allow"),
+        (["."], "project/src/monkey.ts", "allow"),
+        (["."], "project/src/Envelope.tsx", "allow"),
     ],
 )
 def test_only_source_files_in_configured_roots_are_readable(
@@ -743,7 +763,7 @@ def test_links_and_special_files_are_not_readable(
         b"[[repos]]\nroot = ' '",
         b'[[repos]]\nroot = "a\\u0000b"',
         b"x = " + b"[" * 9000,
-        b"[[repos]]\nroot = '.'\n#" + b"x" * 1_048_576,
+        b"[[repos]]\nroot = '.'\n#" + b"x" * 65_536,
     ],
     ids=str,
 )
@@ -798,6 +818,8 @@ def test_odd_read_inputs_are_not_allowed(
         ("Bash", "command", "echo x > notes/config.toml"),
         ("Bash", "command", "cd notes && echo x > config.toml"),
         ("Bash", "command", "cp new.toml notes"),
+        ("Bash", "command", "echo x > plans/../config.toml"),
+        ("Edit", "file_path", "plans/../notes/config.toml"),
     ],
 )
 def test_changing_the_settings_through_a_link_asks(
@@ -812,7 +834,56 @@ def test_changing_the_settings_through_a_link_asks(
     configure(tmp_path, ".")
     (tmp_path / "notes").symlink_to(tmp_path / ".dokimos")
     (tmp_path / "notes.toml").symlink_to(tmp_path / ".dokimos/config.toml")
+    (tmp_path / ".dokimos/plans").mkdir()
+    (tmp_path / "plans").symlink_to(tmp_path / ".dokimos/plans")
     monkeypatch.chdir(tmp_path)
     decide = runpy.run_path(str(HOOKS / "_rules.py"))["decide"]
     event = {"tool_name": tool, "tool_input": {key: value.format(root=tmp_path)}}
     assert decide(event, str(PLUGIN), str(tmp_path))[0] == "ask"
+
+
+@pytest.mark.parametrize(
+    "padding",
+    [
+        "cd x;" * 2000,
+        "cd x; cd ..;" * 2000,
+        "cd " + "x/" * 40_000 + ";",
+        "cd " + "x/" * 2000 + ";touch " + "a " * 40_000 + ";",
+        "touch " + "a " * 60_000 + ";",
+        "touch loop;",
+    ],
+    ids=["many cd", "back and forth", "long cd", "long cd and arguments", "many arguments", "link loop"],
+)
+def test_a_command_past_the_path_limit_asks_and_still_denies(
+    padding: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A hook that runs past its timeout blocks nothing, so unbounded path work would lose the deny.
+    (tmp_path / "loop").symlink_to(tmp_path / "loop")
+    for command, decision, reason in (
+        ("git status", "ask", "too long"),
+        ("rm -rf /", "deny", REMOVE),
+        ("acli jira workitem delete KEY-1", "deny", JIRA),
+    ):
+        event = {"tool_name": "Bash", "tool_input": {"command": padding + command}}
+        response = msgspec.json.decode(run_guard(event, tmp_path, monkeypatch, capsys))["hookSpecificOutput"]
+        assert response["permissionDecision"] == decision
+        assert reason in response["permissionDecisionReason"]
+
+
+def test_too_many_configured_folders_open_no_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = put(tmp_path / "src/a.ts")
+    configure(tmp_path, ".")
+    (tmp_path / "loop").symlink_to(tmp_path / "loop")
+    config = tmp_path / ".dokimos/config.toml"
+    config.write_text("[[repos]]\nroot='loop'\n" + config.read_text())
+    assert read_decision(str(source), tmp_path, monkeypatch, capsys) == ""
+
+
+def test_a_long_ordinary_command_does_not_ask(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    files = " ".join(f"src/features/orders/panels/File{i}.tsx" for i in range(1000))
+    event = {"tool_name": "Bash", "tool_input": {"command": f"git add {files}"}}
+    assert not run_guard(event, tmp_path, monkeypatch, capsys)

@@ -5,8 +5,9 @@ import re
 import shlex
 import stat
 import tomllib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import suppress
+from functools import cache, partial
 
 __all__ = ["decide"]
 
@@ -25,12 +26,16 @@ _SAFE_SUBCOMMANDS = frozenset(
 )
 _SAFE_TOKEN = re.compile(r"""(?:'[^']*'|"(?:\\.|[^"\\`$\n\r])*"|\\[^\n\r]|[^;&|\n\r`<>()$\\'"#\s])+|[ \t]+""")
 _SOURCE = re.compile(r".+\.(tsx?|jsx?|cs|graphql|gql)")
+_CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 _PRIVATE_NAME = re.compile(
-    r"/\.|secret|credential|passw|token|private|environment|keys?(?![a-z])|key(store|file|chain)"
-    r"|(?<![a-z])env(?![a-z])|\.allow(?![a-z])",
-    re.I,
+    r"/\.|secret|credential|passw|passphrase|passcode|token|private|environment|dotenv"
+    r"|key(store|file|chain|ring|pair|vault)|(api|access|auth|signing|encryption|master|ssh|rsa)-?key"
+    r"|(?<![a-z])(env|creds?|id[-_](rsa|dsa|ecdsa|ed25519))(?![a-z])|\.allow(?![a-z])"
+    r"|(?<![a-z])keys?(?![a-z]|-(code|board|down|up|press|event|frame|bind|stroke|pad|map))"
 )
-_MAX_SETTINGS = 1_048_576
+_MAX_SETTINGS = 65_536
+_MAX_FOLDER = 4096
+_MAX_WORK = 4_000_000
 WRAPPERS = {
     **dict.fromkeys("command exec -- nohup setsid time if then else elif do while until ! {".split(), ""),
     "sudo": "ugpCDhRTU",
@@ -51,17 +56,63 @@ def protected(raw: str) -> bool:
     return path in roots or path in (home, home + "/.claude", home + "/.codex")
 
 
-def _spellings(path: str, folder: str) -> str:
-    """The path as written and where its links lead, one per line."""
-    path = os.path.normpath(os.path.join(folder, path))
-    with suppress(ValueError):
-        return f"{path}\n{os.path.realpath(path)}"
-    return path
+class _TooLong(Exception):
+    """A command names more paths than the hook can check in time."""
 
 
-def approval(paths: list[str], folder: str = "") -> str:
+class _Paths:
+    """Read paths as written and where their links lead, within one fixed amount of work."""
+
+    def __init__(self) -> None:
+        self.left = _MAX_WORK
+
+    def _spend(self, path: str) -> None:
+        self.left -= len(path) + 64
+        if self.left < 0:
+            raise _TooLong
+
+    def follow(self, path: str) -> str:
+        done = "" if path.startswith("/") else os.getcwd().rstrip("/")
+        todo = path.split("/")[::-1]
+        while todo:
+            part = todo.pop()
+            if part == "..":
+                done = done.rpartition("/")[0]
+            elif part not in ("", "."):
+                step = f"{done}/{part}"
+                self._spend(step)
+                try:
+                    target = os.readlink(step)
+                except FileNotFoundError:
+                    return os.path.normpath("/".join([step, *todo[::-1]]))
+                except (OSError, ValueError):
+                    done = step
+                    continue
+                self._spend(target)
+                done = "" if target.startswith("/") else done
+                todo.extend(target.split("/")[::-1])
+        return done or "/"
+
+    def question(self, check: Callable[[], str]) -> str:
+        """The check's question. Ask once when the work runs out, then skip later checks."""
+        if self.left < 0:
+            return ""
+        try:
+            return check()
+        except _TooLong:
+            self.left = -1
+            return "This command is too long to check. Confirm it or split it."
+
+    def spellings(self, path: str, folder: str = "") -> str:
+        """The path as written and as resolved, one per line."""
+        path = os.path.join(folder, path)
+        self._spend(path)
+        return f"{os.path.normpath(path)}\n{self.follow(path)}"
+
+
+def approval(paths: list[str], folder: str, work: _Paths) -> str:
     for raw in paths:
-        path = _spellings(raw, folder)
+        path = work.spellings(raw, folder)
         if re.search(r"\.dokimos/[./]*config\.toml\b", path):
             return "Verify the exact Dokimos settings and approvals."
         if re.search(r"\.allow\b", path):
@@ -71,10 +122,7 @@ def approval(paths: list[str], folder: str = "") -> str:
     return ""
 
 
-def settings_folder(path: str, folder: str) -> bool:
-    return bool(re.search(r"(?m)(^|/)\.dokimos$", _spellings(path, folder)))
-
-
+@cache
 def _settings(folder: str) -> dict[str, object]:
     """The Workspace settings, or nothing when they are linked, oversized or unreadable."""
     path = os.path.join(os.path.realpath(folder), ".dokimos", "config.toml")
@@ -139,7 +187,7 @@ def commands(text: object) -> Iterator[tuple[list[str], str]]:
             continue
         if args := _unwrap(args):
             yield args, folder
-            if args[0] == "cd":
+            if args[0] == "cd" and len(folder) <= _MAX_FOLDER:
                 folder = os.path.join(folder, args[-1].strip("'\"")) if len(args) > 1 else ""
         args = []
 
@@ -166,17 +214,24 @@ def _copy_targets(words: list[str]) -> list[str]:
     return dests
 
 
-def _check_command(args: list[str], here: str, found: list[tuple[str, str]]) -> None:
+def _changed_settings(args: list[str], here: str, work: _Paths) -> str:
+    """Why a command that can change the settings or an approval needs a question."""
+    if len(here) > _MAX_FOLDER:
+        raise _TooLong
     words = [t.strip("'\"") for t in args]
-    cmd, raw, rest = os.path.basename(words[0]), args[1:], " ".join(words[1:])
+    cmd, rest = os.path.basename(words[0]), " ".join(words[1:])
     reading = cmd in _READ_ONLY_CMDS or cmd == "sed" and not re.search(r"(^| )(-\w*i|--in-place)", rest)
     copy_dests = _copy_targets(words) if cmd in {"cp", "mv", "install", "rsync", "ln"} else []
     write_targets = [] if reading else copy_dests if cmd in {"cp", "install", "rsync"} else words[1:]
     targets = [*write_targets, *re.findall(r"(?:>>?\|?|(?<![a-zA-Z])[wW])\s*(\S+)", " ".join(words))]
-    folder = any(settings_folder(dest, here) for dest in copy_dests)
-    grant = approval(targets, here)
-    if folder or grant:
-        found.insert(0, ("ask", "Verify the settings folder." if folder else grant))
+    if any(re.search(r"(?m)(^|/)\.dokimos$", work.spellings(dest, here)) for dest in copy_dests):
+        return "Verify the settings folder."
+    return approval(targets, here, work)
+
+
+def _check_command(args: list[str], found: list[tuple[str, str]]) -> None:
+    words = [t.strip("'\"") for t in args]
+    cmd, raw, rest = os.path.basename(words[0]), args[1:], " ".join(words[1:])
     if cmd == "acli" and rest != "version" and not ({"-h", "--help", "--version"} & set(raw)):
         read = r"jira (workitem (view|search|(comment|link|attachment) list)|project (view|list))"
         if not re.match(rf"({read}|(jira )?auth status)( |$)", rest):
@@ -236,10 +291,14 @@ def _safe_dokimos(command: object, plugin_root: str, cwd: str) -> bool:
     )
 
 
+def _private(path: str) -> bool:
+    return bool(_PRIVATE_NAME.search(_CAMEL.sub("-", path).lower()))
+
+
 def _plain_file(path: str, root: str) -> bool:
     """Whether this names a regular file below the root, with no link, `..` or second name on the way."""
     rest = path.removeprefix(root)
-    if rest == path or not rest.startswith("/") or _PRIVATE_NAME.search(rest):
+    if rest == path or not rest.startswith("/") or _private(rest):
         return False
     info = os.lstat(path)
     direct = os.path.realpath(path) == os.path.realpath(root) + rest
@@ -248,24 +307,28 @@ def _plain_file(path: str, root: str) -> bool:
 
 def _source_roots(cwd: str) -> Iterator[str]:
     """Configured source folders. Skip links, system folders and any folder that holds the home folder."""
-    home = os.path.realpath(os.path.expanduser("~")).lower() + "/"
+    home, base, work = (
+        os.path.realpath(os.path.expanduser("~")).lower() + "/",
+        os.path.realpath(cwd),
+        _Paths(),
+    )
     repos = _settings(cwd).get("repos")
     for repo in repos if isinstance(repos, list) else []:
         raw = repo.get("root") if isinstance(repo, dict) else None
         if not isinstance(raw, str) or not raw.strip():
             continue
-        root = os.path.normpath(os.path.join(os.path.realpath(cwd), raw))
-        if root == os.path.realpath(root) and not protected(root) and not home.startswith(root.lower() + "/"):
+        root = os.path.normpath(os.path.join(base, os.path.expanduser(raw)))
+        if root == work.follow(root) and not protected(root) and not home.startswith(root.lower() + "/"):
             yield root
 
 
 def _safe_read(path: object, plugin_root: str, cwd: str) -> bool:
     if not isinstance(path, str):
         return False
-    with suppress(OSError, ValueError):
+    with suppress(OSError, ValueError, _TooLong):
         if path.endswith(".md"):
             return any(_plain_file(path, os.path.join(plugin_root, name)) for name in ("skills", "docs"))
-        if _SOURCE.fullmatch(path) and not _PRIVATE_NAME.search(path):
+        if _SOURCE.fullmatch(path) and not _private(path):
             return any(_plain_file(path, root) for root in _source_roots(cwd))
     return False
 
@@ -275,13 +338,16 @@ def _tier_one_two(tool: str, tool_input: dict[str, object]) -> tuple[str, str] |
     if re.match(r"mcp__.*(jira|atlassian)", tool, re.I):
         if not re.match(r"^(get|search|list)(?:_|[A-Z]|$)", tool.split("__")[-1]):
             found.append(_JIRA)
+    work = _Paths()
     if tool in {"Edit", "Write", "MultiEdit", "NotebookEdit"}:  # Only the user widens a Standing Approval.
-        path = str(tool_input.get("file_path") or tool_input.get("notebook_path"))
-        if grant := approval([path]):
+        path = os.path.normpath(str(tool_input.get("file_path") or tool_input.get("notebook_path")))
+        if grant := work.question(partial(approval, [path], "", work)):
             found.append(("ask", grant))
     if tool == "Bash":
         for args, here in commands(tool_input.get("command", "")):
-            _check_command(args, here, found)
+            _check_command(args, found)
+            if grant := work.question(partial(_changed_settings, args, here, work)):
+                found.insert(0, ("ask", grant))
     return max(found, key=lambda item: item[0] == "deny") if found else None
 
 
