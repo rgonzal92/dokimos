@@ -8,17 +8,14 @@ from typing import NamedTuple
 
 from ast_grep_py import SgNode, SgRoot
 
-from dokimos.codemap import _files, _limits
+from dokimos.codemap import _files
+from dokimos.codemap._csharp_limits import REFUSAL, input_limits
 from dokimos.core.models import Effect, Symbol
-from dokimos.core.obligations import stated_limit
 
 type _Facts = list[tuple[str, str, bool]]
 type Declarations = dict[str, _Facts]
 
-_REFUSAL = re.compile(
-    r"\breturn\s+(?:(?:Typed)?Results\.)?(?:(?:Forbid|Unauthorized|Challenge|BadRequest|ValidationProblem|"
-    r"Conflict|UnprocessableEntity|Problem|NotFound)\s*\(|StatusCode\s*\(\s*(?:\w+\.)*(?:Status)?[45]\d\d)"
-)
+_FORKS = frozenset({"if_statement", "switch_statement", "lambda_expression", "local_function_statement"})
 
 
 def _attributes(node: SgNode) -> str:
@@ -243,10 +240,18 @@ def _actions(class_attrs: str, method: SgNode, attrs: str, name: str, category: 
 
 
 def _refuses(branch: SgNode | None) -> bool:
-    if not branch or branch.kind() == "if_statement":
+    """Whether a branch itself refuses. An `if` inside it answers for its own condition."""
+    if not branch:
         return False
-    thrown = branch.kind() == "throw_statement" or branch.find(kind="throw_statement")
-    return bool(thrown or _REFUSAL.search(branch.text()))
+    waiting = [branch]
+    while waiting:
+        node = waiting.pop()
+        kind = node.kind()
+        if kind == "throw_statement" or kind == "return_statement" and REFUSAL.match(node.text()):
+            return True
+        if kind not in _FORKS:
+            waiting += node.children()
+    return False
 
 
 def _guards(method: SgNode) -> Iterator[Symbol]:
@@ -266,68 +271,6 @@ def _guards(method: SgNode) -> Iterator[Symbol]:
                 yield Symbol("guard", "tentative authorization call " + name, awaited.range().start.line + 1)
 
 
-_NUMBER = re.compile(r"(-?(?:\d+|\d*\.\d+))[mMdDfFlLuU]?")
-_DATE = re.compile(r"new Date(?:Only|Time)\(\s*(\d{4}),\s*(\d{1,2}),\s*(\d{1,2})\s*\)")
-
-
-_MEASURED = re.compile(r"(?:[Ss]tring|.*\]|.*>)\??", re.S)
-
-
-def _limit(node: SgNode) -> str:
-    text = node.text()
-    if day := _DATE.fullmatch(text):
-        return f"{day[1]}-{int(day[2]):02}-{int(day[3]):02}"
-    return stated_limit(number[1]) if (number := _NUMBER.fullmatch(text)) else ""
-
-
-def _refusals(method: SgNode) -> Iterator[SgNode]:
-    """The conditions under which a method throws or returns an error at once."""
-    body = method.field("body")
-    for guard in body.children() if body else ():
-        test, branch = guard.field("condition"), guard.field("consequence")
-        steps = (
-            [c for c in branch.children() if c.is_named()]
-            if branch and branch.kind() == "block"
-            else [branch]
-        )
-        last = steps[-1] if steps else None
-        if test and last and (last.kind() == "throw_statement" or _REFUSAL.match(last.text())):
-            if guard.kind() == "if_statement":
-                yield test
-        elif guard.find(kind="return_statement"):
-            return
-
-
-def _input_limits(method: SgNode) -> list[_limits.Rule]:
-    """Limits on the method's parameters and their properties, taken from what it refuses."""
-    params = method.field("parameters")
-    inputs = {
-        name.text(): (p.field("type") or p).text()
-        for p in (params.children() if params else ())
-        if (name := p.field("name"))
-    }
-    for change in method.find_all(kind="assignment_expression"):
-        if left := change.field("left"):
-            inputs.pop(left.text(), None)
-
-    def field(node: SgNode) -> str:
-        """The input behind a path. Text and lists have a length, other types a property of that name."""
-        path = node.text().split(".")
-        known = path[0] in inputs and all(part.isidentifier() for part in path)
-        measured = len(path) > 2 or len(path) == 2 and _MEASURED.fullmatch(inputs.get(path[0], ""))
-        return path[-2 if measured and path[-1] in {"Length", "Count"} else -1] if known else ""
-
-    def fact(node: SgNode) -> _limits.Rule | None:
-        call = re.fullmatch(r'Regex\.IsMatch\(\s*([\w.]+),\s*@"(\^[^"]*\$)"\s*\)', node.text())
-        name = call[1].rpartition(".") if call else ("", "", "")
-        return (name[2], "regex", call[2]) if call and call[1].split(".")[0] in inputs else None
-
-    read = _limits.Reader(field, _limit, fact)
-    return _limits.settled(
-        r for test in _refusals(method) for r in _limits.required(test, read, refused=True)
-    )
-
-
 def _references(method: SgNode, nodes: list[Symbol], attrs: str) -> list[Symbol]:
     if "Authorize" in attrs and "AllowAnonymous" not in attrs:
         access = next(iter(re.findall(r"Authorize\((.*?)\)", attrs)), "required")
@@ -336,7 +279,7 @@ def _references(method: SgNode, nodes: list[Symbol], attrs: str) -> list[Symbol]
     guards = list(_guards(method))
     params = method.field("parameters")
     used = _named_types(params.children() if params else [])
-    limits = _input_limits(method)
+    limits = input_limits(method)
     for node in nodes:
         node.rules.extend(limits)
     refs = [("guard", guard.name) for guard in guards]

@@ -1,5 +1,6 @@
 """Rules read from enums, validation guards, request URLs, labels and route guards, seen through the map."""
 
+import time
 from contextlib import closing
 from pathlib import Path
 
@@ -161,7 +162,7 @@ def checked(source: str) -> dict[str, str]:
             {"value int", "value min 1", "value max 60"},
         ),
         (
-            "export const check = (value: string) => {\n  const share = Number(value)\n"
+            "export const parseShare = (value: string) => {\n  const share = Number(value)\n"
             "  return /^\\d+$/.test(value) && share >= 0 && share < 40.5 ? share : null\n}",
             {"value regex /^\\d+$/", "share min 0", "share LessThan 40.5"},
         ),
@@ -201,6 +202,12 @@ def checked(source: str) -> dict[str, str]:
             "export function note(due: Date) { const late = due > new Date('2024-01-01'); return late }",
             {"late when due > 2024-01-01"},
         ),
+        ("export function parseSize(size: number) { return size <= 9 ? size : undefined }", {"size max 9"}),
+        (
+            "export function isValidRow(row: Row) { return !!row && isOpen(row) && (row.size >= 2) }",
+            {"size min 2"},
+        ),
+        ("export function isSeat(seat: any): seat is Seat { return seat > 0 }", {"seat GreaterThan 0"}),
     ],
 )
 def test_validation_helpers_state_their_limits(tmp_path: Path, source: str, expected: set[str]) -> None:
@@ -247,6 +254,34 @@ def test_validation_helpers_state_their_limits(tmp_path: Path, source: str, expe
         "export function check(qty: number) { try { if (qty < 5) throw new Error('x') }\n"
         "  catch (error) { onClose(() => { throw error }) } }",
         "export function check(text: string) { if (!/^token=\\w+$/.test(text)) return load(text) }",
+        # Each accepts 5 or more, or leaves the direction open.
+        "export function validateQty(qty: number) { return qty < 5 && t('qty.tooLow') }",
+        "export function validateQty(qty: number) { return qty < 5 && TOO_LOW }",
+        "export function validateQty(qty: number) { return qty < 5 && errors.low }",
+        "export function validateQty(qty: number) { return qty < 5 ? t('x') : false }",
+        "export function validateQty(qty: number) { return qty < 5 ? TOO_LOW : false }",
+        "export function validateQty(qty: number) { if (qty >= 5) return false; return t('x') }",
+        "export function validateQty(qty: number) { if (qty >= 5) return false; return TOO_LOW }",
+        "export function validateQty(qty: number) { if (qty >= 5) return false; return { error: t('x') } }",
+        "export function validateQty(qty: number) { if (qty >= 5) return false; show(qty) }",
+        "export function validateQty(qty: number) { if (qty >= 5) return false; if (a) return; return true }",
+        "export function parseError(qty: number) { return qty < 5 ? qty : null }",
+        "export function parseQty(qty: number) { if (qty >= 5) return null; return t('x') }",
+        "export function isOverdue(days: number): days is Late { return days > 30 }",
+        "export function isLow(qty: any): qty is InvalidQty { return qty < 5 }",
+        "export function isQty(qty: any): qty is Qty { return qty < 5 ? false : true }",
+        "export function check(qty: number) { if (qty >= 5) throw redirect('/next') }",
+        "export function check(qty: number) { if (qty >= 5) throw DONE }",
+        "export function check(qty: number) { if (qty >= 5) throw new Response('ok') }",
+        "export function check(qty: number) { if (qty < 5) { if (old) return qty; throw new Error('x') } }",
+        "export function check(qty: number) { if (old) return; if (qty < 5) throw new Error('x') }",
+        "export function check(qty: number) { if (old) return null; if (qty < 5) throw new Error('x') }",
+        "export function check(qty: number) { qty++; if (qty < 5) throw new Error('x') }",
+        "export function check(row: Row) { row.qty = 7; if (row.qty < 5) throw new Error('x') }",
+        "export function check(qty: number) {\n"
+        "  try { if (qty < 5) throw new Error('x') } catch (e) { if (a) throw e } }",
+        "export function check(qty: number) {\n"
+        "  try { if (qty < 5) throw new Error('x') } finally { return qty } }",
     ],
 )
 def test_unclear_guards_state_no_limit(tmp_path: Path, source: str) -> None:
@@ -265,7 +300,10 @@ def test_form_handler_limits_come_from_the_error_it_shows(tmp_path: Path) -> Non
 
 @pytest.mark.parametrize(
     "clear",
-    ['setError("")', "setError(null)", "setError()", "setErrors({ seats: '' })", "setFailedError(false)"],
+    ['setError("")', "setError(null)", "setError()", "setErrors({ seats: '' })", "setFailedError(false)"]
+    + ["setErrors(prev => ({ ...prev, seats: '' }))", "setErrors(prev => null)", "setErrors(new Set())"]
+    + ["setErrors(({ seats, ...rest }) => rest)", "setError(NONE)", "setError(t('ok'))", "setError('idle')"]
+    + ["setErrors({ seats: undefined })", "if (old) setError('Choose more seats')"],
 )
 def test_a_branch_that_clears_the_error_accepts_the_input(tmp_path: Path, clear: str) -> None:
     body = f"""const [seats, setSeats] = useState(1)
@@ -306,6 +344,22 @@ public class OrdersController : ControllerBase {{
     }
     assert "seats min 1" in texts(obligations(tmp_path, files))
     assert "seats min 1" in texts(obligations(tmp_path / "api", files, "/api/orders"))
+
+
+def test_deeply_nested_code_is_read_in_bounded_time(tmp_path: Path) -> None:
+    ifs, tries = "if (seats > 1) { " * 4_000, "try { " * 4_000
+    files = checked(
+        "export function check(seats: number) { if (seats < 1) throw new Error('x');\n"
+        f"  {ifs} go() {'}' * 4_000}\n  {tries} go() {'} catch { }' * 4_000} }}"
+    ) | {
+        "api/Orders.cs": f"""[Route("api/orders")]
+public class OrdersController : ControllerBase {{
+  [HttpPost] public IActionResult Create(int seats) {{ {ifs} Go(); {"}" * 4_000} return Ok(); }}
+}}"""
+    }
+    start = time.perf_counter()
+    assert "seats min 1" in texts(obligations(tmp_path, files))
+    assert time.perf_counter() - start < 10
 
 
 def test_csharp_limit_after_an_early_success_is_not_stated(tmp_path: Path) -> None:
@@ -390,6 +444,23 @@ public class OrdersController : ControllerBase {{
         ("int seats", "if (seats <= 8) return StatusCode(StatusCodes.Status201Created);", set()),
         ("int seats", "if (seats <= 8) return StatusCode(result);", set()),
         ("int seats", "if (seats > 8) return StatusCode(422, seats); return Ok();", {"seats max 8"}),
+        (
+            "int seats, bool trusted",
+            "if (seats < 5) { if (trusted) return Ok(); return BadRequest(); } return Ok();",
+            set(),
+        ),
+        ("int seats", "seats++; if (seats < 5) return BadRequest(); return Ok();", set()),
+        ("int seats", "--seats; if (seats < 5) return BadRequest(); return Ok();", set()),
+        ("int seats", "Fix(ref seats); if (seats < 5) return BadRequest(); return Ok();", set()),
+        ("int seats", "Read(out seats); if (seats < 5) return BadRequest(); return Ok();", set()),
+        ("int seats, int a", "(seats, a) = Two(); if (seats < 5) return BadRequest(); return Ok();", set()),
+        (
+            "Box box",
+            "box.Size += 2; if (box.Size < 5 || box.Age < 6) return BadRequest(); return Ok();",
+            {"Age min 6"},
+        ),
+        ("int seats", "if (seats < 5) throw Done; return Ok();", set()),
+        ("int seats", "if (seats < 5) return BadRequest(); else return Ok();", {"seats min 5"}),
         (
             "int seats",
             "if (seats > 8) return StatusCode(StatusCodes.Status400BadRequest); return Ok();",

@@ -1,34 +1,41 @@
-"""Limits stated by hand-written TypeScript checks: ranges, dates, patterns and named comparisons."""
+"""Limits stated by hand-written TypeScript checks: ranges, dates, patterns and named comparisons.
 
-import itertools
+Only three shapes are known to refuse an input, so only they state a limit: a new error that leaves
+the function, a validator that answers only true or false or parses its input into nothing, and an
+error message written out for the user. A shape that is close to one of them states nothing.
+"""
+
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 from ast_grep_py import SgNode
 
 from dokimos.codemap import _limits
-from dokimos.codemap.ts._behavior import properties
 from dokimos.codemap.ts._inputs import _writes
 from dokimos.codemap.ts._modules import expression_value, names
 from dokimos.codemap.ts._requests import arguments
 from dokimos.core.models import Symbol
 from dokimos.core.obligations import stated_limit
 
-_CHECK_NAME = re.compile(r"(?:is|has)?[vV]alid|(?:parse|assert|ensure|check|validate)(?:[A-Z]|$)")
-_PARSE_NAME = re.compile(r"parse(?:[A-Z]|$)")
 _VALID_NAME = re.compile(r"(?:(?:is|has)?[vV]alid|validate)(?:[A-Z]|$)")
+_PARSE_NAME = re.compile(r"parse(?:[A-Z]|$)")
 _FAULT = re.compile(r"error|invalid|fail|reject|message|issue|problem|reason", re.I)
-_TYPE_TEST = re.compile(r"\btypeof\s+\w|\bNumber\.is(?:Integer|SafeInteger|Finite|NaN)\(|\bisNaN\(")
 _WHOLE = re.compile(r"/\^.*\$/[a-z]*", re.S)
+_BOOLEAN_CALL = re.compile(
+    r"(?:.*\.)?(?:test|includes|some|every|startsWith|endsWith|(?:is|has)[A-Z]\w*)|Boolean", re.S
+)
+_NEW_ERROR = re.compile(r"throw\s+new\s+(?:\w+\.)*\w*(?:Error|Exception)\b")
 _CONVERT = re.compile(r"Number|parseInt|parseFloat|Number\.parse(?:Int|Float)")
-_ERROR_CALL = re.compile(r"(?:\w+\.)*(?:set\w*Errors?|(?:show|add|report)\w*Error|error)")
+_ERROR_CALL = re.compile(r"(?:\w+\.)*(?:set|show)\w*Error|toast\.error")
+_SENTENCE = re.compile(r"""["'`]\S+\s.*["'`]""", re.S)
 _DATE = re.compile(r"""new Date\(\s*["'](\d{4}-\d\d-\d\d)["']\s*\)""")
 _TERM = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*")
 _RESPONSE_FIELDS = frozenset({"status", "statusCode", "readyState"})
-_REJECTED = frozenset({"null", "false", "undefined", "NaN"})
-_BLANK = frozenset({'""', "''", "``", "null", "undefined", "false", "{}", "[]"})
-_MESSAGES = frozenset({"string", "template_string", "new_expression"})
-_LOOPS = frozenset("for_statement for_in_statement while_statement do_statement switch_statement".split())
+_NOTHING = frozenset({"null", "undefined", "NaN"})
+_COMPARED = frozenset({"<", "<=", ">", ">=", "==", "===", "!=", "!==", "in", "instanceof"})
+_BRANCHES = frozenset(
+    "if_statement for_statement for_in_statement while_statement do_statement switch_statement".split()
+)
 _NESTED = frozenset("arrow_function function_expression function_declaration method_definition".split())
 
 
@@ -60,54 +67,60 @@ def _own(body: SgNode, *, callbacks: bool = False) -> Iterator[SgNode]:
         waiting += parts(node)
 
 
-def _answers(value: SgNode, *, choices: bool = True) -> Iterator[SgNode]:
-    """The values an expression can give: both sides of `&&`, `||` and, with `choices`, of a ternary."""
-    waiting = [value]
-    while waiting:
-        node = expression_value(waiting.pop())
-        sides = _limits.operands(node)
-        if sides and sides[1] in {"&&", "||", "??"}:
-            waiting += [sides[2], sides[0]]
-        elif choices and node.kind() == "ternary_expression":
-            waiting += filter(None, (node.field("alternative"), node.field("consequence")))
-        else:
-            yield node
-
-
 def _returned(node: SgNode) -> SgNode | None:
     return next(filter(SgNode.is_named, node.children()), None)
 
 
-def _blank(value: SgNode) -> bool:
-    """Whether an error is set to nothing. A choice between a message and nothing counts as blank."""
-    if value.kind() == "object" and (parts := properties(value)):
-        return all(node.text() in _BLANK for node in parts.values())
-    return value.text() in _BLANK or value.kind() == "ternary_expression"
+def _steps(branch: SgNode | None) -> list[SgNode]:
+    if not branch or branch.kind() != "statement_block":
+        return [branch] if branch else []
+    return [c for c in branch.children() if c.is_named() and c.kind() != "comment"]
 
 
-def _shows_error(branch: SgNode) -> bool:
-    """Whether the branch itself reports an error. `setError("")` clears one instead."""
-    for call in _own(branch):
-        fn, args = call.field("function"), arguments(call)
-        if call.kind() != "call_expression" or not fn or not _ERROR_CALL.fullmatch(fn.text()):
-            continue
-        clears = _blank(args[-1]) if args else fn.text().rpartition(".")[2].startswith("set")
-        if not clears:
-            return True
-    return False
+def _boolean(value: SgNode) -> bool:
+    """Whether an expression can only be true or false, so no part of it is a message."""
+    waiting = [value]
+    while waiting:
+        node = expression_value(waiting.pop())
+        sides, fn = _limits.operands(node), node.field("function")
+        if sides and sides[1] in {"&&", "||"}:
+            waiting += [sides[0], sides[2]]
+        elif sides:
+            if sides[1] not in _COMPARED:
+                return False
+        elif fn:
+            if not _BOOLEAN_CALL.fullmatch(fn.text()):
+                return False
+        elif node.text() not in {"true", "false"} and not (
+            node.kind() == "unary_expression" and node.text().startswith("!")
+        ):
+            return False
+    return True
 
 
-def _swallowed(node: SgNode, body: SgNode) -> bool:
-    """Whether a `catch` in the same function ends what this branch throws without reporting it."""
-    inner = node
-    for parent in itertools.takewhile(lambda parent: parent != body, node.ancestors()):
-        handler = parent.field("handler") if parent.kind() == "try_statement" else None
-        if handler and parent.field("body") == inner:
-            rethrows = any(step.kind() == "throw_statement" for step in _own(handler))
-            if not rethrows and not _shows_error(handler):
-                return True
+def _message(step: SgNode) -> bool:
+    """Whether a statement does nothing but show the user an error that is written out right there."""
+    call = _returned(step)
+    fn, args = (call.field("function"), arguments(call)) if call else (None, [])
+    return bool(fn and args and _ERROR_CALL.fullmatch(fn.text()) and _SENTENCE.fullmatch(args[-1].text()))
+
+
+def _escapes(thrown: SgNode, body: SgNode) -> bool:
+    """Whether an error leaves the function. Each `catch` on its way must throw again at its end."""
+    inner = thrown
+    for parent in thrown.ancestors():
+        if inner == body:
+            break
+        if parent.kind() == "try_statement":
+            handler, last = parent.field("handler"), parent.field("finalizer")
+            again = _steps(handler.field("body"))[-1:] if handler else []
+            rethrown = bool(again) and again[0].kind() == "throw_statement"
+            if handler and parent.field("body") == inner and not rethrown:
+                return False
+            if last and any(step.kind() == "return_statement" for step in _own(last)):
+                return False
         inner = parent
-    return False
+    return True
 
 
 class _Checks:
@@ -115,7 +128,7 @@ class _Checks:
         params = fn.field("parameters")
         found = [p.field("pattern") or p for p in params.children() if p.is_named()] if params else []
         found += [single] if (single := fn.field("parameter")) else []
-        changed = _writes(body)
+        self._changed = changed = _writes(body)
         self._body = body
         self._inputs = {name for p in found for name in names(p) if not changed[name]} | state
         self._nodes = list(_own(body))
@@ -125,11 +138,35 @@ class _Checks:
                     self._inputs.add(ident.text())
         self._read = _limits.Reader(self._field, limit, self._fact)
         self._tested = self._conditions()
-        shape = fn.field("return_type")
-        predicate = bool(shape and shape.kind() == "type_predicate_annotation")
-        self._named = predicate or bool(_CHECK_NAME.match(name))
-        self._valid = predicate or bool(_VALID_NAME.match(name) and not _FAULT.search(name))
-        self._rejects = self._refusing(name)
+        self._boolean = self._validates(fn, name)
+        self._parses = bool(_PARSE_NAME.match(name)) and not _FAULT.search(name) and self._only(self._parsed)
+        self._rejects = {"false"} if self._boolean else _NOTHING if self._parses else frozenset()
+
+    def _validates(self, fn: SgNode, name: str) -> bool:
+        """Whether the function answers true for a valid input and false for any other."""
+        shape, params = fn.field("return_type"), fn.field("parameters")
+        if _FAULT.search(name + (shape.text() if shape else "")):
+            return False
+        if shape and shape.kind() == "type_predicate_annotation" and params:
+            return bool(re.search(r":\s*(?:unknown|any)\b", params.text())) and self._only(lambda _: True)
+        return bool(_VALID_NAME.match(name)) and self._only(_boolean)
+
+    def _only(self, fits: Callable[[SgNode], bool]) -> bool:
+        """Whether the function always ends in an answer, and each of its answers fits."""
+        if self._body.kind() != "statement_block":
+            return fits(self._body)
+        last = _steps(self._body)[-1:]
+        values = [_returned(n) for n in self._nodes if n.kind() == "return_statement"]
+        ends = bool(last) and last[0].kind() == "return_statement"
+        return ends and all(value and fits(value) for value in values)
+
+    def _parsed(self, value: SgNode) -> bool:
+        """Whether an answer is the input itself, nothing, or the input under a condition."""
+        value = expression_value(value)
+        kept, lost = value.field("consequence"), value.field("alternative")
+        if value.kind() == "ternary_expression" and kept and lost:
+            return self._given(kept) and lost.text() in _NOTHING
+        return value.text() in _NOTHING or self._given(value)
 
     def _conditions(self) -> set[str]:
         """The names and paths that the function's own conditions compare."""
@@ -137,17 +174,6 @@ class _Checks:
         named = {"identifier", "member_expression"}
         found = (node for test in tests if test for node in (test, *_own(test)))
         return {node.text() for node in found if node.kind() in named}
-
-    def _refusing(self, name: str) -> frozenset[str]:
-        """The empty answers that refuse an input. Beside a message, an empty answer accepts it instead."""
-        block = self._body.kind() == "statement_block"
-        values = [_returned(n) for n in self._nodes if n.kind() == "return_statement"]
-        answers = [a for v in (values if block else [self._body]) if v for a in _answers(v)]
-        if any(a.kind() in _MESSAGES for a in answers):
-            return frozenset()
-        if _PARSE_NAME.match(name) or self._named and any(map(self._given, answers)):
-            return _REJECTED
-        return frozenset({"false"}) if self._valid else frozenset()
 
     def _given(self, node: SgNode) -> bool:
         """Whether a value is the input that the conditions check, perhaps converted or trimmed."""
@@ -165,7 +191,8 @@ class _Checks:
 
     def _field(self, node: SgNode) -> str:
         path = node.text().split(".") if _TERM.fullmatch(node.text()) else [""]
-        if path[0] not in self._inputs or path[-1] in _RESPONSE_FIELDS:
+        written = any(self._changed[".".join(path[:end])] for end in range(2, len(path) + 1))
+        if written or path[0] not in self._inputs or path[-1] in _RESPONSE_FIELDS:
             return ""
         return path[-2] if len(path) > 1 and path[-1] == "length" else path[-1]
 
@@ -181,64 +208,56 @@ class _Checks:
             return field, "regex", pattern.text()
         return None
 
-    def _decides(self, node: SgNode) -> bool:
-        """Whether one part of a returned condition is a check, not a message or an unrelated value."""
-        fn = node.field("function")
-        if fn:
-            return not _FAULT.search(fn.text())
-        return node.kind() in {"binary_expression", "unary_expression"} or self._given(node)
-
     def returned(self, value: SgNode) -> Iterator[_limits.Rule]:
-        """The limits in a returned condition. `days > 30` in a function that only sorts states none."""
+        """The limits in the answer of a validator or a parser. Any other function states none."""
         value = expression_value(value)
-        if value.kind() != "ternary_expression":
-            parts = list(_answers(value, choices=False)) if self._valid else []
-            if parts and all(map(self._decides, parts)):
-                yield from _limits.required(value, self._read)
-            return
-        test, kept, lost = (value.field(k) for k in ("condition", "consequence", "alternative"))
-        if not test or not kept or not lost:
-            return
-        judged = self._named or _TYPE_TEST.search(test.text()) or _WHOLE.search(test.text())
-        accepts = judged and self._given(kept) and lost.text() in _REJECTED
-        if accepts or lost.text() in self._rejects and kept.text() not in _REJECTED:
+        choice = value.kind() == "ternary_expression"
+        test = value.field("condition") if choice and self._parses else value
+        if test and (self._parses if choice else self._boolean):
             yield from _limits.required(test, self._read)
 
     def _refuses(self, branch: SgNode) -> bool:
-        """Whether a branch throws, shows an error or, in a checking function, returns nothing."""
-        steps = [branch]
-        if branch.kind() == "statement_block":
-            steps = [c for c in branch.children() if c.is_named() and c.kind() != "comment"]
-        last = steps[-1] if steps else None
-        if last and last.kind() == "throw_statement":
-            return not _swallowed(branch, self._body)
-        if not last or last.kind() != "return_statement":
+        """Whether a branch only throws an error, shows one, or answers that the input is not valid."""
+        steps = _steps(branch)
+        exits = [n for n in (branch, *_own(branch)) if n.kind() in {"return_statement", "throw_statement"}]
+        if not steps or exits != steps[-1:]:
             return False
-        value = _returned(last)
-        return bool(value and value.text() in self._rejects) or _shows_error(branch)
+        if steps[-1].kind() == "throw_statement":
+            return bool(_NEW_ERROR.match(steps[-1].text())) and _escapes(steps[-1], self._body)
+        value = _returned(steps[-1])
+        nothing = not value or value.text() in _NOTHING | {"false"}
+        shown = _message(steps[-1]) or nothing and len(steps) > 1 and _message(steps[-2])
+        return shown or bool(value and value.text() in self._rejects)
 
-    def _always(self, node: SgNode) -> bool:
-        """Whether the statement runs on every call, outside other branches and loops."""
-        outer = itertools.takewhile(lambda parent: parent != self._body, node.ancestors())
-        return all(parent.kind() in {"statement_block", "try_statement"} for parent in outer)
+    def _straight(self) -> Iterator[SgNode]:
+        """Each statement that runs on every call, outside branches and loops, in source order."""
+        waiting = [self._body]
+        while waiting:
+            node = waiting.pop()
+            if node.kind() in {"statement_block", "try_statement"}:
+                waiting += reversed(node.children())
+            else:
+                yield node
 
     def _accepts(self, node: SgNode) -> bool:
-        """Whether a branch or loop can accept an input, so later checks see only some of the inputs."""
-        refusing = self._rejects if self._named else _REJECTED
+        """Whether a statement can end the function without a refusal, so later checks see fewer inputs."""
         values = (_returned(n) for n in _own(node) if n.kind() == "return_statement")
-        return any(value.text() not in refusing for value in values if value)
+        return any(not value or value.text() not in self._rejects for value in values)
 
     def rules(self) -> Iterator[_limits.Rule]:
-        for node in self._nodes:
-            if node.kind() == "return_statement" and (value := _returned(node)):
-                yield from self.returned(value)
-            elif node.kind() == "if_statement" and self._always(node):
-                test, branch = node.field("condition"), node.field("consequence")
-                if test and branch and self._refuses(branch):
-                    yield from _limits.required(test, self._read, refused=True)
-                elif self._accepts(node):
+        for node in self._straight():
+            if node.kind() == "return_statement":
+                if value := _returned(node):
+                    yield from self.returned(value)
+                return
+            if node.kind() not in _BRANCHES:
+                continue
+            test, branch, other = (node.field(k) for k in ("condition", "consequence", "alternative"))
+            if node.kind() == "if_statement" and test and branch and self._refuses(branch):
+                yield from _limits.required(test, self._read, refused=True)
+                if other and self._accepts(other):
                     return
-            elif node.kind() in _LOOPS and self._accepts(node):
+            elif self._accepts(node):
                 return
 
 
