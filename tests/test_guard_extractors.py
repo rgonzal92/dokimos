@@ -142,3 +142,122 @@ public class OrdersController : ControllerBase {
     }
     found = obligations(tmp_path, files)
     assert "Speed enum Slow|Fast" in texts(found), texts(found)
+
+
+def checked(source: str) -> dict[str, str]:
+    """A Page whose rules live in the helper it calls."""
+    name = source.removeprefix("export ").split()[1].partition("(")[0]
+    return page(f"return <p>{{{name}(value)}}</p>", before=f'import {{ {name} }} from "./check"') | {
+        "web/check.ts": source
+    }
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "export function check(value: unknown): value is number {\n"
+            "  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && 60 >= value\n}",
+            {"value int", "value min 1", "value max 60"},
+        ),
+        (
+            "export const check = (value: string) => {\n  const share = Number(value)\n"
+            "  return /^\\d+$/.test(value) && share >= 0 && share < 40.5 ? share : null\n}",
+            {"value regex /^\\d+$/", "share min 0", "share LessThan 40.5"},
+        ),
+        (
+            "export function check(order: Order) {\n"
+            "  if (order.seats < 1 || order.seats > 8) throw new RangeError('x')\n"
+            "  if (!/^[A-Z]{3}$/.test(order.code)) { throw new Error('y') }\n}",
+            {"seats min 1", "seats max 8", "code regex /^[A-Z]{3}$/"},
+        ),
+        (
+            "export function check(start: Date) {\n"
+            "  if (start < new Date('2026-01-01')) throw new Error('early')\n}",
+            {"start min 2026-01-01"},
+        ),
+        (
+            "export function check({ amount }: Order) {\n  const late = amount - used >= 5\n"
+            "  if (!(amount <= 90)) throw new Error('x')\n  return late\n}",
+            {"late when amount - used >= 5", "amount max 90"},
+        ),
+    ],
+)
+def test_validation_helpers_state_their_limits(tmp_path: Path, source: str, expected: set[str]) -> None:
+    assert texts(obligations(tmp_path, checked(source))) == expected
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "export function overdue(days: number) { return days > 30 }",
+        "export function overdue(days: number) { return days > 30 ? 'late' : null }",
+        "export function overdue(days: number) { if (days > 30) return null; return days }",
+        "export function check(value: number) { if (value < 1 && strict) throw new Error('x') }",
+        "export function check(value: number) { if (strict) { if (value < 1) throw new Error('x') } }",
+        "export function check(value: number) { if (strict) a(); else if (value < 1) throw new Error('x') }",
+        "export function check(value: number) { if (value < LOW) throw new Error('x') }",
+        "export function check(value: number) { value = next(); if (value < 1) throw new Error('x') }",
+        "export function check(url: string) { const found = load(url); if (found < 1) throw new Error('x') }",
+        "export function check(response: Response) { if (response.status >= 400) throw new Error('x') }",
+        "export function check(value: number) { if (value < 1) throw new Error('x')\n"
+        "  if (value < 5) throw new Error('y') }",
+        "export function check(value: string) { return /Android/.test(value) }",
+        "export function check(value: number) { return other(value) || value >= 1 }",
+        "export function check(rows: Row[]) { const some = rows.length > 0; return some }",
+        "export function check(text: string) { if (!/^token=\\w+$/.test(text)) return load(text) }",
+    ],
+)
+def test_unclear_guards_state_no_limit(tmp_path: Path, source: str) -> None:
+    assert texts(obligations(tmp_path, checked(source))) == set()
+
+
+def test_form_handler_limits_come_from_the_error_it_shows(tmp_path: Path) -> None:
+    body = """const [seats, setSeats] = useState(1)
+  function save() { if (seats < 2 || seats > 9) return setError("Choose 2 to 9 seats"); send(seats) }
+  return <button onClick={save}>Save</button>"""
+    found = obligations(tmp_path, page(body))
+    assert texts(found) == {"seats min 2", "seats max 9"}
+    low = next(o for o in found if o.text == "seats min 2")
+    assert [(s.case, s.value) for s in low.seeds] == [("below", "1"), ("min", "2")]
+
+
+def test_named_limits_belong_to_the_function_that_declares_them(tmp_path: Path) -> None:
+    body = """function open(row) { const old = row.days > 9; return old }
+  return <ul>{rows.map(row => {
+    const late = row.days - grace >= 5; return <li key={row.id}>{late}</li>
+  })}</ul>"""
+    found = sorted((o for o in obligations(tmp_path, page(body)) if o.kind == "rule"), key=lambda o: o.text)
+    assert [o.text for o in found] == ["late when row.days - grace >= 5", "old when row.days > 9"]
+    late = found[0]
+    assert [(s.case, s.value) for s in late.seeds] == [("below", "4"), ("min", "5")]
+
+
+def test_csharp_action_limits_come_from_its_refusals(tmp_path: Path) -> None:
+    files = page('return <button onClick={() => fetch("/api/orders", { method: "POST" })}>Go</button>') | {
+        "api/Orders.cs": """[Route("api/orders")]
+public class OrdersController : ControllerBase {
+  [HttpPost] public IActionResult Create(OrderRequest request, int page) {
+    if (request.StartsOn < new DateOnly(2026, 1, 1)) throw new ArgumentException("early");
+    if (request.Seats < 1 || request.Seats > 8 || 0.5m > request.Share) { return BadRequest(); }
+    if (!Regex.IsMatch(request.Code, @"^[A-Z]{3}$")) return BadRequest();
+    if (page <= 0) return BadRequest();
+    if (request.Age < 18 && strict) return Forbid();
+    if (total > 90) return BadRequest();
+    if (request.Size > 7) { Log(request); }
+    if (strict) { if (request.Depth > 7) return BadRequest(); }
+    return Ok();
+  }
+}""",
+    }
+    found = obligations(tmp_path, files)
+    assert texts(found) == {
+        "StartsOn min 2026-01-01",
+        "Seats min 1",
+        "Seats max 8",
+        "Share min 0.5",
+        "Code regex ^[A-Z]{3}$",
+        "page GreaterThan 0",
+    }
+    start = next(o for o in found if o.text.startswith("StartsOn"))
+    assert [(s.case, s.value) for s in start.seeds] == [("below", "2025-12-31"), ("min", "2026-01-01")]

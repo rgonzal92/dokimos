@@ -8,7 +8,7 @@ from typing import NamedTuple
 
 from ast_grep_py import SgNode, SgRoot
 
-from dokimos.codemap import _files
+from dokimos.codemap import _files, _limits
 from dokimos.core.models import Effect, Symbol
 
 type _Facts = list[tuple[str, str, bool]]
@@ -256,12 +256,65 @@ def _guards(method: SgNode) -> Iterator[Symbol]:
                 yield Symbol("guard", "tentative authorization call " + name, awaited.range().start.line + 1)
 
 
+_NUMBER = re.compile(r"(-?(?:\d+|\d*\.\d+))[mMdDfFlLuU]?")
+_DATE = re.compile(r"new Date(?:Only|Time)\(\s*(\d{4}),\s*(\d{1,2}),\s*(\d{1,2})\s*\)")
+
+
+def _limit(node: SgNode) -> str:
+    text = node.text()
+    if day := _DATE.fullmatch(text):
+        return f"{day[1]}-{int(day[2]):02}-{int(day[3]):02}"
+    return number[1] if (number := _NUMBER.fullmatch(text)) else ""
+
+
+def _refusals(method: SgNode) -> Iterator[SgNode]:
+    """The conditions under which a method throws or returns an error at once."""
+    for guard in method.find_all(kind="if_statement"):
+        test, branch = guard.field("condition"), guard.field("consequence")
+        steps = (
+            [c for c in branch.children() if c.is_named()]
+            if branch and branch.kind() == "block"
+            else [branch]
+        )
+        last = steps[-1] if steps else None
+        always = (block := guard.parent()) and block.parent() == method
+        if always and test and last and (last.kind() == "throw_statement" or _REFUSAL.match(last.text())):
+            yield test
+
+
+def _input_limits(method: SgNode) -> list[_limits.Rule]:
+    """Limits on the method's parameters and their properties, taken from what it refuses."""
+    params = method.field("parameters")
+    inputs = {n.text() for p in (params.children() if params else ()) if (n := p.field("name"))}
+    inputs -= {
+        left.text() for a in method.find_all(kind="assignment_expression") if (left := a.field("left"))
+    }
+
+    def field(node: SgNode) -> str:
+        path = node.text().split(".")
+        known = path[0] in inputs and all(part.isidentifier() for part in path)
+        return path[-2 if len(path) > 2 and path[-1] in {"Length", "Count"} else -1] if known else ""
+
+    def fact(node: SgNode) -> _limits.Rule | None:
+        call = re.fullmatch(r'Regex\.IsMatch\(\s*([\w.]+),\s*@"(\^[^"]*\$)"\s*\)', node.text())
+        name = call[1].rpartition(".") if call else ("", "", "")
+        return (name[2], "regex", call[2]) if call and call[1].split(".")[0] in inputs else None
+
+    read = _limits.Reader(field, _limit, fact)
+    return _limits.settled(
+        r for test in _refusals(method) for r in _limits.required(test, read, refused=True)
+    )
+
+
 def _references(method: SgNode, nodes: list[Symbol], attrs: str) -> list[Symbol]:
     if "Authorize" in attrs and "AllowAnonymous" not in attrs:
         access = next(iter(re.findall(r"Authorize\((.*?)\)", attrs)), "required")
         for node in nodes:
             node.rules.append(("access", "authorize", access))
     guards = list(_guards(method))
+    limits = _input_limits(method)
+    for node in nodes:
+        node.rules.extend(limits)
     refs = [("guard", guard.name) for guard in guards]
     args = (
         ",".join(

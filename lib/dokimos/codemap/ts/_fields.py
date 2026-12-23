@@ -5,6 +5,7 @@ import re
 from ast_grep_py import SgNode
 
 from dokimos.codemap.ts import _behavior as behavior
+from dokimos.codemap.ts import _guards
 from dokimos.codemap.ts._modules import expression_value
 from dokimos.core.models import Symbol
 from dokimos.core.sanitize import private
@@ -41,7 +42,9 @@ def pair_rules(owner: Symbol, field: str, value: SgNode) -> None:
             return
         name = method.text()
         if name in _ZOD_RULES:
-            arg = next((a.text() for a in behavior.arguments(value) if a.kind() != "comment"), "")
+            arg = next(
+                (_guards.limit(a) or a.text() for a in behavior.arguments(value) if a.kind() != "comment"), ""
+            )
             rule = "required" if name == "nonempty" else name
             rules.append((field, rule, arg))
         if name in {"optional", "required", "nonempty"}:
