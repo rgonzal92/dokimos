@@ -56,6 +56,7 @@ from dokimos.store.codemap_store._queries import read_declarations as read_decla
 from dokimos.store.codemap_store._queries import sync_summary as sync_summary
 from dokimos.store.codemap_store._queries import warnings as warnings
 from dokimos.store.codemap_store._sources import NOTED_REASONS as NOTED_REASONS
+from dokimos.store.codemap_store._sources import excluded_alias_followup as excluded_alias_followup
 from dokimos.store.codemap_store._sources import source_gaps as source_gaps
 from dokimos.store.codemap_store._specs import AssertionSummary as AssertionSummary
 from dokimos.store.codemap_store._specs import FreshSpecs as FreshSpecs

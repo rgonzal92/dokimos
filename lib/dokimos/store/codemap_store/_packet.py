@@ -16,7 +16,7 @@ from dokimos.store.codemap_store._evidence import GENERATION, Entry, read_entrie
 from dokimos.store.codemap_store._impact import ImpactSearch, SearchState
 from dokimos.store.codemap_store._impact_scope import Scope
 from dokimos.store.codemap_store._pages import Impact, ImpactedPage, Window, page_components
-from dokimos.store.codemap_store._sources import source_notice
+from dokimos.store.codemap_store._sources import excluded_alias_followup, source_notice
 
 
 class IncompatibleMap(ValueError):
@@ -242,9 +242,12 @@ def read_packet(
     count = len(found.leads)
     whole = count == len(search.pages) and not search.more
     scope = Scope(conn, search, None if whole else count, cfg.map.permission_helpers)
+    impact = scope.impact()
+    if None in search.page_nodes and (check := excluded_alias_followup(conn, cfg)):
+        impact = msgspec.structs.replace(impact, notes=(check, *impact.notes))
     return msgspec.structs.replace(
         found,
-        impact=scope.impact(),
+        impact=impact,
         prerequisites=scope.prerequisites(entries),
         notice="\n".join(filter(None, (notice, found.notice))),
         saved_ms=saved_ms(conn),
