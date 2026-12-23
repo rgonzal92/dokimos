@@ -298,3 +298,71 @@ public class DevicesController : ControllerBase {
     assert unlinked in [o.text for o in obligations(tmp_path / "a", files)]
     linked = [o.text for o in obligations(tmp_path / "b", files | {"api/Devices.cs": source})]
     assert "Page requests /api/devices/{id}/limit PUT" in linked and unlinked not in linked
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("<input name='order' required={plan === 3}/>", "order required if plan === 3"),
+        ("<input name='order' required={!guest && ready}/>", "order required if !guest && ready"),
+        ("<input name='order' required={true}/>", "order required"),
+        ("<input name='order' required/>", "order required"),
+        ("<input {...register('order', { required: !guest })}/>", "order required if !guest"),
+        ("<input {...register('order', { required: 'Enter it' })}/>", "order required"),
+        ("<input {...register('order', { required: { value: !guest } })}/>", "order required if !guest"),
+        ("<input name='order' required={name === 'alice'}/>", "order required if name === ?"),
+    ],
+)
+def test_required_field_keeps_its_condition(tmp_path: Path, body: str, expected: str) -> None:
+    assert texts(obligations(tmp_path, page(f"return <form>{body}</form>"))) == {expected}
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (
+            "<button>{editing ? 'Update plan' : 'Start plan'}</button>",
+            "button label if editing then (Update plan) else (Start plan)",
+        ),
+        (
+            "<SaveButton>{busy ? 'Saving…' : <b>{name}</b>}</SaveButton>",
+            "SaveButton label if busy then (Saving)",
+        ),
+        (
+            "<a href='/x' aria-label={mode === 'edit' ? 'Open all' : `Open`}/>",
+            'a label if mode === "edit" then (Open all) else (Open)',
+        ),
+        (
+            "<input id='find' placeholder={wide ? 'Find a van' : 'Find'}/>",
+            "input (find) label if wide then (Find a van) else (Find)",
+        ),
+        (
+            "<button>{late ? 'Late' : early ? 'Early' : 'On time'}</button>",
+            "button label if late then (Late)",
+        ),
+        (
+            "<button>{owner === 'alice' ? 'Mine' : 'Other'}</button>",
+            "button label if owner === ? then (Mine) else (Other)",
+        ),
+    ],
+)
+def test_control_label_keeps_the_condition_that_chooses_it(tmp_path: Path, body: str, expected: str) -> None:
+    assert texts(obligations(tmp_path, page(f"return <div>{body}</div>")), "condition") == {expected}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "<button>{open ? <Up/> : <Down/>}</button>",
+        "<button>{open ? 'Token: abc' : 'Secret 1234567'}</button>",
+        "<button>{open ? title : name}</button>",
+        "<button>{open ? '' : undefined}</button>",
+        "<button className={open ? 'wide' : 'thin'}>Go</button>",
+    ],
+)
+def test_choice_without_plain_text_states_no_label(tmp_path: Path, body: str) -> None:
+    assert not [
+        t
+        for t in texts(obligations(tmp_path, page(f"return <div>{body}</div>")), "condition")
+        if "label" in t
+    ]
