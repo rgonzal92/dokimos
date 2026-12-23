@@ -3306,8 +3306,8 @@ async def test_boundary_settle_runs_before_each_later_entry_and_captures_debounc
     silent_steps = [Step("fill", f"css:#f{i}", f"val{i}") for i in range(5)]
     res = await app.act(silent_steps)
     assert res.ok and res.steps_completed == 5
-    # A page can re-sort 10 to 20 ms after an entry, so the 4 later fills each wait for it, then the end.
-    assert settle_calls == 5
+    # Each later fill checks for a re-sort before focus and again after leaving the previous field.
+    assert settle_calls == 4 * 2 + 1
 
     # Debounced onChange XHR (~25ms) triggered by fill is still settled and observed at batch end.
     await app.snapshot()
@@ -3319,8 +3319,8 @@ async def test_boundary_settle_runs_before_each_later_entry_and_captures_debounc
     settle_calls = 0
     mixed = await app.act([Step("fill", "role:textbox:Search", "again"), *checks])
     assert mixed.ok and mixed.evidence and mixed.evidence["graphql_errors"] == 1
-    # A fill in a later call waits before it runs. Checks add no wait of their own.
-    assert settle_calls == 2
+    # The later fill has both waits and the batch end. Checks add no wait of their own.
+    assert settle_calls == 3
 
     async def pending(route: Route) -> None:
         await settling.wait()
@@ -4351,6 +4351,42 @@ async def test_a_second_entry_never_reaches_a_moved_record(app: Harness, shape: 
         assert await app.page.evaluate("stored") == {"Pump A": "9"}, delay
         assert stopped and stopped.error and stopped.steps_completed == 1, delay
         assert re.search(MOVED, stopped.error), (delay, stopped.error)
+
+
+async def test_tab_in_another_section_is_not_a_key_on_the_entered_field(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""
+        <section aria-label="Pump A"><input aria-label="Note" onkeydown="keys.push('A')"></section>
+        <section aria-label="Pump B"><input aria-label="Note" onkeydown="keys.push('B')"></section>
+        <script>var keys = []</script>""")
+    tree = await app.snapshot()
+    note = "role:textbox:Note"
+    entry = Step("fill", note, "pump", scope=ref(tree, "region Pump A"))
+    tab = Step("press", note, "Tab", scope=ref(tree, "region Pump B"))
+    refused = await app.act([entry, tab])
+    assert refused.steps_completed == 0 and "fresh Snapshot" in str(refused.error)
+    assert await app.page.evaluate("keys") == []
+
+
+@pytest.mark.parametrize("op", ["fill", "press"])
+@pytest.mark.parametrize("by", ["ref", "css"])
+async def test_a_stale_field_is_refused_before_focus_can_lock_its_record(
+    app: Harness, op: Literal["fill", "press"], by: str
+) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""
+        <input aria-label="Search" oninput="note.ariaLabel='Note for Pump B'">
+        <input id="note" aria-label="Note for Pump A" onfocus="locked.push(this.ariaLabel)">
+        <script>var locked = []</script>""")
+    tree = await app.snapshot()
+    note = ref(tree, "textbox Note for Pump A") if by == "ref" else "css:#note"
+    stopped = await app.act([Step("fill", ref(tree, "textbox Search"), "pump"), Step(op, note, "7")])
+    assert stopped.error and stopped.steps_completed == 1
+    assert await app.page.evaluate("[locked, document.activeElement.ariaLabel, note.value]") == [
+        [],
+        "Search",
+        "",
+    ]
 
 
 @pytest.mark.parametrize("by", ["ref", "role", "css"])

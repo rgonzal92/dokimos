@@ -78,8 +78,10 @@ def _require_focus(step: MacroStep, held: Plan, entered: bool) -> None:
 
 def _leaves(step: MacroStep, held: Plan) -> bool:
     """Tab on the field just entered only saves that entry, so it is safe even inside a row."""
-    at = held.field.target if held.field else ""
-    return tabs(step) and bool(at) and step.target in (None, at)
+    field = held.field
+    if not tabs(step) or not field or not field.target:
+        return False
+    return step.target is None or (step.target, step.scope) == (field.target, field.scope)
 
 
 async def plan(
@@ -164,16 +166,15 @@ async def guard(
         await plan(view, conn, steps, page_id, 4000)
     now = records.next()
     if records.entered and changes(step):
-        if step.target and step.op in ("fill", "press") and now.label and await focus.held():
-            focus.recheck = partial(_confirm, view, conn, step, page_id, now, focus)
-            records.entered = True
-            return step
         await focus.settle()
         if now.field and not now.label:
             if not await focus.held():
                 raise ValueError(ELSEWHERE)
             return msgspec.structs.replace(step, target=None)
-        await _confirm(view, conn, step, page_id, now, focus)
+        confirm = partial(_confirm, view, conn, step, page_id, now, focus)
+        await confirm()
+        if step.target and step.op in ("fill", "press") and now.label and await focus.held():
+            focus.recheck = confirm
     records.entered = records.entered or enters(step)
     return step
 
