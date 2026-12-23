@@ -1,17 +1,14 @@
 """Local navigation memory. The caller groups related writes with db.write()."""
 
-import re
 import sqlite3
 from urllib.parse import urljoin, urlsplit
 
 import msgspec
 
-from dokimos.core import SettingsError
 from dokimos.core.endpoints import declared_page_route, normalize_route
 from dokimos.core.models import Locator
-from dokimos.core.report import Visit
 from dokimos.core.sanitize import evidence_text, mask, private, shown
-from dokimos.store.db import busy, meta, now_ms, put, write
+from dokimos.store.db import busy, meta, now_ms, put, put_json, tuple_cursor, write
 
 AMBIGUOUS_PAGE = "Page unknown. Multiple route patterns match."
 
@@ -39,42 +36,6 @@ def mapped_route(conn: sqlite3.Connection, url: str) -> str | None:
     return match or normalize_route(url)
 
 
-def verify_route(conn: sqlite3.Connection, visit: Visit, base: str) -> int:
-    from dokimos.store.codemap_store import saved_ms
-
-    route = visit.live.route
-    path = route.replace(":id", str(visit.number))
-    sample = route.replace(":id", str(visit.example))
-    if (
-        not re.fullmatch(r"(?:/[A-Za-z0-9_-]+)*/:id(?:/[A-Za-z0-9_-]+)*", route)
-        or not all(0 < n <= 999999999 for n in (visit.number, visit.example))
-        or not path.startswith(urlsplit(base).path.rstrip("/") + "/")
-        or mapped_route(conn, path) != route
-        or mapped_route(conn, sample) != route
-        or visit.live.identity
-        or visit.live.prepare
-        or bool(visit.frame) != bool(visit.live.frame_origin)
-        or visit.frame
-        and not re.fullmatch(r"#[A-Za-z_][\w-]{0,79}", visit.frame)
-    ):
-        raise SettingsError("Verify batch.visit route, frame and record against the mapped page.")
-    stamp = saved_ms(conn)
-    rows = conn.execute(
-        """SELECT frame_chain FROM pages JOIN page_nodes USING(page_id)
-           JOIN route_samples USING(route_pattern)
-           WHERE route_pattern=? AND sample_path=? AND (
-              (source='playwright' AND updated_ms=?) OR (source='browser' AND EXISTS (
-                 SELECT 1 FROM indexed_files, json_each(module_json) AS seed
-                 WHERE module_json LIKE '[%' AND json_extract(seed.value,'$[0]')=sample_path
-                   AND json_type(seed.value,'$[1]') IN ('text','array')
-              )))""",
-        (route, sample, stamp),
-    ).fetchall()
-    if not stamp or len(rows) != 1 or rows[0][0] != visit.frame or visit.generation not in (0, stamp):
-        raise SettingsError("Use a current batch.visit.example on one declared page with a matching frame.")
-    return stamp
-
-
 def ensure_page(conn: sqlite3.Connection, route_pattern: str) -> int:
     conn.execute("INSERT INTO pages(route_pattern) VALUES (?) ON CONFLICT DO NOTHING", (route_pattern,))
     row = conn.execute("SELECT page_id FROM pages WHERE route_pattern = ?", (route_pattern,)).fetchone()
@@ -98,6 +59,24 @@ def learn_route_sample(conn: sqlite3.Connection, route: str, sample: str, source
                )""",
             (route, route),
         )
+
+
+def locate(conn: sqlite3.Connection, url: str) -> tuple[str | None, int]:
+    route = mapped_route(conn, url)
+    if route is None:
+        return None, 0
+    row = conn.execute("SELECT page_id FROM pages WHERE route_pattern=?", (route,)).fetchone()
+    try:
+        with write(conn, busy_ms=100):
+            page_id = int(row[0]) if row else ensure_page(conn, route)
+            learn_route_sample(conn, route, url, "browser")
+    except sqlite3.Error as exc:
+        if not busy(exc):
+            raise
+        if not row:
+            return route, 0
+        page_id = int(row[0])
+    return route, page_id
 
 
 def stored_totals(conn: sqlite3.Connection) -> tuple[int, int]:
@@ -129,7 +108,7 @@ def _adopt(conn: sqlite3.Connection, page_id: int, intent: str) -> None:
     if legacy := meta(conn, "spec_seeds"):
         seeds = msgspec.json.decode(legacy, type=list[Locator])
         remaining = [s for s in seeds if (s.page_id, s.intent) != (page_id, intent)]
-        put(conn, "spec_seeds", msgspec.json.encode(remaining).decode())
+        put_json(conn, "spec_seeds", remaining)
 
 
 def is_source(conn: sqlite3.Connection, locator: Locator) -> bool:
@@ -150,14 +129,14 @@ def mark_regressed(conn: sqlite3.Connection, locator: Locator) -> None:
             )
 
 
-def source_marker(locator: Locator) -> tuple[str, str]:
+def _source_marker(locator: Locator) -> tuple[str, str]:
     return f"source:locator:{locator.page_id}:{locator.intent}", msgspec.json.encode(locator).decode()
 
 
 def upsert_locator(conn: sqlite3.Connection, locator: Locator, *, source: bool = False) -> None:
     _save_locator(conn, locator, healed=False, regressed=False)
     if source:
-        put(conn, *source_marker(locator))
+        put(conn, *_source_marker(locator))
     else:
         _adopt(conn, locator.page_id, locator.intent)
 
@@ -200,7 +179,7 @@ def _save_locator(conn: sqlite3.Connection, locator: Locator, *, healed: bool, r
     if (old := get_locator(conn, locator.page_id, locator.intent)) and old != locator:
         handlers = _handlers(conn, locator.page_id)
         if handlers.pop(locator.intent, None):
-            put(conn, f"source:handlers:{locator.page_id}", msgspec.json.encode(handlers).decode())
+            put_json(conn, f"source:handlers:{locator.page_id}", handlers)
     conn.execute(
         """INSERT INTO locator_cache
            (page_id, intent, frame_chain, test_id, aria_role, aria_name, stable_selector, updated_ms,
@@ -218,16 +197,16 @@ def _save_locator(conn: sqlite3.Connection, locator: Locator, *, healed: bool, r
 
 
 _LOCATORS = """SELECT page_id, intent, frame_chain, test_id, aria_role, aria_name, stable_selector
-               FROM locator_cache WHERE page_id = ?"""
+               FROM locator_cache"""
 
 
 def get_locator(conn: sqlite3.Connection, page_id: int, intent: str) -> Locator | None:
-    row = conn.execute(_LOCATORS + " AND intent = ?", (page_id, intent)).fetchone()
+    row = conn.execute(_LOCATORS + " WHERE page_id = ? AND intent = ?", (page_id, intent)).fetchone()
     return Locator(**dict(row)) if row else None
 
 
 def list_locators(conn: sqlite3.Connection, page_id: int) -> list[Locator]:
-    rows = conn.execute(_LOCATORS + " ORDER BY hit_count DESC, intent", (page_id,))
+    rows = conn.execute(_LOCATORS + " WHERE page_id = ? ORDER BY hit_count DESC, intent", (page_id,))
     return [Locator(**dict(row)) for row in rows]
 
 
@@ -355,3 +334,80 @@ def control_sources(conn: sqlite3.Connection, page_id: int) -> tuple[set[str], d
     sql = "SELECT substr(key, ?) FROM meta WHERE key GLOB ?"
     seeds = {row[0] for row in conn.execute(sql, (len(prefix) + 1, prefix + "*"))}
     return seeds, _handlers(conn, page_id)
+
+
+class SourceSeeds(msgspec.Struct):
+    """What one map refresh found in source. What a browser learned wins over it."""
+
+    samples: dict[str, str]
+    tests: dict[int, list[Spec]]
+    frames: dict[int, str]
+    controls: dict[tuple[int, str], Locator]
+    handlers: dict[int, dict[str, str]]
+
+
+def replace_source_seeds(conn: sqlite3.Connection, found: SourceSeeds, stamp: int, saved_ms: int) -> int:
+    """Swap the last refresh's unused seeds for these ones. Return how many Intent Locators were seeded."""
+    _retire(conn)
+    samples = ((route, path, stamp) for path, route in found.samples.items())
+    conn.executemany("INSERT OR IGNORE INTO route_samples VALUES(?,?,'playwright',?)", samples)
+    for page_id, links in found.tests.items():
+        _save_tests(conn, page_id, links)
+    for page_id, chain in found.frames.items():
+        sql = "UPDATE pages SET frame_chain=? WHERE page_id=? AND frame_chain=''"
+        if conn.execute(sql, (chain, page_id)).rowcount:
+            put(conn, f"source:frame:{page_id}", chain)
+    return _save_controls(conn, found, saved_ms)
+
+
+def _retire(conn: sqlite3.Connection) -> None:
+    conn.execute("""UPDATE pages SET frame_chain='' WHERE frame_chain<>'' AND
+                 frame_chain=(SELECT value FROM meta WHERE key='source:frame:'||page_id)""")
+    seeds = msgspec.json.decode(meta(conn, "spec_seeds") or "[]", type=list[Locator])
+    rows = conn.execute("SELECT value FROM meta WHERE key GLOB 'source:locator:*'")
+    seeds.extend(msgspec.json.decode(raw, type=Locator) for (raw,) in rows)
+    conn.execute("""DELETE FROM meta WHERE key GLOB 'spec_*' OR key GLOB 'source:locator:*'
+                    OR key GLOB 'source:frame:*' OR key GLOB 'source:handlers:*'""")
+    conn.executemany(
+        """DELETE FROM locator_cache WHERE page_id=? AND intent=? AND frame_chain=?
+           AND test_id IS ? AND aria_role IS ? AND aria_name IS ? AND stable_selector IS ?
+           AND hit_count=0 AND heal_count=0""",
+        map(msgspec.structs.astuple, seeds),
+    )
+    conn.execute("DELETE FROM route_samples WHERE source='playwright'")
+
+
+def _save_tests(conn: sqlite3.Connection, page_id: int, links: list[Spec]) -> None:
+    """Keep a bounded preview for the Context Packet and the tests it has no room for beside it."""
+    pairs, more = [], []
+    room = 4096
+    for link in links:
+        size = len(msgspec.json.encode(link)) + 1
+        if size <= room and len(link.title.encode()) <= TEST_PREVIEW:
+            pairs.append(link)
+            room -= size
+        else:
+            more.append(link)
+    put_json(conn, f"spec_tests:{page_id}", (len(links), pairs))
+    if more:
+        put_json(conn, f"spec_more:{page_id}", more)
+
+
+def _save_controls(conn: sqlite3.Connection, found: SourceSeeds, saved_ms: int) -> int:
+    seeds, handlers = found.controls, found.handlers
+    sql = f"""{_LOCATORS} JOIN json_each(?)
+              ON page_id=json_extract(value,'$[0]') AND intent=json_extract(value,'$[1]')"""
+    for row in tuple_cursor(conn).execute(sql, (msgspec.json.encode(list(seeds)).decode(),)):
+        saved = Locator(*row)
+        if seeds.pop((saved.page_id, saved.intent)) != saved:
+            handlers.get(saved.page_id, {}).pop(saved.intent, None)
+    for page_id, mapping in handlers.items():
+        if mapping:
+            put_json(conn, f"source:handlers:{page_id}", mapping)
+    conn.executemany(
+        """INSERT INTO locator_cache(page_id,intent,frame_chain,test_id,aria_role,aria_name,
+           stable_selector,updated_ms) VALUES(?,?,?,?,?,?,?,?)""",
+        ((*msgspec.structs.astuple(seed), saved_ms) for seed in seeds.values()),
+    )
+    conn.executemany("INSERT INTO meta VALUES(?,?)", map(_source_marker, seeds.values()))
+    return len(seeds)

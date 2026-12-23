@@ -14,7 +14,16 @@ from dokimos.store import navigation as nav
 from sample_code import explain, workspace
 
 
-@pytest.mark.parametrize("target", ["page_nodes", "meta WHEN NEW.key GLOB 'source:locator:*:comment'"])
+@pytest.mark.parametrize(
+    "target",
+    [
+        "page_nodes",
+        "route_samples",
+        "locator_cache",
+        "meta WHEN NEW.key GLOB 'spec_tests:*'",
+        "meta WHEN NEW.key GLOB 'source:locator:*:comment'",
+    ],
+)
 def test_interrupted_refresh_restores_routes_controls_and_sources(tmp_path: Path, target: str) -> None:
     cfg = workspace(tmp_path)
     spec = tmp_path / "specs/main.spec.ts"
@@ -23,7 +32,8 @@ def test_interrupted_refresh_restores_routes_controls_and_sources(tmp_path: Path
         page = nav.ensure_page(conn, "/orders")
         controls = nav.list_locators(conn, page)
         sources = nav.control_sources(conn, page)
-        assert "note" in sources[0]
+        samples, tests = nav.list_route_samples(conn, "/orders"), nav.existing_tests(conn, page)
+        assert "note" in sources[0] and samples and tests[0]
         spec.write_text(spec.read_text().replace("note", "comment"))
         conn.execute(f"""CREATE TEMP TRIGGER interrupt_refresh BEFORE INSERT ON {target}
                          BEGIN SELECT RAISE(ABORT, 'interrupted refresh'); END""")
@@ -32,6 +42,8 @@ def test_interrupted_refresh_restores_routes_controls_and_sources(tmp_path: Path
         assert "StatusBadge" in explain(conn, cfg, "/orders")
         assert nav.list_locators(conn, page) == controls
         assert nav.control_sources(conn, page) == sources
+        assert nav.list_route_samples(conn, "/orders") == samples
+        assert nav.existing_tests(conn, page) == tests
 
 
 def test_browser_save_of_identical_identity_survives_source_removal(tmp_path: Path) -> None:

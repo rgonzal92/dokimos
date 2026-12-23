@@ -120,7 +120,7 @@ class LivePage:
         version = self.conn.execute("PRAGMA data_version").fetchone()[0]
         if self._location[0] == url and self._data_version == version:
             return self._location
-        route, page_id = _navigation.locate(self.conn, url)
+        route, page_id = nav.locate(self.conn, url)
         if route is None or page_id:
             self._data_version = version
             self._location = url, route, page_id

@@ -58,7 +58,7 @@ def _authority(database: Path) -> ExpectationAuthority:
         return JiraTicketCriteria(ticket.site, tuple(JiraCriterion(*claim) for claim in ticket.claims))
 
     def verify_visit(visit: Visit, base: str) -> int:
-        from dokimos.store.navigation import verify_route
+        from dokimos.store.codemap_store import verify_route
 
         with _source_map(database) as conn:
             return verify_route(conn, visit, base)

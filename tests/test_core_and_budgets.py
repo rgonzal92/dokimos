@@ -60,6 +60,8 @@ def test_layer_boundaries() -> None:
         layer = path.relative_to(LIB).parts[0]
         for module in imports(path.read_text(), package):
             top, _, rest = module.partition(".")
+            if path == LIB / "store/navigation.py":
+                assert not rest.startswith("store.codemap_store"), (path, module)
             if top == "dokimos":
                 target = rest.split(".")[0]
                 assert target == layer or LEVEL[target] < LEVEL[layer], (path, module)

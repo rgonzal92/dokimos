@@ -316,9 +316,9 @@ def link(
         (("source:links:" + str(i), msgspec.json.encode(v).decode()) for i, v in state.links.items()),
     )
     alias_rows = [(repo, origin.file, reason) for (repo, origin), reason in failures.items()]
-    _base.write_meta_json(conn, "source:aliases", alias_rows)
+    db.put_json(conn, "source:aliases", alias_rows)
     targets = [f"{origin.module}#{origin.key}:{origin.handle}" for _, origin in failures]
-    _base.write_meta_json(conn, "source:alias-targets", (db.fingerprint(alias_rows), targets))
+    db.put_json(conn, "source:alias-targets", (db.fingerprint(alias_rows), targets))
     existing = set(db.tuple_cursor(conn).execute("SELECT src,dst,kind FROM code_edges"))
     conn.executemany("DELETE FROM code_edges WHERE src=? AND dst=? AND kind=?", existing - edges)
     conn.executemany("INSERT INTO code_edges VALUES(?,?,?)", sorted(edges - existing))

@@ -62,5 +62,6 @@ from dokimos.store.codemap_store._specs import FreshSpecs as FreshSpecs
 from dokimos.store.codemap_store._specs import SpecCitation as SpecCitation
 from dokimos.store.codemap_store._specs import read_assertions as read_assertions
 from dokimos.store.codemap_store._specs import read_fresh_specs as read_fresh_specs
+from dokimos.store.codemap_store._specs import verify_route as verify_route
 from dokimos.store.codemap_store._sync import commit_sync as commit_sync
 from dokimos.store.codemap_store._sync import prepare_sync as prepare_sync

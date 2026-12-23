@@ -2292,12 +2292,12 @@ def test_unrelated_deletion_preserves_verified_route_sample(tmp_path: Path) -> N
     env = store.WorkspaceEnv(now_ns=lambda: stamp * 1_000_000)
     with closing(db.connect(tmp_path / "state.db")) as conn:
         initial = sync.sync_repos(conn, cfg.repos, env=env)
-        assert navigation.verify_route(conn, visit, cfg.app.base_url) == 1
+        assert store.verify_route(conn, visit, cfg.app.base_url) == 1
         stamp = 2
         (web / "Invoices.tsx").unlink()
         refreshed = sync.sync_repos(conn, cfg.repos, env=env)
         assert refreshed.files == initial.files - 1 and not refreshed.history_refreshed
-        assert navigation.verify_route(conn, visit, cfg.app.base_url) == 1
+        assert store.verify_route(conn, visit, cfg.app.base_url) == 1
 
 
 def test_render_walk_stays_within_selected_components(tmp_path: Path) -> None:
