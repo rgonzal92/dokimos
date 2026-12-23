@@ -157,27 +157,36 @@ def _fresh_name(target: str) -> str:
     return f"{slug if slug and shown(slug) == slug else 'plan'}-{secrets.token_hex(4)}"
 
 
-def _seed(
-    args: argparse.Namespace, database: Path, clock: Callable[[], int], build: Callable[[], str]
+def _free_name(given: str, name: str | None) -> str:
+    """Refuse an unsafe target or a used name before any lookup starts."""
+    from dokimos.core.sanitize import evidence_text
+    from dokimos.surface._plan_files import plan_folder, plan_name
+
+    if not given or evidence_text(given) != given or not given.isprintable():
+        raise SettingsError("Supply one short target without private values.")
+    name = plan_name(name) if name is not None else _fresh_name(given)
+    with plan_folder(create=True) as folder:
+        folder.check_free(name)
+    return name
+
+
+def _create(
+    args: argparse.Namespace,
+    cfg: WorkspaceConfig,
+    name: str,
+    found: ObligationInventory,
+    clock: Callable[[], int],
+    build: Callable[[], str],
 ) -> None:
+    """Save the new plan and print the IDs it holds."""
     import msgspec
 
     from dokimos import __version__
-    from dokimos.core.config import load_config
     from dokimos.core.plan import render_markdown, seed_ledger
-    from dokimos.core.sanitize import evidence_text
     from dokimos.jira.client import ticket_key
-    from dokimos.surface._plan_files import plan_folder, plan_name
+    from dokimos.surface._plan_files import plan_folder
 
     target, base = (args.target or "").strip(), (args.diff or "").strip()
-    given = target or base
-    if not given or evidence_text(given) != given or not given.isprintable():
-        raise SettingsError("Supply one short target without private values.")
-    name = plan_name(args.name) if args.name is not None else _fresh_name(given)
-    with plan_folder(create=True) as folder:
-        folder.check_free(name)
-    cfg = load_config()
-    found, _ = _inventory(args, cfg, database, target, base)
     ledger = seed_ledger(
         found,
         plan_id=name,
@@ -189,7 +198,58 @@ def _seed(
     with plan_folder(write=True) as folder:
         folder.create(ledger, render_markdown(ledger))
     print(f"Seeded .dokimos/plans/{name}.plan.json with {name}.md beside it.")
-    _show([ledger.tally(), *(f"Gap: {gap.text}" for gap in ledger.gaps), *ledger.notes])
+    _show([ledger.tally(), *(f"Gap: {gap.text}" for gap in ledger.gaps), *ledger.notes, *_rows(ledger)])
+
+
+def _rows(ledger: CoverageLedger) -> Iterator[str]:
+    """Each Obligation after its ID, under its Page. A suggested value's ID adds a colon and its name."""
+    suggested: dict[str, list[str]] = {}
+    for row in ledger.obligations:
+        if row.parent:
+            suggested.setdefault(row.parent, []).append(row.id.removeprefix(row.parent + ":"))
+    page = None
+    for row in ledger.obligations:
+        if row.parent:
+            continue
+        if row.page != page:
+            page = row.page
+            yield f"Obligations on {page}" if page else "Obligations on no listed Page"
+        values = f" · try: {', '.join(suggested[row.id])}" if row.id in suggested else ""
+        yield f"{row.id} {row.text}" + (f" ({row.source})" if row.source else "") + values
+
+
+def _seed(
+    args: argparse.Namespace, database: Path, clock: Callable[[], int], build: Callable[[], str]
+) -> None:
+    from dokimos.core.config import load_config
+
+    target, base = (args.target or "").strip(), (args.diff or "").strip()
+    name = _free_name(target or base, args.name)
+    cfg = load_config()
+    found, _ = _inventory(args, cfg, database, target, base)
+    _create(args, cfg, name, found, clock, build)
+
+
+def seed_context(
+    args: argparse.Namespace,
+    cfg: WorkspaceConfig,
+    database: Path,
+    *,
+    clock: Callable[[], int] = db.now_ms,
+    build: Callable[[], str] = running_build,
+) -> int:
+    """Print the Context Packet, then seed a plan from the same lookup unless its ticket was not read."""
+    from dokimos.surface.context_packet import PacketRequest, briefing
+
+    name = _free_name((args.target or args.diff or "").strip(), args.seed)
+    request = PacketRequest(args.target, args.paste, args.diff)
+    with nullcontext(database) if args.no_sync else closing(db.connect(database)) as source:
+        found = briefing(source, cfg, request)
+    print(found.text)
+    if found.ticket_failed:
+        raise SettingsError("No plan was seeded, because the ticket could not be read. Retry or use --paste.")
+    _create(args, cfg, name, found.obligations, clock, build)
+    return 0
 
 
 def _saved(name: str, ledger: CoverageLedger, kept: str) -> None:

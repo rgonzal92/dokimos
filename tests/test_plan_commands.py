@@ -22,6 +22,7 @@ from dokimos.store import db
 from dokimos.store.codemap_store import read_inventory
 from dokimos.surface.cli import main
 from recorded_checks import clock, run_check
+from sample_code import fixture_git
 from test_inventory import CHECKOUT, shop
 
 PLANS = Path(".dokimos/plans")
@@ -561,3 +562,77 @@ def test_an_unopened_citation_is_reported_and_never_verified(capsys: pytest.Capt
     ]
     shown = save(capsys, dispositions=rulings)
     assert "automated 20" in shown and "1 citation" in shown and "20 test files" in shown
+
+
+def context(capsys: pytest.CaptureFixture[str], *args: str, code: int = 0) -> tuple[str, str]:
+    capsys.readouterr()
+    status = main(argv=["context", *args])
+    out, err = capsys.readouterr()
+    assert status == code and "Traceback" not in err, out + err
+    return out, err
+
+
+def jira(monkeypatch: pytest.MonkeyPatch, code: int = 0) -> Path:
+    """Put a Jira command on PATH that notes each call and answers with one ticket, or fails."""
+    issue = {"key": "PROJ-7", "fields": {"summary": "Pay for a basket", "description": "Pay on /checkout"}}
+    calls, script = Path("calls").absolute(), Path("acli").absolute()
+    calls.write_text("")
+    script.write_text(f"#!/bin/sh\necho read >> '{calls}'\ncat '{calls}.json'\nexit {code}\n")
+    Path("calls.json").write_text(json.dumps(issue))
+    script.chmod(0o700)
+    monkeypatch.setenv("PATH", f"{script.parent}:{os.environ['PATH']}")
+    return calls
+
+
+def test_one_lookup_briefs_a_ticket_and_seeds_its_plan(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = jira(monkeypatch)
+    packet, _ = context(capsys, "PROJ-7")
+    assert not PLANS.exists()
+    alone = plans(capsys, "seed", "PROJ-7", "--name", "alone")
+    calls.write_text("")
+    shown, _ = context(capsys, "PROJ-7", "--seed", "pay")
+    assert calls.read_text() == "read\n"
+    stable = packet.rpartition("\nmap ")[0]
+    assert "Pay for a basket" in stable and shown.startswith(stable)
+    rows, limit = ledger()["obligations"], ids("seats max 8")[0]
+    assert rows == json.loads((PLANS / "alone.plan.json").read_text())["obligations"]
+    for text in (shown.removeprefix(stable), alone):
+        (line,) = [line for line in text.splitlines() if line.startswith(limit)]
+        assert "seats max 8" in line and line.endswith("try: max, above")
+        assert all(row["id"] in text for row in rows if "parent" not in row)
+    save(capsys, cases=[case("C1", limit, f"{limit}:above")], rest=REST, final=True)
+
+
+@pytest.mark.parametrize("options", [(), ("--no-sync",)])
+def test_an_unread_ticket_seeds_no_plan_but_keeps_its_packet(
+    options: tuple[str, ...], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    context(capsys, "/checkout")
+    jira(monkeypatch, code=1)
+    out, err = context(capsys, "PROJ-7", "--seed", "pay", *options, code=1)
+    assert "Jira read unavailable" in out and "No plan was seeded" in err
+    assert not PLANS.exists() or not list(PLANS.iterdir())
+
+
+def test_a_seeding_lookup_never_replaces_a_plan(capsys: pytest.CaptureFixture[str]) -> None:
+    context(capsys, "/checkout", "--seed", "pay")
+    before = PLAN.read_bytes(), NOTE.read_bytes()
+    out, err = context(capsys, "PROJ-7", "--paste", "@ticket.md", "--seed", "pay", code=1)
+    assert not out and "in use" in err
+    assert (PLAN.read_bytes(), NOTE.read_bytes()) == before
+    context(capsys, "PROJ-7", "--paste", "@ticket.md", "--no-sync", "--seed", "other")
+    assert json.loads((PLANS / "other.plan.json").read_text())["pasted"]
+    for bad in ("../x", ""):
+        assert "plan name" in context(capsys, "/checkout", "--seed", bad, code=1)[1]
+    with pytest.raises(SystemExit, match="2"):
+        main(argv=["context", "/checkout", "--inventory", "--seed", "third"])
+
+
+def test_a_seeded_diff_plan_remembers_its_base(capsys: pytest.CaptureFixture[str]) -> None:
+    fixture_git(Path("web").absolute(), "add", ".")
+    fixture_git(Path("web").absolute(), "commit", "-m", "Start")
+    Path("web/Checkout.tsx").write_text(CHECKOUT.replace("max(8)", "max(12)"))
+    context(capsys, "--diff", "main", "--seed", "pay")
+    assert ids("seats max 12") and ledger()["base"] == "main"

@@ -208,7 +208,7 @@ def test_plugin_contract(tmp_path: Path) -> None:
                 in first
             )
             assert "when MCP is connected" in first and "For a ticket or when MCP is offline" in first
-            assert f'`{LAUNCHER} context --no-sync "<target>"`' in first
+            assert f'`{LAUNCHER} context --no-sync "<target>" --seed "<plan>"`' in first
             assert ".dokimos/plans/" in text and "skills/run/plan-format.md" in text
         if name in (*PLANNERS, "test"):
             assert "BLOCKED" in text
@@ -533,7 +533,7 @@ def test_research_before_plan(skill: str) -> None:
     saved = text.index(".dokimos/plans/")
     assert text.index(' context --no-sync "') < text.index("Trace each feature") < saved
     assert "--diff <base>" in text.split("---")[1]
-    assert 'context --no-sync --diff "<base>"' in _step(text, 1)
+    assert 'context --no-sync --diff "<base>" --seed "<plan>"' in _step(text, 1)
     selection = _step(text, 2)
     assert "skills/run/plan-format.md" in selection and "Before saving" in selection
     assert "Risk Priority" in selection and "Gaps" in selection
@@ -557,6 +557,7 @@ def test_research_before_plan(skill: str) -> None:
         "fresh name on collision",
         "Seed once",
         "copy none of them",
+        "Take the IDs from the seed output",
         "context --no-sync --inventory",
         '`"final":true`',
         "It cannot decide a ticket claim or claim coverage",
@@ -960,8 +961,12 @@ def test_plan_handoff() -> None:
     )
     refresh = _step(test, 2)
     assert "map sync" not in test and test.count(f"{LAUNCHER} context ") == 2
-    assert refresh.index(f'`{LAUNCHER} context "<ticket>"`') < refresh.index("Only if the command fails")
-    assert f'run `{LAUNCHER} context --no-sync "<ticket>"` once' in refresh and "Gap" in refresh
+    assert refresh.index(f'`{LAUNCHER} context "<ticket>" --seed "<plan>"`') < refresh.index(
+        "Only if the command fails"
+    )
+    assert (
+        f'run `{LAUNCHER} context --no-sync "<ticket>" --seed "<plan>"` once' in refresh and "Gap" in refresh
+    )
     assert "skills/generate-regression/SKILL.md" in planning and "Reuse the Context Packet" in planning
     assert "before Trace or application source" in refresh
     assert 'mode="context"' in refresh and "first shared source excerpt" in refresh

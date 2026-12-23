@@ -127,7 +127,8 @@ and provides no evidence of execution.
 
 **Coverage Ledger**: The saved record behind a **Test Plan**. It holds every
 **Obligation** with its **Disposition**, every **Test Case** and every **Gap**,
-and links the runs started from it. Its counts are exact and never a percentage.
+and links the runs started from it. Seeding prints the ID of each Obligation
+from the map. Its counts are exact and never a percentage.
 _Avoid_: coverage report, tracker
 
 **Obligation**: One rule, value, ticket claim or risk that a **Test Plan** must
