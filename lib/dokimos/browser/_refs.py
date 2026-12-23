@@ -30,6 +30,11 @@ def absence(step: MacroStep) -> bool:
     return step.op == "check" and bool(re.fullmatch(r"hidden|count=0+", opt_str(step.value) or ""))
 
 
+MOVED = (
+    "An earlier entry may have moved the records, so this action could reach another one. Take a fresh "
+    "Snapshot first, even after a goto. Until then use only a Ref or role selector for a control that the "
+    "page names once, outside rows, list items and repeated record groups."
+)
 PASSIVE = ("wait", "check", "field_state")
 FIELDS = frozenset({"textbox", "searchbox", "combobox", "spinbutton"})
 RECORDS = ("row", "listitem")

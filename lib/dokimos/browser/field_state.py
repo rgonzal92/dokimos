@@ -1,17 +1,17 @@
 """Track filled fields and collect fixed observations for the configured private number field."""
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from urllib.parse import urlsplit
 
 import msgspec
 from playwright.async_api import ElementHandle, Error, Frame, JSHandle, Locator, Page
 
-from dokimos.browser._records import MOVED
-from dokimos.browser._refs import disposed
+from dokimos.browser._refs import MOVED, disposed
 from dokimos.core.config import FieldRule
-from dokimos.core.models import FieldState
+from dokimos.core.models import FieldState, split_ref
+from dokimos.core.sanitize import PRIVATE, mask, private
 
 _INPUT_PATH = """el => {
     const path = [];
@@ -54,26 +54,11 @@ async def _listens(element: ElementHandle) -> bool:
         raise ValueError(MOVED)
     session = await frame.page.context.new_cdp_session(frame)
     try:
-        result = await session.send(
-            "Runtime.evaluate",
-            {
-                "expression": f"({_LISTENS})({path})",
-                "returnByValue": True,
-                "includeCommandLineAPI": True,
-            },
-        )
+        query = dict(expression=f"({_LISTENS})({path})", returnByValue=True, includeCommandLineAPI=True)
+        result = await session.send("Runtime.evaluate", query)
         return result["result"].get("value") is not False
     finally:
         await session.detach()
-
-
-async def check_input(element: ElementHandle, value: str) -> None:
-    """A field with its own beforeinput handler needs the browser's ordinary native fill."""
-    async with asyncio.timeout(2):
-        if await _listens(element):
-            raise ValueError("This field checks input. Take a fresh Snapshot before filling it.")
-        if await element.evaluate(_MOVE, [value, True]) == "rejected":
-            raise ValueError(_REJECTED)
 
 
 _MOVE = r"""async (el, [value, planning]) => {
@@ -134,7 +119,7 @@ _MOVE = r"""async (el, [value, planning]) => {
 
 
 @asynccontextmanager
-async def filled(target: Locator | ElementHandle, value: str) -> AsyncIterator[ElementHandle]:
+async def _filled(target: Locator | ElementHandle, value: str) -> AsyncIterator[ElementHandle]:
     """A pinned field follows an entry. Check and fill it before a picker can take focus."""
     if isinstance(target, Locator):
         async with disposed(await target.element_handle(timeout=4000)) as element:
@@ -150,7 +135,7 @@ async def filled(target: Locator | ElementHandle, value: str) -> AsyncIterator[E
     yield target
 
 
-FILL_PROBE = r"""(el, [value, pattern]) => {
+_FILL_PROBE = r"""(el, [value, pattern]) => {
     const sensitive = new RegExp(pattern, 'i');
     const eligible = () => el.isConnected &&
         el.matches('textarea,input:is([type=text],[type=search],[type=number],:not([type]))') &&
@@ -171,7 +156,7 @@ FILL_PROBE = r"""(el, [value, pattern]) => {
 }"""
 
 
-async def check_probes(element: ElementHandle, probes: list[JSHandle], check: str) -> bool | None:
+async def _check_probes(element: ElementHandle, probes: list[JSHandle], check: str) -> bool | None:
     if len(probes) > 1:
         with suppress(Error):
             result: bool | None = await element.evaluate(
@@ -275,12 +260,12 @@ _SAMPLE_RAF = (
 )
 
 
-class FieldPin:
+class _FieldPin:
     def __init__(self, page: Page, rule: FieldRule, frame: Frame, handle: JSHandle):
         self.page, self.rule, self.frame, self.handle = page, rule, frame, handle
 
     @classmethod
-    async def capture(cls, page: Page, rule: FieldRule) -> "FieldPin | None":
+    async def capture(cls, page: Page, rule: FieldRule) -> "_FieldPin | None":
         with suppress(Error, TimeoutError):
             async with asyncio.timeout(1):
                 if frame := await _unique_frame(page, rule):
@@ -315,3 +300,131 @@ class FieldPin:
                 raise ValueError
         state["group_start"] = first
         return msgspec.convert(state, type=FieldState)
+
+
+class FieldTracker:
+    """Fill fields on one page, answer fill checks and observe the configured number field."""
+
+    def __init__(
+        self,
+        page: Page,
+        load_rule: Callable[[], FieldRule | None],
+        watch_frame: Callable[[Frame], Awaitable[None]],
+        has_beforeinput: Callable[[ElementHandle], Awaitable[bool]] = _listens,
+    ) -> None:
+        self._page, self._load_rule = page, load_rule
+        self._watch_frame, self._has_beforeinput = watch_frame, has_beforeinput
+        self._run: str | None = None
+        self._fills: list[tuple[Frame, JSHandle]] = []
+        self._pin: _FieldPin | None = None
+        self._delivered: set[str] = set()
+        self._cleanup: set[asyncio.Task[None]] = set()
+
+    def begin_batch(self, run_id: str) -> None:
+        """Keep fill checks only within one Run Report batch."""
+        if run_id == "local" or run_id != self._run:
+            self.reset()
+        self._run = run_id
+
+    async def check_input(self, element: ElementHandle, value: str) -> None:
+        """A field with its own beforeinput handler needs the browser's ordinary native fill."""
+        async with asyncio.timeout(2):
+            if await self._has_beforeinput(element):
+                raise ValueError("This field checks input. Take a fresh Snapshot before filling it.")
+            if await element.evaluate(_MOVE, [value, True]) == "rejected":
+                raise ValueError(_REJECTED)
+
+    async def fill(self, target: Locator | ElementHandle, value: str) -> None:
+        async with _filled(target, value) as element:
+            if private(value) or mask(value) != value or len(value) > 1000:
+                self.reset()
+                return
+            with suppress(Error):
+                if frame := await element.owner_frame():
+                    await self._watch_frame(frame)
+                    probe = await element.evaluate_handle(_FILL_PROBE, [value, PRIVATE.pattern])
+                    if await probe.evaluate("probe => probe !== null"):
+                        self._fills.append((frame, probe))
+                        if len(self._fills) > 20:
+                            await self._fills.pop(0)[1].dispose()
+                    else:
+                        await probe.dispose()
+
+    async def check(self, target: Locator, check: str) -> bool:
+        if self._fills:
+            with suppress(Error):
+                async with disposed(await target.element_handle(timeout=500)) as element:
+                    recent = [probe for _, probe in self._fills[-1:]]
+                    result = await _check_probes(element, recent, check)
+                    if result is None and len(self._fills) > 1:
+                        frame = await element.owner_frame()
+                        older = [probe for owner, probe in reversed(self._fills[:-1]) if owner is frame]
+                        result = await _check_probes(element, older, check)
+                    if result is not None:
+                        return bool(result)
+        raise ValueError("UI check unavailable. Fill this control in the current run first.")
+
+    @asynccontextmanager
+    async def pin_on_snapshot(self) -> AsyncIterator[None]:
+        """Pin the configured field before the page is read, and keep it only if that read succeeds."""
+        rule = self._load_rule()
+        pin = await _FieldPin.capture(self._page, rule) if rule else None
+        try:
+            yield
+        except BaseException:
+            if pin:
+                await pin.dispose()
+            raise
+        self.clear_pin()
+        self._pin = pin
+
+    async def deliver(self, refs: list[str]) -> None:
+        """Allow an observation of number fields that a Snapshot listed while the pin still holds."""
+        if refs and (pin := self._pin):
+            with suppress(Error, TimeoutError):
+                async with asyncio.timeout(1):
+                    if await pin.valid() and pin is self._pin:
+                        self._delivered.update(refs)
+                        return
+            self.clear_pin()
+
+    async def observe(self, target: str, *, check: Callable[[], Awaitable[None]]) -> FieldState | None:
+        pin = self._pin
+        try:
+            await check()
+            if pin and target in self._delivered and self._load_rule() == pin.rule:
+                async with asyncio.timeout(3):
+                    observed = await pin.observe(split_ref(target)[1])
+                await check()
+                if pin is self._pin and self._load_rule() == pin.rule:
+                    return observed
+        except (Error, OSError, ValueError, TypeError, TimeoutError, KeyError):
+            pass
+        self.clear_pin()
+        return None
+
+    def clear_pin(self) -> None:
+        self._delivered.clear()
+        if self._pin:
+            self._schedule_dispose(self._pin)
+            self._pin = None
+
+    async def close(self) -> None:
+        self.reset()
+        self.clear_pin()
+        await asyncio.gather(*self._cleanup)
+
+    def reset(self) -> None:
+        """Drop every fill check. `clear_pin` ends the field observation."""
+        for _, probe in self._fills:
+            self._schedule_dispose(probe)
+        self._fills.clear()
+
+    def _schedule_dispose(self, handle: JSHandle | _FieldPin) -> None:
+        async def dispose() -> None:
+            with suppress(Error):
+                await handle.dispose()
+
+        task = asyncio.create_task(dispose())
+        self._cleanup.add(task)
+        task.add_done_callback(self._cleanup.discard)

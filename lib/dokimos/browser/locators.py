@@ -16,6 +16,7 @@ from playwright.async_api import Locator as Element
 from dokimos.browser._act import check_value, named_role, parse_selector, safe_identity
 from dokimos.browser._checkpoint import FIELDS, Checkpoint
 from dokimos.browser._refs import absence, control_snapshot, disposed
+from dokimos.browser.field_state import FieldTracker
 from dokimos.browser.snapshot import Snapshot
 from dokimos.core.config import WorkspaceConfig, load_config
 from dokimos.core.files import require_approval
@@ -360,9 +361,9 @@ async def explain_wait(view: Snapshot, conn: sqlite3.Connection, step: MacroStep
     return hint + view.ref_hint(*role)
 
 
-async def _matches(view: Snapshot, element: Element, value: str) -> bool:
+async def _matches(fields: FieldTracker, element: Element, value: str) -> bool:
     if value in ("valid", "invalid", "retained"):
-        return await view.check_fill(element, value)
+        return await fields.check(element, value)
     if value in ("visible", "hidden"):
         return await element.is_visible() == (value == "visible")
     if value in ("disabled", "enabled"):
@@ -413,7 +414,12 @@ async def check_targets(
 
 
 async def check(
-    view: Snapshot, conn: sqlite3.Connection, step: MacroStep, page_id: int, checkpoint: Checkpoint | None
+    view: Snapshot,
+    conn: sqlite3.Connection,
+    step: MacroStep,
+    page_id: int,
+    checkpoint: Checkpoint | None,
+    fields: FieldTracker,
 ) -> None:
     value = check_value(step)
     try:
@@ -427,7 +433,7 @@ async def check(
             raise CheckFailed("UI check failed (target absent).")
         if checkpoint and await element.count() == 1 and await element.is_visible():
             await checkpoint.reveal(view, element, step)
-        if await _matches(view, element, value):
+        if await _matches(fields, element, value):
             return
     except Error:
         raise ValueError("UI check unavailable. Verify target and readiness.") from None

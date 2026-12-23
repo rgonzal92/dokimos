@@ -34,6 +34,7 @@ from diagnostics import record
 from dokimos.browser import auth, locators
 from dokimos.browser.auth import SAVED_WRITE_GRACE, SAVED_WRITE_QUIET
 from dokimos.browser.connection import Browser
+from dokimos.browser.field_state import FieldTracker
 from dokimos.browser.monitors import Monitor
 from dokimos.browser.session import LivePage, PageOptions
 from dokimos.core.config import App, CountedControl, WorkspaceConfig, load_config
@@ -5455,75 +5456,73 @@ async def test_fill_checks_follow_the_exact_control(app: Harness) -> None:
     assert sensitive.error and "unavailable" in sensitive.error and "example" not in str(sensitive)
 
 
+def fill_tracker(app: Harness) -> FieldTracker:
+    return FieldTracker(app.page, lambda: None, watch_frame=AsyncMock())
+
+
 @pytest.mark.parametrize("stale", [False, True])
 async def test_fill_checks_keep_latest_result_across_frames(app: Harness, stale: bool) -> None:
-    from dokimos.browser.snapshot import Snapshot as BrowserSnapshot
-
     main = app.page.locator("#note")
     nested = app.page.frame_locator("iframe").locator("#note")
-    view = BrowserSnapshot(app.page, count())
+    fields = fill_tracker(app)
     try:
         if stale:
             await app.page.set_content('<input id="note">')
-            await view.fill(main, "old")
+            await fields.fill(main, "old")
             await app.page.reload()
         await app.page.set_content('<input id="note"><iframe srcdoc="<input id=note>"></iframe>')
-        await view.fill(main, "first")
-        await view.fill(nested, "other")
-        await view.fill(main, "second")
+        await fields.fill(main, "first")
+        await fields.fill(nested, "other")
+        await fields.fill(main, "second")
         await main.fill("first")
-        assert not await view.check_fill(main, "retained")
-        await view.fill(nested, "another")
-        assert await view.check_fill(nested, "retained")
-        assert not await view.check_fill(main, "retained")
+        assert not await fields.check(main, "retained")
+        await fields.fill(nested, "another")
+        assert await fields.check(nested, "retained")
+        assert not await fields.check(main, "retained")
         await main.evaluate("""el => Object.defineProperty(el, 'value', {
             configurable: true, get() { delete this.value; throw Error(); }
         })""")
-        assert await view.check_fill(main, "retained")
+        assert await fields.check(main, "retained")
         await main.evaluate("el => el.setAttribute('data-private', '')")
         with pytest.raises(ValueError, match="unavailable"):
-            await view.check_fill(main, "valid")
+            await fields.check(main, "valid")
     finally:
-        await view.close()
+        await fields.close()
 
 
 async def test_fill_and_check_survive_disposal_error(app: Harness) -> None:
-    from dokimos.browser.snapshot import Snapshot as BrowserSnapshot
-
     await app.page.set_content('<input id="note">')
-    view = BrowserSnapshot(app.page, count())
+    fields = fill_tracker(app)
     element = await app.page.locator("#note").element_handle()
     target = Mock(spec=Locator)
     target.element_handle.return_value = Mock(wraps=element, dispose=AsyncMock(side_effect=Error("unloaded")))
     try:
-        await view.fill(target, "value")
-        assert await view.check_fill(target, "retained")
+        await fields.fill(target, "value")
+        assert await fields.check(target, "retained")
     finally:
         await element.dispose()
-        await view.close()
+        await fields.close()
 
 
 async def test_missing_fill_check_resolves_once(app: Harness) -> None:
     assert (await app.act([HOME])).ok
     await app.page.set_content('<input id="note">')
-    from dokimos.browser.snapshot import Snapshot as BrowserSnapshot
-
-    view = BrowserSnapshot(app.page, count())
+    fields = fill_tracker(app)
     target = app.page.locator("#note")
     try:
         async with asyncio.timeout(0.2):
             with pytest.raises(ValueError, match="unavailable"):
-                await view.check_fill(app.page.locator("#absent"), "retained")
+                await fields.check(app.page.locator("#absent"), "retained")
         for _ in range(20):
-            await view.fill(target, "value")
+            await fields.fill(target, "value")
         await target.evaluate("el => el.remove()")
         missing = Mock(spec=Locator)
         missing.element_handle = AsyncMock(wraps=target.element_handle)
         with pytest.raises(ValueError, match="unavailable"):
-            await view.check_fill(missing, "retained")
+            await fields.check(missing, "retained")
         missing.element_handle.assert_awaited_once_with(timeout=500)
     finally:
-        await view.close()
+        await fields.close()
 
 
 async def test_fragment_navigation_preserves_query(app: Harness) -> None:
