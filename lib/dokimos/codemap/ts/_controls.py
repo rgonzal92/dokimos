@@ -38,6 +38,10 @@ _INPUT = {
     "button": "button",
     "search": "searchbox",
 }
+_LABELLED = frozenset({"button", "link", "tab", "menuitem", "switch", "checkbox", "radio"})
+_NAMED_CONTROL = re.compile(r"[A-Z]\w*(?:Button|Link|Tab|Item|Switch)|Button|Link|NavLink|Tab")
+_LABEL_ATTRS = frozenset({"aria-label", "placeholder", "title", "label"})
+_CHOICE = re.compile(r"[\w .?!,&/-]{1,80}")
 type Props = dict[str, SgNode]
 
 
@@ -54,6 +58,28 @@ def describe(element: SgNode) -> str:
     label = public_text(label)[:40]
     tag = element.field("name")
     return (tag.text() if tag else "?") + (f" ({label})" if label else "")
+
+
+def _choice_text(node: SgNode | None) -> str:
+    plain = node and (node.kind() == "string" or node.kind() == "template_string" and "${" not in node.text())
+    text = public_text(node.text()[1:-1]).rstrip(" …") if node and plain else ""
+    return text if _CHOICE.fullmatch(text) else ""
+
+
+def chosen_label(element: SgNode, value: SgNode, attr: str = "") -> str:
+    """A control's label that depends on a condition, with the texts the source states for it."""
+    tag, choice = element.field("name"), behavior.unwrap(value)
+    name = tag.text() if tag else ""
+    control = _NAMED_CONTROL.fullmatch(name) or _role(name, behavior.properties(element)) in _LABELLED
+    test = choice.field("condition")
+    if choice.kind() != "ternary_expression" or not test or not (attr in _LABEL_ATTRS if attr else control):
+        return ""
+    kept, other = (_choice_text(choice.field(side)) for side in ("consequence", "alternative"))
+    if not kept and not other:
+        return ""
+    shown_texts = (f"then ({kept})" if kept else "", f"else ({other})" if other else "")
+    condition = " ".join(behavior.unwrap(test).text().split())
+    return " ".join(filter(None, (describe(element), "label if", condition, *shown_texts)))
 
 
 def _literal(props: Props, key: str) -> str:

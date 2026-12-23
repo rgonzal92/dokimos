@@ -244,6 +244,7 @@ class _Extractor:
         if attr in _CONTROL_STATES and element:
             state = " ".join(behavior.unwrap(value).text().split()) if len(children) > 1 else "true"
             self.condition(ctx.owner, node, f"{_controls.describe(element)} {attr} if {state}", attr)
+        self._label(ctx.owner, element, value, attr)
         if len(children) < 2 or not _EVENT_ATTR.fullmatch(attr):
             return ctx._replace(event="") if ctx.event else ctx
         kids = value.children() if value.kind() == "jsx_expression" else ()
@@ -257,6 +258,12 @@ class _Extractor:
         ctx.effect(node, "event", control + "." + behavior.identifier(attr), target)
         return ctx._replace(event=attr)
 
+    def _label(self, owner: Symbol, element: SgNode | None, value: SgNode, attr: str = "") -> None:
+        if element and element.kind() == "jsx_element":
+            element = element.children()[0]
+        if element and (text := _controls.chosen_label(element, value, attr)):
+            self.condition(owner, value, text, "label")
+
     def _jsx(self, node: SgNode, kind: str, parent: str, ctx: _Ctx) -> _Ctx:
         if kind in {"jsx_opening_element", "jsx_self_closing_element"}:
             return self._jsx_opening(node, ctx)
@@ -267,6 +274,7 @@ class _Extractor:
         elif kind == "jsx_expression":
             if ctx.has_owner and parent == "jsx_element":
                 ch = node.children()
+                self._label(ctx.owner, node.parent(), node)
                 if len(ch) == 3 and ch[1].kind() in {"identifier", "member_expression"}:
                     ctx.effect(node, "displays", behavior.expression(ch[1]))
             return ctx if ctx.in_jsx else ctx._replace(in_jsx=True)

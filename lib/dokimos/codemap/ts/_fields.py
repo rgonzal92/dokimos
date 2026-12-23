@@ -22,6 +22,12 @@ _REGISTER_RULES = {
 _ZOD_RULES = {"min", "max", "regex", "required", "nonempty", "email", "positive", "int", "url"}
 
 
+def _required(value: SgNode) -> str:
+    """When the field is required. A message, `true` or a bare attribute means always."""
+    always = value.kind() in {"string", "template_string", "true", "property_identifier"}
+    return "" if always else "if " + " ".join(behavior.unwrap(value).text().split())
+
+
 def _form_value(option: SgNode) -> str:
     value = behavior.properties(option).get("value") if option.kind() == "object" else option
     return value.text() if value and value.kind() not in {"false", "object"} else ""
@@ -62,7 +68,9 @@ def register_rules(owner: Symbol, args: list[SgNode]) -> None:
         return
     for key, value in behavior.properties(args[1]).items():
         if (rule := _REGISTER_RULES.get(key)) and (text := _form_value(value)):
-            owner.rules.append((args[0].text()[1:-1], rule, "" if rule == "required" else text))
+            if rule == "required":
+                text = _required(behavior.properties(value).get("value", value))
+            owner.rules.append((args[0].text()[1:-1], rule, text))
 
 
 def jsx_rules(owner: Symbol, node: SgNode, tag: str) -> None:
@@ -77,7 +85,8 @@ def jsx_rules(owner: Symbol, node: SgNode, tag: str) -> None:
     for attr, value in props.items():
         text = value.text()
         if attr in {"required", "minLength", "maxLength"} and text != "false":
-            owner.rules.append((field, _REGISTER_RULES[attr], "" if attr == "required" else text))
+            text = _required(value) if attr == "required" else text
+            owner.rules.append((field, _REGISTER_RULES[attr], text))
         elif tag == "input" and not private(field):
             literal = text[1:-1] if value.kind() == "string" else text
             if _literal_bound(attr, literal, value.kind()):
