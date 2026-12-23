@@ -7,6 +7,8 @@ a setting or an approval here (ADR-0015, ADR-0016).
 from copy import copy
 from dataclasses import dataclass, field
 
+import msgspec
+
 from dokimos.core.report._env import INCOMPLETE, READ_RECOVERY, RECOVERABLE
 from dokimos.core.report._events import (
     UNKNOWN_REVISIONS,
@@ -58,6 +60,15 @@ def _settled(o: Observation) -> bool:
     )
 
 
+class AssessedRecord(msgspec.Struct, frozen=True):
+    """An Attempt as one assessment left it. Later samples may continue the Attempt itself."""
+
+    decision: Decision
+    epoch: int
+    proof: list[Observation]
+    assessment: Assessment
+
+
 @dataclass
 class Attempt:
     decision: Decision
@@ -65,6 +76,11 @@ class Attempt:
     issued: int = 0
     proof: list[Observation] = field(default_factory=list)
     assessment: Assessment | None = None
+
+    def record(self) -> AssessedRecord | None:
+        if not self.assessment or not self.proof:
+            return None
+        return AssessedRecord(self.decision, self.epoch, self.proof.copy(), self.assessment)
 
 
 type _Streak = tuple[str, frozenset[str]]
@@ -126,22 +142,26 @@ class RunState:
         self.sampling: dict[str, Decision] = {}
         self.generations: dict[tuple[str, str], int] = {}
         self.last_for: dict[str | None, Event] = {}
-        self.began: dict[str, Began] = {}
-        self.saves: dict[str, str] = {}
-        self.uncertain: dict[str, Began] = {}
-        self.observed: dict[str, Observation] = {}
+        self.began: set[str] = set()
+        self.refused: set[str] = set()
+        self.clicks: dict[str, set[str]] = {}
+        self.observations: list[Observation] = []
         self.claims: dict[AttemptKey, Assessment] = {}
-        self.assessed: dict[str, Attempt] = {}
+        self.assessed: dict[str, AssessedRecord | None] = {}
         self.attempts: dict[str, list[Attempt]] = {}
         self.rollouts: list[Rollout] = []
-        self.changes: list[Change] = []
-        self.shared: dict[str, Change] = {}
         self.revision = ""
         self.faults = Faults()
-        self.cleared: dict[str, int] = {}
         self._open: dict[str, Attempt] = {}
         self._stops: dict[tuple[str, bool], tuple[AttemptKey, set[AttemptKey]]] = {}
-        self._activity: dict[str, AttemptKey | None] = {}
+        self._activity: dict[str, set[AttemptKey | None]] = {}
+        self.reviews: dict[str, set[int]] = {}
+        self.corrected: set[int] = set()
+        self._acted: dict[str, Began] = {}
+        self._settled: set[str] = set()
+        self._results: dict[str, Observation] = {}
+        self._prepared: list[tuple[Batch, Live]] = []
+        self._shared: dict[str, tuple[Batch, Live]] = {}
         self._checkpoint: tuple[AttemptKey, Faults] = ("", 0), self.faults
         self._outcomes: list[str] = []
 
@@ -156,12 +176,43 @@ class RunState:
         prior, clean = self._stops.get((batch.record, refusals), (None, set[AttemptKey]()))
         return prior if clean <= {attempt_of(batch)} else None
 
+    @property
+    def changes(self) -> list[Change]:
+        return [change for b, live in self._prepared if (change := self._change(b, live))]
+
+    @property
+    def shared(self) -> dict[str, Change]:
+        """Return the latest change to each shared setting."""
+        latest = self._shared.items()
+        return {alias: change for alias, made in latest if (change := self._change(*made))}
+
+    def _change(self, batch: Batch, live: Live) -> Change | None:
+        """Say whether the change was verified. A refusal before any step changed nothing."""
+        shared, o = live.prepare and live.prepare.shared, self._results.get(batch.batch)
+        if not o:
+            return batch, live, False
+        if not shared and not o.completed and o.error in ("preflight", "prerequisite", "safety"):
+            return None
+        verified = o.live_checked and not o.error and o.completed == 1
+        return batch, live, verified and (not shared or o.setting_result == live.row(result=True))
+
+    def uncertain(self) -> list[Began]:
+        return [e for e in self._acted.values() if e.binding.batch not in self._settled]
+
+    def locked(self, record: str) -> bool:
+        return record in self._acted and self._acted[record].binding.batch not in self._settled
+
+    def current_reviews(self, text: str) -> set[int]:
+        """Return the entries that clear this activity and have no correction."""
+        return self.reviews.get(text, set()) - self.corrected
+
     def is_open(self, activity: str) -> bool:
-        if activity not in self._activity or activity in self.cleared:
+        if self.current_reviews(activity):
             return False
-        owner = self._activity[activity]
-        claim = owner and self.claims.get(owner)
-        return not claim or not claim.explanation.strip()
+        return any(
+            not owner or not (claim := self.claims.get(owner)) or not claim.explanation.strip()
+            for owner in self._activity.get(activity, ())
+        )
 
     def open_activity(self) -> list[str]:
         return [text for text in self._activity if self.is_open(text)]
@@ -218,27 +269,32 @@ class RunState:
 
     def _act(self, event: Began) -> None:
         b, d = event.binding, self.active
-        self.began[b.batch] = self.uncertain[b.record] = event
+        self.began.add(b.batch)
+        self._acted.pop(b.record, None)
+        self._acted[b.record] = event
         if "click" in event.ops:
-            self.saves.setdefault(b.case, b.batch)
+            self.clicks.setdefault(b.case, set()).add(b.batch)
         setup = self.start.started_ms > 0 and d and d.rule in SETUP
         if not setup or b.revision.lower() not in UNKNOWN_REVISIONS:
             self.revision = b.revision
         if d and d.live and d.live.prepare:
-            self._change((b, d.live, False))
+            self._prepared.append((b, d.live))
+            if d.live.prepare.shared:
+                self._shared[b.record] = b, d.live
 
     def _observe(self, o: Observation) -> None:
         b = o.began.binding
-        self.observed[b.batch] = o
+        self.observations.append(o)
+        self._results[b.batch] = o
         self.generations[b.case, b.revision] = max(
             o.generation, self.generations.get((b.case, b.revision), 0)
         )
         if attempt := self._open.get(b.case):
             attempt.proof.append(o)
         if _settled(o):
-            self.uncertain.pop(b.record, None)
-        if o.error == "preflight" and self.saves.get(b.case) == b.batch:
-            del self.saves[b.case]
+            self._settled.add(b.batch)
+        if o.error == "preflight":
+            self.refused.add(b.batch)
         for refusals, errors in ((False, READ_RECOVERY), (True, RECOVERABLE)):
             if o.error in errors:
                 self._stops[b.record, refusals] = attempt_of(b), set()
@@ -246,24 +302,8 @@ class RunState:
                 stop[1].add(attempt_of(b))
         for kind in sorted(o.activity()):
             lasting = self.start.scoped or needs_review(kind) or kind in INCOMPLETE
-            self._activity[f"{kind} in {b.batch}"] = None if lasting else attempt_of(b)
-        self._verify_change(o)
-
-    def _change(self, change: Change) -> None:
-        batch, live, _ = change
-        self.changes.append(change)
-        if live.prepare and live.prepare.shared:
-            self.shared[batch.record] = change
-
-    def _verify_change(self, o: Observation) -> None:
-        if not (self.active and (live := self.active.live) and (change := live.prepare)):
-            return
-        batch, _, _ = self.changes.pop()
-        if not change.shared and not o.completed and o.error in ("preflight", "prerequisite", "safety"):
-            return
-        proved = o.live_checked and not o.error and o.completed == 1
-        result = not change.shared or o.setting_result == live.row(result=True)
-        self._change((batch, live, proved and result))
+            owners = self._activity.setdefault(f"{kind} in {b.batch}", set())
+            owners.add(None if lasting else attempt_of(b))
 
     def _assess(self, a: Assessment) -> None:
         self.claims[attempt_of(a)] = a
@@ -273,7 +313,8 @@ class RunState:
         attempt = self._open.get(a.case)
         if attempt and len(attempt.proof) == attempt.issued:
             attempt.assessment = a
-            self.assessed[a.batch] = attempt
+        record = attempt.record() if attempt and attempt.assessment is a else None
+        self.assessed[a.batch] = None if a.batch in self.assessed else record
 
     def _fault(self, fault: Fault) -> None:
         """Replace the active Attempt's earlier Fault, keeping the outcomes recorded since."""
@@ -287,6 +328,8 @@ class RunState:
 
     def _review(self, review: Review) -> None:
         entry = len(self.events)
+        if any(review.counts.values()) and not review.evidence.strip():
+            self._activity[f"Unexplained reset activity at entry {entry}"] = {None}
         if review.item:
             self.answered[review.item] = -entry if review.source == "correction" else entry
             return
@@ -294,14 +337,10 @@ class RunState:
             if text in review.resolved:
                 self.answered[key] = entry
         if review.source == "correction":
-            for old in self.events[review.after - 1 : review.after]:
-                for text in old.resolved if isinstance(old, Review) else ():
-                    if self.cleared.get(text) == review.after:
-                        del self.cleared[text]
+            self.corrected.add(review.after)
         elif clears_activity(review):
-            self.cleared.update(dict.fromkeys(review.resolved, entry))
-        if any(review.counts.values()) and not review.evidence.strip():
-            self._activity[f"Unexplained reset activity at entry {entry}"] = None
+            for text in review.resolved:
+                self.reviews.setdefault(text, set()).add(entry)
 
 
 def opening_items(start: Start) -> dict[str, str]:

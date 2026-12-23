@@ -27,10 +27,10 @@ def activity_batch(state: RunState, review: Review) -> Batch:
     if len(review.resolved) != 1 or review.counts or review.reset_id or review.after or review.acknowledged:
         raise SettingsError("Use review.resolved for one activity with independent evidence.")
     kind, _, batch = review.resolved[0].partition(" in ")
-    obs = state.observed.get(batch)
+    seen = (o for o in state.observations if o.began.binding.batch == batch and kind in o.activity())
+    obs = next(seen, None)
     if (
         not obs
-        or kind not in obs.activity()
         or obs.error
         or kind in INCOMPLETE
         or obs.began.binding.graphql_required
@@ -42,24 +42,16 @@ def activity_batch(state: RunState, review: Review) -> Batch:
 
 def explain_activity(state: RunState, review: Review, env: ReportEnv) -> None:
     target = activity_batch(state, review)
-    read = state.observed.get(review.reference)
+    read = next((o for o in state.observations if o.began.binding.batch == review.reference), None)
     if not read or review.reference == target.batch:
         raise SettingsError("Cite a separate recorded check in review.reference.")
     b = read.began.binding
-    if (b.case, b.attempt, b.record, b.revision, b.build, b.environment, b.components) != (
-        target.case,
-        target.attempt,
-        target.record,
-        target.revision,
-        target.build,
-        target.environment,
-        target.components,
-    ):
+    shared = ("case", "attempt", "record", "revision", "build", "environment", "components")
+    if any(getattr(b, name) != getattr(target, name) for name in shared):
         raise SettingsError("Use review.reference from the same attempt, record and deployment.")
-    claim = state.claims.get(attempt_of(b))
+    claim = next((a for a in state.claims.values() if a.batch == b.batch), None)
     if not (
         claim
-        and claim.batch == b.batch
         and claim.decisive
         and claim.conclusion == "match"
         and claim.independent_evidence == review.evidence
@@ -77,8 +69,8 @@ def explain_activity(state: RunState, review: Review, env: ReportEnv) -> None:
 
 def accept_console(state: RunState, review: Review) -> None:
     openings = {
-        f"console in {batch}"
-        for batch, e in state.observed.items()
+        f"console in {e.began.binding.batch}"
+        for e in state.observations
         if e.error in (None, "wait_timeout")
         and e.began.ops[:1] == ["goto"]
         and not e.began.binding.visit
@@ -94,7 +86,8 @@ def accept_console(state: RunState, review: Review) -> None:
 
 def activity_review(run: str, state: RunState, event: Review, env: ReportEnv) -> Review:
     if event.source == "correction":
-        old = next((n for n in state.cleared.values() if event.reference == f"{run}:{n}"), 0)
+        standing = {entry for entries in state.reviews.values() for entry in entries} - state.corrected
+        old = next((entry for entry in standing if event.reference == f"{run}:{entry}"), 0)
         if (
             not old
             or event.resolved

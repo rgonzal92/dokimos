@@ -27,8 +27,7 @@ class RunEvidence(msgspec.Struct, frozen=True):
         return self._grading.outcome(case_id).verdict
 
     def observations(self, case_id: str) -> list[Observation]:
-        observed = self._grading.state.observed.values()
-        return [o for o in observed if o.began.binding.case == case_id]
+        return [o for o in self._grading.state.observations if o.began.binding.case == case_id]
 
     def proof(self, case_id: str, attempt: int) -> list[Observation]:
         """Return one Attempt's observations once it has an assessment."""
@@ -39,13 +38,12 @@ class RunEvidence(msgspec.Struct, frozen=True):
     def assessed(self, batch: str, *, current: bool = True) -> CaseEvidence:
         """Grade the Attempt that ended with this batch. A later Attempt blocks a current PASS."""
         state = self._grading.state
-        attempt = state.assessed.get(batch)
-        if not self.start.started_ms or not attempt or not attempt.assessment:
-            raise ValueError
-        case = state.cases[attempt.decision.case]
-        found = self._grading.evidence(case, attempt, attempt.assessment)
+        record = state.assessed.get(batch)
+        if not self.start.started_ms or not record:
+            raise ValueError("A batch must end exactly one assessed Attempt.")
+        found, case = self._grading.evidence(record), record.decision.case
         if current and found.verdict == "PASS":
-            if attempt is not state.attempts[case.id][-1] or self.verdict(case.id) != "PASS":
+            if state.attempts[case][-1].decision != record.decision or self.verdict(case) != "PASS":
                 return msgspec.structs.replace(found, verdict="BLOCKED")
         return found
 
