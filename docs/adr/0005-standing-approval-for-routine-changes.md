@@ -112,3 +112,17 @@ Deferred without implementation: opt-in Standing Approval for Shared Browser
 (kept off per ADR-0002 unless `shared = true` is actively used) and
 configurable `[browser]` wait/settle timeouts (deferred unless live Run Reports
 show recurring 2 s settle or 4 s wait blocks).
+
+## Amendment on leaving an edited field (2026-12-22)
+
+Only a step the agent sends may cause a write. Leaving a field can save
+a draft, including one that a person started. Count that effect when
+authorizing the step. A Snapshot, wait, check, refusal or batch boundary
+does not move focus. Automatic blur caused unrequested saves and closed
+pickers, so the agent must explicitly request any Tab.
+
+Keep a click as one gesture. Cancelling a release after the press could
+swallow a person's stop click or leave a hold-to-run control engaged.
+A page can still reorder records while a click leaves a field. Leave the
+field deliberately, then check the record again before acting. If a
+picker is open, inspect its options before choosing one.
