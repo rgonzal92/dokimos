@@ -30,6 +30,7 @@ auth_timeout_seconds = 5
 # Keep a monorepo's project config and shared modules inside the same source root.
 # Use backend for C# models. Markdown and Java add no source definitions.
 # Repeat for each source folder. Relative paths start at the workspace root.
+# The agent can read source files in these folders without asking. List only folders you trust it with.
 # [[repos]]
 # id = "web"
 # root = "."

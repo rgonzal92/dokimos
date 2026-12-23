@@ -79,3 +79,49 @@ plan authoring with one verified `O_NOFOLLOW`/`O_DIRECTORY` launcher command
 that checks `.dokimos` and `.dokimos/plans`, optionally initializes
 `.dokimos/plans` (mode 0700), lists up to the 5 newest regular `.md` plans, or
 validates one direct child path.
+
+## Amendment on reading guides and configured source (2026-12-23)
+
+Each run reads Dokimos guides and a few cited source lines, and every read
+outside the Workspace paused for confirmation. The Guard now also inspects
+`Read`. Tiers 1 and 2 still run first. A `Read` is allowed only for a regular
+file, addressed by its direct path, in one of two places:
+
+- **Guides:** `.md` files under `skills/` and `docs/` of the installed plugin,
+  located from `guard.py`'s own path and never from environment variables.
+- **Source:** the file types the Source Map indexes (`.ts`, `.tsx`, `.js`,
+  `.jsx`, `.cs`, `.graphql`, `.gql`) under a `[[repos]]` root in the Workspace
+  settings.
+
+Every other `Read` gets no decision, so Claude Code's own rules and prompts
+apply. That covers:
+
+- a relative path, `..`, a doubled slash, any link below the root, a second hard
+  link, a folder, a pipe or a missing file
+- any name that starts with a dot, which covers `.dokimos/`, `.env`, `.git` and
+  personal storage under `~/.local`
+- any name that suggests a credential, secret, token, key, password, private
+  data, environment or `.allow` file, in any case. For source this covers the
+  whole path.
+- a root that is or contains the home folder, is a system folder or passes
+  through a link
+- settings that are missing, linked, malformed, unreadable or over 1 MiB
+
+The settings therefore decide what is readable, and the agent can propose an
+edit to them. The Guard asks before a recognized edit to them, now also when
+the path goes through a link. The limits above still hold if the settings are
+widened, so no root can open dotfiles, personal storage or other file types.
+
+This does not cover a repository that arrives with its own
+`.dokimos/config.toml`, a shell command that hides the path it writes, or a file
+swapped between the check and the read. A widened root can then expose source
+files in another project folder. Review `[[repos]]` before working in a
+Workspace someone else prepared.
+
+Considered and rejected: allowing every file type under a source root, because
+settings files such as `appsettings.json` hold credentials under ordinary names.
+
+The unit tests cover each boundary. Check a release once in Claude Code's
+default permission mode: a guide and a source file in a sibling root open
+without a prompt, while a `.env` in that root still prompts. Claude Code reads
+files inside the Workspace without asking, with or without the Guard.
