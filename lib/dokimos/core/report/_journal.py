@@ -241,12 +241,16 @@ def _admit(run: str, state: RunState, event: Event, env: ReportEnv) -> Event:
 
 
 class RunSession:
-    """One run held under its write lock. An entry joins the run only once it is on disk."""
+    """One run held under its write lock. An entry joins the run only once it is on disk.
+
+    A failed save may have left part of an entry, so nothing may follow it.
+    """
 
     def __init__(self, run: str, env: ReportEnv, fd: int, reducer: RunReducer) -> None:
         self.run = run
         self.state = reducer.state
         self.appended = False
+        self._unsaved = False
         self._env, self._fd, self._reducer = env, fd, reducer
 
     @property
@@ -258,6 +262,8 @@ class RunSession:
 
     def append[E: Event](self, event: E) -> E:
         """Save the entry with the fields Dokimos adds, and return it as saved."""
+        if self._unsaved:
+            raise OSError("An earlier entry may be incomplete.")
         self._reducer.prepare(event)
         saved = cast(E, _admit(self.run, self.state, event, self._env))
         transition = self._reducer.prepare(saved)
@@ -265,9 +271,11 @@ class RunSession:
         reserve = LIMIT + 1 if isinstance(saved, Began) else 0
         if os.fstat(self._fd).st_size + len(data) + reserve > MAX_RUN:
             raise SettingsError("Run journal full. Stop and preserve existing evidence. Never replay.")
+        self._unsaved = True
         if os.write(self._fd, data) != len(data):
             raise OSError
         os.fsync(self._fd)
+        self._unsaved = False
         self._reducer.commit(transition)
         self.appended = True
         return saved
