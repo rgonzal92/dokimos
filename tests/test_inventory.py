@@ -423,3 +423,14 @@ def test_keyword_only_ticket_inventory_retains_pages_as_leads(tmp_path: Path) ->
     result = fenced(command(tmp_path, "context", "--inventory", "PROJ-42", "--paste", "@copy"))
     assert result["pages"] == [] and result["general"] == []
     assert any("Tentative Pages not seeded" in note and "/basket" in note for note in result["gaps"])
+
+
+def test_exact_ticket_route_keeps_case_distinct_from_another_page(tmp_path: Path) -> None:
+    shop(tmp_path)
+    (tmp_path / "web/alternate.tsx").write_text(
+        'export function Alternate(){ return <input name="slots" min={4}/> }\n'
+        'const routes=<Route path="/Checkout" element={<Alternate/>}/>'
+    )
+    (tmp_path / "copy").write_text("Check /Checkout")
+    inventory = fenced(command(tmp_path, "context", "--inventory", "PROJ-42", "--paste", "@copy"))
+    assert [page["route"] for page in inventory["pages"]] == ["/Checkout"]
