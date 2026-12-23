@@ -128,13 +128,18 @@ def obligation(
     return Obligation(_hash(kind, _stable(place), key), _hash(meaning), kind, text, source)
 
 
+def numbered(base: str, position: int) -> str:
+    """The ID of one of several Obligations that share `base`, by source order. The first keeps it."""
+    return _hash(base, position) if position else base
+
+
 def distinct[T](found: Iterable[tuple[T, Obligation]]) -> list[tuple[T, Obligation]]:
     """Drop exact repeats, then number different Obligations that share an ID in the order given."""
     groups: dict[str, dict[str, tuple[T, Obligation]]] = {}
     for key, item in found:
         groups.setdefault(item.id, {}).setdefault(item.digest, (key, item))
     return [
-        (key, msgspec.structs.replace(item, id=_hash(item.id, n)) if n else item)
+        (key, msgspec.structs.replace(item, id=numbered(item.id, n)))
         for group in groups.values()
         for n, (key, item) in enumerate(group.values())
     ]

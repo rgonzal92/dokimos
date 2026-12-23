@@ -15,6 +15,7 @@ from dokimos.core.report._correction import verifies_fix as verifies_fix
 from dokimos.core.report._env import BATCH_ID as BATCH_ID
 from dokimos.core.report._env import DEFAULT_ENV as DEFAULT_ENV
 from dokimos.core.report._env import ReportEnv as ReportEnv
+from dokimos.core.report._events import ID as ID
 from dokimos.core.report._events import SHARED_CONTROL as SHARED_CONTROL
 from dokimos.core.report._events import Assessment as Assessment
 from dokimos.core.report._events import Batch as Batch
@@ -23,6 +24,7 @@ from dokimos.core.report._events import Decision as Decision
 from dokimos.core.report._events import Deployment as Deployment
 from dokimos.core.report._events import GeneralQA as GeneralQA
 from dokimos.core.report._events import Input as Input
+from dokimos.core.report._events import Intent as Intent
 from dokimos.core.report._events import Intermittent as Intermittent
 from dokimos.core.report._events import Live as Live
 from dokimos.core.report._events import Marker as Marker
@@ -35,6 +37,7 @@ from dokimos.core.report._evidence import RunEvidence as RunEvidence
 from dokimos.core.report._evidence import load_run as load_run
 from dokimos.core.report._input import REPORT_FIELDS as REPORT_FIELDS
 from dokimos.core.report._input import decode_record as decode_record
+from dokimos.core.report._journal import check_start as check_start
 from dokimos.core.report._journal import finish_run as finish_run
 from dokimos.core.report._journal import read_report as read_report
 from dokimos.core.report._journal import record_event as record_event

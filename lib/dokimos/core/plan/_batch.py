@@ -1,0 +1,204 @@
+"""Choose the next Test Cases to run and say what the choice leaves out."""
+
+from collections import Counter
+from collections.abc import Iterable, Iterator
+from typing import Literal
+
+import msgspec
+
+from dokimos.core import SettingsError
+from dokimos.core.plan._model import CoverageLedger, LedgerGap, PlannedCase, Record, links, settle
+from dokimos.core.report import Case, Start, check_start
+
+type Mode = Literal["smoke", "regression", "comprehensive"]
+_SIZES: dict[Mode, int] = {"smoke": 7, "regression": 20, "comprehensive": 20}
+_LOWEST: dict[Mode, str] = {"smoke": "P1", "regression": "P2", "comprehensive": "P3"}
+_OPEN = frozenset({"partial", "uncovered", "deferred", "blocked", "needs_confirmation", "unknown"})
+
+
+class BatchRequest(Record, frozen=True):
+    """What to run next. `cases` names an exact selection. A `size` of 0 uses the mode's default."""
+
+    mode: Mode = "regression"
+    size: int = 0
+    next_batch: bool = False
+    cases: tuple[str, ...] = ()
+    command: Literal["run", "test"] = "run"
+
+
+class BatchSelection(msgspec.Struct, frozen=True):
+    """The start to record, and the ledger that remembers what this batch deferred."""
+
+    start: Start
+    ledger: CoverageLedger
+    selected: tuple[str, ...]
+    deferred: dict[str, str]
+
+
+def start_case(ledger: CoverageLedger, case: PlannedCase) -> Case:
+    """The case as a Run Report declares it, under the ticket claims it checks or its own expected result."""
+    claims = [r.text for r in ledger.obligations if r.origin == "jira" and r.id in case.obligation_ids]
+    rule = [case.expected] if case.status == "PLANNED" else []
+    return Case(
+        case.id,
+        case.intent,
+        list(dict.fromkeys(claims or rule)),
+        list(case.pages),
+        list(case.prerequisites),
+        case.transition,
+        case.protected,
+        case.shared,
+        case.dependencies,
+        case.fix_components,
+    )
+
+
+def _ranked(ledger: CoverageLedger) -> list[PlannedCase]:
+    """Most critical first. Within a priority, cases that Existing Tests already cover come last."""
+    automated = {row.id for row in ledger.obligations if row.disposition == "automated"}
+    return sorted(ledger.cases, key=lambda case: (case.priority, automated.issuperset(case.obligation_ids)))
+
+
+def _named(ledger: CoverageLedger, request: BatchRequest) -> list[str]:
+    if request.next_batch or not set(request.cases) <= {case.id for case in ledger.cases}:
+        raise SettingsError("Name only cases from this plan in --cases, without --next-batch.")
+    if len(set(request.cases)) != len(request.cases):
+        raise SettingsError("Name each case once in --cases.")
+    return list(request.cases)
+
+
+def _next(ledger: CoverageLedger, request: BatchRequest, completed: frozenset[str]) -> list[str]:
+    ready = [case for case in _ranked(ledger) if case.status != "BLOCKED"]
+    if request.next_batch:
+        ready = [case for case in ready if case.id not in completed]
+    in_mode = [case for case in ready if case.priority <= _LOWEST[request.mode]]
+    if not in_mode:
+        if ready:
+            raise SettingsError(f"No {request.mode} case is left. Use --mode comprehensive for the others.")
+        raise SettingsError("No case is left to run. Each is BLOCKED or already has a PASS or FAIL.")
+    critical = sum(case.priority == "P0" for case in in_mode) if request.mode == "smoke" else 0
+    size = request.size or max(_SIZES[request.mode], critical)
+    return [case.id for case in in_mode[:size]]
+
+
+def _chosen(ledger: CoverageLedger, request: BatchRequest, completed: frozenset[str]) -> list[str]:
+    if not ledger.final:
+        raise SettingsError('This plan is not finished. Save it with "final":true first.')
+    if not 0 <= request.size <= 1_000:
+        raise SettingsError("Use a --batch-size from 1 to 1000.")
+    if request.cases:
+        return _named(ledger, request)
+    chosen = _next(ledger, request, completed)
+    if request.command == "test":
+        chosen += [case.id for case in ledger.cases if case.status == "BLOCKED"]
+    return chosen
+
+
+def _left_out(case: PlannedCase, request: BatchRequest) -> str:
+    if request.cases:
+        return "not in the requested cases"
+    if case.priority > _LOWEST[request.mode]:
+        return f"below the {request.mode} priorities"
+    return "over the batch size"
+
+
+def _open_rows(ledger: CoverageLedger) -> Iterator[LedgerGap]:
+    """Every row that no Test Case decides. Mapped rules are leads, so they share one advisory."""
+    linked = links(ledger.cases)
+    mapped = Counter[str]()
+    for row in ledger.obligations:
+        if row.disposition not in _OPEN or row.id in linked and row.disposition != "partial":
+            continue
+        if row.origin == "map" and row.id not in linked:
+            mapped[row.disposition] += 1
+        else:
+            yield LedgerGap(f"{row.id} {row.disposition}: {row.reason or row.text}")
+    if mapped:
+        counts = ", ".join(f"{count} {name}" for name, count in sorted(mapped.items()))
+        yield LedgerGap(f"Source Map rules and suggested values without a Test Case: {counts}.", "lead")
+
+
+def _gaps(ledger: CoverageLedger, chosen: set[str], deferred: dict[str, str]) -> list[LedgerGap]:
+    grouped: dict[str, list[str]] = {}
+    priority = {case.id: case.priority for case in ledger.cases}
+    for key, reason in deferred.items():
+        grouped.setdefault(reason, []).append(f"{key} {priority[key]}")
+    blocked = (case for case in ledger.cases if case.status == "BLOCKED" and case.id not in chosen)
+    found = [
+        *ledger.gaps,
+        *(LedgerGap(f"Deferred, {reason}: {', '.join(names)}") for reason, names in grouped.items()),
+        *(LedgerGap(f"{case.id} is BLOCKED: {case.reason}") for case in blocked),
+        *_open_rows(ledger),
+    ]
+    return list({gap.text: gap for gap in found}.values())
+
+
+def _questions(cases: Iterable[PlannedCase]) -> Iterator[str]:
+    for case in cases:
+        if case.intent == "UNCONFIRMED":
+            yield f"{case.id}: What is the goal of this case?"
+        if case.status == "UNCONFIRMED":
+            yield f"{case.id}: Is this the expected result? {case.expected} (basis: {case.source})"
+
+
+def _start(ledger: CoverageLedger, request: BatchRequest, chosen: list[str], gaps: list[LedgerGap]) -> Start:
+    every = {case.id: case for case in ledger.cases}
+    shown = [every[key] for key in chosen]
+    if request.command == "run":
+        shown += [case for key, case in every.items() if key not in chosen]
+    cases = [start_case(ledger, case) for case in shown]
+    claims = [row for row in ledger.obligations if row.origin == "jira" and request.command == "test"]
+    criteria = [row.text for row in claims] + [text for case in cases for text in case.criteria]
+    pages = [row.page for row in claims if row.page] + [page for case in cases for page in case.pages]
+    excluded = [r for r in ledger.obligations if r.disposition == "excluded" and r.origin != "map"]
+    return Start(
+        request.command,
+        ledger.ticket,
+        list(dict.fromkeys(criteria)),
+        list(dict.fromkeys(pages)),
+        cases,
+        chosen,
+        gaps=[gap.text for gap in gaps],
+        questions=list(_questions(every[key] for key in chosen)),
+        exclusions=[f"{row.id} {row.text} — {row.reason}" for row in excluded],
+        advisories={f"g{i}": gap.advisory for i, gap in enumerate(gaps, 1) if gap.advisory},
+    )
+
+
+def _selected_only(start: Start) -> Start:
+    cases = [case for case in start.cases if case.id in start.selected]
+    return msgspec.structs.replace(
+        start,
+        cases=cases,
+        criteria=list(dict.fromkeys(text for case in cases for text in case.criteria)),
+        pages=list(dict.fromkeys(page for case in cases for page in case.pages)),
+    )
+
+
+def _checked(start: Start) -> Start:
+    """Leave out the rows of unselected cases when they do not fit. Their gaps still name them."""
+    try:
+        check_start(start)
+    except SettingsError:
+        start = _selected_only(start) if start.command == "run" else start
+        try:
+            check_start(start)
+        except SettingsError as exc:
+            raise SettingsError(f"{exc} A smaller --batch-size can help.") from None
+    return start
+
+
+def select_batch(
+    ledger: CoverageLedger, request: BatchRequest, *, completed: frozenset[str] = frozenset()
+) -> BatchSelection:
+    """Pick the cases to run now. `completed` holds those with a live PASS or FAIL.
+
+    The start grants no approval. Each case that waits is deferred in the returned ledger and named in a Gap.
+    """
+    chosen = _chosen(ledger, request, completed)
+    waiting = (c for c in _ranked(ledger) if c.status != "BLOCKED" and c.id not in {*chosen, *completed})
+    deferred = {case.id: _left_out(case, request) for case in waiting}
+    cases = tuple(msgspec.structs.replace(c, deferred=deferred.get(c.id, "")) for c in ledger.cases)
+    ledger = settle(ledger, cases)
+    start = _checked(_start(ledger, request, chosen, _gaps(ledger, set(chosen), deferred)))
+    return BatchSelection(start, ledger, tuple(chosen), deferred)
