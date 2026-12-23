@@ -8,7 +8,7 @@ from itertools import chain
 import msgspec
 
 from dokimos.core.config import WorkspaceConfig
-from dokimos.core.models import REDIRECTS, Effect
+from dokimos.core.models import Effect
 from dokimos.core.obligations import (
     ExistingTest,
     InventoryLimits,
@@ -55,14 +55,18 @@ class _Reach:
         for order, (root, route) in enumerate(scope.pages.items()):
             for node, path in _base.paths_from(scope.graph, {root}).items():
                 near[node][route] = min(near[node].get(route, (len(path), order)), (len(path), order))
+        for node, item, _ in scope.code():
+            if (route := scope.guarded_page(item)) in scope.pages.values():
+                near[node][route] = (0, -1)
         self._near = {node: sorted((rank, r) for r, rank in found.items()) for node, found in near.items()}
 
     def routes(self, nodes: Sequence[int]) -> tuple[str, ...]:
         near = sorted(chain.from_iterable(self._near.get(node, ()) for node in nodes))
         return tuple(dict.fromkeys(route for _, route in near))
 
-    def hops(self, nodes: Sequence[int]) -> int:
-        return min((self._near[node][0][0][0] for node in nodes if node in self._near), default=_UNREACHED)
+    def rank(self, nodes: Sequence[int]) -> tuple[int, int]:
+        """How far the nearest Page is, then how well that Page matched the request."""
+        return min((self._near[node][0][0] for node in nodes if node in self._near), default=(_UNREACHED, 0))
 
 
 def _declared(scope: Scope, claims: Sequence[tuple[Entry, str]]) -> _Found:
@@ -97,8 +101,7 @@ def _behavior(scope: Scope) -> _Found:
     known = {(item.source, item.name) for _, item, _ in scope.code() if item.kind in CONDITIONS}
     for node, item, effects in sorted(scope.code(), key=lambda found: (found[1].source, found[1].line)):
         if item.kind in CONDITIONS:
-            gate = item.kind == "flag" or scope.gated(item.name)
-            kind: Kind = "prerequisite" if gate else "condition"
+            kind: Kind = "prerequisite" if scope.required(node) else "condition"
             meaning = f"{item.kind} {item.name}"
             yield node, obligation(kind, item.source, meaning, scope.label(item), source=item.anchor())
         moves = [e for e in effects if e.action == "transition"]
@@ -123,11 +126,10 @@ def _effect(scope: Scope, node: int, item: Definition, effect: Effect) -> Obliga
         kind = "effect"
     elif effect.action in _SHOWS:
         kind = "display"
-    elif effect.action == "reads" and effect.setting_key:
+    elif scope.required(node, effect):
         kind = "prerequisite"
     elif effect.when and effect.action in {"event", "renders"}:
-        redirect = effect.action == "renders" and effect.subject in REDIRECTS
-        kind = "prerequisite" if redirect or scope.gated(effect.when) else "condition"
+        kind = "condition"
     else:
         return None
     owner = shown(item.name)
@@ -181,13 +183,18 @@ class _Pages:
 
 
 def _placed(scope: Scope, reach: _Reach, found: list[tuple[int, Obligation]]) -> list[tuple[str, Obligation]]:
-    """Give each Obligation its nearest Page and note the others, those closest to a Page first."""
+    """Give each Obligation its nearest Page and note the others.
+
+    What a control shows or allows comes first, then whatever is closest to a Page.
+    """
     repeats: dict[tuple[str, str], list[int]] = defaultdict(list)
     for node, item in found:
         repeats[item.id, item.digest].append(node)
     named = distinct((repeats[item.id, item.digest], item) for _, item in found)
     placed = []
-    for nodes, item in sorted(named, key=lambda pair: reach.hops(pair[0])):
+    for nodes, item in sorted(
+        named, key=lambda pair: (not scope.control_state(pair[0]), reach.rank(pair[0]))
+    ):
         home, *also = reach.routes(nodes) or ("",)
         placed.append((home, msgspec.structs.replace(item, also=tuple(also))))
     return placed

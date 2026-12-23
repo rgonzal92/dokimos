@@ -22,6 +22,13 @@ _STOP_KINDS = frozenset(
     "arrow_function function_expression function_declaration method_definition "
     "generator_function generator_function_declaration class_declaration".split()
 )
+_FORKS = frozenset("if_statement ternary_expression switch_statement try_statement".split())
+_REFUSAL = re.compile(
+    r"(?:\w+\.)*(?:redirect|permanentRedirect|notFound|forbidden|unauthorized)\("
+    r"|(?:\w+\.)*(?:writeHead|status|sendStatus|sendError)\(\s*[45]\d\d\b"
+    r"|(?:new (?:Next)?Response|(?:Next)?Response\.json)\(.*\bstatus:\s*[45]\d\d\b",
+    re.S,
+)
 _EXIT_CONTAINERS = frozenset(
     "statement_block if_statement else_clause switch_statement switch_body "
     "switch_case switch_default try_statement catch_clause finally_clause "
@@ -152,6 +159,27 @@ def single_guards(symbols: list[Symbol]) -> list[Symbol]:
         else:
             kept.append(item)
     return kept
+
+
+def refusal(node: SgNode) -> str:
+    """Whether an `if` itself answers with a refusal or sends the user elsewhere, as a guard's reason.
+
+    An `if` nested in its branch answers for its own condition, not for this one.
+    """
+    branch = node.field("consequence") if node.kind() == "if_statement" else None
+    waiting = [branch] if branch else []
+    while waiting:
+        step = waiting.pop()
+        kind = step.kind()
+        if kind in {"jsx_opening_element", "jsx_self_closing_element"}:
+            name = step.field("name")
+            if name and name.text() in REDIRECTS:
+                return "refuses"
+        elif kind in {"call_expression", "new_expression"} and _REFUSAL.match(step.text()):
+            return "refuses"
+        if kind not in _STOP_KINDS and kind not in _FORKS:
+            waiting += step.children()
+    return ""
 
 
 def direct_exit(node: SgNode) -> bool:

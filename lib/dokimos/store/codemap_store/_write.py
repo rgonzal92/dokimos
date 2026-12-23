@@ -35,6 +35,7 @@ _FULL_CLEAR_SQL = (
 def _merge(first: Symbol, item: Symbol) -> None:
     """Fold a repeated declaration into the first, marked ambiguous."""
     first.ambiguous = True
+    first.reason = first.reason or item.reason
     first.effects.extend(item.effects)
     first.refs.extend(item.refs)
     first.rules.extend(item.rules)

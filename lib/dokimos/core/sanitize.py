@@ -31,7 +31,7 @@ _SHOWN = re.compile(r"[\w.:#/-]{1,180}")
 LONG_NUM = re.compile(r"\d{6,}|[0-9a-fA-F]{16,}")
 _READABLE = re.compile(r"[\w .?!,()/&|<>=\"\[\]-]{1,520}")
 _CLOCK = re.compile(r"(?<![\w.:\]-])(?:[01]?\d|2[0-3]):[0-5]\d(?![\w.:-])")
-_QUOTED = re.compile(r""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`]*`""")
+QUOTED = re.compile(r""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`]*`""")
 # A quoted value shows only when it names a role, permission or state: it reads like an
 # identifier and sits beside one of these fields or inside a permission call.
 _LITERAL = re.compile(r"[A-Za-z][\w.-]{0,39}|")
@@ -88,7 +88,7 @@ def private(text: str) -> bool:
 
 def access_check(condition: str, helpers: tuple[str, ...] = ()) -> bool:
     """Whether a saved condition checks a role or permission, or calls a configured permission helper."""
-    calls = _CALL.findall(_QUOTED.sub("", condition)) if helpers else ()
+    calls = _CALL.findall(QUOTED.sub("", condition)) if helpers else ()
     return bool(_ACCESS_CHECK.search(condition)) or any(fnmatchcase(c, h) for c in calls for h in helpers)
 
 
@@ -189,7 +189,7 @@ def describe_rule(field: str, kind: str, value: str) -> str:
     if kind in {"pattern", "regex"}:
         plain = value.removeprefix("@").strip('"') if value.endswith('"') else value
         return f"{_field(field)} {kind} {_pattern(field, plain)}"
-    value = _QUOTED.sub(lambda match: _quoted(match, kind == "authorize"), value)
+    value = QUOTED.sub(lambda match: _quoted(match, kind == "authorize"), value)
     if kind == "guard":
         # A TypeScript `if` condition is saved with the parentheses that wrap all of it.
         # Other saved conditions, such as `blocks if ...`, read as a whole sentence.
