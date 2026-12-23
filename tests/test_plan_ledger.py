@@ -371,13 +371,15 @@ def test_only_the_users_answer_confirms_a_suggestion() -> None:
     goal = apply_confirm(ledger, (Confirmation("C2", "yes, a check", intent="CHECK BEHAVIOR"),))
     assert (goal.cases[1].status, goal.cases[1].expected) == ("UNCONFIRMED", "C2 is shown")
     both = apply_confirm(goal, (Confirmation("C2", "it shows 9", expected="9 is shown"),))
+    repeated = Confirmation("C2", "it shows 9", expected="9 is shown", intent="CHECK BEHAVIOR")
+    assert apply_confirm(goal, (repeated,)) == both
     changed = both.cases[1]
     assert (changed.status, changed.expected) == ("PLANNED", "9 is shown") and "it shows 9" in changed.source
     assert rows(both)["R2"].disposition == "covered"
     assert (both.cases[0], both.gaps, len(both.cases)) == (ledger.cases[0], ledger.gaps, 2)
     for answer, problem in (
-        (Confirmation("C1", "ok", expected="other"), "not UNCONFIRMED"),
-        (Confirmation("C1", "ok", intent="REPRODUCE"), "not UNCONFIRMED"),
+        (Confirmation("C1", "ok", expected="other"), r"\[0\].expected changes a value"),
+        (Confirmation("C1", "ok", intent="REPRODUCE"), r"\[0\].intent changes a value"),
         (Confirmation("C9", "ok", expected="new row"), "not a case"),
         (Confirmation("C2", "", expected="no answer"), "answer"),
     ):

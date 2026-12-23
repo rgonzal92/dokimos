@@ -41,19 +41,35 @@ nothing. Apply all stop rules first, including Execution faults in the report gu
   expectation once with fresh checks or waits. Never change the expected
   values or dismiss a possible defect. If unclear, stop for investigation.
 
-For each of these errors, preserve the failed Attempt as BLOCKED. Record the fault
-and its basis. With verified continuity take one fresh Snapshot on an open
-page. Recheck sign-in, Agency, route, record and frame. Keep the same case
-and record alias, increase `attempt` in a new decision and request a new
+For each of these errors, preserve the failed Attempt as BLOCKED. Record the
+fault and its basis, with the category from Execution faults in the report
+guide. With verified continuity take one fresh Snapshot on an open page.
+Recheck sign-in, Agency, route, record and frame. Keep the same case and
+record alias, increase `attempt` in a new decision and request a new
 single-use batch ID. For targeting errors, correct the scope or Snapshot ID
 once. Keep the assertion unchanged. After `preflight`, Attempt 2 may act
 directly once Prerequisites hold. After `read_interrupted`, `auth_navigation`,
 `auth_read`, `wait_timeout`, `cropped` or `partial_check_failed`, use only
 permitted read-only steps until successful. A write there is refused with
 `read-only Attempt`. The same batch still accepts a permitted read. **End that
-Attempt before acting.** For example, after a `wait_timeout` in Attempt 1 and a
-successful read in Attempt 2, verify Prerequisites and record a new authorized
-decision for Attempt 3. For a transition, capture the starting state again in
-the acting Attempt using checks or waits before navigating. Keep both images in
-that Attempt. If the trigger may already have run, stop. Never bypass a locked
-record or replay uncertain actions.
+Attempt before acting.** For example, after a `wait_timeout` in Attempt 1 and
+a successful read in Attempt 2, verify Prerequisites and record a new
+authorized decision for Attempt 3. For a transition, capture the starting
+state again in the acting Attempt using checks or waits before navigating.
+Keep both images in that Attempt. If the trigger may already have run, stop.
+Never bypass a locked record or replay uncertain actions.
+
+## Refused batches
+
+A refusal that says `No step of this call ran` adds no observation and changes
+no lock. Follow its reason:
+
+- The batch already started: an earlier call may have acted. Treat that action
+  as uncertain. Never replay it or call it `independent`.
+- Another command is using the report: wait, then send the same batch. Record
+  no fault.
+- An action already ran under another `batch.revision`: never repeat it. If the
+  application did not change, copy the earlier revision exactly for any other
+  authorized step. An assessed case stays read-only. Never reword a revision
+  between Attempts. The refusal needs no fault.
+- The Dokimos build differs: stop and reconnect through /dokimos:setup.

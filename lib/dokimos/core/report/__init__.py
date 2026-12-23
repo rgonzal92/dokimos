@@ -37,6 +37,7 @@ from dokimos.core.report._evidence import RunEvidence as RunEvidence
 from dokimos.core.report._evidence import load_run as load_run
 from dokimos.core.report._input import REPORT_FIELDS as REPORT_FIELDS
 from dokimos.core.report._input import decode_record as decode_record
+from dokimos.core.report._input import expected_value as expected_value
 from dokimos.core.report._journal import check_start as check_start
 from dokimos.core.report._journal import finish_run as finish_run
 from dokimos.core.report._journal import read_report as read_report

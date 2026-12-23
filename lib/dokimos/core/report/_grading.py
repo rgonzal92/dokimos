@@ -4,6 +4,7 @@ from itertools import groupby
 
 import msgspec
 
+from dokimos.core import SettingsError
 from dokimos.core.report import _intermittent
 from dokimos.core.report._correction import CaseEvidence, verifies_fix
 from dokimos.core.report._deployment import Attempt, permits, retained, timelines
@@ -62,10 +63,20 @@ def prevent_replay(events: list[Event], event: Began) -> None:
             changed = True
         if isinstance(e, Began) and (changed or e.binding.revision != batch.revision):
             if e.binding.case == batch.case and e.binding.batch in assessed:
-                raise ValueError
+                raise SettingsError(
+                    "This case was assessed under another batch.revision or deployment. "
+                    "Never repeat its action. Use only read-only steps."
+                )
             related = e.binding.case == batch.case or e.binding.record == batch.record
             if related and set(e.ops) - READ_ONLY and e.binding.batch not in unsent:
-                raise ValueError
+                raise SettingsError(
+                    "An action already ran for this case or record before the recorded deployment. "
+                    "Never repeat it. Use only read-only steps."
+                    if changed
+                    else "An action already ran for this case or record under another batch.revision. "
+                    "Never repeat it. If the application did not change, copy the earlier batch.revision "
+                    "exactly in a new Attempt for any other step. Otherwise use only read-only steps."
+                )
 
 
 def current_revision(start: Start, events: list[Event]) -> str:

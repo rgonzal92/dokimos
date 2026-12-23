@@ -193,11 +193,16 @@ def run_lock(env: ReportEnv = DEFAULT_ENV) -> Iterator[Path]:
 
 
 def _supply(run: str, event: Input, env: ReportEnv) -> None:
-    """Fill in the fields that Dokimos records itself."""
+    """Fill in the fields that Dokimos records itself.
+
+    Checks here apply to new records only, so older journals stay readable.
+    """
     if isinstance(event, Assessment) and event.confirmation:
         if event.confirmation.build:
             raise SettingsError("Omit assessment.confirmation.build. Dokimos records the running build.")
         event.confirmation.build = env.build()
+    if isinstance(event, Decision) and event.revision:
+        check_id(event.revision, "decision.revision")
     if isinstance(event, Batch):
         for field in BATCH_SUPPLIED:
             if getattr(event, field):

@@ -20,8 +20,13 @@ class Confirmation(Record, frozen=True):
 def _confirmed(case: PlannedCase, answer: Confirmation, label: str) -> PlannedCase:
     if not answer.source or not (answer.expected or answer.intent):
         raise SettingsError(f"Supply the user's answer as source with an expected or intent in {label}.")
-    if answer.expected and case.status != "UNCONFIRMED" or answer.intent and case.intent != "UNCONFIRMED":
-        raise SettingsError(f"{label} changes a value that is not UNCONFIRMED. Nothing was saved.")
+    changed = ""
+    if answer.expected and case.status != "UNCONFIRMED":
+        changed = "expected"
+    elif answer.intent and case.intent not in ("UNCONFIRMED", answer.intent):
+        changed = "intent"
+    if changed:
+        raise SettingsError(f"{label}.{changed} changes a value that is not UNCONFIRMED. Nothing was saved.")
     if answer.intent:
         case = msgspec.structs.replace(case, intent=answer.intent)
     if not answer.expected:

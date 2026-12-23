@@ -1,6 +1,7 @@
 """Run browser batches through an in-process attempt runner, without a browser."""
 
 import asyncio
+import fcntl
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -61,7 +62,7 @@ type Reply = AttemptOutcome | Callable[[AttemptRequest], AttemptOutcome]
 
 class Workspace:
     def __init__(self, root: Path) -> None:
-        (root / ".dokimos").mkdir(mode=0o700)
+        (root / ".dokimos").mkdir(mode=0o700, parents=True)
         self.clock = 0
         self.config = WorkspaceConfig(App(SITE))
         self.off_loop: list[bool] = []
@@ -104,7 +105,9 @@ class Workspace:
         self.record(kind="decision", **(fields | extra))
 
     def issue(self, **extra: object) -> str:
-        return self.record(kind="batch", case="C0", attempt=1, revision="abc", record="item1", **extra)
+        return self.record(
+            **(dict(kind="batch", case="C0", attempt=1, revision="abc", record="item1") | extra)
+        )
 
     def sampled(self, **plan: object) -> str:
         self.start(intent="REPRODUCE")
@@ -389,8 +392,140 @@ async def test_only_a_write_that_may_have_run_blocks_a_write_on_a_new_revision(
         assert (await work.act(Act([click], token), reply()))[0].result
         assert work.errors() == ["preflight", None, None]
     else:
-        with pytest.raises(ValueError, match="Invalid batch"):
+        with pytest.raises(ValueError, match="No step of this call ran. An action already ran") as caught:
             await work.act(Act([click], token), reply())
+        assert "copy the earlier batch.revision exactly" in str(caught.value)
+        work.decide(attempt=4)
+        token = work.record(kind="batch", case="C0", attempt=4, revision="abc", record="item1")
+        assert (await work.act(Act([click], token), reply()))[0].result
+
+
+async def test_a_refused_batch_says_why_and_never_starts(work: Workspace) -> None:
+    async def refuse(token: str, reason: str, step: Step = CHECK) -> None:
+        with pytest.raises(ValueError, match="No step of this call ran") as caught:
+            await work.act(Act([step], token), lambda _: pytest.fail("started"))
+        assert reason in str(caught.value) and str(work.env.workspace) not in str(caught.value)
+
+    work.start()
+    work.decide()
+    token = work.issue()
+    with (work.env.runs / RUN / "report.jsonl").open("rb") as reader:
+        fcntl.flock(reader, fcntl.LOCK_SH)
+        await refuse(token, "send the same batch")
+    env, work.env = work.env, msgspec.structs.replace(work.env, build=lambda: "build2")
+    await refuse(token, "Stop and reconnect")
+    work.env = env
+    finish_run(RUN, env=work.env)
+    await refuse(token, "run is finished")
+    work.decide(attempt=2)
+    await refuse(token, "not the run's latest entry")
+    token = work.record(kind="batch", case="C0", attempt=2, revision="abc", record="item1")
+    assert (await work.act(Act([CHECK], token), reply()))[0].result
+    await refuse(token, "already started")
+    assert work.errors() == [None]
+
+
+@pytest.mark.parametrize(
+    ("error", "shown"),
+    [(ValueError("private"), "steps do not match"), (PermissionError("private"), "Stop. Never replay")],
+)
+async def test_an_internal_error_before_the_start_stays_private(
+    work: Workspace, error: Exception, shown: str
+) -> None:
+    def fail() -> str:
+        raise error
+
+    work.start()
+    work.decide()
+    token = work.issue()
+    work.env = msgspec.structs.replace(work.env, build=fail)
+    with pytest.raises(ValueError, match=shown) as caught:
+        await work.act(Act([CHECK], token), reply())
+    assert "private" not in str(caught.value)
+    assert ("No step" in str(caught.value)) == isinstance(error, ValueError)
+
+
+@pytest.mark.parametrize("assessed", [True, False])
+async def test_an_action_is_never_repeated_under_a_reworded_revision(work: Workspace, assessed: bool) -> None:
+    click = Step("click", "css:#save")
+    work.start()
+    work.decide()
+    token = work.issue()
+    await work.act(Act([click, CHECK], token, screenshot=True), reply(done=2))
+    if assessed:
+        result = dict(actual="Rule 0", conclusion="match", decisive=True)
+        work.record(kind="assessment", case="C0", attempt=1, batch=token, **result)
+    work.decide(attempt=2, revision="abc-2")
+    again = work.record(kind="batch", case="C0", attempt=2, revision="abc-2", record="item1")
+    with pytest.raises(ValueError, match="Never repeat") as caught:
+        await work.act(Act([click], again), reply())
+    assert ("copy the earlier" in str(caught.value)) != assessed
+
+
+async def test_a_page_and_a_run_stop_say_what_they_block(work: Workspace) -> None:
+    work.start(cases=5)
+    shared = dict(kind="fault", attempt=1, cause="list", basis="No list", independent_evidence="Old selector")
+    for case in ("C0", "C1", "C2"):
+        work.decide(case=case)
+        work.record(**shared, case=case, category="automation")
+    for refused in (lambda: work.decide(case="C3"), lambda: work.issue(case="C2")):
+        with pytest.raises(SettingsError, match="block this case's Page"):
+            refused()
+    work = Workspace(work.env.workspace / "other")
+    work.start(cases=2)
+    work.decide()
+    work.record(**shared, case="C0", category="safety")
+    with pytest.raises(SettingsError, match="stop of the whole run"):
+        work.decide(case="C1")
+
+
+@pytest.mark.parametrize("error", [ValueError("private"), SettingsError("private"), OSError("private")])
+async def test_an_error_after_the_start_never_claims_that_nothing_ran(
+    work: Workspace, error: Exception
+) -> None:
+    def fail(_: AttemptRequest) -> AttemptOutcome:
+        raise error
+
+    work.start()
+    work.decide()
+    with pytest.raises(ValueError, match="Stop. Never replay") as caught:
+        await work.act(Act([Step("click", "css:#save")], work.issue()), fail)
+    assert "No step" not in str(caught.value) and "private" not in str(caught.value)
+    work.decide(attempt=2)
+    with pytest.raises(SettingsError, match="Record locked"):
+        work.record(kind="batch", case="C0", attempt=2, revision="abc", record="item1")
+
+
+@pytest.mark.parametrize("faults", [[], ["independent"], ["unknown", "independent"], ["unknown"]])
+async def test_only_an_unknown_fault_keeps_a_refused_case_blocked(work: Workspace, faults: list[str]) -> None:
+    work.start(cases=2)
+    work.decide()
+    refused = reply("Refused", done=0, failure=AttemptFailure.PREFLIGHT)
+    await work.act(Act([Step("click", "css:#save")], work.issue()), refused)
+    for category in faults:
+        work.record(kind="fault", case="C0", attempt=1, category=category, cause="ref", basis="Refused")
+    if faults:
+        blocked = faults == ["unknown"]
+        with pytest.raises(SettingsError, match="blocks this case" if blocked else "Record a new decision"):
+            work.issue()
+    if faults == ["unknown"]:
+        with pytest.raises(SettingsError, match="blocks this case .* Other cases may continue"):
+            work.decide(attempt=2)
+    else:
+        work.decide(attempt=2)
+        work.record(kind="batch", case="C0", attempt=2, revision="abc", record="item1")
+    work.decide(case="C1", expected="Rule 1")
+
+
+async def test_a_decision_revision_is_checked_only_when_recorded(work: Workspace) -> None:
+    work.start()
+    with pytest.raises(SettingsError, match="Invalid decision.revision"):
+        work.decide(revision="build 1 2")
+    work.decide(revision="")
+    work.decide(attempt=2, revision="old-text")
+    saved = work.env.runs / RUN / "report.jsonl"
+    saved.write_text(saved.read_text().replace("old-text", "old text"))
+    assert not read_report(RUN, env=work.env).interrupted
 
 
 @pytest.mark.parametrize("rule", ["Current", "Suggestion", "Prerequisite"])
@@ -530,6 +665,8 @@ async def test_grouped_checks_must_match_their_saved_digests(work: Workspace, ch
         await work.act(cmd, reply())
     with pytest.raises(ValueError, match="Invalid batch"):
         await work.act(msgspec.structs.replace(cmd, steps=cmd.steps[:2]), reply())
+    with pytest.raises(ValueError, match="not the run's latest entry"):
+        await work.act(msgspec.structs.replace(cmd, run_id="b.0000000000ff.trial"), reply())
     assert work.errors() == [] and "Uncertain action" not in read_report(RUN, env=work.env).text
 
 

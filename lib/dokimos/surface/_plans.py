@@ -112,13 +112,18 @@ def _decode[T](raw: str, kind: type[T]) -> T:
     """Read the agent's JSON. An error names the position and our own fields, never the input."""
     import msgspec
 
+    from dokimos.core.report import expected_value
+
     try:
         return msgspec.json.decode(raw, type=kind)
     except msgspec.ValidationError as exc:
         message, _, path = str(exc).partition(" - at `$")
         place = path.rstrip("`").lstrip(".") or "the JSON"
         missing = re.fullmatch(r"Object missing required field `(\w+)`", message)
-        hint = f"Supply {missing[1]}" if missing else "Use only the documented fields and values"
+        if message.startswith("Object contains unknown field"):
+            hint = "Use only the documented fields"
+        else:
+            hint = f"Supply {missing[1] if missing else expected_value(kind, path)}"
         raise SettingsError(f"Invalid --record at {place}. {hint}. See skills/run/ledger.md.") from None
     except msgspec.MsgspecError:
         raise SettingsError("Invalid --record. Supply one valid JSON value.") from None

@@ -16,7 +16,7 @@ from dokimos.core.report._events import (
     Rollout,
     Start,
 )
-from dokimos.core.report._grading import READ_ONLY, for_case, refused
+from dokimos.core.report._grading import READ_ONLY, case_id, for_case, refused
 from dokimos.core.report._preparation import (
     authorize,
     changes,
@@ -101,8 +101,8 @@ def validate_start(events: list[Event], event: Start) -> None:
     if events:
         raise SettingsError("A run can have only one start. Read the existing report.")
     ids = unique([c.id for c in event.cases], "start.cases[].id")
-    for case_id in ids:
-        check_id(case_id, "start.cases[].id")
+    for declared in ids:
+        check_id(declared, "start.cases[].id")
     selected = unique(event.selected, "start.selected")
     if not selected or not selected <= ids:
         raise SettingsError("start.selected must contain one or more declared case IDs.")
@@ -182,19 +182,27 @@ def _fault_limits(start: Start, events: list[Event]) -> tuple[bool, set[str], se
     return False, blocked_cases, blocked_pages
 
 
-def _fault_stop(start: Start, events: list[Event], next_event: Event) -> bool:
+def _fault_stop(start: Start, events: list[Event], next_event: Event) -> str:
+    """Say what a recorded fault blocks. Empty means that the event may follow."""
     whole, blocked_cases, blocked_pages = _fault_limits(start, events)
     if whole:
-        return True
+        return "The recorded fault.category requires a stop of the whole run."
     if isinstance(next_event, (Review, Rollout)):
-        return False
-    if isinstance(events[-1], Fault) and not isinstance(next_event, Decision):
-        return True
+        return ""
+    blocked = ""
+    case = next((c for c in start.cases if c.id == case_id(next_event)), None)
+    if case and case.id in blocked_cases:
+        blocked = (
+            "An unknown fault blocks this case for the rest of the run. Other cases may continue. "
+            "Only its active Attempt can still be reclassified, with evidence."
+        )
+    elif case and not blocked_pages.isdisjoint(tuple(case.pages) or ("",)):
+        blocked = "Repeated automation faults block this case's Page. Cases on other Pages may continue."
     if isinstance(next_event, Decision):
-        case = next(c for c in start.cases if c.id == next_event.case)
-        pages = tuple(case.pages) or ("",)
-        return next_event.case in blocked_cases or not blocked_pages.isdisjoint(pages)
-    return False
+        return blocked
+    if isinstance(events[-1], Fault):
+        return blocked or "The last entry is a fault. Record a new decision with a higher attempt first."
+    return ""
 
 
 def check_stop(start: Start, events: list[Event], event: Event) -> None:
@@ -211,10 +219,8 @@ def check_stop(start: Start, events: list[Event], event: Event) -> None:
         if isinstance(last, Fault) and last.category != "unknown":
             raise SettingsError("Fault already classified. Follow the stop rule.")
         return
-    if _fault_stop(start, events, event):
-        raise SettingsError(
-            "The last fault.category requires a stop. Follow the recovery guide. Do not replay."
-        )
+    if stop := _fault_stop(start, events, event):
+        raise SettingsError(f"{stop} Follow the recovery guide. Do not replay.")
     if isinstance(event, Batch):
         validate_batch(events, event)
 

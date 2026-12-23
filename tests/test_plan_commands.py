@@ -485,6 +485,28 @@ def test_bad_input_is_explained_without_repeating_it(capsys: pytest.CaptureFixtu
     assert "name" in plans(capsys, "seed", "/checkout", "--name", "../x", code=1)
 
 
+@pytest.mark.parametrize(
+    ("change", "hint"),
+    [
+        ({"transition": "hunter2"}, "at cases[0].transition. Supply true or false."),
+        ({"pages": "hunter2"}, "at cases[0].pages. Supply an array."),
+        ({"intent": "hunter2"}, "REPRODUCE, VERIFY FIX, CHECK BEHAVIOR, UNCONFIRMED."),
+        ({"hunter2": 1}, "at cases[0]. Use only the documented fields."),
+    ],
+)
+def test_a_wrong_plan_value_names_what_belongs_there(
+    capsys: pytest.CaptureFixture[str], change: dict[str, object], hint: str
+) -> None:
+    plans(capsys, "seed", "/checkout", "--name", "pay")
+    case = {"id": "C1", "obligation_ids": ["A"], "status": "PLANNED", "intent": "REPRODUCE", "priority": "P1"}
+    shown = plans(capsys, "save", "pay", "--record", json.dumps({"cases": [case | change]}), code=1)
+    assert hint in shown and "hunter2" not in shown
+    broken = '{"cases":[{"id":1}],"notes":hunter2}'
+    assert "at cases[0].id. Supply a string" in plans(capsys, "save", "pay", "--record", broken, code=1)
+    ruling = {"dispositions": [{"ids": ["A"], "disposition": "hunter2"}]}
+    assert "Supply one of covered," in plans(capsys, "save", "pay", "--record", json.dumps(ruling), code=1)
+
+
 def specs(count: int) -> dict[str, dict[str, Any]]:
     """Map `count` tests of /checkout and cite the assertion in each."""
     for i in range(count):
