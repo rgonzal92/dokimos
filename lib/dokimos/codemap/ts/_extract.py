@@ -17,6 +17,7 @@ from dokimos.codemap.ts._modules import (
     expression_value,
     gql_literal,
 )
+from dokimos.codemap.ts._requests import arguments
 from dokimos.core.models import Effect, Symbol, package_import
 from dokimos.core.sanitize import PERMISSION_CALL
 
@@ -294,14 +295,14 @@ class _Extractor:
             return
         if ctx.has_owner and not ctx.in_route and PERMISSION_CALL.fullmatch(called):
             self.condition(ctx.owner, node)
-        if _MESSAGE_SINK.fullmatch(called) and (args := behavior.arguments(node)):
+        if _MESSAGE_SINK.fullmatch(called) and (args := arguments(node)):
             self.labels.add(" ".join(x.text() for x in args[0].find_all(kind="string_fragment")), node)
         if called.rpartition(".")[2] == "register":
-            _fields.register_rules(ctx.owner, behavior.arguments(node))
+            _fields.register_rules(ctx.owner, arguments(node))
         doc = client_argument(node)
         if doc == "?":
             ctx.owner.issues.append("computed operation document")
-            self.computed.add(behavior.arguments(node)[0].range().start.index)
+            self.computed.add(arguments(node)[0].range().start.index)
         else:
             _documents.client(ctx.owner, line, called, doc, self.bindings, self.declared)
             if not called or _POSSIBLE_READ.match(called):

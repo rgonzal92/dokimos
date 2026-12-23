@@ -169,7 +169,10 @@ def describe_effect(effect: Effect) -> tuple[str, bool]:
     detail = " ".join(filter(None, [effect.action, effect.subject, effect.value]))
     if effect.when:
         detail += " if " + effect.when
-    shown_detail = readable(detail)
+    checked = detail
+    if effect.action == "requests" and shown_pattern(effect.subject) == effect.subject:
+        checked = detail.replace(effect.subject, _DELIMITER.sub("_", effect.subject), 1)
+    shown_detail = " ".join(detail.split()) if readable(checked) else None
     return (shown_detail, False) if shown_detail else ("condition or effect withheld", True)
 
 

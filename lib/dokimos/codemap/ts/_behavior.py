@@ -6,6 +6,8 @@ from typing import TYPE_CHECKING
 
 from ast_grep_py import SgNode
 
+from dokimos.codemap.ts import _requests
+from dokimos.codemap.ts._requests import arguments
 from dokimos.core.models import WEB_STORAGE, Effect, Symbol, package_import
 from dokimos.core.sanitize import LONG_NUM, PRIVATE, literal, private
 
@@ -49,11 +51,6 @@ ROUTE_KEYS = ("component", "Component", "element")
 
 def identifier(text: str) -> str:
     return text if IDENT.fullmatch(text) and not PRIVATE.search(text) else "?"
-
-
-def arguments(node: SgNode) -> list[SgNode]:
-    args = node.field("arguments")
-    return [child for child in args.children() if child.is_named()] if args else []
 
 
 def key(node: SgNode) -> str:
@@ -244,24 +241,6 @@ def _setting(node: SgNode, name: str, guard: str) -> Effect | None:
     return Effect(node.range().start.line + 1, action, key(node), value, guard, storage=area)
 
 
-def _verb(name: str, args: list[SgNode]) -> str:
-    verb = "GET" if len(args) == 1 else "?"
-    if name.startswith("axios."):
-        verb = name[6:].upper()
-    elif len(args) > 1 and args[1].kind() == "object":
-        options = args[1].children()
-        if any(c.kind() == "spread_element" for c in options):
-            return "?"
-        methods = [
-            c
-            for c in options
-            if c.kind() == "pair" and (k := c.field("key")) and k.text().strip("'\"") == "method"
-        ]
-        if len(methods) == 1 and (method := methods[0].field("value")) and method.kind() == "string":
-            verb = method.text()[1:-1].upper()
-    return verb if verb in {"GET", "POST", "PUT", "PATCH", "DELETE"} else "?"
-
-
 def called(
     node: SgNode,
     item: Symbol,
@@ -276,22 +255,17 @@ def called(
     if name in READ | WRITE:
         return _setting(node, name, when())
     if name == "fetch" or name.startswith("axios."):
-        args = arguments(node)
-        path = ""
-        if args and args[0].kind() in {"string", "template_string"}:
-            path = re.split("[?#]", args[0].text()[1:-1], maxsplit=1)[0]
-            if (
-                args[0].kind() == "template_string"
-                and (prefix := re.fullmatch(r"\$\{(\w+\.\w+)\}(/.+)", path))
-                and prefix[1] in bindings.bases
-                and scoped(prefix[1].split(".")[0])
-            ):
-                path = bindings.bases[prefix[1]] + prefix[2]
-                item.issues.append("Request path inferred from store field, base URL unverified")
-        if not re.fullmatch(r"/[A-Za-z][\w./-]{0,96}", path) or PRIVATE.search(path):
-            path = "?"
+        args, inferred = arguments(node), "Request path inferred from store field, base URL unverified"
+
+        def base_path(field: str) -> str:
+            found = bindings.bases.get(field, "") if scoped(field.partition(".")[0]) else ""
+            if found and inferred not in item.issues:
+                item.issues.append(inferred)
+            return found
+
+        path = _requests.path(next(iter(args), None), base_path)
         item.refs.append(("api", path))
-        return Effect(line, "requests", path, _verb(name, args), when())
+        return Effect(line, "requests", path, _requests.verb(name, args), when())
     base, dot, member = name.partition(".")
     imported = bindings.imports.get(base, "")
     if package_import(imported):

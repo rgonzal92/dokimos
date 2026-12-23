@@ -8,7 +8,8 @@ import msgspec
 from ast_grep_py import SgNode
 
 from dokimos.codemap.ts import _values
-from dokimos.codemap.ts._behavior import arguments, forwarding_route
+from dokimos.codemap.ts._behavior import forwarding_route
+from dokimos.codemap.ts._requests import arguments
 from dokimos.core.models import AliasOrigin
 from dokimos.core.sanitize import PRIVATE
 
