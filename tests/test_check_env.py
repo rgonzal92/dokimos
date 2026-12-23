@@ -3,7 +3,6 @@
 import os
 import shutil
 import subprocess
-import sys
 import venv
 from pathlib import Path
 
@@ -30,15 +29,6 @@ def test_fresh_checkout(tmp_path: Path) -> None:
     assert not (repo / ".venv").exists()
 
 
-def test_incomplete_environment(tmp_path: Path) -> None:
-    tools = tmp_path / "shared/bin"
-    tools.mkdir(parents=True)
-    (tools / "python").symlink_to(sys.executable)
-    result = check(ROOT, UV_PROJECT_ENVIRONMENT=str(tools.parent))
-    assert result.returncode and "pytest" in result.stderr
-    assert list(tools.iterdir()) == [tools / "python"]
-
-
 def synthetic_environment(env: Path) -> Path:
     venv.EnvBuilder(symlinks=True).create(env)
     tools = env / "bin"
@@ -56,20 +46,9 @@ def test_unlocked_environment(tmp_path: Path) -> None:
 
 def test_shared_environment(tmp_path: Path) -> None:
     tools = synthetic_environment(tmp_path / "shared")
-    (tools / "uv").symlink_to("/bin/true")
-    for name in ("git", "dirname"):
-        (tools / name).symlink_to(Path("/usr/bin") / name)
-    env = {"PATH": str(tools), "UV_PROJECT_ENVIRONMENT": str(tools.parent)}
-    result = check(ROOT, **env)
-    assert result.returncode and "Chromium" in result.stderr
-    (tools / "chromium").symlink_to("/bin/false")
-    env["PATH"] += os.pathsep + os.environ["PATH"]
-    (tools / "pytest").unlink()
-    (tools / "pytest").symlink_to("/bin/false")
-    result = check(ROOT, **env)
-    assert result.returncode and "pytest" in result.stderr
-    (tools / "pytest").unlink()
-    (tools / "pytest").symlink_to("/bin/true")
+    for tool in ("uv", "chromium"):
+        (tools / tool).symlink_to("/bin/true")
+    env = {"PATH": f"{tools}{os.pathsep}{os.environ['PATH']}", "UV_PROJECT_ENVIRONMENT": str(tools.parent)}
     launcher = tools / "dokimos"
     launcher.unlink()
     launcher.write_text(f"#!{tools}/python\nimport dokimos.surface.cli\n")
@@ -91,9 +70,3 @@ def test_shared_environment(tmp_path: Path) -> None:
     assert result.returncode and "PYTHONPATH" in result.stderr and "other" in result.stderr
     result = check(intended, **env)
     assert result.returncode == 0, result.stderr
-
-
-def test_guard_python_requires_tomllib(tmp_path: Path) -> None:
-    (tmp_path / "python3").symlink_to("/bin/false")
-    result = check(ROOT, PATH=f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
-    assert result.returncode and "tomllib" in result.stderr

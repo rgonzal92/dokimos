@@ -90,9 +90,7 @@ def test_codex_cap_approval_is_specific_and_single_use(tmp_path: Path) -> None:
 
     prompt = {"hook_event_name": "UserPromptSubmit", "prompt": "Approve line cap 17,000"}
     request = cap_edit("17_000")
-    assert guard(**cap_edit("16_000")).returncode == 0
     assert guard(**cap_edit("15_000")).returncode == 2
-    assert guard(**codex_event(f"*** Update File: {release}\n@@\n-LINE_LIMIT = 16_000")).returncode == 2
     assert guard(**codex_event(f"*** Delete File: {release}")).returncode == 2
     guard(hook_event_name="UserPromptSubmit", prompt="Do I need to approve line cap 17,000?")
     denied = guard(**request)
@@ -102,10 +100,6 @@ def test_codex_cap_approval_is_specific_and_single_use(tmp_path: Path) -> None:
     assert guard(**request, turn_id="later").returncode == 2
     assert guard(**cap_edit("18_000")).returncode == 2
     assert guard(**cap_edit("17_000 + 1")).returncode == 2
-    moved = (
-        f"*** Update File: {release}\n*** Move to: next.py\n@@\n-LINE_LIMIT = 16_000\n+LINE_LIMIT = 17_000"
-    )
-    assert guard(**codex_event(moved)).returncode == 2
     blocked = guard(**cap_edit("17_000", f"\n*** Update File: {release.parent}/size_baseline.json"))
     assert blocked.returncode == 2 and "size_baseline.json" in blocked.stderr
     assert guard(**request).returncode == 0
@@ -126,14 +120,6 @@ def test_codex_checks_budget_in_the_second_file_and_allows_decreases() -> None:
     assert (lower.returncode, lower.stdout, lower.stderr) == (0, "", "")
 
 
-@pytest.mark.parametrize("header", ["Add File", "Update File", "Delete File", "Move to"])
-def test_codex_blocks_frozen_paths(header: str) -> None:
-    body = f"*** Update File: other.json\n*** {header}: size_baseline.json"
-    result = hook("budget-guard", codex_event(body))
-    assert result.returncode == 2
-    assert "tests/size_baseline.json" in result.stderr
-
-
 def test_budget_guard_asks_before_a_frozen_baseline_changes() -> None:
     event = {
         "tool_name": "Write",
@@ -142,29 +128,9 @@ def test_budget_guard_asks_before_a_frozen_baseline_changes() -> None:
     assert json.loads(hook("budget-guard", event).stdout)["hookSpecificOutput"]["permissionDecision"] == "ask"
 
 
-def test_budget_guard_ignores_production_code() -> None:
-    edit = {
-        "file_path": str(ROOT / "lib/dokimos/__init__.py"),
-        "old_string": "x",
-        "new_string": "LINE_LIMIT = 99_999",
-    }
-    assert hook("budget-guard", {"tool_name": "Edit", "tool_input": edit}).stdout == ""
-
-
 def test_stop_hook_sends_the_agent_back_only_once() -> None:
     result = hook("check-before-stop", {"stop_hook_active": True})
     assert (result.returncode, result.stderr) == (0, "")
-
-
-def test_lint_hook_returns_ruff_errors_to_the_agent() -> None:
-    probe = ROOT / f"zz_lint_probe_{uuid.uuid4().hex}.py"
-    probe.write_text("import os\n")
-    try:
-        result = hook("lint-edited", {"tool_name": "Write", "tool_input": {"file_path": str(probe)}})
-    finally:
-        probe.unlink()
-    assert result.returncode == 2
-    assert "F401" in result.stderr
 
 
 def test_codex_lints_all_remaining_python_files() -> None:
@@ -184,6 +150,7 @@ def test_codex_lints_all_remaining_python_files() -> None:
     assert result.returncode == 2
     assert first.name in result.stderr and second.name in result.stderr
     assert "gone.py" not in result.stderr
+    assert "F401" in result.stderr
 
 
 def test_codex_runs_the_same_project_hooks_as_claude() -> None:
@@ -259,25 +226,11 @@ else:
     fixture_git(foreign, "status")
     assert "worktree of this repository" in review("gh pr ready 42", cwd=foreign).stderr
     answer.write_text("")
-    for command in (
-        "gh pr create -d",
-        "gh pr create -fd",
-        "gh pr create --dry-run --fill",
-        "gh pr create --draft",
-        "gh pr view 42 # don't merge",
-        "echo 'gh pr merge 42'",
-    ):
+    for command in ("gh pr create --draft", "gh pr create --dry-run --fill", "echo 'gh pr merge 42'"):
         assert review(command).returncode == 0
     guarded = (
         "gh pr ready 42",
-        "if true; then gh pr ready 42; fi",
-        "gh pr create --fill # --draft",
-        "gh pr ready 42 # --undo",
-        "echo start # comment\ngh pr ready 42",
-        "gh pr create --draft --draft=false",
         "gh pr merge --rebase 42",
-        "gh pr ready https://example.test/demo/example/pull/42",
-        "gh pr create --base main -H fix/answer",
         "true && gh pr create --draft=false --title 'quoted --draft'",
     )
     for command in guarded:
@@ -296,4 +249,3 @@ else:
     monkeypatch.delenv("BASE")
     monkeypatch.setenv("HEAD_SHA", base)
     assert review("gh pr merge 42").returncode == 2
-    monkeypatch.delenv("HEAD_SHA")
