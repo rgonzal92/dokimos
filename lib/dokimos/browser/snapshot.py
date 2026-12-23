@@ -336,7 +336,7 @@ class Snapshot:
         start = end = int(split_ref(cursor)[1]) if cursor else 0
         size = 0
         while end < len(self._rows) and end - start < max_lines:
-            size += len(self._rows[end]) + 1
+            size += len(self._rows[end].encode()) + 1
             if size > 5900:
                 break
             end += 1

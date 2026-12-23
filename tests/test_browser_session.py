@@ -3494,6 +3494,37 @@ async def test_act_inline_snapshot_and_live_refs(app: Harness) -> None:
     assert not failed.ok and failed.snapshot is msgspec.UNSET
 
 
+@pytest.mark.parametrize("count", [100, 140])
+async def test_default_snapshot_shows_more_controls_and_preserves_its_cursor(
+    app: Harness, count: int
+) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("".join(f"<button>B{i:03d}</button>" for i in range(count)))
+    requests = (Act([Step("check", "role:button:B000", "visible")], snapshot=True), Snapshot())
+    for request in requests:
+        outcome = await app.browser.execute(request)
+        assert not outcome.error
+        tree = outcome.result.snapshot if outcome.result else outcome.text
+        assert isinstance(tree, str) and "button B099" in tree and len(tree.encode()) <= 5900
+        if count == 100:
+            assert "next=" not in tree
+        else:
+            tail = await app.snapshot(cursor=next_cursor(tree), max_lines=200)
+            assert snapshot_id_of(tail) == snapshot_id_of(tree) and "next=" not in tail
+            assert (await app.act([Step("wait", ref(tail, "button B139"))])).ok
+
+
+async def test_snapshot_byte_budget_keeps_wide_text_pageable(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    wide = "界" * 130
+    await app.page.set_content("".join(f"<button>R{i:03d} {wide}</button>" for i in range(24)))
+    first = (await app.browser.execute(Snapshot())).text
+    body = "\n".join(first.splitlines()[2:-1])
+    assert len(body.encode()) <= 6000 and "next=" in body
+    tail = await app.snapshot(cursor=next_cursor(first), max_lines=200)
+    assert re.findall(r"button R(\d+)", first + tail) == [f"{i:03d}" for i in range(24)]
+
+
 async def test_removed_panel_interrupts_requested_snapshot(app: Harness) -> None:
     assert (await app.act([HOME])).ok
     await app.page.set_content(

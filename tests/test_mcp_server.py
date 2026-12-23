@@ -448,14 +448,16 @@ async def test_panel_after_two_pages(tmp_path: Path) -> None:
             ],
         )
         before = client.received
-        first = check_usage(await client.tool("browser_snapshot"))
+        first = check_usage(await client.tool("browser_snapshot", max_lines=55))
         cursor = first.split("next=")[1].split()[0]
-        second = check_usage(await client.tool("browser_snapshot", cursor=cursor))
+        second = check_usage(await client.tool("browser_snapshot", cursor=cursor, max_lines=55))
         assert "Side result" not in first + second and "next=" in second
         saved = client.received
-        assert check_usage(await client.tool("browser_snapshot", cursor=cursor)) == second
+        assert check_usage(await client.tool("browser_snapshot", cursor=cursor, max_lines=55)) == second
         before += client.received - saved
-        third = check_usage(await client.tool("browser_snapshot", cursor=second.split("next=")[1].split()[0]))
+        third = check_usage(
+            await client.tool("browser_snapshot", cursor=second.split("next=")[1].split()[0], max_lines=55)
+        )
         assert "Side result" in third and "next=" not in third and "Painted only" not in third
         rows = re.findall(r"button Row (\d+)", first + second + third)
         assert list(map(int, rows)) == list(range(130))
