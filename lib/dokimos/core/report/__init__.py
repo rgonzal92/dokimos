@@ -1,5 +1,8 @@
 """Record Run Reports, run browser batches, read reports back and preview a Test Plan."""
 
+from dokimos.core.report._audit import RunAudit as RunAudit
+from dokimos.core.report._audit import newest_run as newest_run
+from dokimos.core.report._audit import summarize_run as summarize_run
 from dokimos.core.report._authority import UNAVAILABLE_AUTHORITY as UNAVAILABLE_AUTHORITY
 from dokimos.core.report._authority import ApprovedGeneralQA as ApprovedGeneralQA
 from dokimos.core.report._authority import ExpectationAuthority as ExpectationAuthority

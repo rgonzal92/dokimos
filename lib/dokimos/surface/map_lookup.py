@@ -21,6 +21,11 @@ CHECK_INPUTS = (
 class Answer(NamedTuple):
     text: str
     outcome: Literal["ok", "invalid", "failed"]
+    timed_out: bool = False
+
+    @property
+    def usage_outcome(self) -> str:
+        return "timeout" if self.timed_out else self.outcome
 
 
 _TASKS = {
@@ -128,7 +133,7 @@ def lookup(
         seconds = 1.0 if query.mode in ("context", "impact") or query.gaps else 0.25
         seconds = max(seconds, query.timeout or 0)
         with db.snapshot(database, seconds=seconds, clock=clock) as conn:
-            return Answer(_read(conn, cfg, query, seconds, started, clock), "ok")
+            return _read(conn, cfg, query, seconds, started, clock)
     except SettingsError as exc:
         return Answer(str(exc), "failed")
     except MapRefreshRequired:
@@ -136,7 +141,9 @@ def lookup(
     except (OSError, sqlite3.Error, ValueError) as exc:
         if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT:
             return Answer(
-                f"Gap: {_TASKS[query.mode]} timed out. No results returned. Remaining unknown.", "failed"
+                f"Gap: {_TASKS[query.mode]} timed out. No results returned. Remaining unknown.",
+                "failed",
+                True,
             )
         return Answer(CHECK_INPUTS, "failed")
 
@@ -148,24 +155,41 @@ def _read(
     seconds: float,
     started: float,
     clock: Callable[[], float],
-) -> str:
+) -> Answer:
     from dokimos.surface.map_report import impact_report, unresolved_report
 
     if q.mode == "context":
         from dokimos.surface.context_packet import saved_context
 
-        return saved_context(conn, cfg, q.target or "")
+        return Answer(saved_context(conn, cfg, q.target or ""), "ok")
     if q.mode == "impact":
-        return impact_report(conn, cfg, (q.target or "").strip(), q.top, q.after)
+        return Answer(impact_report(conn, cfg, (q.target or "").strip(), q.top, q.after), "ok")
     if q.mode == "unresolved":
         from dokimos.core.sanitize import fence
         from dokimos.store.codemap_store import source_gaps
 
         report = unresolved_report(conn, cfg, q)
         gap = source_gaps(conn, cfg).get(q.source or 1)
-        return fence("Gap: " + gap) if gap else report
+        return Answer(fence("Gap: " + gap) if gap else report, "ok")
 
+    return _trace(conn, cfg, q, seconds, started, clock)
+
+
+def _trace(
+    conn: sqlite3.Connection,
+    cfg: WorkspaceConfig,
+    q: MapQuery,
+    seconds: float,
+    started: float,
+    clock: Callable[[], float],
+) -> Answer:
     from dokimos.codemap.trace import DEFAULT_BUDGET, Budget, TraceQuery, explain, proof
+
+    timed_out = False
+
+    def on_timeout() -> None:
+        nonlocal timed_out
+        timed_out = True
 
     nodes = q.max_nodes or DEFAULT_BUDGET.max_nodes
     budget = Budget(
@@ -174,13 +198,16 @@ def _read(
         max_links=max(DEFAULT_BUDGET.max_links, nodes * 4),
         started=started,
         clock=clock,
+        on_timeout=on_timeout,
     )
     if q.cite:
-        return proof(conn, cfg, q.cite, page=q.page or 1, budget=budget)
+        text = proof(conn, cfg, q.cite, page=q.page or 1, budget=budget)
+        return Answer(text, "ok", timed_out)
     trace = TraceQuery(
         q.target or q.criterion or q.setting or "",
         "phrase" if q.mode == "find" else "criterion" if q.criterion else "setting" if q.setting else "route",
         q.focus,
         q.gaps,
     )
-    return explain(conn, cfg, trace, budget=budget)
+    text = explain(conn, cfg, trace, budget=budget)
+    return Answer(text, "ok", timed_out)
