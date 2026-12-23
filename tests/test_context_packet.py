@@ -6,6 +6,7 @@ import sqlite3
 import subprocess
 from collections.abc import Callable
 from contextlib import closing
+from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 
@@ -1002,7 +1003,10 @@ def test_rules_and_prerequisites_list_actions_declarations_and_reads(
     packet = capsys.readouterr().out
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
         cfg = load_config()
-        assert store.read_evidence(conn, cfg) == (store.read_declarations(conn, cfg), "")
+        saved = store.read_packet(conn, cfg, ["/signals"])
+        listed = "\n".join(saved.prerequisites)
+        assert not saved.notice
+        assert all(entry.fact.subject in listed for entry, _ in store.read_declarations(conn, cfg)), listed
     body = _prerequisites(packet)
     assert (
         'Signals event button.onClick approve if !(!canRead) && (role === "Admin") (web:Signals.tsx:12)'
@@ -1260,17 +1264,40 @@ def test_ticket_naming_only_on_screen_text_matches_the_page_that_shows_it(tmp_pa
 def test_named_one_word_label_matches_only_the_single_page_that_shows_it(
     tmp_path: Path, shared: bool
 ) -> None:
-    workspace(tmp_path)
+    cfg = workspace(tmp_path)
     _settings_page(tmp_path, "<h2>Preferences</h2><p>saved</p>")
     if shared:
         (tmp_path / "web/Invoices.tsx").write_text("export function Invoices(){return <h2>Preferences</h2>}")
     command(tmp_path, "map", "sync")
     with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
-        named = store.find_pages(conn, ["web:Orders.tsx"], TicketTerms(explicit=("Preferences",)))
-        words = store.find_pages(conn, ["web:Orders.tsx"], TicketTerms(words=("preferences", "saved")))
-    assert ("/settings" in [p.route_pattern for p in named.pages]) is not shared
-    assert named.labels.get("/settings") == (None if shared else "phrase lead (web:Settings.tsx:2) · ")
-    assert "/settings" not in [p.route_pattern for p in words.pages] and not words.labels
+        read = partial(store.read_packet, conn, cfg, ["web:Orders.tsx"])
+        named = read(keywords=TicketTerms(explicit=("Preferences",)))
+        words = read(keywords=TicketTerms(words=("preferences", "saved")))
+    sites = {lead.page.route_pattern: lead.ticket_site for lead in named.leads}
+    assert ("/settings" in sites) is not shared
+    assert sites.get("/settings") == (None if shared else "web:Settings.tsx:2")
+    assert words.leads and "/settings" not in [lead.page.route_pattern for lead in words.leads]
+    assert all(lead.ticket_site is lead.git_reason is None for lead in words.leads)
+
+
+@pytest.mark.parametrize("room", [1, 10])
+def test_named_page_is_promoted_only_when_the_keyword_pages_leave_no_room(tmp_path: Path, room: int) -> None:
+    cfg = workspace(tmp_path)
+    command(tmp_path, "map", "sync")
+    terms = TicketTerms('"statusbadge" OR "other"', explicit=("Other",))
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        found = store.read_packet(
+            conn, cfg, ["web:unmapped.tsx"], keywords=terms, fit=lambda leads, more: min(room, len(leads))
+        )
+    sites = {lead.page.route_pattern: lead.ticket_site for lead in found.leads}
+    chain = " ".join(step.label for step in found.impact.steps)
+    assert found.keyword and [page.route_pattern for page in found.impact.pages] == list(sites)
+    if room == 1:
+        assert sites == {"/other": ""} and set(found.impact.more) == {"/orders", "/invoices"}
+        assert "Other" in chain and "Invoices" not in chain, "only what the kept Page reaches"
+    else:
+        assert sites == dict.fromkeys(("/orders", "/invoices", "/other")) and not found.impact.more
+        assert "Invoices" in chain
 
 
 def test_unnamed_words_never_match_a_one_word_label(tmp_path: Path) -> None:

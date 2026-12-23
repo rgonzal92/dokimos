@@ -26,9 +26,8 @@ from dokimos.surface._packet_pages import (
     FINDINGS_BUDGET,
     PAGE_BUDGET,
     STOPWORDS,
-    SavedPages,
+    fit_pages,
     page_details,
-    read_pages,
 )
 from dokimos.surface.map_report import chain_lines
 
@@ -369,7 +368,7 @@ def saved_context(conn: sqlite3.Connection, config: WorkspaceConfig, target: str
     return _render(conn, config, _Inputs(Ticket(target, "", "", ""), target, _MapState("saved")))
 
 
-def _touched_files(inputs: _Inputs, saved: SavedPages) -> list[str]:
+def _touched_files(inputs: _Inputs, saved: store.PacketPages) -> list[str]:
     touched = [shown(p) for p in inputs.touched or ()]
     files: list[str] = []
     if saved.keyword:
@@ -384,9 +383,10 @@ def _render(conn: sqlite3.Connection | None, config: WorkspaceConfig, inputs: _I
     ticket, target, state = inputs.ticket, inputs.target, inputs.state
     targets, terms = inputs.lookup()
     pages, controls, bugs = list[str](), list[str](), list[str]()
-    saved = SavedPages()
+    saved = store.PacketPages()
     if conn is not None:
-        state, result = _read_map(state, partial(read_pages, conn, config, targets, terms, state.synced))
+        read = partial(store.read_packet, conn, config, targets, keywords=terms, fit=fit_pages)
+        state, result = _read_map(state, partial(read, synced=state.synced))
         if result:
             saved, focused = result, state.kind == "saved" and target.startswith("/")
             wording = ticket if terms.query else None

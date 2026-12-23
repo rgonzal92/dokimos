@@ -5,10 +5,7 @@ import sqlite3
 from collections import Counter
 from collections.abc import Iterator
 
-import msgspec
-
 from dokimos.core.config import WorkspaceConfig
-from dokimos.core.obligations import TicketTerms
 from dokimos.core.sanitize import evidence_text, mask
 from dokimos.jira.client import TICKET_KEY, Ticket
 from dokimos.store import codemap_store as store
@@ -28,76 +25,30 @@ STOPWORDS = frozenset(
 )
 
 
-class SavedPages(msgspec.Struct, frozen=True):
-    """What one packet shows from the Source Map."""
-
-    targets: list[str] = []
-    impact: store.Impact = store.Impact()
-    headings: list[str] = []
-    prerequisites: tuple[str, ...] = ()
-    notice: str = ""
-    saved_ms: int | None = None
-    notes: tuple[str, ...] = ()
-    keyword: bool = False
+def _heading(lead: store.PageLead) -> str:
+    route = lead.page.route_pattern
+    shown = "" if lead.reason == route else f" {lead.reason}"
+    return f"{route}{shown}" + (f" · component {lead.component}" if lead.component else "")
 
 
-def _heading(page: store.ImpactedPage, label: str, component: str) -> str:
-    reason = label + page.reason
-    shown = "" if reason == page.route_pattern else f" {reason}"
-    return f"{page.route_pattern}{shown}" + (f" · component {component}" if component else "")
+def _headings(leads: tuple[store.PageLead, ...], omitted: tuple[str, ...]) -> list[str]:
+    lines = [_heading(lead) for lead in leads]
+    if omitted:
+        listed = ", ".join(omitted)
+        if len(raw := listed.encode()) > 300:
+            listed = raw[:300].decode(errors="ignore").rpartition(", ")[0] + " and others"
+        lines.append(f"Gaps: affected Pages not shown ({len(omitted)}): {listed}")
+    return lines
 
 
-def _omitted(routes: list[str]) -> list[str]:
-    if not routes:
-        return []
-    listed = ", ".join(routes)
-    if len(raw := listed.encode()) > 300:
-        listed = raw[:300].decode(errors="ignore").rpartition(", ")[0] + " and others"
-    return [f"Gaps: affected Pages not shown ({len(routes)}): {listed}"]
-
-
-def _headings(
-    conn: sqlite3.Connection, ranked: store.RankedPages, labels: dict[str, str]
-) -> tuple[int, list[str]]:
-    """How many leading Pages fit the budget, and their headings with the routes left out."""
-    count, headings = 0, list[str]()
-    components = store.page_components(conn, (p.page_id for p in ranked.pages))
-    lines = [
-        _heading(p, labels.get(p.route_pattern, ""), components.get(p.page_id, "")) for p in ranked.pages
-    ]
-    for count in range(len(lines), -1, -1):
-        rest = [*(p.route_pattern for p in ranked.pages[count:]), *ranked.more]
-        headings = [*lines[:count], *_omitted(rest)]
+def fit_pages(leads: tuple[store.PageLead, ...], more: tuple[str, ...]) -> int:
+    """How many leading Pages fit the budget beside the routes left out."""
+    routes = tuple(lead.page.route_pattern for lead in leads)
+    for count in range(len(leads), 0, -1):
+        headings = _headings(leads[:count], routes[count:] + more)
         if len(evidence_text("\n".join(headings)).encode()) <= PAGE_BUDGET:
-            break
-    return count, headings
-
-
-def read_pages(
-    conn: sqlite3.Connection,
-    cfg: WorkspaceConfig,
-    targets: list[str],
-    terms: TicketTerms,
-    synced: store.SyncResult | None,
-) -> SavedPages:
-    """Read together under the caller's snapshot, including any ranked keyword lookup."""
-    entries, notice = store.read_evidence(conn, cfg, synced)
-    found = store.find_pages(
-        conn, targets, terms, fit=lambda ranked, labels: _headings(conn, ranked, labels)[0]
-    )
-    headings = _headings(conn, found.ranked, found.labels)[1]
-    partial = len(headings) > found.count
-    scope = found.ranked.scope(found.count if partial else None, cfg.map.permission_helpers)
-    return SavedPages(
-        found.targets,
-        scope.impact(),
-        headings,
-        scope.prerequisites(entries),
-        "\n".join(filter(None, (notice, found.unresolved))),
-        store.saved_ms(conn),
-        found.notes,
-        found.keyword,
-    )
+            return count
+    return 0
 
 
 def _rank_tests(
@@ -190,13 +141,13 @@ def _test_previews(
 def page_details(
     conn: sqlite3.Connection,
     config: WorkspaceConfig,
-    saved: SavedPages,
+    saved: store.PacketPages,
     target: str,
     ticket: Ticket | None,
     focused: bool,
 ) -> tuple[list[str], list[str], list[str]]:
     selected = finding_route(conn, mask(target)) if target.startswith("/") and "#" in target else None
-    impact, lines = saved.impact, saved.headings.copy()
+    impact, lines = saved.impact, _headings(saved.leads, saved.impact.more)
     room = PAGE_BUDGET - len(evidence_text("\n".join(lines)).encode())
     controls: list[str] = []
     bugs: list[str] = []

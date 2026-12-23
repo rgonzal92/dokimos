@@ -9,6 +9,7 @@ import sys
 import time
 from collections import Counter
 from collections.abc import Iterator
+from graphlib import TopologicalSorter
 from importlib import import_module
 from importlib.util import resolve_name
 from pathlib import Path
@@ -88,6 +89,20 @@ def test_private_modules_stay_inside_their_package() -> None:
             if owner and package != owner[0] and not package.startswith(owner[0] + "."):
                 found.append(f"{path.relative_to(ROOT)}: {owner[1]}")
     assert not found, f"Import another package's exports, not its _private modules: {sorted(set(found))}"
+
+
+def test_source_map_store_modules_never_import_in_a_cycle() -> None:
+    """A type-only import counts, because it still ties the two modules together."""
+    package = "dokimos.store.codemap_store"
+    graph = {
+        f"{package}.{path.stem}": {
+            owner[1]
+            for name in imports(path.read_text(), package)
+            if (owner := private_module(name)) and owner[0] == package
+        }
+        for path in (LIB / "store/codemap_store").glob("_[a-z]*.py")
+    }
+    assert len(list(TopologicalSorter(graph).static_order())) == len(graph)
 
 
 def load_time_nodes(node: ast.AST) -> Iterator[ast.AST]:

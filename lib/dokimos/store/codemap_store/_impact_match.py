@@ -1,12 +1,14 @@
-"""Match Impact targets to saved definitions and record what a lookup learns about each one."""
+"""Match Impact targets to saved definitions, and read their links and summaries."""
 
 import sqlite3
 from collections import defaultdict
+from collections.abc import Iterable
 
 import msgspec
 
 from dokimos.core.endpoints import declared_page_route
 from dokimos.core.endpoints import matches as endpoint_matches
+from dokimos.core.models import Symbol
 from dokimos.core.sanitize import describe_rule, shown
 from dokimos.store import db, navigation
 from dokimos.store.codemap_store import _base
@@ -24,6 +26,13 @@ _MATCH_PATH_SQL = _MATCH_ALL_SQL + " AND rel_path" + _IN_LIST
 _MATCH_REPO_PATH_SQL = _MATCH_ALL_SQL + " AND repo_id=? AND rel_path=?"
 _MATCH_ID_SQL = _MATCH_ALL_SQL + " AND node_id" + _IN_LIST
 _DEFINITIONS = frozenset({"store", "value", "symbol", "component", "function"})
+
+CONDITIONS = frozenset({"guard", "flag", "query_param", "storage_key"})
+_SUMMARIES = msgspec.json.encode(["api", "route", "function", "operation", *sorted(CONDITIONS)]).decode()
+_ALIASES = (
+    "SELECT key,value FROM meta WHERE key GLOB 'source:links:*' "
+    "AND json_type(value,'$.failed_aliases') IS NOT NULL"
+)
 
 type _Row = tuple[int, str, str, str, str, int, int | None]
 
@@ -133,3 +142,107 @@ class Matches:
             return
         for node, kind, name, *_, unreadable in rows:
             self._record(node, kind, name, unreadable)
+
+
+class LinkFacts:
+    """Link facts for the definitions a lookup reached, read once each."""
+
+    def __init__(self, conn: sqlite3.Connection, found: Matches) -> None:
+        self.conn, self.found = conn, found
+        self.saved = bool(conn.execute("SELECT 1 FROM meta WHERE key GLOB 'source:links:*'").fetchone())
+        self.facts: dict[int, _base.Links] = {}
+        self.selected: dict[int, set[int]] = {}
+        self.rejected: set[int] = set()
+        self.warnings: dict[int, set[str]] = defaultdict(set)
+        self.uncertain = False
+        # Rejected resolvers and failed aliases can warn even outside the matched paths.
+        self.aliases: dict[int, _base.Links] = {}
+        if self.saved and db.meta(conn, "source:aliases") not in ("", "[]"):
+            self.aliases = {
+                int(k.split(":")[-1]): msgspec.json.decode(v, type=_base.Links)
+                for k, v in conn.execute(_ALIASES)
+            }
+
+    def note_aliases(self, facts: dict[int, _base.Links]) -> None:
+        for fact in facts.values():
+            self.found.notes.update(
+                note for note, keys in fact.failed_aliases.items() if not self.found.lower.isdisjoint(keys)
+            )
+
+    def _apply(self, facts: dict[int, _base.Links], hydrate: bool) -> None:
+        self.facts.update(facts)
+        if hydrate and (targets := {n for f in facts.values() for g in f.resolvers.values() for n in g}):
+            self.found.hydrate(targets)
+        self.note_aliases(facts)
+        for key, fact in facts.items():
+            if fact.resolvers:
+                self.selected[key], removed, unverified = _base.selected(fact, self.found.unavailable)
+                self.rejected.update(removed & self.found.start)
+                if unverified:
+                    self.warnings[key].add(_base.UNVERIFIED)
+            self.warnings[key].update(fact.issues)
+
+    def load(self, sources: set[int], *, hydrate: bool) -> None:
+        """Read the facts still missing. `hydrate` also reads the label of every resolver they name."""
+        if not self.facts and self.aliases:
+            self._apply(self.aliases, hydrate)
+        if self.saved and (todo := sources - self.facts.keys()):
+            self._apply(_base.load_links(self.conn, todo), hydrate)
+        self.uncertain = bool(
+            self.found.competing or any(f.wrapped or f.tentative for f in self.facts.values())
+        )
+
+    def tentative(self, src: int, dst: int) -> bool:
+        return src in self.facts and dst in self.facts[src].tentative
+
+    def markers(self, *paths: tuple[int, ...]) -> str:
+        """The labels that warn about uncertain links along these paths."""
+        if not self.uncertain:
+            return ""
+        tags = set()
+        for path in paths:
+            for src, dst in zip(path, path[1:], strict=False):
+                if not (fact := self.facts.get(src)):
+                    continue
+                if dst in fact.wrapped:
+                    label = _base.wrapper(fact.wrapped[dst][1])
+                    tags.add(f"[tentative: {label}]" if "permission" in label else f"[{label}]")
+                if dst in fact.tentative:
+                    tags.add(_base.TENTATIVE)
+        prefix = "".join(label + " " for label in sorted(tags))
+        if any(not self.found.competing.isdisjoint(path) for path in paths):
+            prefix += "[tentative: multiple matching definitions] "
+        return prefix
+
+
+class Definition(msgspec.Struct, frozen=True):
+    kind: str
+    name: str
+    source: str
+    line: int
+
+    def anchor(self, line: int | None = None) -> str:
+        return shown(f"{self.source}:{self.line if line is None else line}")
+
+
+class Summaries(msgspec.Struct):
+    """Definitions read so far, and the summaries needed from them."""
+
+    cur: sqlite3.Cursor
+    nodes: dict[int, Definition] = {}
+    symbols: dict[int, Symbol] = {}
+
+    def load(self, nodes: Iterable[int], *, every_kind: bool = False) -> None:
+        known = self.symbols if every_kind else self.nodes
+        if not (missing := set(nodes) - known.keys()):
+            return
+        for node, kind, name, repo, path, line, attrs in self.cur.execute(
+            """SELECT node_id,kind,name,repo_id,rel_path,line,
+                      CASE WHEN (? OR kind IN (SELECT value FROM json_each(?)))
+                           AND length(attrs) BETWEEN 1 AND ? THEN attrs END FROM code_nodes
+            WHERE node_id IN (SELECT value FROM json_each(?)) ORDER BY node_id""",
+            (every_kind, _SUMMARIES, _base.MAX_SUMMARY, _base.ids(missing)),
+        ):
+            self.nodes[node] = Definition(kind, name, f"{repo}:{path}", line)
+            if attrs:
+                self.symbols[node] = _base.SYM_DECODER.decode(attrs)
