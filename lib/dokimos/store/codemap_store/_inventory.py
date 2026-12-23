@@ -8,7 +8,7 @@ from itertools import chain
 import msgspec
 
 from dokimos.core.config import WorkspaceConfig
-from dokimos.core.models import Effect
+from dokimos.core.models import REDIRECTS, Effect
 from dokimos.core.obligations import (
     ExistingTest,
     InventoryLimits,
@@ -126,7 +126,8 @@ def _effect(scope: Scope, node: int, item: Definition, effect: Effect) -> Obliga
     elif effect.action == "reads" and effect.setting_key:
         kind = "prerequisite"
     elif effect.when and effect.action in {"event", "renders"}:
-        kind = "prerequisite" if scope.gated(effect.when) else "condition"
+        redirect = effect.action == "renders" and effect.subject in REDIRECTS
+        kind = "prerequisite" if redirect or scope.gated(effect.when) else "condition"
     else:
         return None
     owner = shown(item.name)

@@ -366,3 +366,41 @@ def test_choice_without_plain_text_states_no_label(tmp_path: Path, body: str) ->
         for t in texts(obligations(tmp_path, page(f"return <div>{body}</div>")), "condition")
         if "label" in t
     ]
+
+
+def conditions(found: list[Obligation]) -> set[str]:
+    return texts(found, "condition") | texts(found, "prerequisite")
+
+
+@pytest.mark.parametrize(
+    ("test", "expected"),
+    [
+        ("pathname === '/admin/users'", 'checks pathname === "/admin/users"'),
+        ("'/' !== location.pathname", 'checks "/" !== location.pathname'),
+        ("!user && request.nextUrl.pathname.startsWith('/devices')", None),
+        ("req.method !== 'POST'", 'checks req.method !== "POST"'),
+        ("pathname === '/reset/4815162342'", "checks pathname === ?"),
+        ("pathname === '/api-key/x'", "checks pathname === ?"),
+        ("pathname === '//evil.example'", "checks pathname === ?"),
+        ("pathname === '/home/../x'", "checks pathname === ?"),
+        ("pathname === 'alice'", "checks pathname === ?"),
+        ("file.path === '/home/alice'", "checks file.path === ?"),
+        ("req.method === 'alice'", "checks req.method === ?"),
+        ("name.startsWith('/devices')", "checks name.startsWith(?)"),
+    ],
+)
+def test_route_guards_show_the_route_they_protect(tmp_path: Path, test: str, expected: str | None) -> None:
+    found = conditions(obligations(tmp_path, page(f"if ({test}) return null; return <p>Hi</p>")))
+    assert (expected or f"checks {test}".replace("'", '"')) in found
+
+
+def test_shell_states_redirects_and_checks_passed_to_a_call(tmp_path: Path) -> None:
+    body = """if (!user) return <Navigate to="/sign-in" replace/>
+  if (old) return <Redirect to={next}/>
+  function save() { reply(pathname === "/admin" && role === "Admin" && store(limit)) }
+  return <button onClick={save}>Save</button>"""
+    found = obligations(tmp_path, page(body, before='import { Navigate } from "react-router-dom"'))
+    assert "Page renders Navigate /sign-in if !user" in texts(found, "prerequisite")
+    assert "Page renders Redirect if !(!user) && old" in texts(found, "prerequisite")
+    expected = 'checks pathname === "/admin" && role === "Admin" && store(limit)'
+    assert expected in texts(found, "prerequisite")

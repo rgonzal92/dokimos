@@ -8,7 +8,7 @@ from ast_grep_py import SgNode
 
 from dokimos.codemap.ts import _requests
 from dokimos.codemap.ts._requests import arguments
-from dokimos.core.models import WEB_STORAGE, Effect, Symbol, package_import
+from dokimos.core.models import REDIRECTS, WEB_STORAGE, Effect, Symbol, package_import
 from dokimos.core.sanitize import LONG_NUM, PRIVATE, literal, private
 
 if TYPE_CHECKING:
@@ -316,6 +316,12 @@ def render_binding(node: SgNode, tag: str, in_jsx_expr: bool) -> str:
     )[:256]
 
 
+def redirect(node: SgNode, name: str) -> str:
+    """The fixed route a rendered redirect leads to."""
+    to = properties(node).get("to") if name in REDIRECTS else None
+    return literal(to.text()[1:-1], "pathname").strip('"?') if to and to.kind() == "string" else ""
+
+
 def destinations(node: SgNode, condition: str = "") -> Iterator[tuple[str, str]]:
     node = unwrap(node)
     if node.kind() == "ternary_expression":
@@ -431,7 +437,7 @@ def route_info(
         if wrapper[1]:
             note += ", possible redirect " + wrapper[1]
     branches = list(destinations(component, when))
-    if not branches or all(name in ("Navigate", "Redirect") for name, _ in branches):
+    if not branches or all(name in REDIRECTS for name, _ in branches):
         return None
     if path.kind() != "string":
         return "", [], "limit: unresolved route path"

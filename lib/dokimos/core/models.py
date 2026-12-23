@@ -59,6 +59,7 @@ class AliasOrigin(msgspec.Struct, frozen=True):
     handle: str
 
 
+REDIRECTS = frozenset({"Navigate", "Redirect"})
 WEB_STORAGE = ("localStorage", "sessionStorage")
 
 

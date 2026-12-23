@@ -18,7 +18,7 @@ from dokimos.codemap.ts._modules import (
     gql_literal,
 )
 from dokimos.codemap.ts._requests import arguments
-from dokimos.core.models import Effect, Symbol, package_import
+from dokimos.core.models import REDIRECTS, Effect, Symbol, package_import
 from dokimos.core.sanitize import PERMISSION_CALL
 
 _MODULE_CALLS = behavior.STORAGE_READ | behavior.STORAGE_WRITE | {"fetch"}
@@ -229,8 +229,10 @@ class _Extractor:
         target = self.imports.get(name, name)
         if name:
             ctx = ctx._replace(binding=behavior.identifier(target.rpartition("#")[-1]))
-        if ctx.has_owner and not ctx.in_pair and name[:1].isupper() and not package_import(target):
-            ctx.effect(node, "renders", ctx.binding, binding=behavior.render_binding(node, name, ctx.in_jsx))
+        mapped = name in REDIRECTS or name[:1].isupper() and not package_import(target)
+        if ctx.has_owner and not ctx.in_pair and mapped:
+            binding = behavior.render_binding(node, name, ctx.in_jsx)
+            ctx.effect(node, "renders", ctx.binding, behavior.redirect(node, name), binding)
         return ctx
 
     def _jsx_attr(self, node: SgNode, ctx: _Ctx) -> _Ctx:
@@ -301,8 +303,11 @@ class _Extractor:
         if literal := gql_literal(node):
             self.result.extend(_documents.tagged(node, literal, self.imports))
             return
-        if ctx.has_owner and not ctx.in_route and PERMISSION_CALL.fullmatch(called):
-            self.condition(ctx.owner, node)
+        if ctx.has_owner and not ctx.in_route:
+            if PERMISSION_CALL.fullmatch(called):
+                self.condition(ctx.owner, node)
+            for arg in arguments(node):
+                self._role(ctx.owner, arg)
         if _MESSAGE_SINK.fullmatch(called) and (args := arguments(node)):
             self.labels.add(" ".join(x.text() for x in args[0].find_all(kind="string_fragment")), node)
         if called.rpartition(".")[2] == "register":

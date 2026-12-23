@@ -129,7 +129,9 @@ def api_callers(
                 and e.value == endpoint.category
                 and endpoint_matches(endpoint.name, e.subject)
             ):
-                lines.append(f"caller {e.value} {shown(e.subject)} ({shown(f'{repo}:{path}:{e.line}')})")
+                lines.append(
+                    f"caller {e.value} {shown_pattern(e.subject)} ({shown(f'{repo}:{path}:{e.line}')})"
+                )
     return lines
 
 
