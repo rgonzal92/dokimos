@@ -2102,3 +2102,16 @@ def test_ticket_routes_match_different_case_and_survive_many_quoted_phrases(
     output = command(tmp_path, "context", "PROJ-123", "--paste", "@copy")
     assert "/orders ticket name" in _section(output, "Impacted Pages")
     assert "ticket route unresolved" not in output
+
+
+def test_exact_saved_page_wins_over_a_differently_cased_declaration(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    command(tmp_path, "map", "sync")
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn, db.write(conn):
+        page = navigation.ensure_page(conn, "/Orders")
+        navigation.upsert_locator(conn, Locator(page, "uppercase-entry", test_id="uppercase-entry"))
+    (tmp_path / "copy").write_text("Check /Orders")
+    packet = command(tmp_path, "context", "--no-sync", "PROJ-123", "--paste", "@copy")
+    assert "/Orders ticket name" in _section(packet, "Impacted Pages")
+    assert "/orders " not in _section(packet, "Impacted Pages")
+    assert "uppercase-entry" in packet and "Saved Page without a source root" in packet
