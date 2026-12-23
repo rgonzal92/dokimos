@@ -515,50 +515,37 @@ async def recovered_transition(
     search = "role:searchbox:Filter"
     setup = [MacroStep("goto", "/items/1"), MacroStep("eval", value=fixture), MacroStep("fill", search, "24")]
     ready = (await execute(Act(setup, run_id=run, snapshot=True))).result
-    assert ready and ready.ok and isinstance(ready.snapshot, str)
+    assert ready and ready.ok
     assert record(start("run") | dict(cases=[case], selected=["C0"]), run) == 0
     expected = "Filter and Order 24 remain on return"
 
-    def begin(attempt: int) -> str:
-        return issue(capsys, run=run, attempt=attempt, expected=expected)
-
     def batch() -> str:
-        assert record(dict(kind="batch", case="C0", attempt=3, revision="abc", record="item1"), run) == 0
+        assert record(dict(kind="batch", case="C0", attempt=1, revision="abc", record="item1"), run) == 0
         return capsys.readouterr().out.strip()
 
-    def read(tree: str) -> list[MacroStep]:
-        field = re.search(r"(e\d+) searchbox Filter", tree)
-        assert field
-        return [MacroStep("wait", field[1])]
-
-    failed = (await execute(Act(read(ready.snapshot), begin(1)))).result
-    assert failed and not failed.ok and "snapshot_id" in str(failed.error)
-    assert main(argv=["report", run]) == 0
-    assert '"error":"preflight"' in capsys.readouterr().out
-    fault = dict(kind="fault", case="C0", attempt=1, category="automation", cause="missing-id")
-    assert (
-        record(
-            fault
-            | dict(
-                basis="Missing snapshot ID", independent_evidence="Preflight rejected the unqualified ref"
-            ),
-            run,
-        )
-        == 0
-    )
-    tree = (await execute(Snapshot())).text
-    corrected = (await execute(Act(read(tree), begin(2), snapshot_id=snapshot_id_of(tree)))).result
-    assert corrected and corrected.ok
     checks = [MacroStep("check", search, "retained"), MacroStep("check", "text:Order 24", "visible")]
-    before = (await execute(Act(checks, begin(3), screenshot=True))).result
+    first = issue(capsys, run=run, expected=expected)
+    before = (await execute(Act(checks, first, screenshot=True))).result
     assert before and before.ok and before.screenshot_path, before and before.error
-    for label in ("Leave", "Return"):
-        moved = (await execute(Act([MacroStep("click", "text:" + label)], batch()))).result
-        assert moved and moved.ok
+
+    leave = batch()
+    journal = Path(f".dokimos/runs/{run}/report.jsonl")
+    written = journal.read_bytes()
+    tree = (await execute(Snapshot())).text
+    unlisted = MacroStep("click", f"{snapshot_id_of(tree)}:e999")
+    refused = (await execute(Act([unlisted], leave))).result
+    assert refused and not refused.ok and refused.steps_completed == 0
+    assert "Unlisted" in str(refused.error)
+    assert journal.read_bytes() == written
+    for label, token in (("Leave", leave), ("Return", None)):
+        moved = (await execute(Act([MacroStep("click", "text:" + label)], token or batch()))).result
+        assert moved and moved.ok, moved and moved.error
+    repeated = await execute(Act([MacroStep("click", "text:Leave")], leave))
+    assert not repeated.result and "already started" in str(repeated.error)
     last = batch()
     after = (await execute(Act(checks, last, screenshot=True))).result
     assert after and after.ok and after.screenshot_path and after.screenshot_path != before.screenshot_path
-    claim = dict(kind="assessment", case="C0", attempt=3, batch=last, actual=expected)
+    claim = dict(kind="assessment", case="C0", attempt=1, batch=last, actual=expected)
     assert record(claim | dict(attempt=2, conclusion="match", decisive=True), run) == 1
     assert "assessment.attempt" in capsys.readouterr().err
     assert record(claim | dict(batch=last[1:], conclusion="match", decisive=True), run) == 1
@@ -569,7 +556,7 @@ async def recovered_transition(
     assert "already assessed" in capsys.readouterr().err
     assert main(argv=["report", run]) == 0
     report = capsys.readouterr().out
-    assert "## C0 PASS" in report and "Missing snapshot ID" in report and "preflight" in report
+    assert "## C0 PASS" in report and "2 captures" in report and "Uncertain action" not in report
 
 
 @pytest.mark.parametrize("command", ["test", "run"])

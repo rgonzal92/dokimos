@@ -294,6 +294,76 @@ async def test_the_recorded_error_says_what_may_be_retried(
     assert work.errors() == [recorded]
 
 
+async def test_static_validation_keeps_batch_when_runner_has_no_admission(work: Workspace) -> None:
+    work.start()
+    work.decide()
+    cmd = Act([CHECK], work.issue())
+    journal = work.env.runs / RUN / "report.jsonl"
+    written = journal.read_bytes()
+
+    async def dispatch(_: AttemptRequest) -> AttemptOutcome:
+        assert b'"kind":"began"' in journal.read_bytes()[len(written) :]
+        return reply()
+
+    def invalid(_: Act) -> str:
+        with pytest.raises(BlockingIOError):
+            work.issue()
+        return "Malformed steps. Correct the request and send the same batch ID."
+
+    with pytest.raises(ValueError, match="Malformed steps"):
+        await execute_batch(cmd, dispatch, validate=invalid, env=work.env)
+    assert journal.read_bytes() == written
+    result = await execute_batch(cmd, dispatch, validate=lambda _: None, env=work.env)
+    assert result.result and result.result.ok
+
+
+@pytest.mark.parametrize(
+    ("refused", "recorded"),
+    [
+        (reply("Unsafe", done=0, failure=AttemptFailure.SAFETY), "safety"),
+        (reply("Sign in", done=0, expired=True), "auth"),
+        (reply("Stopped", done=0), "execution"),
+        (
+            msgspec.structs.replace(
+                reply("Refused", done=0, failure=AttemptFailure.PREFLIGHT),
+                diagnostics=({"kind": "unassigned_http", "status": 500},),
+            ),
+            "preflight",
+        ),
+        (
+            reply("Download", done=0, failure=AttemptFailure.PREFLIGHT, counts={"unassigned_download": 1}),
+            "preflight",
+        ),
+    ],
+)
+async def test_unsafe_admission_refusals_still_consume_the_batch(
+    work: Workspace, refused: AttemptOutcome, recorded: str
+) -> None:
+    work.start()
+    work.decide(live=LIVE)
+    cmd = Act([Step("click", "role:button:Save")], work.issue(snapshot_id="s1"))
+    journal = work.env.runs / RUN / "report.jsonl"
+    written = journal.read_bytes()
+
+    async def admit(_: AttemptRequest) -> AttemptOutcome:
+        assert journal.read_bytes() == written
+        with pytest.raises(BlockingIOError):
+            work.issue()
+        return refused
+
+    async def dispatch(_: AttemptRequest) -> AttemptOutcome:
+        raise AssertionError("A refused request cannot dispatch.")
+
+    outcome = await execute_batch(cmd, dispatch, validate=lambda _: None, env=work.env, admit=admit)
+    assert outcome.result and not outcome.result.ok and work.errors() == [recorded]
+    assert load_run(RUN, env=work.env).observations("C0")[0].diagnostics == refused.diagnostics
+    with pytest.raises(ValueError, match="already started"):
+        await execute_batch(cmd, dispatch, validate=lambda _: None, env=work.env, admit=admit)
+    if recorded in {"auth", "safety"}:
+        with pytest.raises(SettingsError, match="requires a stop"):
+            work.decide(attempt=2)
+
+
 async def test_a_refused_live_write_unlocks_while_safety_stops(work: Workspace) -> None:
     work.start(cases=1)
     work.decide(live=LIVE)

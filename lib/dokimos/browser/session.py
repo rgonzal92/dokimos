@@ -147,7 +147,7 @@ class LivePage:
     async def execute(self, cmd: Snapshot | Act) -> Outcome:
         if isinstance(cmd, Act):
             with self._monitor.phase("batch before actions"):
-                return await execute_batch(cmd, self._attempt, validate=validate_act)
+                return await execute_batch(cmd, self._attempt, validate=validate_act, admit=self._admit)
         with self._monitor.phase("snapshot, no action"):
             if reason := await self._health.resolve_401():
                 return Outcome(error=reason)
@@ -189,25 +189,27 @@ class LivePage:
                     await locators.check_targets(self._view, self.conn, cmd.steps, page_id)
                 await self._guard.plan(cmd.steps, page_id)
             except _prerequisites.UnsafeSession as exc:
-                return rejection(str(exc), AttemptFailure.SAFETY)
+                return self._admission_stop(str(exc), AttemptFailure.SAFETY)
             except ValueError as exc:
                 reason = self.health_error() or str(exc)
             except Error:
                 reason = self.health_error() or "Cannot verify references. Take a fresh snapshot."
         if reason:
-            counts = self._monitor.take_documents() or None
             stop = (
                 AttemptFailure.SAFETY
                 if self._health.unverified or self.page.is_closed()
                 else (failure if self._health.usable() else None)
             )
-            return rejection(reason, stop, expired=self.expired, counts=counts)
+            return self._admission_stop(reason, stop)
         return msgspec.structs.replace(request, cmd=cmd)
 
-    async def _act(self, request: AttemptRequest) -> AttemptOutcome:
-        admitted = await self._admit(request)
-        if isinstance(admitted, AttemptOutcome):
-            return admitted
+    def _admission_stop(self, reason: str, failure: AttemptFailure | None) -> AttemptOutcome:
+        counts = self._monitor.take_documents() or None
+        outcome = rejection(reason, failure, expired=self.expired, counts=counts)
+        rows, dropped = self._monitor.take_diagnostics().after((), 0)
+        return msgspec.structs.replace(outcome, diagnostics=rows, dropped=dropped)
+
+    async def _act(self, admitted: AttemptRequest) -> AttemptOutcome:
         cmd, batch, live = admitted.cmd, admitted.batch, admitted.live
         if cmd.steps[0].op == "field_state":
             return await self._observe(cmd.steps[0])

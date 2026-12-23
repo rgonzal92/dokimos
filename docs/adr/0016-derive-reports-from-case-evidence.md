@@ -327,3 +327,20 @@ VERIFY FIX still requires a known running version and a correction
 linked to each affected component by GitLab or explicitly confirmed by
 the user. Keep the case BLOCKED without that proof. General QA Requirement
 build pinning and Live Effect authority follow their existing rules.
+
+
+## Amendment on clean admission refusals
+
+Under the run journal lock, validate the request and let the browser check
+whether it can be sent before saving Began. An argument error, missing Ref
+or ambiguous target that admission refuses on a healthy page leaves the
+batch and Attempt unchanged. Correct that request using the same batch ID.
+
+Save Began before dispatch. Keep Began, the Observation and any
+required safety Fault for a safety or sign-in stop, an unhealthy page, or
+a refusal with activity such as a popup or download. Preserve available
+diagnostics on those recorded refusals. Keep the recorded recovery rules
+for refusals after admission, shared Preparation, and stops in automatically
+issued grouped checks or intermittent samples. An exception during admission
+with no confirmed clean refusal also keeps the Began lock. Earlier journal
+entries retain their meaning and their batch IDs cannot be reused.
