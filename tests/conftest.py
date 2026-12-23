@@ -96,7 +96,7 @@ COST = {
     "test_a_field_that_changes_on_focus_receives_no_entry": 2,
     "test_a_recycled_row_is_refused_even_when_only_a_field_differs": 2,
     "test_a_row_re_sorted_by_its_own_entry_never_sends_another_record": 2,
-    "test_cold_rejection_consumes_batch_without_launch": 1,
+    "test_cold_rejection_preserves_batch_without_launch": 1,
     "test_expiry_and_http_counts": 1,
     "test_generation_limit_and_filter_clipping": 1,
     "test_observation_batches": 1,

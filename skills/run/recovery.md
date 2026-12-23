@@ -12,19 +12,18 @@ nothing. Apply all stop rules first, including Execution faults in the report gu
 - `auth_navigation` or `auth_read` interrupted a read. Stop for sign-in,
   verify the renewed session and record before a fresh read. Never repeat a
   navigation automatically. A safety fault still ends the run.
-- `preflight` confirms rejection before any step ran, including writes and
-  protected flows. The record stays unlocked and needs no separate read-only
-  Attempt: start a new Attempt with a fresh batch ID (taking a fresh Snapshot
-  first if needed) and adapt the action directly. On a blank tab start with goto
-  alone only when no navigation began. If a check-only batch reports several
-  matches, verify `preflight` in the report before trying a fresh Ref. If an
-  earlier entry may have moved records, take a fresh Snapshot and confirm
-  the record before acting. If the message says the page does not show a
-  control yet, end that batch at the step that shows it. If it says that
-  the focus moved or may move, give the key a target. For a key on a
-  different field or a field with its own input checks, start that step
-  from a fresh Snapshot. If a value was rejected, verify the accepted
-  format and range before continuing.
+- A clean admission refusal says to correct the request and send the same
+  batch ID. No step ran and no journal entry was added. Correct the targeting
+  or arguments, taking a fresh Snapshot if needed. Keep the same Attempt,
+  assertion and any starting capture. If a check-only batch reports several
+  matches, use a unique Ref from the current Snapshot. If an earlier entry may
+  have moved records, verify the record before acting.
+- A recorded `preflight` confirms the browser stopped before any step was
+  sent, but that batch ID is spent. Use a fresh Attempt and batch ID. Where
+  Prerequisites still hold, it needs no intervening read-only Attempt. If a
+  control needs another step to appear, end that batch at the step that shows
+  it. If it says that the focus moved or may move, give the key a target.
+  Verify the record and any value format before continuing.
 - On a refusal, `steps_completed` above zero means that earlier steps ran.
   That record is locked. Never replay those steps.
   Execution errors and safety failures stay locked even at zero steps.
@@ -46,7 +45,7 @@ fault and its basis, with the category from Recording a fault below. With verifi
 Recheck sign-in, Agency, route, record and frame. Keep the same case and
 record alias, increase `attempt` in a new decision and request a new
 single-use batch ID. For targeting errors, correct the scope or Snapshot ID
-once. Keep the assertion unchanged. After `preflight`, Attempt 2 may act
+once. Keep the assertion unchanged. After a recorded `preflight`, Attempt 2 may act
 directly once Prerequisites hold. After `read_interrupted`, `auth_navigation`,
 `auth_read`, `wait_timeout`, `cropped` or `partial_check_failed`, use only
 permitted read-only steps until successful. A write there is refused with

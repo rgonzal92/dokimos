@@ -3305,20 +3305,18 @@ async def test_report_cannot_capture_field_state(
 async def test_unlisted_field_or_frame_allows_fresh_read(
     numbers: Harness, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from dokimos.surface.cli import main
     from test_report import issue, record, start
 
     assert record(start("run")) == 0
-    for attempt, token in enumerate(("f1", "e999"), 1):
+    batch = issue(capsys)
+    journal = Path(".dokimos/runs/trial/report.jsonl")
+    written = journal.read_bytes()
+    for token in ("f1", "e999"):
         sid = snapshot_id_of(await numbers.snapshot())
-        batch = issue(capsys, attempt=attempt)
         failed = await numbers.act([Step("field_state", token)], snapshot_id=sid, run_id=batch)
         assert not failed.ok and failed.steps_completed == 0 and not failed.screenshot_path
-        assert main(argv=["report", "trial"]) == 0
-        report = capsys.readouterr().out
-        assert report.count('"error":"preflight"') == attempt and "Uncertain action" not in report
-    fresh = issue(capsys, attempt=3)
-    assert (await numbers.act([Step("field_state", await number_ref(numbers))], run_id=fresh)).ok
+        assert "same batch ID" in str(failed.error) and journal.read_bytes() == written
+    assert (await numbers.act([Step("field_state", await number_ref(numbers))], run_id=batch)).ok
 
 
 async def test_field_pin_drift_and_ambiguity(numbers: Harness) -> None:
@@ -4093,7 +4091,6 @@ STATUS_TABLES = """
 async def test_ambiguous_table_check_stops_before_the_first_step(
     app: Harness, capsys: pytest.CaptureFixture[str], position: int
 ) -> None:
-    from dokimos.surface.cli import main
     from test_report import issue, record, start
 
     await home_snapshot(app)
@@ -4105,14 +4102,13 @@ async def test_ambiguous_table_check_stops_before_the_first_step(
     run = f"ambiguous-tables-{position}"
     assert record(start(), run) == 0
     steps = [first, broad] if position == 2 else [broad]
-    failed = await app.act(steps, run_id=issue(capsys, run=run), screenshot=True)
+    token = issue(capsys, run=run)
+    failed = await app.act(steps, run_id=token, screenshot=True)
     assert not failed.ok and failed.steps_completed == 0, failed
     assert f"Step {position}" in str(failed.error) and not failed.screenshot_path
-    assert main(argv=["report", run]) == 0
-    assert '"error":"preflight"' in capsys.readouterr().out
+    assert "same batch ID" in str(failed.error)
     row = ref(await app.snapshot(), "row Open")
-    fresh = issue(capsys, attempt=2, run=run)
-    result = await app.act([Step("check", row, "visible")], run_id=fresh, screenshot=True)
+    result = await app.act([Step("check", row, "visible")], run_id=token, screenshot=True)
     assert result.ok and result.screenshot_path
 
 
@@ -5933,10 +5929,9 @@ async def test_reconnect_starts_unverified_without_old_refs(app: Harness) -> Non
 
 
 @pytest.mark.parametrize("shared", [False, True])
-async def test_cold_rejection_consumes_batch_without_launch(
+async def test_cold_rejection_preserves_batch_without_launch(
     browser: Harness, shared: bool, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from dokimos.surface.cli import main
     from test_report import issue, record, start
 
     run = "cold-shared" if shared else "cold-local"
@@ -5952,13 +5947,13 @@ async def test_cold_rejection_consumes_batch_without_launch(
         assert record(start(), run) == 0
         token = issue(capsys, run=run)
         malformed = Act([Step("wait")], run_id=token)
-        result = (await cold.execute(malformed)).result
-        assert result and not result.ok and "wait" in str(result.error)
-        assert "already started" in str((await cold.execute(malformed)).error)
-        assert main(argv=["report", run]) == 0
-        text = capsys.readouterr().out
-        assert text.count('"error":"preflight"') == 1 and "Uncertain action" not in text
-        assert issue(capsys, attempt=2, run=run) != token
+        journal = Path(f".dokimos/runs/{run}/report.jsonl")
+        written = journal.read_bytes()
+        for _ in range(2):
+            result = (await cold.execute(malformed)).result
+            assert result and not result.ok and result.steps_completed == 0
+            assert "wait" in str(result.error) and "same batch ID" in str(result.error)
+            assert journal.read_bytes() == written
     finally:
         await cold.close()
 
@@ -5987,7 +5982,7 @@ async def test_cold_rejection_consumes_batch_without_launch(
         ),
     ],
 )
-async def test_rejected_read_can_start_a_fresh_attempt(
+async def test_rejected_read_can_reuse_its_batch(
     app: Harness, capsys: pytest.CaptureFixture[str], run: str, steps: list[Step], reason: str
 ) -> None:
     from dokimos.surface.cli import main
@@ -6000,19 +5995,14 @@ async def test_rejected_read_can_start_a_fresh_attempt(
     if run == "preflight-unpressed":
         assert "Step 3" in str(invalid.error) and "unpressed" not in str(invalid.error)
     assert app.page.url == "about:blank"
-    with pytest.raises(ValueError, match="already started"):
-        await app.act([HOME], run_id=token)
-    assert record(dict(kind="batch", case="C0", attempt=1, revision="abc", record="item1"), run) == 1
-    assert "Start a new Attempt" in capsys.readouterr().err
-    fresh = issue(capsys, attempt=2, run=run)
-    assert fresh != token
-    assert (await app.act([HOME], run_id=fresh, screenshot=True)).ok
-    assert record(dict(kind="batch", case="C0", attempt=2, revision="abc", record="item1"), run) == 0
+    assert "same batch ID" in str(invalid.error)
+    assert (await app.act([HOME], run_id=token, screenshot=True)).ok
+    assert record(dict(kind="batch", case="C0", attempt=1, revision="abc", record="item1"), run) == 0
     recovery = capsys.readouterr().out.strip()
     assert (await app.act([Step("wait", "text:Open")], run_id=recovery)).ok
     assert main(argv=["report", run]) == 0
     report = capsys.readouterr().out
-    assert '"error":"preflight"' in report and "Uncertain action" not in report
+    assert '"error":"preflight"' not in report and "Uncertain action" not in report
 
 
 async def test_fresh_scoped_wait_after_wrong_frame_timeout(
@@ -6215,7 +6205,7 @@ CUSTOM_SELECT = """<p>Other</p><button>Go</button><input aria-label="Name">
         ("missing-option", [Step("select", "{Region}", "Private")], "no such option"),
     ],
 )
-async def test_refused_write_allows_a_read_only_attempt(
+async def test_refused_write_allows_a_corrected_request(
     app: Harness, capsys: pytest.CaptureFixture[str], run: str, steps: list[Step], reason: str
 ) -> None:
     from dokimos.surface.cli import main
@@ -6234,19 +6224,21 @@ async def test_refused_write_allows_a_read_only_attempt(
         )
         for step in steps
     ]
-    refused = await app.act(sent, run_id=issue(capsys, run=run))
+    token = issue(capsys, run=run)
+    refused = await app.act(sent, run_id=token)
     assert not refused.ok and refused.steps_completed == 0
     assert reason in str(refused.error) and "Private" not in str(refused.error)
     assert await app.page.evaluate("events") == 0
     assert main(argv=["report", run]) == 0
     report = capsys.readouterr().out
-    assert '"error":"preflight"' in report and "Uncertain action" not in report
-    fresh = issue(capsys, attempt=2, run=run)
+    after_admission = run in {"custom-select", "missing-option"}
+    assert ('"error":"preflight"' in report) == after_admission and "Uncertain action" not in report
+    next_token = issue(capsys, attempt=2, run=run) if after_admission else token
     if run == "custom-select":
-        opened = await app.act([Step("click", refs["{Pattern}"])], run_id=fresh, snapshot=True)
+        opened = await app.act([Step("click", refs["{Pattern}"])], run_id=next_token, snapshot=True)
         assert opened.ok and opened.snapshot and "option P-A" in opened.snapshot
     else:
-        assert (await app.act([Step("wait", "text:Other")], run_id=fresh)).ok
+        assert (await app.act([Step("wait", "text:Other")], run_id=next_token)).ok
 
 
 @pytest.mark.parametrize("prior_entry", [False, True])
@@ -6926,10 +6918,11 @@ async def test_quartz_guard(app: Harness, capsys: pytest.CaptureFixture[str]) ->
     old = ref(await app.snapshot(), "button Frost")
     await app.snapshot()
     token = issue(capsys)
-    assert not (await app.act([Step("click", old)], run_id=token)).ok
+    refused = await app.act([Step("click", old)], run_id=token)
+    assert not refused.ok and "same batch ID" in str(refused.error)
     assert main(argv=["report", "trial"]) == 0
     text = capsys.readouterr().out
-    assert "preflight" in text and "Uncertain action" not in text
+    assert "preflight" not in text and "Uncertain action" not in text
     result = await app.browser.execute(Act([Step("click", "text:Frost")]))
     assert result.error and "batch" in result.error
     assert await app.page.get_by_text("Frost").count() == 1

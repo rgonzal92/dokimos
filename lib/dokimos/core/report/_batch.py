@@ -67,6 +67,7 @@ class AttemptOutcome(msgspec.Struct, frozen=True):
 
 
 type AttemptRunner = Callable[[AttemptRequest], Awaitable[AttemptOutcome]]
+type Admission = Callable[[AttemptRequest], Awaitable[AttemptRequest | AttemptOutcome]]
 type Validator = Callable[[Act], str | None]
 
 
@@ -223,6 +224,16 @@ class _Attempted(msgspec.Struct, frozen=True):
     late: bool
 
 
+def _refused_before_dispatch(attempt: AttemptOutcome, d: Decision, batch: Batch) -> bool:
+    result = attempt.result
+    return (
+        attempt.failure is AttemptFailure.PREFLIGHT
+        and not (result.ok or result.steps_completed or result.auth_expired or result.errors_observed)
+        and not (attempt.diagnostics or attempt.dropped or any((result.evidence or {}).values()))
+        and not (batch.checks or d.offset or d.live and d.live.prepare and d.live.prepare.shared)
+    )
+
+
 class _Execution(msgspec.Struct, frozen=True):
     """One journaled call. The journal stays locked for as long as this value is in use."""
 
@@ -231,6 +242,7 @@ class _Execution(msgspec.Struct, frozen=True):
     validate: Validator
     env: ReportEnv
     session: RunSession
+    admit: Admission | None
 
     def _visit(self, cmd: Act, visit: Visit) -> tuple[Act, Live]:
         flags = (*visit.live.flags, (visit.selector, str(visit.number)))
@@ -266,6 +278,8 @@ class _Execution(msgspec.Struct, frozen=True):
         return msgspec.structs.replace(cmd, screenshot=capture), plan.bind(d.live, batch.revision, d.offset)
 
     def _request(self, cmd: Act, batch: Batch, d: Decision) -> AttemptRequest:
+        if not self.admit and (reason := self.validate(cmd)):
+            raise SettingsError(reason)
         request, live = self._bound(msgspec.structs.replace(cmd, run_id=self.session.run), batch, d)
         verify = partial(self.session.authorize_preparation, batch, live) if live else _unapproved
         return AttemptRequest(request, batch, live, bool(d.intermittent), verify)
@@ -276,11 +290,24 @@ class _Execution(msgspec.Struct, frozen=True):
         )
         return self.session.append(d), self.session.append(batch)
 
-    async def _attempt(self, request: AttemptRequest, batch: Batch, deadline: int) -> _Attempted:
+    async def _attempt(
+        self, request: AttemptRequest, d: Decision, batch: Batch, deadline: int
+    ) -> _Attempted | StepResult:
         began = Began(batch, self.env.now_ms(), [step.op for step in request.cmd.steps])
-        began = self.session.append(began)
         started = self.env.monotonic_ns()
-        outcome = await self.run_attempt(request)
+        try:
+            admitted = await self.admit(request) if self.admit else request
+        except BaseException:
+            self.session.append(began)
+            raise
+        if isinstance(admitted, AttemptOutcome) and _refused_before_dispatch(admitted, d, batch):
+            reason = admitted.result.error or "Request refused."
+            return msgspec.structs.replace(
+                admitted.result,
+                error=f"No step of this call ran. {reason} Correct the request and send the same batch ID.",
+            )
+        began = self.session.append(began)
+        outcome = admitted if isinstance(admitted, AttemptOutcome) else await self.run_attempt(admitted)
         ended = self.env.monotonic_ns()
         return _Attempted(
             began, outcome, (ended - started) // 1_000_000, bool(request.live), ended >= deadline
@@ -331,7 +358,7 @@ class _Execution(msgspec.Struct, frozen=True):
             )
         return batch
 
-    async def attempts(self, cmd: Act) -> tuple[StepResult, Observation]:
+    async def attempts(self, cmd: Act) -> tuple[StepResult, Observation | None]:
         """Repeat an intermittent check until it stops, meets its threshold or runs out of time."""
         batch = self._current(cmd.run_id)
         d = self.session.state.active
@@ -341,7 +368,9 @@ class _Execution(msgspec.Struct, frozen=True):
         previous: tuple[str, ScreenshotCapture] | None = None
         while True:
             request = self._request(cmd, batch, d)
-            attempted = await self._attempt(request, batch, deadline)
+            attempted = await self._attempt(request, d, batch, deadline)
+            if isinstance(attempted, StepResult):
+                return attempted, None
             result, obs, done = await _finish(self._record(d, attempted, previous))
             if done:
                 return result, obs
@@ -388,6 +417,8 @@ class _Execution(msgspec.Struct, frozen=True):
                 d, batch = self._next(following, batch)
             single = msgspec.structs.replace(self.cmd, steps=[step], run_id=batch.batch)
             last, obs = await self.attempts(single)
+            if obs is None:
+                raise ValueError
             item = _check_result(obs, self.env)
             results.append(item)
             if item.error:
@@ -408,13 +439,17 @@ class _Execution(msgspec.Struct, frozen=True):
         )
 
 
-async def _unrecorded(cmd: Act, run_attempt: AttemptRunner, env: ReportEnv) -> StepResult:
+async def _unrecorded(
+    cmd: Act, run_attempt: AttemptRunner, env: ReportEnv, admit: Admission | None
+) -> StepResult:
     check_id(cmd.run_id, "run")
     writes = any(step.op not in READ_ONLY for step in cmd.steps)
     with run_lock(env) if writes else nullcontext(Path()) as folder:
         if writes and folder.exists() and any(p.name.startswith(ACTIVE) for p in folder.iterdir()):
             raise ValueError("Active run. Request a fresh batch and copy its ID into run_id before acting.")
-        outcome = await run_attempt(AttemptRequest(cmd))
+        request = AttemptRequest(cmd)
+        admitted = await admit(request) if admit else request
+        outcome = admitted if isinstance(admitted, AttemptOutcome) else await run_attempt(admitted)
         if outcome.capture:
             outcome = await _keep(env, cmd.run_id, outcome, outcome.capture)
         return outcome.result
@@ -439,20 +474,21 @@ async def execute_batch(
     *,
     validate: Validator,
     env: ReportEnv = DEFAULT_ENV,
+    admit: Admission | None = None,
 ) -> Outcome:
     """Run a plain call as given, or a recorded batch under its run's journal lock.
 
-    `validate` returns the reason to refuse a call that must match its recorded binding exactly.
+    With `admit`, the browser validates and checks the live page before dispatch.
     """
     if not cmd.run_id.startswith(BATCH_PREFIX):
-        return Outcome(result=await _unrecorded(cmd, run_attempt, env))
+        return Outcome(result=await _unrecorded(cmd, run_attempt, env, admit))
     session = None
     try:
         run = run_of(cmd.run_id)
         with journal(run, env) as session:
             if not session.is_active:
                 raise SettingsError("This run is finished. Record a new decision and batch to continue.")
-            call = _Execution(cmd, run_attempt, validate, env, session)
+            call = _Execution(cmd, run_attempt, validate, env, session, admit)
             if isinstance(batch := session.state.last, Batch) and batch.checks:
                 return Outcome(result=await call.checks(batch))
             result, _ = await call.attempts(cmd)

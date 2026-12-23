@@ -288,12 +288,13 @@ class Browser:
                     reason = "Field state needs a current snapshot."
                 if reason:
 
-                    async def reject(_: AttemptRequest) -> AttemptOutcome:
+                    async def reject(request: AttemptRequest) -> AttemptOutcome:
                         expired = blocked is not None and blocked.cause == "sign_in"
                         failure = None if blocked else AttemptFailure.PREFLIGHT
-                        return rejection(reason, failure, expired=expired)
+                        invalid = None if blocked else validate_act(request.cmd)
+                        return rejection(invalid or reason, failure, expired=expired)
 
-                    return await execute_batch(command, reject, validate=validate_act)
+                    return await execute_batch(command, reject, validate=validate_act, admit=reject)
             return await (self._execute_shared(command) if self._shared else self._execute_local(command))
         except ValueError as exc:
             return Outcome(error=str(exc))
