@@ -309,26 +309,26 @@ def _open_packet(
     config: WorkspaceConfig,
     request: PacketRequest,
     *,
-    sync: Callable[..., store.SyncResult] = sync_repos,
-    fetch_ticket: Callable[..., Ticket] = read_ticket,
-    run_git: GitRunner | None = None,
+    seconds: float = 1.0,
+    **ports: Unpack[_Ports],
 ) -> Iterator[tuple[sqlite3.Connection | None, _Inputs]]:
     """Gather the ticket and history, then hold one snapshot of the map. A file is only read, never synced."""
+    run_git = ports.get("run_git")
 
     def refresh() -> _MapState:
         if isinstance(source, Path):
             return _MapState("saved")
         runner = {} if run_git is None else {"run_git": run_git}
-        return _sync(source, config, sync, knowledge=config.knowledge, **runner)
+        return _sync(source, config, ports.get("sync", sync_repos), knowledge=config.knowledge, **runner)
 
-    inputs = _gather(request, config, refresh, fetch_ticket, run_git or git)
+    inputs = _gather(request, config, refresh, ports.get("fetch_ticket", read_ticket), run_git or git)
     if not isinstance(source, Path):
         with db.read(source):
             yield source if config.repos or inputs.state.kind != "synced" else None, inputs
     elif not source.is_file():
         yield None, msgspec.structs.replace(inputs, state=_MISSING)
     else:
-        with db.snapshot(source, seconds=1.0) as snap:
+        with db.snapshot(source, seconds=seconds) as snap:
             yield snap, inputs
 
 
@@ -351,16 +351,40 @@ def obligations(
 ) -> ObligationInventory:
     """Everything the map holds about `request`, found the same way as its Context Packet."""
     with _open_packet(source, config, request, **ports) as (conn, inputs):
-        targets, terms = inputs.lookup()
-        state, found = inputs.state, None
-        if conn is not None:
-            read = partial(store.read_inventory, conn, config, targets, keywords=terms)
-            state, found = _read_map(state, partial(read, synced=state.synced))
-        ticket = inputs.ticket.summary if inputs.ticket.failed else ""
-        history = (f"Gap: {repo} {reason}" for repo, reason in inputs.gaps)
-        found = found or ObligationInventory()
-        gaps = tuple(filter(None, (state.warning, ticket, *history, *found.gaps)))
-        return msgspec.structs.replace(found, gaps=gaps)
+        return _inventory(conn, config, inputs)
+
+
+class Briefing(msgspec.Struct, frozen=True):
+    text: str
+    obligations: ObligationInventory
+    ticket_failed: bool
+
+
+def briefing(
+    source: sqlite3.Connection | Path,
+    config: WorkspaceConfig,
+    request: PacketRequest,
+    **ports: Unpack[_Ports],
+) -> Briefing:
+    """The Context Packet and the Obligations behind it, from one ticket read and one view of the map."""
+    with _open_packet(source, config, request, seconds=2.0, **ports) as (conn, inputs):
+        text, found = _render(conn, config, inputs), _inventory(conn, config, inputs)
+        return Briefing(text, found, inputs.ticket.failed)
+
+
+def _inventory(
+    conn: sqlite3.Connection | None, config: WorkspaceConfig, inputs: _Inputs
+) -> ObligationInventory:
+    targets, terms = inputs.lookup()
+    state, found = inputs.state, None
+    if conn is not None:
+        read = partial(store.read_inventory, conn, config, targets, keywords=terms)
+        state, found = _read_map(state, partial(read, synced=state.synced))
+    ticket = inputs.ticket.summary if inputs.ticket.failed else ""
+    history = (f"Gap: {repo} {reason}" for repo, reason in inputs.gaps)
+    found = found or ObligationInventory()
+    gaps = tuple(filter(None, (state.warning, ticket, *history, *found.gaps)))
+    return msgspec.structs.replace(found, gaps=gaps)
 
 
 def saved_context(conn: sqlite3.Connection, config: WorkspaceConfig, target: str) -> str:

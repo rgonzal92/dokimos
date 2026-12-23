@@ -107,14 +107,14 @@ and needs a screenshot and passive error counts for each PASS or FAIL.
 
 ### Initial lookup
 
-Skip this lookup for /dokimos:test. Reuse its initial packet.
+Skip this lookup for /dokimos:test. Reuse its initial packet and seeded plan.
 
 If MCP is connected, use `map_query` with `mode="find"` and `target="<phrase>"` for a feature phrase.
 If MCP is offline, run `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" find -- "<phrase>"`.
 List several candidates and ask before planning if the match is ambiguous. Never guess a feature from an unrelated file.
 For a route or symbol, including one matched route, use `map_query` with `mode="context"` and `target="<target>"` when MCP is connected.
-For a ticket or when MCP is offline, run `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" context --no-sync "<target>"`
-For changes since a branch or commit, use `context --no-sync --diff "<base>"` instead, with the same launcher.
+For a ticket or when MCP is offline, run `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" context --no-sync "<target>" --seed "<plan>"`. It also seeds the Coverage Ledger. Take `<plan>` from the naming rule of the command.
+For changes since a branch or commit, use `context --no-sync --diff "<base>" --seed "<plan>"` instead, with the same launcher.
 
 ### Every target
 

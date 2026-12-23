@@ -327,7 +327,9 @@ def _planning_commands(commands: argparse._SubParsersAction[argparse.ArgumentPar
     )
     for cmd in (ticket, context):
         cmd.add_argument("--paste", metavar="@FILE", help="Use a local ticket instead of Jira")
-    _flag(context, "--inventory", "Print every obligation, test and Finding behind the target as JSON")
+    extra = context.add_mutually_exclusive_group()
+    _flag(extra, "--inventory", "Print every obligation, test and Finding behind the target as JSON")
+    extra.add_argument("--seed", metavar="NAME", help="Also start this saved Test Plan and print its IDs")
     _flag(context, "--no-sync", "Read the saved map read-only without syncing sources")
 
 
@@ -368,6 +370,8 @@ def _planning(args: argparse.Namespace, cfg: WorkspaceConfig) -> int:
         from dokimos.surface import _ticket
 
         return _ticket.run(args, cfg.jira)
+    if args.seed is not None:
+        return _plans.seed_context(args, cfg, DATABASE)
     from dokimos.core.obligations import render_inventory
     from dokimos.surface.context_packet import PacketRequest, obligations, packet
 
