@@ -277,6 +277,7 @@ async def test_general_evidence(
         key = dict(case="C1", attempt=1)
         broken = condition == "broken-locator"
         selector = "css:#missing" if broken else f"text:{actual}"
+        batch = ""
         for _ in range(2 if condition == "confirmed" or broken else 1):
             assert record(dict(kind="batch", **key, revision="v1", record="sample")) == 0
             batch = capsys.readouterr().out.strip()

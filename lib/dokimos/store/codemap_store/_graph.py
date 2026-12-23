@@ -219,6 +219,7 @@ class SourceGraph:
     def _saved_links(self, sources: set[int]) -> dict[int, dict[str, set[int]]]:
         raw: dict[int, dict[str, set[int]]] = defaultdict(lambda: defaultdict(set))
         remaining = max(0, self.max_links + 1 - self.link_count)
+        dst: int
         for src, dst, kind in self._conn.execute(
             """SELECT src,dst,kind FROM code_edges WHERE src IN (SELECT value FROM json_each(?))
                AND kind NOT IN ('guard','flag','storage_key','query_param','import','inner') LIMIT ?""",

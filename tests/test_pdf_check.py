@@ -208,10 +208,10 @@ def test_launcher_refuses_redirects_and_arguments(tmp_path: Path) -> None:
 def test_worker_boundaries(outcome: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """Exercise the real pipe and reaper with a synthetic child, never a PDF parser."""
     children: list[subprocess.Popen[bytes]] = []
-    popen = subprocess.Popen
+    popen = subprocess.Popen[bytes]
 
     def spawn(*args: Any, **kwargs: Any) -> subprocess.Popen[bytes]:
-        child: subprocess.Popen[bytes] = popen(*args, **kwargs)
+        child = popen(*args, **kwargs)
         children.append(child)
         return child
 

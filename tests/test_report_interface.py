@@ -198,16 +198,20 @@ def checked(
 ) -> list[dict[str, object]]:
     """Return one Attempt's decision, batch, clean check and matching assessment."""
     key = dict(case=case, attempt=attempt)
-    decided = dict(kind="decision", **key, note="Open", expected="Show tax", source="User")
+    decided: dict[str, object] = dict(kind="decision", **key, note="Open", expected="Show tax", source="User")
     decided |= dict(authorized=True, verified=True, rule="Current", revision="A", checkpoint="Tax cell")
-    issued = dict(kind="batch", **key, revision="A", record="item1", batch=f"b.{batch}.trial", build="build1")
+    issued: dict[str, object] = dict(
+        kind="batch", **key, revision="A", record="item1", batch=f"b.{batch}.trial", build="build1"
+    )
     issued |= dict(environment=SITE) | (dict(snapshot_id="s1") if sampling else {})
     issued |= dict(revision_source="declared")
-    began = dict(kind="began", binding=issued, at=NOW + 1, ops=["check"])
-    seen = dict(kind="observation", began=began, duration_ms=5, completed=1, route="/orders")
+    began: dict[str, object] = dict(kind="began", binding=issued, at=NOW + 1, ops=["check"])
+    seen: dict[str, object] = dict(
+        kind="observation", began=began, duration_ms=5, completed=1, route="/orders"
+    )
     seen |= dict(counts=COUNTS | activity, screenshot=".dokimos/runs/trial/tax.png", error=None)
     seen |= dict(live_checked=True, generation=attempt) if sampling else {}
-    claim = dict(kind="assessment", **key, batch=f"b.{batch}.trial", actual="Tax shown")
+    claim: dict[str, object] = dict(kind="assessment", **key, batch=f"b.{batch}.trial", actual="Tax shown")
     claim |= dict(conclusion="match", decisive=True, require_same_record=True)
     return [decided | dict(conditions="Viewer") | (sampling or {}), issued, began, seen, claim]
 
@@ -250,7 +254,7 @@ def test_a_later_sample_leaves_earlier_case_evidence_unchanged(env: ReportEnv) -
     live = dict(route="/orders") | dict(zip(("account", "agency", "role", "ready"), markers, strict=True))
     plan = dict(frequency="Rare", trigger="Save", impact="Blank", independence="Next row", threshold=2)
     plan |= dict(rationale="Fresh rows", generation=["#n", "1"], revision="#v", target="#t", value="on")
-    sampling = dict(live=live, intermittent=plan | dict(visual=False))
+    sampling: dict[str, object] = dict(live=live, intermittent=plan | dict(visual=False))
     first = checked("C1", 1, "0" * 12, sampling)
     between = checked("C2", 1, "1" * 12, dict(live=live))[:4]
     second = checked("C1", 2, "2" * 12, sampling | dict(offset=1))

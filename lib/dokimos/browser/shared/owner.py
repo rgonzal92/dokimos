@@ -149,12 +149,13 @@ class Owner:
             self._chrome.launch(self.cfg, self._profile, on_pinned=self._pinned, on_stop=self.stop.set)
         )
         try:
-            self._context = await asyncio.shield(opening)
+            context = await asyncio.shield(opening)
         except asyncio.CancelledError:
             self.stop.set()
             await opening
             raise
-        page = await auth.initial_page(self._context, login, notice)
+        self._context = context
+        page = await auth.initial_page(context, login, notice)
         self._live = LivePage(self.cfg, self._conn, page, self._generations, self._options)
 
     async def swap(self, cfg: WorkspaceConfig) -> None:

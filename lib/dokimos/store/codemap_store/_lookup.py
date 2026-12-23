@@ -112,11 +112,12 @@ def load_symbols(
         conditions.note(idx, item)
         if item.issues:
             state.links[idx].issues.extend(item.issues)
-        if previous != (repo, path):
-            previous = repo, path
+        file = repo, path
+        if previous != file:
+            previous = file
             names = state.open_file(repo, path)
         state.nodes[idx] = item
-        state.files[idx] = previous
+        state.files[idx] = file
         state.index_names(idx, item, names)
     conditions.save(conn)
     return state

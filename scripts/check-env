@@ -13,7 +13,7 @@ for tool in uv git python3; do
     command -v "$tool" >/dev/null || { echo "Install $tool and put it on PATH." >&2; exit 1; }
 done
 python3 -IS -c 'import tomllib' || { echo "Guard needs python3 with tomllib on PATH." >&2; exit 1; }
-for tool in python pytest ruff mypy pylint vulture dokimos; do
+for tool in python pytest ruff mypy pyright pylint vulture dokimos; do
     [ -f "$bin/$tool" ] && [ -x "$bin/$tool" ] || fail "Missing executable $bin/$tool."
 done
 

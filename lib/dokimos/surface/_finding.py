@@ -68,6 +68,7 @@ def _list_page(database: Path, args: argparse.Namespace) -> None:
     from dokimos.core.sanitize import cap_lines, evidence_text, fence, mask
     from dokimos.store import findings, navigation
 
+    route = None
     page = args.page
     limit, offset = PAGE_SIZE + 1, (page - 1) * PAGE_SIZE
     with db.snapshot(database) as conn:
@@ -86,7 +87,7 @@ def _list_page(database: Path, args: argparse.Namespace) -> None:
             rows = findings.list_findings(conn, limit, offset)
     lines = []
     for row in rows[:PAGE_SIZE]:
-        page_route = route if args.route is not None else row.route
+        page_route = route if route is not None else row.route
         line = evidence_text(f"{row.finding_id} {row.status} {row.severity} {page_route} {row.title}")
         lines.append(cap_lines(" ".join(line.split()), max_chars=6000 // PAGE_SIZE - 1))
     print(fence("\n".join(lines)) if lines else "No findings.")

@@ -88,9 +88,14 @@ def decision(
         shared=shared if protected else None,
     )
     live = MARKERS | dict(prepare=prepare, state=["#value", old], identity=["#name", setting])
-    return DECISION | dict(
-        live=live, attempt=2 if restore else 1, source="User", note="Staging display", expected=new
-    )
+    return {
+        **DECISION,
+        "live": live,
+        "attempt": 2 if restore else 1,
+        "source": "User",
+        "note": "Staging display",
+        "expected": new,
+    }
 
 
 async def permit(

@@ -69,7 +69,8 @@ class PlaywrightChrome:
             on_stop()
 
         profile_info = profile.lstat()  # noqa: ASYNC240 - one lstat; a thread hop would widen the race this check closes
-        self._pw = await self._start_playwright().start()
+        pw: Playwright = await self._start_playwright().start()
+        self._pw = pw
         if (
             (self._can_launch is not None and not self._can_launch())
             or not os.path.samestat(profile_info, profile.lstat())  # noqa: ASYNC240 - one lstat; a thread hop would widen the race this check closes
@@ -79,7 +80,7 @@ class PlaywrightChrome:
         self._attempted = True
         opts = auth.launch_options(cfg, headless=False)
         opts.update(chromium_sandbox=True, handle_sigint=False, handle_sighup=False, handle_sigterm=False)
-        self._context = await self._pw.chromium.launch_persistent_context(profile, **opts)
+        self._context = await pw.chromium.launch_persistent_context(profile, **opts)
         chrome = self._context.browser
         if not chrome:
             self._context.on("close", mark_disconnect)

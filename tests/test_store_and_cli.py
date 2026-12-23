@@ -1202,7 +1202,8 @@ def test_plans_init_listing_and_validation(workspace: Path) -> None:
     for i in range(7):
         plan = plans_dir / f"plan-{i}.md"
         plan.write_text(f"# plan {i}\n")
-        os.utime(plan, ns=(1_700_000_000_000_000_000 + i * 1_000_000_000,) * 2)
+        stamp = 1_700_000_000_000_000_000 + i * 1_000_000_000
+        os.utime(plan, ns=(stamp, stamp))
     (plans_dir / "notes.txt").write_text("ignore\n")
     (plans_dir / "sub").mkdir()
     (plans_dir / "sub/nested.md").write_text("# nested\n")

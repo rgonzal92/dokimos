@@ -1100,7 +1100,7 @@ async def test_shutdown_requires_observed_exit_and_absent_marker() -> None:
 
             async def launch(
                 self,
-                launch_cfg: WorkspaceConfig,
+                cfg: WorkspaceConfig,
                 profile: Path,
                 *,
                 on_pinned: Callable[[Process], None],
@@ -1230,15 +1230,13 @@ async def test_visible_shared_browser_on_hosted_linux(monkeypatch: pytest.Monkey
 
                 async def launch(
                     self,
-                    launch_cfg: WorkspaceConfig,
+                    cfg: WorkspaceConfig,
                     profile: Path,
                     *,
                     on_pinned: Callable[[Process], None],
                     on_stop: Callable[[], None],
                 ) -> BrowserContext:
-                    self.context = await super().launch(
-                        launch_cfg, profile, on_pinned=on_pinned, on_stop=on_stop
-                    )
+                    self.context = await super().launch(cfg, profile, on_pinned=on_pinned, on_stop=on_stop)
                     return self.context
 
             captured_chrome = _CapturingChrome()
