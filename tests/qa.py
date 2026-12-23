@@ -20,6 +20,7 @@ from dokimos.store import db
 from dokimos.surface import build_info
 from dokimos.surface.context_packet import PacketRequest, packet
 from qa_plan import SURFACES, benchmark, stress
+from qa_site import ACCOUNTS, GENERATE, Job, verify_job
 from sample_code import workspace
 
 
@@ -374,6 +375,33 @@ def plan(out: Path, baseline: Path | None, way: Path) -> None:
     (out / "changes.json").write_text(json.dumps(changes, indent=1) + "\n")
 
 
+def planning_job(command: str) -> str:
+    if not GENERATE.fullmatch(command):
+        raise argparse.ArgumentTypeError(
+            'use a planning job such as "generate-smoke FLEET-101" or "generate-regression FLEET-109"'
+        )
+    return command
+
+
+def finish(out: Path) -> None:
+    """Score a planning job from its saved plans, and every other folder from its observations."""
+    if (out / "job.json").exists() and GENERATE.fullmatch(verify_job(out)["command"]):
+        from qa_cases import score_plans
+
+        print(json.dumps(score_plans(out), indent=1))
+    else:
+        rescore(out)
+
+
+def live(out: Path, args: argparse.Namespace, frozen: dict[str, str], manifest: dict[str, Any]) -> None:
+    from qa_live import trial
+
+    job = Job(args.job, "", args.role) if args.job else None
+    ticket = frozen[f"{job.ticket if job else 'FLEET-104'}.md"]
+    selected, rules = args.selected_only, args.with_rules
+    trial(ROOT, WAY, out, args.budget, selected, rules, ticket=ticket, manifest=manifest, job=job)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=["source", "browser", "live", "score", "plan"])
@@ -381,17 +409,21 @@ def main() -> None:
     parser.add_argument("--budget", type=budget)
     parser.add_argument("--selected-only", action="store_true")
     parser.add_argument("--with-rules", action="store_true", help="quote explicit user rules in live trials")
+    parser.add_argument("--job", type=planning_job, help='live planning, such as "generate-smoke FLEET-101"')
+    parser.add_argument("--role", choices=sorted(ACCOUNTS), default="Administrator", help="account for --job")
     parser.add_argument("--baseline", type=Path, help="earlier plan.json to compare a plan report with")
     parser.add_argument("--wayline", type=Path, help="practice app for a plan report, by default its sibling")
     args = parser.parse_args()
     if (args.baseline or args.wayline) and args.mode != "plan":
         parser.error("--baseline and --wayline require plan mode")
-    if args.with_rules and args.mode != "live":
-        parser.error("--with-rules requires live mode")
+    if (args.with_rules or args.job) and args.mode != "live":
+        parser.error("--with-rules and --job require live mode")
+    if args.job and (args.with_rules or args.selected_only):
+        parser.error("--job runs alone, without --with-rules or --selected-only")
     out = args.folder.resolve()
     os.umask(0o077)
     if args.mode == "score":
-        rescore(out)
+        finish(out)
         return
     if args.mode == "plan":
         plan(out, args.baseline, (args.wayline or WAY).resolve())
@@ -415,18 +447,7 @@ def main() -> None:
     )
     raw = out / "observations.json"
     if args.mode == "live":
-        from qa_live import trial
-
-        trial(
-            ROOT,
-            WAY,
-            out,
-            args.budget,
-            args.selected_only,
-            args.with_rules,
-            ticket=frozen["FLEET-104.md"],
-            manifest=metadata,
-        )
+        live(out, args, frozen, metadata)
     else:
         (out / "manifest.json").write_text(json.dumps(metadata, indent=2))
     if args.mode == "source":
@@ -440,7 +461,7 @@ def main() -> None:
         (out / "measurements.json").write_text(json.dumps(data))
     if args.mode == "browser":
         command(sys.executable, str(SC / "check_browser.py"), "--json", str(raw), cwd=WAY)
-    rescore(out)
+    finish(out)
 
 
 if __name__ == "__main__":

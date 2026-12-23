@@ -108,6 +108,19 @@ def serve(site: Path, out: Path, role: str) -> Iterator[tuple[subprocess.Popen[b
             server.terminate()
 
 
+GENERATE = re.compile(r"generate-(?:smoke|regression) (FLEET-10[1-9])")
+
+
+def job_ticket(command: str) -> str:
+    match = GENERATE.fullmatch(command)
+    return match[1] if match else command.removeprefix("test ") if command.startswith("test ") else ""
+
+
+def job_attempts(command: str) -> int:
+    """Plans repeat three times to measure consistency. Every other job compares a first and second run."""
+    return 3 if GENERATE.fullmatch(command) else 2
+
+
 @dataclass(frozen=True)
 class Job:
     command: str
@@ -120,10 +133,18 @@ class Job:
         account(self.role)
         if not re.fullmatch(
             r"test FLEET-10[1-9]|bug-hunt (?:/devices|readThreshold|--diff [a-f0-9]{40})|"
-            r"run \.dokimos/plans/selected\.md (?:D1 D2|D1|D2)",
+            r"run \.dokimos/plans/selected\.md (?:D1 D2|D1|D2)|" + GENERATE.pattern,
             self.command,
         ):
             raise ValueError("unexpected practice workload")
+
+    @property
+    def ticket(self) -> str:
+        return job_ticket(self.command)
+
+    @property
+    def attempts(self) -> int:
+        return job_attempts(self.command)
 
 
 def freeze_job(out: Path, job: Job, *, revision: str, build: str, ticket: str, plan: str) -> None:

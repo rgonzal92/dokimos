@@ -46,6 +46,76 @@ then check the selected Harbor Road difference and tracker count.
 Download events do not verify file contents. Use Wayline's independent
 Playwright export and module assertions for that.
 
+## Planning benchmark, Tier 1
+
+Score planning output offline in a few seconds, with no model, browser,
+server or network. Wayline needs no running server and is only read.
+
+```sh
+uv run --no-sync python tests/qa.py plan "$base/plan"
+```
+
+The folder receives `plan.json` (the report) and `changes.json` (the
+comparison). Without `--baseline` it compares with `tests/qa_baseline.json`,
+frozen before the obligation inventory, coverage ledger and new extractors.
+Use `--wayline PATH` for a practice app in another place. When the app is
+absent the report says `WAYLINE SKIPPED` and compares the stress apps alone.
+
+To judge one change, score the code before it, then after it.
+
+```sh
+uv run --no-sync python tests/qa.py plan "$base/before"
+# Apply the change
+uv run --no-sync python tests/qa.py plan "$base/after" --baseline "$base/before/plan.json"
+```
+
+Read `recovered`, `lost` and `new_extra` before the totals, because equal
+totals can hide a lost rule. `constructs` groups the entries an extractor
+should recover, such as `enum`, `guard`, `template-url`, `conditional-required`,
+`ternary-label` and `route-guard`. An extractor earns its place when its group
+gains entries, nothing is lost and `new_extra` stays small.
+
+Each fraction is [hits, total] against `tests/qa_rubric.json`, never a share
+of the application. The rubric lists what a careful tester needs for each
+ticket. Every entry quotes the ticket or source line behind it. An entry is
+found when one statement holds every term of one accepted wording on an
+accepted Page. An extra item is one the ticket's rubric does not list, so it
+can still be true. `not available` marks a surface Dokimos does not have yet.
+
+The rubric is frozen. Never edit it to match new output. If an entry is
+wrong, correct it from the source, then score both revisions again and
+replace the baseline in the same commit. `compare` refuses reports made with
+different rubrics.
+
+To score a new surface, add a reader to `SURFACES` in `tests/qa_plan.py`. It
+returns an `Observation` with the statements and Pages that surface shows. A
+ledger can use `remember` to save cases before the ticket's code edit and
+return the ones it flags in `stale`.
+
+## Planning benchmark, Tier 2
+
+This one costs money. It repeats a single planning job in three isolated
+sessions that share one saved map. The prerequisites and spending rules under
+Optional paid trials apply.
+
+```sh
+uv run --no-sync python tests/qa.py live "$base/smoke-101" --budget "$APPROVED_USD" --job "generate-smoke FLEET-101"
+uv run --no-sync python tests/qa.py score "$base/smoke-101"
+```
+
+Use `generate-regression` for the larger plan, FLEET-101 to FLEET-109 for the
+ticket and `--role` for the fictional account. The budget covers all three
+runs. The second command scores the saved plans again for free.
+
+`planning.json` reports requirement and Page recall, missed critical risks,
+duplicate and irrelevant cases, tokens, cost, seconds and browser calls.
+`unsupported_expected` lists PLANNED cases whose source names no user rule,
+approved Requirement or Trusted Jira Criterion. `jaccard_n3` divides the
+requirements every run covered by those any run covered, then repeats it for
+each pair. It stays unavailable until all three runs finish. A total stays
+null when a run has no accounting. Read the listed cases before accepting a
+miss, since matching depends on the wording the rubric knows.
+
 ## Optional paid trials
 
 Stop the Wayline server first. Reserve ports 5173, 3100, 3200 and 3300.
