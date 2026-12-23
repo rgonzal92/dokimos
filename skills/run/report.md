@@ -52,7 +52,8 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    in that one note. Skip separate decisions for unattempted cases.
    Still record every actual Attempt separately before acting.
    Use batch.revision_source user only for current explicit confirmation. Cite its basis in the decision
-   note. Dokimos derives observed or history from matching release evidence. Use declared for a
+   note. Dokimos derives observed or history from matching release evidence and config from
+   the saved Workspace revision. Use declared for a
    supplied, unverified revision and unknown for missing information. Never guess. Separate
    Dokimos build from application revision. Keep unknown revisions
    and Deployment Evidence conflicts open. Put planned checks of sign-in,
