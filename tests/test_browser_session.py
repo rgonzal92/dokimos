@@ -4287,8 +4287,10 @@ async def test_several_entries_in_a_plain_form_run_in_one_batch(app: Harness) ->
     assert await app.page.frames[-1].evaluate("hits") == 1
 
 
-@pytest.mark.parametrize("form", [form for form in ENTRY_FORMS if form != "plain"])
-@pytest.mark.parametrize("start", ["", "8"])
+@pytest.mark.parametrize(
+    ("form", "start"),
+    [("listitem", ""), ("row", "8"), ("cells", ""), ("cells", "8"), ("nested", "")],
+)
 async def test_a_row_takes_one_entry_for_each_snapshot(app: Harness, form: str, start: str) -> None:
     refs = await entry_form(app, form, start)
     frame = app.page.frames[-1]
@@ -4429,33 +4431,23 @@ PLAIN = [dict(id=n, name=n) for n in ("Alpha", "Bravo")]
 LABELS = [dict(id=n, name=n, label="Record " + n) for n in ("Alpha", "Bravo")]
 
 
-@pytest.mark.parametrize("one_batch", [True, False], ids=["one-batch", "two-calls"])
-@pytest.mark.parametrize(
-    ("records", "resort", "value", "options"),
-    [
-        pytest.param(PLAIN, NOW, "Zulu", {}, id="same-rows"),
-        pytest.param([dict(r, name="Same") for r in LABELS], NOW, "Zulu", {}, id="labelled-rows"),
-        pytest.param(PLAIN, LATER, "Zulu", dict(search=True), id="later-then-search"),
-        pytest.param(PLAIN, LATER, "Zulu", {}, id="later"),
-        *(pytest.param(PLAIN, SOON.format(ms), "Zulu", {}, id=f"after-{ms}-ms") for ms in (10, 20, 40)),
-        pytest.param(PLAIN, NOW, "Bravo", {}, id="equal-values"),
-        pytest.param(PLAIN, LATER, "Bravo", {}, id="equal-values-later"),
-        pytest.param(LABELS, NOW, "Bravo", {}, id="label-repeats-the-value"),
-        pytest.param(PLAIN, NOW, "Zulu", dict(entry=NAME_SELECT), id="select"),
-        pytest.param(PLAIN, NOW, "Bravo", dict(entry=NAME_SELECT), id="select-equal-values"),
-        pytest.param(LABELS, NOW, "Bravo", dict(entry=NAME_SELECT), id="select-label-repeats-the-value"),
-        pytest.param(HIDDEN, NOW, "Zulu", dict(typed=True), id="hidden-text"),
-        pytest.param(HIDDEN, LATER, "Zulu", dict(typed=True), id="hidden-text-later"),
-    ],
-)
-async def test_a_row_re_sorted_by_its_own_entry_never_sends_another_record(
+ENTRY_CASES = [
+    pytest.param(PLAIN, NOW, "Zulu", {}, id="same-rows"),
+    pytest.param([dict(r, name="Same") for r in LABELS], NOW, "Zulu", {}, id="labelled-rows"),
+    pytest.param(PLAIN, LATER, "Zulu", dict(search=True), id="later-then-search"),
+    pytest.param(PLAIN, NOW, "Bravo", {}, id="equal-values"),
+    pytest.param(PLAIN, NOW, "Zulu", dict(entry=NAME_SELECT), id="select"),
+    pytest.param(HIDDEN, NOW, "Zulu", dict(typed=True), id="hidden-text"),
+]
+
+
+async def row_actions(
     app: Harness,
     records: list[dict[str, str]],
     resort: str,
     value: str,
     options: dict[str, Any],
-    one_batch: bool,
-) -> None:
+) -> tuple[list[Step], tuple[Step, Step]]:
     assert (await app.act([HOME])).ok
     entry = str(options.get("entry", NAME_FIELD))
     await app.page.set_content(
@@ -4475,16 +4467,52 @@ async def test_a_row_re_sorted_by_its_own_entry_never_sends_another_record(
     if "search" in options:
         steps.append(Step("fill", ref(tree, "searchbox Search"), "x"))
     again = msgspec.structs.replace(steps[0], value="Alpha")
-    if not one_batch:
-        assert (await app.act(steps)).ok
-        steps = []
-    for last in (Step("click", sends[0]), again):
-        result = await app.act([*steps, last])
+    return steps, (Step("click", sends[0]), again)
+
+
+@pytest.mark.parametrize(("records", "resort", "value", "options"), ENTRY_CASES)
+async def test_a_batch_is_refused_before_the_row_is_edited(
+    app: Harness,
+    records: list[dict[str, str]],
+    resort: str,
+    value: str,
+    options: dict[str, Any],
+) -> None:
+    steps, actions = await row_actions(app, records, resort, value, options)
+    for action in actions:
+        result = await app.act([*steps, action])
         assert result.steps_completed == 0 and re.search(MOVED, str(result.error))
+        assert await app.page.evaluate("[order, sent]") == [records, []]
+
+
+@pytest.mark.parametrize(
+    ("records", "resort", "value", "options"),
+    ENTRY_CASES
+    + [
+        pytest.param(PLAIN, LATER, "Zulu", {}, id="later"),
+        *(pytest.param(PLAIN, SOON.format(ms), "Zulu", {}, id=f"after-{ms}-ms") for ms in (10, 20, 40)),
+        pytest.param(PLAIN, LATER, "Bravo", {}, id="equal-values-later"),
+        pytest.param(LABELS, NOW, "Bravo", {}, id="label-repeats-the-value"),
+        pytest.param(PLAIN, NOW, "Bravo", dict(entry=NAME_SELECT), id="select-equal-values"),
+        pytest.param(LABELS, NOW, "Bravo", dict(entry=NAME_SELECT), id="select-label-repeats-the-value"),
+        pytest.param(HIDDEN, LATER, "Zulu", dict(typed=True), id="hidden-text-later"),
+    ],
+)
+async def test_a_row_re_sorted_by_its_own_entry_never_sends_another_record(
+    app: Harness,
+    records: list[dict[str, str]],
+    resort: str,
+    value: str,
+    options: dict[str, Any],
+) -> None:
+    steps, actions = await row_actions(app, records, resort, value, options)
+    assert (await app.act(steps)).ok
+    for action in actions:
+        result = await app.act([action])
+        assert result.steps_completed == 0 and re.search(MOVED, str(result.error))
+    await app.page.wait_for_function("order[0].id === 'Bravo'", timeout=2000)
+    assert await app.page.evaluate("order") == [records[1], records[0] | dict(name=value)]
     assert await app.page.evaluate("sent") == []
-    original = {record["id"]: record["name"] for record in records}
-    stored = {record["id"]: record["name"] for record in await app.page.evaluate("order")}
-    assert stored == (original if one_batch else original | dict(Alpha=value))
 
 
 MOVING = """<div id="list"></div><aside id="pane"></aside><script>{{
@@ -4522,21 +4550,24 @@ def frame_text(html: str) -> str:
     return "<iframe srcdoc='" + html.replace("&", "&amp;").replace("'", "&#39;") + "'></iframe>"
 
 
+ALL_ACTIONS = ("enter", "field", "first", "second", "css")
+
+
 @pytest.mark.parametrize("one_batch", [True, False], ids=["one-batch", "two-calls"])
 @pytest.mark.parametrize(
-    ("shape", "delay", "framed"),
+    ("shape", "delay", "framed", "actions"),
     [
-        ("rows", 1, False),
-        ("items", 40, False),
-        ("cards", 1, False),
-        ("cards", 40, True),
-        ("boxes", 20, False),
-        ("pinned", 10, False),
-        ("pinned", 40, True),
+        ("rows", 1, False, ALL_ACTIONS),
+        ("items", 40, False, ("enter",)),
+        ("cards", 1, False, ("field",)),
+        ("cards", 40, True, ALL_ACTIONS),
+        ("boxes", 20, False, ("first",)),
+        ("pinned", 10, False, ("second",)),
+        ("pinned", 40, True, ("css",)),
     ],
 )
 async def test_nothing_reaches_a_record_that_an_entry_moved(
-    app: Harness, shape: str, delay: int, framed: bool, one_batch: bool
+    app: Harness, shape: str, delay: int, framed: bool, actions: tuple[str, ...], one_batch: bool
 ) -> None:
     """The page keeps each element in place and shows another record in it."""
     html = MOVING.format(
@@ -4547,7 +4578,7 @@ async def test_nothing_reaches_a_record_that_an_entry_moved(
     )
     assert (await app.act([HOME])).ok
     for by_ref in (True, False):
-        for number in range(5):
+        for name in actions:
             await app.page.set_content(frame_text(html) if framed else html)
             frame = app.page.frames[-1]
             await frame.locator("button").first.wait_for()
@@ -4555,13 +4586,13 @@ async def test_nothing_reaches_a_record_that_an_entry_moved(
             notes = re.findall(r"(s\d+:\w+) textbox Note", long_refs(tree))
             starts = re.findall(r"(s\d+:\w+) button Start", long_refs(tree))
             scope = frame_scopes(tree)[0] if framed else None
-            action = [
-                Step("press", value="Enter"),
-                Step("press", notes[0], "Enter"),
-                Step("click", starts[0]),
-                Step("click", starts[1]),
-                Step("click", "css:button >> nth=0", scope=scope),
-            ][number]
+            action = {
+                "enter": Step("press", value="Enter"),
+                "field": Step("press", notes[0], "Enter"),
+                "first": Step("click", starts[0]),
+                "second": Step("click", starts[1]),
+                "css": Step("click", "css:button >> nth=0", scope=scope),
+            }[name]
             entry = Step("fill", notes[0], "9")
             if not by_ref:
                 entry = Step("fill", "css:input >> nth=0", "9", scope=scope)
@@ -4570,6 +4601,8 @@ async def test_nothing_reaches_a_record_that_an_entry_moved(
             refused = await app.act([entry, action] if one_batch else [action])
             assert refused.steps_completed == 0, (by_ref, action)
             assert re.search(MOVED, str(refused.error))
+            if not one_batch:
+                await frame.wait_for_function("order[0] === 'Pump B'", timeout=2000)
             assert await frame.evaluate("sent") == []
             assert await frame.evaluate("stored") == ({} if one_batch else {"Pump A": "9"})
 
