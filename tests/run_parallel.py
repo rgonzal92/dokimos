@@ -1,6 +1,9 @@
 """Default pre-merge test suite on Linux.
 
 PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 uv run --no-sync python tests/run_parallel.py
+
+Every group runs even after a failure. The summary at the end lists what passed and
+failed. Only an interruption stops the rest.
 """
 
 import argparse
@@ -14,11 +17,13 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import Counter
 from collections.abc import Mapping
 from contextlib import suppress
 from itertools import batched
 from pathlib import Path
 from types import FrameType
+from xml.etree import ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 PYTEST = Path(sys.executable).with_name("pytest")
@@ -67,6 +72,7 @@ GROUPS: dict[str, Args] = {
     ),
 }
 HOSTED_ORDER = ("B", "A1", "A2", "A3", "D", "A4", "E", "A5", "F", "U")
+RESULTS = "results.xml"
 TIMEOUT = 180.0
 GRACE = (10.0, 5.0)
 CLEANUP_TIMEOUT = 1.0
@@ -193,21 +199,51 @@ def batches_for(root: Path, hosted: str | None) -> tuple[dict[str, Args], ...]:
     return batches
 
 
+def read_results(path: Path, tests: Counter[str], failures: list[str]) -> None:
+    """Add one group's tests. A group that crashed or never started has no results."""
+    with suppress(OSError, ET.ParseError):
+        for case in ET.parse(path).iter("testcase"):  # noqa: S314 - from our own pytest
+            if case.find("failure") is not None or case.find("error") is not None:
+                tests["failed"] += 1
+                failures.append("::".join(filter(None, (case.get("file"), case.get("name")))))
+            else:
+                tests["passed" if case.find("skipped") is None else "skipped"] += 1
+
+
+def summarize(
+    groups: Mapping[str, str | None], tests: Counter[str], failures: list[str], cleanup: str
+) -> None:
+    passed = [name for name, problem in groups.items() if problem == ""]
+    failed = [f"{name} ({problem})" for name, problem in groups.items() if problem]
+    missed = [name for name, problem in groups.items() if problem is None]
+    print("\nSummary")
+    for label, names in (("Passed", passed), ("Failed", failed), ("Not run", missed)):
+        if names:
+            print(label, ", ".join(names))
+    if cleanup:
+        print(f"Cleanup failed. {cleanup}")
+    print("Tests", ", ".join(f"{tests[state]} {state}" for state in ("passed", "failed", "skipped")))
+    for name in failures:
+        print("FAILED", name)
+
+
 def main(*, hosted: str | None = None) -> int:
     start = time.monotonic()
     interrupted = False
-    pending: dict[str, None] = {}
+    groups: dict[str, str | None] = {}  # None until it ran, then its problem or ""
+    tests, failures, cleanup = Counter[str](), list[str](), ""
     run = None
 
     def cancel(sig: int, frame: FrameType | None) -> None:
         nonlocal interrupted
         interrupted = True
 
-    def batch(folder: Path, groups: dict[str, Args]) -> bool:
+    def batch(folder: Path, selected: dict[str, Args]) -> None:
         workers: dict[str, subprocess.Popen[bytes]] = {}
         began: dict[str, float] = {}
         elapsed: dict[str, float] = {}
-        passed = False
+        late: set[str] = set()
+        passed: set[str] = set()
 
         def reap_helpers(sig: int, frame: FrameType | None) -> None:
             # MCP checks that browser PIDs disappear before pytest itself exits.
@@ -215,50 +251,56 @@ def main(*, hosted: str | None = None) -> int:
                 with suppress(ChildProcessError):
                     os.waitpid(pid, os.WNOHANG)
 
+        def launch(name: str, args: Args) -> None:
+            tmp = folder / name
+            tmp.mkdir(mode=0o700)
+            began[name] = time.monotonic()
+            options = ("-p", "no:cacheprovider", f"--basetemp={tmp / 'p'}", f"--junitxml={tmp / RESULTS}")
+            workers[name] = subprocess.Popen(  # noqa: S603 - prepared environment's pytest
+                [PYTEST, "-q", "-rfEs", "-o", "junit_family=xunit1", *options, *args],
+                env={**os.environ, "TMPDIR": str(tmp), "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD": "1"},
+                cwd=ROOT,
+                umask=0o077,
+                start_new_session=True,
+            )
+
         try:
-            for name, args in groups.items():
+            for name, args in selected.items():
                 if interrupted:
-                    return False
-                tmp = folder / name
-                tmp.mkdir(mode=0o700)
-                began[name] = time.monotonic()
-                workers[name] = subprocess.Popen(  # noqa: S603 - prepared environment's pytest
-                    [PYTEST, "-q", "-rfEs", "-p", "no:cacheprovider", f"--basetemp={tmp / 'p'}", *args],
-                    env={**os.environ, "TMPDIR": str(tmp), "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD": "1"},
-                    cwd=ROOT,
-                    umask=0o077,
-                    start_new_session=True,
-                )
-                del pending[name]
+                    return
+                try:
+                    launch(name, args)
+                except OSError as exc:
+                    print(exc, file=sys.stderr)
+                    groups[name] = "could not start"
             signal.signal(signal.SIGCHLD, reap_helpers)
-            while not interrupted:
+            while not interrupted and len(elapsed) < len(workers):
                 for name in workers.keys() - elapsed.keys():
-                    result = status(workers[name].pid)
                     duration = time.monotonic() - began[name]
-                    if duration > TIMEOUT:
-                        print(f"{name} timeout")
-                        return False
-                    if result is not None:
+                    if result := status(workers[name].pid):
                         elapsed[name] = duration
-                        if result.si_code != os.CLD_EXITED or result.si_status:
-                            return False
-                if len(elapsed) == len(workers):
-                    passed = True
-                    return True
+                        if result.si_code == os.CLD_EXITED and not result.si_status:
+                            passed.add(name)
+                    elif duration > TIMEOUT:
+                        late.add(name)
+                        stop({workers[name].pid})
+                        elapsed[name] = duration
                 time.sleep(0.03)
-            return False
         finally:
-            if not passed and workers:
-                stop({p.pid for p in workers.values()})
+            # Leave helpers of a passing group running, so check_cleanup reports the leak.
+            if broken := {p.pid for name, p in workers.items() if name not in passed}:
+                stop(broken)
             signal.signal(signal.SIGCHLD, signal.SIG_DFL)
             for name, worker in workers.items():
                 code = worker.wait(timeout=5)
                 duration = elapsed.get(name, time.monotonic() - began[name])
                 print(f"{name} exit {code} in {duration:.2f}s", flush=True)
+                groups[name] = "timeout" if name in late else f"exit {code}" if code else ""
+                read_results(folder / name / RESULTS, tests, failures)
 
     try:
         batches = batches_for(ROOT, hosted)
-        pending = dict.fromkeys(name for batch_args in batches for name in batch_args)
+        groups.update(dict.fromkeys(name for selected in batches for name in selected))
         # Linux PR_SET_CHILD_SUBREAPER makes orphaned descendants our children.
         if sys.platform != "linux" or ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) != 0:
             raise OSError("Cannot supervise Linux worker descendants")
@@ -268,18 +310,18 @@ def main(*, hosted: str | None = None) -> int:
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or not info.st_mode & stat.S_ISVTX:
             raise OSError(f"Unsafe temporary root {TEMP}")
         run = Path(tempfile.mkdtemp(prefix="dokimos-", dir=TEMP))
-        for groups in batches:
-            try:
-                passed = batch(run, groups)
-            except OSError as exc:
-                print(exc, file=sys.stderr)
-                passed = False
-            check_cleanup(run)
-            if not passed:
+        for selected in batches:
+            if interrupted:
                 break
-        shutil.rmtree(run)
-        run = None
-        return int(not passed or interrupted)
+            batch(run, selected)
+            try:
+                check_cleanup(run)
+            except OSError as exc:
+                cleanup = str(exc)
+        if not cleanup:
+            shutil.rmtree(run)
+            run = None
+        return int(interrupted or bool(cleanup) or any(problem != "" for problem in groups.values()))
     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
         print(exc, file=sys.stderr)
         return 1
@@ -288,9 +330,8 @@ def main(*, hosted: str | None = None) -> int:
             print("Run interrupted")
         if run is not None:
             print(f"Cleanup uncertain, preserved {run}", file=sys.stderr)
-        for name in pending:
-            print(f"{name} not run")
         print(f"Total {time.monotonic() - start:.2f}s")
+        summarize(groups, tests, failures, cleanup)
 
 
 if __name__ == "__main__":

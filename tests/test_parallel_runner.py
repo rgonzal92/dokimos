@@ -269,6 +269,7 @@ assert "--basetemp=" + str(folder / "p") in sys.argv
 assert "no:cacheprovider" in sys.argv
 assert root == Path(sys.argv[0]).parent
 (root / name).write_text(str(folder))
+Path("pid-" + name).write_text(str(os.getpid()))
 def ready(file):
     deadline = time.monotonic() + 4
     while not Path(file).exists():
@@ -276,25 +277,30 @@ def ready(file):
         time.sleep(.01)
 
 if name == "C":
-    for other in workers:
-        assert not (Path("/proc") / Path("done-" + other).read_text()).exists()
+    for file in root.glob("pid-*"):
+        assert file.name == "pid-C" or not (Path("/proc") / file.read_text()).exists()
     assert "tests/test_auth.py" in sys.argv
     sys.exit(4 if mode == "usage" else 0)
 if name == "U":
     assert "--ignore=tests/test_browser_session.py" in sys.argv
     assert "--ignore=tests/test_auth.py" in sys.argv
 for other in workers:
-    ready(other)
+    if mode != "startup":
+        ready(other)
 if mode == "signal" and name == workers[-1]:
     os.kill(os.getpid(), signal.SIGTERM)
 if mode == "exit":
-    if name != workers[-1]:
-        signal.pause()
-    print("trace from failed worker")
-    sys.exit(5)
-if mode == "stall":
+    if name == workers[-1]:
+        results = next(s for s in sys.argv if s.startswith("--junitxml=")).partition("=")[2]
+        Path(results).write_text(os.environ["RESULTS"])
+        print("trace from failed worker")
+        Path("failed").touch()
+        sys.exit(1)
+    ready("failed")
+    time.sleep(.2)
+if mode == "stall" and name == workers[0]:
     signal.pause()
-if name == workers[0] and mode in ("tree", "detached"):
+if name == workers[0] and mode in ("tree", "detached", "child"):
     child = subprocess.Popen(
         [sys.executable, "-c", Path("helper.py").read_text()],
         start_new_session=mode == "detached", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -340,23 +346,26 @@ r.PYTEST = r.ROOT / "worker"
 r.GRACE = (.15, .15)
 r.CLEANUP_TIMEOUT = .15
 if os.environ["CASE"] == "stall":
-    r.TIMEOUT = .4
-if os.environ["CASE"] in ("startup", "later"):
-    workers = os.environ["WORKERS"].split()
-    index = 1 if os.environ["CASE"] == "startup" else -1
+    r.TIMEOUT = 3
+if os.environ["CASE"] == "startup":
+    second = os.environ["WORKERS"].split()[1]
     launch = subprocess.Popen
     def fail_launch(*args, **kwargs):
-        if Path(kwargs["env"]["TMPDIR"]).name == workers[index]:
-            deadline = time.monotonic() + 4
-            for other in workers[:index]:
-                while not (r.ROOT / other).exists():
-                    assert time.monotonic() < deadline
-                    time.sleep(.01)
-            raise OSError("second launch failed" if index == 1 else "later launch failed")
+        if Path(kwargs["env"]["TMPDIR"]).name == second:
+            raise OSError("second launch failed")
         return launch(*args, **kwargs)
     subprocess.Popen = fail_launch
 sys.exit(r.main())
 """
+
+
+RESULTS = """<testsuites><testsuite>
+<testcase classname="tests.test_new" name="test_ok" file="tests/test_new.py"/>
+<testcase classname="tests.test_new" name="test_later" file="tests/test_new.py"><skipped/></testcase>
+<testcase classname="tests.test_new" name="test_sum[1]" file="tests/test_new.py"><failure/></testcase>
+<testcase classname="tests.test_new" name="test_setup" file="tests/test_new.py"><error/></testcase>
+<testcase classname="" name="tests.test_broken"><error/></testcase>
+</testsuite></testsuites>"""
 
 
 def exercise(root: Path, mode: str) -> str:
@@ -372,7 +381,7 @@ def exercise(root: Path, mode: str) -> str:
     result = subprocess.run(  # noqa: S603 - local stand-ins in a private directory
         [sys.executable, "-c", DRIVER, Path(runner.__file__).parent, root],
         cwd=root.parent,
-        env={**os.environ, "CASE": mode, "WORKERS": " ".join(PARALLEL)},
+        env={**os.environ, "CASE": mode, "WORKERS": " ".join(PARALLEL), "RESULTS": RESULTS},
         umask=0o002,
         capture_output=True,
         timeout=12,
@@ -381,9 +390,12 @@ def exercise(root: Path, mode: str) -> str:
     output = result.stdout + result.stderr
     assert (result.returncode == 0) == (mode == "ok"), output
     assert "Total" in output
-    if mode not in ("ok", "usage"):
-        assert not (root / "C").exists() and "C not run" in output
+    assert (root / "C").exists() == (mode != "tree"), output
     return output
+
+
+def summary(output: str) -> list[str]:
+    return output[output.index("\nSummary\n") + 1 :].splitlines()[1:]
 
 
 def test_parallel_then_serial(tmp_path: Path) -> None:
@@ -394,50 +406,63 @@ def test_parallel_then_serial(tmp_path: Path) -> None:
     assert all(not folder.parent.exists() for folder in folders)
     assert all(f"{name} exit 0 in " in output for name in names)
     assert output.count("Descendants") == output.count("lock scan") == 2
+    assert summary(output) == [f"Passed {', '.join(names)}", "Tests 0 passed, 0 failed, 0 skipped"]
 
 
 @pytest.mark.parametrize(
-    ("case", "reason"),
+    ("case", "failed", "reason", "trace"),
     [
-        ("exit", "trace from failed worker"),
-        ("signal", f"{LAST} exit -15"),
-        ("usage", "C exit 4"),
-        ("startup", "second launch failed"),
-        ("later", "later launch failed"),
-        ("stall", "timeout"),
+        ("signal", LAST, "exit -15", ""),
+        ("usage", "C", "exit 4", ""),
+        ("startup", PARALLEL[1], "could not start", "second launch failed"),
+        ("stall", PARALLEL[0], "timeout", ""),
     ],
 )
-def test_failure(tmp_path: Path, case: str, reason: str) -> None:
+def test_a_failed_group_never_stops_the_others(
+    tmp_path: Path, case: str, failed: str, reason: str, trace: str
+) -> None:
     output = exercise(tmp_path, case)
-    assert reason in output
-    assert "preserved" not in output
-    if case == "startup":
-        assert f"{PARALLEL[0]} exit -2" in output
-        assert all(f"{name} not run" in output for name in PARALLEL[1:])
-    if case in ("exit", "later"):
-        assert all(f"{name} exit -2" in output for name in PARALLEL[:-1])
-        assert (f"{LAST} exit 5" if case == "exit" else f"{LAST} not run") in output
+    passed = [name for name in (*PARALLEL, "C") if name != failed]
+    assert trace in output and "preserved" not in output
+    assert all(f"{name} exit 0 in " in output for name in passed)
+    assert summary(output)[:2] == [f"Passed {', '.join(passed)}", f"Failed {failed} ({reason})"]
+
+
+def test_the_summary_names_every_failed_test(tmp_path: Path) -> None:
+    output = exercise(tmp_path, "exit")
+    assert "trace from failed worker" in output
+    assert summary(output) == [
+        f"Passed {', '.join((*PARALLEL[:-1], 'C'))}",
+        f"Failed {LAST} (exit 1)",
+        "Tests 1 passed, 3 failed, 1 skipped",
+        "FAILED tests/test_new.py::test_sum[1]",
+        "FAILED tests/test_new.py::test_setup",
+        "FAILED tests.test_broken",
+    ]
 
 
 def test_interrupted_group(tmp_path: Path) -> None:
     try:
         output = exercise(tmp_path, "tree")
-        assert "interrupt" in output and "preserved" not in output
+        assert "Run interrupted" in output and "preserved" not in output
+        assert "Not run C" in summary(output)
         assert (tmp_path / "signaled").exists()
         assert not (Path("/proc") / (tmp_path / "helper").read_text()).exists()
     finally:
         (tmp_path / "release").touch()
 
 
-@pytest.mark.parametrize("case", ["detached", "lock"])
+@pytest.mark.parametrize("case", ["detached", "child", "lock"])
 def test_cleanup_blocked(tmp_path: Path, case: str) -> None:
     try:
         output = exercise(tmp_path, case)
         assert "preserved" in output
+        assert summary(output)[0] == f"Passed {', '.join((*PARALLEL, 'C'))}"
+        assert summary(output)[1].startswith("Cleanup failed. ")
         assert not (tmp_path / "signaled").exists()
     finally:
         (tmp_path / "release").touch()
-    if case == "detached":
+    if case != "lock":
         deadline = time.monotonic() + 3
         while not (tmp_path / "released").exists() and time.monotonic() < deadline:
             time.sleep(0.01)
