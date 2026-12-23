@@ -561,6 +561,22 @@ def test_ticket_verification_keeps_unconfirmed_map_cases_as_leads() -> None:
     assert "C2" in render_markdown(batch.ledger)
 
 
+@pytest.mark.parametrize("advisory", ["", "lead"])
+def test_an_existing_candidate_note_keeps_its_original_scope(advisory: str) -> None:
+    note = case("C2", STEP.id, status="UNCONFIRMED")
+    text = f"C2 Candidate Rule: {note['expected']} (basis: {note['source']})"
+    ledger, _ = save(
+        seeded(STEP),
+        obligations=[{"id": "AC1", "text": "Checkout is shown", "origin": "jira"}],
+        cases=[case("C1", "AC1", pages=["/checkout"]), note],
+        gaps=[{"text": text, **({"advisory": advisory} if advisory else {})}],
+        final=True,
+    )
+    start = picked(ledger, command="test").start
+    assert start.gaps.count(text) == 1
+    assert start.advisories.get(f"g{start.gaps.index(text) + 1}", "") == advisory
+
+
 def test_smoke_never_drops_a_critical_case() -> None:
     assert len(picked(planned(9, priority="P0"), mode="smoke").selected) == 9
     assert len(picked(planned(9), mode="smoke").selected) == 7

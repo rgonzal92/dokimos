@@ -977,7 +977,7 @@ def test_plan_handoff() -> None:
     assert "Save a new private plan" in _step(regression, 3)
     assert "skills/run/SKILL.md" in _step(test, 4) and "saved plan path and no case IDs" in _step(test, 4)
     handoff = _step(test, 4)
-    assert "use the cases from step 3 directly" in handoff
+    assert "use the cases and advisories returned by the Coverage Ledger start" in handoff
     assert "Do not reread the plan or the format guide" in handoff and "`--command test`" in handoff
     assert "save the private Test Plan through its Coverage Ledger" in planning
     assert "browser_" not in test and "Never sync twice" in test and "explicit /dokimos:test" in test

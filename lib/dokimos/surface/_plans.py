@@ -380,6 +380,7 @@ def _handoff(run: str, picked: BatchSelection) -> object:
         "cases": [cases[key] for key in picked.selected],
         "deferred": picked.deferred,
         "gaps": start.gaps,
+        **({"advisories": start.advisories} if start.advisories else {}),
         "questions": start.questions,
         "notes": ledger.notes,
         "outside_browser": [
