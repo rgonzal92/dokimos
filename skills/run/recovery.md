@@ -28,9 +28,10 @@ nothing. Apply all stop rules first, including Execution faults in the report gu
   That record is locked. Never replay those steps.
   Execution errors and safety failures stay locked even at zero steps.
 - `wait_timeout` permits a corrected read on the current page. It also covers a
-  wait that matched several elements. If the message names a listed Ref, find
-  that control in a fresh Snapshot and use its Ref there. Preserve the
-  failure capture and completed steps. Never repeat goto or any trigger.
+  wait that matched several elements. Use one unique Ref and its Snapshot ID
+  from the returned Snapshot. If none was returned, take a fresh
+  `browser_snapshot`. Preserve the failure capture and completed steps. Never
+  repeat goto or any trigger.
 - `cropped` means a completed read-only check or wait saved an image that
   could not show the whole target. Use separate read-only checkpoints on
   the same verified record. Never replay the trigger.
@@ -41,7 +42,9 @@ nothing. Apply all stop rules first, including Execution faults in the report gu
   values or dismiss a possible defect. If unclear, stop for investigation.
 
 For each of these errors, preserve the failed Attempt as BLOCKED. Record the
-fault and its basis, with the category from Recording a fault below. With verified continuity take one fresh Snapshot on an open page.
+fault and its basis, with the category from Recording a fault below. With
+verified continuity, use the returned Snapshot if it shows the needed
+controls and the page has stayed the same. Otherwise take a fresh Snapshot.
 Recheck sign-in, Agency, route, record and frame. Keep the same case and
 record alias, increase `attempt` in a new decision and request a new
 single-use batch ID. For targeting errors, correct the scope or Snapshot ID

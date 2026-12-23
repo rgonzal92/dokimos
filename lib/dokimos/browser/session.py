@@ -24,6 +24,7 @@ from dokimos.browser.snapshot import Snapshot as View
 from dokimos.core.config import FieldRule, WorkspaceConfig, load_config
 from dokimos.core.models import Act, MacroStep, Outcome, Snapshot, StepResult, opt_str
 from dokimos.core.report import (
+    READ_ONLY,
     AttemptFailure,
     AttemptOutcome,
     AttemptRequest,
@@ -317,8 +318,7 @@ class LivePage:
             if "strict mode violation" not in str(exc):
                 raise
             cause, reason = exc, await locators.ambiguous_wait(self._view, self.conn, step, page_id)
-        reason += await locators.explain_wait(self._view, self.conn, step, page_id)
-        raise _prerequisites.WaitTimeout(reason) from cause
+        raise _prerequisites.WaitTimeout(reason, step) from cause
 
     async def _run_step(
         self, step: MacroStep, route: str | None, page_id: int, values: list[str], proof: bool, visit: bool
@@ -345,11 +345,31 @@ class LivePage:
             return await self._control(step, route, page_id, proof=proof)
         return None, None
 
+    async def _batch_snapshot(
+        self, cmd: Act, error: str | None, *, wait_timeout: bool
+    ) -> tuple[str | msgspec.UnsetType, str | None]:
+        text: str | msgspec.UnsetType = msgspec.UNSET
+        normal = not error and not self._monitor.stopped and (cmd.snapshot or cmd.steps[0].op == "scroll")
+        recovering = (
+            wait_timeout
+            and cmd.snapshot
+            and all(step.op in READ_ONLY for step in cmd.steps)
+            and self._health.usable()
+        )
+        if normal or recovering:
+            with suppress(Error, ValueError):
+                text = await self._capture(Snapshot(cmd.scope, find=cmd.find, snapshot_id=cmd.snapshot_id))
+            if text is msgspec.UNSET:
+                if recovering:
+                    self._view.clear("capture interrupted")
+                error = error or "Snapshot interrupted. Take a fresh snapshot. Never replay the action."
+        return text, error
+
     async def _execute(self, request: AttemptRequest, *, requested: bool) -> AttemptOutcome:
         cmd, batch, live, sampling = request.cmd, request.batch, request.live, request.sampling
         self._fields.begin_batch(cmd.run_id)
         self._view.begin_batch(cmd.steps)
-        scrolling = cmd.steps[0].op == "scroll"
+        wait: tuple[MacroStep, int] | None = None
         effect = _GOTO_ONLY if all(s.op == "goto" for s in cmd.steps) else "action may have run"
         completed, cache = 0, []
         values: list[str] = []
@@ -373,7 +393,7 @@ class LivePage:
                 await _prerequisites.verify(self._view, request, step, route)
 
         async def run_steps() -> None:
-            nonlocal completed, failure, error
+            nonlocal completed, failure, error, wait
             _, route, page_id = self._current_location()
             visit = bool(batch and batch.visit)
             try:
@@ -396,6 +416,8 @@ class LivePage:
                         raise ValueError(TAB_STOP)
             except (ValueError, Error, TimeoutError, TypeError) as exc:
                 error, failure = self._step_error(exc, step)
+                if isinstance(exc, _prerequisites.WaitTimeout) and exc.step is not None:
+                    wait = exc.step, page_id
                 if failure is locators.CheckFailed and not cmd.burst:
                     await self._settle("check", cmd.steps[:completed], last=True)
             if cmd.burst:
@@ -427,12 +449,8 @@ class LivePage:
                         else ("Preparation result uncertain. Never replay.", None)
                     )
             self._view.note_steps(cmd.steps)
-            if (cmd.snapshot or scrolling) and not error and not self._monitor.stopped:
-                with suppress(Error, ValueError):
-                    wanted = Snapshot(cmd.scope, find=cmd.find, snapshot_id=cmd.snapshot_id)
-                    snap_text = await self._capture(wanted)
-                if snap_text is msgspec.UNSET:
-                    error = "Snapshot interrupted. Take a fresh snapshot. Never replay the action."
+            retry = wait is not None and failure is _prerequisites.WaitTimeout
+            snap_text, error = await self._batch_snapshot(cmd, error, wait_timeout=retry)
             changed = requested and await self._checkpoint.changed(cmd, batch, self._view)
             take = cmd.screenshot or error or changed or (requested and self._monitor.activity)
             if (take or sampling) and url and not self.health_error(check_tab=False):
@@ -441,13 +459,21 @@ class LivePage:
                 failure = None if error else _prerequisites.Cropped
                 error = error or "Checkpoint cropped or obscured. For cells, check the row. Never replay."
 
+        async def finish() -> None:
+            nonlocal error, failure, snap_text
+            recovery_snapshot = wait is not None and isinstance(snap_text, str)
+            if wait and error and (recovery_snapshot or failure is _prerequisites.WaitTimeout):
+                if self._health.usable():
+                    snap_text, error = await locators.wait_diagnostic(
+                        self._view, self.conn, snap_text, error, *wait
+                    )
+            if post := await self._health.resolved_error(check_url=recovery_snapshot):
+                error = post
+                failure = _prerequisites.UnsafeSession if self._health.unverified else None
+                snap_text = msgspec.UNSET
+
         _, (errors, counts, seen) = await self._monitor.run(run_steps)
-        if self.page.is_closed():
-            self._view.clear()
-        if post := await self._health.resolved_error(check_url=False):
-            error = post
-            failure = _prerequisites.UnsafeSession if self._health.unverified else None
-            snap_text = msgspec.UNSET
+        await finish()
         result = StepResult(
             ok=not error,
             steps_completed=completed,

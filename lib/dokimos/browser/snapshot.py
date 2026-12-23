@@ -147,6 +147,13 @@ class Snapshot:
             return "frame"
         return "subtree" if scope else "main page"
 
+    @property
+    def has_refs(self) -> bool:
+        return bool(self._refs)
+
+    def is_current(self, text: str) -> bool:
+        return bool(self._generation) and text.startswith(f"snapshot={self._generation}\n")
+
     def ref_hint(self, role: str | None, name: str) -> str:
         return ref_hint(
             {ref: t.label for ref, t in self._refs.items() if role is None or t.role == role}, name
