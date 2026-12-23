@@ -314,7 +314,7 @@ class LivePage:
         except Error as exc:
             if "strict mode violation" not in str(exc):
                 raise
-            cause, reason = exc, "Several elements match. Use a unique target."
+            cause, reason = exc, await locators.ambiguous_wait(self._view, self.conn, step, page_id)
         reason += await locators.explain_wait(self._view, self.conn, step, page_id)
         raise _prerequisites.WaitTimeout(reason) from cause
 

@@ -343,9 +343,28 @@ async def control(
     return finish(element, anchor)
 
 
+async def ambiguous_wait(view: Snapshot, conn: sqlite3.Connection, step: MacroStep, page_id: int) -> str:
+    """Describe the count and scope without repeating Playwright's locator diagnostics."""
+    target, scope = step.target or "", opt_str(step.scope)
+    where, matches = view.describe_root(scope, target), 0
+    if target.startswith(_EXPLICIT):
+        with suppress(Error, TimeoutError, ValueError):
+            async with asyncio.timeout(1):
+                chain = "" if scope else await _default_chain(view.page, conn, page_id, step)
+                if chain:
+                    where = "frame"
+                root = await view.search_root(scope) if scope else _frame(view.page, chain)
+                matches = await (await _explicit(root, target, step)).count()
+    count = f" ({matches})" if matches > 1 else ""
+    return f"Several elements{count} match in {where}. Use a unique target."
+
+
 async def explain_wait(view: Snapshot, conn: sqlite3.Connection, step: MacroStep, page_id: int) -> str:
-    """Say why a `role:` wait failed and which delivered Refs fit it. Never changes what matches."""
-    if not (role := named_role(step.target or "")):
+    """Give safe clues for a role or text wait, using only delivered Refs."""
+    target = step.target or ""
+    if target.startswith("text:"):
+        return view.ref_hint(None, target.removeprefix("text:"))
+    if not (role := named_role(target)):
         return ""
     hint, scope = "", opt_str(step.scope)
     with suppress(Error, TimeoutError, ValueError):
