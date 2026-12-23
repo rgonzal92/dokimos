@@ -122,7 +122,7 @@ def approval(paths: list[str], folder: str, work: _Paths) -> str:
         if re.search(r"\.dokimos/[./]*config\.toml\b", path):
             return "Verify the exact Dokimos settings and approvals."
         if re.search(r"\.allow\b", path):
-            name = re.search(r"\b(counted|jira|knowledge|effects)\.allow\b", path)
+            name = re.search(r"\b(counted|jira|knowledge|effects|console)\.allow\b", path)
             grant = name[1] if name else "personal"
             return f"Confirm the exact {grant} approval change."
     return ""

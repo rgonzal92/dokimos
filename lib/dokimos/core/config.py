@@ -103,6 +103,8 @@ class Browser(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     headless: bool = True
     viewport: Viewport = Viewport()
     shared: bool = False
+    settle_timeout_seconds: Annotated[int, msgspec.Meta(ge=2, le=10)] = 2
+    wait_timeout_seconds: Annotated[int, msgspec.Meta(ge=4, le=15)] = 4
 
 
 class Jira(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -240,8 +242,10 @@ def _setting_hint(error: ValueError) -> str:
     section = match[1] if match and match[1] in WorkspaceConfig.__struct_fields__ else ""
     if str(error).startswith("Duplicate repository ID"):
         return "Duplicate repository ID. Choose unique IDs in .dokimos/config.toml."
-    for field in msgspec.structs.fields(MapSettings):
-        if field.name.startswith("discovery_") and str(error).endswith(f" - at `$.map.{field.name}`"):
+    fields = {f"map.{f.name}": f for f in msgspec.structs.fields(MapSettings)}
+    fields |= {f"browser.{f.name}": f for f in msgspec.structs.fields(Browser)}
+    for path, field in fields.items():
+        if str(error).endswith(f" - at `$.{path}`") and hasattr(field.type, "__metadata__"):
             (limit,) = field.type.__metadata__
             return (
                 f"Set {field.name} to a whole number from {limit.ge} to {limit.le} in .dokimos/config.toml."

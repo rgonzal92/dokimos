@@ -148,8 +148,16 @@ class RecordPort(Protocol):
 
 
 class PlaywrightRecordPort:
-    def __init__(self, view: Snapshot, conn: sqlite3.Connection, fields: FieldTracker, settle: _Call) -> None:
+    def __init__(
+        self,
+        view: Snapshot,
+        conn: sqlite3.Connection,
+        fields: FieldTracker,
+        settle: _Call,
+        wait_seconds: float,
+    ) -> None:
         self._view, self._conn, self._fields = view, conn, fields
+        self._wait_seconds = wait_seconds
         self.settle, self.read, self.validate = settle, view.read, view.validate
 
     async def find(self, step: MacroStep, page_id: int, limit: int) -> Label | None:
@@ -184,7 +192,8 @@ class PlaywrightRecordPort:
         elif step.op == "press":
             await element.press(value)
         else:
-            write = partial(self._fields.fill if step.op == "fill" else select, element, value)
+            choose = partial(select, wait_seconds=self._wait_seconds)
+            write = partial(self._fields.fill if step.op == "fill" else choose, element, value)
             await self._view.enter(step.target or "", value, write)
 
 
@@ -194,17 +203,22 @@ class RecordGuard:
     Hold the entered element itself. The page, or somebody else, may focus any other one.
     """
 
-    def __init__(self, port: RecordPort) -> None:
-        self._port = port
+    def __init__(self, port: RecordPort, wait_seconds: float = 4.0) -> None:
+        self._port, self._wait_seconds = port, wait_seconds
         self._entered = self._recheck = False
         self._records, self._plans = Records(), deque[_Plan]()
         self._field: ElementHandle | None = None
 
     @classmethod
     def for_page(
-        cls, view: Snapshot, conn: sqlite3.Connection, fields: FieldTracker, settle: _Call
+        cls,
+        view: Snapshot,
+        conn: sqlite3.Connection,
+        fields: FieldTracker,
+        settle: _Call,
+        wait_seconds: float,
     ) -> "RecordGuard":
-        return cls(PlaywrightRecordPort(view, conn, fields, settle))
+        return cls(PlaywrightRecordPort(view, conn, fields, settle, wait_seconds), wait_seconds)
 
     def sync(self, tree: list[Any], fresh: bool) -> None:
         """Take in a page that was just read. A fresh Snapshot also forgets the last entry."""
@@ -284,7 +298,7 @@ class RecordGuard:
         step, self._recheck = steps[0], False
         guarded = self._entered and _changes(step)
         if not first and not self._entered and _enters(step):
-            await self.plan(steps, page_id, 4000)
+            await self.plan(steps, page_id, round(self._wait_seconds * 1000))
         now = self._plans.popleft() if self._plans else _Plan()
         if guarded:
             await self._port.settle()
@@ -381,11 +395,11 @@ class RecordGuard:
         """Accept only the control that was planned, and for a key alone only while it has the focus."""
         field, records = now.field or step, self._records
         if step.op == "fill" and now.element:
-            async with asyncio.timeout(4):
+            async with asyncio.timeout(self._wait_seconds):
                 await now.element.wait_for_element_state("visible")
                 await now.element.wait_for_element_state("editable")
         await self._port.validate([field])
-        found = await self._label(field, page_id, 4000)
+        found = await self._label(field, page_id, round(self._wait_seconds * 1000))
         if not _raw(field):
             await self._port.read()
         records.require(found)

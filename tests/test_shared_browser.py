@@ -304,6 +304,13 @@ def test_registry_permissions_and_replacement() -> None:
     assert load_config().browser.shared
 
 
+@pytest.mark.parametrize("setting", ["settle_timeout_seconds=6", "wait_timeout_seconds=9"])
+def test_a_changed_wait_limit_needs_a_new_owner(setting: str) -> None:
+    running = Identity.current(load_config(), "build")
+    SETTINGS.write_text(SETTINGS.read_text() + setting + "\n")
+    assert Identity.current(load_config(), "build") != running
+
+
 def test_handshake_and_foreign_peer() -> None:
     cfg = load_config()
     ident = Identity.current(cfg, "build")

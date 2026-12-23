@@ -1,5 +1,6 @@
 """Present a graded run as text. Only `read_report` uses this module."""
 
+import re
 from collections.abc import Callable, Iterable
 
 import msgspec
@@ -20,6 +21,17 @@ from dokimos.core.report._events import (
 from dokimos.core.report._grading import CaseOutcome, Grading, revision_label
 from dokimos.core.report._state import SETUP, Change, RunState, attempt_of, case_id
 from dokimos.core.sanitize import fence
+
+_APPROVE_NOTICE = (
+    """sh -c 'umask 077 && cd -P "$HOME" && [ "$PWD" = "$HOME" ] || exit 1; """
+    "for d in .local .local/share .local/share/dokimos; do "
+    """[ ! -L "$d" ] && mkdir -p "$d" || exit 1; done; """
+    """u="$(id -un)" && [ -n "$(find "$d" -prune -type d -user "$u" -perm 700)" ] || exit 1; """
+    """f="$d/console.allow"; [ ! -L "$f" ] || exit 1; """
+    """[ -e "$f" ] || (set -C; : > "$f") || exit 1; """
+    """[ -n "$(find "$f" -prune -type f -user "$u" -perm 600 -links 1)" ] && """
+    """printf "%s\\n" {} >> "$f"'"""
+)
 
 
 def classify(state: RunState) -> tuple[list[str], list[str]]:
@@ -162,6 +174,35 @@ def revisions(events: list[Event]) -> tuple[str, str]:
     )
 
 
+def startup_notices(state: RunState) -> list[str]:
+    lines: list[str] = []
+    shown: set[tuple[object, str]] = set()
+    for observation in state.observations:
+        if observation.began.ops[:1] != ["goto"]:
+            continue
+        batch = observation.began.binding.batch
+        approved = (observation.counts or {}).get("approved_notice", 0)
+        if approved > 0:
+            noun = "notice" if approved == 1 else "notices"
+            lines.append(f"Note: {approved} approved startup {noun} in {batch}")
+        pending = state.is_open(f"console in {batch}")
+        for row in observation.diagnostics:
+            kind, digest = row.get("kind"), row.get("grant")
+            if kind not in ("console", "notice") or (kind == "console" and not pending):
+                continue
+            if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
+                continue
+            if (kind, digest) in shown:
+                continue
+            shown.add((kind, digest))
+            preview = f"{digest} · {row.get('file', '')} · {row.get('message', '')}"
+            lines.append(fence(preview, 2, 400))
+            if kind == "console":
+                lines.append("Run the command below yourself to approve this exact startup notice.")
+                lines.append(_APPROVE_NOTICE.format(digest))
+    return lines
+
+
 def render(state: RunState, env: ReportEnv, interrupted: bool = False) -> str:
     start, events, reading = state.start, state.events, Grading(state, env)
     graded = {
@@ -188,6 +229,7 @@ def render(state: RunState, env: ReportEnv, interrupted: bool = False) -> str:
         " · ".join(f"{s} {list(results.values()).count(s)}" for s in ("PASS", "FAIL", "BLOCKED")),
         *(line for result in graded.values() for line in result.history),
         *(["Observations", fence("\n".join(notes), LIMIT, MAX_RUN)] if notes else []),
+        *startup_notices(state),
         *cleanup_lines(state.changes),
         *(f"Finding {key} · {', '.join(cases)}" for key, cases in findings.items()),
         *(

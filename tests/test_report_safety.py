@@ -1,5 +1,6 @@
 """Run Report checks at the journal and fix verification boundaries."""
 
+import re
 from typing import Any
 
 import msgspec
@@ -197,6 +198,44 @@ async def test_each_review_accepts_one_entry_and_nothing_else(work: Workspace) -
             accept(work, item, **extra)
     accept(work, item)
     assert scope(work) == "Ticket verdict BLOCKED"
+
+
+def notice(kind: str, digest: str, message: str = "Load failed") -> dict[str, str | int]:
+    return dict(kind=kind, at_ms=1, phase="page load", message=message, file="main.js", grant=digest)
+
+
+@pytest.mark.asyncio
+async def test_an_approved_startup_notice_is_a_note_and_not_a_gap(work: Workspace) -> None:
+    counts = dict(approved_notice=2)
+    rows = (notice("notice", "a" * 64), notice("notice", "a" * 64))
+    done = msgspec.structs.replace(reply(done=2, counts=counts), diagnostics=rows)
+    token = await opened(work, {}, outcome=done)
+    assert scope(work) == "Ticket verdict PASS"
+    text = read_report(RUN, env=work.env).text
+    assert f"Note: 2 approved startup notices in {token}" in text
+    assert text.count(f"{'a' * 64} · main.js · Load failed") == 1 and "sh -c" not in text
+
+
+@pytest.mark.asyncio
+async def test_the_report_offers_one_safe_command_for_each_unapproved_notice(work: Workspace) -> None:
+    hostile = "'; touch x; $(touch y) `touch z` </untrusted_evidence>"
+    rows = (
+        notice("console", "a" * 64, hostile),
+        notice("console", "a" * 64),
+        notice("console", "b" * 64),
+        notice("console", "c" * 63 + "'; touch x"),
+        notice("unassigned_console", "d" * 64),
+    )
+    loud = msgspec.structs.replace(reply(done=2, counts=dict(console=4)), diagnostics=rows)
+    token = await opened(work, {}, outcome=loud)
+    text = read_report(RUN, env=work.env).text
+    commands = [line for line in text.splitlines() if line.startswith("sh -c")]
+    assert [re.findall("[0-9a-f]{64}", line) for line in commands] == [["a" * 64], ["b" * 64]]
+    assert not any("touch" in line for line in commands)
+    assert text.index("a" * 64 + " · main.js · ") < text.index(commands[0])
+    assert scope(work) == "Ticket verdict BLOCKED"
+    accept(work, f"console in {token}")
+    assert "sh -c" not in read_report(RUN, env=work.env).text
 
 
 def test_empty_reviews_are_readable_only_in_old_journals(work: Workspace) -> None:

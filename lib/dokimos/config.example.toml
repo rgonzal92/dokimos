@@ -20,6 +20,9 @@ channel = "chrome"  # chrome or msedge
 headless = true
 shared = false  # Opt in only on native Linux with headless=false. Later clients see earlier work.
 viewport = { width = 1280, height = 720 }
+# Raise these only when staging is slow. Fast pages finish just as fast.
+# settle_timeout_seconds = 2  # 2 to 10, for responses that an action started
+# wait_timeout_seconds = 4  # 4 to 15, for an element to appear or become ready
 
 [jira]
 ticket_timeout_seconds = 90

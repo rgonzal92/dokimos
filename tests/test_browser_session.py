@@ -5,11 +5,12 @@ import base64
 import re
 import sqlite3
 import stat
+import subprocess
 import tempfile
 import threading
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
-from contextlib import asynccontextmanager, closing
+from contextlib import asynccontextmanager, closing, suppress
 from itertools import count
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -538,6 +539,71 @@ async def home_snapshot(app: Harness) -> str:
     form = app.page.frame_locator("#form")
     await form.frame_locator("iframe[name=details]").get_by_role("button", name="Details").wait_for()
     return await app.snapshot()
+
+
+@asynccontextmanager
+async def limited(app: Harness, **limits: Any) -> AsyncIterator[LivePage]:
+    """Drive the open tab with other wait limits. Short ones keep the tests fast."""
+    cfg = msgspec.structs.replace(app.cfg, browser=msgspec.structs.replace(app.cfg.browser, **limits))
+    live = LivePage(cfg, app.conn, app.page, count(1))
+    try:
+        yield live
+    finally:
+        await live.close()
+        app.page.set_default_timeout(4000)
+
+
+@pytest.mark.parametrize(("seconds", "unfinished"), [(0.2, True), (5, False)])
+async def test_the_settle_limit_decides_when_a_slow_response_is_incomplete(
+    app: Harness, seconds: float, unfinished: bool
+) -> None:
+    assert (await app.act([HOME])).ok
+
+    async def slowly(route: Route) -> None:
+        await asyncio.sleep(0.6)
+        with suppress(Error):
+            await route.fulfill(json={"data": {}})
+
+    await app.page.route("**/slow/**", slowly)
+    script = "() => { fetch('/slow/items'); fetch('/slow/graphql', {method: 'POST', body: '{}'}); }"
+    async with limited(app, settle_timeout_seconds=seconds) as live:
+        started = time.monotonic()
+        result = (await live.execute(Act([Step("eval", value=script)]))).result
+        took = time.monotonic() - started
+        assert result and result.ok and result.evidence
+        assert bool(result.evidence.get("incomplete_requests")) is unfinished
+        assert bool(result.evidence["graphql_incomplete"]) is unfinished
+        assert took < 3
+        if not unfinished:
+            started = time.monotonic()
+            assert (await live.execute(Act([Step("eval", value="() => 1")]))).result
+            assert time.monotonic() - started < 1
+    await app.page.unroute("**/slow/**")
+
+
+async def test_the_wait_limit_covers_every_element_wait(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    form = """<input aria-label="First"><input aria-label="Later">
+        <select aria-label="Kind"><option>A</option></select>"""
+    lock = "() => document.querySelector('[aria-label=Later]').disabled = true"
+    async with limited(app, wait_timeout_seconds=0.4) as live:
+        for steps in (
+            [Step("wait", "text:Absent")],
+            [Step("click", "text:Absent")],
+            [Step("fill", "role:textbox:Later", "2")],
+            [Step("select", "css:select", "B")],
+            [Step("fill", "role:textbox:First", "1"), Step("fill", "role:textbox:Later", "2")],
+        ):
+            await app.page.set_content(form)
+            if len(steps) == 2:
+                await app.page.evaluate("() => document.querySelector('input').oninput = " + lock)
+            elif steps[0].op == "fill":
+                await app.page.evaluate(lock)
+            await live.execute(Snapshot())
+            started = time.monotonic()
+            result = (await live.execute(Act(steps))).result
+            assert result and not result.ok and result.steps_completed == len(steps) - 1, result
+            assert time.monotonic() - started < 2.5, steps
 
 
 @pytest.mark.parametrize("unrelated", [False, True])
@@ -6836,12 +6902,12 @@ async def test_dropped_and_replaced_diagnostics_free_space(app: Harness) -> None
             await app.page.evaluate("console.error('oversized')")
         await app.page.evaluate("fetch('/500').then(r => r.text())")
         await monitor.settle()
-        await app.page.evaluate("console.error('last')")
+        await app.page.evaluate("console.error('timeout')")
 
     try:
         _, (_, _, seen) = await monitor.run(events)
         assert [row["kind"] for row in seen.rows] == ["http", "console"]
-        assert seen.rows[-1]["message"] == "last" and seen.dropped == 2
+        assert seen.rows[-1]["message"] == "timeout" and seen.dropped == 2
         network, console = seen.rows
         earlier = network | {"phase": ""}
         padding = "x" * (16383 - len(msgspec.json.encode([earlier, network])))
@@ -7259,3 +7325,217 @@ async def test_glacier_not_ready(app: Harness, state: str) -> None:
     assert "Canvas content not observable" in tree
     result = await app.act([Step("check", "text:Flake records ready", "visible")])
     assert not result.ok and result.check_failed
+
+
+type Visit = Callable[..., Awaitable[tuple[StepResult, dict[str, Any]]]]
+LOUD = "console.error('Load of order 41 failed at https://api.example.test/orders?key=frost-hidden')"
+
+
+async def test_startup_notice_preview_withholds_unclassified_words(visit: Visit) -> None:
+    _, saved = await visit("console.error('Acmefield Stratuspeak load failed')")
+    row = saved["diagnostics"][0]
+    assert "load failed" in row["message"] and "Acmefield Stratuspeak" not in row["message"]
+    assert re.fullmatch("[0-9a-f]{64}", row["grant"])
+
+
+@pytest_asyncio.fixture(loop_scope="module")
+async def visit(app: Harness, capsys: pytest.CaptureFixture[str]) -> AsyncIterator[Visit]:
+    """Serve pages at /noisy that run this script, act in a recorded batch and return what was saved."""
+    from test_report import issue, record, start
+
+    served = {"script": ""}
+    page = """<h1>Orders</h1><a href="/noisy/2">Next</a><script src="/main.js?v=1"></script>"""
+
+    async def respond(route: Route) -> None:
+        url = route.request.url
+        if "main.js" in url or "other.js" in url:
+            await route.fulfill(body=served["script"], content_type="text/javascript; charset=utf-8")
+        else:
+            await route.fulfill(body=served.get("page") or page, content_type="text/html; charset=utf-8")
+
+    async def act(script: str, *steps: Step, html: str = "") -> tuple[StepResult, dict[str, Any]]:
+        served.update(script=script, page=html)
+        if Path(".dokimos/runs/notices").exists():
+            batch = dict(kind="batch", case="C0", attempt=1, revision="abc", record="item1")
+            assert record(batch, "notices") == 0
+            token = capsys.readouterr().out.strip()
+        else:
+            assert record(start("run") | dict(selected=["C0"]), "notices") == 0
+            token = issue(capsys, run="notices")
+        result = await app.act(list(steps or [Step("goto", "/noisy/1")]), run_id=token)
+        journal = Path(".dokimos/runs/notices/report.jsonl").read_text()
+        assert "frost-hidden" not in journal + str(result) and "order 41" not in journal + str(result)
+        return result, msgspec.json.decode(journal.splitlines()[-1])[1]
+
+    pattern = re.compile(r"/noisy/|/(main|other)\.js|outside\.example\.test")
+    context = app.page.context
+    await context.route(pattern, respond)
+    try:
+        yield act
+    finally:
+        await context.unroute(pattern)
+        approvals().unlink(missing_ok=True)
+
+
+def approvals() -> Path:
+    return Path.home() / ".local/share/dokimos/console.allow"
+
+
+def approve(*digests: str) -> None:
+    path = personal_storage(create=True) / "console.allow"
+    path.write_text("".join(digest + "\n" for digest in digests))
+    path.chmod(0o600)
+
+
+def grants(saved: dict[str, Any]) -> list[str]:
+    return [row["grant"] for row in saved["diagnostics"] if "grant" in row]
+
+
+async def test_a_user_approves_a_startup_notice_once_for_every_page(
+    visit: Visit, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dokimos.surface.cli import main
+    from test_guard import run_guard
+
+    result, saved = await visit(LOUD)
+    assert result.ok and result.evidence and result.evidence["console"] == 1
+    (digest,) = grants(saved)
+    assert "failed at" in saved["diagnostics"][0]["message"]
+    assert main(argv=["report", "notices"]) == 0
+    report = capsys.readouterr().out
+    assert "order 41" not in report and "frost-hidden" not in report
+    (command,) = [line for line in report.splitlines() if line.startswith("sh -c")]
+    assert digest in command and not approvals().exists()
+    event = {"tool_name": "Bash", "tool_input": {"command": command}}
+    guard = msgspec.json.decode(run_guard(event, Path.cwd(), monkeypatch, capsys))
+    assert guard["hookSpecificOutput"]["permissionDecision"] == "ask"
+    subprocess.run(command, shell=True, check=True, cwd="/")  # noqa: S602 - the exact text a user pastes
+    assert approvals().read_text() == digest + "\n" and stat.S_IMODE(approvals().stat().st_mode) == 0o600
+
+    # A repeated notice, another Page and a new cache-busting query are still the same notice.
+    html = "<script src='/main.js?v=2'></script>"
+    result, saved = await visit(f"for (let i = 0; i < 35; i++) {LOUD}", Step("goto", "/noisy/9"), html=html)
+    assert result.ok and result.evidence and not result.errors_observed
+    assert (result.evidence["console"], result.evidence["approved_notice"]) == (0, 35)
+    assert {row["kind"] for row in saved["diagnostics"]} == {"notice"}
+    assert main(argv=["report", "notices"]) == 0
+    report = capsys.readouterr().out
+    assert "35 approved startup notices in " + saved["began"]["binding"]["batch"] in report
+    assert report.count("sh -c") == 1
+
+
+CLICKED = "<h1>Orders</h1><button onclick='" + LOUD.replace("'", "&quot;") + "'>Go</button>"
+OPEN, NEXT = Step("goto", "/noisy/1"), Step("click", "text:Next")
+
+
+@pytest.mark.parametrize(
+    ("script", "steps", "html"),
+    [
+        (LOUD.replace("41", "42"), [OPEN], ""),
+        (LOUD.replace("41", "41 "), [OPEN], ""),
+        (LOUD.replace("41", "41\\u200b"), [OPEN], ""),
+        (LOUD.replace("order 41 failed", "order', 41, 'failed"), [OPEN], ""),
+        ("console.error('Failed to load resource: load failed')", [OPEN], ""),
+        (LOUD.replace(")", ", {status: 500})"), [OPEN], ""),
+        (LOUD, [OPEN], "<script src='/other.js'></script>"),
+        (LOUD, [OPEN], "<iframe src='https://outside.example.test/'></iframe>"),
+        (LOUD, [OPEN, Step("click", "text:Go")], "<script></script>" + CLICKED),
+        ("", [OPEN, Step("eval", value=f"() => {LOUD}")], ""),
+        (LOUD, [Step("eval", value="() => 1"), OPEN], ""),
+    ],
+    ids="number space invisible arguments resource object script frame click eval later-goto".split(),
+)
+async def test_anything_else_still_blocks_after_an_approval(
+    app: Harness, visit: Visit, script: str, steps: list[Step], html: str
+) -> None:
+    _, saved = await visit(LOUD)
+    approve(*grants(saved))
+    if html.startswith("<iframe"):
+        frame = f"<script src='{app.cfg.app.base_url}/main.js'></script>"
+        await app.page.route("https://outside.example.test/", lambda route: route.fulfill(body=frame))
+    try:
+        result, saved = await visit(script, *steps, html=html)
+    finally:
+        await app.page.unroute("https://outside.example.test/")
+    assert result.ok and result.evidence and result.evidence["console"] == 1, result
+    assert "approved_notice" not in result.evidence and result.errors_observed
+    assert approvals().read_text().strip() not in grants(saved)
+
+
+async def test_an_approval_never_covers_a_click_that_opens_a_page_or_a_late_error(
+    app: Harness, visit: Visit
+) -> None:
+    _, saved = await visit(LOUD)
+    approve(*grants(saved))
+    result, _ = await visit(LOUD, NEXT)
+    assert app.page.url.endswith("/noisy/2")
+    assert result.evidence and result.evidence["console"] == 1 and "approved_notice" not in result.evidence
+    await visit(f"setTimeout(() => {LOUD}, 400)")
+    async with app.page.expect_console_message():
+        pass
+    result, _ = await visit("", Step("check", "css:h1", "visible"))
+    assert result.evidence and result.evidence["unassigned_console"] == 1
+    assert "approved_notice" not in result.evidence
+
+
+async def test_an_approved_notice_never_hides_other_activity(visit: Visit) -> None:
+    _, saved = await visit(LOUD)
+    approve(*grants(saved))
+    other = "reportError(new Error('x')); fetch('/500'); fetch('/graphql', {method: 'POST', body: '{}'})"
+    result, saved = await visit(f"{LOUD}; console.error('Another failure'); {other}")
+    assert result.evidence and result.evidence["approved_notice"] == 1
+    assert [result.evidence[kind] for kind in ("console", "page", "http", "graphql_errors")] == [1, 1, 1, 1]
+    assert len(result.errors_observed) == 4
+
+
+async def test_each_startup_error_has_its_own_digest(app: Harness, visit: Visit) -> None:
+    base = app.cfg.app.base_url
+    printed = [
+        # The same characters, split differently between the script address and the message.
+        f"eval('console.error(\"c\")//# sourceURL={base}/a%22,%22b')",
+        f'eval(\'console.error("b\\\\",\\\\"c")//# sourceURL={base}/a\')',
+        f"eval('console.error(\"bc\")//# sourceURL={base}/a')",
+        f"eval('console.error(\"c\")//# sourceURL={base}/ab')",
+        # Long and unusual text is withheld from the preview and still compared in full.
+        "console.error('\\u202e\\u0301\\u{1f469}'.repeat(3000) + 'a')",
+        "console.error('\\u202e\\u0301\\u{1f469}'.repeat(3000) + 'b')",
+        "console.error('e\\u0301')",
+        "console.error('\\u00e9')",
+    ]
+    _, saved = await visit(";".join(printed))
+    assert len(set(grants(saved))) == len(printed) == len(saved["diagnostics"])
+    assert [row["message"] for row in saved["diagnostics"][4:6]] == ["[withheld]"] * 2
+    # Text that Chrome shortens, cannot encode or prints at any length has no digest to approve.
+    odd = [
+        "'\\ud800'",
+        "10n",
+        "undefined",
+        "new Error('x')",
+        "['x']",
+        "Symbol('x')",
+        "'x'.repeat(65537)",
+        "''",
+    ]
+    result, saved = await visit(";".join(f"console.error({value})" for value in odd))
+    assert result.evidence and result.evidence["console"] == len(odd) and not grants(saved)
+
+
+@pytest.mark.parametrize("problem", ["link", "hard link", "mode", "word", "case", "joined", "binary", "huge"])
+async def test_an_unsafe_approval_file_approves_nothing(visit: Visit, tmp_path: Path, problem: str) -> None:
+    _, saved = await visit(LOUD)
+    (digest,) = grants(saved)
+    approve(digest)
+    path = approvals()
+    if problem == "link":
+        path.rename(tmp_path / "real")
+        path.symlink_to(tmp_path / "real")
+    elif problem == "hard link":
+        (tmp_path / "real").hardlink_to(path)
+    elif problem == "mode":
+        path.chmod(0o640)
+    else:
+        extra = {"word": "yes", "case": digest.upper(), "joined": digest * 2, "binary": "\xff"}
+        path.write_text(digest + "\n" + (extra.get(problem) or "\n".join(["a" * 64] * 1100)))
+    result, _ = await visit(LOUD)
+    assert result.ok and result.evidence and result.evidence["console"] == 1
+    assert "approved_notice" not in result.evidence

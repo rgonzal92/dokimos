@@ -126,3 +126,14 @@ swallow a person's stop click or leave a hold-to-run control engaged.
 A page can still reorder records while a click leaves a field. Leave the
 field deliberately, then check the record again before acting. If a
 picker is open, inspect its options before choosing one.
+
+## Amendment on staging wait limits (2026-12-23)
+
+`[browser]` now accepts `settle_timeout_seconds` (2 to 10, default 2) and
+`wait_timeout_seconds` (4 to 15, default 4). This resolves the wait and settle
+item deferred above, because slow staging responses left
+`incomplete_requests` and `graphql_incomplete` that no later check could
+clear. They are upper limits. A quiet page still returns after 50 ms, and a
+response slower than the limit still blocks. Neither setting grants an
+approval. Both are part of the Shared Browser identity, so a changed limit
+needs a release first.

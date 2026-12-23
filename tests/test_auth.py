@@ -19,7 +19,7 @@ from playwright.async_api import BrowserContext, Error
 from diagnostics import check_offline_status
 from dokimos.browser import auth
 from dokimos.core.config import App, Browser, WorkspaceConfig
-from dokimos.core.files import personal_storage, require_approval
+from dokimos.core.files import personal_storage, require_approval, safe_file
 from dokimos.core.models import Locator
 from profile_lock import simulated_lock
 
@@ -403,6 +403,13 @@ def test_private_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     allow.write_text(("a" * 64 + "\n") * 1100)
     with pytest.raises(ValueError, match="0600"):
         require_approval(("button",), "sample")
+
+
+def test_a_private_file_of_another_user_is_refused() -> None:
+    def info(uid: int) -> os.stat_result:
+        return os.stat_result((stat.S_IFREG | 0o600, 1, 1, 1, uid, 0, 10, 0, 0, 0))
+
+    assert safe_file(info(os.getuid())) and not safe_file(info(os.getuid() + 1))
 
 
 def test_counted_approval_covers_one_control_in_one_project(

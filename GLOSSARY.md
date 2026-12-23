@@ -79,10 +79,15 @@ effect found are each a **Note** in the sync summary, and a Gap when a Trace
 reaches them.
 
 **Note**: A `Note:` line in the sync summary that states a known limit of the
-map, such as skipped build folders or an import of a file outside the index. A
-Note never blocks a PASS. If it could affect a requested check, whatever a Trace
-leaves unproven becomes a separate **Gap**. _Avoid_: warning, Advisory (that is
-a Gap)
+map, such as skipped build folders or an import of a file outside the index.
+A **Run Report** also uses Notes for **Approved Startup Notices**. A Note never
+blocks a PASS. If a limit could affect a requested check, what a Trace leaves
+unproven becomes a separate **Gap**. _Avoid_: warning, Advisory (that is a Gap)
+
+**Approved Startup Notice**: A known console error during a `goto` page load
+whose exact notice digest the user added to personal `console.allow`. It stays
+visible as a **Note** in the **Run Report**. The approval covers the matching
+startup message, script and application origin.
 
 **Advisory**: A Gap about mapping, a tentative lead or automation coverage
 that cannot affect the requested check. It remains visible without giving

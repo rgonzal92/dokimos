@@ -467,6 +467,8 @@ class Observation(_Event, tag="observation"):
     def activity(self) -> set[str]:
         counts = self.counts or {}
         kinds = {k for k, n in counts.items() if n} - {"graphql_checked", "graphql_during_load"}
+        if self.began.ops[:1] == ["goto"]:
+            kinds.discard("approved_notice")
         if "graphql_incomplete" in kinds:
             kinds = {k for k in kinds if k == "incomplete_requests" or not k.startswith("incomplete_")}
         checked = counts.get("graphql_checked", 0) - counts.get("graphql_during_load", 0)

@@ -66,14 +66,17 @@ class LivePage:
         self._load_cfg = options.load_cfg
         self._data_version = None
         self._location: tuple[str, str | None, int] = ("", None, 0)
-        page.set_default_timeout(4000)
+        self._wait_seconds = wait = cfg.browser.wait_timeout_seconds
+        page.set_default_timeout(wait * 1000)
         page.set_default_navigation_timeout(30000)
-        self._fields = FieldTracker(page, self._field_rule, lambda frame: self._view.watch_frame(frame))
+        self._fields = FieldTracker(page, self._field_rule, lambda frame: self._view.watch_frame(frame), wait)
         self._view = View(page, generations, self._fields, lambda tree, fresh: self._guard.sync(tree, fresh))
         self._checkpoint = Checkpoint()
-        self._monitor = Monitor(page, cfg.app, testing=True)
+        self._monitor = Monitor(
+            page, cfg.app, testing=True, settle_seconds=cfg.browser.settle_timeout_seconds
+        )
         self._settle_page = partial(options.settle, self._monitor)
-        self._guard = RecordGuard.for_page(self._view, conn, self._fields, self._settle_page)
+        self._guard = RecordGuard.for_page(self._view, conn, self._fields, self._settle_page, wait)
         self._health = PageHealth(
             page, cfg.app, self._monitor, self._view.clear, options.expiry_hint, options.reset_hint
         )
@@ -304,7 +307,7 @@ class LivePage:
         """Run a wait. It changes nothing, so a timeout or a duplicate match allows a corrected read."""
         cause: Exception
         try:
-            async with asyncio.timeout(4):
+            async with asyncio.timeout(self._wait_seconds):
                 return await self._control(step, route, page_id, proof=proof)
         except (BrowserTimeout, TimeoutError) as exc:
             cause, reason = exc, self._timeout_hint(step)
@@ -375,7 +378,7 @@ class LivePage:
                 for position, step in enumerate(cmd.steps, 1):
                     await prepare(step, route)
                     await self._check_page()
-                    self._monitor.advance(f"step {position}, {effect}")
+                    self._monitor.advance(f"step {position}, {effect}", step.op)
                     proof = requested and position == len(cmd.steps)
                     page_id = 0 if live and not visit else page_id
                     async with self._guard.step(cmd.steps[completed:], page_id, first=not completed) as step:

@@ -44,13 +44,13 @@ class Refused(AttemptStop):
     failure = AttemptFailure.PREFLIGHT
 
 
-_READY = r"""async (el, wanted) => {
+_READY = r"""async (el, [wanted, limit]) => {
     const select = el.matches('select') ? el : el.closest('label')?.control;
     if (!select?.matches('select')) return {problem: 'custom'};
     const clean = text => text.replace(/[\u200b\u00ad]/g, '').trim().replace(/\s+/g, ' ');
     const found = () => [...select.options].find(
         option => [option.value, option.label].includes(wanted) || clean(option.label) === clean(wanted));
-    for (const end = performance.now() + 4000; !found();) {
+    for (const end = performance.now() + limit; !found();) {
         if (performance.now() > end) return {problem: 'missing'};
         await new Promise(done => setTimeout(done, 50));
     }
@@ -62,9 +62,9 @@ _REFUSALS = {
 }
 
 
-async def select(target: Locator | ElementHandle, value: str) -> str:
+async def select(target: Locator | ElementHandle, value: str, wait_seconds: float) -> str:
     """Return the chosen label. Match as Playwright does and give late options its usual wait."""
-    found = await target.evaluate(_READY, value)
+    found = await target.evaluate(_READY, [value, wait_seconds * 1000])
     if problem := found.get("problem"):
         raise Refused(_REFUSALS[problem])
     await target.select_option(value)

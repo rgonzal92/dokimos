@@ -723,17 +723,23 @@ def test_invalid_deadline(tmp_path: Path, setting: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("name", "low", "high"),
-    [("discovery_lookups", 1, 20), ("discovery_excerpts", 1, 10), ("discovery_excerpt_lines", 10, 120)],
+    ("section", "name", "low", "high"),
+    [
+        ("map", "discovery_lookups", 1, 20),
+        ("map", "discovery_excerpts", 1, 10),
+        ("map", "discovery_excerpt_lines", 10, 120),
+        ("browser", "settle_timeout_seconds", 2, 10),
+        ("browser", "wait_timeout_seconds", 4, 15),
+    ],
 )
-def test_discovery_limits_name_their_range_without_the_value(
-    tmp_path: Path, name: str, low: int, high: int
+def test_limits_name_their_range_without_the_value(
+    tmp_path: Path, section: str, name: str, low: int, high: int
 ) -> None:
     path = tmp_path / "config.toml"
 
     def load(value: object) -> int:
-        path.write_text(f'[app]\nbase_url="https://app.example.test"\n[map]\n{name}={value}\n')
-        return int(getattr(load_config(path).map, name))
+        path.write_text(f'[app]\nbase_url="https://app.example.test"\n[{section}]\n{name}={value}\n')
+        return int(getattr(getattr(load_config(path), section), name))
 
     assert (load(low), load(high)) == (low, high)
     for bad in (low - 1, high + 1, -98765, '"secret-42"', "true", "[7]"):
