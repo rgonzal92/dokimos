@@ -2,7 +2,6 @@
 
 import argparse
 import sqlite3
-import subprocess
 import sys
 from collections.abc import Callable
 from contextlib import redirect_stderr, redirect_stdout
@@ -35,6 +34,8 @@ def cli(database: Path, argv: list[str], call: Callable[[], int]) -> int:
     mode = argv[1] if command == "map" and len(argv) > 1 else command
     if mode not in ("context", "find", "trace", "impact", "unresolved", "sync"):
         return call()
+    import subprocess
+
     start = monotonic_ns()
     stdout, stderr = _CountOutput(sys.stdout), _CountOutput(sys.stderr)
     token = _outcome.set("")
@@ -58,12 +59,15 @@ def cli(database: Path, argv: list[str], call: Callable[[], int]) -> int:
 
 
 def note_error(exc: Exception) -> None:
+    if _outcome.get() is None:
+        return
+    import subprocess
+
     if (
         isinstance(exc, subprocess.TimeoutExpired)
         or getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT
     ):
-        if _outcome.get() is not None:
-            _outcome.set("timeout")
+        _outcome.set("timeout")
 
 
 def lookup_cli(
