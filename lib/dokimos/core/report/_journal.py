@@ -59,6 +59,8 @@ class RecordResult(msgspec.Struct, frozen=True):
 
     batch: str = ""
     notice: str = ""
+    entry: int = 0
+    revision_blocked: bool = False
 
 
 class FinishResult(msgspec.Struct, frozen=True):
@@ -297,7 +299,7 @@ class RunSession:
         self._save([transition])
         return cast(E, transition.event)
 
-    def append_group(self, events: Sequence[Event]) -> None:
+    def append_group(self, events: Sequence[Event]) -> Event:
         """Save every entry or none. Each is checked as if the ones before it were saved."""
         trial, accepted = self._reducer.fork(), list[Transition]()
         for position, event in enumerate(events, 1):
@@ -305,6 +307,7 @@ class RunSession:
                 accepted.append(self._check(trial, event))
             trial.commit(accepted[-1])
         self._save(accepted)
+        return accepted[-1].event
 
     def _check(self, reducer: RunReducer, event: Event) -> Transition:
         if self._unsaved:
@@ -390,6 +393,16 @@ def _active(run: str, env: ReportEnv) -> Iterator[None]:
             raise
 
 
+def _recorded(state: RunState, event: Event, entry: int, notice: str = "") -> RecordResult:
+    if not isinstance(event, Batch):
+        return RecordResult(notice=notice, entry=entry)
+    decision = state.decisions[attempt_of(event)]
+    blocked = decision.rule in ("Current", "Suggestion") and _deployment.revision_blocks(
+        state.start, state.cases[event.case], decision, event
+    )
+    return RecordResult(event.batch, notice, entry, blocked)
+
+
 def record_event(
     run: str,
     event: Input,
@@ -404,16 +417,17 @@ def record_event(
         fetched = history()
         event, notice = _deployment.fill(event, fetched), fetched.notice()
     with journal(run, env, create=isinstance(event, Start)) as session:
+        entry = len(session.state.events) + 1
         event = authority.check(session.state, event, env)
         if isinstance(event, (Start, Decision, Batch)):
             with _active(run, env):
                 if isinstance(event, Start) and (release := _deployment.opening(event)):
                     session.append_group((event, release))
                 else:
-                    session.append(event)
+                    event = session.append(event)
         else:
-            session.append(event)
-    return RecordResult(event.batch if isinstance(event, Batch) else "", notice)
+            event = session.append(event)
+        return _recorded(session.state, event, entry, notice)
 
 
 def record_group(
@@ -429,8 +443,8 @@ def record_group(
             with journal(run, env) as session:
                 batch = authority.check_pair(session.state, decision, batch, env)
                 with _active(run, env):
-                    session.append_group([decision, batch])
-            return RecordResult(batch.batch)
+                    saved = session.append_group([decision, batch])
+                return _recorded(session.state, saved, len(session.state.events))
         case [_, _, *_] as reviews if all(
             isinstance(e, Review) and e.source != "correction" for e in reviews
         ):
@@ -439,7 +453,7 @@ def record_group(
                     with numbered(position):
                         authority.check(session.state, review, env)
                 session.append_group(reviews)
-            return RecordResult()
+                return RecordResult(entry=len(session.state.events) - len(reviews) + 1)
     raise SettingsError(
         "Group only one decision with its first batch, or several reviews without a correction."
     )

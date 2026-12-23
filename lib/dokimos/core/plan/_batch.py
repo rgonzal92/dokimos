@@ -1,5 +1,6 @@
 """Choose the next Test Cases to run and say what the choice leaves out."""
 
+import re
 from collections import Counter
 from collections.abc import Iterable, Iterator
 from typing import Literal
@@ -150,12 +151,24 @@ def _gaps(
     return list({gap.text: gap for gap in found}.values())
 
 
+def _suggestion(case: PlannedCase) -> str:
+    text, source = case.expected, case.source.strip()
+    if wrapped := re.fullmatch(r"\(basis:\s*(.*)\)|basis:\s*(.*)", source, re.IGNORECASE):
+        source = (wrapped[1] or wrapped[2] or "").strip()
+    if suffix := re.search(r"\s+\(basis:\s*(.+)\)$", text, re.IGNORECASE):
+        earlier = suffix[1].strip()
+        if not source or earlier.casefold().split() != source.casefold().split():
+            source = " / ".join(filter(None, (earlier, source)))
+        text = text[: suffix.start()]
+    return f"{text} (basis: {source})" if source else text
+
+
 def _questions(cases: Iterable[PlannedCase]) -> Iterator[str]:
     for case in cases:
         if case.intent == "UNCONFIRMED":
             yield f"{case.id}: What is the goal of this case?"
         if case.status == "UNCONFIRMED":
-            yield f"{case.id}: Is this the expected result? {case.expected} (basis: {case.source})"
+            yield f"{case.id}: Is this the expected result? {_suggestion(case)}"
 
 
 def _start(

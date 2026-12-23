@@ -38,6 +38,60 @@ def record(event: object, run: str = "trial") -> int:
     return main(argv=["report", run, "--record", json.dumps(event)])
 
 
+def test_recording_confirms_each_saved_kind_and_warns_about_blocked_revision(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from dokimos.core.report import DEFAULT_ENV
+    from recorded_checks import run_check
+
+    def saved(event: object, message: str) -> None:
+        assert record(event) == 0
+        output = capsys.readouterr()
+        assert output.out == message + "\n" and not output.err
+
+    Path(".dokimos/config.toml").write_text('[app]\nbase_url="https://app.example.test"\n')
+    question = "Which role?"
+    saved(start("run") | dict(questions=[question]), "Recorded start for trial (2 selected cases, entry 1).")
+    key = dict(case="C0", attempt=1)
+    decision = dict(kind="decision", **key, note="Read", rule="Current", source="User", expected="AC1")
+    decision |= dict(authorized=True, verified=True)
+    saved(decision, "Recorded decision for C0 attempt 1 (entry 2).")
+    assert record(dict(kind="batch", **key, revision="pending", record="item1")) == 0
+    issued = capsys.readouterr()
+    batch = issued.out.strip()
+    assert re.fullmatch(r"b\.[0-9a-f]{12}\.trial", batch)
+    assert "Application revision is unverified" in issued.err and "BLOCKED" in issued.err
+    run_check(batch, "C0", "/items", DEFAULT_ENV)
+    saved(
+        dict(kind="assessment", **key, batch=batch, actual="Visible", conclusion="match", decisive=True),
+        "Recorded assessment for C0 attempt 1 (entry 6).",
+    )
+    review = dict(kind="review", item="q1", source="user", reference="Use Viewer", evidence="Current answer")
+    saved(review | dict(resolved=[question]), "Recorded review (entry 7).")
+    saved(decision | dict(attempt=2), "Recorded decision for C0 attempt 2 (entry 8).")
+    fault = dict(kind="fault", case="C0", attempt=2, category="unknown", cause="unknown", basis="No proof")
+    saved(fault, "Recorded fault for C0 attempt 2 (entry 9).")
+    saved(dict(kind="deployment", reason="resume", components=[]), "Recorded deployment (entry 10).")
+
+
+@pytest.mark.parametrize(("rule", "warn"), [("Current", True), ("Prerequisite", False)])
+def test_paired_record_warns_only_for_a_graded_batch(
+    capsys: pytest.CaptureFixture[str], rule: str, warn: bool
+) -> None:
+    assert record(start("run")) == 0
+    capsys.readouterr()
+    key = dict(case="C0", attempt=1)
+    decision = dict(kind="decision", **key, note="Read", rule=rule, source="User", expected="AC1")
+    decision |= dict(authorized=True, verified=True)
+    assert (
+        record([decision, dict(kind="batch", **key, revision="abc", revision_source="unknown", record="row")])
+        == 0
+    )
+    issued = capsys.readouterr()
+    assert re.fullmatch(r"b\.[0-9a-f]{12}\.trial\n", issued.out)
+    assert ("BLOCKED" in issued.err) == warn
+
+
 def test_recover_scope(capsys: pytest.CaptureFixture[str]) -> None:
     assert record(start()) == 0
     for case in ("C0", "C1"):
@@ -265,6 +319,7 @@ def test_reset_counts_once_per_reset(capsys: pytest.CaptureFixture[str]) -> None
 
 def test_legacy_reset_gaps_survive_render_and_append(capsys: pytest.CaptureFixture[str]) -> None:
     assert record(start()) == 0
+    capsys.readouterr()
     with Path(".dokimos/runs/trial/report.jsonl").open("ab") as stream:
         stream.write(b'["trial",{"kind":"review","counts":{"unassigned_http":1}}]\n' * 2)
     assert main(argv=["report", "trial"]) == 0

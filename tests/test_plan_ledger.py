@@ -636,6 +636,19 @@ def test_automated_and_blocked_cases_are_never_treated_as_run() -> None:
     assert any("C3" in gap and "No admin account" in gap for gap in batch.start.gaps)
 
 
+@pytest.mark.parametrize(
+    ("expected", "source", "basis"),
+    [
+        ("Shown", "basis: matching form", "matching form"),
+        ("Shown (basis: Matching form)", "(basis: matching form)", "matching form"),
+        ("Shown (basis: similar form)", "basis: explicit rule", "similar form / explicit rule"),
+    ],
+)
+def test_questions_keep_one_basis(expected: str, source: str, basis: str) -> None:
+    ledger = planned(status="UNCONFIRMED", expected=expected, source=source)
+    assert picked(ledger).start.questions == [f"C1: Is this the expected result? Shown (basis: {basis})"]
+
+
 def test_a_start_holds_the_scope_gaps_and_open_questions() -> None:
     ledger = seeded(SEATS, STEP, gaps=("Unrelated import",))
     ledger, _ = save(

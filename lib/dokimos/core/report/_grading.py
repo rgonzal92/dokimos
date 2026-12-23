@@ -8,10 +8,9 @@ import msgspec
 
 from dokimos.core.report import _intermittent
 from dokimos.core.report._correction import CaseEvidence, verifies_fix
-from dokimos.core.report._deployment import UNRECORDED, case_rollout, permits, retained, unrecorded
+from dokimos.core.report._deployment import UNRECORDED, case_rollout, permits, retained, revision_blocks
 from dokimos.core.report._env import BACKGROUND, INCOMPLETE, READ_ONLY, ReportEnv
 from dokimos.core.report._events import (
-    UNKNOWN_REVISIONS,
     Assessment,
     Batch,
     Case,
@@ -37,8 +36,7 @@ def revision_label(batch: Batch, start: Start) -> str:
 
 def complete(start: Start, case: Case, d: Decision, o: Observation, a: Assessment) -> bool:
     batch = o.began.binding
-    unknown = batch.revision.lower() in UNKNOWN_REVISIONS or batch.revision_source == "unknown"
-    if unknown and not unrecorded(start, case, d, batch):
+    if revision_blocks(start, case, d, batch):
         return False
     kinds = o.activity()
     if not o.has_counts() or o.duration_ms < 0 or INCOMPLETE & kinds:

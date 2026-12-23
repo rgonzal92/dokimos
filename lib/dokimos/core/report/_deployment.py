@@ -100,6 +100,11 @@ def unrecorded(start: Start, case: Case, d: Decision, batch: Batch) -> bool:
     )
 
 
+def revision_blocks(start: Start, case: Case, decision: Decision, batch: Batch) -> bool:
+    unknown = batch.revision.lower() in UNKNOWN_REVISIONS or batch.revision_source == "unknown"
+    return unknown and not unrecorded(start, case, decision, batch)
+
+
 def stamp(state: RunState, rollout: Rollout, env: ReportEnv) -> Rollout:
     start, target = state.start, env.target()
     if not start.started_ms:
