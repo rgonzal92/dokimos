@@ -11,6 +11,7 @@ from playwright.async_api import ElementHandle, Error, Frame, JSHandle, Locator,
 from dokimos.browser._act import validate_find
 from dokimos.browser._discovery import Discovery, panel
 from dokimos.browser._field_state import FILL_PROBE, FieldPin, check_probes
+from dokimos.browser._records import Records
 from dokimos.browser._refs import FIELDS, PASSIVE, Identities, absence, disposed, ref_hint
 from dokimos.core.config import FieldRule
 from dokimos.core.models import (
@@ -43,7 +44,7 @@ class Snapshot:
     def __init__(self, page: Page, generations: Iterator[int]):
         self._discovery = Discovery()
         self.page, self._generations = page, generations
-        self._scrolls = 0
+        self._scrolls, self._navigated_since_snapshot = 0, False
         self._fill_run: str | None = None
         self._fills: list[tuple[Frame, JSHandle]] = []
         self._pin: FieldPin | None = None
@@ -51,13 +52,12 @@ class Snapshot:
         self._cleanup: set[asyncio.Task[None]] = set()
         self._tokens: dict[int, _Token] = {}
         self._refs: dict[str, _Token] = {}
-        self._identity = Identities([])
+        self._identity, self.records = Identities([]), Records([])
         self._frames: dict[str, str] = {}
         self._rows: list[str] = []
         self._cursors: dict[str, int] = {}
         self._cancelled: set[str] = set()
         self._generation, self._previous, self._reason = "", "", "unknown"
-        self._navigated_since_snapshot = False
         self._documents: dict[Frame, JSHandle] = {}
         self._navigated: set[Frame] = set()
         page.on("framenavigated", self._navigated.add)
@@ -147,7 +147,10 @@ class Snapshot:
 
     async def enter(self, target: str, value: str, write: Callable[[], Awaitable[str | None]]) -> None:
         raw = split_ref(target)[1] if target in self._refs else ""
-        await self._identity.enter(self.page, raw, value, write)
+        await self._identity.enter(raw, value, self.records.tree, write)
+
+    async def read(self) -> list[Any]:
+        return self.records.note(await self.page.aria_snapshot_json(mode="ai"))
 
     async def check_fill(self, target: Locator, check: str) -> bool:
         if self._fills:
@@ -265,12 +268,12 @@ class Snapshot:
             if step.op not in ("goto", "eval", "field_state") and self.resolve_ref(target, sub):
                 (optional if absence(step) else required).add(target)
         if required or optional:
-            self._identity.check_entries(steps, self._refs)
             await self._verify(required, optional)
 
     async def _verify(self, required: set[str], optional: set[str]) -> None:
-        live = Identities(await self.page.aria_snapshot_json(mode="ai"))
+        live = Identities(tree := await self.read())
         await self.check_documents()
+        self._identity.confirm(tree, live)
         for ref in required | optional:
             raw = self._frames.get(ref, split_ref(ref)[1])
             if ref not in self._frames and ref not in self._refs:
@@ -439,7 +442,8 @@ class Snapshot:
         pin = await FieldPin.capture(self.page, rule) if rule else None
         try:
             tree = await root.aria_snapshot_json(mode="ai")
-            identity = Identities(tree if scope is None else await self.page.aria_snapshot_json(mode="ai"))
+            whole = tree if scope is None else await self.page.aria_snapshot_json(mode="ai")
+            identity = Identities(whole)
         except BaseException:
             if pin:
                 await pin.dispose()
@@ -448,7 +452,7 @@ class Snapshot:
         self._generation = f"s{generation}"
         self._navigated_since_snapshot = False
         self._pin = pin
-        self._identity = identity
+        self._identity, self.records = identity, Records(whole)
         for node in tree:
             self._walk(node, 0, query)
         if query and not self._rows:

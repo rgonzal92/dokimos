@@ -113,8 +113,8 @@ async def ready_to_click(view: Snapshot, step: MacroStep, *, shared: bool) -> bo
     return versioned is shared
 
 
-async def _resolve(
-    view: Snapshot, conn: sqlite3.Connection, step: MacroStep, page_id: int
+async def resolve(
+    view: Snapshot, conn: sqlite3.Connection, step: MacroStep, page_id: int, *, planning: bool = False
 ) -> tuple[Element, Locator | None, bool, tuple[str, str] | None, str | None]:
     target, scope = step.target or "", opt_str(step.scope)
     checking = step.op == "check"
@@ -139,7 +139,7 @@ async def _resolve(
         raise ValueError("Unknown intent. Take a snapshot or use " + ", ".join(_EXPLICIT) + ".")
 
     chain = await _default_chain(view.page, conn, page_id, step, cached)
-    element, exact = await _cached(_frame(view.page, chain), cached, step, conn)
+    element, exact = await _cached(_frame(view.page, chain), cached, step, conn, planning)
     return element, cached, exact, None, chain
 
 
@@ -167,7 +167,7 @@ async def _default_chain(
 
 
 async def _cached(
-    frame: Page | FrameLocator, cached: Locator, step: MacroStep, conn: sqlite3.Connection
+    frame: Page | FrameLocator, cached: Locator, step: MacroStep, conn: sqlite3.Connection, planning: bool
 ) -> tuple[Element, bool]:
     candidates, named = await _candidates(frame, cached, step)
     exact = reduce(Element.and_, candidates)
@@ -185,7 +185,8 @@ async def _cached(
     element = reduce(Element.and_, stable, named)
     matches = await element.count()
     if stable and not matches:
-        nav.mark_regressed(conn, cached)
+        if not planning:
+            nav.mark_regressed(conn, cached)
         raise ValueError("Cannot verify saved role and accessible name.")
     if not stable or not nav.can_repair(conn, cached):
         raise ValueError("Cannot verify saved identity.")
@@ -291,7 +292,7 @@ async def control(
     *,
     load_cfg: Callable[[], WorkspaceConfig] = load_config,
 ) -> Control:
-    element, cached, exact, ref_info, chain = await _resolve(view, conn, step, page_id)
+    element, cached, exact, ref_info, chain = await resolve(view, conn, step, page_id)
 
     save_as = opt_str(step.save_as)
 
@@ -334,7 +335,7 @@ async def control(
     if not intent or not (test_id or selector or (role and name)):
         return finish(element, None)
     if not all(safe_identity(s) for s in (intent, chain, test_id, selector, name) if s):
-        raise ValueError("Unsafe control identity.")
+        return finish(element, None)
     anchor = Locator(page_id, intent, chain, test_id, role or None, name or None, selector)
     if counted and name:
         element = await _approved_button(view.page, route, element, anchor, name)
@@ -403,7 +404,7 @@ async def check_targets(
             continue
         if check_value(step).startswith("count="):
             continue
-        element, *_ = await _resolve(view, conn, step, page_id)
+        element, *_ = await resolve(view, conn, step, page_id)
         if await element.count() > 1:
             raise ValueError(
                 f"UI check unavailable. Step {position} matches several elements. "
@@ -416,7 +417,7 @@ async def check(
 ) -> None:
     value = check_value(step)
     try:
-        element, cached, _, _, chain = await _resolve(view, conn, step, page_id)
+        element, cached, _, _, chain = await resolve(view, conn, step, page_id)
         frame = _frame(view.page, chain or "")
         if isinstance(frame, FrameLocator) and not await frame.owner.is_visible():
             raise ValueError("UI check frame unavailable. Verify readiness.")

@@ -17,9 +17,14 @@ nothing. Apply all stop rules first, including Execution faults in the report gu
   Attempt: start a new Attempt with a fresh batch ID (taking a fresh Snapshot
   first if needed) and adapt the action directly. On a blank tab start with goto
   alone only when no navigation began. If a check-only batch reports several
-  matches, verify `preflight` in the report before trying a fresh Ref. If the
-  message asks for one action per batch in a row, follow that in the next
-  Attempt. A partial batch with an execution error or a safety failure stays locked.
+  matches, verify `preflight` in the report before trying a fresh Ref. If an
+  earlier entry may have moved records, take a fresh Snapshot and confirm
+  the record before acting. If the message says the page does not show a
+  control yet, end that batch at the step that shows it. If it says that
+  the focus moved or may move, give the key a target.
+- On a refusal, `steps_completed` above zero means that earlier steps ran.
+  That record is locked. Never replay those steps.
+  Execution errors and safety failures stay locked even at zero steps.
 - `wait_timeout` permits a corrected read on the current page. It also covers a
   wait that matched several elements. If the message names a listed Ref, find
   that control in a fresh Snapshot and use its Ref there. Preserve the

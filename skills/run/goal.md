@@ -51,8 +51,8 @@ Use times the user named. Otherwise work them out:
   `now=` at the form's precision. For a form in whole minutes, 10:04:30 gives
   10:05.
 - End 5 minutes after the start unless the task requires longer.
-- Fill both times in one batch. In a table row or list item, send one per
-  batch with a fresh Snapshot between them.
+- Fill both times in one batch. If they repeat, have no name or sit in a
+  table row or list item, take a fresh Snapshot between them.
 - Read `now=` again just before the final action. If the start has passed,
   take a fresh Snapshot and refill both times without asking. A refill before
   the final action is not a replay.

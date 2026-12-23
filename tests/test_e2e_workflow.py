@@ -688,10 +688,18 @@ def test_research_before_browser_use(skill: str) -> None:
         "never the iframe owner",
         "Actions and fresh Snapshots cancel Cursors. `wait` and `check` keep them",
         "Any Cursor already issued can be read again",
-        "In a table row or list item, send one action per batch by Ref",
-        "take a fresh Snapshot after any entry before a click or key, and give every key a target",
-        "confirm the row before the next entry, click or key",
-        "Different fields outside rows may share a batch",
+        "any key except Escape, or a script given one element",
+        "end the batch at the step that shows it with `snapshot=true`, then act from that Snapshot",
+        "Only a step you send leaves a field. A Snapshot, check, wait or batch end never does",
+        "Enter may end a batch after a search",
+        "A click that leaves a field can make the page re-sort under it, and Dokimos cannot detect that",
+        "Before acting in a row or on a repeated control, press Tab on the field with `snapshot=true`",
+        "Never press Tab while a list or picker is open. Choose from the Snapshot instead",
+        "act only on a control outside every table row and list item whose role and name appear once",
+        "For any repeated, unnamed or in-row control, take a fresh Snapshot and confirm its record first",
+        "A goto does not replace the Snapshot",
+        "Distinct fields and a unique Submit may share a batch",
+        "A key without a target goes only to the field just entered",
         "For a batch recorded as `preflight`, wait timeout or cropped checkpoint, follow Read-only recovery",
         "`preflight` means that nothing ran, for writes too",
         "Before judging access, `wait` for the expected Agency name, then `check` it in the same batch",
@@ -815,6 +823,14 @@ def test_ask_once_at_end() -> None:
         assert evidence.index("Never repeat a live trigger") < evidence.index(popup[0])
 
 
+def test_recovery_covers_a_refusal_after_a_step_ran() -> None:
+    recovery = " ".join((ROOT / "skills/run/recovery.md").read_text().split())
+    assert "`steps_completed` above zero means that earlier steps ran" in recovery
+    assert "That record is locked. Never replay those steps" in recovery
+    assert "end that batch at the step that shows it" in recovery
+    assert "If it says that the focus moved or may move, give the key a target" in recovery
+
+
 def test_approved_goal_rules() -> None:
     goal = " ".join((ROOT / "skills/run/goal.md").read_text().split())
     start, covers, asks, times = (
@@ -849,6 +865,7 @@ def test_approved_goal_rules() -> None:
     for phrase in (
         "Read `now=` immediately before filling",
         "Fill both times in one batch",
+        "If they repeat, have no name or sit in a table row or list item, take a fresh Snapshot between them",
         "strictly later than `now=`",
         "5 minutes after the start unless the task requires longer",
         "Read `now=` again just before the final action",

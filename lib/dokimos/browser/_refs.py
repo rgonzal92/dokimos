@@ -1,14 +1,13 @@
 """Compare accessible identities within a document."""
 
 import re
-from collections.abc import AsyncIterator, Awaitable, Callable, Container, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, suppress
 from typing import Any
 
 from playwright.async_api import ElementHandle, Error, Locator, Page
 
 from dokimos.core.models import MacroStep, opt_str, split_ref
-from dokimos.core.report import AttemptFailure
 
 
 @asynccontextmanager
@@ -33,6 +32,7 @@ def absence(step: MacroStep) -> bool:
 
 PASSIVE = ("wait", "check", "field_state")
 FIELDS = frozenset({"textbox", "searchbox", "combobox", "spinbutton"})
+RECORDS = ("row", "listitem")
 
 
 def ref_hint(labels: dict[str, str], name: str) -> str:
@@ -48,10 +48,6 @@ def ref_hint(labels: dict[str, str], name: str) -> str:
         f" The last Snapshot listed {kind} as {names}. Check it and use that Ref with "
         f"snapshot_id={snapshot_id}."
     )
-
-
-def _refs(step: MacroStep) -> tuple[str, str]:
-    return step.target or "", opt_str(step.scope) or ""
 
 
 def _path(nodes: list[Any], raw: str) -> list[dict[str, Any]]:
@@ -87,19 +83,16 @@ def _enter(control: dict[str, Any], value: str) -> None:
 
 
 class Identities:
-    """Keep only fingerprints of accessible labels and the row containing each control.
-
-    A field outside any row counts as a row of its own.
-    """
+    """Keep only fingerprints of accessible labels and the row containing each control."""
 
     def __init__(self, tree: list[Any]) -> None:
-        self._rows: dict[str, tuple[int, ...]] = {}
-        self._written: set[tuple[int, ...]] = set()
+        self._entry: tuple[str, str, list[Any]] = "", "", []
+        rows: dict[str, int] = {}
         labels: dict[str, int] = {}
         contents: dict[int, int] = {}
         remaining = 20000
 
-        def visit(node: Any, rows: tuple[int, ...], depth: int) -> int:
+        def visit(node: Any, row: int, depth: int) -> int:
             nonlocal remaining
             remaining -= 1
             if depth > 128 or remaining < 0:
@@ -108,25 +101,22 @@ class Identities:
                 return hash(node)
             raw, role, position = node.get("ref", ""), node["role"], remaining
             label = hash((role, node.get("name"), node.get("text")))
-            if role in ("row", "listitem") or role in FIELDS and not rows:
-                rows = (*rows, position)
+            if role in RECORDS:
+                row = position
             chosen = (
                 [o.get("name") for o in _options(node) if o.get("selected")] if role == "combobox" else []
             )
-            parts = [visit(child, rows, depth + 1) for child in node.get("children", ())]
+            parts = [visit(child, row, depth + 1) for child in node.get("children", ())]
             content = hash((label, tuple(chosen), tuple(parts)))
-            if role in ("row", "listitem"):
+            if role in RECORDS:
                 contents[position] = content
             if raw:
-                labels[raw], self._rows[raw] = label, rows
+                labels[raw], rows[raw] = label, row
             return content
 
         for node in tree:
-            visit(node, (), 0)
-        self._known = {
-            raw: (label, contents.get(self._rows[raw][-1], 0) if self._rows[raw] else 0)
-            for raw, label in labels.items()
-        }
+            visit(node, 0, 0)
+        self._known = {raw: (label, contents.get(rows[raw], 0)) for raw, label in labels.items()}
 
     def __contains__(self, raw: str) -> bool:
         return raw in self._known
@@ -134,53 +124,27 @@ class Identities:
     def same(self, raw: str, live: "Identities") -> bool:
         return raw in self and live._known.get(raw) == self._known[raw]
 
-    def check_entries(self, steps: list[MacroStep], listed: Container[str]) -> None:
-        """Refuse a later action in a row that a fill or select may have re-sorted.
-
-        Rows inside one another count as one. No page data proves that the row still holds the
-        same record (test_a_row_re_sorted_by_its_own_entry_never_sends_another_record).
-        """
-        written = set(self._written)
-        for step in steps:
-            rows = {self._rows.get(split_ref(ref)[1], ()) for ref in _refs(step) if ref in listed} - {()}
-            if step.op not in PASSIVE and any(a[-1] in b or b[-1] in a for a in rows for b in written):
-                raise ValueError(
-                    "An entry comes first in this field or row, which may then belong to another record. "
-                    "Send one action per batch there, with a fresh Snapshot between them."
-                )
-            if step.op in ("fill", "select"):
-                written |= rows
-
     async def enter(
-        self, page: Page, raw: str, value: str, write: Callable[[], Awaitable[str | None]]
+        self, raw: str, value: str, tree: list[Any], write: Callable[[], Awaitable[str | None]]
     ) -> None:
         """Write into one control, then let its row be read while it holds exactly that value."""
-        tree: list[Any] = []
-        row = self._rows[raw] if raw in self else ()
-        added = bool(row and row not in self._written)
+        chosen = await write()
         if raw in self:
-            if added:
-                self._written.add(row)
-            with suppress(Error):
-                tree = await page.aria_snapshot_json(mode="ai")
-        try:
-            chosen = await write()
-        except ValueError as exc:
-            if added and getattr(exc, "failure", None) is AttemptFailure.PREFLIGHT:
-                self._written.discard(row)
-            raise
-        with suppress(Error, ValueError):
-            if tree:
-                await self._expect(page, raw, " ".join((value if chosen is None else chosen).split()), tree)
+            self._entry = raw, " ".join((value if chosen is None else chosen).split()), tree
 
-    async def _expect(self, page: Page, raw: str, value: str, tree: list[Any]) -> None:
-        before, now = Identities(tree), await page.aria_snapshot_json(mode="ai")
-        *containers, control = _path(tree, raw)
+    def confirm(self, now: list[Any], live: "Identities") -> None:
+        """Accept the last entry on the first later page that shows exactly its value."""
+        (raw, value, tree), self._entry = self._entry, ("", "", [])
+        path = _path(tree, raw)
+        if not path:
+            return
+        before = Identities(tree)
+        *containers, control = path
         _enter(control, value)
         for was, seen in zip(containers, _path(now, raw), strict=False):
-            if was["role"] not in ("row", "listitem"):
+            if was["role"] not in RECORDS:
                 was["name"] = seen.get("name")
-        wanted, live = Identities(tree), Identities(now)
+        wanted = Identities(tree)
         for ref in self._known.keys() & wanted._known.keys():
             if self.same(ref, before) and wanted.same(ref, live):
                 self._known[ref] = wanted._known[ref]

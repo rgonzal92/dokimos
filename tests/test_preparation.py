@@ -116,6 +116,40 @@ async def test_change_only_when_missing(
 
 
 @pytest.mark.asyncio(loop_scope="module")
+@pytest.mark.parametrize("on_leave", ["", "again"])
+async def test_an_approved_change_runs_once_while_a_filter_has_the_focus(
+    browser: Harness, capsys: pytest.CaptureFixture[str], on_leave: str
+) -> None:
+    await orders(browser, '<tr><td class="order">Other</td><td>Draft</td><td><button>Save</button></td></tr>')
+    await browser.page.evaluate(
+        """kind => {
+        const filter = '<input aria-label="Filter" aria-autocomplete="list">';
+        document.body.insertAdjacentHTML('afterbegin', filter);
+        document.querySelector('input').onblur = () => {
+            if (kind === 'again') document.querySelector('tr').append(document.createElement('td'));
+        };
+    }""",
+        on_leave,
+    )
+    await browser.snapshot()
+    run = "filtered-" + on_leave
+    assert record(start("run"), run) == 0
+    assert record(DECISION | dict(rule="Current", case="C1"), run) == 0
+    capsys.readouterr()
+    assert record(dict(kind="batch", case="C1", attempt=1, revision="abc", record="other"), run) == 0
+    token = capsys.readouterr().out.strip()
+    assert (await browser.act([Step("fill", "role:textbox:Filter", "Sample")], token)).ok
+    scope = await binding(browser)
+    assert record(DECISION | dict(live=LIVE | dict(prepare=CHANGE)), run) == 0
+    capsys.readouterr()
+    assert record(BATCH | scope, run) == 0
+    token = capsys.readouterr().out.strip()
+    action = await browser.act([Step("click", "role:button:Save", scope=scope["row"])], token)
+    assert action.ok and await browser.page.title() == "S", action.error
+    assert record(BATCH | scope, run) == 1
+
+
+@pytest.mark.asyncio(loop_scope="module")
 async def test_uncertain_save_locks_only_that_record(
     browser: Harness, capsys: pytest.CaptureFixture[str]
 ) -> None:
