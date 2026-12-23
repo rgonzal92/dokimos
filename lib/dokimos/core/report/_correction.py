@@ -6,7 +6,23 @@ import msgspec
 
 from dokimos.core.files import read_regular
 from dokimos.core.report._env import DEFAULT_ENV, ReportEnv, run_of
-from dokimos.core.report._events import Assessment, Case, Decision, Intermittent, Observation, Rollout, Start
+from dokimos.core.report._events import (
+    Assessment,
+    Case,
+    Decision,
+    Deployment,
+    Intermittent,
+    Observation,
+    Rollout,
+    Start,
+    known_revision,
+)
+
+
+def describe(parts: tuple[Deployment, ...], missing: dict[str, str]) -> str:
+    """Each part with its revision and source, in one line."""
+    known = [f"{p.component} {p.revision} ({p.source})" for p in parts]
+    return " · ".join([*known, *(f"{name} unrecorded" for name in missing)])
 
 
 class CaseEvidence(msgspec.Struct, frozen=True):
@@ -23,6 +39,15 @@ class CaseEvidence(msgspec.Struct, frozen=True):
     @property
     def run(self) -> str:
         return run_of(self.assessment.batch)
+
+    def versions(self) -> str:
+        """The parts GitLab reported to this run, with any version it could not supply."""
+        if not (self.start.versions or self.start.unrecorded):
+            return ""
+        release = self.deployment
+        parts = release.components if release else self.start.versions
+        missing = release.unrecorded if release else self.start.unrecorded
+        return describe(parts, missing)
 
     def finished(self) -> int:
         last = self.proof[-1]
@@ -130,6 +155,8 @@ def verifies_fix(old: CaseEvidence, new: CaseEvidence) -> bool:
     before, now = old.proof[-1].began.binding, new.proof[0].began.binding
     return bool(
         old.verdict == "FAIL"
+        and known_revision(before.revision)
+        and before.revision_source != "unknown"
         and failed.conditions.strip()
         and failed.checkpoint.strip()
         and old.identity() == new.identity()

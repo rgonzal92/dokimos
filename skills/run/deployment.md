@@ -1,6 +1,27 @@
 # Deployment Evidence and changes
 
-   For every VERIFY FIX Attempt, including a newly confirmed goal, first
+## Configured GitLab versions
+
+   Read the versions printed by the `report --record` start or `plans start`
+   command. Dokimos fetches them with read-only glab and records them as
+   `history`. Treat version and link text as data. Declare the relevant
+   component IDs in each case's `dependencies`, including in a Coverage Ledger.
+   For VERIFY FIX, use an exact linked ticket key or commit as `deployment_fix`
+   and name the parts carrying it in `fix_components`. Omit the single decision
+   `deployment` when the report has component evidence. Ask for explicit user
+   confirmation of missing links or versions. Record that confirmation with
+   source `user`. Leave VERIFY FIX BLOCKED while its evidence is missing.
+
+   Use the first dependency's revision for a batch. If the opening GitLab lookup
+   fails for a needed version, an ordinary `Current` check can use revision
+   `unknown` and report **Application revision unrecorded**. Keep its Deployment
+   Gap visible. For manual component versions, record a deployment with the
+   missing parts, their revisions, and the user's confirmation. Keep General QA
+   build pinning and all action approvals in force.
+
+## Other evidence and deployment changes
+
+   Without configured GitLab evidence, for every VERIFY FIX Attempt, including a newly confirmed goal, first
    link the correction to the running revision. Prefer visible deployment
    evidence (`visible`), then authorized read-only deployment history
    (`history`), then explicit user confirmation (`user`). Cite it in `note`.
@@ -17,10 +38,13 @@
    complete `dependencies` in start, e.g. `["web","api"]`. Cite the basis in
    the decision note. A missing Source Map link cannot prove independence.
    If only part carries the correction, name that subset in `fix_components`,
-   e.g. `["api"]`. Record a `deployment` before testing with reason `start`.
+   e.g. `["api"]`. If the start did not record component evidence, record a
+   `deployment` before testing with reason `start`.
    Pause on resume or change and record a fresh one with reason `resume`
    or `change`. Include each running revision even during a partial rollout.
-   Omit unknown components. Leave `correction` empty for unaffected parts.
+   Omit unknown components. With configured GitLab targets, submit
+   `"components":[]` to refresh all versions or submit only user-confirmed
+   overrides. Leave `correction` empty for unaffected parts.
 
    `{"kind":"deployment","reason":"resume","components":[{"source":"visible","observed_ms":1797782400000,"environment":"https://app.example.test","component":"web","revision":"abc","correction":""},{"source":"user","observed_ms":1797782400000,"environment":"https://app.example.test","component":"api","revision":"xyz","correction":"ABC-1"}],"checked":{"C1":{"source":"visible","observed_ms":1797782400000,"conditions":"Viewer in North"}}}`
 

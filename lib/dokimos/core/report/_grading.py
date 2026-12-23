@@ -8,7 +8,7 @@ import msgspec
 
 from dokimos.core.report import _intermittent
 from dokimos.core.report._correction import CaseEvidence, verifies_fix
-from dokimos.core.report._deployment import permits, retained
+from dokimos.core.report._deployment import UNRECORDED, case_rollout, permits, retained, unrecorded
 from dokimos.core.report._env import BACKGROUND, INCOMPLETE, READ_ONLY, ReportEnv
 from dokimos.core.report._events import (
     UNKNOWN_REVISIONS,
@@ -16,6 +16,7 @@ from dokimos.core.report._events import (
     Batch,
     Case,
     Confirmation,
+    Decision,
     Observation,
     Rollout,
     Start,
@@ -24,15 +25,20 @@ from dokimos.core.report._preparation import settings_current
 from dokimos.core.report._state import SETUP, AssessedRecord, Attempt, RunState, needs_review
 
 
-def revision_label(batch: Batch) -> str:
+def revision_label(batch: Batch, start: Start) -> str:
+    """The revision after the word Application."""
+    if start.unrecorded and batch.revision_source == "unknown":
+        return UNRECORDED.removeprefix("Application ")
     source = {"user": "user-confirmed", "declared": "declared, unverified"}.get(
         batch.revision_source or "", batch.revision_source or "source unrecorded"
     )
     return f"{batch.revision} ({source})"
 
 
-def complete(o: Observation, a: Assessment) -> bool:
-    if o.began.binding.revision.lower() in UNKNOWN_REVISIONS or o.began.binding.revision_source == "unknown":
+def complete(start: Start, case: Case, d: Decision, o: Observation, a: Assessment) -> bool:
+    batch = o.began.binding
+    unknown = batch.revision.lower() in UNKNOWN_REVISIONS or batch.revision_source == "unknown"
+    if unknown and not unrecorded(start, case, d, batch):
         return False
     kinds = o.activity()
     if not o.has_counts() or o.duration_ms < 0 or INCOMPLETE & kinds:
@@ -68,7 +74,7 @@ def grade(
         return "BLOCKED"
     if (
         not last.screenshot
-        or not all(complete(o, a) for o in proof)
+        or not all(complete(start, case, d, o, a) for o in proof)
         or not _intermittent.sufficient(d, proof, a)
     ):
         return "BLOCKED"
@@ -93,9 +99,14 @@ def grade(
 
 
 def disposition(
-    case: Case, attempts: list[Attempt], rollouts: list[Rollout], verdict: str, versions: tuple[str, ...]
+    start: Start,
+    case: Case,
+    attempts: list[Attempt],
+    rollouts: list[Rollout],
+    verdict: str,
+    versions: tuple[str, ...],
 ) -> tuple[str, str]:
-    if not rollouts:
+    if not rollouts or not case_rollout(start, case, rollouts[-1]):
         return verdict, ""
     last = attempts[-1]
     if not rollouts[-1].revisions(case):
@@ -137,7 +148,8 @@ class Grading:
     def evidence(self, record: AssessedRecord) -> CaseEvidence:
         d, proof, claim = record.decision, record.proof, record.assessment
         start, case = self.state.start, self.state.cases[d.case]
-        release = self.state.rollouts[record.epoch - 1] if record.epoch else None
+        recorded = self.state.rollouts[record.epoch - 1] if record.epoch else None
+        release = case_rollout(start, case, recorded)
         verdict = grade(start, case, record, release, self.image_bytes)
         return CaseEvidence(start, case, d, proof, claim, verdict, release)
 
@@ -156,7 +168,9 @@ class Grading:
         rollouts, attempts = state.rollouts, state.attempts.get(case_id)
         if not attempts:
             return CaseOutcome("BLOCKED")
-        current = rollouts[-1].revisions(case) if rollouts else (state.revision,)
+        release = case_rollout(state.start, case, rollouts[-1] if rollouts else None)
+        revision = state.case_revisions.get(case_id, "") if state.start.unrecorded else state.revision
+        current = release.revisions(case) if release else (revision,)
         history: list[str] = []
         failures: list[tuple[tuple[str, ...], CaseEvidence]] = []
         verdict, versions = "BLOCKED", tuple[str, ...]()
@@ -179,9 +193,9 @@ class Grading:
                 label = ",".join(parts) if release else versions[0]
                 history.append(
                     f"{case.id} Attempt {attempt.decision.attempt} · {label} · {verdict}"
-                    f" · {revision_label(attempt.proof[-1].began.binding)}"
+                    f" · {revision_label(attempt.proof[-1].began.binding, state.start)}"
                 )
-        verdict, reason = disposition(case, attempts, rollouts, verdict, versions)
+        verdict, reason = disposition(state.start, case, attempts, rollouts, verdict, versions)
         failure = next((old.assessment for key, old in failures if key == current), None)
         if status := _intermittent.progress(case, attempts[-1], "FAIL" if failure else verdict):
             history.append(status)

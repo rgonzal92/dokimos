@@ -153,6 +153,7 @@ class RunState:
         self.attempts: dict[str, list[Attempt]] = {}
         self.rollouts: list[Rollout] = []
         self.revision = ""
+        self.case_revisions: dict[str, str] = {}
         self.faults = Faults()
         self._open: dict[str, Attempt] = {}
         self._stops: dict[tuple[str, bool], tuple[AttemptKey, set[AttemptKey]]] = {}
@@ -282,7 +283,7 @@ class RunState:
             self.clicks.setdefault(b.case, set()).add(b.batch)
         setup = self.start.started_ms > 0 and d and d.rule in SETUP
         if not setup or b.revision.lower() not in UNKNOWN_REVISIONS:
-            self.revision = b.revision
+            self.revision = self.case_revisions[b.case] = b.revision
         if d and d.live and d.live.prepare:
             self._prepared.append((b, d.live))
             if d.live.prepare.shared:

@@ -114,6 +114,39 @@ class Jira(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     auth_timeout_seconds: Annotated[int, msgspec.Meta(ge=1, le=30)] = 5
 
 
+class GitLabComponent(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    """One read-only target. Its sign-in stays in glab's own settings (ADR-0019)."""
+
+    id: str
+    host: str
+    project: str
+    environment: str = ""
+    release_prefix: str = ""
+
+    def __post_init__(self) -> None:
+        track = self.environment or self.release_prefix
+        if (
+            not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", self.id)
+            or self.id.lower() in ("unknown", "pending", "unverified")
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}(?::[0-9]{1,5})?", self.host)
+            or not re.fullmatch(r"\w[\w.-]*(?:/\w[\w.-]*)+", self.project, re.ASCII)
+            or bool(self.environment) == bool(self.release_prefix)
+            or track != track.strip()
+            or not track.isprintable()
+            or len(track) > 255
+        ):
+            raise ValueError("Expected an ID, host, project and one environment or release prefix")
+
+
+class GitLab(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    components: tuple[GitLabComponent, ...] = ()
+    timeout_seconds: Annotated[int, msgspec.Meta(ge=1, le=60)] = 20
+
+    def __post_init__(self) -> None:
+        if len({c.id for c in self.components}) != len(self.components) or len(self.components) > 8:
+            raise ValueError("Expected unique component IDs (at most 8)")
+
+
 class Repo(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     id: str
     root: str
@@ -205,6 +238,7 @@ class WorkspaceConfig(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     app: App
     browser: Browser = Browser()
     jira: Jira = Jira()
+    gitlab: GitLab = GitLab()
     repos: tuple[Repo, ...] = ()
     knowledge: tuple[KnowledgeInput, ...] = ()
     counted_controls: tuple[CountedControl, ...] = ()
