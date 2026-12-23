@@ -6,13 +6,13 @@ from typing import Any, NamedTuple
 
 from playwright.async_api import ElementHandle
 
-from dokimos.browser._refs import FIELDS, RECORDS
+from dokimos.browser._refs import FIELDS, RECORDS, Identities
 from dokimos.core.models import MacroStep, opt_str, split_ref
 
 MOVED = (
     "An earlier entry may have moved the records, so this action could reach another one. Take a fresh "
     "Snapshot first, even after a goto. Until then use only a Ref or role selector for a control that the "
-    "page names once, outside any row or list item."
+    "page names once, outside rows, list items and repeated record groups."
 )
 MISSING = (
     "A step after an entry names a control that the page does not show yet. End the batch at the step that "
@@ -83,6 +83,33 @@ def labels(node: dict[str, Any]) -> tuple[Label | None, ...]:
     return tuple(dict.fromkeys(control(role, name) for name in names))
 
 
+def _group(node: dict[str, Any]) -> bool:
+    if node["role"] == "article":
+        return True
+    if node["role"] not in ("generic", "group", "region"):
+        return False
+    roles = {child["role"] for child in node.get("children", ()) if isinstance(child, dict)}
+    return "heading" in roles or bool(roles & FIELDS and "button" in roles)
+
+
+def _siblings(
+    children: list[Any], inside: bool = False, owner: int = 0
+) -> list[tuple[dict[str, Any], bool, int]]:
+    """Keep the enclosing card and heading even when only one record is currently visible."""
+    nodes = [child for child in children if isinstance(child, dict)]
+    groups = {id(node) for node in nodes if not inside and _group(node)}
+    found = []
+    for node in nodes:
+        role = node["role"]
+        group = id(node) in groups
+        shared = inside or role in RECORDS or (group and len(groups) > 1)
+        if role == "heading":
+            owner = hash((owner, node.get("name")))
+        context = hash((owner, node.get("ref"), node.get("name"))) if role == "article" else owner
+        found.append((node, shared, context))
+    return found
+
+
 class Records:
     """Remember an entry, and every control that could belong to several records, until a Snapshot."""
 
@@ -93,6 +120,7 @@ class Records:
         self.tree: list[Any] = []
         self._plans = deque[Plan]()
         self._shared: set[Label | None] = {None}
+        self._owners: dict[Label | None, int] = {}
         self.note(tree)
 
     def expect(self, plans: list[Plan]) -> None:
@@ -105,20 +133,20 @@ class Records:
         return self.entered and changes(step)
 
     def note(self, tree: list[Any]) -> list[Any]:
+        self.live = Identities(tree)
         self.tree, self.controls, self.refs = tree, {}, {}
         found = list[tuple[tuple[Label | None, ...], bool]]()
-        nodes = [(node, False) for node in tree]
+        nodes = _siblings(tree)
         while nodes:
-            node, inside = nodes.pop()
-            if isinstance(node, str):
-                continue
-            inside, ref = inside or node["role"] in RECORDS, node.get("ref", "")
+            node, inside, owner = nodes.pop()
+            ref = node.get("ref", "")
             if node["role"] in _CONTROLS:
                 names = labels(node)
                 self.controls[ref] = names[0]
                 self.refs.update(dict.fromkeys(names, ref))
-                found.append((names, inside))
-            nodes += [(child, inside) for child in node.get("children", ())]
+                moved = any(self._owners.setdefault(name, owner) != owner for name in names)
+                found.append((names, inside or moved))
+            nodes += _siblings(node.get("children", []), inside, owner)
         times = Counter(name for names, _ in found for name in names)
         for names, inside in found:
             if inside or any(times[name] > 1 for name in names):
@@ -128,9 +156,10 @@ class Records:
     def shows(self, wanted: Label) -> bool:
         return wanted in self.refs
 
-    def require(self, wanted: Label | None) -> None:
+    def require(self, wanted: Label | None, *, repeated: bool = False) -> None:
         """Refuse a control that has no name, repeats, sits in a record or is not on the page."""
-        if wanted in self._shared:
+        detail = repeated and wanted and wanted.role in FIELDS and wanted.role != "searchbox"
+        if wanted in self._shared or detail and self._owners.get(wanted):
             raise ValueError(MOVED)
         if wanted and not self.shows(wanted):
             raise ValueError(MISSING)

@@ -1,14 +1,154 @@
 """Track filled fields and collect fixed observations for the configured private number field."""
 
 import asyncio
-from contextlib import suppress
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, suppress
 from urllib.parse import urlsplit
 
 import msgspec
-from playwright.async_api import ElementHandle, Error, Frame, JSHandle, Page
+from playwright.async_api import ElementHandle, Error, Frame, JSHandle, Locator, Page
 
+from dokimos.browser._records import MOVED
+from dokimos.browser._refs import disposed
 from dokimos.core.config import FieldRule
 from dokimos.core.models import FieldState
+
+_INPUT_PATH = """el => {
+    const path = [];
+    while (el && path.length <= 128) {
+        if (el.parentNode) {
+            path.push(Array.prototype.indexOf.call(el.parentNode.children,el));
+            el = el.parentNode;
+        } else if (el.host) {
+            path.push(-1);
+            el = el.host;
+        } else if (el.defaultView?.frameElement) {
+            path.push(-2);
+            el = el.defaultView.frameElement;
+        } else break;
+    }
+    return path.reverse();
+}"""
+_LISTENS = """path => {
+    let el = document;
+    for (const i of path) {
+        el = i === -1 ? el.shadowRoot : i === -2 ? el.contentDocument : el.children[i];
+        if (!el) return true;
+    }
+    for (let n=0; el && n<=128; n++) {
+        if (getEventListeners(el).beforeinput) return true;
+        el = el.parentNode || el.host || el.defaultView;
+    }
+    return false;
+}"""
+_REJECTED = "The field did not accept the edit. Check the value before continuing."
+
+
+async def _listens(element: ElementHandle) -> bool:
+    """Ask Chrome about input validation without triggering a page event or reading handler code."""
+    path = msgspec.convert(await element.evaluate(_INPUT_PATH), list[int])
+    frame = await element.owner_frame()
+    for _ in range(path.count(-2)):
+        frame = frame.parent_frame if frame else None
+    if not frame or len(path) > 128:
+        raise ValueError(MOVED)
+    session = await frame.page.context.new_cdp_session(frame)
+    try:
+        result = await session.send(
+            "Runtime.evaluate",
+            {
+                "expression": f"({_LISTENS})({path})",
+                "returnByValue": True,
+                "includeCommandLineAPI": True,
+            },
+        )
+        return result["result"].get("value") is not False
+    finally:
+        await session.detach()
+
+
+async def check_input(element: ElementHandle, value: str) -> None:
+    """A field with its own beforeinput handler needs the browser's ordinary native fill."""
+    async with asyncio.timeout(2):
+        if await _listens(element):
+            raise ValueError("This field checks input. Take a fresh Snapshot before filling it.")
+        if await element.evaluate(_MOVE, [value, True]) == "rejected":
+            raise ValueError(_REJECTED)
+
+
+_MOVE = r"""async (el, [value, planning]) => {
+    const root = el.getRootNode(), parent = el.parentNode, previous = el.previousElementSibling;
+    const headings = () => {
+        const seen = [];
+        for (let node=el; node && seen.length<=128; node=node.parentElement) {
+            const title = node.parentElement?.querySelector(':scope > :is(h1,h2,h3,h4,h5,h6,[role=heading])');
+            seen.push([node.getAttribute('aria-label'), title?.textContent]);
+        }
+        return seen;
+    };
+    const identity = () => JSON.stringify([
+        headings(),
+        ...['role','type','id','name','aria-label','aria-labelledby','placeholder','title']
+            .map(key => el.getAttribute(key)),
+        ...Array.from(el.labels || [], label => label.textContent),
+        ...(el.getAttribute('aria-labelledby') || '').split(/\s+/)
+            .map(id => root.getElementById(id)?.textContent)
+    ]);
+    const editable = () => el.isConnected && !el.matches(':disabled,[readonly]') &&
+        !el.closest('[inert],[aria-disabled=true],[aria-readonly=true]') &&
+        el.checkVisibility({visibilityProperty:true}) && el.getClientRects().length;
+    const before = identity();
+    const same = () => editable() && root.activeElement === el && el.parentNode === parent &&
+        el.previousElementSibling === previous && identity() === before;
+    const direct = ['color','date','time','datetime-local','month','range','week'].includes(el.type);
+    const text = ['email','number','password','search','tel','text','url','textarea'].includes(el.type);
+    if (!direct && !text && !el.isContentEditable) return "rejected";
+    if (el.type === "number" && isNaN(Number(value))) return "rejected";
+    if (direct) {
+        const probe = el.cloneNode(false);
+        probe.value = value.trim();
+        if (probe.value !== value.trim()) return "rejected";
+    }
+    if (planning) return true;
+    if (!editable()) return false;
+    el.focus();
+    await Promise.resolve();
+    if (!same()) return false;
+    if (direct) {
+        el.value = value.trim();
+        if (el.value !== value.trim()) return "rejected";
+        el.dispatchEvent(new Event('input', {bubbles:true, composed:true}));
+        el.dispatchEvent(new Event('change', {bubbles:true}));
+        return true;
+    }
+    if (el.isContentEditable) document.getSelection().selectAllChildren(el);
+    else el.select();
+    const allowed = el.dispatchEvent(new InputEvent("beforeinput", {
+        bubbles:true, composed:true, cancelable:true, data:value || null,
+        inputType:value ? 'insertText' : 'deleteContentForward'
+    }));
+    if (!allowed) return "rejected";
+    if (!same()) return false;
+    return document.execCommand('insertText', false, value) || "rejected";
+}"""
+
+
+@asynccontextmanager
+async def filled(target: Locator | ElementHandle, value: str) -> AsyncIterator[ElementHandle]:
+    """A pinned field follows an entry. Check and fill it before a picker can take focus."""
+    if isinstance(target, Locator):
+        async with disposed(await target.element_handle(timeout=4000)) as element:
+            await element.fill(value)
+            yield element
+        return
+    async with asyncio.timeout(4):
+        result = await target.evaluate(_MOVE, [value, False])
+    if result == "rejected":
+        raise ValueError(_REJECTED)
+    if result is not True:
+        raise ValueError(MOVED)
+    yield target
+
 
 FILL_PROBE = r"""(el, [value, pattern]) => {
     const sensitive = new RegExp(pattern, 'i');

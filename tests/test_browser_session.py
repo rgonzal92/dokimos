@@ -3306,8 +3306,8 @@ async def test_boundary_settle_runs_before_each_later_entry_and_captures_debounc
     silent_steps = [Step("fill", f"css:#f{i}", f"val{i}") for i in range(5)]
     res = await app.act(silent_steps)
     assert res.ok and res.steps_completed == 5
-    # Each later fill checks for a re-sort before focus and again after leaving the previous field.
-    assert settle_calls == 4 * 2 + 1
+    # Each later fill waits for a re-sort before focus. One final wait collects late activity.
+    assert settle_calls == 4 + 1
 
     # Debounced onChange XHR (~25ms) triggered by fill is still settled and observed at batch end.
     await app.snapshot()
@@ -3319,8 +3319,8 @@ async def test_boundary_settle_runs_before_each_later_entry_and_captures_debounc
     settle_calls = 0
     mixed = await app.act([Step("fill", "role:textbox:Search", "again"), *checks])
     assert mixed.ok and mixed.evidence and mixed.evidence["graphql_errors"] == 1
-    # The later fill has both waits and the batch end. Checks add no wait of their own.
-    assert settle_calls == 3
+    # The later fill and batch end each wait once. Checks add no wait of their own.
+    assert settle_calls == 2
 
     async def pending(route: Route) -> None:
         await settling.wait()
@@ -4334,23 +4334,22 @@ async def test_nothing_reaches_a_record_that_an_entry_moved(
 @pytest.mark.parametrize("burst", [False, True], ids=["settled", "burst"])
 @pytest.mark.parametrize("shape", ["cards", "boxes", "pinned"])
 async def test_a_second_entry_never_reaches_a_moved_record(app: Harness, shape: str, burst: bool) -> None:
-    """Each field has a unique name for its record, and takes the other record 1 to 40 ms later."""
+    """A repeated card makes the batch ambiguous even when each field has its own name."""
     assert (await app.act([HOME])).ok
-    for delay in (1, 5, 10, 15, 20, 30, 40):
-        html = MOVING.format(
-            shape=msgspec.json.encode([SHAPES[shape]] * 2).decode(),
-            pinned=str(shape == "pinned").lower(),
-            named="true",
-            delay=delay,
-        )
-        await app.page.set_content(html)
-        tree = await app.snapshot()
-        first, second = (ref(tree, f"textbox Note for Pump {name}") for name in "AB")
-        steps = [Step("fill", first, "9"), Step("fill", second, "7")]
-        stopped = (await app.browser.execute(Act(steps, burst=burst))).result
-        assert await app.page.evaluate("stored") == {"Pump A": "9"}, delay
-        assert stopped and stopped.error and stopped.steps_completed == 1, delay
-        assert re.search(MOVED, stopped.error), (delay, stopped.error)
+    html = MOVING.format(
+        shape=msgspec.json.encode([SHAPES[shape]] * 2).decode(),
+        pinned=str(shape == "pinned").lower(),
+        named="true",
+        delay=1,
+    )
+    await app.page.set_content(html)
+    tree = await app.snapshot()
+    first, second = (ref(tree, f"textbox Note for Pump {name}") for name in "AB")
+    steps = [Step("fill", first, "9"), Step("fill", second, "7")]
+    stopped = (await app.browser.execute(Act(steps, burst=burst))).result
+    assert await app.page.evaluate("stored") == {}
+    assert stopped and stopped.error and stopped.steps_completed == 0
+    assert re.search(MOVED, stopped.error), stopped.error
 
 
 async def test_tab_in_another_section_is_not_a_key_on_the_entered_field(app: Harness) -> None:
@@ -4381,12 +4380,273 @@ async def test_a_stale_field_is_refused_before_focus_can_lock_its_record(
     tree = await app.snapshot()
     note = ref(tree, "textbox Note for Pump A") if by == "ref" else "css:#note"
     stopped = await app.act([Step("fill", ref(tree, "textbox Search"), "pump"), Step(op, note, "7")])
-    assert stopped.error and stopped.steps_completed == 1
+    assert stopped.error and stopped.steps_completed == int(op == "fill")
     assert await app.page.evaluate("[locked, document.activeElement.ariaLabel, note.value]") == [
         [],
-        "Search",
+        "Search" if op == "fill" else None,
         "",
     ]
+
+
+@pytest.mark.parametrize("delay", [0, 1, 20])
+async def test_a_picker_opens_and_saves_the_requested_value_once(app: Harness, delay: int) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content(f"""
+        <input aria-label="Name">
+        <input aria-label="Date" onfocus="opens++; calendar.hidden=false; setTimeout(()=>day.focus(),{delay})"
+            onblur="saves.push(this.value)">
+        <div id="calendar" hidden><button id="day">Today</button></div>
+        <script>var saves = [], opens = 0</script>""")
+    tree = await app.snapshot()
+    value = "2026-12-22"
+    result = await app.act(
+        [Step("fill", ref(tree, "textbox Name"), "Builder"), Step("fill", ref(tree, "textbox Date"), value)]
+    )
+    await app.page.wait_for_function("() => document.activeElement === day")
+    assert await app.page.evaluate("[opens, saves]") == [1, [value]]
+    assert result.ok and result.steps_completed == 2
+
+
+@pytest.mark.parametrize(
+    ("first", "last"),
+    [
+        ('onchange="end.value=this.value"', 'onfocus="this.select()"'),
+        ("", """value="$26.13" onfocus="this.value=this.value.replace('$','');this.select()" """),
+        ("", """value="0" onfocus="if(this.value==='0') this.value=''" """),
+    ],
+    ids=["default", "currency", "clear"],
+)
+async def test_a_form_that_formats_on_focus_keeps_its_record_usable(
+    app: Harness, capsys: pytest.CaptureFixture[str], first: str, last: str
+) -> None:
+    from test_report import issue, record, start
+
+    run = "defaults"
+    assert record(start(), run) == 0
+    assert (await app.act([HOME])).ok
+    await app.page.set_content(f"""
+        <input id="first" aria-label="Start" {first}><input id="end" aria-label="End" {last}>
+        <button onclick="saves.push([first.value,end.value])">Submit</button><script>var saves=[]</script>""")
+    tree = await app.snapshot()
+    end = ref(tree, "textbox End")
+    steps = [
+        Step("fill", ref(tree, "textbox Start"), "9"),
+        Step("fill", end, "17"),
+        Step("check", end, "retained"),
+        Step("click", ref(tree, "button Submit")),
+    ]
+    result = await app.act(steps, run_id=issue(capsys, run=run))
+    assert result.ok and result.steps_completed == len(steps), result.error
+    assert await app.page.evaluate("saves") == [["9", "17"]]
+    assert record(dict(kind="batch", case="C0", attempt=1, revision="abc", record="item1"), run) == 0
+
+
+@pytest.mark.parametrize("op", ["fill", "press"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        "end.ariaLabel='Other'",
+        "end.outerHTML=end.outerHTML",
+        "other.focus()",
+        "other.after(end)",
+        "heading.textContent='Order B'",
+        "queueMicrotask(()=>other.focus())",
+    ],
+    ids=["renamed", "replaced", "redirected", "moved", "heading", "queued"],
+)
+async def test_a_field_that_changes_on_focus_receives_no_entry(
+    app: Harness, op: Literal["fill", "press"], change: str
+) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content(f"""
+        <h2 id="heading">Order A</h2>
+        <input aria-label="Start"><input id="end" aria-label="End" onfocus="opens++; {change}">
+        <input id="other" aria-label="Other">
+        <script>var opens=0, sent=[];
+        document.onkeydown = document.oninput = e => sent.push(e.target.ariaLabel)</script>""")
+    tree = await app.snapshot()
+    result = await app.act([Step("fill", ref(tree, "textbox Start"), "9"), Step(op, "css:#end", "7")])
+    expected = [1, ["Start"]] if op == "fill" else [0, []]
+    assert await app.page.evaluate("[opens,sent]") == expected
+    assert result.steps_completed == int(op == "fill") and re.search(MOVED, str(result.error))
+
+
+@pytest.mark.parametrize(
+    ("field", "enabled"),
+    [
+        ('<div role="textbox" contenteditable>Old</div>', ""),
+        ("<input readonly>", "setTimeout(()=>detail.readOnly=false,350)"),
+        ("<input disabled>", "setTimeout(()=>detail.disabled=false,350)"),
+        ("<textarea>Old</textarea>", ""),
+    ],
+    ids=["rich-text", "readonly", "disabled", "textarea"],
+)
+async def test_a_form_waits_for_the_next_editor_before_moving_focus(
+    app: Harness, field: str, enabled: str
+) -> None:
+    assert (await app.act([HOME])).ok
+    detail = field.replace(">", ' id="detail" aria-label="Detail">', 1)
+    await app.page.set_content(f"""
+        <input aria-label="Name" oninput="{enabled}">{detail}
+        <button onclick="sent.push(detail.value ?? detail.innerText)">Save</button>
+        <script>var sent=[]</script>""")
+    tree = await app.snapshot()
+    steps = [
+        Step("fill", ref(tree, "textbox Name"), "Alex"),
+        Step("fill", ref(tree, "textbox Detail"), "Hi"),
+        Step("click", ref(tree, "button Save")),
+    ]
+    result = await app.act(steps)
+    assert result.ok and await app.page.evaluate("sent") == ["Hi"], result.error
+
+
+async def test_separate_fieldsets_can_share_one_submit(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""
+        <fieldset><legend>Personal</legend><input aria-label="Name" id="who"></fieldset>
+        <fieldset><legend>Location</legend><input aria-label="Address" id="street"></fieldset>
+        <button onclick="sent.push([who.value,street.value])">Submit</button>
+        <script>var sent=[]</script>""")
+    tree = await app.snapshot()
+    steps = [
+        Step("fill", ref(tree, "textbox Name"), "Alex"),
+        Step("fill", ref(tree, "textbox Address"), "Oak"),
+        Step("click", ref(tree, "button Submit")),
+    ]
+    result = await app.act(steps)
+    assert result.ok and await app.page.evaluate("sent") == [["Alex", "Oak"]], result.error
+
+
+async def test_a_combobox_does_not_excuse_a_visible_duplicate_option(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""
+        <input aria-label="Note"><button role="combobox" aria-label="Color">Choose</button>
+        <ul role="listbox"><li role="option">Red</li><li role="option">Red</li></ul>""")
+    tree = await app.snapshot()
+    steps = [
+        Step("fill", ref(tree, "textbox Note"), "Example"),
+        Step("click", ref(tree, "combobox Color")),
+        Step("click", ref(tree, "option Red")),
+    ]
+    result = await app.act(steps)
+    assert result.steps_completed == 0 and "fresh Snapshot" in str(result.error)
+    assert await app.page.get_by_label("Note").input_value() == ""
+
+
+@pytest.mark.parametrize("key", ["Tab", "Shift+Tab"])
+async def test_tab_cannot_save_a_sorted_row(app: Harness, key: str) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""
+        <table><tr><td id="order">A</td><td><input aria-label="Quantity" value="5"
+            oninput="order.textContent='B'" onchange="saves.push([order.textContent,this.value])"></td></tr>
+        <tr><td>B</td><td><input aria-label="Quantity" value="7"></td></tr></table>
+        <script>var saves=[]</script>""")
+    quantity = ref(await app.snapshot(), "textbox Quantity")
+    result = await app.act([Step("fill", quantity, "9"), Step("press", quantity, key)], snapshot=True)
+    assert await app.page.evaluate("[order.textContent,saves]") == ["A", []]
+    assert result.steps_completed == 0 and "fresh Snapshot" in str(result.error)
+
+
+@pytest.mark.parametrize("action", ["fill", "Tab", "Enter", "untargeted"])
+async def test_a_reused_editor_cannot_act_under_a_different_heading(app: Harness, action: str) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""
+        <h2 id="heading">Order A</h2><input aria-label="Quantity" value="5"
+            oninput="log.push(heading.textContent); heading.textContent='Order B'"
+            onkeydown="log.push(event.key)" onchange="log.push('saved')">
+        <script>var log=[]</script>""")
+    quantity = ref(await app.snapshot(), "textbox Quantity")
+    last = Step("press", quantity, action)
+    if action == "fill":
+        last = Step("fill", quantity, "11")
+    if action == "untargeted":
+        last = Step("press", value="Enter")
+    result = await app.act([Step("fill", quantity, "9"), last])
+    expected = ["Order A"] if action == "untargeted" else []
+    assert await app.page.evaluate("log") == expected
+    assert result.steps_completed == len(expected) and "fresh Snapshot" in str(result.error)
+
+
+@pytest.mark.parametrize("handler", ["inline", "end", "document"])
+async def test_a_field_that_checks_each_input_needs_its_own_batch(
+    app: Harness, capsys: pytest.CaptureFixture[str], handler: str
+) -> None:
+    from test_report import issue, record, start
+
+    run = "validated"
+    assert record(start(), run) == 0
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""
+        <input id="first" aria-label="Start"><input id="end" aria-label="End"
+            onbeforeinput="if(!event.isTrusted)event.preventDefault()">""")
+    if handler != "inline":
+        await app.page.evaluate(
+            """target=>{
+            end.removeAttribute('onbeforeinput');
+            window[target].addEventListener('beforeinput',e=>{ if (!e.isTrusted) e.preventDefault() });
+        }""",
+            handler,
+        )
+    tree = await app.snapshot()
+    first = Step("fill", ref(tree, "textbox Start"), "9")
+    result = await app.act(
+        [first, Step("fill", ref(tree, "textbox End"), "17")], run_id=issue(capsys, run=run)
+    )
+    assert result.steps_completed == 0 and "fresh Snapshot" in str(result.error)
+    assert await app.page.evaluate("[first.value,end.value]") == ["", ""]
+    fresh = issue(capsys, attempt=2, run=run)
+    entered = await app.act([first], run_id=fresh, snapshot=True)
+    assert record(dict(kind="batch", case="C0", attempt=2, revision="abc", record="item1"), run) == 0
+    token = capsys.readouterr().out.strip()
+    assert (await app.act([Step("fill", ref(str(entered.snapshot), "textbox End"), "17")], run_id=token)).ok
+    assert await app.page.evaluate("[first.value,end.value]") == ["9", "17"]
+
+
+async def test_a_late_change_of_record_cannot_use_a_newly_enabled_field(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""
+        <input aria-label="Name" oninput="setTimeout(()=>{
+            end.ariaLabel='Other';end.disabled=false},350)">
+        <input id="end" aria-label="End" disabled onfocus="seen++"><script>var seen=0</script>""")
+    tree = await app.snapshot()
+    result = await app.act(
+        [Step("fill", ref(tree, "textbox Name"), "Alex"), Step("fill", ref(tree, "textbox End"), "Hi")]
+    )
+    assert await app.page.evaluate("[seen,end.value]") == [0, ""]
+    assert result.error and result.steps_completed == 1
+
+
+async def test_a_form_cannot_submit_a_value_the_browser_replaced(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""
+        <input aria-label="Name"><input id="amount" type="range" aria-label="Quantity" max="10"
+        value="3" oninput="sent.push(this.value)"><button onclick="sent.push('save')">Submit</button>
+        <script>var sent=[]</script>""")
+    tree = await app.snapshot()
+    result = await app.act(
+        [
+            Step("fill", ref(tree, "textbox Name"), "Alex"),
+            Step("fill", ref(tree, "slider Quantity"), "99"),
+            Step("click", ref(tree, "button Submit")),
+        ]
+    )
+    assert await app.page.evaluate("[sent,amount.value]") == [[], "3"]
+    assert result.error and "accept" in result.error and result.steps_completed == 0
+
+
+async def test_a_form_can_cancel_the_second_edit(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    await app.page.set_content("""
+        <input aria-label="Start"><input id="end" aria-label="End" value="15"
+            oninput="seen.push('edited')">
+        <script>var seen=[];
+        end.onfocus=()=>end.addEventListener('beforeinput',e=>{seen.push(e.data);e.preventDefault()})</script>""")
+    tree = await app.snapshot()
+    result = await app.act(
+        [Step("fill", ref(tree, "textbox Start"), "9"), Step("fill", ref(tree, "textbox End"), "17")]
+    )
+    assert await app.page.evaluate("[seen,end.value]") == [["17"], "15"]
+    assert result.error and "accept" in result.error and result.steps_completed == 1
 
 
 @pytest.mark.parametrize("by", ["ref", "role", "css"])
@@ -4424,11 +4684,11 @@ async def test_a_snapshot_with_the_entry_allows_the_next_action(app: Harness) ->
     assert await app.page.frames[-1].evaluate("hits") == 1
 
 
-ONE_EACH = """<article><input aria-label="Note for Pump A"><button>Start Pump A</button></article>
-    <article><input aria-label="Note for Pump B"><button>Start Pump B</button></article>
+ONE_EACH = """<input aria-label="Note for Pump A"><button>Start Pump A</button>
+    <input aria-label="Note for Pump B"><button>Start Pump B</button>
     <input aria-label="Search"><script>{
     var sent = [];
-    const notes = document.querySelectorAll('article input'), starts = document.querySelectorAll('button');
+    const notes = document.querySelectorAll('input'), starts = document.querySelectorAll('button');
     const names = ['Pump A', 'Pump B'], show = () => names.forEach((name, i) => {
         notes[i].setAttribute('aria-label', 'Note for ' + name);
         starts[i].textContent = 'Start ' + name;
@@ -4505,7 +4765,8 @@ async def test_a_fill_that_leaves_a_field_never_reaches_a_moved_record(app: Harn
     entry = Step("fill", ref(tree, "textbox Search"), "x")
     stopped = await app.act([entry, Step("fill", ref(tree, "textbox Note for Pump A"), "7")])
     assert await app.page.evaluate("[sent, stored]") == [[], []]
-    assert stopped.steps_completed == 1 and re.search(MOVED, str(stopped.error)), stopped.error
+    assert stopped.steps_completed == 0 and re.search(MOVED, str(stopped.error)), stopped.error
+    assert await app.page.get_by_label("Search").input_value() == ""
 
 
 @pytest.mark.parametrize("event", ["change", "blur"])
@@ -4564,7 +4825,12 @@ async def test_a_key_that_may_not_reach_its_field_is_refused_before_any_step(app
     for steps in (code, leaves):
         refused = await app.act(steps)
         assert refused.steps_completed == 0 and "Give the key a target" in str(refused.error)
-    typed = await app.act([code[0], Step("press", second, "2")])
+    target = Step("press", second, "2")
+    refused = await app.act([code[0], target])
+    assert refused.steps_completed == 0 and "fresh Snapshot" in str(refused.error)
+    assert await app.page.get_by_label("Digit 1").input_value() == ""
+    entered = await app.act([code[0]], snapshot=True)
+    typed = await app.act([Step("press", ref(str(entered.snapshot), "textbox Digit 2"), "2")])
     assert typed.ok and await app.page.get_by_label("Digit 2").input_value() == "2", typed.error
     second = ref(await app.snapshot(), "textbox Digit 2")
     left = [Step("fill", second, "22"), Step("press", second, "Tab")]
@@ -4766,16 +5032,24 @@ async def test_enter_counts_as_an_entry_for_the_steps_after_it(app: Harness) -> 
 
 
 @pytest.mark.parametrize("target", ["role:button:Start", "css:button:not([hidden] *)"])
-async def test_a_selector_does_not_follow_a_swapped_duplicate(app: Harness, target: str) -> None:
+@pytest.mark.parametrize("one_batch", [True, False])
+@pytest.mark.parametrize("swap", ["a.hidden=true", "a.remove()"])
+async def test_a_selector_does_not_follow_a_swapped_duplicate(
+    app: Harness, target: str, one_batch: bool, swap: str
+) -> None:
     assert (await app.act([HOME])).ok
-    await app.page.set_content("""<input aria-label="Search" oninput="a.hidden = true; b.hidden = false">
+    await app.page.set_content(f"""<input aria-label="Search" oninput="{swap}; b.hidden = false">
         <article id="a">Pump A <button onclick="sent.push('A')">Start</button></article>
         <article id="b" hidden>Pump B <button onclick="sent.push('B')">Start</button></article>
         <script>var sent = []</script>""")
     await app.snapshot()
-    stopped = await app.act([Step("fill", "role:textbox:Search", "x"), Step("click", target)])
+    first = Step("fill", "role:textbox:Search", "x")
+    if not one_batch:
+        assert (await app.act([first])).ok
+    click = Step("click", target)
+    stopped = await app.act([first, click] if one_batch else [click])
     assert await app.page.evaluate("sent") == []
-    assert stopped.steps_completed == 1 and re.search(MOVED, str(stopped.error)), stopped.error
+    assert stopped.steps_completed == int(one_batch) and re.search(MOVED, str(stopped.error)), stopped.error
 
 
 async def test_names_that_differ_only_in_their_spaces_stay_apart(app: Harness) -> None:
@@ -4876,6 +5150,10 @@ async def test_every_key_that_can_change_a_value_counts_as_an_entry(app: Harness
     refs = await entry_form(app, "cells")
     refused = await app.act([Step("press", refs["Start"], key), Step("click", refs["Save"])])
     assert refused.steps_completed == 0 and re.search(MOVED, str(refused.error))
+
+
+async def test_escape_can_precede_a_hover_in_a_row(app: Harness) -> None:
+    refs = await entry_form(app, "cells")
     assert (await app.act([Step("press", refs["Start"], "Escape"), Step("hover", refs["Save"])])).ok
 
 
@@ -4949,7 +5227,7 @@ async def test_planning_leaves_a_saved_control_unchanged(app: Harness) -> None:
     nav.upsert_locator(app.conn, saved)
     refused = await app.act([Step("fill", "role:textbox:Search", "x"), Step("click", "go")])
     assert refused.steps_completed == 0
-    assert app.conn.execute("SELECT a11y_regressed FROM locator_cache").fetchone()[0] == 0
+    assert nav.can_repair(app.conn, saved)
 
 
 async def test_a_cancelled_entry_still_needs_a_snapshot(app: Harness) -> None:

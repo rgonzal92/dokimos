@@ -10,7 +10,7 @@ from playwright.async_api import ElementHandle, Error, Frame, JSHandle, Locator,
 
 from dokimos.browser._act import validate_find
 from dokimos.browser._discovery import Discovery, panel
-from dokimos.browser._field_state import FILL_PROBE, FieldPin, check_probes
+from dokimos.browser._field_state import FILL_PROBE, FieldPin, check_probes, filled
 from dokimos.browser._records import Records
 from dokimos.browser._refs import FIELDS, PASSIVE, Identities, absence, disposed, ref_hint
 from dokimos.core.config import FieldRule
@@ -125,9 +125,8 @@ class Snapshot:
     def note_steps(self, steps: list[MacroStep]) -> None:
         self._discovery.dirty |= any(step.op not in PASSIVE for step in steps)
 
-    async def fill(self, target: Locator, value: str) -> None:
-        async with disposed(await target.element_handle(timeout=4000)) as element:
-            await element.fill(value)
+    async def fill(self, target: Locator | ElementHandle, value: str) -> None:
+        async with filled(target, value) as element:
             if not private(value) and mask(value) == value and len(value) <= 1000:
                 with suppress(Error):
                     frame = await element.owner_frame()
@@ -271,7 +270,8 @@ class Snapshot:
             await self._verify(required, optional)
 
     async def _verify(self, required: set[str], optional: set[str]) -> None:
-        live = Identities(tree := await self.read())
+        tree = await self.read()
+        live = self.records.live
         await self.check_documents()
         self._identity.confirm(tree, live)
         for ref in required | optional:
@@ -443,7 +443,7 @@ class Snapshot:
         try:
             tree = await root.aria_snapshot_json(mode="ai")
             whole = tree if scope is None else await self.page.aria_snapshot_json(mode="ai")
-            identity = Identities(whole)
+            records = Records(whole)
         except BaseException:
             if pin:
                 await pin.dispose()
@@ -452,7 +452,7 @@ class Snapshot:
         self._generation = f"s{generation}"
         self._navigated_since_snapshot = False
         self._pin = pin
-        self._identity, self.records = identity, Records(whole)
+        self._identity, self.records = records.live, records
         for node in tree:
             self._walk(node, 0, query)
         if query and not self._rows:
