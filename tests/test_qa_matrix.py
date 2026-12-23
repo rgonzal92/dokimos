@@ -21,6 +21,15 @@ def test_visible_job_cannot_contain_answer_material(tmp_path: Path) -> None:
         verify_visible([site], b"private sentinel")
 
 
+@pytest.mark.parametrize("name", ["qa_rubric.json", "qa_baseline.json"])
+def test_planning_answers_never_enter_the_sandbox(tmp_path: Path, name: str) -> None:
+    from qa_isolation import verify_visible
+
+    (tmp_path / name).write_text("{}")
+    with pytest.raises(ValueError, match="answer"):
+        verify_visible([tmp_path], b"private sentinel")
+
+
 def test_fictional_ticket_reader_only_returns_the_selected_issue(tmp_path: Path) -> None:
     import subprocess
 

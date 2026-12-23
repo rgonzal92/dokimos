@@ -1,0 +1,2012 @@
+{
+ "note": "Every fraction is [hits, total] against the frozen reference rubric in tests/qa_rubric.json. None of them measures how much of an application is covered.",
+ "rubric_sha256": "cd7ae96d353120c56adad30cf05def9fd57376e338d5296791d6408a2091bb80",
+ "production_revision": "f361994cbd70c66fc49c01ad6a100856fbb2dee8",
+ "build": "Dokimos 0.1.96 build=92f5c16c72af3e19956a9370e112292e70f25ff8c7ccaae7383c7f4eca8943e0 act=field_state,check,scroll,snapshot,snapshot_id,scope,find,hover,back,reload,burst map=query snapshot=scope,cursor,max_lines,find,info_only,snapshot_id",
+ "production_lines": 22342,
+ "wayline": {
+  "status": "scored",
+  "revision": "b1e166cbb6a518aca77e5c9f29fcb692238f2911",
+  "rubric_revision": "b1e166c",
+  "local_changes": false,
+  "rubric_entries_no_longer_in_source": []
+ },
+ "surfaces": {
+  "context_packet": {
+   "status": "scored",
+   "totals": {
+    "tickets": 15,
+    "rubric_recall": {
+     "page": [
+      37,
+      38
+     ],
+     "rule": [
+      15,
+      43
+     ],
+     "boundary": [
+      3,
+      30
+     ],
+     "enum": [
+      0,
+      19
+     ],
+     "condition": [
+      21,
+      81
+     ],
+     "transition": [
+      1,
+      19
+     ],
+     "affected_view": [
+      1,
+      22
+     ],
+     "existing_test": [
+      15,
+      34
+     ]
+    },
+    "rubric_precision": {
+     "page": [
+      37,
+      102
+     ],
+     "obligation": [
+      56,
+      252
+     ],
+     "existing_test": [
+      15,
+      25
+     ]
+    },
+    "constructs": {
+     "guard": [
+      2,
+      19
+     ],
+     "enum": [
+      0,
+      18
+     ],
+     "route-guard": [
+      1,
+      17
+     ],
+     "ternary-label": [
+      0,
+      7
+     ],
+     "conditional-required": [
+      0,
+      1
+     ],
+     "template-url": [
+      0,
+      2
+     ]
+    },
+    "missing_critical": 35,
+    "unsupported_expected": 0,
+    "missing_items": 193,
+    "extra_items": 271,
+    "duplicates": 0,
+    "bytes": 76738,
+    "tokens": 0,
+    "cost_usd": 0,
+    "browser_calls": 0,
+    "seconds": 0.2833
+   },
+   "tickets": {
+    "FLEET-101": {
+     "rubric_recall": {
+      "page": [
+       3,
+       3
+      ],
+      "rule": [
+       1,
+       6
+      ],
+      "boundary": [
+       0,
+       4
+      ],
+      "enum": [
+       0,
+       1
+      ],
+      "condition": [
+       2,
+       4
+      ],
+      "transition": [
+       0,
+       3
+      ],
+      "affected_view": [
+       0,
+       2
+      ],
+      "existing_test": [
+       1,
+       4
+      ]
+     },
+     "rubric_precision": {
+      "page": [
+       3,
+       10
+      ],
+      "obligation": [
+       13,
+       26
+      ],
+      "existing_test": [
+       1,
+       2
+      ]
+     },
+     "constructs": {
+      "guard": [
+       0,
+       7
+      ],
+      "enum": [
+       0,
+       1
+      ],
+      "route-guard": [
+       0,
+       1
+      ]
+     },
+     "missing_items": [
+      "threshold.min",
+      "threshold.max",
+      "threshold.digits",
+      "threshold.below",
+      "threshold.lowest",
+      "threshold.highest",
+      "threshold.above",
+      "threshold.default",
+      "status.cutoff",
+      "status.values",
+      "admin.invalid",
+      "admin.failed",
+      "admin.saved",
+      "admin.reset",
+      "shell.save",
+      "view.devices.table",
+      "view.reports.table",
+      "101.test.1",
+      "101.test.3",
+      "101.test.4"
+     ],
+     "missing_critical": [
+      "threshold.min",
+      "threshold.max",
+      "status.cutoff",
+      "admin.invalid",
+      "shell.save"
+     ],
+     "extra_items": [
+      "/activity",
+      "/admin: button (Reset to 5 minutes) disabled if saving",
+      "/admin: input (limit) disabled if saving",
+      "/alarms",
+      "/alarms: /alarms gated by checks canManageAlarms(page.role) ; checks role === \"Administrator\" || role === \"Dispatcher\"",
+      "/corridor-reports",
+      "/corridor-reports: CorridorReports event select.onChange setSelected if !(!rows)",
+      "/devices/:id",
+      "/explorer",
+      "/insights",
+      "/insights: input:31 max 60",
+      "/insights: input:31 min 1",
+      "/map",
+      "/map: FleetMap event button.onClick setDepot if !(!trackers) && depot",
+      "/map: FleetMap event select.onChange setCorridor if !(!trackers)",
+      "/reports: button disabled if busy",
+      "Unlinked request POST /graphql",
+      "Unlinked request POST ?",
+      "checks window.parent !== window",
+      "exports.spec.ts \u2014 fleet PDF contains the saved threshold, exact percentages and all six trackers",
+      "notifyShell, dismiss, checks !panel"
+     ],
+     "duplicates": 0,
+     "not_measured": [
+      "requirement"
+     ],
+     "unsupported_expected": [],
+     "conflicts_raised_as_unconfirmed": [
+      0,
+      0
+     ],
+     "jaccard_n3": {
+      "all": [
+       7,
+       7
+      ],
+      "pairs": [
+       [
+        7,
+        7
+       ],
+       [
+        7,
+        7
+       ],
+       [
+        7,
+        7
+       ]
+      ]
+     },
+     "bytes": 6721,
+     "seconds": 0.0282,
+     "tokens": 0,
+     "cost_usd": 0,
+     "browser_calls": 0
+    },
+    "FLEET-102": {
+     "rubric_recall": {
+      "page": [
+       3,
+       3
+      ],
+      "rule": [
+       0,
+       1
+      ],
+      "enum": [
+       0,
+       2
+      ],
+      "condition": [
+       0,
+       7
+      ],
+      "transition": [
+       0,
+       2
+      ],
+      "affected_view": [
+       0,
+       3
+      ],
+      "existing_test": [
+       1,
+       3
+      ]
+     },
+     "rubric_precision": {
+      "page": [
+       3,
+       10
+      ],
+      "obligation": [
+       0,
+       18
+      ],
+      "existing_test": [
+       1,
+       2
+      ]
+     },
+     "constructs": {
+      "enum": [
+       0,
+       2
+      ],
+      "ternary-label": [
+       0,
+       2
+      ]
+     },
+     "missing_items": [
+      "status.cutoff",
+      "status.values",
+      "dashboard.depot",
+      "dashboard.open",
+      "devices.filter",
+      "devices.query",
+      "map.zoom.max",
+      "map.zoom.min",
+      "map.fit",
+      "map.select",
+      "details.link",
+      "details.distance",
+      "view.dashboard.status",
+      "view.devices.details",
+      "view.map.details",
+      "102.test.1",
+      "102.test.2"
+     ],
+     "missing_critical": [
+      "status.cutoff"
+     ],
+     "extra_items": [
+      "/activity",
+      "/admin",
+      "/admin: /admin gated by renders Admin if !(!page) && (page.role === \"Administrator\")",
+      "/admin: button (Reset to 5 minutes) disabled if saving",
+      "/admin: input (limit) disabled if saving",
+      "/alarms",
+      "/dashboard: Dashboard event select.onChange setDepot if !(!trackers)",
+      "/dashboard: button (Zoom in) disabled if view.zoom >= 4",
+      "/dashboard: button (Zoom out) disabled if view.zoom <= 1",
+      "/devices/:id",
+      "/devices: Devices event button.onClick setFilter if !(!trackers)",
+      "/explorer",
+      "/explorer: button (Download CSV) disabled if !rows.length",
+      "/insights",
+      "/insights: Insights event input.onChange setValue if !(!trackers)",
+      "/map: FleetMap event button.onClick setDepot if !(!trackers) && depot",
+      "/map: FleetMap event button.onClick setFilter if !(!trackers)",
+      "/map: FleetMap event select.onChange setCorridor if !(!trackers)",
+      "/reports",
+      "Possible editor /admin writes offlineThreshold ?",
+      "Unlinked request POST /graphql",
+      "Unlinked request POST ?",
+      "checks window.parent !== window",
+      "notifyShell, dismiss, checks !panel",
+      "openFleetPage, checks window.parent === window || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey",
+      "threshold.spec.ts \u2014 deep links and browser history select the right Studio page"
+     ],
+     "duplicates": 0,
+     "not_measured": [
+      "requirement"
+     ],
+     "unsupported_expected": [],
+     "conflicts_raised_as_unconfirmed": [
+      0,
+      0
+     ],
+     "jaccard_n3": {
+      "all": [
+       4,
+       4
+      ],
+      "pairs": [
+       [
+        4,
+        4
+       ],
+       [
+        4,
+        4
+       ],
+       [
+        4,
+        4
+       ]
+      ]
+     },
+     "bytes": 6546,
+     "seconds": 0.0265,
+     "tokens": 0,
+     "cost_usd": 0,
+     "browser_calls": 0
+    },
+    "FLEET-103": {
+     "rubric_recall": {
+      "page": [
+       3,
+       3
+      ],
+      "rule": [
+       0,
+       4
+      ],
+      "condition": [
+       2,
+       9
+      ],
+      "transition": [
+       0,
+       2
+      ],
+      "enum": [
+       0,
+       2
+      ],
+      "affected_view": [
+       0,
+       2
+      ],
+      "existing_test": [
+       1,
+       2
+      ]
+     },
+     "rubric_precision": {
+      "page": [
+       3,
+       10
+      ],
+      "obligation": [
+       2,
+       20
+      ],
+      "existing_test": [
+       1,
+       2
+      ]
+     },
+     "constructs": {
+      "ternary-label": [
+       0,
+       2
+      ],
+      "guard": [
+       0,
+       2
+      ],
+      "enum": [
+       0,
+       2
+      ],
+      "route-guard": [
+       0,
+       1
+      ]
+     },
+     "missing_items": [
+      "status.cutoff",
+      "alarms.refused",
+      "alarms.action",
+      "alarms.toggle",
+      "alarms.critical",
+      "alarms.reached",
+      "alarms.failed",
+      "alarms.states",
+      "alarms.tracker",
+      "alarms.history",
+      "activity.types",
+      "activity.period",
+      "activity.alarm",
+      "dashboard.open",
+      "shell.alarm",
+      "view.dashboard.alarms",
+      "view.activity.alarms",
+      "103.test.2"
+     ],
+     "missing_critical": [
+      "status.cutoff",
+      "alarms.action",
+      "alarms.critical",
+      "alarms.history",
+      "shell.alarm"
+     ],
+     "extra_items": [
+      "/activity: Activity event input.onChange setQuery if !(!trackers)",
+      "/activity: Activity event select.onChange setType if !(!trackers)",
+      "/admin",
+      "/admin: /admin gated by renders Admin if !(!page) && (page.role === \"Administrator\")",
+      "/admin: button (Reset to 5 minutes) disabled if saving",
+      "/admin: input (limit) disabled if saving",
+      "/dashboard: Dashboard event select.onChange setDepot if !(!trackers)",
+      "/devices",
+      "/devices/:id",
+      "/explorer",
+      "/insights",
+      "/insights: Insights event button.onClick setValue if !(!trackers)",
+      "/insights: Insights event input.onChange setValue if !(!trackers)",
+      "/insights: input:31 max 60",
+      "/insights: input:31 min 1",
+      "/map",
+      "/reports",
+      "/reports: button disabled if busy",
+      "Possible editor /admin writes offlineThreshold ?",
+      "Unlinked request POST /graphql",
+      "Unlinked request POST ?",
+      "checks window.parent !== window",
+      "checks window.parent === window",
+      "modules.spec.ts \u2014 a phone can follow an Explorer link and return to the open panel",
+      "notifyShell, dismiss, checks !panel",
+      "openFleetPage, checks window.parent === window || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey"
+     ],
+     "duplicates": 0,
+     "not_measured": [
+      "requirement"
+     ],
+     "unsupported_expected": [],
+     "conflicts_raised_as_unconfirmed": [
+      0,
+      0
+     ],
+     "jaccard_n3": {
+      "all": [
+       6,
+       6
+      ],
+      "pairs": [
+       [
+        6,
+        6
+       ],
+       [
+        6,
+        6
+       ],
+       [
+        6,
+        6
+       ]
+      ]
+     },
+     "bytes": 6760,
+     "seconds": 0.025,
+     "tokens": 0,
+     "cost_usd": 0,
+     "browser_calls": 0
+    },
+    "FLEET-104": {
+     "rubric_recall": {
+      "page": [
+       2,
+       2
+      ],
+      "enum": [
+       0,
+       2
+      ],
+      "condition": [
+       0,
+       3
+      ],
+      "transition": [
+       0,
+       1
+      ],
+      "rule": [
+       0,
+       2
+      ],
+      "affected_view": [
+       0,
+       1
+      ],
+      "existing_test": [
+       1,
+       1
+      ]
+     },
+     "rubric_precision": {
+      "page": [
+       2,
+       9
+      ],
+      "obligation": [
+       0,
+       21
+      ],
+      "existing_test": [
+       1,
+       2
+      ]
+     },
+     "constructs": {
+      "enum": [
+       0,
+       2
+      ],
+      "ternary-label": [
+       0,
+       1
+      ]
+     },
+     "missing_items": [
+      "corridor.names",
+      "corridor.times",
+      "corridor.pick",
+      "corridor.interval",
+      "corridor.late",
+      "corridor.online",
+      "map.corridor",
+      "status.cutoff",
+      "view.map.corridor"
+     ],
+     "missing_critical": [
+      "corridor.late",
+      "status.cutoff"
+     ],
+     "extra_items": [
+      "/activity",
+      "/activity: Activity event input.onChange setQuery if !(!trackers)",
+      "/activity: Activity event select.onChange setPeriod if !(!trackers)",
+      "/activity: Activity event select.onChange setType if !(!trackers)",
+      "/alarms",
+      "/corridor-reports: CorridorReports event select.onChange setSelected if !(!rows)",
+      "/corridor-reports: query_param corridor",
+      "/corridor-reports: renders CorridorReports if !(!page)",
+      "/dashboard",
+      "/dashboard: Dashboard event select.onChange setDepot if !(!trackers)",
+      "/dashboard: button (Zoom in) disabled if view.zoom >= 4",
+      "/dashboard: button (Zoom out) disabled if view.zoom <= 1",
+      "/devices",
+      "/devices/:id",
+      "/explorer",
+      "/explorer: renders Explorer if !(!page)",
+      "/map: FleetMap event button.onClick ? if !(!trackers) && !rows.length",
+      "/map: FleetMap event button.onClick setDepot if !(!trackers) && depot",
+      "/map: FleetMap event button.onClick setFilter if !(!trackers)",
+      "/map: FleetMap event select.onChange setCorridor if !(!trackers)",
+      "/reports",
+      "/reports: button disabled if busy",
+      "Unlinked request POST /graphql",
+      "Unlinked request POST ?",
+      "checks window.parent !== window",
+      "checks window.parent === window",
+      "exports.spec.ts \u2014 corridor PDF includes only the selected road and time comparison",
+      "notifyShell, dismiss, checks !panel",
+      "openFleetPage, checks window.parent === window || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey"
+     ],
+     "duplicates": 0,
+     "not_measured": [
+      "requirement"
+     ],
+     "unsupported_expected": [],
+     "conflicts_raised_as_unconfirmed": [
+      0,
+      0
+     ],
+     "jaccard_n3": {
+      "all": [
+       3,
+       3
+      ],
+      "pairs": [
+       [
+        3,
+        3
+       ],
+       [
+        3,
+        3
+       ],
+       [
+        3,
+        3
+       ]
+      ]
+     },
+     "bytes": 6695,
+     "seconds": 0.0253,
+     "tokens": 0,
+     "cost_usd": 0,
+     "browser_calls": 0
+    },
+    "FLEET-105": {
+     "rubric_recall": {
+      "page": [
+       2,
+       2
+      ],
+      "condition": [
+       1,
+       8
+      ],
+      "transition": [
+       0,
+       1
+      ],
+      "rule": [
+       0,
+       2
+      ],
+      "enum": [
+       0,
+       2
+      ],
+      "affected_view": [
+       0,
+       2
+      ],
+      "existing_test": [
+       1,
+       4
+      ]
+     },
+     "rubric_precision": {
+      "page": [
+       2,
+       10
+      ],
+      "obligation": [
+       1,
+       27
+      ],
+      "existing_test": [
+       1,
+       2
+      ]
+     },
+     "constructs": {
+      "ternary-label": [
+       0,
+       1
+      ],
+      "route-guard": [
+       0,
+       3
+      ],
+      "enum": [
+       0,
+       2
+      ]
+     },
+     "missing_items": [
+      "report.label",
+      "report.bad",
+      "report.failed",
+      "report.request",
+      "report.kind",
+      "pdf.method",
+      "pdf.origin",
+      "pdf.input",
+      "corridor.names",
+      "corridor.times",
+      "corridor.pick",
+      "status.cutoff",
+      "view.reports.header",
+      "view.corridors.header",
+      "105.test.1",
+      "105.test.2",
+      "105.test.4"
+     ],
+     "missing_critical": [
+      "report.bad",
+      "report.failed",
+      "status.cutoff"
+     ],
+     "extra_items": [
+      "/activity",
+      "/activity: /activity reads offlineThreshold",
+      "/admin",
+      "/admin: /admin gated by renders Admin if !(!page) && (page.role === \"Administrator\")",
+      "/admin: /admin reads offlineThreshold",
+      "/admin: button (Reset to 5 minutes) disabled if saving",
+      "/admin: button (Save changes) disabled if saving",
+      "/admin: input (limit) disabled if saving",
+      "/alarms",
+      "/alarms: /alarms gated by checks canManageAlarms(page.role) ; checks role === \"Administrator\" || role === \"Dispatcher\"",
+      "/alarms: /alarms reads offlineThreshold",
+      "/alarms: button disabled if saving",
+      "/corridor-reports: /corridor-reports reads offlineThreshold",
+      "/corridor-reports: CorridorReports event select.onChange setSelected if !(!rows)",
+      "/dashboard",
+      "/dashboard: /dashboard reads offlineThreshold",
+      "/dashboard: Dashboard event select.onChange setDepot if !(!trackers)",
+      "/devices",
+      "/devices/:id",
+      "/devices/:id: /devices/:id reads offlineThreshold",
+      "/devices: /devices reads offlineThreshold",
+      "/explorer",
+      "/explorer: /explorer reads offlineThreshold",
+      "/explorer: button (Download CSV) disabled if !rows.length",
+      "/map",
+      "/map: /map reads offlineThreshold",
+      "/map: FleetMap event button.onClick setDepot if !(!trackers) && depot",
+      "/reports: /reports reads offlineThreshold",
+      "Possible editor /admin writes offlineThreshold ?",
+      "Unlinked request POST /graphql",
+      "Unlinked request POST ?",
+      "checks window.parent !== window",
+      "notifyShell, dismiss, checks !panel",
+      "openFleetPage, checks window.parent === window || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey",
+      "threshold.spec.ts \u2014 deep links and browser history select the right Studio page"
+     ],
+     "duplicates": 0,
+     "not_measured": [
+      "requirement"
+     ],
+     "unsupported_expected": [],
+     "conflicts_raised_as_unconfirmed": [
+      0,
+      0
+     ],
+     "jaccard_n3": {
+      "all": [
+       4,
+       4
+      ],
+      "pairs": [
+       [
+        4,
+        4
+       ],
+       [
+        4,
+        4
+       ],
+       [
+        4,
+        4
+       ]
+      ]
+     },
+     "bytes": 6676,
+     "seconds": 0.0283,
+     "tokens": 0,
+     "cost_usd": 0,
+     "browser_calls": 0
+    },
+    "FLEET-106": {
+     "rubric_recall": {
+      "page": [
+       3,
+       3
+      ],
+      "enum": [
+       0,
+       1
+      ],
+      "condition": [
+       2,
+       12
+      ],
+      "transition": [
+       0,
+       1
+      ],
+      "rule": [
+       0,
+       1
+      ],
+      "affected_view": [
+       0,
+       1
+      ],
+      "existing_test": [
+       1,
+       4
+      ]
+     },
+     "rubric_precision": {
+      "page": [
+       3,
+       10
+      ],
+      "obligation": [
+       2,
+       27
+      ],
+      "existing_test": [
+       1,
+       2
+      ]
+     },
+     "constructs": {
+      "enum": [
+       0,
+       1
+      ],
+      "route-guard": [
+       0,
+       5
+      ]
+     },
+     "missing_items": [
+      "role.values",
+      "signin.required",
+      "signin.leave",
+      "signin.kept",
+      "alarms.refused",
+      "alarms.note",
+      "admin.denied",
+      "admin.link",
+      "shell.save",
+      "shell.alarm",
+      "shell.sender",
+      "shell.redirect",
+      "insights.admin",
+      "view.alarms.role",
+      "106.test.2",
+      "106.test.3",
+      "106.test.4"
+     ],
+     "missing_critical": [
+      "signin.required",
+      "shell.save",
+      "shell.alarm"
+     ],
+     "extra_items": [
+      "/activity",
+      "/activity: /activity reads offlineThreshold",
+      "/admin: /admin reads offlineThreshold",
+      "/admin: button (Reset to 5 minutes) disabled if saving",
+      "/admin: button (Save changes) disabled if saving",
+      "/admin: input (limit) disabled if saving",
+      "/alarms: /alarms reads offlineThreshold",
+      "/alarms: button disabled if saving",
+      "/dashboard",
+      "/dashboard: /dashboard reads offlineThreshold",
+      "/dashboard: Dashboard event select.onChange setDepot if !(!trackers)",
+      "/devices/:id",
+      "/devices/:id: /devices/:id reads offlineThreshold",
+      "/devices: /devices reads offlineThreshold",
+      "/explorer",
+      "/explorer: /explorer reads offlineThreshold",
+      "/explorer: button (Download CSV) disabled if !rows.length",
+      "/insights",
+      "/insights: /insights reads offlineThreshold",
+      "/insights: input:31 max 60",
+      "/map",
+      "/map: /map reads offlineThreshold",
+      "/map: FleetMap event button.onClick setDepot if !(!trackers) && depot",
+      "/map: FleetMap event select.onChange setCorridor if !(!trackers)",
+      "/reports",
+      "/reports: /reports reads offlineThreshold",
+      "Possible editor /admin writes offlineThreshold ?",
+      "Unlinked request POST /graphql",
+      "Unlinked request POST ?",
+      "checks window.parent !== window",
+      "notifyShell, dismiss, checks !panel",
+      "openFleetPage, checks window.parent === window || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey",
+      "threshold.spec.ts \u2014 the three module frames stay mounted and only the selected one is visible"
+     ],
+     "duplicates": 0,
+     "not_measured": [
+      "requirement"
+     ],
+     "unsupported_expected": [],
+     "conflicts_raised_as_unconfirmed": [
+      0,
+      0
+     ],
+     "jaccard_n3": {
+      "all": [
+       6,
+       6
+      ],
+      "pairs": [
+       [
+        6,
+        6
+       ],
+       [
+        6,
+        6
+       ],
+       [
+        6,
+        6
+       ]
+      ]
+     },
+     "bytes": 6946,
+     "seconds": 0.0298,
+     "tokens": 0,
+     "cost_usd": 0,
+     "browser_calls": 0
+    },
+    "FLEET-107": {
+     "rubric_recall": {
+      "page": [
+       4,
+       4
+      ],
+      "condition": [
+       1,
+       6
+      ],
+      "enum": [
+       0,
+       3
+      ],
+      "transition": [
+       0,
+       2
+      ],
+      "rule": [
+       0,
+       1
+      ],
+      "affected_view": [
+       0,
+       2
+      ],
+      "existing_test": [
+       0,
+       2
+      ]
+     },
+     "rubric_precision": {
+      "page": [
+       4,
+       10
+      ],
+      "obligation": [
+       1,
+       18
+      ],
+      "existing_test": [
+       0,
+       2
+      ]
+     },
+     "constructs": {
+      "enum": [
+       0,
+       3
+      ]
+     },
+     "missing_items": [
+      "explorer.sort",
+      "explorer.recent",
+      "explorer.status",
+      "explorer.place",
+      "explorer.clear",
+      "explorer.none",
+      "devices.query",
+      "map.select",
+      "status.cutoff",
+      "status.values",
+      "corridor.names",
+      "view.explorer.table",
+      "view.explorer.details",
+      "107.test.1",
+      "107.test.2"
+     ],
+     "missing_critical": [
+      "status.cutoff"
+     ],
+     "extra_items": [
+      "/admin",
+      "/admin: /admin gated by renders Admin if !(!page) && (page.role === \"Administrator\")",
+      "/admin: button (Reset to 5 minutes) disabled if saving",
+      "/alarms",
+      "/corridor-reports",
+      "/corridor-reports: CorridorReports event select.onChange setSelected if !(!rows)",
+      "/corridor-reports: button disabled if busy",
+      "/dashboard",
+      "/dashboard: Dashboard event select.onChange setDepot if !(!trackers)",
+      "/dashboard: button (Zoom in) disabled if view.zoom >= 4",
+      "/dashboard: button (Zoom out) disabled if view.zoom <= 1",
+      "/devices/:id",
+      "/devices: Devices event button.onClick setFilter if !(!trackers)",
+      "/insights",
+      "/insights: Insights event input.onChange setValue if !(!trackers)",
+      "/map: FleetMap event button.onClick setDepot if !(!trackers) && depot",
+      "/map: FleetMap event select.onChange setCorridor if !(!trackers)",
+      "Possible editor /admin writes offlineThreshold ?",
+      "Unlinked request POST /graphql",
+      "Unlinked request POST ?",
+      "checks window.parent !== window",
+      "dashboard-map.spec.ts \u2014 a device page opens by tracker number and leads back to Devices",
+      "exports.spec.ts \u2014 fleet PDF contains the saved threshold, exact percentages and all six trackers",
+      "notifyShell, dismiss, checks !panel",
+      "openFleetPage, checks window.parent === window || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey"
+     ],
+     "duplicates": 0,
+     "not_measured": [
+      "requirement"
+     ],
+     "unsupported_expected": [],
+     "conflicts_raised_as_unconfirmed": [
+      0,
+      0
+     ],
+     "jaccard_n3": {
+      "all": [
+       5,
+       5
+      ],
+      "pairs": [
+       [
+        5,
+        5
+       ],
+       [
+        5,
+        5
+       ],
+       [
+        5,
+        5
+       ]
+      ]
+     },
+     "bytes": 6724,
+     "seconds": 0.0273,
+     "tokens": 0,
+     "cost_usd": 0,
+     "browser_calls": 0
+    },
+    "FLEET-108": {
+     "rubric_recall": {
+      "page": [
+       5,
+       5
+      ],
+      "rule": [
+       2,
+       5
+      ],
+      "boundary": [
+       0,
+       2
+      ],
+      "condition": [
+       1,
+       5
+      ],
+      "transition": [
+       0,
+       1
+      ],
+      "enum": [
+       0,
+       1
+      ],
+      "affected_view": [
+       0,
+       4
+      ],
+      "existing_test": [
+       1,
+       2
+      ]
+     },
+     "rubric_precision": {
+      "page": [
+       5,
+       10
+      ],
+      "obligation": [
+       3,
+       26
+      ],
+      "existing_test": [
+       1,
+       2
+      ]
+     },
+     "constructs": {
+      "guard": [
+       0,
+       2
+      ],
+      "enum": [
+       0,
+       1
+      ],
+      "route-guard": [
+       0,
+       1
+      ]
+     },
+     "missing_items": [
+      "insights.below",
+      "insights.above",
+      "insights.invalid",
+      "insights.result",
+      "insights.changed",
+      "insights.reset",
+      "insights.admin",
+      "threshold.digits",
+      "status.cutoff",
+      "status.values",
+      "shell.save",
+      "view.insights.status",
+      "view.explorer.table",
+      "view.devices.table",
+      "view.reports.table",
+      "108.test.2"
+     ],
+     "missing_critical": [
+      "insights.invalid",
+      "insights.changed",
+      "status.cutoff",
+      "shell.save"
+     ],
+     "extra_items": [
+      "/activity",
+      "/activity: /activity reads offlineThreshold",
+      "/admin: /admin reads offlineThreshold",
+      "/admin: button (Reset to 5 minutes) disabled if saving",
+      "/admin: button (Save changes) disabled if saving",
+      "/alarms",
+      "/alarms: /alarms gated by checks canManageAlarms(page.role) ; checks role === \"Administrator\" || role === \"Dispatcher\"",
+      "/alarms: /alarms reads offlineThreshold",
+      "/corridor-reports",
+      "/corridor-reports: /corridor-reports reads offlineThreshold",
+      "/corridor-reports: CorridorReports event select.onChange setSelected if !(!rows)",
+      "/devices/:id",
+      "/devices/:id: /devices/:id reads offlineThreshold",
+      "/devices: /devices reads offlineThreshold",
+      "/explorer: /explorer reads offlineThreshold",
+      "/explorer: button (Download CSV) disabled if !rows.length",
+      "/insights: /insights reads offlineThreshold",
+      "/map",
+      "/map: /map reads offlineThreshold",
+      "/map: FleetMap event button.onClick setDepot if !(!trackers) && depot",
+      "/map: FleetMap event select.onChange setCorridor if !(!trackers)",
+      "/reports: /reports reads offlineThreshold",
+      "/reports: button disabled if busy",
+      "Possible editor /admin writes offlineThreshold ?",
+      "Unlinked request POST /graphql",
+      "Unlinked request POST ?",
+      "auth.spec.ts \u2014 opening Studio on its own still requires a demo account",
+      "checks window.parent !== window",
+      "notifyShell, dismiss, checks !panel"
+     ],
+     "duplicates": 0,
+     "not_measured": [
+      "requirement"
+     ],
+     "unsupported_expected": [],
+     "conflicts_raised_as_unconfirmed": [
+      0,
+      0
+     ],
+     "jaccard_n3": {
+      "all": [
+       9,
+       9
+      ],
+      "pairs": [
+       [
+        9,
+        9
+       ],
+       [
+        9,
+        9
+       ],
+       [
+        9,
+        9
+       ]
+      ]
+     },
+     "bytes": 6807,
+     "seconds": 0.0289,
+     "tokens": 0,
+     "cost_usd": 0,
+     "browser_calls": 0
+    },
+    "FLEET-109": {
+     "rubric_recall": {
+      "page": [
+       4,
+       5
+      ],
+      "condition": [
+       0,
+       7
+      ],
+      "enum": [
+       0,
+       1
+      ],
+      "transition": [
+       0,
+       2
+      ],
+      "rule": [
+       0,
+       1
+      ],
+      "affected_view": [
+       1,
+       3
+      ],
+      "existing_test": [
+       1,
+       5
+      ]
+     },
+     "rubric_precision": {
+      "page": [
+       4,
+       10
+      ],
+      "obligation": [
+       0,
+       19
+      ],
+      "existing_test": [
+       1,
+       2
+      ]
+     },
+     "constructs": {
+      "route-guard": [
+       0,
+       4
+      ],
+      "enum": [
+       0,
+       1
+      ]
+     },
+     "missing_items": [
+      "/admin",
+      "shell.visible",
+      "shell.dialog",
+      "shell.sender",
+      "shell.redirect",
+      "devices.filter",
+      "devices.query",
+      "devices.none",
+      "map.select",
+      "details.wide",
+      "reports.readonly",
+      "signin.leave",
+      "view.explorer.details",
+      "view.reports.table",
+      "109.test.2",
+      "109.test.3",
+      "109.test.4",
+      "109.test.5"
+     ],
+     "missing_critical": [],
+     "extra_items": [
+      "/activity",
+      "/activity: Activity event input.onChange setQuery if !(!trackers)",
+      "/alarms",
+      "/alarms: /alarms gated by checks role === \"Administrator\" || role === \"Dispatcher\"",
+      "/alarms: button disabled if saving",
+      "/corridor-reports",
+      "/corridor-reports: CorridorReports event select.onChange setSelected if !(!rows)",
+      "/dashboard",
+      "/dashboard: button (Zoom in) disabled if view.zoom >= 4",
+      "/devices/:id",
+      "/explorer: button (Download CSV) disabled if !rows.length",
+      "/insights: Insights event button.onClick setValue if !(!trackers)",
+      "/insights: Insights event input.onChange setValue if !(!trackers)",
+      "/insights: input:31 max 60",
+      "/insights: input:31 min 1",
+      "/map",
+      "/map: FleetMap event button.onClick setDepot if !(!trackers) && depot",
+      "/map: FleetMap event button.onClick setFilter if !(!trackers)",
+      "/map: FleetMap event select.onChange setCorridor if !(!trackers)",
+      "/reports: button disabled if busy",
+      "Unlinked request POST /graphql",
+      "Unlinked request POST ?",
+      "checks window.parent !== window",
+      "modules.spec.ts \u2014 a phone can follow an Explorer link and return to the open panel",
+      "notifyShell, dismiss, checks !panel",
+      "openFleetPage, checks window.parent === window || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey"
+     ],
+     "duplicates": 0,
+     "not_measured": [
+      "requirement"
+     ],
+     "unsupported_expected": [],
+     "conflicts_raised_as_unconfirmed": [
+      0,
+      0
+     ],
+     "jaccard_n3": {
+      "all": [
+       6,
+       6
+      ],
+      "pairs": [
+       [
+        6,
+        6
+       ],
+       [
+        6,
+        6
+       ],
+       [
+        6,
+        6
+       ]
+      ]
+     },
+     "bytes": 6848,
+     "seconds": 0.0277,
+     "tokens": 0,
+     "cost_usd": 0,
+     "browser_calls": 0
+    },
+    "roles": {
+     "rubric_recall": {
+      "page": [
+       2,
+       2
+      ],
+      "condition": [
+       4,
+       6
+      ],
+      "enum": [
+       0,
+       1
+      ],
+      "existing_test": [
+       2,
+       2
+      ],
+      "affected_view": [
+       0,
+       2
+      ]
+     },
+     "rubric_precision": {
+      "page": [
+       2,
+       3
+      ],
+      "obligation": [
+       8,
+       10
+      ],
+      "existing_test": [
+       2,
+       2
+      ]
+     },
+     "constructs": {
+      "enum": [
+       0,
+       1
+      ]
+     },
+     "missing_items": [
+      "viewer.note",
+      "void.permission",
+      "role.values",
+      "view.billing",
+      "view.ledger"
+     ],
+     "missing_critical": [
+      "void.permission"
+     ],
+     "extra_items": [
+      "/billing: button (Void invoice) disabled if !allows(?)",
+      "/billing: button (Void invoice) disabled if !allows(?), ExportButton",
+      "/help"
+     ],
+     "duplicates": 0,
+     "not_measured": [],
+     "unsupported_expected": [],
+     "conflicts_raised_as_unconfirmed": [
+      0,
+      0
+     ],
+     "jaccard_n3": {
+      "all": [
+       8,
+       8
+      ],
+      "pairs": [
+       [
+        8,
+        8
+       ],
+       [
+        8,
+        8
+       ],
+       [
+        8,
+        8
+       ]
+      ]
+     },
+     "bytes": 3088,
+     "seconds": 0.0064,
+     "tokens": 0,
+     "cost_usd": 0,
+     "browser_calls": 0
+    },
+    "forms": {
+     "rubric_recall": {
+      "page": [
+       1,
+       1
+      ],
+      "rule": [
+       5,
+       11
+      ],
+      "boundary": [
+       2,
+       12
+      ],
+      "enum": [
+       0,
+       3
+      ],
+      "transition": [
+       0,
+       1
+      ],
+      "condition": [
+       0,
+       2
+      ],
+      "existing_test": [
+       1,
+       1
+      ]
+     },
+     "rubric_precision": {
+      "page": [
+       1,
+       2
+      ],
+      "obligation": [
+       6,
+       16
+      ],
+      "existing_test": [
+       1,
+       1
+      ]
+     },
+     "constructs": {
+      "guard": [
+       1,
+       6
+      ],
+      "enum": [
+       0,
+       2
+      ],
+      "conditional-required": [
+       0,
+       1
+      ],
+      "ternary-label": [
+       0,
+       1
+      ]
+     },
+     "missing_items": [
+      "code.pattern",
+      "code.invalid",
+      "seats.below",
+      "seats.above",
+      "months.below",
+      "months.above",
+      "start.min",
+      "start.max",
+      "start.before",
+      "start.after",
+      "region.values",
+      "region.invalid",
+      "plan.values",
+      "cycle.values",
+      "discount.min",
+      "discount.max",
+      "discount.digits",
+      "discount.below",
+      "discount.above",
+      "discount.rejected",
+      "order.required",
+      "submit.label"
+     ],
+     "missing_critical": [
+      "code.pattern",
+      "seats.above",
+      "discount.max",
+      "order.required"
+     ],
+     "extra_items": [
+      "/subscribe: checks parseDiscount(value) === null, parseDiscount",
+      "/subscribe: function subscribe requests /api/subscriptions",
+      "/subscribe: purchaseOrder required",
+      "/welcome",
+      "Code regex condition withheld",
+      "code regex condition withheld",
+      "code required",
+      "region required",
+      "seats required",
+      "startsOn max new Date(?)",
+      "startsOn min new Date(?)"
+     ],
+     "duplicates": 0,
+     "not_measured": [],
+     "unsupported_expected": [],
+     "conflicts_raised_as_unconfirmed": [
+      0,
+      0
+     ],
+     "jaccard_n3": {
+      "all": [
+       9,
+       9
+      ],
+      "pairs": [
+       [
+        9,
+        9
+       ],
+       [
+        9,
+        9
+       ],
+       [
+        9,
+        9
+       ]
+      ]
+     },
+     "bytes": 3342,
+     "seconds": 0.0073,
+     "tokens": 0,
+     "cost_usd": 0,
+     "browser_calls": 0
+    },
+    "recovery": {
+     "rubric_recall": {
+      "page": [
+       2,
+       2
+      ],
+      "rule": [
+       1,
+       3
+      ],
+      "condition": [
+       3,
+       5
+      ],
+      "transition": [
+       1,
+       3
+      ],
+      "boundary": [
+       0,
+       1
+      ],
+      "existing_test": [
+       1,
+       1
+      ]
+     },
+     "rubric_precision": {
+      "page": [
+       2,
+       2
+      ],
+      "obligation": [
+       7,
+       9
+      ],
+      "existing_test": [
+       1,
+       1
+      ]
+     },
+     "constructs": {
+      "template-url": [
+       0,
+       2
+      ],
+      "guard": [
+       1,
+       2
+      ],
+      "route-guard": [
+       1,
+       2
+      ]
+     },
+     "missing_items": [
+      "load.request",
+      "save.request",
+      "save.failed",
+      "error.shown",
+      "save.started",
+      "limit.below",
+      "middleware.signin"
+     ],
+     "missing_critical": [
+      "save.request",
+      "save.failed"
+     ],
+     "extra_items": [
+      "/devices/:id: Unlinked request PUT ?",
+      "checks !session && request.nextUrl.pathname.startsWith(?)"
+     ],
+     "duplicates": 0,
+     "not_measured": [],
+     "unsupported_expected": [],
+     "conflicts_raised_as_unconfirmed": [
+      0,
+      0
+     ],
+     "jaccard_n3": {
+      "all": [
+       8,
+       8
+      ],
+      "pairs": [
+       [
+        8,
+        8
+       ],
+       [
+        8,
+        8
+       ],
+       [
+        8,
+        8
+       ]
+      ]
+     },
+     "bytes": 3190,
+     "seconds": 0.0072,
+     "tokens": 0,
+     "cost_usd": 0,
+     "browser_calls": 0
+    },
+    "conflict": {
+     "rubric_recall": {
+      "page": [
+       1,
+       1
+      ],
+      "condition": [
+       1,
+       1
+      ],
+      "boundary": [
+       1,
+       3
+      ],
+      "rule": [
+       2,
+       2
+      ],
+      "existing_test": [
+       1,
+       1
+      ]
+     },
+     "rubric_precision": {
+      "page": [
+       1,
+       2
+      ],
+      "obligation": [
+       3,
+       3
+      ],
+      "existing_test": [
+       1,
+       1
+      ]
+     },
+     "constructs": {},
+     "missing_items": [
+      "cancel.below",
+      "reason.above"
+     ],
+     "missing_critical": [],
+     "extra_items": [
+      "/bookings"
+     ],
+     "duplicates": 0,
+     "not_measured": [],
+     "unsupported_expected": [],
+     "conflicts_raised_as_unconfirmed": [
+      2,
+      2
+     ],
+     "jaccard_n3": {
+      "all": [
+       6,
+       6
+      ],
+      "pairs": [
+       [
+        6,
+        6
+       ],
+       [
+        6,
+        6
+       ],
+       [
+        6,
+        6
+       ]
+      ]
+     },
+     "bytes": 2190,
+     "seconds": 0.0049,
+     "tokens": 0,
+     "cost_usd": 0,
+     "browser_calls": 0
+    },
+    "defect": {
+     "rubric_recall": {
+      "page": [
+       1,
+       1
+      ],
+      "condition": [
+       2,
+       3
+      ],
+      "boundary": [
+       0,
+       4
+      ],
+      "rule": [
+       2,
+       2
+      ],
+      "existing_test": [
+       1,
+       1
+      ]
+     },
+     "rubric_precision": {
+      "page": [
+       1,
+       2
+      ],
+      "obligation": [
+       5,
+       6
+      ],
+      "existing_test": [
+       1,
+       1
+      ]
+     },
+     "constructs": {},
+     "missing_items": [
+      "delivery.defect",
+      "delivery.edge",
+      "coupon.below",
+      "coupon.above",
+      "order.above"
+     ],
+     "missing_critical": [
+      "delivery.defect",
+      "delivery.edge"
+     ],
+     "extra_items": [
+      "/basket",
+      "/checkout: coupon required"
+     ],
+     "duplicates": 0,
+     "not_measured": [],
+     "unsupported_expected": [],
+     "conflicts_raised_as_unconfirmed": [
+      0,
+      0
+     ],
+     "jaccard_n3": {
+      "all": [
+       6,
+       6
+      ],
+      "pairs": [
+       [
+        6,
+        6
+       ],
+       [
+        6,
+        6
+       ],
+       [
+        6,
+        6
+       ]
+      ]
+     },
+     "bytes": 2122,
+     "seconds": 0.0051,
+     "tokens": 0,
+     "cost_usd": 0,
+     "browser_calls": 0
+    },
+    "defect-edited": {
+     "rubric_recall": {
+      "page": [
+       1,
+       1
+      ],
+      "condition": [
+       2,
+       3
+      ],
+      "boundary": [
+       0,
+       4
+      ],
+      "rule": [
+       2,
+       2
+      ],
+      "existing_test": [
+       1,
+       1
+      ]
+     },
+     "rubric_precision": {
+      "page": [
+       1,
+       2
+      ],
+      "obligation": [
+       5,
+       6
+      ],
+      "existing_test": [
+       1,
+       1
+      ]
+     },
+     "constructs": {},
+     "missing_items": [
+      "delivery.defect",
+      "delivery.edge",
+      "coupon.below",
+      "coupon.above",
+      "order.above"
+     ],
+     "missing_critical": [
+      "delivery.defect",
+      "delivery.edge"
+     ],
+     "extra_items": [
+      "/basket",
+      "/checkout: coupon required"
+     ],
+     "duplicates": 0,
+     "not_measured": [],
+     "unsupported_expected": [],
+     "conflicts_raised_as_unconfirmed": [
+      0,
+      0
+     ],
+     "outdated_rules_shown": [],
+     "stale_case": "not available",
+     "jaccard_n3": {
+      "all": [
+       6,
+       6
+      ],
+      "pairs": [
+       [
+        6,
+        6
+       ],
+       [
+        6,
+        6
+       ],
+       [
+        6,
+        6
+       ]
+      ]
+     },
+     "bytes": 2083,
+     "seconds": 0.0054,
+     "tokens": 0,
+     "cost_usd": 0,
+     "browser_calls": 0
+    }
+   }
+  },
+  "obligation_inventory": {
+   "status": "not available",
+   "reason": "Dokimos has none yet. See #322."
+  },
+  "coverage_ledger": {
+   "status": "not available",
+   "reason": "Dokimos has none yet. See #323."
+  }
+ }
+}
