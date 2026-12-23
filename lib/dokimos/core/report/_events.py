@@ -60,6 +60,7 @@ class Start(_Event, tag="start"):
     advisories: dict[str, Literal["mapping", "automation", "lead"]] = {}
     versions: tuple[Deployment, ...] = ()
     unrecorded: dict[str, str] = {}
+    configured_revision: str = ""
 
     def scope(self) -> dict[str, dict[str, list[str]]]:
         """Link claims and Pages to the selected checks, including unassigned ticket work."""
@@ -404,7 +405,7 @@ class Batch(_Event, tag="batch"):
     frame: str = ""
     grants: dict[str, str] = {}
     components: dict[str, str] = {}
-    revision_source: Literal["observed", "history", "user", "declared", "unknown"] | None = None
+    revision_source: Literal["observed", "history", "user", "declared", "unknown", "config"] | None = None
 
     def bound(self, live: Live) -> bool:
         return bool(

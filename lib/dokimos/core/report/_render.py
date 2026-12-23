@@ -1,7 +1,7 @@
 """Present a graded run as text. Only `read_report` uses this module."""
 
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 
 import msgspec
 
@@ -215,6 +215,13 @@ def startup_notices(state: RunState) -> list[str]:
     return lines
 
 
+def _deployment_lines(start: Start) -> Iterator[str]:
+    if start.configured_revision:
+        yield f"Deployment Evidence from config · {start.configured_revision}"
+    if fetched := describe(start.versions, start.unrecorded):
+        yield "Deployment Evidence from GitLab · " + fetched
+
+
 def render(state: RunState, env: ReportEnv, interrupted: bool = False) -> str:
     start, events, reading = state.start, state.events, Grading(state, env)
     graded = {
@@ -232,14 +239,13 @@ def render(state: RunState, env: ReportEnv, interrupted: bool = False) -> str:
     pending, notes = classify(state)
     actions = next_steps(state, uncovered, results)
     builds, missing = revisions(events, start)
-    fetched = describe(start.versions, start.unrecorded)
     unknown = state.rollouts[-1].unrecorded if state.rollouts else start.unrecorded
     lines = [
         f"# /dokimos:{start.command}",
         fence(start.ticket) if start.ticket else "",
         summary(start, results, uncovered, pending) + " · Application " + builds,
         missing,
-        "Deployment Evidence from GitLab · " + fetched if fetched else "",
+        *_deployment_lines(start),
         *(f"Entry {i}\n{display(e)}" for i, e in enumerate(events, 1) if isinstance(e, (Review, Rollout))),
         " · ".join(f"{s} {list(results.values()).count(s)}" for s in ("PASS", "FAIL", "BLOCKED")),
         *(line for result in graded.values() for line in result.history),

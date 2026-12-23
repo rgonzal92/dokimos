@@ -1,16 +1,12 @@
 """One deployed part of the application, and which revision names count as known."""
 
-import re
 from typing import Literal
 
 import msgspec
 
-ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
-UNKNOWN_REVISIONS = {"unknown", "pending", "unverified"}
-
-
-def known_revision(value: str) -> bool:
-    return bool(ID.fullmatch(value) and value.lower() not in UNKNOWN_REVISIONS)
+from dokimos.core.revisions import ID as ID
+from dokimos.core.revisions import UNKNOWN_REVISIONS as UNKNOWN_REVISIONS
+from dokimos.core.revisions import known_revision as known_revision
 
 
 class Deployment(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_defaults=True):

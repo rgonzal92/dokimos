@@ -1,6 +1,7 @@
 # Keep this file in the local workspace. Never enter passwords or tokens here.
 [app]
 base_url = "https://app.example.test"
+# revision = ""  # Optional running application version, e.g. "app-2.4.0".
 allowed_hosts = []  # Extra application or module hosts only, never identity providers.
 auth_hosts = []  # Separate sign-in hosts. Keep these out of allowed_hosts and base_url.
 ignore_noise = []

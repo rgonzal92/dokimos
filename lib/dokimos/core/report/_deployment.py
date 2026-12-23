@@ -131,12 +131,27 @@ def bind(batch: Batch, case: Case, rollout: Rollout | None, env: ReportEnv, *, i
     return replace(batch, environment=target)
 
 
+def configured_revision(start: Start, batch: Batch) -> bool:
+    return bool(start.configured_revision == batch.revision != batch.build and known_revision(batch.revision))
+
+
 def provenance(state: RunState, batch: Batch, active: Decision, env: ReportEnv) -> Batch:
     source, case = batch.revision_source, state.cases[batch.case]
+    rollout = case_rollout(state.start, case, state.rollouts[-1] if state.rollouts else None)
+    if not rollout and configured_revision(state.start, batch):
+        return replace(batch, revision_source="config")
+    if source == "config":
+        raise SettingsError("Use config only for the saved Workspace revision without a component rollout.")
+    return _provenance(batch, active, env, state.start, case, rollout)
+
+
+def _provenance(
+    batch: Batch, active: Decision, env: ReportEnv, start: Start, case: Case, rollout: Rollout | None
+) -> Batch:
+    source = batch.revision_source
     if batch.revision.lower() in UNKNOWN_REVISIONS or source == "unknown":
         return replace(batch, revision_source="unknown")
     proof = active.deployment
-    rollout = case_rollout(state.start, case, state.rollouts[-1] if state.rollouts else None)
     if rollout and case.dependencies:
         parts = rollout.components
         proof = next((c for c in parts if c.component == case.dependencies[0]), None)
@@ -147,7 +162,7 @@ def provenance(state: RunState, batch: Batch, active: Decision, env: ReportEnv) 
         source = "observed"
     elif not rollout and any(
         p.revision == batch.revision and p.current(env.target(), batch.build, env.now_ms())
-        for p in state.start.versions
+        for p in start.versions
     ):
         source = "history"
     elif source in ("observed", "history"):
@@ -155,6 +170,12 @@ def provenance(state: RunState, batch: Batch, active: Decision, env: ReportEnv) 
             "Supply matching Deployment Evidence for batch.revision_source or use declared or unknown."
         )
     return replace(batch, revision_source=source or "declared")
+
+
+def _single_binding(active: Decision, batch: Batch) -> bool:
+    return bool(
+        batch.revision_source == "config" or active.deployment or active.conditions and active.checkpoint
+    )
 
 
 def check(state: RunState, batch: Batch, active: Decision, env: ReportEnv, *, issued: bool) -> Batch:
@@ -167,8 +188,8 @@ def check(state: RunState, batch: Batch, active: Decision, env: ReportEnv, *, is
         check_arrival(case, batch, batch.visit, active, rollout)
         batch = bind(batch, case, None, env, issued=issued)
     if active.rule == "Prerequisite":
-        return batch
-    if batch.checks or rollout or active.deployment or active.conditions and active.checkpoint:
+        return bind(batch, case, None, env, issued=issued) if batch.revision_source == "config" else batch
+    if batch.checks or rollout or _single_binding(active, batch):
         batch = bind(batch, case, rollout, env, issued=issued)
     if refusal := _refusal(state.start, case, active, batch, env.now_ms(), rollout):
         raise SettingsError(refusal)
@@ -212,12 +233,29 @@ def _missing_revisions(start: Start, case: Case, batch: Batch, rollout: Rollout)
     return "Record current Deployment Evidence for every dependency."
 
 
+def _config_applies(start: Start, case: Case, d: Decision) -> bool:
+    return not case.dependencies or (
+        d.rule == "Current" and not d.general and all(name in start.unrecorded for name in case.dependencies)
+    )
+
+
 def _single_refusal(start: Start, case: Case, d: Decision, batch: Batch, at: int) -> str:
+    if batch.revision_source == "config" and configured_revision(start, batch):
+        if d.revision and d.revision != batch.revision:
+            return "Use the saved Workspace revision in decision.revision."
+        if _config_applies(start, case, d):
+            return ""
     if case.dependencies and not unrecorded(start, case, d, batch):
         return "Case dependencies require a component rollout. Record deployment.components."
     if not d.requires_deployment(start, case) or d.deployed(start, batch, at):
         return ""
+    return _single_proof_refusal(start, d, batch, at)
+
+
+def _single_proof_refusal(start: Start, d: Decision, batch: Batch, at: int) -> str:
     if not (proof := d.deployment):
+        if start.configured_revision:
+            return "VERIFY FIX needs the saved Workspace revision and a matching decision.revision."
         return "VERIFY FIX needs decision.deployment. Observe the running revision and link the correction."
     if failure := _proof_refusal(proof, batch, start.started_ms, at, start.started_ms, latest="batch"):
         return failure
@@ -231,6 +269,8 @@ def _single_refusal(start: Start, case: Case, d: Decision, batch: Batch, at: int
 
 
 def _refusal(start: Start, case: Case, d: Decision, batch: Batch, at: int, rollout: Rollout | None) -> str:
+    if batch.revision_source == "config" and (rollout or not configured_revision(start, batch)):
+        return "Use config only for the saved Workspace revision without a component rollout."
     if not rollout:
         return _single_refusal(start, case, d, batch, at)
     if batch.build != rollout.build:

@@ -768,3 +768,13 @@ def test_floe_source_needs_a_matching_observation(source: str, capsys: pytest.Ca
     assert record(batch | {"revision_source": source}) == 1
     assert "batch.revision_source" in capsys.readouterr().err
     assert record(batch | {"revision_source": "declared"}) == 0
+
+
+def test_report_opening_refuses_invalid_configured_revision(capsys: pytest.CaptureFixture[str]) -> None:
+    Path(".dokimos/config.toml").write_text(
+        '[app]\nbase_url="https://app.example.test"\nrevision="private-token"\n'
+    )
+    assert record(start()) == 1
+    result = capsys.readouterr()
+    assert "app.revision" in result.err and "private-token" not in result.err
+    assert not Path(".dokimos/runs/trial/report.jsonl").exists()

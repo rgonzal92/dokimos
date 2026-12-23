@@ -66,6 +66,7 @@ def begin(
     intent: str = "CHECK BEHAVIOR",
     *dependencies: str,
     command: str = "test",
+    run: str = "trial",
 ) -> str:
     case = dict(id="C1", intent=intent, criteria=["Show tax"], pages=["/orders"], prerequisites=[])
     opening = Start(
@@ -76,7 +77,7 @@ def begin(
         [msgspec.convert(case | dict(dependencies=dependencies), Case)],
         ["C1"],
     )
-    return record_event("trial", opening, env=env, history=lambda: fetched).notice
+    return record_event(run, opening, env=env, history=lambda: fetched).notice
 
 
 def decide(
@@ -101,13 +102,19 @@ def decide(
 
 
 def observe(
-    env: ReportEnv, revision: str, conclusion: str = "match", attempt: int = 1, *, case: str = "C1"
+    env: ReportEnv,
+    revision: str,
+    conclusion: str = "match",
+    attempt: int = 1,
+    *,
+    case: str = "C1",
+    run: str = "trial",
 ) -> str:
-    batch = record_event("trial", Batch(case, attempt, revision, "item1"), env=env).batch
+    batch = record_event(run, Batch(case, attempt, revision, "item1"), env=env).batch
     run_check(batch, case, "/orders", env)
     claim = dict(kind="assessment", case=case, attempt=attempt, batch=batch, actual="Tax")
     claim |= dict(conclusion=conclusion, decisive=True)
-    record_event("trial", msgspec.convert(claim, Assessment), env=env)
+    record_event(run, msgspec.convert(claim, Assessment), env=env)
     return batch
 
 
@@ -540,3 +547,111 @@ def test_issued_batch_refusal_identifies_a_changed_target_environment(env: Repor
     moved = msgspec.structs.replace(env, config=lambda _: WorkspaceConfig(App("https://other.example.test")))
     with pytest.raises(ValueError, match=r"No step of this call ran\. batch\.environment changed"):
         run_check(batch, "C1", "/orders", moved)
+
+
+def with_revision(env: ReportEnv, revision: str) -> ReportEnv:
+    return msgspec.structs.replace(env, config=lambda _: WorkspaceConfig(App(SITE, revision=revision)))
+
+
+def test_configured_revision_is_stamped_and_replays_after_settings_change(env: ReportEnv) -> None:
+    configured = with_revision(env, "app-2.4.0")
+    notice = begin(configured, DeploymentHistory(), "VERIFY FIX")
+    assert "Application revision app-2.4.0 from config." in notice
+    decide(env)
+    with pytest.raises(SettingsError, match="saved Workspace revision"):
+        observe(env, "app-2.3.0")
+    batch = observe(env, "app-2.4.0")
+    reopened = with_revision(env, "app-2.5.0")
+    state = load_run("trial", env=reopened)
+    assert state.start.configured_revision == "app-2.4.0"
+    assert state.assessed(batch, current=False).proof[-1].began.binding.revision_source == "config"
+    report = text(reopened)
+    assert "## C1 PASS VERIFY FIX · Application app-2.4.0 (from config)" in report
+    assert "Deployment Evidence from config · app-2.4.0" in report
+
+
+def test_component_rollout_cannot_claim_config_provenance(env: ReportEnv) -> None:
+    configured = with_revision(env, "v1")
+    begin(configured, BOTH, "VERIFY FIX", "web")
+    decide(configured, deployment_fix="ABC-12")
+    with pytest.raises(SettingsError, match="without a component rollout"):
+        record_event("trial", Batch("C1", 1, "v1", "item1", revision_source="config"), env=configured)
+    batch = observe(configured, "v1")
+    saved = load_run("trial", env=configured).assessed(batch, current=False)
+    assert saved.proof[-1].began.binding.revision_source == "history"
+
+
+def test_configured_application_revision_cannot_be_the_build(env: ReportEnv) -> None:
+    configured = with_revision(env, env.build())
+    with pytest.raises(SettingsError, match="matches the Dokimos build"):
+        begin(configured, DeploymentHistory(), "VERIFY FIX")
+    assert not (env.runs / "trial").exists()
+
+
+@pytest.mark.parametrize(("revision", "fixed"), [("app-2.3.0", False), ("app-2.4.0", True)])
+def test_configured_verification_requires_a_changed_revision(
+    env: ReportEnv, tmp_path: Path, revision: str, fixed: bool
+) -> None:
+    begin(env, DeploymentHistory(), "VERIFY FIX")
+    proof = part("web", "app-2.3.0", source="user", correction="ABC-12")
+    decide(env, deployment=proof, deployment_fix="ABC-12")
+    old_batch = observe(env, "app-2.3.0", "contradiction")
+    old = load_run("trial", env=env).assessed(old_batch, current=False)
+    assert old.verdict == "FAIL"
+
+    workspace = tmp_path / "recheck"
+    (workspace / ".dokimos").mkdir(parents=True, mode=0o700)
+    recheck = msgspec.structs.replace(with_revision(env, revision), workspace=workspace)
+    begin(recheck, DeploymentHistory(), "VERIFY FIX", run="recheck")
+    record_event(
+        "recheck", msgspec.structs.replace(old.decision, deployment=None, deployment_fix=""), env=recheck
+    )
+    new_batch = observe(recheck, revision, run="recheck")
+    new = load_run("recheck", env=recheck).assessed(new_batch, current=False)
+    assert verifies_fix(old, new) is fixed
+
+
+def test_sensitive_configured_revision_in_saved_journal_is_not_rendered(env: ReportEnv) -> None:
+    begin(env, DeploymentHistory(), "VERIFY FIX")
+    journal = env.runs / "trial" / "report.jsonl"
+    run, opening = msgspec.json.decode(journal.read_bytes(), type=tuple[str, Start])
+    planted = msgspec.structs.replace(opening, configured_revision="private-token")
+    journal.write_bytes(msgspec.json.encode((run, planted)) + b"\n")
+    with pytest.raises(SettingsError, match="Invalid saved entry") as rejected:
+        text(env)
+    assert "private-token" not in str(rejected.value)
+
+
+def test_configured_current_check_preserves_the_unrecorded_gitlab_fallback(env: ReportEnv) -> None:
+    configured = with_revision(env, "app-2.4.0")
+    begin(configured, DOWN, "CHECK BEHAVIOR", "web")
+    decide(configured)
+    observe(configured, "app-2.4.0")
+    assert "## C1 PASS CHECK BEHAVIOR · Application app-2.4.0 (from config)" in text(configured)
+
+
+@pytest.mark.parametrize("dependency", ["web", "api"])
+def test_configured_verify_fix_only_fills_an_explicit_component_gap(env: ReportEnv, dependency: str) -> None:
+    configured = with_revision(env, "app-2.4.0")
+    begin(configured, DOWN, "VERIFY FIX", dependency)
+    decide(configured)
+    if dependency == "web":
+        observe(configured, "app-2.4.0")
+        assert "## C1 PASS VERIFY FIX · Application app-2.4.0 (from config)" in text(configured)
+    else:
+        with pytest.raises(SettingsError, match="require a component rollout"):
+            observe(configured, "app-2.4.0")
+
+
+def test_an_ordinary_config_batch_binds_target_and_checks_decision_revision(env: ReportEnv) -> None:
+    configured = with_revision(env, "app-2.4.0")
+    begin(configured, DeploymentHistory())
+    decide(configured, conditions="", checkpoint="", revision="app-2.3.0")
+    with pytest.raises(SettingsError, match=r"saved Workspace revision in decision\.revision"):
+        record_event("trial", Batch("C1", 1, "app-2.4.0", "item1"), env=configured)
+    decide(configured, attempt=2, conditions="", checkpoint="")
+    token = record_event("trial", Batch("C1", 2, "app-2.4.0", "item1"), env=configured).batch
+    line = (env.runs / "trial" / "report.jsonl").read_bytes().splitlines()[-1]
+    _, saved = msgspec.json.decode(line, type=tuple[str, Batch])
+    assert saved.batch == token
+    assert saved.environment == SITE and saved.revision_source == "config"

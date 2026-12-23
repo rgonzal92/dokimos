@@ -11,10 +11,16 @@ import msgspec
 
 from dokimos.core import SettingsError
 from dokimos.core.files import regular_file, safe_file
+from dokimos.core.revisions import safe_revision
 
 _SIGN_IN_PATH = re.compile(r"/(?:log[-_]?out|sign[-_]?out|login|sign[-_]?in)(?:/|$)", re.I)
 _ROUTE_PATH = re.compile(r"/[^?#\s]*")
+_APP_REVISION = "Set app.revision to a known, non-sensitive application revision ID"
 _HOST_CONFLICT = "Keep auth_hosts separate from base_url and allowed_hosts"
+
+
+class InvalidApplicationRevision(SettingsError):
+    pass
 
 
 def _target(url: str) -> SplitResult | None:
@@ -48,8 +54,11 @@ class App(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     auth_hosts: tuple[str, ...] = ()
     ignore_noise: tuple[str, ...] = ()
     graphql_paths: tuple[str, ...] = ()
+    revision: str = ""
 
     def __post_init__(self) -> None:
+        if self.revision and not safe_revision(self.revision):
+            raise ValueError(_APP_REVISION)
         if any(not _ROUTE_PATH.fullmatch(path) for path in self.graphql_paths):
             raise ValueError("Expected a GraphQL path")
         for address in (self.base_url, *self.allowed_hosts, *self.auth_hosts):
@@ -276,6 +285,8 @@ def _setting_hint(error: ValueError) -> str:
     section = match[1] if match and match[1] in WorkspaceConfig.__struct_fields__ else ""
     if str(error).startswith("Duplicate repository ID"):
         return "Duplicate repository ID. Choose unique IDs in .dokimos/config.toml."
+    if str(error) == f"{_APP_REVISION} - at `$.app`" or str(error).endswith(" - at `$.app.revision`"):
+        return _APP_REVISION + " in .dokimos/config.toml."
     fields = {f"map.{f.name}": f for f in msgspec.structs.fields(MapSettings)}
     fields |= {f"browser.{f.name}": f for f in msgspec.structs.fields(Browser)}
     for path, field in fields.items():
@@ -317,7 +328,9 @@ def load_config(path: Path = Path(".dokimos/config.toml"), *, safe: bool = False
                 try:
                     cfg = msgspec.convert(tomllib.loads(data.decode()), type=WorkspaceConfig)
                 except ValueError as exc:
-                    raise SettingsError(_setting_hint(exc)) from None
+                    hint = _setting_hint(exc)
+                    error = InvalidApplicationRevision if hint.startswith(_APP_REVISION) else SettingsError
+                    raise error(hint) from None
             if key != _signature(os.fstat(fd)):
                 raise SettingsError("Settings changed during read. Try again.")
             _last_config = key, cfg

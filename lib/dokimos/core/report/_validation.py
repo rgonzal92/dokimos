@@ -21,6 +21,7 @@ from dokimos.core.report._events import (
     Start,
 )
 from dokimos.core.report._state import RunState, attempt_of, case_id, opening_items
+from dokimos.core.revisions import safe_revision
 
 
 def check_id(value: str, field: str) -> None:
@@ -96,6 +97,8 @@ def check_scope(start: Start) -> None:
 def validate_start(state: RunState, event: Start) -> None:
     if state.events:
         raise SettingsError("A run can have only one start. Read the existing report.")
+    if event.configured_revision and not safe_revision(event.configured_revision):
+        raise SettingsError("Use a known non-sensitive start.configured_revision.")
     ids = unique([c.id for c in event.cases], "start.cases[].id")
     for declared in ids:
         check_id(declared, "start.cases[].id")
