@@ -130,7 +130,8 @@ def accept_console(events: list[Event], review: Review) -> None:
         for e in events
         if isinstance(e, Observation)
         and e.error in (None, "wait_timeout")
-        and e.began.ops[0] == "goto"
+        and e.began.ops[:1] == ["goto"]
+        and not e.began.binding.visit
         and (e.began.binding.case, e.began.binding.attempt) in setup
     }
     alone = len(review.resolved) == 1 and not (review.counts or review.reset_id or review.after)
