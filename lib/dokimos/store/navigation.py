@@ -27,7 +27,43 @@ def saved_page_gap(conn: sqlite3.Connection, route: str, page_id: int) -> str:
     labels = ("Playwright test", "browser visit", "saved Finding", "Intent Locator")
     evidence = ", ".join(label for label, present in zip(labels, saved, strict=True) if present)
     suffix = f" Saved evidence: {evidence}." if evidence else ""
-    return f"{shown(route)}. Saved Page without a source root. Effects unknown.{suffix}"
+    return f"{shown(route)}. Saved Page without a source root. Effects unknown.{suffix}" + _prefix_candidates(
+        conn, route
+    )
+
+
+def _prefixes(saved: str, declared: str) -> tuple[str, str] | None:
+    left, right = saved.strip("/").split("/"), declared.strip("/").split("/")
+    shared = 0
+    concrete = False
+    for a, b in zip(reversed(left), reversed(right), strict=False):
+        a, b = a.casefold(), b.casefold()
+        if a != b and ":id" not in (a, b):
+            break
+        shared += 1
+        concrete |= bool(a) and a == b and a != ":id"
+    if not concrete:
+        return None
+    before, after = "/" + "/".join(left[:-shared]), "/" + "/".join(right[:-shared])
+    return (before, after) if before.casefold() != after.casefold() else None
+
+
+def _prefix_candidates(conn: sqlite3.Connection, route: str) -> str:
+    sql = """SELECT route_pattern FROM pages
+             WHERE EXISTS(SELECT 1 FROM page_nodes WHERE page_nodes.page_id=pages.page_id)
+             ORDER BY route_pattern LIMIT 2001"""
+    notes = []
+    for index, (declared,) in enumerate(conn.execute(sql)):
+        if index == 2000:
+            notes.append("Prefix candidate scan incomplete.")
+            break
+        if prefixes := _prefixes(route.partition("#")[0], declared):
+            if len(notes) == 2:
+                notes.append("Further prefix candidates omitted.")
+                break
+            before, after = map(shown, prefixes)
+            notes.append(f"Unverified candidate {shown(declared)} (prefix {before} vs {after}).")
+    return " " + " ".join(notes) if notes else ""
 
 
 def _literal_routes(

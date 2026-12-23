@@ -2189,3 +2189,57 @@ def test_exact_saved_page_wins_over_a_differently_cased_declaration(tmp_path: Pa
     assert "/Orders ticket name" in _section(packet, "Impacted Pages")
     assert "/orders " not in _section(packet, "Impacted Pages")
     assert "uppercase-entry" in packet and "Saved Page without a source root" in packet
+
+
+@pytest.mark.parametrize(
+    ("route", "expected"),
+    [("/shell-a/Items/one", True), ("/shell-a/items/42", True), ("/shell-a/123", False)],
+)
+def test_saved_page_prefix_candidates_leave_the_gap_blocking(
+    tmp_path: Path, route: str, expected: bool
+) -> None:
+    from dokimos.core.models import MapQuery
+    from dokimos.surface.map_lookup import lookup
+
+    workspace(tmp_path)
+    (tmp_path / "web/prefix.tsx").write_text(
+        "export function Items() { return <div/> }\n"
+        'export const routes=<><Route path="/module-b/items/:id" element={<Items/>}/>'
+        '<Route path="/module-b/:id" element={<Items/>}/></>'
+    )
+    command(tmp_path, "map", "sync")
+    database = tmp_path / ".dokimos/state.db"
+    with closing(db.connect(database)) as conn:
+        matched, _ = navigation.locate(conn, f"https://app.example.test{route}")
+    assert matched and matched.startswith("/shell-a/")
+    (tmp_path / "copy").write_text(f"Check {route}")
+    answers = (
+        command(tmp_path, "context", "--no-sync", "PROJ-123", "--paste", "@copy"),
+        lookup(database, MapQuery("context", target=route)).text,
+        command(tmp_path, "impact", route),
+        command(tmp_path, "trace", route),
+    )
+    for answer in answers:
+        assert "Saved Page without a source root. Effects unknown." in answer
+        assert "Saved evidence: browser visit." in answer
+        assert ("/module-b/items/:id" in answer) == expected
+        assert "Unverified candidate /module-b/:id " not in answer
+        if expected:
+            assert "prefix /shell-a vs /module-b" in answer
+
+
+def test_saved_page_prefix_candidates_are_bounded_and_redacted(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    names = ("credential-demo", *(f"module-{i}" for i in range(9)))
+    declarations = "".join(f'<Route path="/{name}/items/:id" element={{<Items/>}}/>' for name in names)
+    (tmp_path / "web/prefix.tsx").write_text(
+        "export function Items() { return <div/> }\n" + f"export const routes=<>{declarations}</>"
+    )
+    command(tmp_path, "map", "sync")
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        navigation.locate(conn, "https://app.example.test/shell-a/items/one")
+    answer = command(tmp_path, "trace", "/shell-a/items/one")
+    assert "Saved Page without a source root. Effects unknown." in answer
+    assert answer.count("Unverified candidate") == 2 and "Further prefix candidates omitted." in answer
+    assert "credential-demo" not in answer and "Unverified candidate [withheld]" in answer
+    assert "prefix /shell-a vs [withheld]" in answer
