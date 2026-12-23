@@ -10,7 +10,7 @@ from functools import partial
 from urllib.parse import urlsplit
 
 import msgspec
-from playwright.async_api import Error, Locator, Page
+from playwright.async_api import ElementHandle, Error, Locator, Page
 from playwright.async_api import TimeoutError as BrowserTimeout
 
 from dokimos.browser import _navigation, _plan, _prerequisites, locators
@@ -254,10 +254,10 @@ class LivePage:
         elif val is None and step.op != "click":
             raise ValueError("This step requires a value.")
         else:
-            await self._focus.act(target.element, step, partial(self._send, target.element, step, val or ""))
+            await self._focus.act(target.element, step, partial(self._send, step, val or ""))
         return nav.commit_locator(self.conn, target.anchor, target.cached, target.frame)
 
-    async def _send(self, element: Locator, step: MacroStep, val: str) -> None:
+    async def _send(self, step: MacroStep, val: str, element: Locator | ElementHandle) -> None:
         if step.op == "click":
             await element.click()
         elif step.op == "fill":

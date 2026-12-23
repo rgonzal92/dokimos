@@ -36,7 +36,7 @@ class Focus:
 
     def __init__(self, settle: Settle) -> None:
         self.settle = settle
-        self.recheck: Settle | None = None
+        self.recheck = False
         self._field: ElementHandle | None = None
 
     def forget(self) -> None:
@@ -57,23 +57,27 @@ class Focus:
 
     async def key(self, step: MacroStep) -> None:
         """Refuse a key that would no longer reach the entered field."""
-        if not await self.held() and self._field:
+        if self._field and not await self.held():
             raise Refused(ELSEWHERE)
         if tabs(step):
             self.forget()
 
-    async def act(self, target: Locator, step: MacroStep, send: Callable[[], Awaitable[None]]) -> None:
-        """Run one click, fill or key. A fill or key focuses its target anyway, so check again after that.
+    async def act(
+        self, target: Locator, step: MacroStep, send: Callable[[Locator | ElementHandle], Awaitable[None]]
+    ) -> None:
+        """Check the move locally and send to that same element before a picker can reopen.
 
         A click must stay one gesture, so it can still reach a record that moves as it leaves a field
         (test_a_click_that_leaves_a_field_can_reach_a_moved_record).
         """
         element = None if step.op == "click" else await target.element_handle()
         if element and self.recheck:
-            await element.focus()
-            await self.settle()
-            await self.recheck()
-        await send()
+            if step.op == "press" and not await self._ask(element, _FOCUSED):
+                if not tabs(step) or not await self._ask(element, "el => el.matches('select')"):
+                    raise Refused(ELSEWHERE)
+            await send(element)
+        else:
+            await send(target)
         if element or not await self.held():
             self.forget()
         if element and not tabs(step):
