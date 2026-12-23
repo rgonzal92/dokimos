@@ -1111,3 +1111,21 @@ function Screen(){{
             f"/list{i}" for i in range(12)
         }
         assert "name match" in helper and "  input" not in helper
+
+
+def test_a_shared_step_past_the_reported_depth_never_stops_a_lookup(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    steps = [f"export function a{i}(){{return a{i + 1}()}}" for i in range(6)]
+    (tmp_path / "web/steps.ts").write_text("\n".join([*steps, "export function a6(){return 1}"]))
+    (tmp_path / "web/Pay.tsx").write_text(
+        'import {a0,a4,a5,a6} from "./steps"\nexport function Form(){return a0()}\n'
+        "export function Total(){return a4()+a5()+a6()}\n"
+        "export function Pay(){return <><Form/><Total/></>}\n"
+        "const pay=<Route path='/pay' element={<Pay/>}/>\n"
+    )
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+    for target in ("a0", "Form", "web:steps.ts", "/pay"):
+        for name in ("impact", "context"):
+            assert "/pay" in command(tmp_path, name, target)
+        assert "/pay" in command(tmp_path, "context", target, "--inventory")
