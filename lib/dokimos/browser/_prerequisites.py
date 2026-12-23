@@ -16,7 +16,6 @@ from dokimos.browser.snapshot import Snapshot
 from dokimos.core.config import WorkspaceConfig
 from dokimos.core.models import MacroStep, opt_str
 from dokimos.core.report import AttemptFailure, AttemptRequest, Batch, Live, Marker
-from dokimos.store.navigation import verify_route
 
 
 class AttemptStop(ValueError):
@@ -77,6 +76,8 @@ async def verify_session(
 
 
 async def arrival(view: Snapshot, conn: sqlite3.Connection, batch: Batch, live: Live, op: str) -> None:
+    from dokimos.store.codemap_store import verify_route
+
     visit = batch.visit
     if not visit or not visit.generation:
         raise ValueError

@@ -38,6 +38,10 @@ def put(conn: sqlite3.Connection, key: str, value: str) -> None:
     conn.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (key, value))
 
 
+def put_json(conn: sqlite3.Connection, key: str, value: object) -> None:
+    put(conn, key, msgspec.json.encode(value).decode())
+
+
 def source_digest(conn: sqlite3.Connection, repo: str, path: str) -> str | None:
     row = conn.execute(
         "SELECT blake3_hash FROM indexed_files WHERE repo_id=? AND rel_path=?", (repo, path)

@@ -80,10 +80,6 @@ def read_meta_json(conn: sqlite3.Connection, key: str, default: Any = None, *, s
     return msgspec.json.decode(raw, type=schema) if schema is not Any else msgspec.json.decode(raw)
 
 
-def write_meta_json(conn: sqlite3.Connection, key: str, value: object) -> None:
-    db.put(conn, key, msgspec.json.encode(value).decode())
-
-
 def load_links(conn: sqlite3.Connection, keys: set[int]) -> dict[int, Links]:
     wanted = ids(keys)
     sql = "SELECT key,value FROM meta WHERE key IN (SELECT 'source:links:'||value FROM json_each(?))"

@@ -73,14 +73,14 @@ def _check_unchanged(conn: sqlite3.Connection, plan: SyncPlan) -> None:
 def _save_inputs(conn: sqlite3.Connection, plan: SyncPlan) -> None:
     """Save what the next sync compares with. An offline source keeps its saved inputs."""
     ts_cache = {s.repo: s.ts_env for s in plan.scans if s.ts_env}
-    _base.write_meta_json(conn, "source:ts-cache", ts_cache)
+    db.put_json(conn, "source:ts-cache", ts_cache)
     stale = plan.cursor.previous_repos.keys() - plan.states.keys()
     keys = ((kind + r,) for r in stale for kind in ("source:stat:", "source:csharp:"))
     conn.executemany("DELETE FROM meta WHERE key=?", keys)
     for scan in plan.scans:
         if scan.baseline:
-            _base.write_meta_json(conn, "source:csharp:" + scan.repo, scan.csharp)
-            _base.write_meta_json(conn, "source:stat:" + scan.repo, scan.baseline.stats())
+            db.put_json(conn, "source:csharp:" + scan.repo, scan.csharp)
+            db.put_json(conn, "source:stat:" + scan.repo, scan.baseline.stats())
 
 
 def _save_limitations(conn: sqlite3.Connection, plan: SyncPlan) -> None:
@@ -105,7 +105,7 @@ def _save_limitations(conn: sqlite3.Connection, plan: SyncPlan) -> None:
         files.update((file.repo, file.path, k[7:]) for k in issues if k.startswith("limit: "))
         if any(not k.startswith("limit: ") for k in issues):
             files.add((file.repo, file.path, "unsupported analysis"))
-    _base.write_meta_json(conn, "source:limitations", sorted(files))
+    db.put_json(conn, "source:limitations", sorted(files))
 
 
 def _save(conn: sqlite3.Connection, plan: SyncPlan, history: GitHistory | None, saved: int) -> int:
@@ -116,12 +116,12 @@ def _save(conn: sqlite3.Connection, plan: SyncPlan, history: GitHistory | None, 
     db.put(conn, "knowledge:revision", str(_evidence.REVISION))
     db.put(conn, "knowledge:inputs", db.fingerprint(plan.knowledge))
     db.put(conn, _evidence.PUBLISHED, prepared.published)
-    _base.write_meta_json(conn, "knowledge:gaps", prepared.gaps)
+    db.put_json(conn, "knowledge:gaps", prepared.gaps)
     db.put(conn, "source:configs-fp", plan.configs_fp)
     if history:
-        _base.write_meta_json(conn, "source:history", (saved, history.states))
+        db.put_json(conn, "source:history", (saved, history.states))
         changes = [[r, p, c] for (r, p), c in sorted(history.churn.items()) if c]
-        _base.write_meta_json(conn, "source:churn", changes)
+        db.put_json(conn, "source:churn", changes)
     _save_inputs(conn, plan)
     _save_limitations(conn, plan)
     legacy = findings.legacy_routes(conn)
@@ -129,7 +129,7 @@ def _save(conn: sqlite3.Connection, plan: SyncPlan, history: GitHistory | None, 
     seeded = seed_navigation(conn, _packet.saved_ms(conn) or saved, saved)
     tests = {s.repo: s.test_files for s in plan.scans if s.test_files}
     meta = dict(revision=cursor.extraction_revision, files=tests, seeded_controls=seeded)
-    _base.write_meta_json(conn, "test_extraction", meta)
+    db.put_json(conn, "test_extraction", meta)
     nav.refresh_pages(conn, findings.refresh_routes(conn, legacy))
     return seeded
 
