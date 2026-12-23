@@ -301,6 +301,7 @@ def test_trial_restricts_plan_metadata_and_report_commands(tmp_path: Path) -> No
     check = example.replace(".dokimos/plans/example.md", plan)
     report = f"/plugin /data {tmp_path} report qa-1"
     record = report + """ --record '{"kind":"decision","note":"a > b"}'"""
+    saved = f"/plugin /data {tmp_path} plans save \"smoke-1\" --record '{{}}'"
     for cmd, code in [
         (f"/plugin /data {tmp_path} plans", 0),
         (f"/plugin /data {tmp_path} plans {plan}", 0),
@@ -316,6 +317,11 @@ def test_trial_restricts_plan_metadata_and_report_commands(tmp_path: Path) -> No
         ("date -u && " + check, 2),
         ("cat one.md two.md", 2),
         (record.replace("a > b", "'$(id)'"), 2),
+        (saved, 0),
+        (saved.replace(" save ", " confirm ").replace("{}", '[{"id":"C2"}]'), 0),
+        (saved + " && cat x", 2),
+        (saved.replace("smoke-1", "../foreign"), 2),
+        (saved.replace(" save ", " start "), 2),
         (record.replace("qa-1", "../foreign"), 2),
         (record.replace("/data", "/other"), 2),
         (root, 0),

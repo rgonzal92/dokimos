@@ -75,15 +75,28 @@ def test_plan_rows_become_statements_and_blocked_rows_earn_nothing() -> None:
     assert plan.statuses == {"PLANNED": 2, "UNCONFIRMED": 1, "BLOCKED": 1}
     assert [unit.source for unit in plan.seen.units] == ["C1", "C2", "C3"]
     assert "Save 10 | then reload" in plan.seen.units[1].text
-    assert set(plan.seen.pages) == {"/admin", "/reports"}
+    assert set(plan.seen.pages) == {"/admin"}, "Affected Views alone cover nothing"
     assert plan.unsupported == ["C1"]
 
 
-def session_files(root: Path, attempt: int, plan: str | None, **changes: object) -> None:
+def ledger(plan: str, *covered: str) -> str:
+    """A saved Coverage Ledger that covers these Obligations and leaves one open."""
+    rows = [dict(id=key, text=key, origin="map", disposition="covered") for key in covered]
+    rows.append(dict(id="open", text="open", origin="map", disposition="uncovered"))
+    top = dict(schema_version=1, plan_id=plan, ticket="FLEET-101", target="FLEET-101", dokimos_build="v1")
+    return json.dumps(top | {"obligations": rows})
+
+
+def session_files(
+    root: Path, attempt: int, plan: str | None, covered: str | None = "a", **changes: object
+) -> None:
     folder = root / f"0-{attempt}"
     (folder / "plans").mkdir(parents=True)
     if plan is not None:
         (folder / f"plans/fleet-101-smoke-{attempt}.md").write_text(plan)
+        if covered is not None:
+            name = f"fleet-101-smoke-{attempt}"
+            (folder / f"plans/{name}.plan.json").write_text(ledger(name, *covered))
     usage = {
         "task": "generate-smoke FLEET-101",
         "revision": "rev",
@@ -112,17 +125,18 @@ def test_three_runs_report_coverage_repeats_and_exact_totals(tmp_path: Path) -> 
     frozen(tmp_path)
     save = row("C1", "User this run", "Save 10 then reload", "10 remains")
     invalid = row("C2", "R1", "Enter 61", "An error")
-    session_files(tmp_path, 1, HEADER + save + invalid + invalid.replace("C2", "C3"))
-    session_files(tmp_path, 2, HEADER + save)
-    session_files(tmp_path, 3, HEADER + save + row("C2", "R2", "Open Print", "A dialog"))
+    session_files(tmp_path, 1, HEADER + save + invalid + invalid.replace("C2", "C3"), "ab")
+    session_files(tmp_path, 2, HEADER + save, "bc")
+    session_files(tmp_path, 3, HEADER + save + row("C2", "R2", "Open Print on Reports", "A dialog"), "bcd")
     report = score_plans(tmp_path, RUBRIC)
     first, second, third = report["runs"]
-    assert first["rubric_recall"] == {"page": [2, 2], "requirement": [2, 2]}
+    assert first["rubric_recall"] == {"page": [1, 2], "requirement": [2, 2]}
+    assert third["rubric_recall"]["page"] == [2, 2]
     assert first["duplicates"] == 1 and first["unsupported_expected"] == ["C2", "C3"]
     assert second["missing_critical"] == ["101.5"]
     assert third["irrelevant_cases"] == ["C2"]
     assert first["not_measured"] == ["rule"]
-    assert report["jaccard_n3"] == {"all": [1, 2], "pairs": [[1, 2], [1, 2], [1, 1]]}
+    assert report["jaccard_n3"] == {"all": [1, 4], "pairs": [[1, 3], [1, 4], [2, 3]]}
     assert (report["tokens"], report["cost_usd"], report["seconds"]) == (120, 0.75, 181.5)
     assert report["browser_calls"] == 0 and report["production_lines"] > 0
 
@@ -156,6 +170,18 @@ def test_an_unfinished_run_keeps_its_denominator_and_withholds_repeat_scores(
     assert report["known_cost_usd"] == (0.5 if unknown else 0.75)
 
 
+def test_repeat_scores_need_the_saved_ledger_of_every_run(tmp_path: Path) -> None:
+    from qa_cases import score_plans
+
+    frozen(tmp_path)
+    plan = HEADER + row("C1", "User this run", "Save 10 then reload", "10 remains")
+    for attempt, covered in enumerate(("a", "a", None), 1):
+        session_files(tmp_path, attempt, plan, covered)
+    report = score_plans(tmp_path, RUBRIC)
+    assert [run["status"] for run in report["runs"]] == ["complete"] * 3
+    assert report["jaccard_n3"] == "not available. 2 of 3 runs kept a readable .plan.json file."
+
+
 def test_scoring_rejects_a_session_with_other_inputs(tmp_path: Path) -> None:
     from qa_cases import score_plans
 
@@ -185,6 +211,7 @@ def test_fake_generation_session_is_accounted_and_scored(tmp_path: Path) -> None
         assert args[args.index("-p") + 1] == "/dokimos:generate-smoke FLEET-101"
         assert not any(secret in " ".join(args) for secret in ("qa_rubric", "101.2", "rubric"))
         (app / ".dokimos/plans/fleet-101.md").write_text(plan)
+        (app / ".dokimos/plans/fleet-101.plan.json").write_text(ledger("fleet-101", "a"))
         result = dict(type="result", total_cost_usd=0.5, is_error=False, num_turns=2, result="Saved")
         result["usage"] = dict.fromkeys(TOKENS, 5)
         kwargs["stdout"].write(json.dumps(result).encode())

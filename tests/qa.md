@@ -110,10 +110,14 @@ runs. The second command scores the saved plans again for free.
 `planning.json` reports requirement and Page recall, missed critical risks,
 duplicate and irrelevant cases, tokens, cost, seconds and browser calls.
 `unsupported_expected` lists PLANNED cases whose source names no user rule,
-approved Requirement or Trusted Jira Criterion. `jaccard_n3` divides the
-requirements every run covered by those any run covered, then repeats it for
-each pair. It stays unavailable until all three runs finish. A total stays
-null when a run has no accounting. Read the listed cases before accepting a
+approved Requirement or Trusted Jira Criterion. A Page counts only when a case
+that is not BLOCKED names it. `jaccard_n3` divides the Obligations every run
+covered by those any run covered, then repeats it for each pair. It reads them
+from the `.plan.json` each session leaves in its `plans` folder, and stays
+unavailable until all three runs finish and keep that file. Mapped Obligations
+share their IDs across runs. A session names its own ticket claims and risks,
+so two names for one claim count as different. A total stays null when a run
+has no accounting. Read the listed cases before accepting a
 miss, since matching depends on the wording the rubric knows.
 
 ## Optional paid trials
