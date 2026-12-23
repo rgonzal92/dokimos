@@ -681,6 +681,19 @@ def test_plugin_guides_stay_readable_through_a_linked_plugin_folder(tmp_path: Pa
                 "dotenv.ts",
                 "passphrase.ts",
                 "id_rsa.ts",
+                "passWord.cs",
+                "passWd.ts",
+                "passPhrase.ts",
+                "passCode.ts",
+                "SECRETs.ts",
+                "TOKENs.ts",
+                "APIKEYs.ts",
+                "privkey.ts",
+                "jwtkey.ts",
+                "licensekey.ts",
+                "clientkey.ts",
+                "hostkey.ts",
+                "prodkeys.ts",
                 "privateData.ts",
                 "id_rsa",
                 "server.pem",
@@ -696,6 +709,7 @@ def test_plugin_guides_stay_readable_through_a_linked_plugin_folder(tmp_path: Pa
         (["."], "project/src/keyCode.ts", "allow"),
         (["."], "project/src/onKeyDown.ts", "allow"),
         (["."], "project/src/monkey.ts", "allow"),
+        (["."], "project/src/hotkeys.ts", "allow"),
         (["."], "project/src/Envelope.tsx", "allow"),
     ],
 )
@@ -819,6 +833,7 @@ def test_odd_read_inputs_are_not_allowed(
         ("Bash", "command", "cd notes && echo x > config.toml"),
         ("Bash", "command", "cp new.toml notes"),
         ("Bash", "command", "echo x > plans/../config.toml"),
+        ("Bash", "command", "mkdir gone && echo x > gone/../notes/config.toml"),
         ("Edit", "file_path", "plans/../notes/config.toml"),
     ],
 )
@@ -851,14 +866,24 @@ def test_changing_the_settings_through_a_link_asks(
         "cd " + "x/" * 2000 + ";touch " + "a " * 40_000 + ";",
         "touch " + "a " * 60_000 + ";",
         "touch loop;",
+        "touch missing_loop;",
     ],
-    ids=["many cd", "back and forth", "long cd", "long cd and arguments", "many arguments", "link loop"],
+    ids=[
+        "many cd",
+        "back and forth",
+        "long cd",
+        "long cd and arguments",
+        "many arguments",
+        "link loop",
+        "missing loop",
+    ],
 )
 def test_a_command_past_the_path_limit_asks_and_still_denies(
     padding: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     # A hook that runs past its timeout blocks nothing, so unbounded path work would lose the deny.
     (tmp_path / "loop").symlink_to(tmp_path / "loop")
+    (tmp_path / "missing_loop").symlink_to("gone/../missing_loop")
     for command, decision, reason in (
         ("git status", "ask", "too long"),
         ("rm -rf /", "deny", REMOVE),
@@ -881,9 +906,21 @@ def test_too_many_configured_folders_open_no_source(
     assert read_decision(str(source), tmp_path, monkeypatch, capsys) == ""
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git add " + "src/features/orders/panels/File.tsx " * 1000,
+        'gh pr create --body "' + "Changed src/orders/Panel.tsx and docs/a.md. " * 700 + '"',
+        'gh pr create --body "' + "src/orders/Panel.tsx," * 1500 + '"',
+        'git commit -m "' + "x" * 300 + "/a" * 15_000 + '"',
+        'git commit -m "src/a.ts/' + "b/" * 15_000 + '"',
+        'git commit -m "' + "gone/../b/" * 3000 + '"',
+    ],
+    ids=["files", "text", "no spaces", "long first name", "below a file", "parent folders"],
+)
 def test_a_long_ordinary_command_does_not_ask(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    command: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    files = " ".join(f"src/features/orders/panels/File{i}.tsx" for i in range(1000))
-    event = {"tool_name": "Bash", "tool_input": {"command": f"git add {files}"}}
+    put(tmp_path / "src/a.ts")
+    event = {"tool_name": "Bash", "tool_input": {"command": command}}
     assert not run_guard(event, tmp_path, monkeypatch, capsys)

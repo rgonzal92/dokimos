@@ -7,6 +7,7 @@ import stat
 import tomllib
 from collections.abc import Callable, Iterator
 from contextlib import suppress
+from errno import EINVAL
 from functools import cache, partial
 
 __all__ = ["decide"]
@@ -31,7 +32,7 @@ _PRIVATE_NAME = re.compile(
     r"/\.|secret|credential|passw|passphrase|passcode|token|private|environment|dotenv"
     r"|key(store|file|chain|ring|pair|vault)|(api|access|auth|signing|encryption|master|ssh|rsa)-?key"
     r"|(?<![a-z])(env|creds?|id[-_](rsa|dsa|ecdsa|ed25519))(?![a-z])|\.allow(?![a-z])"
-    r"|(?<![a-z])keys?(?![a-z]|-(code|board|down|up|press|event|frame|bind|stroke|pad|map))"
+    r"|(?<![a-z])(?!(?:mon|hot|tur|don|on)keys?(?![a-z]))[a-z]*keys?(?![a-z]|-(code|board|down|up|press|event|frame|bind|stroke|pad|map))"
 )
 _MAX_SETTINGS = 65_536
 _MAX_FOLDER = 4096
@@ -83,10 +84,15 @@ class _Paths:
                 self._spend(step)
                 try:
                     target = os.readlink(step)
-                except FileNotFoundError:
-                    return os.path.normpath("/".join([step, *todo[::-1]]))
-                except (OSError, ValueError):
-                    done = step
+                except (OSError, ValueError) as exc:
+                    if isinstance(exc, OSError) and exc.errno == EINVAL:
+                        done = step
+                        continue
+                    rest = os.path.normpath("/".join([step, *todo[::-1]]))
+                    if rest == step or rest.startswith(step + "/"):
+                        return rest
+                    self._spend(rest)
+                    done, todo = "", rest.split("/")[::-1]
                     continue
                 self._spend(target)
                 done = "" if target.startswith("/") else done
@@ -292,7 +298,7 @@ def _safe_dokimos(command: object, plugin_root: str, cwd: str) -> bool:
 
 
 def _private(path: str) -> bool:
-    return bool(_PRIVATE_NAME.search(_CAMEL.sub("-", path).lower()))
+    return bool(_PRIVATE_NAME.search(f"{_CAMEL.sub('-', path)}\n{path}".lower()))
 
 
 def _plain_file(path: str, root: str) -> bool:
