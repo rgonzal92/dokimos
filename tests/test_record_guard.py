@@ -82,6 +82,8 @@ class FakePage:
         self.done = 0
         await self.guard.plan(list(steps), 0)
         for position in range(len(steps)):
+            if position:
+                await self.guard.recheck(steps[position])
             async with self.guard.step(list(steps[position:]), 0, first=position == 0) as step:
                 if step.op == "press" and not step.target:
                     await self.guard.press_key(step)

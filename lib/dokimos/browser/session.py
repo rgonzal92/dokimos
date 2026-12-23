@@ -354,14 +354,17 @@ class LivePage:
         snap_text: str | msgspec.UnsetType = msgspec.UNSET
         url = ""
 
-        async def prepare(step: MacroStep, route: str | None, live: Live, batch: Batch) -> None:
-            if sampling:
+        async def prepare(step: MacroStep, route: str | None) -> None:
+            if sampling and live and batch:
                 await _prerequisites.wait_sample(self._view, live, batch)
-            if sampling or completed:
                 await _prerequisites.verify_session(self._view, live, self.cfg, self._load_cfg)
-            if batch.visit:
+            if completed:
+                await self._guard.recheck(step)
+                if live:
+                    await _prerequisites.verify_session(self._view, live, self.cfg, self._load_cfg)
+            if batch and batch.visit and live:
                 await _prerequisites.arrival(self._view, self.conn, batch, live, step.op)
-            else:
+            elif live and batch:
                 await _prerequisites.verify(self._view, request, step, route)
 
         async def run_steps() -> None:
@@ -370,15 +373,12 @@ class LivePage:
             visit = bool(batch and batch.visit)
             try:
                 for position, step in enumerate(cmd.steps, 1):
-                    if live and batch:
-                        await prepare(step, route, live, batch)
+                    await prepare(step, route)
                     await self._check_page()
                     self._monitor.advance(f"step {position}, {effect}")
                     proof = requested and position == len(cmd.steps)
                     page_id = 0 if live and not visit else page_id
-                    async with self._guard.step(
-                        cmd.steps[position - 1 :], page_id, first=position == 1
-                    ) as step:
+                    async with self._guard.step(cmd.steps[completed:], page_id, first=not completed) as step:
                         outcome, intent = await self._run_step(step, route, page_id, values, proof, visit)
                     if outcome and intent:
                         cache.append((position, outcome, mask(intent)))
