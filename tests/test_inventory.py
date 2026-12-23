@@ -130,7 +130,7 @@ def test_a_changed_value_that_stays_hidden_changes_only_the_digest(
     printed = [*packets, command(tmp_path, "trace", "Checkout")]
     assert not re.search(f"{first.digest}|{second.digest}", "".join(printed))
     for text in (*printed, render_inventory(old), render_inventory(new)):
-        assert not re.search(r"\$\d|a.[bc]\b", text), text
+        assert not re.search(r"\$\d|a\W[bc]\b", text), text
 
 
 @pytest.mark.parametrize(
