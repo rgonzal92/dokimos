@@ -4,11 +4,11 @@ import re
 import sqlite3
 from collections import Counter
 from collections.abc import Iterator
-from typing import NamedTuple
 
 import msgspec
 
 from dokimos.core.config import WorkspaceConfig
+from dokimos.core.obligations import TicketTerms
 from dokimos.core.sanitize import evidence_text, mask
 from dokimos.jira.client import TICKET_KEY, Ticket
 from dokimos.store import codemap_store as store
@@ -37,14 +37,8 @@ class SavedPages(msgspec.Struct, frozen=True):
     prerequisites: tuple[str, ...] = ()
     notice: str = ""
     saved_ms: int | None = None
-    more_matches: bool = False
+    notes: tuple[str, ...] = ()
     keyword: bool = False
-
-
-class _Ranking(NamedTuple):
-    ranked: store.RankedPages
-    pages: tuple[store.ImpactedPage, ...]
-    headings: list[str]
 
 
 def _heading(page: store.ImpactedPage, label: str, component: str) -> str:
@@ -62,74 +56,47 @@ def _omitted(routes: list[str]) -> list[str]:
     return [f"Gaps: affected Pages not shown ({len(routes)}): {listed}"]
 
 
-def _rank(
-    conn: sqlite3.Connection, targets: list[str], labels: dict[str, str], *, by_order: bool = False
-) -> _Ranking:
-    """Rank Pages and keep the leading ones whose headings fit."""
-    ranked = store.rank_pages(conn, targets, by_order=by_order)
-    pages, headings, count = ranked.pages, list[str](), 0
-    components = store.page_components(conn, (p.page_id for p in pages))
-    lines = [_heading(p, labels.get(p.route_pattern, ""), components.get(p.page_id, "")) for p in pages]
-    for count in range(len(pages), -1, -1):
-        headings = [*lines[:count], *_omitted([*(p.route_pattern for p in pages[count:]), *ranked.more])]
+def _headings(
+    conn: sqlite3.Connection, ranked: store.RankedPages, labels: dict[str, str]
+) -> tuple[int, list[str]]:
+    """How many leading Pages fit the budget, and their headings with the routes left out."""
+    count, headings = 0, list[str]()
+    components = store.page_components(conn, (p.page_id for p in ranked.pages))
+    lines = [
+        _heading(p, labels.get(p.route_pattern, ""), components.get(p.page_id, "")) for p in ranked.pages
+    ]
+    for count in range(len(lines), -1, -1):
+        rest = [*(p.route_pattern for p in ranked.pages[count:]), *ranked.more]
+        headings = [*lines[:count], *_omitted(rest)]
         if len(evidence_text("\n".join(headings)).encode()) <= PAGE_BUDGET:
             break
-    return _Ranking(ranked, pages[:count], headings)
-
-
-def _with_named(
-    conn: sqlite3.Connection, targets: list[str], found: _Ranking, named: dict[str, str], keyword: bool
-) -> _Ranking:
-    """Rank again from the Pages the ticket names, saying what led to each Page."""
-    labels = {}
-    if not keyword:
-        for page in found.pages:
-            reason = f" {page.reason}" if page.route_pattern in named else ""
-            labels[page.route_pattern] = f"Git lead{reason} · "
-    for route, site in named.items():
-        lead = f"phrase lead ({site})" if site else "ticket name"
-        labels[route] = f"{lead} · " + labels.get(route, "")
-    extra = targets if not keyword or found.headings else []
-    return _rank(conn, [*named, *extra], labels, by_order=keyword)
+    return count, headings
 
 
 def read_pages(
     conn: sqlite3.Connection,
     cfg: WorkspaceConfig,
     targets: list[str],
-    query: str,
-    names: tuple[str, ...],
+    terms: TicketTerms,
     synced: store.SyncResult | None,
 ) -> SavedPages:
     """Read together under the caller's snapshot, including any ranked keyword lookup."""
     entries, notice = store.read_evidence(conn, cfg, synced)
-    named, missing = store.named_pages(conn, names) if names else ({}, 0)
-    if missing:
-        gap = f"Gap: {missing} ticket route{'s' if missing > 1 else ''} unresolved. Run trace."
-        notice = "\n".join(filter(None, (notice, gap)))
-    found = _rank(conn, targets, {})
-    keyword = more_matches = False
-    if query and not found.headings:
-        matches, more_matches = store.keyword_matches(conn, query)
-        if matches:
-            targets, keyword = matches, True
-            if not named or store.words(query) - {"or"} - store.words(" ".join(named)):
-                found = _rank(conn, targets, {}, by_order=True)
-                shown = {p.route_pattern for p in found.pages}
-                named = {route: site for route, site in named.items() if route not in shown}
-    if named:
-        found = _with_named(conn, targets, found, named, keyword)
-    partial = len(found.headings) > len(found.pages)
-    scope = found.ranked.scope(len(found.pages) if partial else None)
+    found = store.find_pages(
+        conn, targets, terms, fit=lambda ranked, labels: _headings(conn, ranked, labels)[0]
+    )
+    headings = _headings(conn, found.ranked, found.labels)[1]
+    partial = len(headings) > found.count
+    scope = found.ranked.scope(found.count if partial else None, cfg.map.permission_helpers)
     return SavedPages(
-        targets,
+        found.targets,
         scope.impact(),
-        found.headings,
+        headings,
         scope.prerequisites(entries),
-        notice,
+        "\n".join(filter(None, (notice, found.unresolved))),
         store.saved_ms(conn),
-        more_matches,
-        keyword,
+        found.notes,
+        found.keyword,
     )
 
 

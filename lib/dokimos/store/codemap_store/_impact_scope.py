@@ -28,11 +28,11 @@ from dokimos.store.codemap_store._pages import Impact, Rule, Step, Target
 if TYPE_CHECKING:
     from dokimos.store.codemap_store._impact import RankedPages
 
-_CONDITIONS = frozenset({"guard", "flag", "query_param", "storage_key"})
-_SUMMARIES = msgspec.json.encode(["api", "route", "function", "operation", *sorted(_CONDITIONS)]).decode()
+CONDITIONS = frozenset({"guard", "flag", "query_param", "storage_key"})
+_SUMMARIES = msgspec.json.encode(["api", "route", "function", "operation", *sorted(CONDITIONS)]).decode()
 
 
-class _Node(msgspec.Struct, frozen=True):
+class Definition(msgspec.Struct, frozen=True):
     kind: str
     name: str
     source: str
@@ -47,7 +47,7 @@ class Summaries:
 
     def __init__(self, cur: sqlite3.Cursor) -> None:
         self._cur = cur
-        self.nodes: dict[int, _Node] = {}
+        self.nodes: dict[int, Definition] = {}
         self.symbols: dict[int, Symbol] = {}
 
     def load(self, nodes: Iterable[int], *, every_kind: bool = False) -> None:
@@ -61,15 +61,16 @@ class Summaries:
             WHERE node_id IN (SELECT value FROM json_each(?)) ORDER BY node_id""",
             (every_kind, _SUMMARIES, _base.MAX_SUMMARY, _base.ids(missing)),
         ):
-            self.nodes[node] = _Node(kind, name, f"{repo}:{path}", line)
+            self.nodes[node] = Definition(kind, name, f"{repo}:{path}", line)
             if attrs:
                 self.symbols[node] = _base.SYM_DECODER.decode(attrs)
 
 
-def _editors(conn: sqlite3.Connection, keys: set[str]) -> list[str]:
+def setting_editors(conn: sqlite3.Connection, keys: set[str]) -> list[tuple[str, str]]:
+    """Code that can write these settings, as a description and where it is."""
     graph = _graph.SourceGraph(conn, "", max_nodes=8000, max_links=32000, check=lambda: None)
     writers = {node for key in keys if "#" not in key for node in setting_writers(graph, key)[0]}
-    lines = []
+    found = []
     try:
         for node in sorted(writers):
             routes = graph.roots(graph.walk({node}, reverse=True))
@@ -78,23 +79,24 @@ def _editors(conn: sqlite3.Connection, keys: set[str]) -> list[str]:
             for effect in owner.item.effects:
                 if effect.action == "writes" and effect.setting_key in keys:
                     source = shown(f"{owner.repo}:{owner.path}:{effect.line}")
-                    lines.append(f"Possible editor {editor} {describe_effect(effect)[0]} ({source})")
+                    found.append((f"Possible editor {editor} {describe_effect(effect)[0]}", source))
     except _graph.Partial:
-        lines.append("Additional setting writers unverified. Run trace.")
-    return lines
+        found.append(("Additional setting writers unverified. Run trace.", ""))
+    return found
 
 
-def _claims(keys: set[str], pages: set[str], declared: Sequence[tuple[Entry, str]]) -> list[str]:
+def _claims(
+    keys: set[str], pages: set[str], declared: Sequence[tuple[Entry, str]]
+) -> list[tuple[Entry, str]]:
     """Claims about this code, requirements first. Adds the settings they need to `keys`."""
     claims: dict[str, tuple[Entry, str]] = {}
     needed: set[str] = set()
     while list(matched_claims(declared, keys, pages, claims, needed)):
         keys.update(needed)
-    ranked = sorted(claims.values(), key=lambda claim: claim[0].spec.purpose != "requirement")
-    return [format_claim(entry, label) for entry, label in ranked]
+    return sorted(claims.values(), key=lambda claim: claim[0].spec.purpose != "requirement")
 
 
-def _unlinked_request(effect: Effect, destinations: Iterable[int], symbols: dict[int, Symbol]) -> str:
+def unlinked_request(effect: Effect, destinations: Iterable[int], symbols: dict[int, Symbol]) -> str:
     if effect.value not in {"POST", "PUT", "PATCH", "DELETE"}:
         return ""
     if any(
@@ -111,24 +113,25 @@ def _unlinked_request(effect: Effect, destinations: Iterable[int], symbols: dict
 
 
 class Scope:
-    def __init__(self, ranked: "RankedPages", count: int | None) -> None:
+    def __init__(self, ranked: "RankedPages", count: int | None, helpers: tuple[str, ...]) -> None:
         self._ranked, self._count, self._conn = ranked, count, ranked.conn
-        self._graph = ranked.graph
-        self._pages = {p["node_id"]: p["route_pattern"] for p in ranked.chosen[:count] if p["node_id"]}
-        self._near = _base.paths_from(self._graph, set(self._pages))
+        self._helpers = helpers
+        self.graph = ranked.graph
+        self.pages = {p["node_id"]: p["route_pattern"] for p in ranked.chosen[:count] if p["node_id"]}
+        self._near = _base.paths_from(self.graph, set(self.pages))
         reachable = ranked.reachable
         if count is not None:
             reachable = {n: path for n, path in reachable.items() if n in self._near}
         self._reachable = reachable
-        ranked.summaries.load(reachable.keys() | self._pages.keys())
-        self._nodes, self._symbols = ranked.summaries.nodes, ranked.summaries.symbols
+        ranked.summaries.load(reachable.keys() | self.pages.keys())
+        self.nodes, self.symbols = ranked.summaries.nodes, ranked.summaries.symbols
 
     def impact(self) -> Impact:
         ranked, count = self._ranked, self._count
         steps = tuple(
             self._step(node, item)
-            for node, item in self._nodes.items()
-            if node in self._reachable and node not in ranked.found.hidden and item.kind not in _CONDITIONS
+            for node, item in self.nodes.items()
+            if node in self._reachable and node not in ranked.found.hidden and item.kind not in CONDITIONS
         )
         pages = ranked.pages[:count]
         omitted = tuple(p.route_pattern for p in ranked.pages[len(pages) :])
@@ -144,38 +147,62 @@ class Scope:
 
     def prerequisites(self, declared: Sequence[tuple[Entry, str]]) -> tuple[str, ...]:
         """Claims, access checks, settings, requests and conditional actions behind the Pages."""
-        self._ranked.summaries.load(self._reachable, every_kind=True)
-        keys = {f"{item.source}#{item.name}" for _, item, _ in self._code()}
-        keys.update(key for _, _, effects in self._code() for e in effects if (key := e.setting_key))
-        claims = _claims(keys, set(self._pages.values()), declared)
+        claims, keys = self.claims(declared)
         return (
-            *claims,
+            *(format_claim(entry, label) for entry, label in claims),
             *self._page_lines(),
-            *_editors(self._conn, keys),
+            *(f"{text} ({site})" if site else text for text, site in setting_editors(self._conn, keys)),
             *self._unlinked(),
             *self._actions(),
         )
 
-    def _code(self) -> Iterator[tuple[int, _Node, Sequence[Effect]]]:
-        for node, item in self._nodes.items():
+    def claims(self, declared: Sequence[tuple[Entry, str]]) -> tuple[list[tuple[Entry, str]], set[str]]:
+        """Claims about this code, and the settings the code and those claims depend on."""
+        self._ranked.summaries.load(self._reachable, every_kind=True)
+        keys = {f"{item.source}#{item.name}" for _, item, _ in self.code()}
+        keys.update(key for _, _, effects in self.code() for e in effects if (key := e.setting_key))
+        return _claims(keys, set(self.pages.values()), declared), keys
+
+    def code(self) -> Iterator[tuple[int, Definition, Sequence[Effect]]]:
+        for node, item in self.nodes.items():
             if node in self._reachable:
-                symbol = self._symbols.get(node)
+                symbol = self.symbols.get(node)
                 yield node, item, symbol.effects if symbol else ()
 
     def _page(self, node: int) -> str:
-        return self._pages[self._near[node][0]] if node in self._near else ""
+        return self.pages[self._near[node][0]] if node in self._near else ""
 
     def _distance(self, node: int) -> tuple[bool, int]:
         return node not in self._near, len(self._near.get(node) or self._reachable[node])
 
     def _gate(self, node: int) -> bool:
         """Whether the node is also listed among its Page's prerequisites."""
-        item = self._nodes.get(node)
+        item = self.nodes.get(node)
         return bool(
             item
             and node in self._near
-            and (item.kind == "flag" or item.kind == "guard" and access_check(item.name))
+            and (item.kind == "flag" or item.kind == "guard" and self.gated(item.name))
         )
+
+    def gated(self, condition: str) -> bool:
+        return access_check(condition, self._helpers)
+
+    @property
+    def gaps(self) -> tuple[str, ...]:
+        """What the search for these Pages could not settle."""
+        capped = (edges.SHARED_GAP,) if self._ranked.capped else ()
+        return (*capped, *sorted(self._ranked.found.notes))
+
+    @cached_property
+    def fields(self) -> list[tuple[int, str, int, str, str, str]]:
+        """Each saved field rule as its definition, file, line, field, rule and value."""
+        return self._conn.execute(
+            """SELECT node_id,repo_id||':'||rel_path,line,field,rule,value
+            FROM schema_constraints JOIN code_nodes USING(node_id)
+            WHERE node_id IN (SELECT value FROM json_each(?))
+            ORDER BY repo_id,rel_path,line,field,rule,id""",
+            (_base.ids(self._reachable),),
+        ).fetchall()
 
     @cached_property
     def _rules(self) -> list[tuple[int, Rule]]:
@@ -183,51 +210,46 @@ class Scope:
 
     def _constraints(self) -> list[tuple[int, Rule]]:
         found = []
-        for node, repo, path, line, field, rule, value in self._conn.execute(
-            """SELECT node_id,repo_id,rel_path,line,field,rule,value
-            FROM schema_constraints JOIN code_nodes USING(node_id)
-            WHERE node_id IN (SELECT value FROM json_each(?)) ORDER BY repo_id,rel_path,line,field,rule""",
-            (_base.ids(self._reachable),),
-        ):
-            text = f"{describe_rule(field, rule, value)} ({shown(f'{repo}:{path}:{line}')})"
-            page = self._page(node)
+        for node, file, line, field, rule, value in self.fields:
+            text = f"{describe_rule(field, rule, value)} ({shown(f'{file}:{line}')})"
+            page, path = self._page(node), file.partition(":")[2]
             found.append((node, Rule(page, text, "field", field, path, rule == "authorize" and bool(page))))
         return found
 
     def _conditions(self) -> list[tuple[int, Rule]]:
         """Conditions nearest a shown Page come first, so a full section keeps them."""
         rules = []
-        for node, item in self._nodes.items():
-            if item.kind in _CONDITIONS and node in self._reachable:
-                symbol = self._symbols.get(node)
+        for node, item in self.nodes.items():
+            if item.kind in CONDITIONS and node in self._reachable:
+                symbol = self.symbols.get(node)
                 category = symbol.category if symbol and symbol.category else item.kind
                 name = item.name.partition(f" {category} if ")[0] if category != item.kind else ""
-                text = f"{self._label(item)} ({item.anchor()})"
+                text = f"{self.label(item)} ({item.anchor()})"
                 rule = Rule(self._page(node), text, category, name, item.source, self._gate(node))
                 rules.append((self._distance(node), node, rule))
-        for node in sorted(self._pages.keys() & self._nodes.keys()):
-            item = self._nodes[node]
-            for effect in symbol.effects if (symbol := self._symbols.get(node)) else ():
+        for node in sorted(self.pages.keys() & self.nodes.keys()):
+            item = self.nodes[node]
+            for effect in symbol.effects if (symbol := self.symbols.get(node)) else ():
                 if effect.action == "renders" and effect.when:
                     text = f"{describe_effect(effect)[0]} ({item.anchor(effect.line)})"
-                    gate = access_check(effect.when)
-                    rule = Rule(self._pages[node], text, "renders", effect.subject, item.source, gate)
+                    gate = self.gated(effect.when)
+                    rule = Rule(self.pages[node], text, "renders", effect.subject, item.source, gate)
                     rules.append(((False, 0), node, rule))
         return [(node, rule) for _, node, rule in sorted(rules, key=lambda row: row[0])]
 
     @staticmethod
-    def _label(item: _Node) -> str:
+    def label(item: Definition) -> str:
         return ("" if item.kind == "guard" else f"{item.kind} ") + label(item.kind, item.name)
 
-    def _step(self, node: int, item: _Node) -> Step:
+    def _step(self, node: int, item: Definition) -> Step:
         found, markers = self._ranked.found, self._ranked.links.markers
-        symbol, label_text = self._symbols.get(node), self._label(item)
+        symbol, label_text = self.symbols.get(node), self.label(item)
         callers: list[str] = []
         reads: list[str] = []
         if item.kind == "api" and symbol:
             label_text = _base.api_name(symbol)
             if node in found.endpoints:
-                callers = _base.api_callers(self._conn, node, symbol, self._symbols)
+                callers = _base.api_callers(self._conn, node, symbol, self.symbols)
         if item.kind == "function" and symbol:
             reads = [
                 f"{item.name} {describe_effect(e)[0]} ({item.anchor(e.line)})"
@@ -237,7 +259,7 @@ class Scope:
         primary = self._ranked.primary.get(node)
         marker = self._ranked.annotated.get(node, markers(primary or self._reachable[node]))
         conditions = self._route_conditions(node, symbol)
-        links = [(n, found.labels[n]) for n in self._graph.get(node, ()) if n not in found.hidden]
+        links = [(n, found.labels[n]) for n in self.graph.get(node, ()) if n not in found.hidden]
         return Step(
             marker + label_text,
             item.anchor(),
@@ -266,17 +288,17 @@ class Scope:
     def _page_lines(self) -> Iterator[str]:
         gates: dict[int, list[str]] = defaultdict(list)
         for node, rule in self._rules:
-            if rule.gate and self._nodes[node].kind != "flag":
+            if rule.gate and self.nodes[node].kind != "flag":
                 gates[node].append(rule.text)
         reads: dict[int, set[str]] = defaultdict(set)
         flags: set[str] = set()
-        for node, item, effects in self._code():
+        for node, item, effects in self.code():
             reads[node].update(e.subject for e in effects if e.setting_key and e.action == "reads")
             if item.kind == "flag":
                 flags.add(item.name)
                 reads[node].add(item.name)
-        for page, route in self._pages.items():
-            seen = _base.reachable(self._graph, {page})
+        for page, route in self.pages.items():
+            seen = _base.reachable(self.graph, {page})
             if names := sorted({x for n in seen for x in reads.get(n, ())}):
                 listed = (("flag " if x in flags else "") + shown(x) for x in names)
                 yield f"{route} reads " + ", ".join(listed)
@@ -284,17 +306,17 @@ class Scope:
                 yield f"{route} gated by " + "; ".join(gated)
 
     def _unlinked(self) -> Iterator[str]:
-        for node, item, effects in self._code():
+        for node, item, effects in self.code():
             for effect in effects:
                 if effect.action == "requests" and (
-                    detail := _unlinked_request(effect, self._graph.get(node, ()), self._symbols)
+                    detail := unlinked_request(effect, self.graph.get(node, ()), self.symbols)
                 ):
                     yield f"{detail} ({item.anchor(effect.line)})"
 
     def _actions(self) -> list[str]:
         """Conditional actions, those nearest a Page and those on events first."""
         actions = set()
-        for node, item, effects in self._code():
+        for node, item, effects in self.code():
             far, hops = self._distance(node)
             for e in effects:
                 if e.when and (e.action == "event" or e.action == "renders" and item.kind != "route"):

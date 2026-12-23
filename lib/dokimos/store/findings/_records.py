@@ -141,11 +141,20 @@ def search_findings(
     return _select(conn, tail, terms, limit, offset)
 
 
+_ON_PAGE = (
+    " WHERE (p.route_pattern=? OR f.finding_id IN (SELECT value FROM meta WHERE key GLOB ?)) AND status "
+)
+
+
 def open_findings_for_page(
     conn: sqlite3.Connection, route: str, limit: int, offset: int = 0
 ) -> list[SavedFinding]:
-    tail = """
-        WHERE (p.route_pattern=? OR f.finding_id IN (SELECT value FROM meta WHERE key GLOB ?))
-          AND status IN ('OPEN', 'REOPENED')
-        ORDER BY last_seen_ms DESC, f.id DESC LIMIT ? OFFSET ?"""
+    tail = _ON_PAGE + "IN ('OPEN','REOPENED') ORDER BY last_seen_ms DESC, f.id DESC LIMIT ? OFFSET ?"
     return _select(conn, tail, route, route_prefix(conn, route) + "*", limit, offset)
+
+
+def page_findings(conn: sqlite3.Connection, route: str) -> tuple[list[SavedFinding], list[SavedFinding]]:
+    """Every active Finding on a Page, then every one verified as fixed, each newest first."""
+    tail = _ON_PAGE + "='VERIFIED FIXED' ORDER BY last_seen_ms DESC, f.id DESC"
+    fixed = _select(conn, tail, route, route_prefix(conn, route) + "*")
+    return open_findings_for_page(conn, route, -1), fixed

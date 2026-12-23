@@ -67,9 +67,9 @@ class RankedPages:
             for p in self.chosen
         )
 
-    def scope(self, count: int | None = None) -> Scope:
+    def scope(self, count: int | None = None, helpers: tuple[str, ...] = ()) -> Scope:
         """The code behind these Pages, or only what the first `count` Pages reach."""
-        return Scope(self, count)
+        return Scope(self, count, helpers)
 
     def _search(self, window: Window, by_order: bool) -> list[str]:
         walk = edges.Walk(self.found.cur, self.found.start)

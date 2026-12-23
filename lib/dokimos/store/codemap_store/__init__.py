@@ -38,11 +38,10 @@ from dokimos.store.codemap_store._graph import Partial as Partial
 from dokimos.store.codemap_store._graph import SourceGraph as SourceGraph
 from dokimos.store.codemap_store._graph import words as words
 from dokimos.store.codemap_store._impact import RankedPages as RankedPages
+from dokimos.store.codemap_store._inventory import read_inventory as read_inventory
 from dokimos.store.codemap_store._packet import IncompatibleMap as IncompatibleMap
 from dokimos.store.codemap_store._packet import compute_impact as compute_impact
-from dokimos.store.codemap_store._packet import keyword_matches as keyword_matches
-from dokimos.store.codemap_store._packet import named_pages as named_pages
-from dokimos.store.codemap_store._packet import rank_pages as rank_pages
+from dokimos.store.codemap_store._packet import find_pages as find_pages
 from dokimos.store.codemap_store._packet import read_evidence as read_evidence
 from dokimos.store.codemap_store._packet import saved_ms as saved_ms
 from dokimos.store.codemap_store._pages import Impact as Impact

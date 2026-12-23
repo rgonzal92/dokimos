@@ -1,6 +1,9 @@
 """Prepare external text for display without trusting embedded instructions."""
 
 import re
+from fnmatch import fnmatchcase
+
+import msgspec
 
 from dokimos.core.endpoints import OPTIONAL_PARAMETER
 from dokimos.core.models import SHORT_REF, Effect, Locator, Symbol
@@ -37,6 +40,7 @@ PERMISSION_CALL = re.compile(
     r"(?:\w+\.)*(?:can(?:[A-Z]\w*)?|(?:use|has)Permissions?|has(?:Any)?Roles?|isAdmin\w*)"
 )
 _ACCESS_CHECK = re.compile(rf"(?i:\broles?\b|\bpermissions?\b)|\b{PERMISSION_CALL.pattern}\(")
+_CALL = re.compile(r"(?<![\w$.])([A-Za-z_$][\w$]*)\(")
 _PERMISSION_ARG = re.compile(rf"\b{PERMISSION_CALL.pattern}\((?:[^()]*,)?\s*$")
 _FIELD_BEFORE = re.compile(r"([\w.]+)\)?\s*[!=]==?\s*$")
 _FIELD_AFTER = re.compile(r"^\s*[!=]==?\s*\(?([\w.]+)")
@@ -73,9 +77,10 @@ def private(text: str) -> bool:
     return bool(PRIVATE.search(text) or LONG_NUM.search(text))
 
 
-def access_check(condition: str) -> bool:
-    """Whether a saved condition checks a role or permission."""
-    return bool(_ACCESS_CHECK.search(condition))
+def access_check(condition: str, helpers: tuple[str, ...] = ()) -> bool:
+    """Whether a saved condition checks a role or permission, or calls a configured permission helper."""
+    calls = _CALL.findall(_QUOTED.sub("", condition)) if helpers else ()
+    return bool(_ACCESS_CHECK.search(condition)) or any(fnmatchcase(c, h) for c in calls for h in helpers)
 
 
 def shown(text: str) -> str:
@@ -228,4 +233,18 @@ def fence(
     max_bytes: int | None = None,
 ) -> str:
     body = cap_lines(evidence_text(text), max_lines, max_chars, max_bytes=max_bytes, whole_lines=whole_lines)
+    return f"<untrusted_evidence>\n{body}\n</untrusted_evidence>"
+
+
+def _redacted(value: object) -> object:
+    if isinstance(value, str):
+        return evidence_text(value)
+    if isinstance(value, dict):
+        return {key: _redacted(item) for key, item in value.items()}
+    return [_redacted(item) for item in value] if isinstance(value, list | tuple) else value
+
+
+def fence_json(value: object) -> str:
+    """Fence structured data as valid JSON. Each text is redacted before encoding, never the JSON itself."""
+    body = msgspec.json.encode(_redacted(msgspec.to_builtins(value))).decode()
     return f"<untrusted_evidence>\n{body}\n</untrusted_evidence>"

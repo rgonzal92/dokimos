@@ -110,6 +110,15 @@ then other matched declarations, role and permission gates, feature flags,
 possible setting editors and unlinked write requests. When ticket text is
 clipped, `ticket` shows it in pages of Fenced Output.
 
+**Obligation Inventory**: Everything the Source Map holds about the target of a
+Context Packet, as JSON in Fenced Output (`dokimos context <target>
+--inventory`). It lists each affected Page with its Candidate Rules,
+Prerequisites, requests, effects, Existing Tests and Findings. Each entry has an
+ID that survives moved lines and changed limits, and a digest that changes with
+its meaning. Boundary and enum values are `UNCONFIRMED` suggestions. It counts
+whatever its limits leave out.
+_Avoid_: full packet, coverage list
+
 ## Planning and verdicts
 
 **Test Plan**: A private, editable list of **Test Cases** for a later run,
