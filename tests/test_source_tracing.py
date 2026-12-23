@@ -262,6 +262,7 @@ def test_paged_gaps(tmp_path: Path) -> None:
     file = write(web, "Panels.tsx", "\n".join(f"function LanternPanel{i}(){{}}" for i in range(17)))
     command(tmp_path, "map", "sync")
     out = command(tmp_path, "find", "Lantern Panel")
+    cursor = ""
     seen = []
     while True:
         assert len(out.encode()) <= 1200
@@ -272,6 +273,7 @@ def test_paged_gaps(tmp_path: Path) -> None:
         cursor = more[1]
         assert len(seen) < 17
         out = command(tmp_path, "find", "--gaps", cursor, "--", "Lantern Panel")
+    assert cursor
     assert len(set(seen)) == len(seen) == 17
     assert "Restart" in command(tmp_path, "find", "--gaps", cursor, "Lantern")
     file.write_text(file.read_text() + "\n")

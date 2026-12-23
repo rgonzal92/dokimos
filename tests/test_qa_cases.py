@@ -212,7 +212,9 @@ def test_fake_generation_session_is_accounted_and_scored(tmp_path: Path) -> None
         assert not any(secret in " ".join(args) for secret in ("qa_rubric", "101.2", "rubric"))
         (app / ".dokimos/plans/fleet-101.md").write_text(plan)
         (app / ".dokimos/plans/fleet-101.plan.json").write_text(ledger("fleet-101", "a"))
-        result = dict(type="result", total_cost_usd=0.5, is_error=False, num_turns=2, result="Saved")
+        result: dict[str, object] = dict(
+            type="result", total_cost_usd=0.5, is_error=False, num_turns=2, result="Saved"
+        )
         result["usage"] = dict.fromkeys(TOKENS, 5)
         kwargs["stdout"].write(json.dumps(result).encode())
         return subprocess.CompletedProcess(args, 0)

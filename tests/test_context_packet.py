@@ -1796,6 +1796,7 @@ def test_packet_surfaces_matched_declarations_after_approved_requirements(
     config = tmp_path / ".dokimos/config.toml"
     before, required = config.read_text().split("[[knowledge]]")
     config.write_text(before)
+    claim = None
     with config.open("a") as out:
         for index, relation in enumerate(relations.split() * 2):
             name = f"C{index}"
@@ -1816,6 +1817,7 @@ def test_packet_surfaces_matched_declarations_after_approved_requirements(
     for relation in relations.split():
         bound_text = " 5" if relation in {"minimum", "maximum"} else ""
         assert f"SidePanel {relation} LatestStatus{bound_text}" in body, body
+    assert claim is not None
     claim.write_text(claim.read_text().replace(fact["digest"], "0" * 64))
     clipped = command(tmp_path, "context", "/signals")
     warning, rules = _prerequisites(clipped).split("\n", 1)

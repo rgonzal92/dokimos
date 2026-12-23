@@ -20,6 +20,8 @@ from dokimos.core.report import (
     JiraTicketCriteria,
     Plan,
     RecordResult,
+    Review,
+    Rollout,
     Start,
     Visit,
     decode_group,
@@ -115,7 +117,7 @@ def _confirmation(run: str, event: Input, entry: int, started_ms: int = 0) -> st
         noun = "case" if count == 1 else "cases"
         stamp = f", started_ms {started_ms}" if started_ms else ""
         return f"Recorded start for {run} ({count} selected {noun}, entry {entry}{stamp})."
-    if hasattr(event, "case") and hasattr(event, "attempt"):
+    if not isinstance(event, (Review, Rollout)):
         return f"Recorded {kind} for {event.case} attempt {event.attempt}{detail}"
     return f"Recorded {kind}{detail}"
 

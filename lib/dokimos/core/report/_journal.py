@@ -152,9 +152,10 @@ def read_run(run: str, env: ReportEnv) -> tuple[RunState, bool]:
     return reducer.state, interrupted
 
 
-def _encode(run: str, *events: Event) -> bytes:
+def _encode(run: str, first: Event, *rest: Event) -> bytes:
     """Entries recorded together share one line, so a torn write can never leave only some of them."""
-    grouped: Event | tuple[Event, ...] = events if len(events) > 1 else events[0]
+    events = (first, *rest)
+    grouped: Event | tuple[Event, ...] = events if rest else first
     if opening := _opening_group(events):
         start, deployment = opening
         if (deployment.components, deployment.unrecorded) == (start.versions, start.unrecorded):
@@ -170,7 +171,7 @@ def _encode(run: str, *events: Event) -> bytes:
             for field in msgspec.structs.fields(event)
             if mask(value := msgspec.json.encode(getattr(event, field.name)).decode()) != value
         )
-        label = next(private, events[0].__struct_config__.tag)
+        label = next(private, first.__struct_config__.tag)
         raise SettingsError(f"Remove sensitive text or control characters from {label}.")
     return data + b"\n"
 

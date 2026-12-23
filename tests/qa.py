@@ -347,7 +347,7 @@ def rescore(out: Path) -> dict[str, Any]:
                 data["group"] = trial.get("group", "original")
                 pairs = [r["autonomous"] for k, r in data["reviews"].items() if k != "controls"]
                 data["autonomous"] = [sum(p[i] for p in pairs) for i in (0, 1)]
-                if data["autonomous"][1] != (4 if total == 2 else 14):
+                if data["autonomous"][1] != (4 if len(trial["workload"]) == 1 else 14):
                     raise ValueError("unexpected trial workload or check count")
     with NamedTemporaryFile("w", dir=out, delete=False) as tmp:
         json.dump(data, tmp, indent=2, sort_keys=True)

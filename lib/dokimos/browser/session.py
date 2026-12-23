@@ -398,8 +398,8 @@ class LivePage:
             nonlocal completed, failure, error, wait
             _, route, page_id = self._current_location()
             visit = bool(batch and batch.visit)
-            try:
-                for position, step in enumerate(cmd.steps, 1):
+            for position, step in enumerate(cmd.steps, 1):
+                try:
                     await prepare(step, route)
                     await self._check_page()
                     self._monitor.advance(f"step {position}, {effect}", step.op)
@@ -416,12 +416,13 @@ class LivePage:
                     completed += 1
                     if self._monitor.stopped:
                         raise ValueError(TAB_STOP)
-            except (ValueError, Error, TimeoutError, TypeError) as exc:
-                error, failure = self._step_error(exc, step)
-                if isinstance(exc, _prerequisites.WaitTimeout) and exc.step is not None:
-                    wait = exc.step, page_id
-                if failure is locators.CheckFailed and not cmd.burst:
-                    await self._settle("check", cmd.steps[:completed], last=True)
+                except (ValueError, Error, TimeoutError, TypeError) as exc:
+                    error, failure = self._step_error(exc, step)
+                    if isinstance(exc, _prerequisites.WaitTimeout) and exc.step is not None:
+                        wait = exc.step, page_id
+                    if failure is locators.CheckFailed and not cmd.burst:
+                        await self._settle("check", cmd.steps[:completed], last=True)
+                    break
             if cmd.burst:
                 await self._settle_page()
                 await self._view.check_documents()

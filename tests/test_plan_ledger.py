@@ -62,7 +62,8 @@ def condition(text: str, line: int = 1, kind: Kind = "condition") -> Obligation:
 def inventory(*items: Obligation, generation: str = "g1", **changes: Any) -> ObligationInventory:
     kept = tuple(item for _, item in distinct(("", item) for item in items))
     page = PageObligations("/checkout", component="web:Checkout.tsx:1", obligations=kept)
-    return ObligationInventory(generation, **({"pages": (page,)} | changes))
+    changes.setdefault("pages", (page,))
+    return ObligationInventory(generation, **changes)
 
 
 def seeded(*items: Obligation, **changes: Any) -> CoverageLedger:
@@ -630,11 +631,13 @@ def test_next_batches_reach_every_case_once() -> None:
     ledger = mixed()
     done: tuple[str, ...] = ()
     sizes = []
-    while len(done) < 28:
+    while True:
         batch = picked(ledger, done, mode="comprehensive", size=10, next_batch=True)
         assert not set(batch.selected) & set(done)
         ledger, done = batch.ledger, done + batch.selected
         sizes.append(len(batch.selected))
+        if len(done) >= 28:
+            break
     assert sizes == [10, 10, 8] and not batch.deferred
     with pytest.raises(SettingsError, match="already"):
         picked(ledger, done, mode="comprehensive", next_batch=True)

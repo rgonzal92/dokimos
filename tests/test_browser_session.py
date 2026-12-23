@@ -2197,7 +2197,7 @@ async def test_review_clears_only_explained_activity(
         return capsys.readouterr().out
 
     gaps = []
-    note = ""
+    alert = note = ""
     for case in ("C0", "C1"):
         token = issue(capsys, case, run=run)
         kind = "unassigned_graphql" if case == "C0" else "console"
@@ -2671,7 +2671,8 @@ async def test_issued_cursors_can_be_read_again(app: Harness) -> None:
     assert (await app.act(read, screenshot=True)).ok
     assert await app.snapshot(cursor=start) == second
     short = await app.snapshot(cursor=start, max_lines=2)
-    resumed = await app.snapshot(cursor=next_cursor(short), max_lines=200)
+    final = next_cursor(short)
+    resumed = await app.snapshot(cursor=final, max_lines=200)
     assert second.splitlines()[3] == resumed.splitlines()[2]
     rest = next_cursor(second)
     guess = rest.split(":")[0] + ":9999"
@@ -5826,9 +5827,9 @@ async def test_repeated_check_keeps_both_endpoints(
     assert (await app.act([HOME])).ok
     assert record(start("run") | dict(selected=["C0"]), run) == 0
     checkpoints = {}
+    token = issue(capsys, run=run)
     for i in range(last + 1):
         if i == 0:
-            token = issue(capsys, run=run)
             if scenario == "setup":
                 assert (await app.act([HOME, Step("wait", "text:Open")], run_id=token)).ok
                 continue
@@ -7020,6 +7021,7 @@ async def test_quartz_retry(app: Harness, capsys: pytest.CaptureFixture[str], ki
     assert record(start("run") | dict(selected=["C0"]), "quartz") == 0
     assert (await app.act([HOME])).ok
     await app.page.set_content(f"<button onclick=\"{action}('Selection failed')\">Flint</button>")
+    note = None
     for n in (1, 2):
         token = issue(capsys, attempt=n, run="quartz")
         steps = [Step("click", "text:Flint")] if n == 1 else [Step("check", "text:Flint", "visible")]
@@ -7049,6 +7051,7 @@ async def test_quartz_retry(app: Harness, capsys: pytest.CaptureFixture[str], ki
             assert main(argv=["report", "quartz"]) == 0
             assert "## C0 BLOCKED" in capsys.readouterr().out
         else:
+            assert note is not None
             assert record(note, "quartz") == 0
     if kind == "console":
         saved = Path(".dokimos/runs/quartz/report.jsonl").read_text()

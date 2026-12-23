@@ -1052,7 +1052,7 @@ async def test_map_query_is_read_only_and_starts_no_browser(tmp_path: Path) -> N
             {"mode": "unresolved", "source": 1, "files": True, "details": True},
         ):
             expected = lookup(db_path, msgspec.convert(args, MapQuery)).text
-            reply = await client.tool("map_query", **args)
+            reply = await client.tool("map_query", error=False, **args)
             assert "ms deadline)" in reply or strip_ms(check_usage(reply)) == strip_ms(expected), args
 
         first = command(tmp_path, "impact", "--top", "1", "--", "StatusBadge").rstrip()

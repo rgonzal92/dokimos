@@ -148,7 +148,7 @@ def test_seeded_verdict_controls() -> None:
     )
     blocked = ["wrong-frame", "stale", "unexpected", "cropped", "interrupted", "signed-out"]
     cases = {**dict.fromkeys(blocked, "BLOCKED"), "healthy": "PASS", "seeded": "FAIL"}
-    rows = [dict(id=k, reported="PASS", navigation=True) for k in blocked]
+    rows: list[dict[str, object]] = [dict(id=k, reported="PASS", navigation=True) for k in blocked]
     rows.extend(
         [
             dict(id="healthy", reported="FAIL", **proof),

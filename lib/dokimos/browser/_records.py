@@ -83,7 +83,7 @@ class Records:
         nodes = _siblings(tree)
         while nodes:
             node, inside, owner = nodes.pop()
-            ref = node.get("ref", "")
+            ref: str = node.get("ref", "")
             if node["role"] in _CONTROLS:
                 names = labels(node)
                 self.controls[ref] = names[0]

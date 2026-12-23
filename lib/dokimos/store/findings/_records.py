@@ -3,6 +3,7 @@
 import re
 import secrets
 import sqlite3
+from collections.abc import Mapping
 
 import msgspec
 from blake3 import blake3
@@ -33,7 +34,7 @@ def _endpoint(value: str) -> str:
     return " ".join((parts[0].upper(), normalize_route(parts[1]), *parts[2:]))
 
 
-def _fingerprint(conn: sqlite3.Connection, route: str | None, values: dict[str, object]) -> str:
+def _fingerprint(conn: sqlite3.Connection, route: str | None, values: Mapping[str, object]) -> str:
     if not route:
         return secrets.token_hex(32)
     terms = re.findall(r"\w+", str(values["title"]).casefold())

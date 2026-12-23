@@ -220,7 +220,8 @@ def test_follow_findings_across_tied_sightings(tmp_path: Path, filters: tuple[st
         if page < 3:
             assert hint.strip().endswith(f"--page {page + 1}")
             result = command(tmp_path, *args, *hint.split()[-2:])
-    assert not hint.strip()
+        else:
+            assert not hint.strip()
     assert seen == ids[::-1]
     assert "No findings." in command(tmp_path, *args, "--page", "4")
 

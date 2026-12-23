@@ -47,7 +47,7 @@ def _unescape(text: str) -> str:
 def tagged(node: SgNode, literal: SgNode, imports: dict[str, str]) -> list[Symbol]:
     lit_text = literal.text()
     lit_line = literal.range().start.line + 1
-    substitutions = []
+    substitutions: list[str] = []
     if literal.kind() == "template_string":
         parts = list(lit_text[1:-1])
         for sub in literal.children():

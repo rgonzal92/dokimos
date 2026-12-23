@@ -414,7 +414,7 @@ def _safe_read(path: object, plugin_root: str, cwd: str) -> bool:
         return False
     with suppress(OSError, ValueError, _TooLong):
         plugin_path = _file_rules().get("_plugin_path")
-        if callable(plugin_path) and (info := plugin_path(path, plugin_root)):
+        if callable(plugin_path) and isinstance(info := plugin_path(path, plugin_root), os.stat_result):
             return stat.S_ISREG(info.st_mode) and info.st_nlink == 1
         if path.startswith(plugin_root + "/"):
             return False

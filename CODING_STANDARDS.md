@@ -11,7 +11,7 @@ syncing.
 Reviewers apply these during code review. They are judgement calls only. These
 are already checked automatically, so they are not repeated here:
 
-- `scripts/check`: ruff, mypy strict, copied blocks of 8 or more lines (pylint),
+- `scripts/check`: ruff, mypy strict, Pyright standard, copied blocks of 8 or more lines (pylint),
   the lock and the release check.
 - The layer boundaries, the line budget, the public-file checks, a reason on
   every `noqa` and `type: ignore`, and the cap on patching in tests, all in
