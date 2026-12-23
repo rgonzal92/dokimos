@@ -385,6 +385,16 @@ def test_access_check_accepts_configured_helpers_like_trace(condition: str, chec
         ("regex", "/^(?:jane|sam) doe$/i", "code regex [withheld]"),
         ("regex", r"/^\+1 555 0100$/", "code regex [withheld]"),
         ("pattern", r"10\.0\.0\.12", "code pattern [withheld]"),
+        ("regex", "/^db[.]office[.]example$/", "code regex [withheld]"),
+        ("regex", r"/^.*\.office\.example$/", "code regex [withheld]"),
+        ("regex", r"/^(db|cache)\.example$/i", "code regex [withheld]"),
+        ("regex", r"/^[\w-]+\.office\.example$/", "code regex [withheld]"),
+        ("regex", r"/^db\x2eoffice\x2eexample$/", "code regex [withheld]"),
+        ("regex", r"/^10\.0\.0\.\d+$/", "code regex [withheld]"),
+        ("regex", r"/^\d{1,3}(\.\d{1,3}){3}$/", r"code regex /^\d{1,3}(\.\d{1,3}){3}$/"),
+        ("regex", r"/^\d+\.\d+\.\d+\.\d+$/", r"code regex /^\d+\.\d+\.\d+\.\d+$/"),
+        ("regex", r"/^[a-z]+\.(pdf|csv)$/", r"code regex /^[a-z]+\.(pdf|csv)$/"),
+        ("regex", r"/^\d{3}-\d{4}$/", r"code regex /^\d{3}-\d{4}$/"),
         ("regex", "/</untrusted_evidence>/", "code regex [withheld]"),
     ],
 )
@@ -403,6 +413,19 @@ def test_a_long_choice_is_judged_in_linear_time(text: str) -> None:
     start = time.perf_counter()
     assert readable(text) is None
     assert time.perf_counter() - start < 0.5
+
+
+@pytest.mark.parametrize("end", ["db.office.example", "db.office.example.", "10.0.0.5.", "a.b.example.."])
+def test_a_condition_never_shows_a_host_with_a_trailing_dot(end: str) -> None:
+    assert describe_rule("", "guard", f'(status === "{end}")') == "checks status === ?"
+
+
+def test_a_condition_with_thousands_of_comparisons_is_judged_quickly() -> None:
+    start = time.perf_counter()
+    condition = " || ".join(f'status === "k{n}"' for n in range(3_000))
+    assert describe_rule("", "guard", f"({condition})") == "condition withheld"
+    assert describe_rule("size", "enum", condition).endswith("condition withheld")
+    assert time.perf_counter() - start < 1
 
 
 @pytest.mark.parametrize(

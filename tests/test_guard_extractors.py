@@ -109,8 +109,6 @@ def test_fixed_values_become_enum_rules_with_seeds(
         page("return <ul>{['a', other].map(n => <button>{n}</button>)}</ul>"),
         page("return <ul>{['a', 'b'].map(n => <li>{n}</li>)}</ul>"),
         page("return <select name='s'><option>One</option>{more}<option>Two</option></select>"),
-        page("return <p>{x}</p>", "{ x }: { x: 'ab' | 'password=hunter2' }"),
-        page("return <p>{x}</p>", "{ x }: { x: 'a|b' | 'c' }"),
         page("return <p>{x}</p>", "{ x }: { x: Pick<Row, 'id' | 'name'> }"),
         page("return <p>{x}</p>", "{ x }: { x: (kind: 'id' | 'name') => void }").copy()
         | page("const x: Record<'id' | 'name', string> = load(); return <p>{x}</p>"),
@@ -501,14 +499,29 @@ def test_a_csharp_refusal_names_the_condition_that_refuses(tmp_path: Path) -> No
         (("db.office.test", "cache.office.test"), False),
         (("10.0.0.12", "10.0.0.13"), False),
         (("555-0134", "(555) 010 0199"), False),
-        (("Call 020 7946 0958", "Other"), False),
+        (("Call 020 7946 0958", "555 010 0199"), False),
         (("North Quay", "Past 10 min"), True),
         (("2026-01-01", "2026-02-01"), True),
         (("10", "250"), True),
+        (("db1.office.test", "10.0.0.5"), False),
+        (("db1.office.test.", "10.0.0.5."), False),
+        (("555-010-0142", "555 010 0199"), False),
+        (("db1.east.acme", "db2.east.acme"), False),
+        (("555-1234", "555-1235"), False),
+        (("orders.read", "orders.write"), True),
+        (("orders.items.read", "orders.items.write"), True),
+        ((".pdf", ".csv"), True),
+        (("Node.js", "Vue.js"), True),
+        (("orders.private", "orders.test", "orders.home"), True),
+        (("2026.01.02", "2026.01.03"), True),
+        (("2023-2024", "2024-2025"), True),
+        (("1000 - 4999", "5000 - 9999"), True),
+        (("1000-4999", "5000-9999"), True),
+        (("31-12-2026", "01.02.2026"), True),
     ],
 )
 def test_listed_values_that_name_a_host_or_a_number_to_call_are_withheld(
-    tmp_path: Path, values: tuple[str, str], shown: bool
+    tmp_path: Path, values: tuple[str, ...], shown: bool
 ) -> None:
     union = page("return <p>{x}</p>", "{ x }: { x: " + " | ".join(f"'{v}'" for v in values) + " }")
     options = "".join(f"<option>{value}</option>" for value in values)
@@ -516,6 +529,20 @@ def test_listed_values_that_name_a_host_or_a_number_to_call_are_withheld(
     expected = {"x enum " + "|".join(values)} if shown else set()
     assert texts(obligations(tmp_path / "a", union)) == expected
     assert texts(obligations(tmp_path / "b", select)) == expected
+
+
+@pytest.mark.parametrize("end", ["internal", "corp", "lan", "local", "com", "io", "co.uk", "example"])
+def test_a_listed_host_is_withheld_under_every_common_ending(tmp_path: Path, end: str) -> None:
+    files = page("return <p>{x}</p>", f"{{ x }}: {{ x: 'fast' | 'depot.{end}' }}")
+    assert texts(obligations(tmp_path, files)) == {"x enum fast|?"}
+
+
+@pytest.mark.parametrize("hidden", ["db1.office.test", "password=hunter2", "a|b", "555-010-0142"])
+def test_a_withheld_value_leaves_a_mark_among_the_others(tmp_path: Path, hidden: str) -> None:
+    files = page("return <p>{x}</p>", f"{{ x }}: {{ x: 'fast' | '{hidden}' | 'slow' }}")
+    (found,) = (o for o in obligations(tmp_path, files) if o.kind == "rule")
+    assert found.text == "x enum fast|?|slow"
+    assert [(s.case, s.value) for s in found.seeds] == [("valid:fast", "fast"), ("valid:slow", "slow")]
 
 
 @pytest.mark.parametrize(

@@ -217,14 +217,16 @@ def _between(value: str, siblings: Mapping[str, str], measure: str) -> list[Edge
 
 
 def _enum(value: str, _: Mapping[str, str]) -> list[EdgeSeed]:
-    values = [v for part in value.split("|") if (v := part.strip())]
+    listed = [v for part in value.split("|") if (v := part.strip())]
+    values = [item for item in listed if item != "?"]
     seeds = []
     for n, item in enumerate(values[:_ENUM_SEEDS], 1):
         text = _shown(item)
         seeds.append(EdgeSeed(f"valid:{n if text == '[withheld]' else text}", text))
     if len(values) > _ENUM_SEEDS:
         seeds.append(EdgeSeed("valid:more", f"{len(values) - _ENUM_SEEDS} more listed values"))
-    return [*seeds, EdgeSeed("invalid", "a value outside the list")] if seeds else []
+    whole = values == listed
+    return [*seeds, EdgeSeed("invalid", "a value outside the list")] if seeds and whole else seeds
 
 
 def _format(value: str, siblings: Mapping[str, str]) -> list[EdgeSeed]:

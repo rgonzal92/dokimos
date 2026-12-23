@@ -25,11 +25,17 @@ _SECRET = re.compile(
     """
 )
 _TAG = re.compile(r"<(?=/?untrusted_evidence\b)", re.I)
+_INVISIBLE = re.compile(
+    r"[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f\u2800"
+    r"\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufff8\U0001bca0-\U0001bca3\U0001d159\U0001d173-\U0001d17a"
+    r"\U000e0000-\U000e0fff]"
+)
 PRIVATE = re.compile(r"secret|password|passwd|credential|cookie|token|api.?key|session.?id|bearer", re.I)
 _PHRASE = re.compile(r"\w+(?:\.\w+)*(?: (?:[+-] )?\w+(?:\.\w+)*){1,7}")
 _SHOWN = re.compile(r"[\w.:#/-]{1,180}")
 LONG_NUM = re.compile(r"\d{6,}|[0-9a-fA-F]{16,}")
 _READABLE = re.compile(r"[\w .?!,()/&|<>=\"\[\]-]{1,520}")
+_LONGEST = 4_000
 _CLOCK = re.compile(r"(?<![\w.:\]-])(?:[01]?\d|2[0-3]):[0-5]\d(?![\w.:-])")
 QUOTED = re.compile(r""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`]*`""")
 # A quoted value shows only when it names a role, permission or state: it reads like an
@@ -41,9 +47,23 @@ _RULE_FIELDS = frozenset(
 _ROUTE = re.compile(r"/(?:[A-Za-z][\w-]{0,39}(?:/:?[A-Za-z][\w-]{0,39}){0,5}/?)?")
 _ROUTE_ARG = re.compile(r"\bpathname\.(?:startsWith|endsWith|includes)\(\s*$")
 _VERB = re.compile(r"GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS")
-_ADDRESS = re.compile(r"\.[a-z]{2,63}(?![\w.-])|(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}(?![\w.])", re.I)
+_ADDRESS = re.compile(
+    r"""(?ix) (?<![\w-]) (?:
+      (?:[\w-]+\.)+ (?:com|net|org|io|dev|app|cloud|biz|gov|edu|ai|internal|intranet|corp|local|lan
+        |localdomain|localhost|example|invalid)
+      | (?:[\w-]+\.){2,} (?:test|home|private|info|co
+        |uk|de|fr|nl|eu|us|ca|au|nz|jp|cn|br|es|se|ch|pl|ru|kr|sg|za|ie|dk|fi|cz|pt|mx)
+      | (?:(?!v\d)[a-z][a-z-]*\d+|db|sql|srv|server|host|cache|redis|mail|smtp|ldap|vpn|proxy)
+        (?:\.[\w-]+){2,}
+      | \d{1,3}(?:\.\d{1,3}){3} | ip(?:-\d{1,3}){4}
+    ) (?![\w-]|\.\w)"""
+)
 _DIALLED = re.compile(r"\d(?:[ ().-]{0,3}\d){6,}")
-_ISO_DAY = re.compile(r"\d{4}-\d\d-\d\d")
+_DAY = re.compile(r"(?<!\d)(?:\d{4}([.-])\d\d\1\d\d|\d\d?([.-])\d\d?\2(?:19|20)\d\d)(?!\d)")
+_SPAN = re.compile(r"(?<![\d(])(?<!\d[ ).-])([1-9]\d{0,4})( - |-)([1-9]\d{0,4})(?![ ().-]{0,3}\d)")
+_ESCAPED = re.compile(r"\\x([0-9a-f]{2})|\\u00([0-9a-f]{2})|\\(\W)|\[\\?([.-])\]", re.I)
+_ANY_CHARACTERS = re.compile(r"(?:\[[^\]]*\]|\\\w|\.(?=[*+?{]))(?:\{[\d,]*\}|[*+?]+)*")
+_OCTETS = re.compile(r"(?<![\d{,\\])\d{1,3}(?:\\\.|\[\.\])\d{1,3}(?!\d)")
 _FIXED = re.compile(r"(?:[\w ,/.-]|\\\W)*\w(?:[\w ,/.-]|\\\W)*")
 PERMISSION_CALL = re.compile(
     r"(?:\w+\.)*(?:can(?:[A-Z]\w*)?|(?:use|has)Permissions?|has(?:Any)?Roles?|isAdmin\w*)"
@@ -83,7 +103,7 @@ def source_locator(test_id: str, role: str, name: str, selector: str, chain: str
 
 def private(text: str) -> bool:
     """Whether text looks like a secret or a long identifier number, which is never shown."""
-    return bool(PRIVATE.search(text) or LONG_NUM.search(text))
+    return any(PRIVATE.search(t) or LONG_NUM.search(t) for t in {text, _INVISIBLE.sub("", text)})
 
 
 def access_check(condition: str, helpers: tuple[str, ...] = ()) -> bool:
@@ -116,7 +136,7 @@ def readable(text: str) -> str | None:
     A plus can start a phone number or sit in a key, so it shows only between spaces.
     """
     text = " ".join(text.split())
-    if private(text) or text.count('"') % 2 or mask(text) != text or _TAG.search(text):
+    if len(text) > _LONGEST or private(text) or text.count('"') % 2 or evidence_text(text) != text:
         return None
     plain = " ".join(_choices(_CLOCK.sub("0", text).replace(" + ", " ").split(" ")))
     return text if _READABLE.fullmatch(plain) else None
@@ -136,8 +156,30 @@ def _choices(words: list[str]) -> list[str]:
 
 
 def contact(text: str) -> bool:
-    """Whether a value reads like a host, a network address or a phone number."""
-    return bool(_ADDRESS.search(text) or _DIALLED.search(_ISO_DAY.sub("", text)))
+    """Whether a value reads like a host, a network address or a phone number.
+
+    A name with dots is a host only under an ending that networks use, or when it starts like a
+    machine, so `orders.read`, `Node.js` and `.pdf` are not.
+    """
+    return bool(_ADDRESS.search(text) or _DIALLED.search(_SPAN.sub(_range, _DAY.sub("", text))))
+
+
+def _range(match: re.Match[str]) -> str:
+    """Nothing for a range such as `2023-2024` or `1000 - 4999`, and the same text for a phone number."""
+    low, high = int(match[1]), int(match[3])
+    years = all(1900 <= value < 2100 for value in (low, high))
+    return "" if low < high and (match[2] != "-" or years or low % 10 == 0) else match[0]
+
+
+def _names_host(pattern: str) -> bool:
+    """Whether a pattern spells out a host or most of an address, whatever else it accepts around it."""
+    text = _ANY_CHARACTERS.sub("1" if _OCTETS.search(pattern) else " ", _ESCAPED.sub(_unescaped, pattern))
+    return bool(_ADDRESS.search(re.sub(r"[()^$?*+]", "", text)))
+
+
+def _unescaped(match: re.Match[str]) -> str:
+    code = match[1] or match[2]
+    return chr(int(code, 16)) if code else match[3] or match[4]
 
 
 def _pattern(field: str, pattern: str) -> str:
@@ -145,6 +187,8 @@ def _pattern(field: str, pattern: str) -> str:
     if private(pattern) or not _PATTERN.fullmatch(pattern):
         return "[withheld]"
     body = re.sub(r"^/(.*)/[a-z]*$", r"\1", pattern).replace("(?:", "(")
+    if _names_host(body):
+        return "[withheld]"
     choices = re.sub(r"(?<!\\)[()^$]", "", body).split("|")
     if not all(map(_FIXED.fullmatch, choices)):
         return pattern
@@ -173,13 +217,14 @@ def literal(content: str, field: str = "", *, permission: bool = False) -> str:
 
 
 def _quoted(match: re.Match[str], authorize: bool) -> str:
-    text, start, end = match.string, match.start(), match.end()
+    start, end = match.span()
+    before, after = match.string[max(0, start - 200) : start], match.string[end : end + 200]
     value = match[0][1:-1]
-    if authorize or _PERMISSION_ARG.search(text[:start]):
+    if authorize or _PERMISSION_ARG.search(before):
         return literal(value, permission=True)
-    if _ROUTE_ARG.search(text[:start]):
+    if _ROUTE_ARG.search(before):
         return literal(value, "pathname")
-    if field := _FIELD_BEFORE.search(text[:start]) or _FIELD_AFTER.search(text[end:]):
+    if field := _FIELD_BEFORE.search(before) or _FIELD_AFTER.search(after):
         return literal(value, field[1])
     return "?"
 
@@ -239,8 +284,21 @@ def clean(text: str) -> str:
     return text if text.isprintable() else "".join(c for c in text if c.isprintable() or c.isspace())
 
 
+def _replaced(pattern: re.Pattern[str], text: str, new: str) -> str:
+    """Replace each match, and look again as a reader sees the text, without its invisible characters.
+
+    `clean` keeps those characters, because emoji and some scripts need them.
+    """
+    text = pattern.sub(new, text)
+    for blank in ("", " "):
+        seen = _INVISIBLE.sub(blank, text)
+        if seen != text and pattern.search(seen):
+            text = pattern.sub(new, seen)
+    return text
+
+
 def mask(text: str) -> str:
-    return _SECRET.sub("[masked]", clean(text))
+    return _replaced(_SECRET, clean(text), "[masked]")
 
 
 # Lines of untrusted text shown in one block at most.
@@ -282,7 +340,7 @@ def cap_lines(
 
 
 def evidence_text(text: str) -> str:
-    return _TAG.sub("&lt;", mask(text))
+    return _replaced(_TAG, mask(text), "&lt;")
 
 
 def fence(
