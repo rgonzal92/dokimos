@@ -218,7 +218,9 @@ def _parser(prog: str, *, auth_only: bool) -> tuple[argparse.ArgumentParser, arg
     def auth_commands() -> None:
         auth = group("auth", "Manage local browser sign-in")
         auth.add_parser("login", help="Sign in personally. Close the login tab only in shared mode.")
-        status = auth.add_parser("status", help="Check sign-in. LOCK_PRESENT means owner unknown.")
+        status = auth.add_parser(
+            "status", help="Check sign-in. LOCK_PRESENT means a browser may still use it."
+        )
         _flag(status, "--live", "Check sign-in in the configured browser")
 
     def map_commands() -> argparse.ArgumentParser:

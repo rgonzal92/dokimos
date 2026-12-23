@@ -1,6 +1,10 @@
 """Synthetic browser profiles are confined to a temporary home."""
 
+import os
+import socket
 import stat
+import subprocess
+import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from hashlib import sha256
@@ -258,7 +262,38 @@ def test_simulated_lock_preserves_replacement(tmp_path: Path, target: str | None
             assert marker.readlink() == Path(target)
 
 
-@pytest.mark.parametrize("target", ["foreign-12345", "malformed", None])
+def test_stale_lock_is_left_for_chrome() -> None:
+    with subprocess.Popen([sys.executable, "-c", ""]) as gone:
+        pass
+    with auth.profile(CFG, True) as path:
+        pass
+    with simulated_lock(path, f"{socket.gethostname()}-{gone.pid}") as lock:
+        assert auth.offline_status(CFG).startswith("UNCHECKED. A closed browser left a stale lock.")
+        with auth.profile(CFG) as again:
+            assert again == path and lock.is_symlink()
+        shared = WorkspaceConfig(APP, browser=Browser(shared=True, headless=False))
+        with auth.profile(shared, True) as strict:
+            pass
+        with simulated_lock(strict, str(lock.readlink())):
+            assert auth.offline_status(shared).startswith("LOCK_PRESENT. Owner unknown.")
+
+
+@pytest.mark.parametrize("pid", [os.getpid(), 1])
+def test_any_running_process_keeps_the_lock(pid: int) -> None:
+    with auth.profile(CFG, True) as path:
+        pass
+    with simulated_lock(path, f"{socket.gethostname()}-{pid}"):
+        opened, driver = _fail_if_opened()
+        for action in ("status", "login"):
+            result = auth.control(action, CFG, live=True, driver=driver)
+            assert result.text.startswith("LOCK_PRESENT. A process with the lock's number is running")
+            assert str(path) not in result.text and socket.gethostname() not in result.text
+        assert not opened
+
+
+@pytest.mark.parametrize(
+    "target", ["foreign-12345", "malformed", f"{socket.gethostname()}-0", f"{socket.gethostname()}-x", None]
+)
 def test_unverified_lock(target: str | None) -> None:
     with auth.profile(CFG, True) as path:
         pass
