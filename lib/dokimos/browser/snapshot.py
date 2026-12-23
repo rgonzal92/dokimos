@@ -233,15 +233,18 @@ class Snapshot:
         current = generation == self._generation and bool(generation)
         known = bool(generation) and generation == self._previous
         reason = reason or (self._reason if known else "unknown")
+        newest = max(self._cursors, key=self._cursors.__getitem__, default="")
         if cursor:
             if current:
                 reason = "cancelled by action" if token in self._cancelled else "never issued"
-            newest = max(self._cursors, key=self._cursors.__getitem__, default="")
             hint = f"Newest cursor={newest}. Use it alone or take" if newest else "Take"
             return ValueError(f"Invalid cursor ({reason}). {hint} a new snapshot.")
         status = f"Current snapshot={self._generation or 'none'}."
         if current:
-            return ValueError(f"Unlisted token. {status} Use a listed ref or the scope beside iframe.")
+            hint = "Use a listed ref or the scope beside iframe."
+            if any(token in (row.ref, row.frame) for row in self._tokens.values()):
+                hint = f"Past the listed lines. Read {f'cursor={newest}' if newest else 'a new snapshot'}."
+            return ValueError(f"Unlisted token. {status} {hint}")
         return ValueError(f"Stale reference ({reason}). {status} Take a new snapshot.")
 
     async def qualify(self, cmd: Act) -> Act:

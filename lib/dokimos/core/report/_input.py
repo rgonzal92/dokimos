@@ -4,8 +4,8 @@ import json
 import re
 from collections.abc import Iterator
 from functools import cache
-from types import UnionType
-from typing import Literal, get_args, get_origin
+from types import NoneType, UnionType
+from typing import Literal, TypeAliasType, Union, get_args, get_origin
 
 import msgspec
 
@@ -50,10 +50,17 @@ def fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return result
 
 
+def _choices(annotation: object) -> list[str]:
+    parts = get_args(annotation) if get_origin(annotation) in (Union, UnionType) else (annotation,)
+    return [str(v) for part in parts if get_origin(part) is Literal for v in get_args(part) if v]
+
+
 def _expected(annotation: object) -> str:
+    if isinstance(annotation, TypeAliasType):
+        annotation = annotation.__value__
     origin = get_origin(annotation)
-    if origin is Literal:
-        return "one of " + ", ".join(str(v) for v in get_args(annotation) if v)
+    if choices := _choices(annotation):
+        return "one of " + ", ".join(choices)
     if origin in (list, tuple):
         size = len(get_args(annotation))
         if origin is tuple and Ellipsis not in get_args(annotation):
@@ -63,11 +70,17 @@ def _expected(annotation: object) -> str:
     return names.get(annotation, "an object")
 
 
+def expected_value(model: object, path: str) -> str:
+    """Say what belongs at the position of a msgspec error, without repeating the input."""
+    return _expected(_location(model, None, path)[1])
+
+
 def _field(model: object, name: str) -> object:
     if isinstance(model, type) and issubclass(model, msgspec.Struct):
         for field in _fields(model):
             if field.name == name:
-                return get_args(field.type)[0] if get_origin(field.type) is UnionType else field.type
+                optional = NoneType in get_args(field.type)
+                return get_args(field.type)[0] if optional else field.type
     return None
 
 
@@ -115,10 +128,8 @@ def _location(model: object, data: object, path: str) -> tuple[str, object, obje
             data = None
         elif get_origin(model) in (list, tuple) and part != "[...]":
             index = int(part[1:-1])
-            if not isinstance(data, list) or index >= len(data):
-                break
             model = get_args(model)[0]
-            data = data[index]
+            data = data[index] if isinstance(data, list) else None
         else:
             break
         label += part

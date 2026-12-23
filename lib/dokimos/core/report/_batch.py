@@ -12,6 +12,7 @@ from tempfile import NamedTemporaryFile
 
 import msgspec
 
+from dokimos.core import SettingsError
 from dokimos.core.models import REF_TOKEN, Act, CheckResult, MacroStep, Outcome, StepResult, opt_str, qualify
 from dokimos.core.report._checks import fingerprint
 from dokimos.core.report._env import BATCH_PREFIX, DEFAULT_ENV, ReportEnv, run_of
@@ -323,11 +324,19 @@ class _Execution(msgspec.Struct, frozen=True):
             self.append(Fault(d.case, d.attempt, "safety", obs.error, basis))
         return outcome.result, obs, done
 
+    def _current(self, token: str) -> Batch:
+        batch = self.events[-1]
+        if not isinstance(batch, Batch) or batch.batch != token:
+            if any(isinstance(e, Began) and e.binding.batch == token for e in self.events):
+                raise SettingsError("This batch already started and may have acted. Never replay.")
+            raise SettingsError("This ID is not the run's latest entry. Copy the ID of a fresh batch.")
+        if batch.build != self.env.build():
+            raise SettingsError("The running Dokimos build is not this batch's build. Stop and reconnect.")
+        return batch
+
     async def attempts(self, cmd: Act) -> tuple[StepResult, Observation]:
         """Repeat an intermittent check until it stops, meets its threshold or runs out of time."""
-        batch = self.events[-1]
-        if not isinstance(batch, Batch) or batch.batch != cmd.run_id or batch.build != self.env.build():
-            raise ValueError
+        batch = self._current(cmd.run_id)
         d = next(e for e in reversed(self.events) if isinstance(e, Decision))
         if d.offset or batch.grants and cmd.burst:
             raise ValueError
@@ -348,8 +357,7 @@ class _Execution(msgspec.Struct, frozen=True):
     def _verify_checks(self, batch: Batch) -> None:
         cmd = self.cmd
         if (
-            batch.batch != cmd.run_id
-            or batch.case != batch.checks[0].case
+            batch.case != batch.checks[0].case
             or cmd != Act(cmd.steps, batch.batch, True, snapshot_id=batch.snapshot_id)
             or len(cmd.steps) != len(batch.checks)
             or self.validate(cmd)
@@ -367,6 +375,7 @@ class _Execution(msgspec.Struct, frozen=True):
         """Give each grouped Test Case its own batch and observation. Stop on anything but a mismatch."""
         if not isinstance(d := self.events[-2], Decision):
             raise ValueError
+        self._current(self.cmd.run_id)
         self._verify_checks(batch)
         deadline = self.env.monotonic_ns() + _DEADLINE_NS
         results: list[CheckResult] = []
@@ -414,6 +423,19 @@ async def _unrecorded(cmd: Act, run_attempt: AttemptRunner, env: ReportEnv) -> S
         return outcome.result
 
 
+def _refusal(exc: ValueError | OSError, *, started: bool) -> str:
+    """Give a safe reason when nothing was dispatched or saved. Anything else may have acted."""
+    busy = isinstance(exc, BlockingIOError)
+    if started or isinstance(exc, OSError) and not busy:
+        return "Invalid batch or unavailable evidence. Stop. Never replay."
+    reason = "Its steps do not match what the recorded batch and decision allow."
+    if busy:
+        reason = "Another command is using this report. Wait for it, then send the same batch."
+    elif isinstance(exc, SettingsError):
+        reason = str(exc)
+    return f"Invalid batch. No step of this call ran. {reason}"
+
+
 async def execute_batch(
     cmd: Act,
     run_attempt: AttemptRunner,
@@ -427,11 +449,14 @@ async def execute_batch(
     """
     if not cmd.run_id.startswith(BATCH_PREFIX):
         return Outcome(result=await _unrecorded(cmd, run_attempt, env))
+    events: list[Event] = []
+    saved = 0
     try:
         run = run_of(cmd.run_id)
         with journal(run, env) as (events, append):
+            saved = len(events)
             if not (env.runs / (ACTIVE + run)).is_file():
-                raise ValueError
+                raise SettingsError("This run is finished. Record a new decision and batch to continue.")
             call = _Execution(cmd, run_attempt, validate, env, run, events, append)
             if isinstance(batch := events[-1], Batch) and batch.checks:
                 return Outcome(result=await call.checks(batch))
@@ -440,4 +465,4 @@ async def execute_batch(
     except ReadOnlyAttempt:
         raise
     except (ValueError, OSError) as exc:
-        raise ValueError("Invalid batch or unavailable evidence. Stop. Never replay.") from exc
+        raise ValueError(_refusal(exc, started=len(events) > saved)) from exc

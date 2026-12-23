@@ -28,8 +28,8 @@ Gaps. Quote the JSON once in single quotes and escape apostrophes as `\u0027`.
   (`ai`). Mapped rules are already there.
 - **cases** need one or more `obligation_ids`. PLANNED needs source, steps and
   expected. UNCONFIRMED needs a suggested expected with its basis in source.
-  BLOCKED needs a reason. Add `transition`, `protected`, `shared`,
-  `dependencies` and `fix_components` as in the start record.
+  BLOCKED needs a reason. Add `transition` and `protected` (true or
+  false), `shared`, `dependencies` and `fix_components` as in the start record.
 - **dispositions** decides named Obligations no case checks: `excluded` (cite
   the evidence), `outside_browser` (with `outside` set to `unit`, `API` or
   `manual`), `uncovered`, `deferred`, `blocked` or `needs_confirmation`. For a

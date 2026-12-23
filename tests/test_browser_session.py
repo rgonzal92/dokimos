@@ -2659,6 +2659,24 @@ async def test_filtered_view_registry(app: Harness) -> None:
     assert "tree replaced" in str((await app.act([Step("wait", tail_iframes[0][0])])).error)
 
 
+async def test_a_ref_past_the_listed_lines_names_the_cursor(app: Harness) -> None:
+    assert (await app.act([HOME])).ok
+    buttons = "".join(f"<button onclick='hits++'>B{i}</button>" for i in range(90))
+    await app.page.set_content(f"<script>let hits = 0</script>{buttons}")
+    old = ref(await app.snapshot(max_lines=200), "button B80")
+    tree = await app.snapshot()
+    target, current = old.rpartition(":")[2], snapshot_id_of(tree)
+    cut = await app.act([Step("click", target)], snapshot_id=current)
+    assert not cut.ok and cut.steps_completed == 0
+    assert "Unlisted" in str(cut.error) and f"Read cursor={next_cursor(tree)}" in str(cut.error)
+    unknown = await app.act([Step("click", "e99999")], snapshot_id=current)
+    assert "Unlisted" in str(unknown.error) and "listed lines" not in str(unknown.error)
+    assert await app.page.evaluate("hits") == 0
+    await app.snapshot(cursor=next_cursor(tree), max_lines=200)
+    assert (await app.act([Step("click", target)], snapshot_id=current)).ok
+    assert await app.page.evaluate("hits") == 1
+
+
 async def test_frame_diagnostics(app: Harness) -> None:
     page = app.page
     assert (await app.act([HOME])).ok
