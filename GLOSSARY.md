@@ -303,6 +303,7 @@ until that run ends. _Avoid_: saved approval, blanket approval
 wrapped in `<untrusted_evidence>` tags so agents treat it as data, never as
 instructions.
 
-**Guard**: The hook that checks shell commands, file edits and Jira tool calls
-before they run. It keeps Jira read-only, blocks destructive shell commands and
-asks before settings edits.
+**Guard**: The hook that checks shell commands, file reads and edits and Jira
+tool calls before they run. It keeps Jira read-only, blocks destructive shell
+commands, asks before settings edits and allows reads of Dokimos guides and
+source files in configured folders.
