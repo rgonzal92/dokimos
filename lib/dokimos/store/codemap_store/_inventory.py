@@ -23,6 +23,7 @@ from dokimos.core.obligations import (
     derive_seeds,
     distinct,
     obligation,
+    with_hidden,
 )
 from dokimos.core.sanitize import describe_effect, describe_rule, shown
 from dokimos.store import db
@@ -133,7 +134,8 @@ def _effect(scope: Scope, node: int, item: Definition, effect: Effect) -> Obliga
     owner = shown(item.name)
     text = text if owner == "[withheld]" else f"{owner} {text}"
     meaning = " ".join((effect.action, effect.subject, effect.value, effect.when))
-    return obligation(kind, f"{item.source}#{item.name}", meaning, text, source=item.anchor(effect.line))
+    found = obligation(kind, f"{item.source}#{item.name}", meaning, text, source=item.anchor(effect.line))
+    return with_hidden(found, effect.hidden)
 
 
 class _Pages:

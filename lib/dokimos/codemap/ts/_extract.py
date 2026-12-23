@@ -42,10 +42,6 @@ _DEEPEST = 200
 _CONTROL_STATES = frozenset({"disabled", "readOnly", "hidden"})
 # UI Text: visible labels, and string messages passed to calls that show them.
 _TEXT_ATTRS = frozenset({"aria-label", "placeholder", "title", "alt", "label"})
-_MESSAGE_SINK = re.compile(
-    r"(?:\w+\.)*(?:toast|notify|message|notification|snackbar|enqueueSnackbar)(?:\.\w+)?"
-    r"|alert|confirm|set\w*(?:Error|Message|Notice|Status|Toast)"
-)
 _FN_KINDS = frozenset({"function_declaration", "function_expression", "arrow_function"})
 _OWNER_KINDS = frozenset({"function_declaration", "class_declaration", "variable_declarator"})
 _DECL_KINDS = (
@@ -62,6 +58,7 @@ class _Ctx(NamedTuple):
     in_jsx: bool = False
     computed: bool = False
     parts: tuple[str, ...] = ()
+    hidden: str = ""
     members: frozenset[str] = frozenset()
     binding: str = ""
     event: str = ""
@@ -76,7 +73,9 @@ class _Ctx(NamedTuple):
         return joined if len(joined) <= 240 else behavior.limited(self.module.issues, "condition exceeds 240")
 
     def emit(self, fact: Effect) -> None:
-        if self.members and fact.when and "?" not in fact.when.replace("??", ""):
+        if "?" in fact.when.replace("??", ""):
+            fact.hidden = self.hidden
+        elif self.members and fact.when:
             fact.guards = tuple(sorted(self.members))
         self.owner.effects.append(fact)
 
@@ -194,6 +193,7 @@ class _Extractor:
             ref = self.reference(route, handle)
             if when:
                 route.effects.append(Effect(line, "renders", ref.rpartition("#")[2], when=when))
+                route.effects[-1].hidden = behavior.route_hidden(node, when)
         return route
 
     def _jsx_opening(self, node: SgNode, ctx: _Ctx) -> _Ctx:
@@ -299,7 +299,7 @@ class _Extractor:
                 self.condition(ctx.owner, node)
             for arg in arguments(node):
                 self._role(ctx.owner, arg)
-        if _MESSAGE_SINK.fullmatch(called) and (args := arguments(node)):
+        if _controls.MESSAGE_SINK.fullmatch(called) and (args := arguments(node)):
             self.labels.add(" ".join(x.text() for x in args[0].find_all(kind="string_fragment")), node)
         if called.rpartition(".")[2] == "register":
             _fields.register_rules(ctx.owner, arguments(node))
@@ -335,6 +335,7 @@ class _Extractor:
             ctx.owner.effects.append(
                 Effect(line, "transition", ctx.event, f"{fact.subject}({fact.value})", fact.when)
             )
+            ctx.owner.effects[-1].hidden = fact.hidden
 
     def _pair(self, node: SgNode, ctx: _Ctx) -> _Ctx:
         if (key := node.field("key")) and (value := node.field("value")):
@@ -399,7 +400,7 @@ class _Extractor:
         elif kind == "throw_statement":
             ctx.effect(node, "throws", "error")
         elif kind in behavior._OPAQUE_KINDS:
-            return ctx._replace(parts=(*ctx.parts, "?"))
+            return ctx._replace(parts=(*ctx.parts, "?"), hidden=behavior.sealed(ctx.hidden, node))
         return ctx
 
     def _block(self, node: SgNode, ctx: _Ctx) -> Iterator[tuple[SgNode, _Ctx]]:
@@ -417,6 +418,7 @@ class _Extractor:
                 behavior.block_exit_step(child, prior, members)
                 if len(prior) != before:
                     current = ctx._replace(parts=(*ctx.parts, *reversed(prior)), members=frozenset(members))
+                    current = current._replace(hidden=behavior.sealed(current.hidden, child))
 
     def _branches(self, node: SgNode, ctx: _Ctx) -> Iterator[tuple[SgNode, _Ctx]]:
         owner = ctx.owner
@@ -430,6 +432,7 @@ class _Extractor:
             current = ctx
             if child in parts:
                 current = ctx._replace(parts=(*ctx.parts, parts[child]), members=ctx.members.union(keys))
+                current = current._replace(hidden=behavior.sealed(ctx.hidden, node))
             yield child, current
         for key in sorted(keys.difference(k for e in owner.effects[first:] for k in e.guards)):
             issues = ["limit: guard with no effect found"]
@@ -476,7 +479,7 @@ class _Extractor:
             return
         ctx = self._jsx(node, kind, parent, ctx) if kind.startswith("jsx_") else self._visit(node, kind, ctx)
         if kind in _OWNER_KINDS and (owner := self.owners.get(node.range().start.index)):
-            ctx = ctx._replace(owner=owner, parts=(), members=frozenset(), binding="", event="")
+            ctx = ctx._replace(owner=owner, parts=(), hidden="", members=frozenset(), binding="", event="")
         elif kind == "variable_declarator" and (name := node.field("name")):
             ctx = ctx._replace(binding=behavior.identifier(name.text()))
         for child in _values.items(node):

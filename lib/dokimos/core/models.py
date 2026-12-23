@@ -64,6 +64,8 @@ WEB_STORAGE = ("localStorage", "sessionStorage")
 
 
 class Effect(msgspec.Struct, omit_defaults=True):
+    """One thing the code does. `hidden` is a digest of the conditions that `when` shows only as `?`."""
+
     line: int
     action: str
     subject: str
@@ -72,6 +74,7 @@ class Effect(msgspec.Struct, omit_defaults=True):
     binding: str = ""
     guards: tuple[str, ...] = ()
     storage: str = ""
+    hidden: str = ""
     shared_input: bool = False
 
     @property

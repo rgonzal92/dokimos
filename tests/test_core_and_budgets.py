@@ -425,6 +425,8 @@ def test_a_condition_with_thousands_of_comparisons_is_judged_quickly() -> None:
     condition = " || ".join(f'status === "k{n}"' for n in range(3_000))
     assert describe_rule("", "guard", f"({condition})") == "condition withheld"
     assert describe_rule("size", "enum", condition).endswith("condition withheld")
+    for value in ("a." * 8_000, "a-" * 8_000, "1." * 8_000):
+        assert describe_rule("", "guard", f'(status === "{value}")') == "checks status === ?"
     assert time.perf_counter() - start < 1
 
 
