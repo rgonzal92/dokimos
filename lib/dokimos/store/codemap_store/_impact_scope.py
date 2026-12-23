@@ -17,6 +17,7 @@ from dokimos.core.sanitize import (
     operation_kind,
     readable,
     shown,
+    shown_pattern,
 )
 from dokimos.store.codemap_store import _base, _graph
 from dokimos.store.codemap_store import _impact_edges as edges
@@ -107,7 +108,7 @@ def unlinked_request(effect: Effect, destinations: Iterable[int], symbols: dict[
         for dst in destinations
     ):
         return ""
-    path = "?" if effect.subject == "?" else shown(effect.subject)
+    path = "?" if effect.subject == "?" else shown_pattern(effect.subject)
     condition = f" if {readable(effect.when) or 'condition withheld'}" if effect.when else ""
     return f"Unlinked request {effect.value} {path}{condition}"
 

@@ -4,8 +4,9 @@ from collections import Counter
 
 from ast_grep_py import SgNode
 
-from dokimos.codemap.ts._behavior import arguments, expression, identifier, properties, unwrap
+from dokimos.codemap.ts._behavior import expression, identifier, properties, unwrap
 from dokimos.codemap.ts._modules import names
+from dokimos.codemap.ts._requests import arguments
 from dokimos.core.models import Effect, Input, Symbol
 
 

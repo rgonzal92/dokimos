@@ -261,3 +261,40 @@ public class OrdersController : ControllerBase {
     }
     start = next(o for o in found if o.text.startswith("StartsOn"))
     assert [(s.case, s.value) for s in start.seeds] == [("below", "2025-12-31"), ("min", "2026-01-01")]
+
+
+@pytest.mark.parametrize(
+    ("argument", "path"),
+    [
+        ("`/api/devices/${id}/threshold`", "/api/devices/{id}/threshold"),
+        ("`/api/devices/${device.id}/rows/${encodeURIComponent(rowId)}`", "/api/devices/{id}/rows/{rowId}"),
+        ("`/api/devices/${id}?since=${start}`", "/api/devices/{id}"),
+        ("`/api/devices?since=${start}`", "/api/devices"),
+        ("'/api/devices?' + params", "/api/devices"),
+        ("'/api/devices/' + id + '/rows'", "/api/devices/{id}/rows"),
+        ("`/api/devices/${apiToken}`", "?"),
+        ("`/api/devices/${load(id, 2)}`", "?"),
+        ("`/api/devices-${id}`", "?"),
+        ("`/api/devices${suffix}`", "?"),
+        ("`${host}/api/devices`", "?"),
+        ("`//${host}/devices`", "?"),
+        ("base + '/devices'", "?"),
+    ],
+)
+def test_request_paths_keep_the_names_of_their_parts(tmp_path: Path, argument: str, path: str) -> None:
+    body = f"return <button onClick={{() => fetch({argument})}}>Go</button>"
+    found = [o.text for o in obligations(tmp_path, page(body)) if o.kind == "request"]
+    assert found == [f"Page requests {path} GET"]
+
+
+def test_templated_request_reaches_the_matching_api_action(tmp_path: Path) -> None:
+    call = "fetch(`/api/devices/${device.id}/limit`, { method: 'PUT' })"
+    source = """[ApiController] [Route("api/devices")]
+public class DevicesController : ControllerBase {
+  [HttpPut("{deviceId}/limit")] public IActionResult Save(string deviceId) { return Ok(); }
+}"""
+    files = page(f"return <button onClick={{() => {call}}}>Save</button>")
+    unlinked = "Page Unlinked request PUT /api/devices/{id}/limit"
+    assert unlinked in [o.text for o in obligations(tmp_path / "a", files)]
+    linked = [o.text for o in obligations(tmp_path / "b", files | {"api/Devices.cs": source})]
+    assert "Page requests /api/devices/{id}/limit PUT" in linked and unlinked not in linked

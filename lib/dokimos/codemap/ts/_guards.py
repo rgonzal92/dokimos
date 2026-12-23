@@ -7,9 +7,9 @@ from collections.abc import Iterator
 from ast_grep_py import SgNode
 
 from dokimos.codemap import _limits
-from dokimos.codemap.ts._behavior import arguments
 from dokimos.codemap.ts._inputs import _writes
 from dokimos.codemap.ts._modules import expression_value, names
+from dokimos.codemap.ts._requests import arguments
 from dokimos.core.models import Symbol
 
 _CHECK_NAME = re.compile(r"(?:is|has)?[vV]alid|(?:parse|assert|ensure|check|validate)(?:[A-Z]|$)")

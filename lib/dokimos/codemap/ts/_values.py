@@ -7,7 +7,8 @@ from typing import NamedTuple
 
 from ast_grep_py import SgNode
 
-from dokimos.codemap.ts._behavior import arguments, properties, unwrap
+from dokimos.codemap.ts._behavior import properties, unwrap
+from dokimos.codemap.ts._requests import arguments
 from dokimos.core.models import Symbol
 from dokimos.core.sanitize import mask, private, readable
 
