@@ -5,11 +5,13 @@ import re
 from ast_grep_py import SgNode
 
 from dokimos.codemap import ts
+from dokimos.store.codemap_store import LINK_LABEL
 
 type Methods = dict[str, tuple[str, dict[str, str]]]
 type Constants = dict[tuple[SgNode | None, str], SgNode | None]
 type Bindings = dict[tuple[SgNode | None, str], list[SgNode | None]]
 
+ARGUMENT = "argument:"
 _DECLARED = (
     "variable_declarator",
     "function_declaration",
@@ -184,8 +186,58 @@ def computed(call: SgNode, constants: Constants) -> bool:
     return not literal and not destination(text)
 
 
+def role_name(call: SgNode) -> SgNode | None:
+    """The accessible name a `getByRole` call asks for, unless its options can match other names."""
+    options = nodes(call)[1:]
+    if len(options) != 1 or options[0].kind() != "object":
+        return None
+    if re.search(r"\bexact\s*:\s*false|\.\.\.", options[0].text()):
+        return None
+    for item in options[0].children():
+        if item.kind() == "shorthand_property_identifier" and item.text() == "name":
+            return item
+        if re.match(r"name\s*:", item.text()):
+            return item.field("value")
+    return None
+
+
+def _clicked_link(call: SgNode, constants: Constants) -> SgNode | None:
+    fn = call.field("function")
+    target, action = (fn.field("object"), fn.field("property")) if fn else (None, None)
+    if not target or not action or action.text() != "click":
+        return None
+    if target.kind() == "identifier":
+        target = constant(target, constants)
+    maker = target.field("function") if target else None
+    if not target or not maker or not maker.text().endswith(".getByRole"):
+        return None
+    return role_name(target) if quoted(args(target)[0]) == "link" else None
+
+
+def _link_label(method: SgNode, constants: Constants) -> str:
+    """Name the one link a method always clicks, or the argument that names it."""
+    body, params = method.field("body"), method.field("parameters")
+    clicks = [
+        (call, name)
+        for call in method.find_all(kind="call_expression")
+        if (name := _clicked_link(call, constants))
+    ]
+    if len(clicks) != 1 or not body or not params or scope(clicks[0][0]) != body:
+        return ""
+    name = clicks[0][1]
+    if text := quoted(name.text()):
+        return LINK_LABEL + text
+    changed = any(ident == name.text() and at and method in at.ancestors() for at, ident in constants)
+    patterns = [p.field("pattern") for p in params.children() if p.is_named() and p.kind() != "comment"]
+    names = [pattern.text() if pattern else "" for pattern in patterns]
+    return ARGUMENT + str(names.index(name.text())) if name.text() in names and not changed else ""
+
+
 def methods(root: SgNode, module: ts.Module) -> Methods:
-    """Map each exported class to its name and method addresses. An empty address could not be read."""
+    """Map each exported class to its name and method addresses. An empty address could not be read.
+
+    A method that clicks a link has `LINK_LABEL` and its label, or `ARGUMENT` and the position of the label.
+    """
     local: dict[str, dict[str, str]] = {}
     constants = declared(root)
     for method in root.find_all(kind="method_definition"):
@@ -209,6 +261,8 @@ def methods(root: SgNode, module: ts.Module) -> Methods:
         url = destination((args(calls[0]) or [""])[0]) if direct else ""
         if url or calls and all(computed(c, constants) for c in calls):
             local.setdefault(key.text(), {})[name.text()] = url
+        elif not calls and (label := _link_label(method, constants)):
+            local.setdefault(key.text(), {})[name.text()] = label
     return {
         alias: (name, local[name])
         for alias, (src, name) in module.exports.items()

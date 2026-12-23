@@ -852,3 +852,106 @@ def test_packet_shows_assertions_only_in_the_room_titles_leave(tmp_path: Path) -
     (line,) = re.findall(r"^  Existing Tests .*", result, re.M)
     assert all(f"{n} xxx" in line for n in range(4)) and len(line) <= 450
     assert len(result.encode()) <= 7500
+
+
+NAVIGATION = """
+export function Menu({ last }) {
+  return <nav>
+    <NavLink to="/orders">Orders</NavLink>
+    <NavLink to="/invoices">Billing</NavLink>
+    <a href="/other">Help</a>
+    <a href="https://docs.example.test/help">Help</a>
+    <NavLink to={last}>Recent</NavLink>
+    <NavLink to="/missing">Missing</NavLink>
+  </nav>
+}
+"""
+MENU_HELPERS = """
+export function app(page) {
+  return {
+    async open(name: 'Orders' | 'Billing') {
+      const toggle = page.getByRole('button', { name: 'Pages' })
+      if (await toggle.isVisible()) await toggle.click()
+      await page.getByRole('link', { name, exact: true }).click()
+    },
+    async pick(shared, label: string) {
+      const link = page.getByRole('link', { name: label })
+      await link.click()
+    },
+    async billing() { await page.getByRole('link', { name: 'Billing' }).click() },
+    async either(name) { if (name) await page.getByRole('link', { name }).click() },
+    async both(name) {
+      await page.getByRole('link', { name }).click()
+      await page.getByRole('link', { name: 'Orders' }).click()
+    },
+    async loose(name) { await page.getByRole('link', { name, exact: false }).click() },
+    async changed(name) { name = name + '!'; await page.getByRole('link', { name }).click() },
+    async press(name) { await page.getByRole('button', { name }).click() },
+  }
+}
+"""
+
+
+@pytest.mark.parametrize(
+    ("step", "routes"),
+    [
+        ("await ui.open('Billing')", ["/invoices"]),
+        ("await app(page).open('Orders')", ["/orders"]),
+        ("await ui.pick(page, 'Billing')", ["/invoices"]),
+        ("const target = 'Billing'; await ui.open(target)", ["/invoices"]),
+        ("await ui.billing()", ["/invoices"]),
+        ("await ui.open('Ledger')", ["/invoices"]),
+        ("await ui.open('Shared')", []),
+        ("await ui.open('Help')", []),
+        ("await ui.open('Recent')", []),
+        ("await ui.open('Missing')", []),
+        ("await ui.open('billing')", []),
+        ("await ui.open(next())", []),
+        ("await ui.open()", []),
+        ("await ui.either('Billing')", []),
+        ("await ui.both('Billing')", []),
+        ("await ui.loose('Billing')", []),
+        ("await ui.changed('Billing')", []),
+        ("await ui.press('Billing')", []),
+        ("if (late) await ui.open('Billing')", []),
+    ],
+)
+def test_page_object_link_clicks_reach_the_one_page_that_label_opens(
+    tmp_path: Path, step: str, routes: list[str]
+) -> None:
+    cfg = workspace(tmp_path)
+    (tmp_path / "web/Menu.tsx").write_text(NAVIGATION)
+    for name, file in (("Orders", "Orders"), ("Invoices", "Invoices")):
+        title = "<h1>Ledger</h1>" if name == "Invoices" else "<h1>Billing</h1>"
+        (tmp_path / f"web/{file}.tsx").write_text(
+            f"export const {name} = () => <main>{title}<h1>Shared</h1></main>"
+        )
+    (tmp_path / "specs/app.ts").write_text(MENU_HELPERS)
+    (tmp_path / "specs/main.spec.ts").write_text(f"""
+    import {{ app }} from './app'
+    test('menu', async ({{ page }}) => {{
+      const ui = app(page)
+      {step}
+      await page.getByTestId('later').click()
+    }})
+    """)
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        sync_repos(conn, cfg.repos)
+        pages = conn.execute("SELECT route_pattern,page_id FROM pages ORDER BY 1").fetchall()
+        assert [route for route, page in pages if existing_tests(conn, page)[0]] == routes
+        assert not conn.execute("SELECT 1 FROM locator_cache WHERE intent='later'").fetchone()
+
+
+def test_link_target_change_moves_an_unchanged_test(tmp_path: Path) -> None:
+    cfg = workspace(tmp_path)
+    menu = tmp_path / "web/Menu.tsx"
+    (tmp_path / "specs/app.ts").write_text(MENU_HELPERS)
+    (tmp_path / "specs/main.spec.ts").write_text(
+        "import { app } from './app'\ntest('menu', async ({page}) => { await app(page).open('Billing') })"
+    )
+    with closing(db.connect(tmp_path / "state.db")) as conn:
+        for route in ("/orders", "/invoices"):
+            menu.write_text(f"export const Menu = () => <NavLink to='{route}'>Billing</NavLink>")
+            sync_repos(conn, cfg.repos)
+            pages = conn.execute("SELECT route_pattern,page_id FROM pages").fetchall()
+            assert [path for path, page in pages if existing_tests(conn, page)[0]] == [route]

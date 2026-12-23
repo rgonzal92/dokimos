@@ -220,6 +220,7 @@ class _Extractor:
                     self.reference(ctx.owner, match[0])
                 _fields.jsx_rules(ctx.owner, node, name)
                 self.controls.add(ctx.owner, node, name)
+                _controls.name_pages(ctx.owner, node, name)
         target = self.imports.get(name, name)
         if name:
             ctx = ctx._replace(binding=behavior.identifier(target.rpartition("#")[-1]))

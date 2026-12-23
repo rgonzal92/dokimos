@@ -6,6 +6,7 @@ from dokimos.store.codemap_store._base import MapChanged as MapChanged
 from dokimos.store.codemap_store._base import MapRefreshRequired as MapRefreshRequired
 from dokimos.store.codemap_store._base import api_callers as api_callers
 from dokimos.store.codemap_store._base import api_label as api_label
+from dokimos.store.codemap_store._batch import LINK_LABEL as LINK_LABEL
 from dokimos.store.codemap_store._batch import FileExtract as FileExtract
 from dokimos.store.codemap_store._batch import FileStat as FileStat
 from dokimos.store.codemap_store._batch import GitHistory as GitHistory

@@ -39,3 +39,9 @@ Store a short redacted summary of each linked test's assertions beside its
 declaration, and show it with Existing Tests. It covers matcher calls that
 always run, including those in `test.step` blocks. A summary helps choose
 which test to read. It is still a lead, so a citation needs the current file.
+
+A page object method can open a Page by clicking a link instead of loading an
+address. Link the test to that Page when the method always clicks one link and
+source links with that exact text all open the same mapped Page. Without a
+source link, use the only mapped Page with that text as its `h1`. Any other
+label links nothing. Controls used after such a click stay unlinked.
