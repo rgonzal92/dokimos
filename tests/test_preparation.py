@@ -15,6 +15,7 @@ from test_browser_session import Harness, ref
 from test_browser_session import browser as browser
 from test_report import record, start
 from test_shared_browser import _NO_START, attached_owner
+from test_shared_browser import _close_shared_browser as _close_shared_browser
 
 LIVE = dict(
     route="/items/:id",
@@ -293,7 +294,7 @@ async def test_separate_approved_cleanup_when_outside_standing(
     assert await browser.page.title() == "SR"
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_shared_owner_has_no_standing_approval(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
