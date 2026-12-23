@@ -188,7 +188,7 @@ def _suggestion(case: PlannedCase) -> str:
 def _questions(cases: Iterable[PlannedCase]) -> Iterator[str]:
     for case in cases:
         if case.intent == "UNCONFIRMED":
-            yield f"{case.id}: What is the goal of this case?"
+            yield f"{case.id}: What is the goal of this case? CHECK BEHAVIOR, REPRODUCE, or VERIFY FIX."
         if case.status == "UNCONFIRMED":
             yield f"{case.id}: Is this the expected result? {_suggestion(case)}"
 
