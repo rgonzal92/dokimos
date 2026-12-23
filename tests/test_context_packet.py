@@ -2097,6 +2097,23 @@ def test_saved_page_without_declaration_agrees_across_ticket_context_and_trace(
         assert "Saved evidence: browser visit, saved Finding, Intent Locator." in response
 
 
+def test_trace_keeps_the_saved_page_gap_when_an_http_endpoint_matches(tmp_path: Path) -> None:
+    workspace(tmp_path)
+    command(tmp_path, "map", "sync")
+    route = "/api/status"
+    endpoint = command(tmp_path, "trace", route)
+    assert "Saved HTTP actions" in endpoint and "GET /api/status" in endpoint
+    assert "Saved Page without a source root" not in endpoint
+
+    with closing(db.connect(tmp_path / ".dokimos/state.db")) as conn:
+        navigation.locate(conn, f"https://app.example.test{route}")
+    saved = command(tmp_path, "trace", route)
+    assert "GET /api/status" in saved
+    assert "saved route (no source declaration)" in saved
+    assert f"Gap: {route}. Saved Page without a source root. Effects unknown." in saved
+    assert "Saved evidence: browser visit." in saved
+
+
 @pytest.mark.parametrize("excluded", [False, True])
 def test_saved_page_gap_explains_test_and_excluded_alias(tmp_path: Path, excluded: bool) -> None:
     from dokimos.core.models import MapQuery

@@ -27,7 +27,7 @@ def saved_page_gap(conn: sqlite3.Connection, route: str, page_id: int) -> str:
     labels = ("Playwright test", "browser visit", "saved Finding", "Intent Locator")
     evidence = ", ".join(label for label, present in zip(labels, saved, strict=True) if present)
     suffix = f" Saved evidence: {evidence}." if evidence else ""
-    return f"Gap: {shown(route)}. Saved Page without a source root. Effects unknown.{suffix}"
+    return f"{shown(route)}. Saved Page without a source root. Effects unknown.{suffix}"
 
 
 def _literal_routes(

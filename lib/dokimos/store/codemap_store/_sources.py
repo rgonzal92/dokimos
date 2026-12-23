@@ -36,15 +36,20 @@ def aliases(conn: sqlite3.Connection, include_targets: bool = False) -> list[tup
 
 def excluded_alias_followup(conn: sqlite3.Connection, cfg: WorkspaceConfig) -> str:
     """Point to configured sources with excluded alias targets without exposing paths."""
-    try:
-        excluded = {repo for repo, _, reason, _ in aliases(conn) if reason == "target excluded"}
-    except (msgspec.DecodeError, RecursionError):
+    sql = """WITH excluded AS (
+                 SELECT json_extract(a.value,'$[0]') AS repo
+                 FROM meta, json_each(CASE WHEN json_valid(meta.value) THEN meta.value ELSE '[]' END) a
+                 WHERE meta.key='source:aliases'
+                   AND CASE WHEN a.type='array' THEN json_extract(a.value,'$[2]') END='target excluded'
+             )
+             SELECT min(s.key)+1, count(*) FROM json_each(?) s
+             WHERE s.value IN (SELECT repo FROM excluded)"""
+    first, count = conn.execute(
+        sql, (msgspec.json.encode([repo.id for repo in cfg.repos]).decode(),)
+    ).fetchone()
+    if not count:
         return ""
-    sources = [n for n, repo in enumerate(cfg.repos, 1) if repo.id in excluded]
-    if not sources:
-        return ""
-    first = sources[0]
-    extra = f" ({len(sources) - 1} other sources affected)" if len(sources) > 1 else ""
+    extra = f" ({count - 1} other sources affected)" if count > 1 else ""
     return (
         f"Note: Alias targets excluded in Source {first}{extra}. "
         f'Check map unresolved --source {first} --files --reason "target excluded".'
