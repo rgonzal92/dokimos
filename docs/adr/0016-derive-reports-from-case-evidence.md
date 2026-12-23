@@ -267,3 +267,22 @@ Attempts, Preparation, verified visits or other stopped batches, and never
 clear incomplete requests or another kind. A user review without `reference`
 remains an acknowledgement. Earlier versions refused this form, so no older
 report changes its result.
+
+## Amendment on entries recorded together (2026-12-23)
+
+One report command can now record a decision with its first batch, or several
+independent reviews. Dokimos holds the run's write lock, checks each entry as
+if the ones before it were saved, then saves all of them or none. A pair makes
+one live check of its approved source (ADR-0015). A decision recorded alone
+still becomes a Gap when that check fails. In a pair the refusal saves neither
+entry and issues no batch ID. Assessment still checks the source again.
+
+A group is one journal line, `[run,[entry,entry]]`, in place of `[run,entry]`.
+Two lines could be cut between them by a crash and leave a decision that looks
+complete. One cut line is an unfinished entry, which already stops the run. Each
+entry keeps its own number in the report, so entry numbers and line numbers can
+differ. Batch IDs stay single-use, and every replay rule applies unchanged.
+A correction cites an earlier entry by number, so it is always recorded alone.
+
+Single entries keep their exact bytes, and older journals read as before. An
+older Dokimos refuses a journal that holds a group instead of misreading it.

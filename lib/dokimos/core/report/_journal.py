@@ -3,7 +3,7 @@
 import fcntl
 import os
 import stat
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import BinaryIO, cast
@@ -37,10 +37,11 @@ from dokimos.core.report._events import (
     Rollout,
     Start,
 )
+from dokimos.core.report._input import numbered
 from dokimos.core.report._preparation import authorize, check_history, settings_current
 from dokimos.core.report._render import render
 from dokimos.core.report._state import RunState, attempt_of
-from dokimos.core.report._validation import RunReducer, check_id
+from dokimos.core.report._validation import RunReducer, Transition, check_id
 from dokimos.core.sanitize import mask
 
 ACTIVE = ".active-"
@@ -101,10 +102,11 @@ def _opened(run: str, env: ReportEnv, *, create: bool = False, write: bool = Fal
 def _step(run: str, reducer: RunReducer, raw: bytes) -> None:
     """Saved text is masked when shown, so a mask that widens later does not lock an older journal."""
     try:
-        _, saved = msgspec.json.decode(raw, type=tuple[str, Event])
-        if raw != msgspec.json.encode((run, saved)) + b"\n":
+        _, saved = msgspec.json.decode(raw, type=tuple[str, Event | list[Event]])
+        if raw != msgspec.json.encode((run, saved)) + b"\n" or saved == []:
             raise ValueError
-        reducer.step(saved)
+        for event in saved if isinstance(saved, list) else [saved]:
+            reducer.step(event)
     except ValueError:
         entry = len(reducer.state.events) + 1
         raise SettingsError(
@@ -132,18 +134,20 @@ def read_run(run: str, env: ReportEnv) -> tuple[RunState, bool]:
     return reducer.state, interrupted
 
 
-def _encode(run: str, event: Event) -> bytes:
-    data = msgspec.json.encode((run, event))
+def _encode(run: str, *events: Event) -> bytes:
+    """Entries recorded together share one line, so a torn write can never leave only some of them."""
+    data = msgspec.json.encode((run, events if len(events) > 1 else events[0]))
     text = data.decode()
     if len(data) > LIMIT:
         raise SettingsError(f"Shorten the report record to fit {LIMIT} bytes including the run ID.")
     if mask(text) != text:
-        label = str(event.__struct_config__.tag)
-        for field in msgspec.structs.fields(event):
-            value = msgspec.json.encode(getattr(event, field.name)).decode()
-            if mask(value) != value:
-                label += "." + field.name
-                break
+        private = (
+            f"{event.__struct_config__.tag}.{field.name}"
+            for event in events
+            for field in msgspec.structs.fields(event)
+            if mask(value := msgspec.json.encode(getattr(event, field.name)).decode()) != value
+        )
+        label = next(private, events[0].__struct_config__.tag)
         raise SettingsError(f"Remove sensitive text or control characters from {label}.")
     return data + b"\n"
 
@@ -262,23 +266,38 @@ class RunSession:
 
     def append[E: Event](self, event: E) -> E:
         """Save the entry with the fields Dokimos adds, and return it as saved."""
+        transition = self._check(self._reducer, event)
+        self._save([transition])
+        return cast(E, transition.event)
+
+    def append_group(self, events: Sequence[Event]) -> None:
+        """Save every entry or none. Each is checked as if the ones before it were saved."""
+        trial, accepted = self._reducer.fork(), list[Transition]()
+        for position, event in enumerate(events, 1):
+            with numbered(position):
+                accepted.append(self._check(trial, event))
+            trial.commit(accepted[-1])
+        self._save(accepted)
+
+    def _check(self, reducer: RunReducer, event: Event) -> Transition:
         if self._unsaved:
             raise OSError("An earlier entry may be incomplete.")
-        self._reducer.prepare(event)
-        saved = cast(E, _admit(self.run, self.state, event, self._env))
-        transition = self._reducer.prepare(saved)
-        data = _encode(self.run, saved)
-        reserve = LIMIT + 1 if isinstance(saved, Began) else 0
+        reducer.prepare(event)
+        return reducer.prepare(_admit(self.run, reducer.state, event, self._env))
+
+    def _save(self, accepted: Sequence[Transition]) -> None:
+        data = _encode(self.run, *(entry.event for entry in accepted))
+        reserve = LIMIT + 1 if isinstance(accepted[-1].event, Began) else 0
         if os.fstat(self._fd).st_size + len(data) + reserve > MAX_RUN:
             raise SettingsError("Run journal full. Stop and preserve existing evidence. Never replay.")
         self._unsaved = True
         if os.write(self._fd, data) != len(data):
             raise OSError
         os.fsync(self._fd)
+        for entry in accepted:
+            self._reducer.commit(entry)
         self._unsaved = False
-        self._reducer.commit(transition)
         self.appended = True
-        return saved
 
 
 @contextmanager
@@ -360,6 +379,35 @@ def record_event(
         else:
             session.append(event)
     return RecordResult(event.batch if isinstance(event, Batch) else "")
+
+
+def record_group(
+    run: str,
+    events: Sequence[Input],
+    *,
+    authority: ExpectationAuthority = UNAVAILABLE_AUTHORITY,
+    env: ReportEnv = DEFAULT_ENV,
+) -> RecordResult:
+    """Record a decision with its first batch, or several reviews, all or none (ADR-0016)."""
+    match [_supply(run, event, env) for event in events]:
+        case [Decision() as decision, Batch() as batch]:
+            with journal(run, env) as session:
+                batch = authority.check_pair(session.state, decision, batch, env)
+                with _active(run, env):
+                    session.append_group([decision, batch])
+            return RecordResult(batch.batch)
+        case [_, _, *_] as reviews if all(
+            isinstance(e, Review) and e.source != "correction" for e in reviews
+        ):
+            with journal(run, env) as session:
+                for position, review in enumerate(reviews, 1):
+                    with numbered(position):
+                        authority.check(session.state, review, env)
+                session.append_group(reviews)
+            return RecordResult()
+    raise SettingsError(
+        "Group only one decision with its first batch, or several reviews without a correction."
+    )
 
 
 def read_report(run: str, *, env: ReportEnv = DEFAULT_ENV) -> ReportView:

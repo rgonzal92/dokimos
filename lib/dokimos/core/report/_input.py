@@ -3,6 +3,7 @@
 import json
 import re
 from collections.abc import Iterator
+from contextlib import contextmanager
 from functools import cache
 from types import NoneType, UnionType
 from typing import Literal, TypeAliasType, Union, get_args, get_origin
@@ -168,16 +169,20 @@ def _invalid(data: object, error: msgspec.ValidationError) -> SettingsError:
     return SettingsError(f"Invalid {label}. Supply {_expected(model)}.")
 
 
-def decode_record(record: str) -> Input | Plan:
+def _load(record: str) -> object:
     if len(record.encode()) > LIMIT:
         raise SettingsError(f"Shorten --record to at most {LIMIT} bytes.")
     try:
-        data = json.loads(record, object_pairs_hook=fields)
-        event: Input | Plan | Checks = msgspec.convert(data, type=Input | Plan | Checks)
+        return json.loads(record, object_pairs_hook=fields)
     except json.JSONDecodeError as exc:
         raise SettingsError(
             f"Invalid --record JSON at line {exc.lineno}, column {exc.colno}. Supply one JSON object."
         ) from None
+
+
+def _event(data: object) -> Input | Plan:
+    try:
+        event: Input | Plan | Checks = msgspec.convert(data, type=Input | Plan | Checks)
     except msgspec.ValidationError as exc:
         raise _invalid(data, exc) from None
     if isinstance(event, Checks):
@@ -187,3 +192,30 @@ def decode_record(record: str) -> Input | Plan:
     if isinstance(event, Decision) and event.offset:
         raise SettingsError("Omit decision.offset. Dokimos records follow-up attempts.")
     return event
+
+
+def decode_record(record: str) -> Input | Plan:
+    return _event(_load(record))
+
+
+@contextmanager
+def numbered(position: int) -> Iterator[None]:
+    """Say which entry of a group was refused."""
+    try:
+        yield
+    except SettingsError as exc:
+        raise SettingsError(f"Entry {position}. {exc}") from None
+
+
+def decode_group(record: str) -> list[Input]:
+    data = _load(record)
+    if not isinstance(data, list):
+        raise SettingsError("Invalid --record. Use one JSON array of records.")
+    events: list[Input] = []
+    for position, item in enumerate(data, 1):
+        with numbered(position):
+            event = _event(item)
+            if isinstance(event, Plan):
+                raise SettingsError("Preview a plan alone.")
+            events.append(event)
+    return events

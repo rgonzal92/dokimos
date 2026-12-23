@@ -273,6 +273,13 @@ class RunReducer:
             validate_case(self.state, event)
         return Transition(event, len(self.state.events) + 1)
 
+    def fork(self) -> "RunReducer":
+        """The same run apart, so entries that belong together can be checked before any is saved."""
+        twin = RunReducer()
+        for event in self.state.events:
+            twin.state.apply(event)
+        return twin
+
     def commit(self, transition: Transition) -> None:
         if transition.entry != len(self.state.events) + 1:
             raise ValueError

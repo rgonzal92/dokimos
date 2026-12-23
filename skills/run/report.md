@@ -4,12 +4,16 @@ Read each applicable guide once per unchanged run. If unavailable, stop dependen
 
 After the Info-only Check, plan the full scope and start the record before browser access.
 Use one fresh RUN (1–64 ASCII letters, digits, dot, dash or underscore, starting with a letter or digit).
-Use actual paths, one record per shell call. Never chain writes. Only correct a confirmed pre-dispatch refusal. If a write may have run, inspect the journal and stop on doubt. Append redacted JSON with
+Use actual paths, one record or one group per shell call. Never chain writes. Only correct a confirmed pre-dispatch refusal. If a write may have run, inspect the journal and stop on doubt. Append redacted JSON with
 
 `"${CLAUDE_PLUGIN_ROOT}/scripts/dokimos" "${CLAUDE_PLUGIN_DATA}" "${CLAUDE_PROJECT_DIR}" report RUN --record '<JSON>'`
 
+A group is one JSON array. Dokimos checks every entry first and saves all or
+none. Two groups exist, a decision with its first batch and several reviews
+without a correction.
+
 Use JSON escape `\u0027` for apostrophes. Never include secrets, personal data,
-field values or raw traffic. Keep each entry under 64 KiB and the run under 4 MiB. Stop immediately on
+field values or raw traffic. Keep each entry or group under 64 KiB and the run under 4 MiB. Stop immediately on
 write failure. Never edit the record directly.
 
 For protected cases, designated numeric record visits or independent checks on one row, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/protected.md` before start. Require live markers. Shortcuts also require a visible deployment revision.
@@ -185,6 +189,11 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
 
    Request one batch immediately before **each** browser_act. Use the verified
    application revision and stable redacted alias, both with RUN's limits.
+   When the decision and the exact first steps are ready together, record both
+   in one group for the same case and Attempt. It prints the batch ID. Request
+   later batches alone. If a group is refused, neither entry exists, so correct
+   it under the same Attempt number. When a rule source is refused, record the
+   decision alone to keep its Gap.
    Copy the exact single-use ID into top-level `run_id`. Never use RUN,
    invent an ID or reuse one. Check every target and scope before sending.
    If any uses a short Ref or frame token, put `snapshot_id` beside `run_id`
@@ -206,6 +215,10 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
 
 ```json
 {"kind":"batch","case":"C1","attempt":1,"revision":"abc","revision_source":"user","record":"item1"}
+```
+
+```json
+[{"kind":"decision","case":"C1","attempt":2,"rule":"Current","note":"Viewer verified. Read-only access allowed.","expected":"Submit visible","source":"User this run, item form","authorized":true,"verified":true},{"kind":"batch","case":"C1","attempt":2,"revision":"abc","revision_source":"user","record":"item1"}]
 ```
 
    Open a verified route in one batch that waits for the expected Agency
@@ -360,7 +373,8 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
 5. Revisit every opening gap and question. Preserve unresolved scope,
    coverage and conflicting evidence. An observed role cannot supply a
    required role or permission. A displayed setting cannot establish its source.
-   Resolve one exact opening item at a time. Example for a current user answer
+   Resolve one exact opening item per review. Record independent answers
+   together as one group. Example for a current user answer
    `{"kind":"review","item":"q1","source":"user","reference":"Use Dispatcher","resolved":["Which role?"],"evidence":"User confirmed the required role"}`.
    Verify the quote in this conversation. The journal cannot authenticate it.
    For `rule` use the bound case's current approved source and exact expected

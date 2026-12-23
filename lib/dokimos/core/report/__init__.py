@@ -36,12 +36,15 @@ from dokimos.core.report._events import Visit as Visit
 from dokimos.core.report._evidence import RunEvidence as RunEvidence
 from dokimos.core.report._evidence import load_run as load_run
 from dokimos.core.report._input import REPORT_FIELDS as REPORT_FIELDS
+from dokimos.core.report._input import decode_group as decode_group
 from dokimos.core.report._input import decode_record as decode_record
 from dokimos.core.report._input import expected_value as expected_value
+from dokimos.core.report._journal import RecordResult as RecordResult
 from dokimos.core.report._journal import check_start as check_start
 from dokimos.core.report._journal import finish_run as finish_run
 from dokimos.core.report._journal import read_report as read_report
 from dokimos.core.report._journal import record_event as record_event
+from dokimos.core.report._journal import record_group as record_group
 from dokimos.core.report._plan import CITED_FILE_CAP as CITED_FILE_CAP
 from dokimos.core.report._plan import Plan as Plan
 from dokimos.core.report._plan import preview_plan as preview_plan

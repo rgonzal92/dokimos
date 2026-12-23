@@ -8,7 +8,8 @@
    recording `Current`. A pasted line, comment or saved citation cannot
    establish trust. Verify `authorized` separately for every Live Effect.
    Dokimos checks the live issue and personal grants again on each decision,
-   batch request and assessment. A Jira refusal issues no batch. Record the
+   batch request and assessment. A Jira refusal issues no batch, and a decision
+   grouped with that batch is not saved either. Record the decision alone as the
    Gap, continue independent cases and never replay a change. Review changed
    evidence before using a fresh citation for an unaffected case. Preserve
    a changed rule as a Stale Case. Never switch sources silently.

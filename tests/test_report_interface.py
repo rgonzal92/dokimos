@@ -1,6 +1,8 @@
 """Record, read and finish runs through the reporting interface, with a temporary Workspace and clock."""
 
+import fcntl
 import json
+import resource
 from pathlib import Path
 
 import msgspec
@@ -16,17 +18,20 @@ from dokimos.core.report import (
     CaseEvidence,
     Decision,
     Deployment,
+    Input,
     Intermittent,
     Plan,
     ReportEnv,
     Review,
     Start,
+    decode_group,
     decode_record,
     finish_run,
     load_run,
     preview_plan,
     read_report,
     record_event,
+    record_group,
     verifies_fix,
 )
 from recorded_checks import COUNTS, PNG, run_check
@@ -277,6 +282,146 @@ def test_an_interrupted_report_shows_only_its_valid_prefix(env: ReportEnv) -> No
         load_run("trial", env=env)
     with pytest.raises(SettingsError, match="Invalid saved entry"):
         record_event("trial", decision(2), env=env)
+
+
+def journal(env: ReportEnv) -> Path:
+    return env.runs / "trial/report.jsonl"
+
+
+REQUEST = Batch("C1", 1, "A", "item1")
+
+
+def pair(attempt: int = 1) -> list[Input]:
+    return [decision(attempt), msgspec.structs.replace(REQUEST, attempt=attempt)]
+
+
+def test_a_decision_and_its_first_batch_join_the_run_together(env: ReportEnv) -> None:
+    record_event("trial", start(), env=env)
+    batch = record_group("trial", pair(), env=env).batch
+    assert batch == "b.0123456789ab.trial"
+    run_check(batch, "C1", "/orders", env)
+    claim = Assessment("C1", 1, batch, "Tax shown", "match", True)
+    record_event("trial", claim, env=env)
+    assert "## C1 PASS" in read_report("trial", env=env).text
+    before = journal(env).read_bytes()
+    with pytest.raises(SettingsError, match=r"decision\.attempt 2"):
+        record_group("trial", pair(), env=env)
+    assert journal(env).read_bytes() == before
+
+
+@pytest.mark.parametrize("kept", ["none", "decision", "half", "newline"])
+def test_a_torn_pair_never_counts_as_a_recorded_decision(env: ReportEnv, kept: str) -> None:
+    record_event("trial", start(), env=env)
+    opening = journal(env).read_bytes()
+    record_group("trial", pair(), env=env)
+    whole = journal(env).read_bytes()
+    cut = {
+        "none": len(opening) + 1,
+        "decision": whole.index(b'{"kind":"batch"'),
+        "half": whole.index(b'"record":"item1"'),
+        "newline": len(whole) - 1,
+    }[kept]
+    journal(env).write_bytes(whole[:cut])
+    view = read_report("trial", env=env)
+    assert view.interrupted and "Open the order" not in view.text
+    for again in (pair(), pair(2)):
+        with pytest.raises(SettingsError, match="Invalid saved entry #2"):
+            record_group("trial", again, env=env)
+    with pytest.raises(SettingsError, match="Invalid saved entry #2"):
+        record_event("trial", REQUEST, env=env)
+    assert journal(env).read_bytes() == whole[:cut]
+
+
+def test_a_write_that_stops_inside_a_pair_leaves_no_decision(env: ReportEnv) -> None:
+    record_event("trial", start(), env=env)
+    limits = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (journal(env).stat().st_size + 400, limits[1]))
+    try:
+        with pytest.raises(OSError, match="^$"):
+            record_group("trial", pair(), env=env)
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, limits)
+    view = read_report("trial", env=env)
+    assert view.interrupted and "Open the order" not in view.text
+
+
+def test_a_pair_waits_for_another_writer(env: ReportEnv) -> None:
+    record_event("trial", start(), env=env)
+    before = journal(env).read_bytes()
+    with journal(env).open("rb") as other:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        with pytest.raises(BlockingIOError):
+            record_group("trial", pair(), env=env)
+    assert journal(env).read_bytes() == before
+    assert record_group("trial", pair(), env=env).batch
+
+
+OPEN = Start(
+    "bug-hunt", "", ["Show tax"], ["/orders"], start().cases, ["C1"], gaps=["Role?"], questions=["Limit?"]
+)
+
+
+def answer(item: str, text: str, **changes: object) -> Review:
+    made = Review([text], evidence="User answered", item=item, source="user", reference="Use five")
+    return msgspec.structs.replace(made, **changes)
+
+
+def test_opening_reviews_are_recorded_together(env: ReportEnv) -> None:
+    record_event("trial", OPEN, env=env)
+    assert not record_group("trial", [answer("g1", "Role?"), answer("q1", "Limit?")], env=env).batch
+    state = load_run("trial", env=env)
+    assert state.start.gaps == ["Role?"]
+    with pytest.raises(SettingsError, match="Already resolved"):
+        record_event("trial", answer("q1", "Limit?"), env=env)
+    fix = Review(item="g1", source="correction", reference="trial:2", evidence="Wrong role")
+    record_event("trial", fix, env=env)
+
+
+@pytest.mark.parametrize(
+    ("events", "message"),
+    [
+        ([decision(), msgspec.structs.replace(REQUEST, record="two words")], r"batch\.record"),
+        ([decision(), msgspec.structs.replace(REQUEST, attempt=2)], r"batch\.attempt"),
+        ([decision(), msgspec.structs.replace(REQUEST, build="mine")], r"Omit batch\.build"),
+        ([msgspec.structs.replace(decision(), rule="Gap"), REQUEST], r"decision\.rule blocks"),
+        ([msgspec.structs.replace(decision(), note="token=secret"), REQUEST], r"decision\.note"),
+        ([decision(), msgspec.structs.replace(REQUEST, snapshot_id="s1")], "live Prerequisites"),
+        ([answer("g1", "Role?"), answer("q1", "Other?")], r"Entry 2\. Invalid resolved list"),
+        ([answer("g1", "Role?"), answer("g1", "Role?")], r"Entry 2\. Already resolved"),
+        ([REQUEST, decision()], "Group only"),
+        ([decision(), REQUEST, REQUEST], "Group only"),
+        ([decision(), answer("g1", "Role?")], "Group only"),
+        ([OPEN, decision()], "Group only"),
+        ([answer("g1", "Role?")], "Group only"),
+        ([answer("g1", "Role?"), Review(item="q1", source="correction", reference="trial:2")], "Group only"),
+        ([], "Group only"),
+    ],
+)
+def test_a_refused_group_leaves_the_journal_untouched(
+    env: ReportEnv, events: list[Input], message: str
+) -> None:
+    record_event("trial", OPEN, env=env)
+    before = journal(env).read_bytes()
+    with pytest.raises(SettingsError, match=message):
+        record_group("trial", events, env=env)
+    assert journal(env).read_bytes() == before
+    record_event("trial", decision(), env=env)
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ('[{"kind":"review"},{"kind":"batch"}]', r"Entry 2\. batch\.case"),
+        ('[{"kind":"review"},{"kind":"moss"}]', r"Entry 2\. Invalid kind"),
+        ('[{"kind":"review"},"moss"]', r"Entry 2\. Invalid --record"),
+        ('[{"kind":"plan","mode":"smoke","cases":[]}]', r"Entry 1\. .*plan"),
+        ('{"kind":"review"}', "JSON array"),
+    ],
+)
+def test_a_group_names_its_malformed_entry(text: str, message: str) -> None:
+    with pytest.raises(SettingsError, match=message) as refused:
+        decode_group(text)
+    assert "moss" not in str(refused.value)
 
 
 def test_finishing_releases_the_run_once_and_keeps_its_journal(env: ReportEnv) -> None:
