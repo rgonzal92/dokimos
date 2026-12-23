@@ -2,7 +2,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "^Read$|Bash|Edit|Write|MultiEdit|NotebookEdit|mcp__.*[Jj][Ii][Rr][Aa].*|mcp__.*[Aa]tlassian.*|mcp__plugin_dokimos_dokimos__.*",
+        "matcher": "^Read$|^Grep$|^Glob$|Bash|Edit|Write|MultiEdit|NotebookEdit|mcp__.*[Jj][Ii][Rr][Aa].*|mcp__.*[Aa]tlassian.*|mcp__plugin_dokimos_dokimos__.*",
         "hooks": [
           {
             "type": "command",

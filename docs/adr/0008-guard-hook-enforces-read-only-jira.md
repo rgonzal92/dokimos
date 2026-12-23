@@ -142,3 +142,20 @@ read-only deployments and releases API paths receive no restriction from
 the Guard. Other read-shaped glab commands prompt. The Guard remains a
 safety net for shell tools. Dokimos obtains versions through the fixed GET
 client described in [ADR-0019](0019-read-gitlab-versions-at-run-start.md).
+
+## Amendment on shipped plugin source inspection
+
+After Tiers 1 and 2, the Guard can allow direct regular-file reads under
+`lib/`, `hooks/`, `skills/`, `docs/`, and `scripts/`, plus
+`GLOSSARY.md` and `.claude-plugin/plugin.json`. The hook's own location
+sets the plugin root. Two known public names, `lib/dokimos/core/report/_env.py`
+and `scripts/check-env`, remain readable even though their names contain
+`env`. The existing configured source Read rules still apply outside it.
+
+Grep can search a verified file or directory. Glob requires a verified
+directory and a relative pattern. The Guard scans a bounded directory tree
+before allowing either recursive search. It leaves the permission decision
+to Claude Code if the path or its search tree contains links, private names,
+special files or hidden paths, or if the tree exceeds the scan bound.
+Non-plugin searches receive no decision. These are preflight checks, so
+they share the existing limit on paths changed between check and use.

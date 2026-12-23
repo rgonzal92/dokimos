@@ -41,10 +41,18 @@ def test_scope() -> None:
         "mcp__plugin_dokimos_dokimos__browser_act",
         "mcp__plugin_dokimos_dokimos__browser_reset",
         "Read",
+        "Grep",
+        "Glob",
     ):
         assert re.search(rule["matcher"], tool), tool
     # Read must match exactly, or every other reading tool would start the Guard.
-    for tool in ("mcp__other__write", "mcp__docs__Read", "ReadMcpResource", "Grep", "Glob"):
+    for tool in (
+        "mcp__other__write",
+        "mcp__docs__Read",
+        "ReadMcpResource",
+        "mcp__example__Grep",
+        "GlobFiles",
+    ):
         assert not re.search(rule["matcher"], tool), tool
     assert rule["hooks"] == [
         {
@@ -668,7 +676,12 @@ PLUGIN = HOOKS.parent
         (PLUGIN / "docs/adr/0008-guard-hook-enforces-read-only-jira.md", "allow"),
         (PLUGIN / "docs/knowledge.md", "allow"),
         (PLUGIN / "README.md", ""),
-        (PLUGIN / "hooks/guard.py", ""),
+        (PLUGIN / "hooks/guard.py", "allow"),
+        (PLUGIN / "lib/dokimos/__init__.py", "allow"),
+        (PLUGIN / "GLOSSARY.md", "allow"),
+        (PLUGIN / ".claude-plugin/plugin.json", "allow"),
+        (PLUGIN / ".claude-plugin", ""),
+        (PLUGIN / ".git", ""),
         (PLUGIN / "skills/run", ""),
         (PLUGIN / "skills/run/gone.md", ""),
         (f"{PLUGIN}/skills/../README.md", ""),
@@ -681,7 +694,7 @@ PLUGIN = HOOKS.parent
         ("~/skills/run/SKILL.md", ""),
     ],
 )
-def test_only_plugin_guides_are_readable(
+def test_only_shipped_plugin_paths_are_readable(
     path: object,
     expected: str,
     tmp_path: Path,
@@ -718,6 +731,50 @@ def test_plugin_guides_stay_readable_through_a_linked_plugin_folder(tmp_path: Pa
     assert b'"allow"' in ask(tmp_path / "plugin/skills/run/SKILL.md")
     assert not ask(tmp_path / "plugin/skills/run/linked.md")
     assert not ask(tmp_path / "plugin/docs/.private.md")
+
+
+@pytest.mark.parametrize("tool", ["Grep", "Glob"])
+def test_plugin_search_stays_inside_verified_paths(tool: str, tmp_path: Path) -> None:
+    plugin = tmp_path / "plugin"
+    shutil.copytree(HOOKS, plugin / "hooks", ignore=shutil.ignore_patterns("__pycache__"))
+    folder = put(plugin / "docs/adr/guide.md").parent
+    outside = put(tmp_path / "workspace/file.md")
+
+    def decision(path: Path | str, pattern: str = "*.md", **extra: str) -> bytes:
+        args = dict(path=str(path), pattern=pattern, **extra)
+        event = dict(tool_name=tool, tool_input=args)
+        result = subprocess.run(  # noqa: S603 - only the copied hook runs
+            [sys.executable, "-IS", plugin / "hooks/guard.py"],
+            cwd=tmp_path,
+            input=msgspec.json.encode(event),
+            capture_output=True,
+            check=True,
+            timeout=5,
+        )
+        assert not result.stderr
+        return result.stdout
+
+    assert b'"allow"' in decision(folder)
+    assert not decision(outside.parent)
+    assert not decision(str(folder) + "/../adr")
+    assert not decision(plugin / ".git")
+    assert not decision(plugin / ".dokimos")
+    assert not decision(Path.home())
+    assert not decision(folder, cwd=str(outside.parent))
+    if tool == "Glob":
+        assert not decision(folder, "../*.md")
+    else:
+        assert b'"allow"' in decision(folder / "guide.md", "target")
+        assert not decision(folder, "target", glob="../*.md")
+    unsafe = folder / "other.md"
+    unsafe.symlink_to(outside)
+    assert not decision(folder)
+    unsafe.unlink()
+    unsafe.hardlink_to(outside)
+    assert not decision(folder)
+    unsafe.unlink()
+    put(folder / "clientKey.md")
+    assert not decision(folder)
 
 
 @pytest.mark.parametrize(

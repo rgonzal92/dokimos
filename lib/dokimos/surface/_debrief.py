@@ -8,6 +8,7 @@ The plugin's own source is public, so a line equal to a whole shipped line is ac
 and changed lines get the usual checks.
 """
 
+import os
 import re
 from contextlib import suppress
 from functools import lru_cache
@@ -27,11 +28,12 @@ _FILES = frozenset(
         "jira.allow",
         "knowledge.allow",
         "report.jsonl",
+        "GLOSSARY.md",
         "tsconfig.json",
         "jsconfig.json",
     )
 )
-_SOURCE_FOLDERS = ("lib", "hooks", "skills", "scripts", ".claude-plugin")
+_SOURCE_FOLDERS = ("lib", "hooks", "skills", "scripts", "docs")
 _SOURCE_TYPES = frozenset(("", ".json", ".md", ".py", ".sh", ".sql", ".toml"))
 _SOURCE_LIMIT = 1_000_000
 _PHRASES = ("Component-to-Backend", "parameter-compatible", "--paste @file")
@@ -45,6 +47,19 @@ _LINE_NUMBER = re.compile(r"\A\d{1,5}(?::|\s)\s*")
 _BUILD = re.compile(
     _BEFORE + r"((?:Dokimos |version=)[0-9]{1,4}(?:\.[0-9]{1,4}){2} )"
     r"(?:build=[0-9a-f]{64}|commit=[0-9a-f]{40})" + _AFTER
+)
+_AUDIT_NAME = re.compile(
+    r'"(?:schema_placeholders|pages\.last_tested_ms|row_list_locators|source_seeded_locators'
+    r"|browser_verified_locators|verified_fixed_findings|jira_acceptance_criteria_field|console\.allow"
+    r"|jira\.allow|settle_timeout_seconds|wait_timeout_seconds|frame_load_incomplete|incomplete_requests"
+    r"|incomplete_unsupported_content|incomplete_unreadable_json|incomplete_unexpected_shape|"
+    r'unassigned_console|unassigned_graphql)(?="\s*:)'
+)
+_AUDIT_VALUES = re.compile(
+    r'"version"\s*:\s*"[0-9]{1,4}(?:\.[0-9]{1,4}){2}"\s*,\s*'
+    r'"build"\s*:\s*"[0-9a-f]{64}"(?=[,}])|'
+    r'"last_synced_ms"\s*:\s*1[0-9]{12}(?=[,}])|'
+    r"\bpages\.last_tested_ms=unbuilt\b"
 )
 _FIELD = r"[a-z_]+\.[a-z_]+"
 _ERROR = re.compile(
@@ -64,18 +79,23 @@ type Inventory = tuple[tuple[Path, int, int, int, int], ...]
 
 
 def _inventory() -> Inventory:
-    files = []
+    paths = [PLUGIN_ROOT / "GLOSSARY.md", PLUGIN_ROOT / ".claude-plugin/plugin.json"]
     for folder in _SOURCE_FOLDERS:
         root = PLUGIN_ROOT / folder
-        if root.is_symlink():
-            continue
-        for directory, names in source_walk(root):
-            for name in names:
-                path = directory / name
-                if path.suffix in _SOURCE_TYPES:
-                    with suppress(OSError):
-                        info = path.lstat()
-                        files.append((path, info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns))
+        if not root.is_symlink():
+            paths.extend(
+                directory / name
+                for directory, names in source_walk(root)
+                if not any(part.startswith(".") for part in directory.relative_to(root).parts)
+                for name in names
+                if not name.startswith(".")
+            )
+    files = []
+    for path in paths:
+        if path.suffix in _SOURCE_TYPES:
+            with suppress(OSError):
+                info = path.lstat()
+                files.append((path, info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns))
     return tuple(files)
 
 
@@ -85,6 +105,8 @@ def _shipped_source(inventory: Inventory) -> tuple[set[str], set[str]]:
     files, lines = set[str](), set[str]()
     for path, *_ in inventory:
         with suppress(OSError, ValueError), regular_file(path) as fd:
+            if os.fstat(fd).st_nlink != 1:
+                continue
             with open(fd, encoding="utf-8", closefd=False) as stream:
                 text = stream.read(_SOURCE_LIMIT + 1)
             if len(text) <= _SOURCE_LIMIT:
@@ -119,7 +141,8 @@ def private_details(draft: str) -> list[tuple[int, list[str]]]:
     for number, line in enumerate(draft.splitlines(), 1):
         if line.strip() in source or _LINE_NUMBER.sub("", line.strip(), count=1) in source:
             continue
-        rest = _NAME.sub(drop_known, _PHRASE.sub(" ", _ERROR.sub(drop_field, _BUILD.sub(r"\1 ", line))))
+        rest = _AUDIT_NAME.sub(" ", _AUDIT_VALUES.sub(" ", line))
+        rest = _NAME.sub(drop_known, _PHRASE.sub(" ", _ERROR.sub(drop_field, _BUILD.sub(r"\1 ", rest))))
         kinds = [kind for kind, pattern in _PRIVATE.items() if pattern.search(rest)]
         if mask(line) != line:
             kinds.append("secret")

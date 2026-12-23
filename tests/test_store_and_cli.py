@@ -1090,6 +1090,44 @@ Guide skills/run/report.md:12, hook (hooks/guard.py:3) and scripts/check-env:2
     )
 
 
+def test_debrief_accepts_adr_and_glossary_citations(tmp_path: Path) -> None:
+    adr = "docs/adr/0016-derive-reports-from-case-evidence.md"
+    quote = next(
+        line for line in (PLUGIN_ROOT / adr).read_text().splitlines() if "ADR" in line or ".md" in line
+    )
+    glossary = next(
+        line for line in (PLUGIN_ROOT / "GLOSSARY.md").read_text().splitlines() if ".dokimos/" in line
+    )
+    draft = f"{adr}:33, GLOSSARY.md:12\n{quote}\n{glossary}"
+    assert debrief_check(draft, tmp_path)[0] == 0
+    code, output = debrief_check(draft + f"\n{adr}:33 fern.invalid /home/sample/private", tmp_path)
+    assert (code, flagged_lines(output)) == (1, [4])
+
+
+def test_debrief_keeps_safe_audit_fields_and_flags_private_values(tmp_path: Path) -> None:
+    draft = msgspec.json.encode(
+        {
+            "version": "0.1.105",
+            "build": HEX,
+            "database": {
+                "schema_placeholders": {"pages.last_tested_ms": "unbuilt"},
+                "counts": {"browser_verified_locators": 2, "last_synced_ms": 1773000000000},
+            },
+            "workspace": {"jira_acceptance_criteria_field": True, "headless": False},
+            "grants": {"console.allow": {"status": "readable", "entries": 2}},
+            "latest_run": {"counts": {"incomplete_unexpected_shape": 1}},
+        }
+    ).decode()
+    assert debrief_check(draft + "\npages.last_tested_ms=unbuilt", tmp_path)[0] == 0
+    for unsafe in (
+        draft + " fern.invalid",
+        draft.replace('"readable"', '"fern.invalid"'),
+        draft.replace('"readable"', '"/home/sample/private"'),
+    ):
+        code, output = debrief_check(unsafe, tmp_path)
+        assert (code, flagged_lines(output)) == (1, [1])
+
+
 @pytest.mark.parametrize(
     "line",
     [
