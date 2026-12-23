@@ -1,0 +1,181 @@
+"""The Coverage Ledger and the links between its Test Cases and Obligations."""
+
+from collections import Counter
+from collections.abc import Iterable
+from typing import Literal, get_args
+
+import msgspec
+
+from dokimos.core import SettingsError
+from dokimos.core.obligations import Kind, PageObligations
+from dokimos.core.report import Intent
+from dokimos.core.sanitize import evidence_text
+
+type Disposition = Literal[
+    "covered",
+    "automated",
+    "partial",
+    "uncovered",
+    "deferred",
+    "blocked",
+    "needs_confirmation",
+    "outside_browser",
+    "excluded",
+    "unknown",
+]
+DISPOSITIONS: tuple[Disposition, ...] = get_args(Disposition.__value__)
+type Advisory = Literal["", "mapping", "automation", "lead"]
+TEXT_LIMIT = 2_000
+
+
+class Record(msgspec.Struct, frozen=True, forbid_unknown_fields=True, omit_defaults=True):
+    pass
+
+
+class Citation(Record, frozen=True):
+    """An assertion in an Existing Test, as the Source Map locates it."""
+
+    page: str
+    file: str
+    line: int
+    revision: str
+    declaration: int
+    check: str = ""
+
+
+class LedgerObligation(Record, frozen=True):
+    """One thing to cover. A row with a `parent` is a value suggested by that rule."""
+
+    id: str
+    text: str
+    origin: Literal["map", "jira", "ai"]
+    disposition: Disposition = "unknown"
+    kind: Kind | None = None
+    digest: str = ""
+    page: str = ""
+    also: tuple[str, ...] = ()
+    source: str = ""
+    parent: str = ""
+    reason: str = ""
+    citation: Citation | None = None
+    outside: Literal["", "unit", "API", "manual"] = ""
+
+    def reset(self) -> "LedgerObligation":
+        """Forget every decision about this row."""
+        start: Disposition = "needs_confirmation" if self.parent else "unknown"
+        return msgspec.structs.replace(self, disposition=start, reason="", citation=None, outside="")
+
+
+class PlannedCase(Record, frozen=True):
+    """One Test Case. It alone records which Obligations it checks.
+
+    `deferred` says why the latest batch left it out. Only runs linked at or after position `after_runs`
+    tested its present wording.
+    """
+
+    id: str
+    obligation_ids: tuple[str, ...]
+    status: Literal["PLANNED", "UNCONFIRMED", "BLOCKED"]
+    intent: Intent | Literal["UNCONFIRMED"]
+    priority: Literal["P0", "P1", "P2", "P3"]
+    category: str = ""
+    source: str = ""
+    pages: tuple[str, ...] = ()
+    prerequisites: tuple[str, ...] = ()
+    steps: str = ""
+    expected: str = ""
+    proof: str = ""
+    reason: str = ""
+    transition: bool = False
+    protected: bool = False
+    shared: tuple[str, ...] = ()
+    dependencies: tuple[str, ...] = ()
+    fix_components: tuple[str, ...] = ()
+    deferred: str = ""
+    after_runs: int = 0
+
+
+class LedgerGap(Record, frozen=True):
+    """A Gap. An `advisory` kind marks one that cannot affect the requested checks."""
+
+    text: str
+    advisory: Advisory = ""
+
+
+class CoverageLedger(Record, frozen=True, tag_field="schema_version", tag=1):
+    plan_id: str
+    ticket: str
+    target: str
+    dokimos_build: str
+    generation: str = ""
+    created_ms: int = 0
+    base: str = ""
+    pasted: bool = False
+    final: bool = False
+    pages: tuple[PageObligations, ...] = ()
+    obligations: tuple[LedgerObligation, ...] = ()
+    cases: tuple[PlannedCase, ...] = ()
+    gaps: tuple[LedgerGap, ...] = ()
+    notes: tuple[str, ...] = ()
+    run_ids: tuple[str, ...] = ()
+
+    def counts(self) -> dict[Disposition, int]:
+        found = Counter(row.disposition for row in self.obligations)
+        return {name: found[name] for name in DISPOSITIONS}
+
+
+def one_line(text: str) -> str:
+    """Untrusted text as one masked, printable line."""
+    return "".join(c for c in " ".join(evidence_text(text).split()) if c.isprintable())
+
+
+def _plain(value: object) -> object:
+    if isinstance(value, str):
+        text = one_line(value)
+        if len(text) > TEXT_LIMIT:
+            raise SettingsError(f"Shorten each text to at most {TEXT_LIMIT:,} characters.")
+        return text
+    if isinstance(value, dict):
+        return {key: _plain(item) for key, item in value.items()}
+    return [_plain(item) for item in value] if isinstance(value, list | tuple) else value
+
+
+def cleaned[T: msgspec.Struct](value: T) -> T:
+    """The same record with every text made safe to store and show."""
+    return msgspec.convert(_plain(msgspec.to_builtins(value)), type(value))
+
+
+def links(cases: Iterable[PlannedCase]) -> dict[str, list[PlannedCase]]:
+    """The Test Cases that check each Obligation."""
+    found: dict[str, list[PlannedCase]] = {}
+    for case in cases:
+        for key in case.obligation_ids:
+            found.setdefault(key, []).append(case)
+    return found
+
+
+def from_cases(cases: list[PlannedCase]) -> Disposition:
+    """The Disposition that the linked cases give an Obligation."""
+    planned = [case for case in cases if case.status == "PLANNED"]
+    if planned:
+        return "deferred" if all(case.deferred for case in planned) else "covered"
+    return "needs_confirmation" if any(case.status == "UNCONFIRMED" for case in cases) else "blocked"
+
+
+def settle(ledger: CoverageLedger, cases: tuple[PlannedCase, ...]) -> CoverageLedger:
+    """Replace the cases and work out again each Disposition that depends on them."""
+    before, now = links(ledger.cases), links(cases)
+
+    def settled(row: LedgerObligation) -> LedgerObligation:
+        linked = now.get(row.id, [])
+        if row.disposition == "automated" or not linked and row.id not in before:
+            return row
+        if not linked:
+            return row.reset()
+        found = from_cases(linked)
+        if row.disposition == "partial" and found in ("covered", "deferred"):
+            return row
+        return msgspec.structs.replace(row.reset(), disposition=found)
+
+    rows = tuple(map(settled, ledger.obligations))
+    return msgspec.structs.replace(ledger, cases=cases, obligations=rows)

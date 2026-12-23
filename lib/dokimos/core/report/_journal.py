@@ -139,6 +139,13 @@ def _encode(run: str, event: Event) -> bytes:
     return data + b"\n"
 
 
+def check_start(start: Start) -> None:
+    """Refuse a start that no journal could hold, whatever its run ID and start time."""
+    start = msgspec.structs.replace(start, scoped=True, started_ms=10**13 - 1)
+    validate([], start)
+    _encode("x" * 64, start)
+
+
 def _append(fd: int, run: str, events: list[Event], env: ReportEnv, event: Event) -> None:
     validate(events, event)
     if isinstance(event, Fault):
