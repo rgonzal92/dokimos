@@ -273,7 +273,7 @@ def qualify(cmd: Act) -> Act:
 
 class Snapshot(msgspec.Struct, forbid_unknown_fields=True):
     scope: str | None = None
-    max_lines: int = 55
+    max_lines: int = 120
     cursor: str | None = None
     find: str | None = None
     snapshot_id: str | None = None
