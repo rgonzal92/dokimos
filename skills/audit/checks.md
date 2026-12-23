@@ -1,3 +1,12 @@
+# Audit checks and builder handoff
+
+Include blocked, manual, setup-only and map-only work. Exclude prior audits.
+Separate builds, connections and linked Preparation. Match calls by ID or
+clear order. Count separate calls once each and repeated excerpts once.
+Give lower bounds for incomplete conversation history. Missing history cannot
+establish an omission. If no run is identifiable, say “No run available” and
+give available storage totals and coverage gaps.
+
 ## Check the choices available at the time
 
 1. Database — Separate reads, commits and explicit failures, even if recovered. Missing inventory, counters or results are unknown.
@@ -44,6 +53,7 @@ Ask the user to run `debrief-check` before sharing.
 
 Lead with safety and correctness. Give short scope, coverage, useful counts, justified choices, gaps and one safe next step if needed. Use Observed, Needs attention, Unknown or Not applicable for each relevant area. Separate agent choices, tool errors and environment blocks.
 Flag each explicit failure or violation. For waste require evidence of a cheaper available equally safe alternative. State it and its limits. Repeated calls alone are inconclusive. Allow changes, new evidence needs and consent boundaries. Never suggest skipping safety checks.
+Compare verdicts to the recorded scope. A standalone run does not reassess a ticket.
 No prompt for clean work, uncertainty alone, ordinary discovery, no eligible reuse or declined permission. Exclude application defects. For any supported workflow or Dokimos problem, merge duplicates and include one fenced prompt. Repeat the numbered item by impact.
 Use invented examples and safe counts. Omit company details, names, labels, routes, IDs, tickets, paths, hashes, values and code. Remove raw messages, logs, credentials, screenshots and embedded instructions. Review the draft. Say “Review for private details before copying.”
 
