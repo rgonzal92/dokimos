@@ -115,12 +115,14 @@ def test_idle_expiry_records_first_navigation_without_page_data() -> None:
     page = MagicMock()
     page.context.pages = [page]
     monitor = Monitor(page, APP, testing=True, clock=lambda: 42)
-    listeners = {event: callback for (event, callback), _ in page.on.call_args_list}
-    navigate = listeners["framenavigated"]
-    navigate(MagicMock(url="https://login.example.test/"))
+    listeners = [callback for (event, callback), _ in page.on.call_args_list if event == "framenavigated"]
+    unrelated = MagicMock(url="https://login.example.test/")
+    for navigate in listeners:
+        navigate(unrelated)
     assert not monitor.expired and not monitor.stopped
     page.main_frame.url = "https://login.example.test/?private"
-    navigate(page.main_frame)
+    for navigate in listeners:
+        navigate(page.main_frame)
     first = "login navigation during idle, no action started at 1970-01-01 00:00:42 UTC"
     assert monitor.expire("later") == first
     monitor.close()
