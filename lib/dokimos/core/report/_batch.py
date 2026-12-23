@@ -328,7 +328,7 @@ class _Execution(msgspec.Struct, frozen=True):
         batch = self.events[-1]
         if not isinstance(batch, Batch) or batch.batch != token:
             if any(isinstance(e, Began) and e.binding.batch == token for e in self.events):
-                raise SettingsError("This batch already started and may have acted.")
+                raise SettingsError("This batch already started. Its result is in the report.")
             raise SettingsError("This ID is not the run's latest entry. Copy the ID of a fresh batch.")
         if batch.build != self.env.build():
             raise SettingsError(

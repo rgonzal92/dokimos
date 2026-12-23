@@ -5666,9 +5666,9 @@ async def test_batch_recovery(app: Harness, capsys: pytest.CaptureFixture[str]) 
     assert record(start()) == 0
     token = issue(capsys)
     original = app.page.url
-    with pytest.raises(ValueError, match="evidence"):
+    with pytest.raises(ValueError, match="No journal found"):
         await app.act([HOME], run_id=token + "wrong")
-    with pytest.raises(ValueError, match="evidence"):
+    with pytest.raises(ValueError, match="No journal found"):
         await app.act([HOME], run_id="b.invalid.trial")
     journal = Path(".dokimos/runs/trial/report.jsonl")
     journal.chmod(0o644)
@@ -5678,7 +5678,7 @@ async def test_batch_recovery(app: Harness, capsys: pytest.CaptureFixture[str]) 
     journal.chmod(0o600)
     steps = [HOME, Step("eval", value="'private answer'"), Step("check", "role:button:Open", "hidden")]
     await app.act(steps, run_id=token)
-    with pytest.raises(ValueError, match="evidence"):
+    with pytest.raises(ValueError, match="already started"):
         await app.act(steps, run_id=token)
     assert record(dict(kind="batch", case="C0", attempt=1, revision="abc", record="item1")) == 0
     second = capsys.readouterr().out.strip()
@@ -5738,7 +5738,7 @@ async def test_cold_rejection_consumes_batch_without_launch(
         malformed = Act([Step("wait")], run_id=token)
         result = (await cold.execute(malformed)).result
         assert result and not result.ok and "wait" in str(result.error)
-        assert "evidence" in str((await cold.execute(malformed)).error)
+        assert "already started" in str((await cold.execute(malformed)).error)
         assert main(argv=["report", run]) == 0
         text = capsys.readouterr().out
         assert text.count('"error":"preflight"') == 1 and "Uncertain action" not in text
@@ -5784,7 +5784,7 @@ async def test_rejected_read_can_start_a_fresh_attempt(
     if run == "preflight-unpressed":
         assert "Step 3" in str(invalid.error) and "unpressed" not in str(invalid.error)
     assert app.page.url == "about:blank"
-    with pytest.raises(ValueError, match="evidence"):
+    with pytest.raises(ValueError, match="already started"):
         await app.act([HOME], run_id=token)
     assert record(dict(kind="batch", case="C0", attempt=1, revision="abc", record="item1"), run) == 1
     assert "Start a new Attempt" in capsys.readouterr().err
