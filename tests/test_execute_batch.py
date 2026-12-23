@@ -600,6 +600,10 @@ def grouped(work: Workspace) -> Act:
     work.start(cases=3, protected=True)
     live = LIVE | ROW | dict(release=["#build", "abc"])
     work.decide(live=live, source="User this run")
+    return group(work)
+
+
+def group(work: Workspace) -> Act:
     targets = [f"css:#rule{i}" for i in range(3)]
     items = [
         dict(case=f"C{i}", attempt=1, expected=f"Rule {i}", target=t, value="visible")
@@ -668,6 +672,15 @@ async def test_grouped_checks_must_match_their_saved_digests(work: Workspace, ch
     with pytest.raises(ValueError, match="not the run's latest entry"):
         await work.act(msgspec.structs.replace(cmd, run_id="b.0000000000ff.trial"), reply())
     assert work.errors() == [] and "Uncertain action" not in read_report(RUN, env=work.env).text
+
+
+async def test_a_replaced_group_names_its_next_step(work: Workspace) -> None:
+    first = grouped(work)
+    second = group(work)
+    for cmd, reason in ((first, "not the run's latest entry"), (second, "Start a new Attempt")):
+        with pytest.raises(ValueError, match=reason):
+            await work.act(cmd, reply())
+    assert work.errors() == []
 
 
 async def test_an_active_run_blocks_unrecorded_actions_but_not_reads(work: Workspace) -> None:

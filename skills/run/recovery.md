@@ -72,4 +72,7 @@ no lock. Follow its reason:
   application did not change, copy the earlier revision exactly for any other
   authorized step. An assessed case stays read-only. Never reword a revision
   between Attempts. The refusal needs no fault.
-- The Dokimos build differs: stop and reconnect through /dokimos:setup.
+- The Dokimos build differs: stop and reconnect through /dokimos:setup. If the
+  same batch is still refused, start a new Attempt.
+- The steps do not match: correct them to what the batch and decision allow,
+  then send the same batch. Record no fault.
