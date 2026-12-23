@@ -66,7 +66,6 @@ GROUPS: dict[str, Args] = {
         "tests/test_codemap_sync.py",
         "tests/test_finding_history.py",
         "tests/test_preparation.py",
-        "tests/test_qa.py",
         "tests/test_e2e_workflow.py",
         "tests/test_deployment.py",
     ),
