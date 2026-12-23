@@ -10,12 +10,13 @@ from functools import partial
 from urllib.parse import urlsplit
 
 import msgspec
-from playwright.async_api import Error, Page
+from playwright.async_api import Error, Locator, Page
 from playwright.async_api import TimeoutError as BrowserTimeout
 
-from dokimos.browser import _navigation, _prerequisites, locators
+from dokimos.browser import _navigation, _plan, _prerequisites, locators
 from dokimos.browser._act import query_keys, rejection, validate_act
 from dokimos.browser._checkpoint import Checkpoint
+from dokimos.browser._focus import Focus
 from dokimos.browser._health import SAVED_EXPIRY, TAB_STOP, PageHealth
 from dokimos.browser._select import select
 from dokimos.browser.monitors import Monitor
@@ -70,6 +71,7 @@ class LivePage:
         self._view = View(page, generations)
         self._checkpoint = Checkpoint()
         self._monitor = Monitor(page, cfg.app, testing=True)
+        self._focus = Focus(partial(options.settle, self._monitor))
         self._health = PageHealth(
             page, cfg.app, self._monitor, self._view.clear, options.expiry_hint, options.reset_hint
         )
@@ -94,6 +96,7 @@ class LivePage:
     def drain_background(self, *, clear_snapshot: str | None = None) -> dict[str, int]:
         if clear_snapshot is not None:
             self._checkpoint = Checkpoint()
+            self._focus.forget()
             self._view.reset(clear_snapshot)
             return self._monitor.checkpoint().counts
         return self._monitor.take_unassigned()
@@ -173,11 +176,11 @@ class LivePage:
                 if live:
                     await _prerequisites.verify_session(self._view, live, self.cfg, self._load_cfg)
                 cmd = await self._view.qualify(cmd)
+                page_id = 0 if live else self._current_location()[2]
                 if all(s.op == "check" for s in cmd.steps):
                     await self._check_page()
-                    await locators.check_targets(
-                        self._view, self.conn, cmd.steps, 0 if live else self._current_location()[2]
-                    )
+                    await locators.check_targets(self._view, self.conn, cmd.steps, page_id)
+                await _plan.plan(self._view, self.conn, cmd.steps, page_id)
             except _prerequisites.UnsafeSession as exc:
                 return rejection(str(exc), AttemptFailure.SAFETY)
             except ValueError as exc:
@@ -203,8 +206,12 @@ class LivePage:
             return await self._observe(cmd.steps[0])
         single = len(cmd.steps) == 1 and cmd.steps[0].op == "check"
         requested = self._checkpoint.requested(cmd, batch if single else None, sampling=admitted.sampling)
+        records = self._view.records
+        entered = records.entered
         outcome = await self._execute(admitted, requested=requested)
         result = outcome.result
+        if outcome.failure is AttemptFailure.PREFLIGHT and not result.steps_completed:
+            records.entered = entered
         if live and batch and (batch.checks or batch.visit) and (result.ok or result.check_failed is True):
             if stop := await self._unconfirmed(admitted, batch, live):
                 result = msgspec.structs.replace(result, ok=False, check_failed=msgspec.UNSET, error=stop)
@@ -240,18 +247,25 @@ class LivePage:
             await target.element.wait_for(state="visible")
             if proof:
                 await self._checkpoint.reveal(self._view, target.element, step)
-        elif step.op in ("click", "hover"):
-            await getattr(target.element, step.op)()
-        elif val is None:
+        elif step.op == "hover":
+            await target.element.hover()
+        elif step.op == "select" and val is not None:
+            await self._view.enter(step.target or "", val, partial(select, target.element, val))
+        elif val is None and step.op != "click":
             raise ValueError("This step requires a value.")
-        elif step.op in ("fill", "select"):
-            write = self._view.fill if step.op == "fill" else select
-            await self._view.enter(step.target or "", val, partial(write, target.element, val))
+        else:
+            await self._focus.act(target.element, step, partial(self._send, target.element, step, val or ""))
+        return nav.commit_locator(self.conn, target.anchor, target.cached, target.frame)
+
+    async def _send(self, element: Locator, step: MacroStep, val: str) -> None:
+        if step.op == "click":
+            await element.click()
+        elif step.op == "fill":
+            await self._view.enter(step.target or "", val, partial(self._view.fill, element, val))
         elif step.op == "press":
-            await target.element.press(val)
+            await element.press(val)
         else:
             raise ValueError("Unknown operation.")
-        return nav.commit_locator(self.conn, target.anchor, target.cached, target.frame)
 
     async def _observe(self, step: MacroStep) -> AttemptOutcome:
         if reason := await self._health.resolve_401():
@@ -334,6 +348,7 @@ class LivePage:
                 result = await self._view.root(scope).evaluate(script)
             values.append(fence(msgspec.json.encode(result).decode(), 10, 1000))
         elif step.op == "press" and not step.target and val:
+            await self._focus.key(val)
             await self.page.keyboard.press(val)
         elif step.op == "wait":
             return await self._wait(step, route, page_id, proof=proof)
@@ -359,7 +374,8 @@ class LivePage:
                 await _prerequisites.wait_sample(self._view, live, batch)
                 await _prerequisites.verify_session(self._view, live, self.cfg, self._load_cfg)
             if completed:
-                await self._view.validate([step])
+                if not self._view.records.guards(step):
+                    await self._view.validate([step])
                 if live:
                     await _prerequisites.verify_session(self._view, live, self.cfg, self._load_cfg)
             if batch and batch.visit and live:
@@ -379,6 +395,8 @@ class LivePage:
                     self._monitor.advance(f"step {position}, {effect}")
                     proof = requested and position == len(cmd.steps)
                     page_id = 0 if live and not visit else page_id
+                    rest = cmd.steps[position - 1 :]
+                    step = await _plan.guard(self._view, self.conn, rest, page_id, self._focus, position == 1)
                     outcome, intent = await self._run_step(step, route, page_id, values, proof, visit)
                     if outcome and intent:
                         cache.append((position, outcome, mask(intent)))

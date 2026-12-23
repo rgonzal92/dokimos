@@ -209,7 +209,7 @@ def reply(path: str, port: int, frame_port: int) -> tuple[int, str, str]:
         <main><h1>Sample</h1>
         <input id="note" aria-label="Note">
         <input type="password" value="hidden-input">
-        <select id="region"><option>A</option><option>B</option></select>
+        <select id="region" aria-label="Region"><option>A</option><option>B</option></select>
         <button id="events" data-testid="check" onclick="report()">Check</button>
         <button onclick="document.querySelector('dialog').showModal()">Open</button>
         <dialog><button>Inside</button></dialog>

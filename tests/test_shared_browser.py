@@ -930,6 +930,26 @@ async def test_owner_roundtrip_and_exclusion() -> None:
             b.close()
 
 
+@pytest.mark.asyncio(loop_scope="module")
+async def test_a_client_change_leaves_the_draft_alone() -> None:
+    async with attached_owner() as session:
+        a, b = (Client(session.host.cfg, build_info(), host=_NO_START) for _ in "ab")
+        try:
+            assert (await a.call(act(MacroStep("goto", "/items/1")))).result
+            await session.page.evaluate("note.onblur = note.onchange = () => { document.title += 'saved'; }")
+            title = await session.page.title()
+            entered = await a.call(act(MacroStep("fill", "css:#note", "draft")))
+            assert entered.result and entered.result.ok
+            a.close()
+            await detached(session.host)
+            assert (await b.call(Request("snapshot"))).text
+            assert await session.page.title() == title
+            assert await session.page.evaluate("document.activeElement.id") == "note"
+        finally:
+            a.close()
+            b.close()
+
+
 async def value_error(client: Client, request: Request) -> ValueError:
     with pytest.raises(ValueError, match="Shared Browser settings or build changed") as exc:
         await client.call(request)
