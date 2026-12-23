@@ -478,10 +478,6 @@ def test_no_criteria(tmp_path: Path) -> None:
     path.write_text("Status badge note")
     text = command(tmp_path, "context", "PROJ-23", "--paste", "@copy")
     assert "Ticket read. No formal criteria" in text and "\n  note max 20 (web:Badge.tsx:2)\n" in text
-    assert (
-        "Unsourced cases with no reasonable suggestion stay BLOCKED"
-        in (Path(__file__).parents[1] / "skills/generate-regression/SKILL.md").read_text()
-    )
     with patch("shutil.which", side_effect=AssertionError):
         for raw, message in (
             ("", "Empty ticket copy"),

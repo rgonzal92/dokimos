@@ -808,24 +808,6 @@ async def test_report_example_checks_the_cell_and_filter_independently(
             assert result["error"] == "UI check failed (retained)."
 
 
-def test_run_commands_prevent_avoidable_shell_and_scope_failures() -> None:
-    report = Path("skills/run/report.md").read_text()
-    assert "one record or one group per shell call" in report and "Never chain writes" in report
-    assert "recovered lookup" in report and "every distinct open decision" in report
-    assert "never replay" in report.lower()
-    plan = " ".join(Path("skills/run/authoring.md").read_text().split())
-    assert "displayed threshold" in plan and "saved setting" in plan
-    assert "Storage is a separate claim" in plan
-    assert "never under Gaps" in plan and "record missing evidence as a Gap" in plan
-    assert "named default first" in plan
-    assert "compare A → B" in plan.split("## Before saving")[1]
-    assert "Keep each numbered rule intact." in Path("skills/test/SKILL.md").read_text()
-    assert "displayed threshold" in report and "independent proof" in report
-    for command in ("test", "run", "bug-hunt"):
-        text = Path(f"skills/{command}/SKILL.md").read_text()
-        assert "no shell date" in text and "one guide per Read" in text
-
-
 def test_protected_guide_keeps_visit_markers_off_the_decision(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

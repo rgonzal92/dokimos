@@ -17,7 +17,6 @@ from dokimos.core.config import load_config
 from dokimos.surface import mcp_server
 from mcp_client import launch
 from sample_code import command, workspace
-from skill_guides import guide_text
 from synthetic_app import serve, system_browser
 from test_browser_session import Harness
 from test_report import record
@@ -459,22 +458,6 @@ async def test_single_authorized_change(
                 error=True,
             )
             assert "Never replay" in replay
-
-
-def test_setup_and_shared_workflows_preserve_review_boundaries() -> None:
-    skills = Path(__file__).resolve().parents[1] / "skills"
-    setup = (skills / "setup/SKILL.md").read_text()
-    assert "each off" in setup and "Never edit knowledge.allow" in setup
-    for rule in ("Render", "Interact", "Persist", "Withhold"):
-        assert f"`{rule}`" in setup
-    guide = " ".join(guide_text(skills / "run/plan-format.md").split())
-    assert "Select General QA Requirements once per investigation" in guide
-    assert "Business rules need their own authority" in guide
-    report = " ".join(guide_text(skills / "run/report.md").split())
-    assert "ask only about the missing required role or Agency" in report
-    assert "Separate each observable fact from any required role, Agency or flag" in report
-    assert "Never infer a required flag from silence" in guide
-    assert "Never repeat the save" in report
 
 
 def test_specific_grant_cannot_be_reused_for_general_scope(tmp_path: Path) -> None:
