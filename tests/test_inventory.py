@@ -214,6 +214,7 @@ export async function serve(req, res) {
 export function middleware(request) {
   if (!request.session && request.nextUrl.pathname === "/basket") return NextResponse.redirect("/signin")
   if (url.pathname === "/basket" || url.pathname === "/checkout") return redirect("/a")
+  if (!request.nextUrl.pathname.startsWith("/basket")) return redirect("/b")
   if (request.stale) return Response.json({}, { status: 409 })
   if (request.busy) { log(); throw new Response("", { status: 503 }) }
 }
@@ -231,6 +232,7 @@ def test_guards_that_refuse_or_redirect_rank_with_prerequisites(tmp_path: Path) 
         "checks !req.size",
         'checks !request.session && request.nextUrl.pathname === "/basket"',
         'checks url.pathname === "/basket" || url.pathname === "/checkout"',
+        'checks !request.nextUrl.pathname.startsWith("/basket")',
         "checks request.stale",
         "checks request.busy",
     }, kinds
@@ -249,6 +251,7 @@ def test_a_path_guard_sits_with_the_one_page_it_names(tmp_path: Path) -> None:
     general = {item.text for item in inventory.general}
     assert homes['checks !request.session && request.nextUrl.pathname === "/basket"'] == "/basket", homes
     assert any("||" in text for text in general)
+    assert any(text.startswith("checks !request.nextUrl.pathname.startsWith") for text in general), general
 
 
 def test_packet_and_inventory_agree_on_what_a_page_needs_first(tmp_path: Path) -> None:

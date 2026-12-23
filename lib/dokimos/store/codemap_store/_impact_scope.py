@@ -34,7 +34,7 @@ if TYPE_CHECKING:
 CONDITIONS = frozenset({"guard", "flag", "query_param", "storage_key"})
 _SETTINGS = frozenset({"flag", "storage_key"})
 _PATH_CHECK = re.compile(
-    r"""\b(?:pathname|path|url)\s*(?:===?\s*["'](/[^"']*)["']|\.startsWith\(\s*["'](/[^"']*)["'])"""
+    r"""(?<![\w.?!])(?:\w+\??\.)*(?:pathname|path|url)\s*(?:===?\s*["'](/[^"']*)["']|\.startsWith\(\s*["'](/[^"']*)["'])"""
 )
 _SUMMARIES = msgspec.json.encode(["api", "route", "function", "operation", *sorted(CONDITIONS)]).decode()
 
