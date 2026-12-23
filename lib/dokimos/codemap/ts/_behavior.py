@@ -5,6 +5,7 @@ from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING
 
 from ast_grep_py import SgNode
+from blake3 import blake3
 
 from dokimos.codemap.ts import _requests
 from dokimos.codemap.ts._requests import arguments
@@ -74,6 +75,20 @@ def limited(issues: list[str] | None, reason: str) -> str:
     if issues is not None and label not in issues:
         issues.append(label)
     return "?"
+
+
+def sealed(before: str, *nodes: SgNode) -> str:
+    """A digest of the conditions these nodes test, as the source writes them, after an earlier digest."""
+    fields = {"binary_expression": "left", "switch_case": "value"}
+    tests = (node.field(fields.get(node.kind(), "condition")) for node in nodes)
+    texts = [before, *(" ".join(test.text().split()) for test in tests if test)]
+    return blake3("\n".join(texts).encode()).hexdigest()[:16]
+
+
+def route_hidden(node: SgNode, when: str) -> str:
+    """The digest behind a route's condition, when that condition shows part of it as `?`."""
+    tests = (*node.find_all(kind="ternary_expression"), *node.ancestors())
+    return sealed("", *tests) if "?" in when else ""
 
 
 def _member(text: str) -> bool:

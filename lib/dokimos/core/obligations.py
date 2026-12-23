@@ -10,7 +10,7 @@ from typing import Literal, get_args
 import msgspec
 from blake3 import blake3
 
-from dokimos.core.sanitize import fence_json, readable
+from dokimos.core.sanitize import choices, fence_json, readable
 
 type Kind = Literal["declaration", "rule", "prerequisite", "request", "effect", "condition", "display"]
 _KINDS: tuple[Kind, ...] = get_args(Kind.__value__)
@@ -131,6 +131,11 @@ def obligation(
     return Obligation(_hash(kind, _stable(place), key), _hash(meaning), kind, text, source)
 
 
+def with_hidden(item: Obligation, hidden: str) -> Obligation:
+    """The Obligation with a digest that also follows what its text cannot show."""
+    return msgspec.structs.replace(item, digest=_hash(item.digest, hidden)) if hidden else item
+
+
 def numbered(base: str, position: int) -> str:
     """The ID of one of several Obligations that share `base`, by source order. The first keeps it."""
     return _hash(base, position) if position else base
@@ -217,7 +222,7 @@ def _between(value: str, siblings: Mapping[str, str], measure: str) -> list[Edge
 
 
 def _enum(value: str, _: Mapping[str, str]) -> list[EdgeSeed]:
-    listed = [v for part in value.split("|") if (v := part.strip())]
+    listed = [v for part in (choices(value) or value).split("|") if (v := part.strip())]
     values = [item for item in listed if item != "?"]
     seeds = []
     for n, item in enumerate(values[:_ENUM_SEEDS], 1):

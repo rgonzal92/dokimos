@@ -60,7 +60,7 @@ _ADDRESS = re.compile(
 )
 _DIALLED = re.compile(r"\d(?:[ ().-]{0,3}\d){6,}")
 _DAY = re.compile(r"(?<!\d)(?:\d{4}([.-])\d\d\1\d\d|\d\d?([.-])\d\d?\2(?:19|20)\d\d)(?!\d)")
-_SPAN = re.compile(r"(?<![\d(])(?<!\d[ ).-])([1-9]\d{0,4})( - |-)([1-9]\d{0,4})(?![ ().-]{0,3}\d)")
+_SPAN = re.compile(r"(?<![\d(])(?<!\d[ ).-])(0|[1-9]\d{0,8})( - |-)([1-9]\d{0,8})(?![ ().-]{0,3}\d)")
 _ESCAPED = re.compile(r"\\x([0-9a-f]{2})|\\u00([0-9a-f]{2})|\\(\W)|\[\\?([.-])\]", re.I)
 _ANY_CHARACTERS = re.compile(r"(?:\[[^\]]*\]|\\\w|\.(?=[*+?{]))(?:\{[\d,]*\}|[*+?]+)*")
 _OCTETS = re.compile(r"(?<![\d{,\\])\d{1,3}(?:\\\.|\[\.\])\d{1,3}(?!\d)")
@@ -136,7 +136,12 @@ def readable(text: str) -> str | None:
     A plus can start a phone number or sit in a key, so it shows only between spaces.
     """
     text = " ".join(text.split())
-    if len(text) > _LONGEST or private(text) or text.count('"') % 2 or evidence_text(text) != text:
+    if (
+        len(text) > _LONGEST
+        or private(_SPAN.sub(_range, text))
+        or text.count('"') % 2
+        or evidence_text(text) != text
+    ):
         return None
     plain = " ".join(_choices(_CLOCK.sub("0", text).replace(" + ", " ").split(" ")))
     return text if _READABLE.fullmatch(plain) else None
@@ -165,10 +170,16 @@ def contact(text: str) -> bool:
 
 
 def _range(match: re.Match[str]) -> str:
-    """Nothing for a range such as `2023-2024` or `1000 - 4999`, and the same text for a phone number."""
+    """Nothing for a range such as `2023-2024` or `501-1000`, and the same text for a phone number.
+
+    A number of six digits or more can be an identifier, so it counts only when it ends in 000.
+    """
     low, high = int(match[1]), int(match[3])
+    if low >= high or high > 99_999 and (high % 1_000 or 1 < low < 1_000):
+        return match[0]
     years = all(1900 <= value < 2100 for value in (low, high))
-    return "" if low < high and (match[2] != "-" or years or low % 10 == 0) else match[0]
+    follows = low % 50 == 1 and high % 50 == 0
+    return "" if match[2] != "-" or years or low % 10 == 0 or follows else match[0]
 
 
 def _names_host(pattern: str) -> bool:
@@ -209,8 +220,8 @@ def literal(content: str, field: str = "", *, permission: bool = False) -> str:
         return "?" if private(content) else f'"{content}"'
     rule_field = name in _RULE_FIELDS
     plain = (
-        (permission or rule_field and not contact(content))
-        and _LITERAL.fullmatch(content)
+        _LITERAL.fullmatch(content)
+        and (permission or rule_field and not contact(content))
         and not private(content)
     )
     return f'"{content}"' if plain else "?"
@@ -229,11 +240,29 @@ def _quoted(match: re.Match[str], authorize: bool) -> str:
     return "?"
 
 
+def choices(value: str) -> str:
+    """The listed values of an enum rule, with `?` for those that are not safe to show.
+
+    The rule itself keeps each value as written, so a change to a hidden one still counts.
+    """
+    values = value.split("|")
+    texts = list(dict.fromkeys(item if _shows(item) else "?" for item in values)) if all(values) else []
+    text = "|".join(texts)
+    return text if texts != ["?"] and readable(text) else ""
+
+
+def _shows(value: str) -> bool:
+    plain = value.strip() == value and len(value) <= 200 and '"' not in value and value.isprintable()
+    return plain and bool(readable(value)) and not contact(value)
+
+
 def describe_rule(field: str, kind: str, value: str) -> str:
     """One Constraint as Trace and the Context Packet both print it."""
     if kind in {"pattern", "regex"}:
         plain = value.removeprefix("@").strip('"') if value.endswith('"') else value
         return f"{_field(field)} {kind} {_pattern(field, plain)}"
+    if kind == "enum":
+        return f"{_field(field)} enum {choices(value) or 'condition withheld'}"
     value = QUOTED.sub(lambda match: _quoted(match, kind == "authorize"), value)
     if kind == "guard":
         # A TypeScript `if` condition is saved with the parentheses that wrap all of it.

@@ -108,6 +108,67 @@ def test_ids_survive_moved_lines_and_edited_thresholds_across_syncs(tmp_path: Pa
     assert edited["seats min 1"].digest == before["seats min 1"].digest
 
 
+@pytest.mark.parametrize(
+    ("before", "after", "shown"),
+    [
+        ("'Free' | '$10' | '$20'", "'Free' | '$15' | '$99' | '$500'", "plan enum Free|?"),
+        ("'Free' | '$10' | '$20'", "'Free' | '$10' | '$21'", "plan enum Free|?"),
+        ("'Free' | 'a|b'", "'Free' | 'a|c'", "plan enum Free|?"),
+    ],
+)
+def test_a_changed_value_that_stays_hidden_changes_only_the_digest(
+    tmp_path: Path, before: str, after: str, shown: str
+) -> None:
+    source = "export function Checkout({ plan }: { plan: %s }) { return <p>{plan}</p> }"
+    old = read(tmp_path, shop(tmp_path, source % before))
+    packets = [command(tmp_path, "context", "/checkout")]
+    new = read(tmp_path, shop(tmp_path, source % after))
+    packets.append(command(tmp_path, "context", "/checkout"))
+    first, second = listed(old)[shown], listed(new)[shown]
+    assert first.id == second.id and first.digest != second.digest and first.seeds == second.seeds
+    assert all(shown in packet for packet in packets)
+    printed = [*packets, command(tmp_path, "trace", "Checkout")]
+    assert not re.search(f"{first.digest}|{second.digest}", "".join(printed))
+    for text in (*printed, render_inventory(old), render_inventory(new)):
+        assert not re.search(r"\$\d|a.[bc]\b", text), text
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'export function Checkout({ code }) { return <>{code === "%s" && <Panel/>}</> }',
+        'export function Checkout({ code }) { return code === "%s" ? <Panel/> : null }',
+        'export function Checkout({ code }) { if (code === "%s") return null; return <Panel/> }',
+        'export function Checkout({ code }) { switch (code) { case "%s": return <Panel/> } }',
+        'export function Checkout({ code }) { return <button onClick={() => code === "%s" && setA(1)}/> }',
+    ],
+)
+def test_a_changed_condition_that_stays_hidden_changes_only_the_digest(tmp_path: Path, source: str) -> None:
+    source = 'import { Panel } from "./Panel"\n' + source
+
+    def effects(value: str) -> dict[str, Obligation]:
+        items = listed(read(tmp_path, shop(tmp_path, source % value)))
+        return {text: item for text, item in items.items() if " if " in text}
+
+    old, new = effects("A17"), effects("B22")
+    assert old and old.keys() == new.keys() and "A17" not in str(old)
+    assert {o.id for o in old.values()} == {o.id for o in new.values()}
+    assert all(old[text].digest != new[text].digest for text in old), old
+    assert {o.digest for o in effects("B22").values()} == {o.digest for o in new.values()}
+
+
+def test_a_route_condition_that_stays_hidden_changes_only_the_digest(tmp_path: Path) -> None:
+    def route(value: str) -> list[Obligation]:
+        cfg = shop(tmp_path)
+        page = f"{{code === '{value}' ? <Checkout/> : <Basket/>}}"
+        (tmp_path / "web/shop_routes.tsx").write_text(ROUTES.replace("{<Checkout/>}", page))
+        return [o for o in listed(read(tmp_path, cfg)).values() if "code === ?" in o.text]
+
+    old, new = route("A17"), route("B22")
+    assert old and [(o.id, o.text) for o in old] == [(o.id, o.text) for o in new]
+    assert all(a.digest != b.digest for a, b in zip(old, new, strict=True))
+
+
 def test_limits_count_exactly_what_they_leave_out(tmp_path: Path) -> None:
     cfg = shop(tmp_path)
     whole = read(tmp_path, cfg)

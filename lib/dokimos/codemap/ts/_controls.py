@@ -41,6 +41,10 @@ _INPUT = {
 _LABELLED = frozenset({"button", "link", "tab", "menuitem", "switch", "checkbox", "radio"})
 _NAMED_CONTROL = re.compile(r"[A-Z]\w*(?:Button|Link|Tab|Item|Switch)|Button|Link|NavLink|Tab")
 _LABEL_ATTRS = frozenset({"aria-label", "placeholder", "title", "label"})
+MESSAGE_SINK = re.compile(
+    r"(?:\w+\.)*(?:toast|notify|message|notification|snackbar|enqueueSnackbar)(?:\.\w+)?"
+    r"|alert|confirm|set\w*(?:Error|Message|Notice|Status|Toast)"
+)
 _CHOICE = re.compile(r"[\w .?!,&/-]{1,80}")
 type Props = dict[str, SgNode]
 
