@@ -1,0 +1,109 @@
+"""Validate direct and recursive inspection of installed plugin files."""
+
+import os
+import re
+import stat
+from contextlib import suppress
+
+_CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+_PRIVATE_NAME = re.compile(
+    r"/\.|secret|credential|passw|passphrase|passcode|token|private|environment|dotenv"
+    r"|key(store|file|chain|ring|pair|vault)|(api|access|auth|signing|encryption|master|ssh|rsa)-?key"
+    r"|(?<![a-z])(env|creds?|id[-_](rsa|dsa|ecdsa|ed25519))(?![a-z])|\.allow(?![a-z])"
+    r"|(?<![a-z])(?!(?:mon|hot|tur|don|on)keys?(?![a-z]))[a-z]*keys?(?![a-z]|-(code|board|down|up|press|event|frame|bind|stroke|pad|map))"
+)
+
+
+def _private(path: str) -> bool:
+    return bool(_PRIVATE_NAME.search(f"{_CAMEL.sub('-', path)}\n{path}".lower()))
+
+
+_PLUGIN_FOLDERS = {"lib", "hooks", "skills", "docs", "scripts"}
+_PLUGIN_FILES = {
+    "GLOSSARY.md",
+    ".claude-plugin/plugin.json",
+    "lib/dokimos/core/report/_env.py",
+    "scripts/check-env",
+}
+_SEARCH_GLOB = re.compile(r"[A-Za-z0-9_.*?/-]{1,500}")
+_GREP_FIELDS = {
+    "path",
+    "pattern",
+    "glob",
+    "type",
+    "output_mode",
+    "-i",
+    "-n",
+    "-B",
+    "-A",
+    "-C",
+    "context",
+    "-o",
+    "head_limit",
+    "offset",
+    "multiline",
+}
+
+
+def _plugin_path(path: str, root: str) -> os.stat_result | None:
+    relative = path.removeprefix(root + "/")
+    if relative == path or not relative.isprintable() or set(relative.split("/")) & {"", ".", ".."}:
+        return None
+    if relative not in _PLUGIN_FILES:
+        if relative.partition("/")[0] not in _PLUGIN_FOLDERS or _private("/" + relative):
+            return None
+    if os.path.realpath(path) == os.path.realpath(root) + "/" + relative:
+        return os.lstat(path)
+    return None
+
+
+def _search_tree(path: str, root: str) -> bool:
+    pending = [path]
+    remaining = 4096
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                remaining -= 1
+                relative = entry.path.removeprefix(root + "/")
+                if remaining < 0 or relative not in _PLUGIN_FILES and _private("/" + entry.name):
+                    return False
+                info = entry.stat(follow_symlinks=False)
+                if stat.S_ISDIR(info.st_mode):
+                    pending.append(entry.path)
+                elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    return False
+    return True
+
+
+def _search_glob(pattern: object) -> bool:
+    return bool(
+        isinstance(pattern, str)
+        and _SEARCH_GLOB.fullmatch(pattern)
+        and not pattern.startswith("-")
+        and not set(pattern.split("/")) & {"", ".", ".."}
+    )
+
+
+def _safe_search(tool: str, args: dict[str, object], plugin_root: str) -> bool:
+    path, pattern = args.get("path"), args.get("pattern")
+    if (
+        not isinstance(path, str)
+        or not isinstance(pattern, str)
+        or not pattern
+        or pattern.startswith("-")
+        or "\0" in pattern
+    ):
+        return False
+    if tool == "Glob":
+        if args.keys() - {"path", "pattern"} or not _search_glob(pattern):
+            return False
+    elif args.keys() - _GREP_FIELDS or ("glob" in args and not _search_glob(args["glob"])):
+        return False
+    if "type" in args and not re.fullmatch(r"[a-z0-9]+", str(args["type"])):
+        return False
+    with suppress(OSError, ValueError):
+        info = _plugin_path(path, plugin_root)
+        if info and stat.S_ISDIR(info.st_mode):
+            return _search_tree(path, plugin_root)
+        return bool(tool == "Grep" and info and stat.S_ISREG(info.st_mode) and info.st_nlink == 1)
+    return False

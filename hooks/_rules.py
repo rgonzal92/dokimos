@@ -2,6 +2,7 @@
 
 import os
 import re
+import runpy
 import shlex
 import stat
 import tomllib
@@ -34,13 +35,7 @@ _SAFE_SUBCOMMANDS = frozenset(
 )
 _SAFE_TOKEN = re.compile(r"""(?:'[^']*'|"(?:\\.|[^"\\`$\n\r])*"|\\[^\n\r]|[^;&|\n\r`<>()$\\'"#\s])+|[ \t]+""")
 _SOURCE = re.compile(r".+\.(tsx?|jsx?|cs|graphql|gql)")
-_CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
-_PRIVATE_NAME = re.compile(
-    r"/\.|secret|credential|passw|passphrase|passcode|token|private|environment|dotenv"
-    r"|key(store|file|chain|ring|pair|vault)|(api|access|auth|signing|encryption|master|ssh|rsa)-?key"
-    r"|(?<![a-z])(env|creds?|id[-_](rsa|dsa|ecdsa|ed25519))(?![a-z])|\.allow(?![a-z])"
-    r"|(?<![a-z])(?!(?:mon|hot|tur|don|on)keys?(?![a-z]))[a-z]*keys?(?![a-z]|-(code|board|down|up|press|event|frame|bind|stroke|pad|map))"
-)
+
 _MAX_SETTINGS = 65_536
 _MAX_FOLDER = 4096
 _MAX_WORK = 4_000_000
@@ -376,14 +371,18 @@ def _safe_dokimos(command: object, plugin_root: str, cwd: str) -> bool:
     )
 
 
-def _private(path: str) -> bool:
-    return bool(_PRIVATE_NAME.search(f"{_CAMEL.sub('-', path)}\n{path}".lower()))
+@cache
+def _file_rules() -> dict[str, object]:
+    with suppress(OSError):
+        return runpy.run_path(os.path.join(os.path.dirname(__file__), "_plugin_read.py"))
+    return {}
 
 
 def _plain_file(path: str, root: str) -> bool:
     """Whether this names a regular file below the root, with no link, `..` or second name on the way."""
     rest = path.removeprefix(root)
-    if rest == path or not rest.startswith("/") or _private(rest):
+    private = _file_rules().get("_private")
+    if rest == path or not rest.startswith("/") or not callable(private) or private(rest):
         return False
     info = os.lstat(path)
     direct = os.path.realpath(path) == os.path.realpath(root) + rest
@@ -411,9 +410,13 @@ def _safe_read(path: object, plugin_root: str, cwd: str) -> bool:
     if not isinstance(path, str):
         return False
     with suppress(OSError, ValueError, _TooLong):
-        if path.endswith(".md"):
-            return any(_plain_file(path, os.path.join(plugin_root, name)) for name in ("skills", "docs"))
-        if _SOURCE.fullmatch(path) and not _private(path):
+        plugin_path = _file_rules().get("_plugin_path")
+        if callable(plugin_path) and (info := plugin_path(path, plugin_root)):
+            return stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+        if path.startswith(plugin_root + "/"):
+            return False
+        private = _file_rules().get("_private")
+        if _SOURCE.fullmatch(path) and callable(private) and not private(path):
             return any(_plain_file(path, root) for root in _source_roots(cwd))
     return False
 
@@ -447,5 +450,9 @@ def decide(event: object, plugin_root: str, cwd: str) -> tuple[str, str] | None:
     if tool == "Bash" and _safe_dokimos(tool_input.get("command", ""), plugin_root, cwd):
         return ("allow", "Safe Dokimos launcher command.")
     if tool == "Read" and _safe_read(tool_input.get("file_path"), plugin_root, cwd):
-        return ("allow", "Dokimos guide or configured source file.")
+        return ("allow", "Dokimos plugin or configured source file.")
+    if tool in {"Grep", "Glob"}:
+        search = _file_rules().get("_safe_search")
+        if callable(search) and search(tool, tool_input, plugin_root):
+            return ("allow", "Dokimos plugin source search.")
     return None
