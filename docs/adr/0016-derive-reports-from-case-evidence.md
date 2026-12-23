@@ -248,3 +248,22 @@ Execution fault isolation narrows stops to the affected scope:
   unrelated Pages finish.
 - `Review` is refused only during an active whole-run stop, not after an
   isolated `unknown` or page-local `automation` fault.
+
+## Amendment on console activity from opening a page (2026-12-23)
+
+An application can log a console error on every page load. When nothing on the
+page explains it, no independent check can, so each run stayed blocked although
+every case passed. A user can now accept such `console` entries, one per
+review. The batch must belong to a `Prerequisite` Attempt, start with `goto`
+and complete or stop at `wait_timeout`, which only a read can record. The
+review keeps the user's exact words in `reference`. The activity and the review
+stay in the report, and a correction reopens the entry.
+
+Dokimos never accepts an entry by itself, because the error may be a real
+defect. The journal cannot authenticate the quoted words, as with any user
+answer. An error from earlier work can still arrive during a later `goto`, so
+the user should read the message first. User words clear nothing in tested
+Attempts, Preparation or other stopped batches, and never clear incomplete
+requests or another kind. A user review without `reference` remains an
+acknowledgement. Earlier versions refused this form, so no older report changes
+its result.

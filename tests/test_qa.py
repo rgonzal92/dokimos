@@ -635,7 +635,8 @@ async def test_report_examples_open_then_check_the_visible_frame(
     guide = Path("skills/run/report.md").read_text()
     examples = [json.loads(raw) for raw in re.findall(r"```json\n(.*?)\n```", guide, re.S)]
     events = {e.get("rule", e.get("kind")): e for e in examples if "kind" in e}
-    opening, scoped, negative = [json.dumps(e) for e in examples if "steps" in e]
+    known, opening, scoped, negative = [json.dumps(e) for e in examples if "steps" in e]
+    assert [s["op"] for s in json.loads(known)["steps"]] == ["goto", "wait", "check"]
 
     def issue(rule: str) -> str:
         decision = events[rule]

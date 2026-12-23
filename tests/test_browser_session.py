@@ -2214,6 +2214,56 @@ async def test_review_clears_only_explained_activity(
     assert record(correction, run) == 1
 
 
+@pytest.mark.parametrize(
+    ("step", "reason"),
+    [
+        (Step("goto", value="/items/1"), "Omit value. Put the goto URL in target only."),
+        (Step("goto", "/items/1", ""), "Omit value. Put the goto URL in target only."),
+        (Step("goto", "/items/1", scope="f1", save_as="Items"), "Omit scope and save_as. Put the goto URL"),
+        (Step("goto", " "), "(goto): Put the goto URL in target only."),
+    ],
+)
+async def test_a_refused_goto_names_the_extra_fields(app: Harness, step: Step, reason: str) -> None:
+    refused = await app.act([step])
+    assert reason in str(refused.error) and refused.steps_completed == 0
+    assert app.page.url == "about:blank"
+
+
+async def test_the_documented_opening_waits_for_a_late_agency_and_its_request(app: Harness) -> None:
+    guide = (Path(__file__).parents[1] / "skills/run/report.md").read_text()
+    examples = [
+        msgspec.json.decode(line) for line in guide.splitlines() if line.startswith('{"run_id":"BATCH_ID"')
+    ]
+    known, unknown = (
+        next(x for x in examples if [s["op"] for s in x["steps"]] == ops)
+        for ops in (["goto", "wait", "check"], ["goto"])
+    )
+    answered = asyncio.Event()
+
+    async def answer(route: Route) -> None:
+        await answered.wait()
+        await route.fulfill(json={"data": {"agency": "Sample"}})
+
+    await app.page.route("**/graphql/agency", answer)
+    await app.page.route(
+        "**/items",
+        lambda route: route.fulfill(
+            content_type="text/html",
+            body="""<p id="agency">No Access</p><script>
+            fetch('/graphql/agency').then(r => r.json()).then(() => {
+                document.querySelector('#agency').textContent = 'Sample Agency'
+            })</script>""",
+        ),
+    )
+    early = await app.act(msgspec.convert(unknown["steps"], list[Step]), snapshot=True)
+    assert early.evidence and early.evidence["graphql_incomplete"] == 1
+    assert "No Access" in str(early.snapshot)
+    asyncio.get_running_loop().call_later(2.5, answered.set)
+    ready = await app.act(msgspec.convert(known["steps"], list[Step]), snapshot=True)
+    assert ready.ok and ready.evidence and ready.evidence["graphql_incomplete"] == 0
+    assert "Sample Agency" in str(ready.snapshot) and "No Access" not in str(ready.snapshot)
+
+
 @pytest.mark.parametrize("timeout", [False, True])
 async def test_later_attempt_cannot_hide_prerequisite_activity(
     app: Harness, capsys: pytest.CaptureFixture[str], timeout: bool

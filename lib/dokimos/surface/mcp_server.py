@@ -32,7 +32,8 @@ BOOL = {"type": "boolean"}
 OPERATIONS = get_args(msgspec.structs.fields(MacroStep)[0].type)
 STEP = {
     "op": {"enum": OPERATIONS},
-    **{name: STRING.copy() for name in ("target", "value", "scope", "save_as")},
+    "target": STRING | {"description": "URL or locator"},
+    **{name: STRING.copy() for name in ("value", "scope", "save_as")},
 }
 STEPS = {
     "type": "array",

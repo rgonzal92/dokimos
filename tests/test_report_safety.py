@@ -1,10 +1,16 @@
 """Run Report checks at the journal and fix verification boundaries."""
 
+from typing import Any
+
 import msgspec
 import pytest
 
 from dokimos.core import SettingsError
+from dokimos.core.models import Act
+from dokimos.core.models import MacroStep as Step
 from dokimos.core.report import (
+    AttemptFailure,
+    AttemptOutcome,
     CaseEvidence,
     Live,
     ReportEnv,
@@ -15,7 +21,7 @@ from dokimos.core.report import (
     record_event,
     verifies_fix,
 )
-from test_execute_batch import LIVE, ROW, RUN, Workspace
+from test_execute_batch import CHECK, LIVE, ROW, RUN, Workspace, reply
 from test_execute_batch import work as work
 from test_report_interface import env as env
 from test_report_interface import failed, fixed
@@ -48,6 +54,125 @@ def test_refused_decision_keeps_run_activity_unchanged(work: Workspace) -> None:
         work.decide()
     with pytest.raises(SettingsError, match="No active run"):
         finish_run(RUN, env=work.env)
+
+
+def test_a_reused_attempt_names_the_next_number(work: Workspace) -> None:
+    work.start(cases=2)
+    work.record(kind="decision", case="C0", attempt=1, note="Held until the user answers")
+    with pytest.raises(SettingsError, match=r"Use decision\.attempt 2 for this case\."):
+        work.decide()
+    work.decide(attempt=5)
+    with pytest.raises(SettingsError, match=r"Use decision\.attempt 6 for this case\."):
+        work.decide(attempt=5)
+    work.decide(case="C1")
+
+
+async def opened(
+    work: Workspace,
+    counts: dict[str, int],
+    *,
+    rule: str = "Prerequisite",
+    ops: tuple[str, ...] = ("goto", "wait"),
+    outcome: AttemptOutcome | None = None,
+) -> str:
+    """Record this activity in a first batch, then pass the case in a clean Attempt."""
+    work.start()
+    work.decide(rule=rule)
+    token = work.issue()
+    steps = [msgspec.convert(dict(op=op, target="text:North"), Step) for op in ops]
+    await work.act(Act(steps, token), outcome or reply(done=len(ops), counts=counts))
+    work.decide(attempt=2)
+    final = work.issue(attempt=2)
+    await work.act(Act([CHECK], final, screenshot=True), reply())
+    work.record(
+        kind="assessment",
+        case="C0",
+        attempt=2,
+        batch=final,
+        actual="Shown",
+        conclusion="match",
+        decisive=True,
+    )
+    return token
+
+
+def accept(work: Workspace, item: str, **extra: object) -> None:
+    fields: dict[str, object] = dict(resolved=[item], source="user", evidence="User knows this notice")
+    work.record(kind="review", **(fields | dict(reference="Yes, that notice is known") | extra))
+
+
+def scope(work: Workspace) -> str:
+    text = read_report(RUN, env=work.env).text
+    assert "## C0 PASS" in text
+    return next(line for line in text.splitlines() if line.startswith("Ticket verdict")).split(" · ")[0]
+
+
+@pytest.mark.asyncio
+async def test_a_user_can_accept_console_activity_from_opening_the_page(work: Workspace) -> None:
+    item = f"console in {await opened(work, dict(console=2))}"
+    assert scope(work) == "Ticket verdict BLOCKED"
+    accept(work, item, reference="")
+    assert scope(work) == "Ticket verdict BLOCKED"
+    accept(work, item)
+    assert scope(work) == "Ticket verdict PASS"
+    text = read_report(RUN, env=work.env).text
+    assert "Yes, that notice is known" in text and '"console":2' in text
+    entry = len((work.env.runs / RUN / "report.jsonl").read_text().splitlines())
+    work.record(kind="review", source="correction", reference=f"{RUN}:{entry}", evidence="Wrong notice")
+    assert scope(work) == "Ticket verdict BLOCKED"
+    accept(work, item)
+    assert scope(work) == "Ticket verdict PASS"
+
+
+LATE = reply("Late", counts=dict(console=1), failure=AttemptFailure.WAIT_TIMEOUT)
+LOST = reply("Lost", done=0, counts=dict(console=1))
+
+
+@pytest.mark.asyncio
+async def test_a_wait_that_timed_out_after_opening_the_page_keeps_its_console_entry_acceptable(
+    work: Workspace,
+) -> None:
+    item = f"console in {await opened(work, {}, outcome=LATE)}"
+    assert work.errors() == ["wait_timeout", None] and scope(work) == "Ticket verdict BLOCKED"
+    accept(work, item)
+    assert scope(work) == "Ticket verdict PASS"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "opening"),
+    [
+        ("page", {}),
+        ("http", {}),
+        ("graphql_errors", {}),
+        ("graphql_incomplete", {}),
+        ("unassigned_console", {}),
+        ("console", dict(rule="Current")),
+        ("console", dict(ops=("wait", "check"))),
+        ("console", dict(outcome=LOST)),
+    ],
+)
+async def test_a_user_cannot_accept_other_activity(work: Workspace, kind: str, opening: Any) -> None:
+    item = f"{kind} in {await opened(work, {kind: 1}, **opening)}"
+    before = read_report(RUN, env=work.env).text
+    with pytest.raises(SettingsError, match="A user can accept only one console entry"):
+        accept(work, item)
+    assert read_report(RUN, env=work.env).text == before
+
+
+@pytest.mark.asyncio
+async def test_each_review_accepts_one_entry_and_nothing_else(work: Workspace) -> None:
+    token = await opened(work, dict(console=1, http=1))
+    item = f"console in {token}"
+    for extra in (
+        dict(resolved=[item, f"http in {token}"]),
+        dict(after=3),
+        dict(counts=dict(unassigned_http=1), reset_id="0" * 16),
+    ):
+        with pytest.raises(SettingsError, match="A user can accept only one console entry"):
+            accept(work, item, **extra)
+    accept(work, item)
+    assert scope(work) == "Ticket verdict BLOCKED"
 
 
 def test_empty_reviews_are_readable_only_in_old_journals(work: Workspace) -> None:

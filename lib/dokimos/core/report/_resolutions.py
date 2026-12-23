@@ -5,7 +5,7 @@ from collections import Counter
 from dokimos.core import SettingsError
 from dokimos.core.report._env import HEX16, ReportEnv, printable
 from dokimos.core.report._events import Assessment, Batch, Decision, Event, Observation, Review, Start
-from dokimos.core.report._grading import INCOMPLETE, Grading, corrected_reviews, outcome
+from dokimos.core.report._grading import INCOMPLETE, Grading, clears_activity, corrected_reviews, outcome
 
 
 def items(start: Start) -> dict[str, str]:
@@ -123,6 +123,24 @@ def explain_activity(events: list[Event], review: Review, env: ReportEnv) -> Non
         raise SettingsError("Cite matching assessment.independent_evidence and a decisive read-only check.")
 
 
+def accept_console(events: list[Event], review: Review) -> None:
+    setup = {(e.case, e.attempt) for e in events if isinstance(e, Decision) and e.rule == "Prerequisite"}
+    openings = {
+        f"console in {e.began.binding.batch}"
+        for e in events
+        if isinstance(e, Observation)
+        and e.error in (None, "wait_timeout")
+        and e.began.ops[0] == "goto"
+        and (e.began.binding.case, e.began.binding.attempt) in setup
+    }
+    alone = len(review.resolved) == 1 and not (review.counts or review.reset_id or review.after)
+    if not alone or review.resolved[0] not in openings:
+        raise SettingsError(
+            "A user can accept only one console entry per review, from opening the page in a "
+            "Prerequisite. Leave other activity open."
+        )
+
+
 def activity_review(run: str, events: list[Event], event: Review, env: ReportEnv) -> None:
     if event.source == "correction":
         old = next(
@@ -130,9 +148,8 @@ def activity_review(run: str, events: list[Event], event: Review, env: ReportEnv
                 i
                 for i, e in enumerate(events, 1)
                 if isinstance(e, Review)
-                and not e.item
                 and e.resolved
-                and e.source in ("observation", "rule")
+                and clears_activity(e)
                 and event.reference == f"{run}:{i}"
             ),
             0,
@@ -155,6 +172,8 @@ def activity_review(run: str, events: list[Event], event: Review, env: ReportEnv
         explain_activity(events, event, env)
     elif event.source == "rule":
         return
+    elif event.source == "user" and event.resolved and event.reference.strip():
+        accept_console(events, event)
     elif event.after or event.reference:
         raise SettingsError("Omit review.reference and review.after for an acknowledgement.")
     elif event.resolved:
