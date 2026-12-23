@@ -3717,6 +3717,54 @@ async def test_source_heading_in_learned_frame(app: Harness, capsys: pytest.Capt
     assert seed.intent not in nav.control_sources(app.conn, page)[0]
 
 
+@pytest.mark.parametrize("mount", ["main", "frame", "both", "missing", "pinned"])
+async def test_explicit_wait_follows_late_mounts_with_a_saved_frame(app: Harness, mount: str) -> None:
+    page = nav.ensure_page(app.conn, "/wait-frame")
+    nav.learn_frame(app.conn, page, "#app")
+    button = "<button><p>Sample Agency</p></button>"
+    main = button if mount == "main" else ""
+    frame = button if mount == "frame" else ""
+    shell = '<iframe id="app" src="/wait-inner"></iframe>'
+    main_json, frame_json = (msgspec.json.encode(content).decode() for content in (main, frame))
+    html = (
+        shell + "<script>setTimeout(() => "
+        f"document.body.insertAdjacentHTML('beforeend', {main_json}), 300)</script>"
+    )
+    if mount == "both":
+        content = msgspec.json.encode(button).decode()
+        html = (
+            shell + "<script>document.querySelector('#app').addEventListener('load', () => "
+            f"setTimeout(() => {{document.querySelector('#app').contentDocument.body.innerHTML={content};"
+            f"document.body.insertAdjacentHTML('beforeend', {content});}}, 300))</script>"
+        )
+    inner = (
+        "<body></body>"
+        if mount == "both"
+        else f"<body><script>setTimeout(() => document.body.innerHTML={frame_json}, 250)</script>"
+    )
+    await app.page.route("**/wait-frame", lambda route: route.fulfill(content_type="text/html", body=html))
+    await app.page.route("**/wait-inner", lambda route: route.fulfill(content_type="text/html", body=inner))
+    target = "text:Sample Agency"
+    if mount == "pinned":
+        target = "agency"
+        nav.upsert_locator(
+            app.conn, SavedLocator(page, target, "#app", aria_role="button", aria_name="Agency")
+        )
+    steps = [Step("goto", "/wait-frame"), Step("wait", target), Step("check", target, "visible")]
+    async with limited(app, wait_timeout_seconds=0.9) as live:
+        outcome = await live.execute(Act(steps, snapshot=True))
+    result = outcome.result
+    assert result is not None
+    if mount in {"main", "frame"}:
+        assert result.ok and result.steps_completed == 3, result.error
+    elif mount == "both":
+        assert not result.ok and "Ambiguous control in page and frame" in str(result.error)
+    else:
+        root = "stored frame" if mount == "pinned" else "main page and stored frame"
+        assert not result.ok and f"timed out in {root}." in str(result.error)
+        assert "snapshot=" in str(result.snapshot)
+
+
 async def test_source_without_frame_rejects_conflicting_page(app: Harness) -> None:
     await home_snapshot(app)
     page = nav.ensure_page(app.conn, "/items/:id")

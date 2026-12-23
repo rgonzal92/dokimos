@@ -3,7 +3,7 @@
 import asyncio
 import re
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from functools import reduce
 from typing import Any
@@ -14,6 +14,7 @@ from playwright.async_api import Error, FrameLocator, Page
 from playwright.async_api import Locator as Element
 
 from dokimos.browser._act import check_value, named_role, parse_selector, safe_identity
+from dokimos.browser._check_result import matches
 from dokimos.browser._checkpoint import FIELDS, Checkpoint
 from dokimos.browser._refs import control_snapshot, disposed
 from dokimos.browser.field_state import FieldTracker
@@ -114,6 +115,43 @@ async def ready_to_click(view: Snapshot, step: MacroStep, *, shared: bool) -> bo
     return versioned is shared
 
 
+async def _resolve_explicit(
+    view: Snapshot,
+    conn: sqlite3.Connection,
+    step: MacroStep,
+    page_id: int,
+    root: Page | Element,
+    *,
+    planning: bool,
+) -> tuple[Element, str | None]:
+    target, scope = step.target or "", opt_str(step.scope)
+    if scope:
+        element = await _explicit(root, target, step)
+        return element, await _owner_chain(element) if page_id and step.op != "check" else ""
+    if step.op == "wait" and not planning and nav.page_frame(conn, page_id):
+        return await _wait_explicit(view.page, conn, step, page_id)
+    chain = await _default_chain(view.page, conn, page_id, step)
+    return await _explicit(_frame(view.page, chain), target, step), chain
+
+
+async def _wait_explicit(
+    page: Page,
+    conn: sqlite3.Connection,
+    step: MacroStep,
+    page_id: int,
+    *,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+) -> tuple[Element, str]:
+    while True:
+        chain = await _default_chain(page, conn, page_id, step)
+        element = await _explicit(_frame(page, chain), step.target or "", step)
+        if (await element.count() > 1 or await element.is_visible()) and (
+            chain == await _default_chain(page, conn, page_id, step)
+        ):
+            return element, chain
+        await sleep(0.05)
+
+
 async def resolve(
     view: Snapshot, conn: sqlite3.Connection, step: MacroStep, page_id: int, *, planning: bool = False
 ) -> tuple[Element, Locator | None, bool, tuple[str, str] | None, str | None]:
@@ -129,11 +167,8 @@ async def resolve(
     if checking and isinstance(root, Element) and await root.count() != 1:
         raise ValueError("UI check scope unavailable. Take a new snapshot.")
     if target.startswith(_EXPLICIT):
-        chain = "" if scope else await _default_chain(view.page, conn, page_id, step)
-        element = await _explicit(root if scope else _frame(view.page, chain), target, step)
+        element, chain = await _resolve_explicit(view, conn, step, page_id, root, planning=planning)
         info = named_role(target) if opt_str(step.save_as) else None
-        if scope and page_id and not checking:
-            chain = await _owner_chain(element)
         return element, None, False, info, chain
     cached = None if ":" in target or scope or not page_id else nav.get_locator(conn, page_id, target)
     if not cached:
@@ -159,8 +194,11 @@ async def _default_chain(
         if cached:
             candidates, _ = await _candidates(root, cached, step)
             conflict = reduce(Element.and_, candidates)
-        else:
+        elif on_page or root is not page:
             conflict = await _explicit(child if on_page else root, target, step)
+        else:
+            root = child
+            continue
         if await conflict.count():
             raise ValueError("Ambiguous control in page and frame. Use a Snapshot Ref or scope.")
         root = child
@@ -343,6 +381,17 @@ async def control(
     return finish(element, anchor)
 
 
+def wait_root(view: Snapshot, conn: sqlite3.Connection, step: MacroStep, page_id: int) -> str:
+    target, scope = step.target or "", opt_str(step.scope)
+    if not scope and page_id:
+        if target.startswith(_EXPLICIT) and nav.page_frame(conn, page_id):
+            return "main page and stored frame"
+        if ":" not in target and (cached := nav.get_locator(conn, page_id, target)):
+            if cached.frame_chain or (nav.is_source(conn, cached) and nav.page_frame(conn, page_id)):
+                return "stored frame"
+    return view.describe_root(scope, target)
+
+
 async def ambiguous_wait(view: Snapshot, conn: sqlite3.Connection, step: MacroStep, page_id: int) -> str:
     """Describe the count and scope without repeating Playwright's locator diagnostics."""
     target, scope = step.target or "", opt_str(step.scope)
@@ -401,37 +450,6 @@ async def _explain_wait(view: Snapshot, conn: sqlite3.Connection, step: MacroSte
     return hint + view.ref_hint(*role)
 
 
-async def _matches(fields: FieldTracker, element: Element, value: str) -> bool:
-    if value in ("valid", "invalid", "retained"):
-        return await fields.check(element, value)
-    if value in ("visible", "hidden"):
-        return await element.is_visible() == (value == "visible")
-    if value in ("disabled", "enabled"):
-        return await element.is_enabled() == (value == "enabled")
-    if value == "editable":
-        return await element.is_editable()
-    if value == "readonly":
-        script = "el => el.readOnly === true || el.getAttribute('aria-readonly') === 'true'"
-        return bool(await element.evaluate(script))
-    if value in ("checked", "unchecked"):
-        return await element.is_checked() == (value == "checked")
-    if value in ("pressed", "expanded"):
-        return await element.get_attribute("aria-" + value) == "true"
-    if value.startswith("count="):
-        return await element.count() == int(value[6:])
-    if value.startswith("text="):
-        return await element.is_visible() and bool(
-            await element.evaluate(
-                r"""(el, [fields, expected]) => {
-                    if (el.closest(fields) || el.querySelector(fields)) throw new Error();
-                    return el.innerText?.trim().replace(/\s+/g, ' ') === expected;
-                }""",
-                [FIELDS, value[5:].strip()],
-            )
-        )
-    raise ValueError("Invalid UI check.")
-
-
 class CheckFailed(ValueError):
     pass
 
@@ -473,7 +491,7 @@ async def check(
             raise CheckFailed("UI check failed (target absent).")
         if checkpoint and await element.count() == 1 and await element.is_visible():
             await checkpoint.reveal(view, element, step)
-        if await _matches(fields, element, value):
+        if await matches(fields, element, value):
             return
     except Error:
         raise ValueError("UI check unavailable. Verify target and readiness.") from None

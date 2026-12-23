@@ -282,10 +282,10 @@ class LivePage:
         ):
             await self._settle_page()
 
-    def _timeout_hint(self, step: MacroStep) -> str:
+    def _timeout_hint(self, step: MacroStep, root: str | None = None) -> str:
         if step.op in ("goto", "eval"):
             return f"{step.op} timed out. Check readiness."
-        root = self._view.describe_root(opt_str(step.scope), step.target)
+        root = root or self._view.describe_root(opt_str(step.scope), step.target)
         return f"Locator timed out in {root}. Check frame, readiness, visibility and active filters."
 
     async def _screenshot(self, *, failed: bool, required: bool) -> ScreenshotCapture:
@@ -309,11 +309,12 @@ class LivePage:
     ) -> tuple[str | None, str | None]:
         """Run a wait. It changes nothing, so a timeout or a duplicate match allows a corrected read."""
         cause: Exception
+        root = locators.wait_root(self._view, self.conn, step, page_id)
         try:
             async with asyncio.timeout(self._wait_seconds):
                 return await self._control(step, route, page_id, proof=proof)
         except (BrowserTimeout, TimeoutError) as exc:
-            cause, reason = exc, self._timeout_hint(step)
+            cause, reason = exc, self._timeout_hint(step, root)
         except Error as exc:
             if "strict mode violation" not in str(exc):
                 raise
