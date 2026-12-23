@@ -44,7 +44,9 @@
    e.g. `["api"]`. If the start did not record component evidence, record a
    `deployment` before testing with reason `start`.
    Pause on resume or change and record a fresh one with reason `resume`
-   or `change`. Include each running revision even during a partial rollout.
+   or `change`. Record each component's actual `observed_ms` at or after
+   run start and any prior batch or deployment record (`since`).
+   Include each running revision even during a partial rollout.
    Omit unknown components. With configured GitLab targets, submit
    `"components":[]` to refresh all versions or submit only user-confirmed
    overrides. Leave `correction` empty for unaffected parts.

@@ -16,6 +16,7 @@ from dokimos.core.report._events import (
     Start,
     Visit,
 )
+from dokimos.core.report._revisions import known_revision
 from dokimos.core.report._state import Attempt, RunState
 
 
@@ -121,7 +122,9 @@ def stamp(state: RunState, rollout: Rollout, env: ReportEnv) -> Rollout:
 def bind(batch: Batch, case: Case, rollout: Rollout | None, env: ReportEnv, *, issued: bool) -> Batch:
     target = env.target()
     if issued and batch.environment != target:
-        raise SettingsError("Target environment changed. Recheck Deployment Evidence.")
+        raise SettingsError(
+            "batch.environment changed. Recheck Deployment Evidence for the target environment."
+        )
     if not issued and rollout:
         parts = dict(zip(case.dependencies, rollout.revisions(case), strict=False))
         batch = replace(batch, components=parts)
@@ -167,11 +170,112 @@ def check(state: RunState, batch: Batch, active: Decision, env: ReportEnv, *, is
         return batch
     if batch.checks or rollout or active.deployment or active.conditions and active.checkpoint:
         batch = bind(batch, case, rollout, env, issued=issued)
-    if not permits(state.start, case, active, batch, env.now_ms(), rollout):
-        raise SettingsError(
-            "Check current Deployment Evidence and conditions. VERIFY FIX needs a linked correction."
-        )
+    if refusal := _refusal(state.start, case, active, batch, env.now_ms(), rollout):
+        raise SettingsError(refusal)
     return batch
+
+
+def _proof_refusal(proof: Deployment, batch: Batch, since: int, at: int, start: int, *, latest: str) -> str:
+    if proof.observed_ms < start:
+        return "Deployment Evidence observed_ms precedes run start. Observe the running revision again."
+    if proof.observed_ms < since:
+        return "Observe Deployment Evidence at or after the prior batch or deployment record."
+    if proof.observed_ms <= 0:
+        return "Deployment Evidence needs a positive observed_ms. Record the actual observation time."
+    if proof.observed_ms > at:
+        return f"Deployment Evidence observed_ms is after the {latest} time. Verify the actual time."
+    if not proof.environment or proof.environment != batch.environment:
+        return "Deployment Evidence environment differs from the target. Observe the revision on that target."
+    if not known_revision(proof.component):
+        return "Deployment Evidence component ID is invalid or unknown. Record a known component ID."
+    if not known_revision(proof.revision):
+        return "Deployment Evidence revision ID is invalid or unknown. Record a known application revision."
+    if proof.revision == batch.build:
+        return "Deployment Evidence uses the Dokimos build as its revision. Record the application revision."
+    return ""
+
+
+def _missing_revisions(start: Start, case: Case, batch: Batch, rollout: Rollout) -> str:
+    if not case.dependencies:
+        return "Declare case dependencies for component Deployment Evidence."
+    for name in case.dependencies:
+        entries = [proof for proof in rollout.components if proof.component == name]
+        if not entries:
+            return "A case dependency is missing from deployment.components. Record its running revision."
+        if len(entries) > 1:
+            return "A case dependency is duplicated in deployment.components. Keep one current entry."
+        failure = _proof_refusal(
+            entries[0], batch, rollout.since, rollout.at, start.started_ms, latest="deployment"
+        )
+        if failure:
+            return failure
+    return "Record current Deployment Evidence for every dependency."
+
+
+def _single_refusal(start: Start, case: Case, d: Decision, batch: Batch, at: int) -> str:
+    if case.dependencies and not unrecorded(start, case, d, batch):
+        return "Case dependencies require a component rollout. Record deployment.components."
+    if not d.requires_deployment(start, case) or d.deployed(start, batch, at):
+        return ""
+    if not (proof := d.deployment):
+        return "VERIFY FIX needs decision.deployment. Observe the running revision and link the correction."
+    if failure := _proof_refusal(proof, batch, start.started_ms, at, start.started_ms, latest="batch"):
+        return failure
+    if proof.revision != batch.revision:
+        return "batch.revision differs from decision.deployment.revision. Use the observed revision."
+    if d.revision and d.revision != proof.revision:
+        return "decision.revision differs from decision.deployment.revision. Use the observed revision."
+    if not known_revision(d.deployment_fix):
+        return "VERIFY FIX needs a known decision.deployment_fix. Record the linked correction."
+    return "decision.deployment_fix is not linked by decision.deployment. Confirm it on this revision."
+
+
+def _refusal(start: Start, case: Case, d: Decision, batch: Batch, at: int, rollout: Rollout | None) -> str:
+    if not rollout:
+        return _single_refusal(start, case, d, batch, at)
+    if batch.build != rollout.build:
+        return "batch.build differs from the active rollout. Confirm the rollout and request a fresh batch."
+    if batch.environment != rollout.environment:
+        return (
+            "batch.environment differs from the active rollout. Recheck evidence on the target environment."
+        )
+    if failure := _rollout_refusal(start, case, d, batch, rollout, at):
+        return failure
+    if not d.requires_deployment(start, case) or rollout.linked(case, d.deployment_fix):
+        return ""
+    if not known_revision(d.deployment_fix):
+        return "VERIFY FIX needs a known decision.deployment_fix. Record the linked correction."
+    return (
+        "Link decision.deployment_fix to every fix_components entry, or every dependency if none are named."
+    )
+
+
+def _rollout_refusal(start: Start, case: Case, d: Decision, batch: Batch, rollout: Rollout, at: int) -> str:
+    if not (versions := rollout.revisions(case)):
+        return _missing_revisions(start, case, batch, rollout)
+    if versions[0] != batch.revision:
+        return "batch.revision differs from the first dependency. Use that dependency's revision."
+    if batch.components != dict(zip(case.dependencies, versions, strict=True)):
+        return "batch.components differ from the active rollout. Request a fresh batch."
+    if d.revision and d.revision != batch.revision:
+        return "decision.revision differs from the first dependency. Use that dependency's revision."
+    if failure := _rollout_time_refusal(start, rollout, at):
+        return failure
+    if d.deployment:
+        return "Omit decision.deployment with an active component rollout. Use deployment.components."
+    if not d.conditions.strip():
+        return "Record current decision.conditions for this component rollout."
+    return ""
+
+
+def _rollout_time_refusal(start: Start, rollout: Rollout, at: int) -> str:
+    if rollout.since < start.started_ms:
+        return "Deployment Evidence predates run start. Record it again during the run."
+    if rollout.at < rollout.since:
+        return "Deployment record precedes the prior batch or deployment. Record fresh evidence."
+    if rollout.at > at:
+        return "Deployment record is later than the batch time. Verify the actual time."
+    return ""
 
 
 def check_arrival(case: Case, batch: Batch, visit: Visit, d: Decision, rollout: Rollout | None) -> None:
@@ -203,22 +307,7 @@ def check_arrival(case: Case, batch: Batch, visit: Visit, d: Decision, rollout: 
 def permits(
     start: Start, case: Case, decision: Decision, batch: Batch, at: int, rollout: Rollout | None
 ) -> bool:
-    required = decision.requires_deployment(start, case)
-    if not rollout:
-        partless = not case.dependencies or unrecorded(start, case, decision, batch)
-        return partless and (not required or decision.deployed(start, batch, at))
-    versions = rollout.revisions(case)
-    return bool(
-        versions
-        and versions[0] == batch.revision
-        and batch.components == dict(zip(case.dependencies, versions, strict=True))
-        and (not decision.revision or decision.revision == batch.revision)
-        and start.started_ms <= rollout.since <= rollout.at <= at
-        and (batch.build, batch.environment) == (rollout.build, rollout.environment)
-        and not decision.deployment
-        and decision.conditions.strip()
-        and (not required or rollout.linked(case, decision.deployment_fix))
-    )
+    return not _refusal(start, case, decision, batch, at, rollout)
 
 
 def retained(case: Case, attempt: Attempt, changes: list[Rollout], versions: tuple[str, ...]) -> str:
