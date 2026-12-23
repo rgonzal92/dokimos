@@ -7,6 +7,7 @@ from collections.abc import Iterator
 import msgspec
 from ast_grep_py import SgNode
 
+from dokimos.codemap.ts import _values
 from dokimos.codemap.ts._behavior import arguments, forwarding_route
 from dokimos.core.models import AliasOrigin
 from dokimos.core.sanitize import PRIVATE
@@ -38,6 +39,9 @@ class Module(msgspec.Struct, omit_defaults=True):
     bases: dict[str, str] = {}
     routes: dict[str, tuple[str, str]] = {}
     documents: set[str] = set()
+    lists: dict[str, str] = {}
+    valued: set[str] = set()
+    type_imports: dict[str, tuple[str, str]] = {}
     lazy: dict[str, str] = {}
     dynamic: list[str] = []
     signature: str = ""
@@ -68,6 +72,8 @@ class Bindings(msgspec.Struct, omit_defaults=True):
     bases: dict[str, str] = {}
     routes: dict[str, tuple[str, str]] = {}
     documents: set[str] = set()
+    lists: dict[str, str] = {}
+    types: dict[str, str] = {}
     project_error: str = ""
     configs: dict[str, tuple[str, bytes]] = {}
 
@@ -183,12 +189,16 @@ def wrapped_default(node: SgNode) -> tuple[str, str] | None:
 def _imports(info: Module, stmt: SgNode, source: str) -> None:
     src = stmt.field("source")
     kids = stmt.children()
-    if not src or _TYPE_ONLY.match(source, kids[0].range().start.index):
+    if not src:
         return
+    type_only = bool(_TYPE_ONLY.match(source, kids[0].range().start.index))
     module = src.text()[1:-1]
     for spec in stmt.find_all(kind="import_specifier"):
-        if (key := spec.field("name")) and not spec.text().startswith("type "):
-            info.imports[(spec.field("alias") or key).text()] = (module, key.text())
+        if key := spec.field("name"):
+            names = info.type_imports if type_only or spec.text().startswith("type ") else info.imports
+            names[(spec.field("alias") or key).text()] = (module, key.text())
+    if type_only:
+        return
     for clause in kids:
         if clause.kind() != "import_clause":
             continue
@@ -365,4 +375,6 @@ def describe_root(root: SgNode, source: str) -> Module:
             if stmt.kind() == "ERROR" and re.search(r"\bexport\b", stmt.text()):
                 info.incomplete = True
             declarations.declaration(stmt)
+    values = _values.read(root)
+    info.lists, info.valued = values.lists, set(values.lines)
     return declarations.finish()

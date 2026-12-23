@@ -25,6 +25,7 @@ _SECRET = re.compile(
 )
 _TAG = re.compile(r"<(?=/?untrusted_evidence\b)", re.I)
 PRIVATE = re.compile(r"secret|password|passwd|credential|cookie|token|api.?key|session.?id|bearer", re.I)
+_PHRASE = re.compile(r"\w+(?:\.\w+)*(?: (?:[+-] )?\w+(?:\.\w+)*){1,7}")
 _SHOWN = re.compile(r"[\w.:#/-]{1,180}")
 LONG_NUM = re.compile(r"\d{6,}|[0-9a-fA-F]{16,}")
 _READABLE = re.compile(r"[\w .?!,()/&|<>=\"-]{1,520}")
@@ -89,6 +90,11 @@ def shown(text: str) -> str:
     return text
 
 
+def _field(name: str) -> str:
+    """The name of a Constraint's field, which can also be a control label or a simple sum."""
+    return name if len(name) <= 80 and _PHRASE.fullmatch(name) and not private(name) else shown(name)
+
+
 def operation_kind(item: Symbol | None) -> str:
     if item and item.kind == "operation" and item.category in {"query", "mutation", "subscription"}:
         return f" [{item.category}]"
@@ -132,7 +138,7 @@ def describe_rule(field: str, kind: str, value: str) -> str:
     if kind in {"pattern", "regex"}:
         plain = value.removeprefix("@").strip('"') if value.endswith('"') else value
         pattern = plain if not private(plain) and _PATTERN.fullmatch(plain) else "[withheld]"
-        return f"{shown(field)} {kind} {pattern}"
+        return f"{_field(field)} {kind} {pattern}"
     value = _QUOTED.sub(lambda match: _quoted(match, kind == "authorize"), value)
     if kind == "guard":
         # A TypeScript `if` condition is saved with the parentheses that wrap all of it.
@@ -147,8 +153,8 @@ def describe_rule(field: str, kind: str, value: str) -> str:
             "" if value == "required" else f": {detail or 'condition withheld'}"
         )
     if kind in {"required", "optional"} and value in _PLAIN_TYPES or not value:
-        return f"{shown(field)} {shown(kind)}"
-    return f"{shown(field)} {shown(kind)} {readable(value) or 'condition withheld'}"
+        return f"{_field(field)} {shown(kind)}"
+    return f"{_field(field)} {shown(kind)} {readable(value) or 'condition withheld'}"
 
 
 _EFFECT_ACTIONS = frozenset(
