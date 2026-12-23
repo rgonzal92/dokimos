@@ -64,8 +64,9 @@ Never bypass a locked record or replay uncertain actions.
 A refusal that says `No step of this call ran` adds no observation and changes
 no lock. Follow its reason:
 
-- The batch already started: an earlier call may have acted. Treat that action
-  as uncertain. Never replay it or call it `independent`.
+- The batch already started: follow its recorded result in the report. With no
+  result, an earlier call may have acted. Treat that action as uncertain. Never
+  replay it or call it `independent`.
 - Another command is using the report: wait, then send the same batch. Record
   no fault.
 - An action already ran under another `batch.revision`: never repeat it. If the
