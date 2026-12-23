@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 from dokimos import __version__
 from dokimos.core import SettingsError
 from dokimos.store import db
-from dokimos.surface import _finding, build_info
+from dokimos.surface import _finding, _plans, build_info
 
 if TYPE_CHECKING:
     from dokimos.core.config import WorkspaceConfig
@@ -75,10 +75,10 @@ def _init() -> None:
 
 
 def _local_report(args: argparse.Namespace) -> int:
-    if args.command in ("report", "plans"):
+    if args.command == "report":
         from dokimos.surface import _report
 
-        return _report.run(args, DATABASE) if args.command == "report" else _report.plans(args)
+        return _report.run(args, DATABASE)
     try:
         files, pages, controls, hits, repairs, regressed = db.inventory(DATABASE)
     except FileNotFoundError:
@@ -305,9 +305,7 @@ def _planning_commands(commands: argparse._SubParsersAction[argparse.ArgumentPar
     action = report.add_mutually_exclusive_group()
     action.add_argument("--record")
     _flag(action, "--finish", "End active browser work and preserve the journal")
-    plans = commands.add_parser("plans", help="List or verify saved Test Plans under .dokimos/plans")
-    plans.add_argument("path", nargs="?", help="Direct .dokimos/plans/<file> path to verify")
-    _flag(plans, "--init", "Create missing .dokimos/plans directory (0700)")
+    _plans.configure(commands, _diff_base)
     ticket = commands.add_parser("ticket", help="Read a full ticket one page at a time")
     ticket.add_argument("key")
     ticket.add_argument("--page", type=int)
@@ -435,7 +433,9 @@ def _workspace(
             (warnings if reading_warnings else parser).error(answer.text)
         print(answer.text, file=sys.stdout if answer.outcome == "ok" else sys.stderr)
         return int(answer.outcome != "ok")
-    if args.command in ("audit", "report", "plans"):
+    if args.command.startswith("plans"):
+        return _plans.run(args, DATABASE)
+    if args.command in ("audit", "report"):
         return _local_report(args)
     if args.command == "finding":
         return _finding.run(args, DATABASE)
@@ -459,7 +459,7 @@ def main(
 ) -> int:
     start = clock()
     os.environ.setdefault("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1")
-    args_list = list(sys.argv[1:] if argv is None else argv)
+    args_list = _plans.words(list(sys.argv[1:] if argv is None else argv))
     parser, warnings = _parser(prog, auth_only=args_list[:1] == ["auth"])
     if args_list[:1] in (["pdf-check"], ["debrief-check"]) and args_list[1:] not in ([], ["-h"], ["--help"]):
         print(f"BLOCKED. Use {args_list[0]} alone. Enter private details only at the prompts.")
