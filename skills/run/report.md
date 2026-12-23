@@ -18,7 +18,7 @@ write failure. Never edit the record directly.
 
 For protected cases, designated numeric record visits or independent checks on one row, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/protected.md` before start. Require live markers. Shortcuts also require a visible deployment revision.
 For a Trusted Jira Criterion or General QA Requirement, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/authority.md` before start, decision or assessment. Never repeat the save.
-For VERIFY FIX, multiple components, possible resume or a deployment change, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/deployment.md` before start or continuing. Pause on any change. Require current linked proof.
+For VERIFY FIX, multiple components, possible resume or a deployment change, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/run/deployment.md` before start or continuing. Pause on any change. Use the start’s configured revision when the deployment guide allows it. Otherwise require current linked proof.
 
 1. Start once. Use command `test` for ticket verification, `run` for a supplied
    plan, or `bug-hunt` for exploration. Include every case, even blocked or
@@ -193,7 +193,8 @@ For VERIFY FIX, multiple components, possible resume or a deployment change, rea
    `batch.revision`, use the verified application revision with 1–64 ASCII
    letters, digits, dots, underscores or hyphens, starting with a letter or digit.
    Join parts of a manual label with `-` or `_`. Omit spaces and `|`. Give
-   the stable redacted record alias in RUN's format.
+   the stable redacted record alias in RUN's format. If the single-revision
+   path applies, copy `configured_revision` unchanged into `batch.revision`.
    When the decision and the exact first steps are ready together, record both
    in one group for the same case and Attempt. It prints the batch ID. Request
    later batches alone. If a group is refused, neither entry exists, so correct

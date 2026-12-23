@@ -19,9 +19,20 @@
    missing parts, their revision IDs in the format below, and the user's
    confirmation. Keep General QA build pinning and all action approvals in force.
 
+## Workspace-maintained application revision
+
+   When the start returns `configured_revision` and component Deployment
+   Evidence does not apply, use that exact value as `batch.revision`.
+   Dokimos records its source as `config`. For VERIFY FIX, omit
+   `decision.deployment` and `deployment_fix` and skip version or fix-link
+   questions. Keep all other checks and approvals. A recheck of a prior
+   failure still needs a changed revision with the original conditions,
+   checkpoint and record. Use component rules for cases with an active
+   component rollout.
+
 ## Other evidence and deployment changes
 
-   Without configured GitLab evidence, for every VERIFY FIX Attempt, including a newly confirmed goal, first
+   Without either configured revision path, for every VERIFY FIX Attempt, including a newly confirmed goal, first
    link the correction to the running revision. Prefer visible deployment
    evidence (`visible`), then authorized read-only deployment history
    (`history`), then explicit user confirmation (`user`). Cite it in `note`.

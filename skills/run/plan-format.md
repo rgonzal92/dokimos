@@ -35,7 +35,10 @@ selects scope. Use the explicit `/dokimos:test --goal` choice as user Intent.
   Record symptom presence separately from compliance.
 - A correction confirmed on this target supports VERIFY FIX. Keep an explicit
   fix check BLOCKED until Deployment Evidence links the correction to this
-  revision. Recheck it during the run, even after user confirmation.
+  revision. When the Context Packet has `app_revision=` and component
+  evidence does not apply, save the fix check as PLANNED if otherwise ready.
+  Skip questions about versions and fix links for that configured revision.
+  Recheck the revision during the run.
 - Ambiguous or conflicting goals stay UNCONFIRMED. A Done status, copied
   claim, saved attribution or implementation alone cannot choose a goal.
 

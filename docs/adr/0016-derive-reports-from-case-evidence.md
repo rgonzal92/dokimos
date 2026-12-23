@@ -344,3 +344,23 @@ for refusals after admission, shared Preparation, and stops in automatically
 issued grouped checks or intermittent samples. An exception during admission
 with no confirmed clean refusal also keeps the Began lock. Earlier journal
 entries retain their meaning and their batch IDs cannot be reused.
+
+## 2026-12-23 amendment — Workspace application revision
+
+A Workspace can opt in with a known, non-sensitive `[app].revision`. Dokimos
+copies it to `Start.configured_revision` at run start and omits the field
+when empty. Replay uses the recorded value without consulting current
+settings. Older journals retain their existing behavior.
+
+Where component Deployment Evidence does not apply, a batch matching this
+revision is recorded with `revision_source="config"`. It can run and grade
+VERIFY FIX without per-run confirmation, `decision.deployment`, or
+`decision.deployment_fix`. The Run Report identifies this source without
+blocking PASS. The revision must differ from the Dokimos build, and any
+decision revision must agree.
+
+Superseding a FAIL or verifying a Finding still requires a different known
+application revision with the same conditions, checkpoint and record.
+Configured evidence supplies the new revision without a separate fix link.
+Component evidence keeps precedence as described in
+[ADR-0019](0019-read-gitlab-versions-at-run-start.md).

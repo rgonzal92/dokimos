@@ -37,3 +37,15 @@ requirements. See [ADR-0016](0016-derive-reports-from-case-evidence.md).
 We kept the local glab sign-in so the runner needs no Workspace credential
 store. Source Map, Git history and successful pipeline status alone cannot
 establish that an application revision reached the target environment.
+
+## 2026-12-23 amendment — Workspace-maintained revisions
+
+Workspaces that maintain the application revision in `.dokimos/config.toml`
+may opt in to `[app].revision`. Dokimos records it at run start and marks
+matching single-revision batches `revision_source="config"`. An applicable
+component rollout, including evidence from configured GitLab targets for
+declared case dependencies, takes precedence. The Workspace value supplies
+the single-revision path when no component rollout applies. Existing
+requirements for declaring dependencies and for the unrecorded GitLab
+fallback still apply. See [ADR-0016](0016-derive-reports-from-case-evidence.md)
+for VERIFY FIX and rechecks.

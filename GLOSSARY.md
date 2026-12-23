@@ -168,8 +168,10 @@ means the goal needs clarification independently of the rule.
 **Deployment Evidence**: Confirmation of which application revisions are
 running in the target environment. A Run Report can record several component
 versions as `history` from read-only GitLab deployments or releases. For
-VERIFY FIX, it must link each part of the correction to the revision running
-there.
+VERIFY FIX, link each part of the correction to its running revision.
+An opt-in Workspace `[app].revision` can supply a single running revision at
+run start and permit VERIFY FIX without per-run fix-linking proof. Component
+Deployment Evidence takes precedence when it applies.
 
 **Risk Priority**: The order for checking a risk, from P0 (critical) to P3
 (minor). It does not establish a rule or grant approval.
