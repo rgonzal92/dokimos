@@ -218,6 +218,14 @@ def test_a_visit_respects_deployment_changes_but_allows_opening_history(
         assert record_event("trial", batch, authority=mapped, env=env).batch == "b.000000000001.trial"
 
 
+def test_opening_history_keeps_all_links_within_one_journal_record(env: ReportEnv) -> None:
+    links = tuple(f"{n:040x}" for n in range(1, 98))
+    history = DeploymentHistory(tuple(part(f"part{i}", f"v{i}", *links) for i in range(1, 9)))
+    begin(env, history, "CHECK BEHAVIOR", "part1")
+    run = load_run("trial", env=env)
+    assert run.deployment and run.deployment.components == run.start.versions == history.components
+
+
 def test_a_torn_opening_save_cannot_leave_versions_without_their_deployment(env: ReportEnv) -> None:
     case = Case("C1", "CHECK BEHAVIOR", ["Show tax"], ["/orders"], [], dependencies=("web",))
     opening = Start("test", "ABC-12", ["Show tax"], ["/orders"], [case], ["C1"])
@@ -228,7 +236,7 @@ def test_a_torn_opening_save_cannot_leave_versions_without_their_deployment(env:
     limits = resource.getrlimit(resource.RLIMIT_FSIZE)
     resource.setrlimit(resource.RLIMIT_FSIZE, (cap, limits[1]))
     try:
-        with pytest.raises(OSError):
+        with pytest.raises(OSError, match="^$"):
             record_event("trial", opening, env=env, history=lambda: BOTH)
     finally:
         resource.setrlimit(resource.RLIMIT_FSIZE, limits)
