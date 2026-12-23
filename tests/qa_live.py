@@ -376,9 +376,10 @@ prefix,flag,data=cmd.partition(" --record ")
 if re.fullmatch(r'''[a-zA-Z0-9 _./:'"-]+''',prefix):
     args=parse(prefix)
     if not flag and args[5:]==["--finish"]: args=args[:5]
-    if len(args)==5 and args[:4]==[sys.argv[1],sys.argv[3],sys.argv[2],'report']:
-        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}",args[4]): sys.exit(2)
-        if flag and not re.fullmatch(r"'[{][^']*[}]'",data): sys.exit(2)
+    named=args[:3]==[sys.argv[1],sys.argv[3],sys.argv[2]] and args[3:-1]
+    if named==['report'] or flag and named in (['plans','save'],['plans','confirm']):
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}",args[-1]): sys.exit(2)
+        if flag and not re.fullmatch(r"'([{][^']*[}]|[[][^']*[]])'",data): sys.exit(2)
         sys.exit(0)
 if all(metadata(c.strip()) for c in cmd.removesuffix(' 2>&1').split('&&')): sys.exit(0)
 if not re.fullmatch(r'''[a-zA-Z0-9 _./:"'-]+''',cmd): sys.exit(2)
