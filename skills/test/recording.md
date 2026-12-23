@@ -8,6 +8,17 @@ For a confirmed match set `finding` to the original ID and explain the
 comparison in `match_basis`. Otherwise omit both. Keep possible matches
 separate. Mention any missing or conflicting evidence in the Run Report.
 
+Put the observed symptom
+in `actual`. Use the decision's `checkpoint` and `conditions` fields and
+keep the redacted reproduction steps in `note`. Save the Finding after
+assessment with the final batch ID. For incidental observations,
+assess the case expectation separately. Use `"relevance":"unrelated"`
+only with an explicit `"exclusion":"..."` citing evidence. Use `unknown` when unclear. Unknown relevance blocks
+PASS. When the same check exposes more defects, include `incidentals`
+as separate redacted strings with each ID, match basis and Exclusion.
+Leave uncertain symptoms separate and use unknown for unclear relevance.
+Use `cause` only with separate `independent_evidence`.
+
 After a confirmed FAIL, save each observation once with the step 6 command.
 Use the assessment's final batch ID, exact `actual` for `--symptom`, and a
 short redacted `--trigger` such as "Recalculate". Include `--dependency` with

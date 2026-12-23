@@ -1,5 +1,6 @@
 # Intermittent symptoms
 
+Plan independent Attempts before testing.
 Use REPRODUCE to check whether the reported symptom occurs. VERIFY FIX
 also needs Deployment Evidence linking the correction. Review the rule
 and read-only scope first. Record one Test Case.
@@ -37,3 +38,14 @@ Render the report. Review each Attempt, including passive activity and
 original images. Use the last Attempt number and batch ID for one assessment.
 Confirm a recurrence only with decisive evidence of the symptom. A timeout
 or insufficient samples leave verification BLOCKED. Never retry automatically.
+
+## Planned repetitions
+
+For planned repetitions of one nonvisual UI Check, keep the same case,
+Attempt, conditions and record. Use one check per fresh batch. Request
+`screenshot=true` on the first and final verification of each sequence,
+even after a separate navigation or wait batch. In between, omit
+it only for identical checks on the same connection. Dokimos retains
+each observation and captures changes in target, accessible state or
+passive activity. Stop on unexpected effects. Assess the whole sequence
+once, including every failure. A final success cannot erase a mismatch.

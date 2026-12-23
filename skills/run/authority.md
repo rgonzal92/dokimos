@@ -13,6 +13,9 @@
    evidence before using a fresh citation for an unaffected case. Preserve
    a changed rule as a Stale Case. Never switch sources silently.
 
+   For a General QA Requirement use one supported Page and its exact target
+   (`Render`, `Interact`, `Persist` or `Withhold`) as the case's sole criterion.
+   Keep every business criterion separate.
    For a General QA Requirement use `Current` only after confirming the goal,
    scope and live Prerequisites. Use the target as `expected` and the full
    personal review digest as `source`. Include observed conditions on the

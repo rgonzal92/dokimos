@@ -42,8 +42,7 @@ nothing. Apply all stop rules first, including Execution faults in the report gu
   values or dismiss a possible defect. If unclear, stop for investigation.
 
 For each of these errors, preserve the failed Attempt as BLOCKED. Record the
-fault and its basis, with the category from Execution faults in the report
-guide. With verified continuity take one fresh Snapshot on an open page.
+fault and its basis, with the category from Recording a fault below. With verified continuity take one fresh Snapshot on an open page.
 Recheck sign-in, Agency, route, record and frame. Keep the same case and
 record alias, increase `attempt` in a new decision and request a new
 single-use batch ID. For targeting errors, correct the scope or Snapshot ID
@@ -77,3 +76,8 @@ no lock. Follow its reason:
   same batch is still refused, start a new Attempt.
 - The steps do not match: correct them to what the batch and decision allow,
   then send the same batch. Record no fault.
+
+## Recording a fault
+
+Record execution problems before assessment and before the next Attempt using the same launcher and `report RUN --record` with single-quoted JSON such as
+`{"kind":"fault","case":"C1","attempt":1,"category":"automation","cause":"missing-list","basis":"Snapshot lacks required list selector","independent_evidence":"Locator configuration targets a retired identifier"}`. Use a stable cause ID (1–64 ASCII letters, digits, dots, underscores or hyphens, starting alphanumeric) and independent evidence. Similar wording or a failed UI Check alone proves no cause. Use automation or environment for confirmed shared faults, safety for immediate stops when storage is safe, independent for isolated blocks, including a `preflight` refusal. For unclear causes record unknown (blocking that case while allowing independent cases to finish, or reclassifying that active Attempt before moving on). Never replay uncertain actions.

@@ -291,7 +291,7 @@ def test_trial_restricts_plan_metadata_and_report_commands(tmp_path: Path) -> No
     from qa_live import FENCE
 
     plan = ".dokimos/plans/selected.md"
-    skill = Path("skills/run/SKILL.md").read_text()
+    skill = Path("skills/run/saved-plan.md").read_text()
     assert 'plans ".dokimos/plans/example.md"' in skill and " plans`" in skill
     root, plans, example = (
         "stat -c '%F' '.dokimos'",

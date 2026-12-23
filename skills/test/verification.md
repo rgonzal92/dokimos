@@ -219,22 +219,9 @@ For relevant media, read and follow `${CLAUDE_PLUGIN_ROOT}/skills/test/attachmen
   reuses rows. A source hint can use the known Page frame. UI Checks cannot
   repair or save identities. For row controls verify the record and use a
   current Snapshot Ref. `healed_locators` lists repaired intents after successful use.
-- A popup request can stop actions before the tab opens. Count only reported
-  popup or download events. Browser-managed temporary files are possible. Do not
-  open a child tab or read, copy or upload output. Keep unseen document contents
-  BLOCKED.
-- The user alone can run the offline `pdf-check` command in a separate terminal.
-  Never ask for a path, file or text. Record a relayed page count or outcome
-  separately as user-provided file evidence. It cannot identify the triggering
-  click or change a browser verdict.
-- Report `popup_blob_seen` separately. It counts popup windows observed at a
-  blob address once each. A missing count is unknown. A blob can hold any
-  content. Never infer a PDF, a successful export or a failed export from the
-  stop.
-- A stopped batch may have completed the click. Check `steps_completed` and
-  never replay. Record `unassigned_popup_blob_seen` outside cases if it arrives
-  later on a blocked action or approved reset. Never trigger an action or reset
-  just to collect it.
+- On a popup, download, export or `popup_blob_seen` count,
+  read and follow `${CLAUDE_PLUGIN_ROOT}/skills/test/exports.md` before continuing. Never infer contents or
+  replay the click. Keep unseen document contents BLOCKED.
 - Timing alone cannot tie an event to a click. A batch can receive a delayed
   `console` or `page` error from earlier work. The Passive Monitor counts it
   once where observed. Require independent evidence before naming a cause.
